@@ -8,9 +8,6 @@ from typing import Any
 
 import yaml
 
-from slime.backends.sglang_utils.arguments import sglang_parse_args
-from slime.backends.sglang_utils.arguments import validate_args as sglang_validate_args
-from slime.backends.sglang_utils.external import apply_external_engine_info_to_args
 from slime.observability.logging_utils import configure_logger
 from slime.utils.eval_config import EvalDatasetConfig, build_eval_dataset_configs, ensure_dataset_list
 
@@ -1704,7 +1701,7 @@ def _pre_parse_mode():
     the final ``args`` after Phase 2 parsing.
     """
     temp_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    temp_parser.add_argument("--train-backend", type=str, choices=["megatron"], default="megatron")
+    temp_parser.add_argument("--train-backend", type=str, choices=["megatron", "pithtrain"], default="megatron")
     temp_parser.add_argument("--debug-rollout-only", action="store_true", default=False)
     temp_parser.add_argument("--debug-train-only", action="store_true", default=False)
     temp_parser.add_argument("--load-debug-rollout-data", type=str, default=None)
@@ -1726,19 +1723,27 @@ def parse_args(add_custom_arguments=None, *, return_restore_plan=False):
     pre = _pre_parse_mode()
     skip_sglang = pre.debug_train_only or pre.load_debug_rollout_data is not None
 
-    # Phase 1: Parse sglang args independently (separate parser, parse_known_args).
-    # Skipped when sglang servers are not needed.
+    # Phase 1: sglang args, in their own parser. Imported inside the branch so a training-only
+    # environment with no SGLang installed can still import this module.
     sglang_ns = None
     if not skip_sglang:
+        from slime.backends.sglang_utils.arguments import sglang_parse_args
+
         sglang_ns = sglang_parse_args()
 
-    # Phase 2: Parse megatron + slime args.
+    # Phase 2: Parse backend + slime args, dispatching on --train-backend.
     # Uses ignore_unknown_args=True so that --sglang-* and pre-parsed CLI flags
-    # are silently ignored by the megatron parser.
-    from slime.backends.megatron_utils.arguments import megatron_parse_args
-    from slime.backends.megatron_utils.arguments import validate_args as megatron_validate_args
+    # are silently ignored by the backend parser.
+    if pre.train_backend == "megatron":
+        from slime.backends.megatron_utils.arguments import megatron_parse_args as backend_parse_args
+        from slime.backends.megatron_utils.arguments import validate_args as backend_validate_args
+    elif pre.train_backend == "pithtrain":
+        from slime.backends.pithtrain_utils.arguments import pithtrain_parse_args as backend_parse_args
+        from slime.backends.pithtrain_utils.arguments import validate_args as backend_validate_args
+    else:
+        raise AssertionError(f"unhandled --train-backend {pre.train_backend!r}")
 
-    args = megatron_parse_args(
+    args = backend_parse_args(
         extra_args_provider=add_slime_arguments,
         skip_hf_validate=pre.debug_rollout_only,
     )
@@ -1755,9 +1760,11 @@ def parse_args(add_custom_arguments=None, *, return_restore_plan=False):
     args, restore_plan = slime_validate_args(args)
 
     if not args.debug_rollout_only:
-        megatron_validate_args(args)
+        backend_validate_args(args)
 
     if not args.debug_train_only:
+        from slime.backends.sglang_utils.arguments import validate_args as sglang_validate_args
+
         sglang_validate_args(args)
 
     return (args, restore_plan) if return_restore_plan else args
@@ -1952,8 +1959,13 @@ def slime_validate_args(args):
         and os.path.exists(args.load)
         and os.path.exists(os.path.join(args.load, "latest_checkpointed_iteration.txt"))
     )
+    # Megatron-only: supports_hf_weight_loading answers for megatron's loader, and asking it
+    # imports megatron, which another training bakckend didn't install.
     load_is_hf = (
-        args.load is not None and os.path.isdir(args.load) and os.path.exists(os.path.join(args.load, "config.json"))
+        args.train_backend == "megatron"
+        and args.load is not None
+        and os.path.isdir(args.load)
+        and os.path.exists(os.path.join(args.load, "config.json"))
     )
     if load_is_hf:
         from slime.backends.megatron_utils.hf_to_megatron import supports_hf_weight_loading
@@ -1963,7 +1975,9 @@ def slime_validate_args(args):
         args.no_load_optim = True
         args.no_load_rng = True
         args.finetune = True
-        if not load_is_hf:
+        if not load_is_hf and args.train_backend == "megatron":
+            # Megatron-only: --load is in neither format megatron reads, so fall back to
+            # --ref-load. Another backend reads its own format, which neither probe recognizes.
             args.load = args.ref_load
         if args.ref_ckpt_step is not None:
             args.ckpt_step = args.ref_ckpt_step
@@ -2082,6 +2096,8 @@ def slime_validate_args(args):
     args.rollout_external = args.rollout_external_engine_addrs is not None
 
     if args.rollout_external and not args.debug_train_only:
+        from slime.backends.sglang_utils.external import apply_external_engine_info_to_args
+
         apply_external_engine_info_to_args(args, logger=logger)
 
     args.use_critic = args.advantage_estimator == "ppo"
