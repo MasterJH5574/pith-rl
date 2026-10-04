@@ -8,6 +8,7 @@ memray
 omegaconf
 pillow
 psutil
+pylatexenc
 pyyaml
 ray[default]
 safetensors

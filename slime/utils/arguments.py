@@ -1981,7 +1981,7 @@ def slime_validate_args(args):
             args.load = args.ref_load
         if args.ref_ckpt_step is not None:
             args.ckpt_step = args.ref_ckpt_step
-        if args.start_rollout_id is None:
+        if args.start_rollout_id is None and args.train_backend == "megatron":
             args.start_rollout_id = 0
 
     if args.eval_interval is not None:

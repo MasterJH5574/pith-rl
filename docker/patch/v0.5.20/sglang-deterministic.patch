@@ -1,0 +1,30 @@
+Port of docker/patch/v0.5.15.post1/sglang-deterministic.patch to SGLang v0.5.20, carrying
+only the hunk the PithTrain arm uses:
+
+  h40  model_executor/model_runner_components/weight_updater.py: synchronize after loading a
+       flattened-bucket weight update, so the CUDA IPC buffer the trainer owns is not freed
+       while the engine's copies are in flight. Relocated from model_runner.py.
+
+Not carried: the batch-invariant and deterministic kernel changes for GLM-5, DeepSeek, FP8,
+DSA and DeepEP paths. Deterministic inference for Qwen3 bf16 is upstream in v0.5.20 behind
+--enable-deterministic-inference. See workspace/sglang-patch-port/ledger/sglang-deterministic.md.
+
+diff --git a/python/sglang/srt/model_executor/model_runner_components/weight_updater.py b/python/sglang/srt/model_executor/model_runner_components/weight_updater.py
+index e9dd1c7023..29b59d99e9 100644
+--- a/python/sglang/srt/model_executor/model_runner_components/weight_updater.py
++++ b/python/sglang/srt/model_executor/model_runner_components/weight_updater.py
+@@ -383,6 +383,14 @@ class WeightUpdater:
+         # Load the reconstructed tensors using the standard method
+         self.get_model().load_weights(reconstructed_tensors)
+ 
++        # The flattened tensor can be backed by CUDA IPC memory owned by the
++        # training process.  Weight loaders enqueue device-to-device copies,
++        # while the RPC response releases the producer-side IPC buffer.  Make
++        # the copies complete before returning so a following bucket cannot
++        # reuse that storage and corrupt the just-loaded weights.
++        if self.device == "cuda":
++            torch.cuda.synchronize()
++
+         return True, "Success"
+ 
+     def update_weights_from_ipc(self: WeightUpdater, recv_req):

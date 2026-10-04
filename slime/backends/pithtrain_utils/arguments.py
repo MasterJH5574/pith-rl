@@ -1,15 +1,15 @@
 """
-Argument layer for the PithTrain backend.
+The arguments of the PithTrain backend.
 
-slime.utils.arguments.parse_args dispatches here on --train-backend pithtrain. pithtrain_parse_args
-builds the parser and derives the model shape from the HuggingFace config; validate_args runs after
-slime_validate_args and refuses what this backend does not implement. Nothing here imports
-pithtrain, so the module stays importable without it.
+slime.utils.arguments.parse_args calls pithtrain_parse_args under --train-backend pithtrain. It
+builds the parser and derives the model shape from the HuggingFace config. validate_args runs after
+slime_validate_args and refuses what this backend does not implement. The module does not import
+pithtrain, so it imports without it.
 
---pithtrain-config names a PithTrainActorCfg by dotted path, the way --rollout-function-path names
-a function. It is the source of truth: the object is kept as args.pithtrain, and the slime
-arguments naming the same values are taken from it. The Megatron-named arguments are for shared
-slime code that reads them off args, chiefly the model shape flops_utils.py needs.
+--pithtrain-config names a PithTrainActorCfg by dotted path, as --rollout-function-path names a
+function. The config is stored as args.pithtrain and is the source of truth: the slime arguments
+for the same values are copied from it. The Megatron-named arguments exist for shared slime code
+that reads them from args, mainly the model shape in flops_utils.py.
 """
 
 import argparse
@@ -69,8 +69,8 @@ def _derive_model_shape(args: argparse.Namespace, hf_config: PretrainedConfig) -
     Fill the Megatron-named model-shape arguments from the HuggingFace config.
     """
     # Multimodal configs keep the language model under text_config.
-    # The HuggingFace spellings of each argument, tried in order.
     config = getattr(hf_config, "text_config", hf_config)
+    # The HuggingFace spellings of each argument, tried in order.
     spellings = dict()
     spellings["num_layers"] = ("num_hidden_layers",)
     spellings["hidden_size"] = ("hidden_size",)
@@ -95,8 +95,8 @@ def _derive_model_shape(args: argparse.Namespace, hf_config: PretrainedConfig) -
                 break
         setattr(args, name, value)
 
-    # No num_key_value_heads means one group per head. Under the latent attention of DeepSeek the
-    # query head splits into a no-position and a rotary half, so kv_channels is their sum.
+    # No num_key_value_heads means one group per head. Under DeepSeek's multi-latent attention,
+    # kv_channels is the sum of the no-position and rotary head dims.
     if args.num_query_groups is None:
         args.num_query_groups = args.num_attention_heads
     args.multi_latent_attention = args.kv_lora_rank is not None
@@ -110,8 +110,8 @@ def _derive_model_shape(args: argparse.Namespace, hf_config: PretrainedConfig) -
     if args.num_experts is None:
         args.moe_layer_freq = [0] * args.num_layers
         return
-    # gpt-oss is the one MoE config with no moe_intermediate_size, keeping the expert FFN width in
-    # intermediate_size. DeepSeek states its shared expert as a count of experts, not as a width.
+    # gpt-oss keeps the expert FFN width in intermediate_size and has no moe_intermediate_size.
+    # DeepSeek gives its shared expert as a count of experts rather than a width.
     if args.moe_ffn_hidden_size is None:
         args.moe_ffn_hidden_size = args.ffn_hidden_size
     shared_experts = getattr(config, "n_shared_experts", None)
@@ -146,6 +146,8 @@ def pithtrain_parse_args(
     args.hf_checkpoint = str(cfg.training.model)
     args.lr = cfg.training.lr
     args.seed = cfg.training.seed
+    # sglang_engine.py serves in fp16 when this is set. PithTrain trains in bf16 only.
+    args.fp16 = False
     args.distributed_timeout_minutes = round(cfg.distributed.timeout.total_seconds() / 60)
     args.rank, args.world_size = 0, args.actor_num_nodes * args.actor_num_gpus_per_node
 
@@ -160,17 +162,37 @@ def validate_args(args: argparse.Namespace) -> None:
     """
     cfg = args.pithtrain
 
-    if not args.debug_train_only:
+    if args.loss_type not in ("sft_loss", "policy_loss"):
         raise ValueError(
-            "PithRL doesn't support a live rollout loop: projecting weights into the inference "
-            "engines is not implemented. Pass --debug-train-only."
+            f"PithRL doesn't support --loss-type {args.loss_type}: sft_loss and policy_loss are implemented."
         )
-    if args.loss_type != "sft_loss":
-        raise ValueError(f"PithRL doesn't support --loss-type {args.loss_type}: only sft_loss is implemented.")
-    if args.compute_advantages_and_returns:
+    if args.loss_type == "policy_loss" and not args.compute_advantages_and_returns:
         raise ValueError(
-            "PithRL doesn't support advantage/return computation: the SFT objective takes no "
-            "advantages. Pass --disable-compute-advantages-and-returns."
+            "--loss-type policy_loss needs advantages, so it cannot be combined with "
+            "--disable-compute-advantages-and-returns."
+        )
+    if args.advantage_estimator in ("gspo", "cispo"):
+        raise ValueError(
+            f"PithRL doesn't support --advantage-estimator {args.advantage_estimator}: both replace the "
+            f"per-token ratio with one built from whole sequences, which needs the context-parallel "
+            f"all-gather this backend has no context parallelism for."
+        )
+    if args.rollout_top_p != 1.0:
+        raise ValueError(
+            f"PithRL doesn't support --rollout-top-p {args.rollout_top_p}: the log-probs would have to be "
+            f"renormalized over the nucleus, through the keep-mask path of calculate_log_probs_and_entropy."
+        )
+    for name in ("use_tis", "use_opsm", "custom_tis_function_path", "custom_pg_loss_reducer_function_path"):
+        if getattr(args, name):
+            raise ValueError(
+                f"PithRL doesn't support --{name.replace('_', '-')}: the policy objective applies the "
+                f"reducer once and has no second, mask-modified reducer to rebuild."
+            )
+    if args.get_mismatch_metrics:
+        raise ValueError(
+            "PithRL doesn't support --get-mismatch-metrics: on the Megatron backend the flag also turns on "
+            "the TIS machinery. The metric it exists for, train/train_rollout_logprob_abs_diff, is reported "
+            "unconditionally by the PithTrain policy objective whenever SGLang returned log-probs."
         )
 
     if cfg.distributed.context_parallel_size > 1:
@@ -192,16 +214,22 @@ def validate_args(args: argparse.Namespace) -> None:
     if args.use_opd:
         raise ValueError("PithRL doesn't support --use-opd: on-policy distillation needs a teacher policy.")
 
-    if args.colocate:
+    if args.update_weight_mode != "full":
         raise ValueError(
-            "PithRL doesn't support --colocate: sharing GPUs with the SGLang engines needs "
-            "offload and a mesh-aware process-group reload. Run disaggregated, with SGLang on "
-            "the far side of --rollout-external-engine-addrs."
+            f"PithRL doesn't support --update-weight-mode {args.update_weight_mode}: delta sync diffs each "
+            f"sync against a host-local base checkpoint this backend never writes."
         )
-    if args.offload_train:
+    if args.update_weight_transport == "disk":
         raise ValueError(
-            "PithRL doesn't support --offload-train: the FSDP2 shards and the DualPipeV buffers "
-            "have no torch_memory_saver integration, so sleep and wake_up are not implemented."
+            "PithRL doesn't support --update-weight-transport disk: weights reach the engines over CUDA IPC "
+            "only, which needs --colocate."
+        )
+    if not args.debug_train_only and not args.colocate:
+        raise ValueError(
+            "PithRL doesn't support a run without --colocate: a disaggregated sync broadcasts into engines "
+            "over a NCCL group that spans the training job and the engine processes, and this backend "
+            "never builds one. Colocated, the engine shares a GPU with a training rank and reads the "
+            "weights out of its memory over CUDA IPC, which is implemented."
         )
     if args.keep_old_actor:
         raise ValueError(
@@ -214,11 +242,19 @@ def validate_args(args: argparse.Namespace) -> None:
             "layout for the reload path."
         )
 
-    if args.use_routing_replay or args.use_rollout_routing_replay:
+    # --use-rollout-routing-replay implies --use-routing-replay, so the bare flag asks for replay
+    # within training alone: record the routes of one forward and replay them into the next. This
+    # backend runs one forward per micro-batch per step, so there is nothing to replay into.
+    if args.use_routing_replay and not args.use_rollout_routing_replay:
         raise ValueError(
-            "PithRL doesn't support --use-routing-replay / --use-rollout-routing-replay: the "
-            "PithTrain gates expose router_replay for benchmarking only, with no record and "
-            "replay plumbing."
+            "PithRL doesn't support --use-routing-replay on its own: with one forward per micro-batch "
+            "there is no second pass for the recorded routes to make consistent. Use "
+            "--use-rollout-routing-replay, which replays SGLang's routes into the training forward."
+        )
+    if args.use_rollout_routing_replay and args.num_experts is None:
+        raise ValueError(
+            f"--use-rollout-routing-replay needs an MoE model, and no expert count was found in the "
+            f"HuggingFace config at {args.hf_checkpoint}."
         )
 
     if args.enable_mtp_training:
@@ -228,7 +264,10 @@ def validate_args(args: argparse.Namespace) -> None:
             "PithRL doesn't support --recompute-loss-function: the objective runs inside the DualPipeV schedule."
         )
     if args.save_hf is not None:
-        raise ValueError("PithRL doesn't support --save-hf: live HuggingFace weight projection is not implemented.")
+        raise ValueError(
+            "PithRL doesn't support --save-hf: this backend has no HuggingFace writer. Convert the DCP "
+            "checkpoint with PithTrain's dcp2hf converter instead."
+        )
     if args.save_debug_train_data is not None:
         raise ValueError(
             "PithRL doesn't support --save-debug-train-data / --dump-details: "
@@ -271,3 +310,17 @@ def validate_args(args: argparse.Namespace) -> None:
                 "--max-tokens-per-gpu."
             )
         cfg.training.sequence_length = args.max_tokens_per_gpu * cfg.distributed.context_parallel_size
+
+    # Fill the refused fields from the rollout arithmetic here rather than in the actor: wandb.init
+    # reprs the config and raises on a half-built dataclass.
+    cfg.training.micro_batch_size = 1
+    cfg.training.global_batch_size = args.global_batch_size
+    steps_per_rollout = max(1, args.rollout_batch_size * args.n_samples_per_prompt // args.global_batch_size)
+    if args.loss_type == "policy_loss" and steps_per_rollout > 1 and not args.use_rollout_logprobs:
+        raise ValueError(
+            f"PithRL doesn't support {steps_per_rollout} optimizer steps per rollout under --loss-type "
+            f"policy_loss: the old log-probs come from the training forward itself, which matches the "
+            f"old policy only on the first step after a weight sync. Set --global-batch-size to "
+            f"--rollout-batch-size x --n-samples-per-prompt, or pass --use-rollout-logprobs."
+        )
+    cfg.training.max_steps = steps_per_rollout * args.num_rollout

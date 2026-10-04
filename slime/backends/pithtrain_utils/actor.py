@@ -1,14 +1,13 @@
 """
 The PithTrain training actor.
 
-PithTrainRayActor is the PithTrain peer of MegatronTrainRayActor. It implements the five abstract
-methods of TrainRayActor and publishes train_parallel_config, which set_rollout_manager reads.
+PithTrainRayActor is the PithTrain counterpart of MegatronTrainRayActor. It implements the abstract
+methods of TrainRayActor and sets train_parallel_config, which set_rollout_manager reads.
 
-Scope is SFT: --debug-train-only, no SGLang, no Megatron, no weight sync. validate_args has
-already refused everything not implemented.
+It supports synchronous RL and SFT without a reference policy or a critic, and syncs weights into
+colocated SGLang engines over CUDA IPC. validate_args refuses every other configuration.
 
-The whole interface to PithTrain is training.model.step(microbatches, objective). Nothing here
-reaches into the pipeline, and nothing in PithTrain learns what a rollout is.
+The actor drives PithTrain only through training.model.step(microbatches, objective).
 """
 
 import argparse
@@ -16,6 +15,7 @@ import logging
 import os
 from pathlib import Path
 
+import ray
 import torch
 import torch.distributed as dist
 from pithtrain.contexts import distributed, training
@@ -23,49 +23,86 @@ from pithtrain.modules.checkpoint import find_checkpoint, load_checkpoint, save_
 from pithtrain.modules.distributed import setup_device_mesh, setup_torch_runtime
 from pithtrain.modules.logging import setup_logging
 from pithtrain.modules.optimizer import clip_grad_norm
-from pithtrain.modules.training import setup_training
+from pithtrain.modules.training import offload_training_state, reload_training_state, setup_training
 from pithtrain.pipeline import min_chunks
 
 from slime.observability import logging_utils
 from slime.observability.logging_utils import init_tracking
 from slime.observability.metric_utils import compute_rollout_step
 from slime.observability.profile_utils import TrainProfiler
-from slime.observability.timer import Timer, timer
+from slime.observability.timer import Timer, inverse_timer, timer, with_defer
 from slime.ray.train_actor import TrainRayActor
 from slime.utils.data import process_rollout_data
+from slime.utils.distributed_utils import get_gloo_group
 from slime.utils.flops_utils import calculate_fwd_flops
+from slime.utils.memory_utils import clear_memory, print_memory
 from slime.utils.misc import Box
 from slime.utils.types import RolloutBatch
 
 from .data import get_microbatches
-from .loss import make_sft_objective
+from .loss import compute_advantages_and_returns, get_sum_of_sample_mean, make_policy_objective, make_sft_objective
+from .routing_replay import RoutingReplay
+from .update_weight_tensor import UpdateWeightToTensor
 
 logger = logging.getLogger(__name__)
 
 
+# The rollout_data keys train_metric_utils.log_rollout_data skips, and the keys it averages per
+# rollout rather than per token. They match it, so both backends report the same rollout/* metrics.
+_IGNORED_ROLLOUT_KEYS = frozenset(
+    {
+        "tokens",
+        "multimodal_train_inputs",
+        "loss_masks",
+        "sample_indices",
+        "rollout_ids",
+        "rollout_mask_sums",
+        "rollout_top_p_token_ids",
+        "rollout_top_p_token_offsets",
+        "rollout_routed_experts",
+        "global_batch_sizes",
+        "num_microbatches",
+        "micro_batch_indices",
+        "source_names",
+        "local_raw_reward",
+    }
+)
+_PER_ROLLOUT_MEAN_KEYS = frozenset(
+    {
+        "log_probs",
+        "ref_log_probs",
+        "rollout_log_probs",
+        "returns",
+        "advantages",
+        "values",
+        "teacher_log_probs",
+        "opd_reverse_kl",
+    }
+)
+
+
 class PithTrainRayActor(TrainRayActor):
     """
-    A Ray actor owning one PithTrain training rank, one per GPU in the training group.
+    A Ray actor that owns one PithTrain training rank, one per GPU of the training group.
 
-    init builds the model and returns the rollout to resume from, train walks the optimizer steps
-    of one rollout, and save_model writes a DCP checkpoint. update_weights is a no-op under
-    --debug-train-only, and sleep and wake_up refuse.
+    init builds the model and returns the rollout to resume from, train runs the optimizer steps of
+    one rollout, save_model writes a DCP checkpoint, and update_weights syncs the policy into the
+    rollout engines.
     """
 
+    @with_defer(lambda: Timer().start("train_wait"))
     def init(self, args: argparse.Namespace, role: str, with_ref: bool = False, with_opd_teacher: bool = False) -> int:
+        """
+        Build the PithTrain model on this rank and return the rollout to start from.
+        """
         if args.debug_rollout_only:
             self.args = args
             return 0
 
-        # Derived from the rollout geometry rather than read off the config file.
+        # micro_batch_size, global_batch_size and max_steps are set in validate_args.
         self.cfg = args.pithtrain
-        self.cfg.training.micro_batch_size = 1
-        self.cfg.training.global_batch_size = args.global_batch_size
-        steps_per_rollout = max(1, args.rollout_batch_size * args.n_samples_per_prompt // args.global_batch_size)
-        self.cfg.training.max_steps = steps_per_rollout * args.num_rollout
 
-        # Bring up the PithTrain runtime: slime owns the process group, PithTrain the rest. Rank 0
-        # is the (pp, dp, cp) zero rank and the only one with a loss, so wandb attaches there.
+        # slime initializes the process group and PithTrain the rest of the runtime. wandb runs on rank 0.
         super().init(args, role, with_ref, with_opd_teacher)
         if dist.get_rank() == 0:
             init_tracking(args, primary=False, role=role)
@@ -75,71 +112,123 @@ class PithTrainRayActor(TrainRayActor):
         setup_device_mesh(self.cfg.distributed, int(os.environ["LOCAL_RANK"]))
         setup_training(self.cfg)
 
-        # DualPipeV gives every rank two model chunks, as interleaved VPP does, so the VPP fields
-        # express its micro-batch floor: build_dp_schedule rounds each rank's per-step count up to
-        # a multiple of the group size.
+        # DualPipeV places two model chunks on every rank, like interleaved VPP, so the VPP fields
+        # carry its micro-batch granularity. build_dp_schedule rounds each rank's micro-batch count
+        # up to a multiple of min_chunks(pp_size).
         self.train_parallel_config = dict()
         self.train_parallel_config["dp_size"] = distributed.dp_size
         self.train_parallel_config["cp_size"] = distributed.cp_size
         self.train_parallel_config["vpp_size"] = 2
         self.train_parallel_config["microbatch_group_size_per_vp_stage"] = min_chunks(distributed.pp_size)
 
-        # The slime log-prob kernel reduces the softmax over the group it is handed and resolves
-        # None to WORLD. PithTrain never shards the vocabulary, so hand it this rank alone.
+        # PithTrain does not shard the vocabulary, so the log-prob kernel reduces over this rank
+        # alone. Passing None would reduce over WORLD.
         self.vocab_parallel_group = dist.new_group(ranks=[dist.get_rank()], use_local_synchronization=True)
 
-        # The replica group the attention parameters reduce over, so also the group the loss
-        # normalizer sums over. apply_fsdp already built this flattening at hsdp_replica 1.
+        # The dp x cp group the attention parameters reduce over, and the loss normalizer sums over.
         self.data_parallel_group = distributed.attn_mesh["dp", "cp"]._flatten().get_group()
 
-        # save_model stores rollout_id + 1, so this count is already the next index. The weights
-        # resume from it, but slime pins the rollout loop to 0 unless --start-rollout-id is passed.
+        # save_model stores rollout_id + 1, so the latest step is the next rollout to run. slime starts
+        # the rollout loop there unless --start-rollout-id is passed.
         rollout_id = find_checkpoint(Path(args.load)) if args.load is not None else None
         if rollout_id is not None:
             load_checkpoint(Path(args.load), rollout_id)
         start_rollout_id = rollout_id or 0
 
+        # The replay hooks are installed once. Each step refills the routes they read.
+        self.routing_replay = None
+        if args.use_rollout_routing_replay:
+            self.routing_replay = RoutingReplay(args)
+            self.routing_replay.install(training.model)
+
+        # The engine on this rank's GPU reads the weights from this rank's memory over CUDA IPC.
+        self.weight_updater = UpdateWeightToTensor(args)
+
+        clear_memory()
+        if args.offload_train:
+            self.sleep()
+
         self.prof.on_init_end()
         return start_rollout_id
 
+    @timer
     def sleep(self) -> None:
-        raise NotImplementedError(
-            "PithRL cannot offload: the FSDP2 shards and the DualPipeV chunk records have no "
-            "torch_memory_saver integration. validate_args refuses --offload-train."
-        )
+        """
+        Offload the parameters and the optimizer state to the host so SGLang can use the GPU.
 
+        It runs after every phase that uses them, so the cached training activations are freed before
+        the engine resumes its memory.
+        """
+        assert self.args.offload_train
+        clear_memory(clear_host_memory=True)
+        print_memory("before offload model")
+        offload_training_state()
+        print_memory("after offload model")
+
+    @timer
     def wake_up(self) -> None:
-        raise NotImplementedError(
-            "PithRL cannot offload: the FSDP2 shards and the DualPipeV chunk records have no "
-            "torch_memory_saver integration. validate_args refuses --offload-train."
-        )
+        """
+        Reload the parameters and the optimizer state onto the GPU.
+        """
+        assert self.args.offload_train
+        print_memory("before wake_up model")
+        reload_training_state()
+        clear_memory()
+        print_memory("after wake_up model")
 
     @timer
     def save_model(self, rollout_id: int, force_sync: bool = False) -> None:
         """
-        Write a PithTrain DCP checkpoint, stepped by completed rollouts so init resumes from it.
+        Save a DCP checkpoint at step rollout_id + 1, the number of completed rollouts.
 
-        force_sync is a no-op: save_checkpoint is synchronous and collective.
+        force_sync has no effect, since saving is always synchronous.
         """
         if self.args.debug_rollout_only:
             return
+        if self.args.offload_train:
+            self.wake_up()
         save_checkpoint(Path(self.args.save), rollout_id + 1)
+        if self.args.offload_train:
+            self.sleep()
 
     @timer
     def update_weights(self) -> None:
         """
-        A no-op: validate_args allows only --debug-train-only, so the guard below always returns.
+        Sync the current weights into the colocated engines over CUDA IPC.
+
+        The handles point into GPU memory, so an offloaded actor reloads first.
         """
         if self.args.debug_train_only or self.args.debug_rollout_only:
             return
-        raise NotImplementedError(
-            "PithRL cannot push weights into the rollout engines: live HuggingFace weight "
-            "projection is not implemented. validate_args refuses anything but --debug-train-only."
+        if self.args.offload_train:
+            self.wake_up()
+        self._connect_rollout_engines()
+        print_memory("before update_weights")
+        self.weight_updater.update_weights()
+        print_memory("after update_weights")
+        if self.args.offload_train:
+            self.sleep()
+
+    def _connect_rollout_engines(self) -> None:
+        """
+        Connect the weight updater to any engines the rollout manager reports as new.
+
+        Every rank connects, then rank 0 resets the manager's count after a barrier.
+        """
+        engines, _, num_new_engines, gpu_counts, gpu_offsets, _ = ray.get(
+            self.rollout_manager.get_updatable_engines_and_lock.remote()
         )
+        assert engines, "the tensor transport has no engine to hand weights to"
+        if num_new_engines == 0:
+            return
+        self.weight_updater.connect_rollout_engines(engines, gpu_counts, gpu_offsets)
+        dist.barrier(group=get_gloo_group())
+        if dist.get_rank() == 0:
+            ray.get(self.rollout_manager.clear_updatable_num_new_engines.remote())
 
     def _get_rollout_data(self, rollout_data_ref: Box) -> RolloutBatch:
         """
-        Dereference the share of the rollout batch for this DP rank and move it to the device.
+        Load this DP rank's share of the rollout batch and move its tensors to the GPU.
         """
         rollout_data = process_rollout_data(rollout_data_ref, distributed.dp_rank, distributed.dp_size)
         device = distributed.device
@@ -153,31 +242,41 @@ class PithTrainRayActor(TrainRayActor):
             rollout_data["rollout_mask_sums"] = rollout_data["rollout_mask_sums"].to(
                 device=device, dtype=torch.float32, non_blocking=True
             )
+        if "rollout_log_probs" in rollout_data:
+            rollout_data["rollout_log_probs"] = [
+                t.to(device=device, dtype=torch.float32, non_blocking=True) for t in rollout_data["rollout_log_probs"]
+            ]
         return rollout_data
 
     def _log_train_step(
         self,
         train_step: int,
-        objective_outputs: list[torch.Tensor],
+        objective_outputs: list[dict[str, torch.Tensor]],
         normalizer: torch.Tensor,
         gradient_norm: torch.Tensor,
         step_global_batch_size: int,
     ) -> None:
         """
-        Report the same train/* keys the Megatron backend reports, at the same step index.
+        Log the train/* metrics of one optimizer step, as the Megatron backend does.
+
+        The metrics are summed over micro-batches and the dp x cp group, then divided by the loss
+        normalizer. Only pipeline rank 0 holds them.
         """
         if distributed.pp_rank != 0:
             return
 
-        loss = torch.stack(objective_outputs).sum().to(device=distributed.device, dtype=torch.float32)
-        dist.all_reduce(loss, op=dist.ReduceOp.SUM, group=self.data_parallel_group)
-        loss = (loss / normalizer).item()
+        # build_dp_schedule gives every rank at least min_chunks micro-batches.
+        assert objective_outputs, "the rank holding the model outputs produced no objective output"
+        keys = sorted(objective_outputs[0])
+        stacked = torch.stack([torch.stack([out[key] for key in keys]) for out in objective_outputs]).sum(dim=0)
+        stacked = stacked.to(device=distributed.device, dtype=torch.float32)
+        dist.all_reduce(stacked, op=dist.ReduceOp.SUM, group=self.data_parallel_group)
+        stacked = stacked / normalizer
 
         if dist.get_rank(group=self.data_parallel_group) != 0:
             return
 
-        payload = dict()
-        payload["train/loss"] = loss
+        payload = {f"train/{key}": value.item() for key, value in zip(keys, stacked, strict=True)}
         payload["train/grad_norm"] = gradient_norm.item()
         payload["train/global_batch_size"] = step_global_batch_size
         payload["train/step"] = train_step
@@ -195,18 +294,23 @@ class PithTrainRayActor(TrainRayActor):
         step_global_batch_size: int,
     ) -> None:
         """
-        Run one optimizer step over the micro-batches slime assigned this rank for it.
+        Run one optimizer step over the micro-batches slime assigned to this rank.
         """
         args, model = self.args, training.model
 
         model.train()
         microbatches = get_microbatches(args, rollout_data, micro_batch_indices, distributed.device)
-        objective = make_sft_objective(args, self.vocab_parallel_group, distributed.cp_size)
+        if self.routing_replay is not None:
+            self.routing_replay.load(rollout_data, micro_batch_indices, distributed.device)
+        make_objective = make_policy_objective if args.loss_type == "policy_loss" else make_sft_objective
+        objective = make_objective(args, self.vocab_parallel_group, distributed.cp_size)
         objective_outputs = model.step(microbatches, objective)
+        if self.routing_replay is not None:
+            self.routing_replay.assert_all_consumed()
+            self.routing_replay.clear()
 
-        # The objective returns an unnormalized sum, so divide once here, before the clip below
-        # sees the gradients. The reduction runs over dp by cp rather than WORLD, since every
-        # pipeline rank holds the same micro-batches.
+        # The objective returns an unnormalized sum, so the gradients are divided before clipping.
+        # The token count sums over dp x cp, since every pipeline rank holds the same micro-batches.
         if args.calculate_per_token_loss:
             normalizer = sum(mb.objective_inputs.num_loss_tokens() for mb in microbatches)
             normalizer = normalizer.to(device=distributed.device, dtype=torch.float32)
@@ -218,8 +322,8 @@ class PithTrainRayActor(TrainRayActor):
             if parameter.grad is not None:
                 parameter.grad.mul_(1.0 / normalizer)
 
-        # Clip the gradients, then step every optimizer and its scheduler. PithTrain composes
-        # more than one, since Muon and AdamW take different parameter groups.
+        # Clip the gradients, then step each optimizer and its scheduler. PithTrain can hold several
+        # optimizers, such as Muon and AdamW for different parameter groups.
         gradient_norm = clip_grad_norm(model, args.clip_grad, hsdp_replica=self.cfg.distributed.hsdp_replica)
         for optimizer, scheduler in zip(training.optimizers, training.schedulers, strict=True):
             optimizer.step()
@@ -228,9 +332,57 @@ class PithTrainRayActor(TrainRayActor):
 
         self._log_train_step(train_step, objective_outputs, normalizer, gradient_norm, step_global_batch_size)
 
+    def _log_rollout_data(self, rollout_id: int, rollout_data: RolloutBatch) -> None:
+        """
+        Log the rollout/* metrics of one rollout, as train_metric_utils.log_rollout_data does for Megatron.
+
+        Only pipeline rank 0 logs, since only it computes advantages and returns.
+        """
+        if distributed.pp_rank != 0:
+            return
+
+        sum_of_sample_mean = get_sum_of_sample_mean(
+            rollout_data["response_lengths"],
+            rollout_data["loss_masks"],
+            rollout_data.get("rollout_mask_sums"),
+            calculate_per_token_loss=False,
+            cp_size=distributed.cp_size,
+        )
+        num_rollouts = sum(rollout_data["global_batch_sizes"])
+        stats: dict[str, tuple[float, float]] = dict()
+        for key, value in rollout_data.items():
+            if key in _IGNORED_ROLLOUT_KEYS:
+                continue
+            if isinstance(value, (list, tuple)):
+                if isinstance(value[0], torch.Tensor):
+                    tensor = torch.cat(value).float()
+                    if key in _PER_ROLLOUT_MEAN_KEYS:
+                        per_rollout_sum = distributed.cp_size * sum_of_sample_mean(tensor).item()
+                        stat = (per_rollout_sum, num_rollouts / distributed.dp_size)
+                    else:
+                        stat = (tensor.mean().item() * distributed.cp_size * len(value), len(value))
+                else:
+                    stat = (float(sum(value)), len(value))
+            elif isinstance(value, torch.Tensor):
+                stat = (value.float().mean().item(), 1)
+            else:
+                raise ValueError(f"Unsupported type: {type(value)} for key: {key}")
+            stats[key] = stat
+
+        keys = sorted(stats)
+        totals = torch.tensor([stats[key] for key in keys], dtype=torch.float64, device=distributed.device)
+        dist.all_reduce(totals, op=dist.ReduceOp.SUM, group=self.data_parallel_group)
+        if dist.get_rank(group=self.data_parallel_group) != 0:
+            return
+
+        payload = {f"rollout/{key}": (total / count).item() for key, (total, count) in zip(keys, totals, strict=True)}
+        logger.info(f"rollout {rollout_id}: {payload}")
+        payload["rollout/step"] = compute_rollout_step(self.args, rollout_id)
+        logging_utils.log(self.args, payload, step_key="rollout/step")
+
     def _log_perf_data(self, rollout_id: int) -> None:
         """
-        Report the same perf/* keys the Megatron backend reports.
+        Log the perf/* metrics of one rollout, as train_metric_utils.log_perf_data does for Megatron.
         """
         timer_instance = Timer()
         timings = dict(timer_instance.log_dict())
@@ -248,20 +400,33 @@ class PithTrainRayActor(TrainRayActor):
             total_fwd_flops = total_flops / dist.get_world_size() / 1e12
             payload["perf/actor_train_tflops"] = 3 * total_fwd_flops / train_time
             payload["perf/actor_train_tok_per_s"] = sum(timer_instance.seq_lens) / train_time
-        payload["rollout/step"] = compute_rollout_step(self.args, rollout_id)
+
+        # step_time and wait_time_ratio, which log_perf_data also derives.
+        wait, train = payload.get("perf/train_wait_time"), payload.get("perf/train_time")
+        if wait is not None and train is not None and wait + train > 0:
+            payload["perf/step_time"] = wait + train
+            payload["perf/wait_time_ratio"] = wait / (wait + train)
 
         logger.info(f"perf {rollout_id}: {payload}")
+        payload["rollout/step"] = compute_rollout_step(self.args, rollout_id)
         logging_utils.log(self.args, payload, step_key="rollout/step")
 
     def train(self, rollout_id: int, rollout_data_ref: Box, external_data: None = None) -> None:
         """
-        Train on one rollout, walking the optimizer steps build_dp_schedule split it into.
+        Train on one rollout, running the optimizer steps build_dp_schedule split it into.
         """
         if self.args.debug_rollout_only:
             return None
 
+        if self.args.offload_train:
+            self.wake_up()
+
         with timer("data_preprocess"):
             rollout_data = self._get_rollout_data(rollout_data_ref)
+            if self.args.compute_advantages_and_returns:
+                compute_advantages_and_returns(self.args, rollout_data)
+
+        self._log_rollout_data(rollout_id, rollout_data)
 
         num_microbatches = rollout_data["num_microbatches"]
         global_batch_sizes = rollout_data["global_batch_sizes"]
@@ -269,7 +434,7 @@ class PithTrainRayActor(TrainRayActor):
         steps_per_rollout = len(global_batch_sizes)
 
         offset = 0
-        with timer("actor_train"):
+        with inverse_timer("train_wait"), timer("actor_train"), timer("train"):
             for step_id, (step_num_mbs, step_global_batch_size) in enumerate(
                 zip(num_microbatches, global_batch_sizes, strict=True)
             ):
@@ -281,4 +446,8 @@ class PithTrainRayActor(TrainRayActor):
 
         self.prof.step(rollout_id=rollout_id)
         self._log_perf_data(rollout_id)
+
+        if self.args.offload_train:
+            del rollout_data
+            self.sleep()
         return None

@@ -4,6 +4,7 @@ import logging
 import multiprocessing
 import os
 import time
+from typing import Any
 
 import requests
 from sglang.srt.server_args import ServerArgs
@@ -17,6 +18,21 @@ from slime.utils import accelerator
 from slime.utils.http_utils import get_host_info
 
 logger = logging.getLogger(__name__)
+
+
+def server_arg_fields() -> tuple[Any, ...]:
+    """
+    Return the declared fields of SGLang's ServerArgs.
+
+    ServerArgs is a dataclass in SGLang 0.5.15 and earlier, and a msgspec Struct from 0.5.18 on.
+    SGLang 0.5.18+ provides record_fields, which handles both; older versions fall back to
+    dataclasses.fields.
+    """
+    try:
+        from sglang.srt.arg_groups.arg_utils import record_fields
+    except ImportError:
+        return dataclasses.fields(ServerArgs)
+    return record_fields(ServerArgs)
 
 
 def get_base_gpu_id(args, rank):
@@ -598,10 +614,10 @@ def _compute_server_args(
         kwargs["dtype"] = "float16"
     external_engine_need_check_fields = [k for k in kwargs.keys() if k not in _EXTERNAL_ENGINE_SKIP_CHECK_FIELDS]
 
-    server_arg_fields = dataclasses.fields(ServerArgs)
-    server_arg_field_names = {attr.name for attr in server_arg_fields}
+    fields = server_arg_fields()
+    server_arg_field_names = {attr.name for attr in fields}
     unused_keys = set(kwargs.keys())
-    for attr in server_arg_fields:
+    for attr in fields:
         if worker_type == "decode" and attr.name == "enable_hierarchical_cache":
             continue
         if hasattr(args, f"sglang_{attr.name}") and attr.name not in kwargs:
