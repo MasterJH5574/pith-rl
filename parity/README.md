@@ -139,8 +139,8 @@ dapo-math prompts are 153 tokens at the mean (p50 140, p90 212, max 1547) agains
 to 8192, so the prompt is under two percent of a sequence and the packing arithmetic is set by the
 response length alone.
 
-One optimizer step per rollout is not a throughput choice. With `--kl-coef 0`, no critic and no
-`--keep-old-actor`, a single step per rollout makes the importance ratio identically 1, which is
+One optimizer step per rollout is not a throughput choice. With `--kl-coef 0` and no critic,
+a single step per rollout makes the importance ratio identically 1, which is
 what lets both backends skip the forward-only log-probability pass. Raising the step count changes
 the objective, not just the schedule.
 

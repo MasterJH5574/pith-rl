@@ -130,6 +130,8 @@ def retained_rollout_configuration(args):
         "master_port",
         "megatron_config",
         "megatron_config_path",
+        "pithtrain_config",
+        "pithtrain",
         "rollout_health_check_interval",
         "rollout_health_check_timeout",
         "rollout_health_check_first_wait",

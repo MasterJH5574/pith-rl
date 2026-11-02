@@ -19,6 +19,7 @@ from collections.abc import Callable
 from transformers import AutoConfig, PretrainedConfig
 
 from slime.utils.misc import load_function
+from slime.utils.ppo_utils import get_pg_loss_type
 
 __all__ = ["pithtrain_parse_args", "validate_args"]
 
@@ -231,10 +232,15 @@ def validate_args(args: argparse.Namespace) -> None:
             "never builds one. Colocated, the engine shares a GPU with a training rank and reads the "
             "weights out of its memory over CUDA IPC, which is implemented."
         )
-    if args.keep_old_actor:
+    if args.rollout_data_transport == "straw":
         raise ValueError(
-            "PithRL doesn't support --keep-old-actor: the backend holds one set of weights; "
-            "there is no weight backuper."
+            "PithRL doesn't support --rollout-data-transport straw: its checkpoint commit expects "
+            "Megatron iter_* directories under --save, and the DCP checkpoint has none."
+        )
+    if get_pg_loss_type(args) == "reinforce":
+        raise ValueError(
+            "PithRL doesn't support --pg-loss-type reinforce / --use-score-centering: the policy "
+            "objective implements the clipped PPO ratio only."
         )
     if args.release_train:
         raise ValueError(

@@ -12,6 +12,7 @@ pylatexenc
 pyyaml
 ray[default]
 safetensors
+straw-queue
 tensorboard
 transformers
 wandb

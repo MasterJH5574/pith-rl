@@ -165,7 +165,7 @@ def make_policy_objective(args: argparse.Namespace, vocab_parallel_group: Proces
     Build the closure DualPipeV.step invokes once per micro-batch for a policy gradient.
 
     The importance ratio needs log-probs from the policy that generated the rollout. This backend
-    runs one optimizer step per rollout with no --keep-old-actor, so at the moment the objective
+    runs one optimizer step per rollout, so at the moment the objective
     sees a micro-batch the training policy *is* that policy and the detached current log-probs are
     the old ones exactly, which is why there is no separate forward-only log-probability pass here.
     That equality is a property of the schedule, not of the objective: async rollouts break it, and
