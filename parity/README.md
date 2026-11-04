@@ -3,7 +3,8 @@
 A matched pair of launch scripts that run one training job twice, once on each value of `--train-backend`, so their training curves can be compared directly. slime's reference backend is Megatron; PithTrain is the second one, added in [#1](https://github.com/mlc-ai/pith-rl/pull/1). The pair lives in the tree because RL is hard to get right, and a backend that already agrees with the reference on SFT is a much smaller thing to debug when it later disagrees on a policy loss.
 
 There are two pairs. The SFT pair is the one described below and is the one with results; the RL
-pair reuses every convention it established and has its own section at the end.
+pair reuses every convention it established and has its own section at the end. Asynchronous RL, on
+both backends, is in [ASYNC.md](ASYNC.md).
 
 | | |
 | :--- | :--- |
@@ -252,8 +253,8 @@ is what `--input-key prompt --label-key label --apply-chat-template` reads.
 Both arms pass `--update-weight-transport nccl`, which under `--colocate` means CUDA IPC: the
 engine sharing a GPU with a training rank is handed a handle into that rank's memory and copies
 the new weights out of it, with no filesystem and no network in between. This is slime's default
-transport, and the PithTrain backend refuses `--update-weight-transport disk` and runs without
-`--colocate`.
+transport. The PithTrain backend refuses `--update-weight-transport disk`; without `--colocate` it
+broadcasts over NCCL instead, which is how the asynchronous pair in [ASYNC.md](ASYNC.md) runs.
 
 On the PithTrain side the transport is
 [`update_weight_tensor.py`](../slime/backends/pithtrain_utils/update_weight_tensor.py). PithTrain's
