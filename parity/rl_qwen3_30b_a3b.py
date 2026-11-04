@@ -1,7 +1,9 @@
 """
-Qwen3-30B-A3B-Base GRPO on two nodes of eight H200s, at PP=2 and EP=8.
+Qwen3-30B-A3B-Base GRPO at PP=2: EP=8 on two nodes of eight H200s, EP=4 on one.
 
-Named to --pithtrain-config as parity.rl_qwen3_30b_a3b.cfg. The Megatron arm must be given the
+Named to --pithtrain-config as parity.rl_qwen3_30b_a3b.cfg to train on two nodes and as
+parity.rl_qwen3_30b_a3b.one_node_cfg to train on the 8 GPUs of one node, colocated with the engines
+or, in the asynchronous arm, next to an engine node. The Megatron arm must be given the
 same lr, schedule and weight decay as flags; see parity/README.md.
 
 sequence_length bounds one packed micro-batch, and --max-tokens-per-gpu does not by itself
@@ -37,15 +39,21 @@ def make_adamw_optimizer(cfg: TrainingCfg, *, weight_decay: float) -> tuple[Opti
     return (AdamW(groups, lr=cfg.lr),)
 
 
-cfg = PithTrainActorCfg()
+def make_cfg(expert_parallel_size: int) -> PithTrainActorCfg:
+    """
+    The RL config at PP=2 and the given expert parallelism, which the training GPU count bounds.
+    """
+    cfg = PithTrainActorCfg()
+    cfg.distributed.pipeline_parallel_size = 2
+    cfg.distributed.expert_parallel_size = expert_parallel_size
+    training = cfg.training
+    training.model = Path("workspace/checkpoints/qwen3-30b-a3b-base/hf-import")
+    training.optimizer = partial(make_adamw_optimizer, weight_decay=0.1)
+    training.scheduler = make_constant_scheduler
+    training.lr = 1.0e-6
+    training.sequence_length = 8704
+    return cfg
 
-distributed = cfg.distributed
-distributed.pipeline_parallel_size = 2
-distributed.expert_parallel_size = 8
 
-training = cfg.training
-training.model = Path("workspace/checkpoints/qwen3-30b-a3b-base/hf-import")
-training.optimizer = partial(make_adamw_optimizer, weight_decay=0.1)
-training.scheduler = make_constant_scheduler
-training.lr = 1.0e-6
-training.sequence_length = 8704
+cfg = make_cfg(expert_parallel_size=8)
+one_node_cfg = make_cfg(expert_parallel_size=4)

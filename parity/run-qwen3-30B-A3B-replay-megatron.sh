@@ -98,7 +98,8 @@ for cfg in RL_CONFIG SGLANG_CONFIG WANDB_CONFIG INFRA_CONFIG OPTIM_CONFIG; do
     done
 done
 
-RUNTIME_ENV_JSON="{\"env_vars\": {\"PYTHONPATH\": \"$PWD:${MEGATRON_LM_DIR:-/root/Megatron-LM}\", \"WANDB_RUN_ID\": \"replay-megatron\", \"WANDB_RESUME\": \"allow\"}}"
+# EXTRA_PYTHONPATH adds packages the image lacks, such as straw-queue, which slime v0.4.0 imports.
+RUNTIME_ENV_JSON="{\"env_vars\": {\"PYTHONPATH\": \"$PWD:${MEGATRON_LM_DIR:-/root/Megatron-LM}${EXTRA_PYTHONPATH:+:$EXTRA_PYTHONPATH}\", \"WANDB_RUN_ID\": \"replay-megatron\", \"WANDB_RESUME\": \"allow\"}}"
 
 export no_proxy="127.0.0.1,${MASTER_ADDR}"
 ray start --head --node-ip-address "$MASTER_ADDR" --num-gpus 8 --disable-usage-stats --dashboard-host=0.0.0.0 --dashboard-port=8265
