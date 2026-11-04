@@ -43,6 +43,7 @@ from slime.utils.types import RolloutBatch
 
 from .data import get_microbatches
 from .loss import compute_advantages_and_returns, get_sum_of_sample_mean, make_policy_objective, make_sft_objective
+from .checkpoint_validation import validate_start_id
 from .routing_replay import RoutingReplay
 from .update_weight_distributed import UpdateWeightFromDistributed
 from .update_weight_tensor import UpdateWeightToTensor
@@ -142,6 +143,7 @@ class PithTrainRayActor(TrainRayActor):
         if rollout_id is not None:
             load_checkpoint(Path(args.load), rollout_id)
         start_rollout_id = rollout_id or 0
+        validate_start_id(args, start_rollout_id)
 
         # The replay hooks are installed once. Each step refills the routes they read.
         self.routing_replay = None
@@ -149,7 +151,9 @@ class PithTrainRayActor(TrainRayActor):
             self.routing_replay = RoutingReplay(args)
             self.routing_replay.install(training.model)
 
-        if not hasattr(args, "update_weight_start_version"):
+        # Fresh serving registration supplies zero before any publication. Seed
+        # it from the learner checkpoint; retain an already published version.
+        if not getattr(args, "update_weight_start_version", 0):
             args.update_weight_start_version = (
                 args.start_rollout_id if args.start_rollout_id is not None else start_rollout_id
             )

@@ -15,9 +15,19 @@ Parts 2 and 3 import PithTrain and are skipped without it.
 
 from __future__ import annotations
 
+import __future__
 import argparse
+import ast
+import copy
 import socket
-from types import SimpleNamespace
+import sys
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest import mock
+
+NUM_GPUS = 0
 
 import pytest
 import torch
@@ -186,7 +196,7 @@ def test_policy_objective_uses_behavior_log_probs(single_rank_group):
             for s, n in spans
         ]
     ).detach()
-    behavior = log_probs + torch.tensor([0.05, -0.4, 0.3, 0.0, 0.5, -0.1, -0.3])
+    behavior = (log_probs + torch.tensor([0.05, -0.4, 0.3, 0.0, 0.5, -0.1, -0.3])).requires_grad_()
 
     inputs = ObjectiveInputs(
         targets=targets,
@@ -214,7 +224,12 @@ def test_policy_objective_uses_behavior_log_probs(single_rank_group):
     assert metrics["pg_clipfrac"] > 0
     loss.backward()
     assert logits.grad.abs().sum() > 0
+    assert behavior.grad is None
 
+    for malformed in (behavior[:1], behavior[:, None], behavior.detach() * float("nan"),
+                      behavior.detach() * float("inf")):
+        with pytest.raises(ValueError, match="behavior log-probs"):
+            objective((logits,), replace(inputs, rollout_log_probs=malformed))
     args.use_rollout_logprobs = False
     loss_on_policy, _ = make_policy_objective(args, single_rank_group, cp_size=1)((logits,), inputs)
     ones = torch.ones_like(log_probs)
@@ -328,3 +343,132 @@ def test_send_bucket_announces_then_broadcasts_from_rank0():
         assert kwargs["shapes"] == [t.shape for _, t in named]
         assert kwargs["group_name"] == "g" and kwargs["weight_version"] == "5"
     assert results["receiver"][0] == [t.float().tolist() for _, t in named]
+
+
+class ResumeGuardsTest(unittest.TestCase):
+    def test_publication_seed_through_startup(self):
+        # Execute the production methods without importing Ray/PithTrain/CUDA.
+        # Only infrastructure is mocked; attachment and learner version selection
+        # remain in the executed code, so an injected zero cannot hide this bug.
+        root = Path(__file__).resolve().parents[1]
+
+        def methods(path, class_name, names, namespace, base=object):
+            tree = ast.parse((root / path).read_text())
+            cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == class_name)
+            cls.bases = [ast.Name(id="Base", ctx=ast.Load())]
+            cls.decorator_list = []
+            cls.body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in names]
+            for method in cls.body:
+                method.decorator_list = []
+            namespace["Base"] = base
+            exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])),
+                         str(root / path), "exec", flags=__future__.annotations.compiler_flag), namespace)
+            return namespace[class_name]
+
+        resume_cls = methods("slime/ray/training_recovery.py", "TrainingResume", {"apply"},
+                             {"copy": copy})
+
+        def resume_plan(plan, checkpoint, version, reused):
+            resume = resume_cls()
+            resume.checkpoint, resume.weight_version = checkpoint, version
+            return resume
+
+        recovery = ModuleType("slime.ray.training_recovery")
+        recovery.TrainingResume = resume_plan
+        queue = ModuleType("slime.data.queue_data_source")
+        queue.QueueDataSource = type("QueueDataSource", (), {})
+        manager_cls = methods("slime/ray/rollout.py", "RolloutManager",
+                              {"attach_training", "register_training_actors"},
+                              {"ray": SimpleNamespace(get=lambda value: value)})
+
+        class BaseActor:
+            def init(self, args, *unused):
+                self.args = args
+
+        from slime.backends.pithtrain_utils.checkpoint_validation import validate_start_id
+
+        runtime = {name: mock.MagicMock() for name in (
+            "dist", "distributed", "init_tracking", "TrainProfiler", "setup_logging",
+            "setup_torch_runtime", "setup_device_mesh", "setup_training", "min_chunks",
+            "load_checkpoint", "clear_memory",
+        )}
+        runtime.update(Path=Path, os=SimpleNamespace(environ={"LOCAL_RANK": "0"}),
+                       validate_start_id=validate_start_id)
+        # Capture the seed as the real updater constructors do.
+        for name in ("UpdateWeightToTensor", "UpdateWeightFromDistributed"):
+            runtime[name] = lambda args: SimpleNamespace(weight_version=args.update_weight_start_version)
+        actor_cls = methods("slime/backends/pithtrain_utils/actor.py", "PithTrainRayActor",
+                            {"init"}, runtime, BaseActor)
+
+        for colocate in (False, True):
+            # Retained versions below and above the learner step stay authoritative.
+            for step, reused, serving_version, expected in (
+                (None, False, 0, 0), (0, False, 0, 0), (3, False, 0, 3),
+                (3, True, 2, 2), (3, True, 9, 9),
+            ):
+                with self.subTest(step=step, reused=reused, version=serving_version, colocate=colocate):
+                    args = SimpleNamespace(
+                        load="checkpoint", start_rollout_id=None, debug_rollout_only=False,
+                        pithtrain=SimpleNamespace(distributed=None), use_rollout_routing_replay=False,
+                        colocate=colocate, offload_train=False,
+                    )
+                    manager = manager_cls()
+                    manager.pause_rollout_admission = lambda: False
+                    manager._recovery_admission_was_paused = None
+                    manager.recovery = None
+                    manager.serving = mock.Mock()
+                    manager.serving.get_weight_version.remote.return_value = serving_version
+                    manager.batch_builder = SimpleNamespace()
+                    deployment = SimpleNamespace(placements={"rollout": None}, servers=[],
+                                                 reused=reused, restore_plan=None, engine_lock=None)
+                    with mock.patch.dict(sys.modules, {
+                        "slime.data.queue_data_source": queue, "slime.ray.training_recovery": recovery,
+                    }):
+                        args = manager.attach_training(args, deployment).apply(args)
+                        configuration = manager.register_training_actors("actor", [], args)
+                    vars(args).update(configuration)
+                    self.assertEqual(args.update_weight_start_version, serving_version if reused else 0)
+                    runtime["find_checkpoint"] = lambda path: step
+                    actor = actor_cls()
+                    self.assertEqual(actor.init(args, "actor"), step or 0)
+                    self.assertEqual(actor.weight_updater.weight_version, expected)
+                    self.assertEqual(actor.args.update_weight_start_version, expected)
+                    if step is not None:
+                        runtime["load_checkpoint"].assert_called_with(Path("checkpoint"), step)
+
+    def test_start_and_cursor_guards(self):
+        from types import SimpleNamespace
+        from slime.backends.pithtrain_utils.checkpoint_validation import (
+            requires_async_cursor, validate_async_cursor, validate_start_id,
+        )
+
+        args = SimpleNamespace(
+            train_backend="pithtrain", loss_type="policy_loss", start_rollout_id=None,
+            rollout_function_path="slime.rollout.fully_async_rollout.generate_rollout_fully_async",
+            data_source_path="slime.data.data_source.RolloutDataSourceWithBuffer",
+        )
+        self.assertTrue(requires_async_cursor(args))
+        validate_start_id(args, 0)  # imported step zero
+        args.start_rollout_id = 3
+        validate_start_id(args, 3)
+        with self.assertRaisesRegex(ValueError, "learner step"):
+            validate_start_id(args, 2)
+        state = dict(sample_offset=7, epoch_id=0, sample_index=14, sample_group_index=7,
+                     consumers={"fully_async": {"ready": []}})
+        validate_async_cursor(state)  # prefetched cursor need not equal learner step
+        for key in state:
+            invalid = dict(state)
+            del invalid[key]
+            with self.assertRaises(ValueError):
+                validate_async_cursor(invalid)
+        for field, value in (("loss_type", "sft_loss"), ("debug_train_only", True),
+                             ("debug_rollout_only", True), ("load_debug_rollout_data", "dump"),
+                             ("data_source_path", "custom.Source")):
+            changed = SimpleNamespace(**vars(args))
+            setattr(changed, field, value)
+            self.assertFalse(requires_async_cursor(changed))
+            validate_start_id(changed, 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__]))

@@ -199,7 +199,11 @@ def make_policy_objective(args: argparse.Namespace, vocab_parallel_group: Proces
 
         if args.use_rollout_logprobs:
             assert rollout_log_probs is not None, "--use-rollout-logprobs needs SGLang's log-probs on the rollout"
-            old_log_probs = rollout_log_probs.to(dtype=log_probs.dtype)
+            if rollout_log_probs.shape != log_probs.shape:
+                raise ValueError("Stored behavior log-probs must match response log-prob shape")
+            if not torch.isfinite(rollout_log_probs).all():
+                raise ValueError("Stored behavior log-probs must be finite")
+            old_log_probs = rollout_log_probs.detach().to(dtype=log_probs.dtype)
         else:
             old_log_probs = log_probs.detach()
         ppo_kl = old_log_probs - log_probs

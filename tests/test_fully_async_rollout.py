@@ -292,5 +292,47 @@ def test_local_worker_lifecycle_is_scoped_to_source(monkeypatch, transport):
     assert all(not worker.worker_thread.is_alive() for worker in workers)
 
 
+@pytest.mark.parametrize("rollout_id", [0, 2])
+def test_pithtrain_continuous_resume_requires_cursor(tmp_path, rollout_id):
+    from slime.data.data_source import RolloutDataSourceWithBuffer
+
+    source = object.__new__(RolloutDataSourceWithBuffer)
+    source.args = SimpleNamespace(
+        load=str(tmp_path), train_backend="pithtrain", loss_type="policy_loss",
+        rollout_function_path="slime.rollout.fully_async_rollout.generate_rollout_fully_async",
+        data_source_path="slime.data.data_source.RolloutDataSourceWithBuffer",
+    )
+    # Imported learner step zero has no previous rollout cursor.
+    source.load(-1)
+    with pytest.raises(FileNotFoundError, match="saved data cursor"):
+        source.load(rollout_id)
+    source.args.data_source_path = "custom.Source"
+    source.load(rollout_id)
+
+
+def test_pithtrain_continuous_resume_loads_ready_data(tmp_path):
+    import torch
+    from slime.data.data_source import RolloutDataSourceWithBuffer
+
+    source = object.__new__(RolloutDataSourceWithBuffer)
+    source.args = SimpleNamespace(
+        load=str(tmp_path), train_backend="pithtrain", loss_type="policy_loss", rollout_shuffle=False,
+        rollout_function_path="slime.rollout.fully_async_rollout.generate_rollout_fully_async",
+        data_source_path="slime.data.data_source.RolloutDataSourceWithBuffer",
+    )
+    path = tmp_path / "rollout/global_dataset_state_dict_2.pt"
+    path.parent.mkdir()
+    state = dict(sample_offset=8, epoch_id=0, sample_index=8, sample_group_index=8)
+    torch.save(state, path)
+    with pytest.raises(ValueError, match="ready queue"):
+        source.load(2)
+    state["consumers"] = {"fully_async": {"ready": [(7, _make_group(7))]}}
+    torch.save(state, path)
+    source.load(2)
+    assert source.sample_index == 8  # Prefetched cursor is allowed ahead of learner.
+    saved = source._restored_consumers["fully_async"]["ready"][0][1][0]
+    assert saved.index == 7 and saved.prompt == "p7"
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
