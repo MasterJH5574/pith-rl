@@ -31,6 +31,7 @@ if [ "$ASYNC" = 1 ]; then
     TRAIN_NODES=1
     RUN=qwen3-math-async-pithtrain
 fi
+RUN=${RUN_NAME:-$RUN}
 PITHTRAIN_CFG=parity.rl_qwen3_30b_a3b.cfg
 if [ "$TRAIN_NODES" = 1 ]; then PITHTRAIN_CFG=parity.rl_qwen3_30b_a3b.one_node_cfg; fi
 
@@ -58,7 +59,7 @@ RL_CONFIG[kl-coef]=0.0
 RL_CONFIG[entropy-coef]=0.0
 RL_CONFIG[eps-clip]=0.2
 RL_CONFIG[use-dynamic-batch-size]=true
-RL_CONFIG[max-tokens-per-gpu]=8192
+RL_CONFIG[max-tokens-per-gpu]=$((4096 * TRAIN_NODES))
 RL_CONFIG[log-probs-chunk-size]=1024
 RL_CONFIG[balance-data]=true
 RL_CONFIG[clip-grad]=1.0

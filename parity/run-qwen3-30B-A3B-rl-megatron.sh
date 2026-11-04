@@ -32,6 +32,7 @@ if [ "$ASYNC" = 1 ]; then
     TRAIN_NODES=1
     RUN=qwen3-math-async-megatron
 fi
+RUN=${RUN_NAME:-$RUN}
 
 declare -A RL_CONFIG
 RL_CONFIG[prompt-data]=$WORKSPACE/datasets/dapo-math-17k.jsonl
@@ -54,7 +55,7 @@ RL_CONFIG[kl-coef]=0.0
 RL_CONFIG[entropy-coef]=0.0
 RL_CONFIG[eps-clip]=0.2
 RL_CONFIG[use-dynamic-batch-size]=true
-RL_CONFIG[max-tokens-per-gpu]=8192
+RL_CONFIG[max-tokens-per-gpu]=$((4096 * TRAIN_NODES))
 RL_CONFIG[log-probs-chunk-size]=1024
 RL_CONFIG[balance-data]=true
 RL_CONFIG[clip-grad]=1.0
@@ -119,6 +120,8 @@ if [ "$TRAIN_NODES" = 2 ] || [ "$ASYNC" = 1 ]; then INFRA_CONFIG[no-offload-trai
 INFRA_CONFIG[attention-dropout]=0.0
 INFRA_CONFIG[hidden-dropout]=0.0
 INFRA_CONFIG[accumulate-allreduce-grads-in-fp32]=true
+# Overlap the data-parallel gradient reduce with the backward pass (math-neutral).
+INFRA_CONFIG[overlap-grad-reduce]=true
 INFRA_CONFIG[attention-softmax-in-fp32]=true
 INFRA_CONFIG[attention-backend]=flash
 
