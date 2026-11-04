@@ -159,6 +159,7 @@ def _patch_streaming(monkeypatch, state, stream):
     monkeypatch.setattr(sglang_rollout, "load_function", lambda _path: streaming.generate_streaming)
     monkeypatch.setattr(streaming, "_prepare_prompt_ids", lambda *_args: [1, 2])
     monkeypatch.setattr(streaming.http_utils, "_http_client", SimpleNamespace(stream=stream))
+    monkeypatch.setattr(streaming.http_utils, "_loop_clients", {})
     monkeypatch.setattr(
         streaming,
         "trace_span",

@@ -115,8 +115,7 @@ async def generate_streaming(args: Namespace, sample: Sample, sampling_params: d
         output_mode="incremental" if args.sglang_incremental_streaming_output else "cumulative"
     )
 
-    client = http_utils._http_client
-    assert client is not None, "http client not initialized; call init_http_client first"
+    client = http_utils._client()
 
     try:
         with trace_span(

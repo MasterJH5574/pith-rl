@@ -14,7 +14,9 @@ which spans nodes and runs for all stage positions in parallel, then a broadcast
 group over NVLink. Parameter owners are found by gathering parameter names, because experts are
 duplicated across the expert data-parallel dimension.
 
-Only colocated engines are supported. Engines on other GPUs would require a NCCL broadcast.
+This module serves colocated engines. Engines on their own GPUs are served by
+update_weight_distributed.py, which reuses the plan and the replication and replaces the CUDA IPC
+hand-off with a NCCL broadcast from rank 0.
 """
 
 import argparse
@@ -338,7 +340,7 @@ class UpdateWeightToTensor:
         parameters, the stages without the embedding or the output head, stop taking parameters and
         keep sending.
         """
-        assert self._engine is not None, "connect_rollout_engines has not run"
+        assert self._engines, "connect_rollout_engines has not run"
         self.weight_version += 1
 
         if self._plan is None:
@@ -351,8 +353,7 @@ class UpdateWeightToTensor:
         plan = self._plan
 
         if dist.get_rank() == 0:
-            ray.get([engine.pause_generation.remote() for engine in self._engines])
-            ray.get([engine.flush_cache.remote() for engine in self._engines])
+            self._pause_engines()
         dist.barrier(group=get_gloo_group())
 
         held: dict[str, torch.Tensor] = {}
@@ -375,7 +376,17 @@ class UpdateWeightToTensor:
         if dist.get_rank() == 0:
             ray.get([engine.continue_generation.remote() for engine in self._engines])
         dist.barrier(group=get_gloo_group())
-        logger.info(f"handed weights v{self.weight_version} to the colocated engines")
+        logger.info(f"handed weights v{self.weight_version} to the rollout engines")
+
+    def _pause_engines(self) -> None:
+        """
+        Stop generation before the weights change. Called on rank 0 only.
+
+        Colocated engines release their memory between rollouts, so nothing is in flight here: abort
+        and flush, as every sync has done since the transport was added.
+        """
+        ray.get([engine.pause_generation.remote() for engine in self._engines])
+        ray.get([engine.flush_cache.remote() for engine in self._engines])
 
     @contextmanager
     def _exportable_allocations(self) -> Iterator[None]:
@@ -386,29 +397,27 @@ class UpdateWeightToTensor:
         allocations use cuMemCreate, which cudaIpcGetMemHandle rejects with a generic "invalid
         argument" error. Inside this scope the hook is disabled, so allocations come from ordinary
         cudaMalloc memory in a separate pool. Megatron's colocated transport does the same.
+        torch_memory_saver is imported here because only --offload-train needs it.
         """
         if not self.args.offload_train:
             yield
             return
 
-        # Imported here because torch_memory_saver is needed only with --offload-train.
         from torch_memory_saver import torch_memory_saver
 
         with torch_memory_saver.disable():
             yield
 
-    def _send(
+    def _replicate_bucket(
         self,
         bucket: Sequence[_Parameter],
         held: dict[str, torch.Tensor],
         stage_group: dist.ProcessGroup,
-    ) -> None:
+    ) -> list[tuple[str, torch.Tensor]]:
         """
-        Replicate one bucket to every rank, then hand it to this rank's engine.
+        Replicate one bucket to every rank and return it as (name, tensor) pairs in bucket order.
 
         Each tensor is broadcast within its owner's pipeline group, then within the stage group.
-        Each gather group then collects its serialized buckets on its first rank, which passes
-        them to the engine.
         """
         rank = dist.get_rank()
         named_tensors: list[tuple[str, torch.Tensor]] = [
@@ -440,7 +449,22 @@ class UpdateWeightToTensor:
         ]
         for handle in handles:
             handle.wait()
+        return named_tensors
 
+    def _send(
+        self,
+        bucket: Sequence[_Parameter],
+        held: dict[str, torch.Tensor],
+        stage_group: dist.ProcessGroup,
+    ) -> None:
+        """
+        Replicate one bucket to every rank, then hand it to the engine of this rank.
+
+        Each gather group collects its serialized buckets on its first rank, which passes them to
+        the engine.
+        """
+        rank = dist.get_rank()
+        named_tensors = self._replicate_bucket(bucket, held, stage_group)
         flattened = FlattenedTensorBucket(named_tensors=named_tensors)
         payload = {"flattened_tensor": flattened.get_flattened_tensor(), "metadata": flattened.get_metadata()}
         serialized = MultiprocessingSerializer.serialize(payload, output_str=True)

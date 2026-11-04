@@ -4,8 +4,9 @@ The PithTrain training actor.
 PithTrainRayActor is the PithTrain counterpart of MegatronTrainRayActor. It implements the abstract
 methods of TrainRayActor and sets train_parallel_config, which set_rollout_manager reads.
 
-It supports synchronous RL and SFT without a reference policy or a critic, and syncs weights into
-colocated SGLang engines over CUDA IPC. validate_args refuses every other configuration.
+It supports RL and SFT without a reference policy or a critic. It syncs weights into colocated
+SGLang engines over CUDA IPC, or, when the engines have GPUs of their own as in asynchronous RL,
+broadcasts them over NCCL from rank 0. validate_args refuses every other configuration.
 
 The actor drives PithTrain only through training.model.step(microbatches, objective).
 """
@@ -19,6 +20,7 @@ import ray
 import torch
 import torch.distributed as dist
 from pithtrain.contexts import distributed, training
+from pithtrain.kernels import tune_kernels
 from pithtrain.modules.checkpoint import find_checkpoint, load_checkpoint, save_checkpoint
 from pithtrain.modules.distributed import setup_device_mesh, setup_torch_runtime
 from pithtrain.modules.logging import setup_logging
@@ -42,6 +44,7 @@ from slime.utils.types import RolloutBatch
 from .data import get_microbatches
 from .loss import compute_advantages_and_returns, get_sum_of_sample_mean, make_policy_objective, make_sft_objective
 from .routing_replay import RoutingReplay
+from .update_weight_distributed import UpdateWeightFromDistributed
 from .update_weight_tensor import UpdateWeightToTensor
 
 logger = logging.getLogger(__name__)
@@ -94,6 +97,10 @@ class PithTrainRayActor(TrainRayActor):
     def init(self, args: argparse.Namespace, role: str, with_ref: bool = False, with_opd_teacher: bool = False) -> int:
         """
         Build the PithTrain model on this rank and return the rollout to start from.
+
+        Published weight versions count from the start rollout, as on the Megatron actor, so the
+        versions SGLang stamps on samples stay comparable across resumes. Colocated engines read the
+        weights over CUDA IPC; engines on GPUs of their own receive a NCCL broadcast from rank 0.
         """
         if args.debug_rollout_only:
             self.args = args
@@ -107,6 +114,7 @@ class PithTrainRayActor(TrainRayActor):
         if dist.get_rank() == 0:
             init_tracking(args, primary=False, role=role)
         self.prof = TrainProfiler(args)
+        self._kernels_tuned = False
         setup_logging(self.cfg)
         setup_torch_runtime()
         setup_device_mesh(self.cfg.distributed, int(os.environ["LOCAL_RANK"]))
@@ -141,8 +149,11 @@ class PithTrainRayActor(TrainRayActor):
             self.routing_replay = RoutingReplay(args)
             self.routing_replay.install(training.model)
 
-        # The engine on this rank's GPU reads the weights from this rank's memory over CUDA IPC.
-        self.weight_updater = UpdateWeightToTensor(args)
+        if not hasattr(args, "update_weight_start_version"):
+            args.update_weight_start_version = (
+                args.start_rollout_id if args.start_rollout_id is not None else start_rollout_id
+            )
+        self.weight_updater = UpdateWeightToTensor(args) if args.colocate else UpdateWeightFromDistributed(args)
 
         clear_memory()
         if args.offload_train:
@@ -194,9 +205,9 @@ class PithTrainRayActor(TrainRayActor):
     @timer
     def update_weights(self) -> None:
         """
-        Sync the current weights into the colocated engines over CUDA IPC.
+        Sync the current weights into the rollout engines, over CUDA IPC or NCCL.
 
-        The handles point into GPU memory, so an offloaded actor reloads first.
+        Both transports read the weights from GPU memory, so an offloaded actor reloads first.
         """
         if self.args.debug_train_only or self.args.debug_rollout_only:
             return
@@ -420,6 +431,10 @@ class PithTrainRayActor(TrainRayActor):
     def train(self, rollout_id: int, rollout_data_ref: Box, external_data: None = None) -> None:
         """
         Train on one rollout, running the optimizer steps build_dp_schedule split it into.
+
+        The first step of the process is wrapped in pithtrain.kernels.tune_kernels, as pithtrain
+        pretraining does: before it to install the cached launch configs, after it to tune the
+        shapes it used. Untuned kernels run their default configs.
         """
         if self.args.debug_rollout_only:
             return None
@@ -447,7 +462,13 @@ class PithTrainRayActor(TrainRayActor):
                 step_indices = micro_batch_indices[offset : offset + step_num_mbs]
                 offset += step_num_mbs
                 train_step = rollout_id * steps_per_rollout + step_id
+                first_step = not self._kernels_tuned
+                if first_step:
+                    tune_kernels()
                 self._train_one_step(train_step, rollout_data, step_indices, step_global_batch_size)
+                if first_step:
+                    tune_kernels()
+                    self._kernels_tuned = True
         assert offset == len(micro_batch_indices), f"{offset=} != {len(micro_batch_indices)=}"
 
         self.prof.step(rollout_id=rollout_id)

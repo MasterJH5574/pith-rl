@@ -168,9 +168,11 @@ def make_policy_objective(args: argparse.Namespace, vocab_parallel_group: Proces
     runs one optimizer step per rollout, so at the moment the objective
     sees a micro-batch the training policy *is* that policy and the detached current log-probs are
     the old ones exactly, which is why there is no separate forward-only log-probability pass here.
-    That equality is a property of the schedule, not of the objective: async rollouts break it, and
-    when they land the old log-probs have to arrive on objective_inputs instead. --use-rollout-logprobs
-    swaps in SGLang's own log-probs, which is the honest ratio whenever the two can disagree.
+    That equality is a property of the schedule, not of the objective: an asynchronous rollout
+    trains on samples from older policies, and then the old log-probs have to arrive on
+    objective_inputs instead. --use-rollout-logprobs swaps in the per-token log-probs SGLang recorded,
+    those of the behavior policy, as policy_loss_function does on the Megatron backend, and validate_args
+    requires it whenever the rollout is asynchronous.
     """
 
     def objective(

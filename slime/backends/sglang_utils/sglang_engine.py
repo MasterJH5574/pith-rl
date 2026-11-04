@@ -219,11 +219,31 @@ class SGLangEngine(RayActor):
                         "cannot register it to the PD router."
                     )
                 payload["bootstrap_port"] = bootstrap_port
-            response = requests.post(
-                f"http://{self.router_ip}:{self.router_port}/workers",
-                json=payload,
-            )
+            self._add_worker_to_router(worker_url, payload)
+
+    def _add_worker_to_router(self, worker_url, payload, attempts=3, wait=120.0):
+        """
+        Register with the router and confirm the worker is listed, retrying a failed job.
+
+        The router accepts POST /workers and adds the worker in a background job, which can fail
+        afterwards, for example when its metadata probe of a busy server times out. Nothing reports
+        that failure to the caller, and the engine then serves weight updates but no requests.
+        """
+        router = f"http://{self.router_ip}:{self.router_port}"
+        for attempt in range(1, attempts + 1):
+            response = requests.post(f"{router}/workers", json=payload)
             response.raise_for_status()
+            deadline = time.monotonic() + wait
+            while time.monotonic() < deadline:
+                try:
+                    listed = requests.get(f"{router}/workers", timeout=10)
+                    if listed.ok and any(w.get("url") == worker_url for w in listed.json().get("workers", [])):
+                        return
+                except (requests.RequestException, ValueError):
+                    pass
+                time.sleep(2)
+            logger.warning(f"{worker_url} not listed by the router {wait:.0f}s after attempt {attempt}/{attempts}")
+        raise RuntimeError(f"the router at {router} did not add {worker_url} after {attempts} attempts")
 
     def _make_request(self, endpoint: str, payload: dict | None = None, *, timeout=None):
         """Make a POST request to the specified endpoint with the given payload.
@@ -341,10 +361,19 @@ class SGLangEngine(RayActor):
         kill_process_tree(self.process.pid)
 
     def get_weight_version(self):
+        """
+        Return the weight version the engine serves.
+
+        SGLang 0.5.18+ answers /get_weight_version with a 404 and reports the version in /model_info;
+        older servers have only the dedicated endpoint.
+        """
         if self.node_rank != 0:
             return
-        url = f"http://{self.server_host}:{self.server_port}/get_weight_version"
-        response = requests.get(url, timeout=self.args.rollout_health_check_timeout)
+        base = f"http://{self.server_host}:{self.server_port}"
+        response = requests.get(f"{base}/model_info", timeout=self.args.rollout_health_check_timeout)
+        if response.ok and "weight_version" in (info := response.json()):
+            return info["weight_version"]
+        response = requests.get(f"{base}/get_weight_version", timeout=self.args.rollout_health_check_timeout)
         response.raise_for_status()
         return response.json()["weight_version"]
 

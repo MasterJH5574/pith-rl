@@ -10,6 +10,8 @@ SP=$VENV/lib/python3.12/site-packages
 SGLANG_VERSION=0.5.20
 DEEPGEMM_REV=559d79fb6994a58b8a15b4b93bf13ccc16edf247
 FLASH_ATTN_4_VERSION=4.0.0b28
+QUACK_VERSION=0.6.5
+CUTLASS_DSL_VERSION=4.8.1
 SGLANG_ROUTER_WHEEL=https://github.com/zhuzilin/sgl-router/releases/download/v0.3.2-9daabcd/sglang_router-0.3.2-cp38-abi3-manylinux_2_28_x86_64.whl
 export VIRTUAL_ENV=$VENV XDG_CACHE_HOME=$SLIME_DIR/.cache UV_CACHE_DIR=$SLIME_DIR/.cache/uv
 
@@ -31,6 +33,13 @@ DG_FORCE_BUILD=1 DG_USE_LOCAL_VERSION=0 uv pip install --reinstall-package deep-
 
 # SGLang resolves flash-attn-4 to its floor; restore the version PithTrain pins.
 uv pip install "flash-attn-4[cu13]==$FLASH_ATTN_4_VERSION" --no-deps
+
+# SGLang 0.5.20 pins quack-kernels 0.6.4 and nvidia-cutlass-dsl 4.6.2; pith-train 74e8974 (#133)
+# needs quack 0.6.5, which needs cutlass-dsl >= 4.7, and on any other quack version it disables its
+# SM90 BF16 expert kernels and falls back to F.grouped_mm. Override the SGLang pins. Every cutlass-dsl
+# libs package moves together, cu13 included, or `import cutlass` breaks.
+uv pip install --no-deps "quack-kernels==$QUACK_VERSION" \
+    nvidia-cutlass-dsl{,-libs-base,-libs-core,-libs-cu12,-libs-cu13}==$CUTLASS_DSL_VERSION
 
 # slime's fork of the router, then slime itself. --no-deps suppresses the full requirements.txt
 # union that slime declares, which would pull back everything requirements-pithtrain.txt leaves out.

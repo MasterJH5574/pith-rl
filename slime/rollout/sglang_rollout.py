@@ -92,10 +92,10 @@ class GenerateState(metaclass=SingletonMeta):
         self.tokenizer = load_tokenizer(args.hf_checkpoint, trust_remote_code=True)
         self.processor = load_processor(args.hf_checkpoint, trust_remote_code=True)
 
-        self.semaphore = asyncio.Semaphore(
+        self.concurrency = (
             concurrency if concurrency is not None else args.sglang_server_concurrency * get_rollout_num_engines(args)
         )
-        self.generation_pacer = AsyncPacer()
+        self._loop_primitives: dict[asyncio.AbstractEventLoop, tuple[asyncio.Semaphore, AsyncPacer]] = {}
         self.sampling_params: dict[str, Any] = dict(
             temperature=args.rollout_temperature,
             top_p=args.rollout_top_p,
@@ -131,6 +131,33 @@ class GenerateState(metaclass=SingletonMeta):
         finally:
             self.dp_counts[dp_rank] -= 1
             assert self.dp_counts[dp_rank] >= 0
+
+    def _primitives(self) -> tuple[asyncio.Semaphore, AsyncPacer]:
+        """
+        Return the semaphore and pacer of the running event loop, creating them on first use.
+
+        The fully-async worker generates on the event loop of its own thread while evaluation runs on the
+        global one, and this state is a singleton. asyncio primitives bind to one loop.
+        """
+        loop = asyncio.get_running_loop()
+        primitives = self._loop_primitives.get(loop)
+        if primitives is None:
+            primitives = self._loop_primitives.setdefault(loop, (asyncio.Semaphore(self.concurrency), AsyncPacer()))
+        return primitives
+
+    @property
+    def semaphore(self) -> asyncio.Semaphore:
+        """
+        The concurrency limit of the running event loop.
+        """
+        return self._primitives()[0]
+
+    @property
+    def generation_pacer(self) -> AsyncPacer:
+        """
+        The start pacer of the running event loop.
+        """
+        return self._primitives()[1]
 
     def reset(self) -> None:
         self.remaining_batch_size = 0

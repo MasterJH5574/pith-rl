@@ -1,0 +1,330 @@
+"""
+CPU tests for asynchronous RL on the PithTrain backend.
+
+Pinned here:
+
+  1. validate_args accepts a disaggregated (no --colocate) run, refuses an asynchronous rollout
+     without --use-rollout-logprobs or with --colocate, and still accepts the colocated sync config.
+  2. The policy objective under --use-rollout-logprobs takes the PPO ratio against the behavior
+     log-probs SGLang recorded, matching the formula of policy_loss_function on the Megatron backend.
+  3. The NCCL transport pauses engines as the Megatron transport does under --flush-cache-interval,
+     and broadcasts each bucket from rank 0 after announcing it to every engine.
+
+Parts 2 and 3 import PithTrain and are skipped without it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import socket
+from types import SimpleNamespace
+
+import pytest
+import torch
+import torch.distributed as dist
+import torch.multiprocessing as mp
+
+from slime.backends.pithtrain_utils.arguments import is_async_rollout, validate_args
+
+FULLY_ASYNC = "slime.rollout.fully_async_rollout.generate_rollout_fully_async"
+SYNC = "slime.rollout.sglang_rollout.generate_rollout"
+
+
+class _Args(argparse.Namespace):
+    """
+    A namespace whose unset flags read as None, like the defaults of most slime arguments.
+    """
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return None
+
+
+def _rl_args(tmp_path, **overrides):
+    (tmp_path / "torch-dcp").mkdir(exist_ok=True)
+    training = SimpleNamespace(
+        moe_load_balance_coef=0,
+        sequence_length=8704,
+        global_batch_size=None,
+        max_steps=None,
+        micro_batch_size=None,
+        save_location=None,
+        save_interval=None,
+    )
+    args = _Args(
+        pithtrain=SimpleNamespace(distributed=SimpleNamespace(context_parallel_size=1), training=training),
+        loss_type="policy_loss",
+        compute_advantages_and_returns=True,
+        advantage_estimator="grpo",
+        rollout_top_p=1.0,
+        use_tis=False,
+        use_opsm=False,
+        get_mismatch_metrics=False,
+        use_critic=False,
+        kl_coef=0.0,
+        use_kl_loss=False,
+        use_opd=False,
+        update_weight_mode="full",
+        update_weight_transport="nccl",
+        rollout_function_path=SYNC,
+        flush_cache_interval=1,
+        colocate=True,
+        use_rollout_logprobs=False,
+        rollout_data_transport="object-store",
+        release_train=False,
+        use_routing_replay=True,
+        use_rollout_routing_replay=True,
+        num_experts=128,
+        enable_mtp_training=False,
+        recompute_loss_function=False,
+        load=str(tmp_path),
+        use_dynamic_batch_size=True,
+        max_tokens_per_gpu=8192,
+        rollout_batch_size=64,
+        n_samples_per_prompt=8,
+        global_batch_size=512,
+        num_rollout=64,
+        debug_train_only=False,
+    )
+    for key, value in overrides.items():
+        setattr(args, key, value)
+    return args
+
+
+def test_colocated_sync_config_still_validates(tmp_path):
+    args = _rl_args(tmp_path)
+    validate_args(args)
+    assert args.pithtrain.training.max_steps == 64
+
+
+def test_async_config_validates_without_colocate(tmp_path):
+    args = _rl_args(tmp_path, colocate=False, rollout_function_path=FULLY_ASYNC, use_rollout_logprobs=True)
+    assert is_async_rollout(args)
+    validate_args(args)
+
+
+def test_disaggregated_sync_config_validates(tmp_path):
+    """
+    Engines on separate GPUs with the synchronous rollout: every sample comes from the current policy.
+    """
+    args = _rl_args(tmp_path, colocate=False)
+    assert not is_async_rollout(args)
+    validate_args(args)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        dict(rollout_function_path=FULLY_ASYNC),
+        dict(flush_cache_interval=0),
+        dict(flush_cache_interval=8),
+    ],
+)
+def test_async_rollout_requires_behavior_log_probs(tmp_path, overrides):
+    args = _rl_args(tmp_path, colocate=False, **overrides)
+    assert is_async_rollout(args)
+    with pytest.raises(ValueError, match="--use-rollout-logprobs"):
+        validate_args(args)
+
+
+def test_async_rollout_refuses_colocate(tmp_path):
+    args = _rl_args(tmp_path, rollout_function_path=FULLY_ASYNC, use_rollout_logprobs=True)
+    with pytest.raises(ValueError, match="--colocate"):
+        validate_args(args)
+
+
+def test_disk_transport_still_refused(tmp_path):
+    args = _rl_args(tmp_path, colocate=False, update_weight_transport="disk")
+    with pytest.raises(ValueError, match="disk"):
+        validate_args(args)
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@pytest.fixture(scope="module")
+def single_rank_group():
+    if not dist.is_initialized():
+        dist.init_process_group("gloo", init_method=f"tcp://127.0.0.1:{_free_port()}", world_size=1, rank=0)
+    yield dist.new_group(ranks=[0], backend="gloo")
+
+
+def _reference_pg_loss(log_probs, behavior, advantages, masks, lengths, eps):
+    """
+    The PPO term of policy_loss_function with old_log_probs = rollout_log_probs, per-sample mean.
+    """
+    ratio = (log_probs - behavior).exp()
+    pg = torch.maximum(-advantages * ratio, -advantages * ratio.clamp(1 - eps, 1 + eps))
+    return sum((chunk * mask).sum() / mask.sum() for chunk, mask in zip(pg.split(lengths), masks, strict=True))
+
+
+def test_policy_objective_uses_behavior_log_probs(single_rank_group):
+    """
+    The PPO ratio is taken against a stale behavior policy, whose ratios fall inside and outside the
+    clip range on both sides, and the loss matches policy_loss_function. Two packed samples score
+    positions [2, 6) and [8, 11). Without --use-rollout-logprobs the ratio is 1 and the loss is -A.
+    """
+    pytest.importorskip("pithtrain")
+    from slime.backends.pithtrain_utils.data import ObjectiveInputs
+    from slime.backends.pithtrain_utils.loss import make_policy_objective
+
+    torch.manual_seed(0)
+    vocab, total = 11, 12
+    logits = torch.randn(1, total, vocab, dtype=torch.float32, requires_grad=True)
+    targets = torch.randint(0, vocab, (total,))
+    spans = [(2, 4), (8, 3)]
+    lengths = [length for _, length in spans]
+    masks = [torch.tensor([1, 1, 0, 1]), torch.tensor([1, 1, 1])]
+    advantages = torch.tensor([1.0, 1.0, 1.0, 1.0, -0.5, -0.5, -0.5])
+    log_probs = torch.cat(
+        [
+            torch.log_softmax(logits[0, s : s + n], -1).gather(-1, targets[s : s + n, None]).squeeze(-1)
+            for s, n in spans
+        ]
+    ).detach()
+    behavior = log_probs + torch.tensor([0.05, -0.4, 0.3, 0.0, 0.5, -0.1, -0.3])
+
+    inputs = ObjectiveInputs(
+        targets=targets,
+        response_spans=spans,
+        loss_masks=masks,
+        sample_denominators=None,
+        advantages=advantages,
+        rollout_log_probs=behavior,
+    )
+    args = argparse.Namespace(
+        use_rollout_logprobs=True,
+        entropy_coef=0.0,
+        eps_clip=0.2,
+        eps_clip_high=0.2,
+        eps_clip_c=None,
+        log_probs_chunk_size=-1,
+        calculate_per_token_loss=False,
+        rollout_temperature=1.0,
+    )
+    objective = make_policy_objective(args, single_rank_group, cp_size=1)
+    loss, metrics = objective((logits,), inputs)
+
+    expected = _reference_pg_loss(log_probs, behavior, advantages, [m.float() for m in masks], lengths, 0.2)
+    torch.testing.assert_close(loss.detach(), expected, rtol=1e-5, atol=1e-6)
+    assert metrics["pg_clipfrac"] > 0
+    loss.backward()
+    assert logits.grad.abs().sum() > 0
+
+    args.use_rollout_logprobs = False
+    loss_on_policy, _ = make_policy_objective(args, single_rank_group, cp_size=1)((logits,), inputs)
+    ones = torch.ones_like(log_probs)
+    expected_on_policy = _reference_pg_loss(ones, ones, advantages, [m.float() for m in masks], lengths, 0.2)
+    torch.testing.assert_close(loss_on_policy.detach(), expected_on_policy, rtol=1e-5, atol=1e-6)
+
+
+class _Call:
+    def __init__(self, log, engine, method):
+        self.log, self.engine, self.method = log, engine, method
+
+    def remote(self, *args, **kwargs):
+        self.log.append((self.engine, self.method, kwargs))
+        return (self.engine, self.method)
+
+
+class _FakeEngine:
+    def __init__(self, index, log):
+        self.index, self.log = index, log
+
+    def __getattr__(self, method):
+        return _Call(self.log, self.index, method)
+
+
+@pytest.mark.parametrize(
+    "interval, start, expected",
+    [
+        (1, 0, {1: True, 2: True, 3: True}),
+        (0, 0, {1: True, 2: False, 3: False, 9: False}),
+        (2, 0, {1: True, 2: False, 3: True, 4: False}),
+        (0, 16, {17: True, 18: False}),
+    ],
+)
+def test_pause_follows_flush_cache_interval(monkeypatch, interval, start, expected):
+    """
+    expected maps a weight version to whether its sync flushes; the first after the start always does.
+    """
+    pytest.importorskip("pithtrain")
+    from slime.backends.pithtrain_utils import update_weight_distributed as module
+
+    monkeypatch.setattr(module.ray, "get", lambda refs: refs)
+    log = []
+    updater = module.UpdateWeightFromDistributed(
+        argparse.Namespace(flush_cache_interval=interval, update_weight_start_version=start)
+    )
+    updater._engines = [_FakeEngine(i, log) for i in range(2)]
+    for version, flush in expected.items():
+        log.clear()
+        updater.weight_version = version
+        updater._pause_engines()
+        modes = {kwargs["mode"] for _, method, kwargs in log if method == "pause_generation"}
+        flushes = [engine for engine, method, _ in log if method == "flush_cache"]
+        assert modes == {"abort" if flush else "in_place"}
+        assert flushes == ([0, 1] if flush else [])
+
+
+def _bucket():
+    return [
+        ("model.layers.0.mlp.gate.weight", torch.arange(6, dtype=torch.float32).reshape(2, 3)),
+        ("lm_head.weight", torch.tensor([7.0, 8.0], dtype=torch.bfloat16)),
+    ]
+
+
+def _bucket_rank(rank, port, queue):
+    """
+    Rank 0 sends a bucket to two fake engines; rank 1 plays the engine side, one receiving broadcast
+    per announced tensor in bucket order.
+    """
+    from slime.backends.pithtrain_utils.update_weight_distributed import send_bucket
+
+    dist.init_process_group("gloo", init_method=f"tcp://127.0.0.1:{port}", world_size=2, rank=rank)
+    named = _bucket()
+    if rank == 0:
+        log = []
+        refs = send_bucket("g", dist.group.WORLD, 5, [_FakeEngine(0, log), _FakeEngine(1, log)], named)
+        queue.put(("sender", refs, log))
+    else:
+        received = []
+        for _, like in named:
+            tensor = torch.empty_like(like)
+            dist.broadcast(tensor, 0)
+            received.append(tensor)
+        queue.put(("receiver", [t.float().tolist() for t in received], None))
+    dist.destroy_process_group()
+
+
+def test_send_bucket_announces_then_broadcasts_from_rank0():
+    pytest.importorskip("pithtrain")
+
+    port = _free_port()
+    ctx = mp.get_context("spawn")
+    queue = ctx.Queue()
+    procs = [ctx.Process(target=_bucket_rank, args=(rank, port, queue)) for rank in range(2)]
+    for proc in procs:
+        proc.start()
+    results = {}
+    for _ in procs:
+        role, payload, log = queue.get(timeout=120)
+        results[role] = (payload, log)
+    for proc in procs:
+        proc.join(timeout=60)
+        assert proc.exitcode == 0
+
+    named = _bucket()
+    refs, log = results["sender"]
+    assert refs == [(0, "update_weights_from_distributed"), (1, "update_weights_from_distributed")]
+    assert len(log) == 2
+    for _, _, kwargs in log:
+        assert kwargs["names"] == [name for name, _ in named]
+        assert kwargs["dtypes"] == [t.dtype for _, t in named]
+        assert kwargs["shapes"] == [t.shape for _, t in named]
+        assert kwargs["group_name"] == "g" and kwargs["weight_version"] == "5"
+    assert results["receiver"][0] == [t.float().tolist() for _, t in named]
