@@ -256,6 +256,32 @@ def test_loop_backpressure_stops_topping_up_when_queue_is_full(monkeypatch):
     assert 0 < max_seen <= 2 * concurrency, f"queue grew to {max_seen} with concurrency={concurrency}"
 
 
+@pytest.mark.unit
+def test_close_cancels_in_flight_tasks(monkeypatch):
+    """Nothing reads the output queue after close(), and the driver gives the
+    manager's dispose half of --rollout-cleanup-timeout: a wait for in-flight
+    long responses outlasts that budget and fails a complete run."""
+    started = threading.Event()
+
+    async def _never_finish(args, group, sampling_params, evaluation):
+        started.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(fa, "generate_and_rm_group", _never_finish)
+    worker = _make_worker(monkeypatch, data_buffer=_FakeDataBuffer([_make_group(0)]), concurrency=1)
+    worker.start()
+    assert started.wait(timeout=5)
+
+    begin = time.monotonic()
+    worker.close()
+
+    assert time.monotonic() - begin < 5
+    assert not worker.worker_thread.is_alive()
+    assert worker.error is None
+    assert worker.queue_size() == 0
+    assert worker.data_buffer.requeued == []
+
+
 @pytest.mark.parametrize("transport", ["object-store", "straw"])
 def test_local_worker_lifecycle_is_scoped_to_source(monkeypatch, transport):
     from slime.data.data_source import DataSource
