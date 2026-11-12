@@ -17,6 +17,13 @@ def requires_async_cursor(args):
     )
 
 
+def validate_load(args, loaded_step):
+    # The PithTrain backend has no --ref-load: the weights of a run come from the checkpoint under
+    # --load and from nothing else. Without one the model trains from its random init.
+    if args.load is not None and loaded_step is None:
+        raise FileNotFoundError(f"--load {args.load} holds no complete checkpoint under torch-dcp/")
+
+
 def validate_start_id(args, loaded_step):
     if requires_async_cursor(args) and args.start_rollout_id is not None and args.start_rollout_id != loaded_step:
         raise ValueError(f"--start-rollout-id={args.start_rollout_id} does not match loaded learner step {loaded_step}")

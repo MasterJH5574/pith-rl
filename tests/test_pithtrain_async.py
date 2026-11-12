@@ -385,7 +385,7 @@ class ResumeGuardsTest(unittest.TestCase):
             def init(self, args, *unused):
                 self.args = args
 
-        from slime.backends.pithtrain_utils.checkpoint_validation import validate_start_id
+        from slime.backends.pithtrain_utils.checkpoint_validation import validate_load, validate_start_id
 
         runtime = {name: mock.MagicMock() for name in (
             "dist", "distributed", "init_tracking", "TrainProfiler", "setup_logging",
@@ -393,7 +393,7 @@ class ResumeGuardsTest(unittest.TestCase):
             "load_checkpoint", "clear_memory",
         )}
         runtime.update(Path=Path, os=SimpleNamespace(environ={"LOCAL_RANK": "0"}),
-                       validate_start_id=validate_start_id)
+                       validate_load=validate_load, validate_start_id=validate_start_id)
         # Capture the seed as the real updater constructors do.
         for name in ("UpdateWeightToTensor", "UpdateWeightFromDistributed"):
             runtime[name] = lambda args: SimpleNamespace(weight_version=args.update_weight_start_version)
@@ -430,23 +430,33 @@ class ResumeGuardsTest(unittest.TestCase):
                     self.assertEqual(args.update_weight_start_version, serving_version if reused else 0)
                     runtime["find_checkpoint"] = lambda path: step
                     actor = actor_cls()
-                    self.assertEqual(actor.init(args, "actor"), step or 0)
+                    runtime["load_checkpoint"].reset_mock()
+                    if step is None:
+                        # Nothing under --load would train the random init; the backend has no other weights.
+                        with self.assertRaisesRegex(FileNotFoundError, "no complete checkpoint"):
+                            actor.init(args, "actor")
+                        runtime["load_checkpoint"].assert_not_called()
+                        continue
+                    self.assertEqual(actor.init(args, "actor"), step)
                     self.assertEqual(actor.weight_updater.weight_version, expected)
                     self.assertEqual(actor.args.update_weight_start_version, expected)
-                    if step is not None:
-                        runtime["load_checkpoint"].assert_called_with(Path("checkpoint"), step)
+                    runtime["load_checkpoint"].assert_called_with(Path("checkpoint"), step)
 
     def test_start_and_cursor_guards(self):
         from types import SimpleNamespace
         from slime.backends.pithtrain_utils.checkpoint_validation import (
-            requires_async_cursor, validate_async_cursor, validate_start_id,
+            requires_async_cursor, validate_async_cursor, validate_load, validate_start_id,
         )
 
         args = SimpleNamespace(
-            train_backend="pithtrain", loss_type="policy_loss", start_rollout_id=None,
+            train_backend="pithtrain", loss_type="policy_loss", start_rollout_id=None, load="checkpoint",
             rollout_function_path="slime.rollout.fully_async_rollout.generate_rollout_fully_async",
             data_source_path="slime.data.data_source.RolloutDataSourceWithBuffer",
         )
+        validate_load(args, 0)
+        validate_load(SimpleNamespace(load=None), None)  # no --load: the random init is asked for
+        with self.assertRaisesRegex(FileNotFoundError, "checkpoint"):
+            validate_load(args, None)
         self.assertTrue(requires_async_cursor(args))
         validate_start_id(args, 0)  # imported step zero
         args.start_rollout_id = 3

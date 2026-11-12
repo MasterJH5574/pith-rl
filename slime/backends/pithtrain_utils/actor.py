@@ -43,7 +43,7 @@ from slime.utils.types import RolloutBatch
 
 from .data import get_microbatches
 from .loss import compute_advantages_and_returns, get_sum_of_sample_mean, make_policy_objective, make_sft_objective
-from .checkpoint_validation import validate_start_id
+from .checkpoint_validation import validate_load, validate_start_id
 from .routing_replay import RoutingReplay
 from .update_weight_distributed import UpdateWeightFromDistributed
 from .update_weight_tensor import UpdateWeightToTensor
@@ -140,6 +140,7 @@ class PithTrainRayActor(TrainRayActor):
         # save_model stores rollout_id + 1, so the latest step is the next rollout to run. slime starts
         # the rollout loop there unless --start-rollout-id is passed.
         rollout_id = find_checkpoint(Path(args.load)) if args.load is not None else None
+        validate_load(args, rollout_id)
         if rollout_id is not None:
             load_checkpoint(Path(args.load), rollout_id)
         start_rollout_id = rollout_id or 0
