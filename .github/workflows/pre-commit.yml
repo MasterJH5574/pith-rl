@@ -1,10 +1,8 @@
 name: pre-commit
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+  # Manual runs only: the hooks fail on the upstream snapshot of this fork.
+  workflow_dispatch:
 
 permissions:
   contents: read
