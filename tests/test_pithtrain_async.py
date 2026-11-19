@@ -390,7 +390,7 @@ class ResumeGuardsTest(unittest.TestCase):
         runtime = {name: mock.MagicMock() for name in (
             "dist", "distributed", "init_tracking", "TrainProfiler", "setup_logging",
             "setup_torch_runtime", "setup_device_mesh", "setup_training", "min_chunks",
-            "load_checkpoint", "clear_memory",
+            "load_checkpoint", "clear_memory", "training", "precompute_fp8_param_scales",
         )}
         runtime.update(Path=Path, os=SimpleNamespace(environ={"LOCAL_RANK": "0"}),
                        validate_load=validate_load, validate_start_id=validate_start_id)

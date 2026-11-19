@@ -23,6 +23,7 @@ from pithtrain.contexts import distributed, training
 from pithtrain.kernels import tune_kernels
 from pithtrain.modules.checkpoint import find_checkpoint, load_checkpoint, save_checkpoint
 from pithtrain.modules.distributed import setup_device_mesh, setup_torch_runtime
+from pithtrain.modules.fp8_param_gather import precompute_fp8_param_scales
 from pithtrain.modules.logging import setup_logging
 from pithtrain.modules.optimizer import clip_grad_norm
 from pithtrain.modules.training import offload_training_state, reload_training_state, setup_training
@@ -143,6 +144,8 @@ class PithTrainRayActor(TrainRayActor):
         validate_load(args, rollout_id)
         if rollout_id is not None:
             load_checkpoint(Path(args.load), rollout_id)
+            if training.fp8:
+                precompute_fp8_param_scales()
         start_rollout_id = rollout_id or 0
         validate_start_id(args, start_rollout_id)
 
@@ -351,6 +354,8 @@ class PithTrainRayActor(TrainRayActor):
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
             scheduler.step()
+        if training.fp8:
+            precompute_fp8_param_scales()
 
         self._log_train_step(train_step, objective_outputs, normalizer, gradient_norm, step_global_batch_size)
 
