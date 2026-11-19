@@ -74,17 +74,20 @@ Four fixes in shared code apply to both backends:
 
 | | sync | `ASYNC=1` |
 | ---: | :--- | :--- |
-| GPUs | 16, trainer and engines colocated | 16 trainer + 16 engines |
-| trainer | PP=2 (DualPipeV on PithTrain) / EP=8 | same |
-| engines | 4 x TP=4, `mem-fraction-static` 0.45 | 4 x TP=4, 0.8 |
+| GPUs | 16, trainer and engines colocated | 8 trainer + 8 engines, one node each |
+| trainer | PP=2 (DualPipeV on PithTrain) / EP=8, 8192 tokens per GPU | PP=2 / EP=4, 4096 tokens per GPU |
+| engines | 4 x TP=4, `mem-fraction-static` 0.45 | 2 x TP=4, 0.8 |
 | rollout | all 512 samples finish before training | fully-async worker, 64 groups (512 requests) in flight |
 | weight sync | CUDA IPC | NCCL broadcast from rank 0 |
 | old log-probs | training forward (ratio 1) | SGLang behavior log-probs |
 | checkpoints, wandb | `qwen3-math-<backend>`, `parity-rl` | `qwen3-math-async-<backend>`, `parity-rl-async` |
 
-`--sglang-server-concurrency 128` over four engines is 512 requests, one step worth of groups, and
+`--sglang-server-concurrency 256` over two engines is 512 requests, one step worth of groups, and
 the worker queues at most as many finished groups, so a sample is at most a few policies old;
 `rollout/staleness/*` reports it per step.
+
+The results below were measured on four nodes: 16 trainer GPUs at PP=2 / EP=8 and 16 engine GPUs as
+4 x TP=4 with `--sglang-server-concurrency 128`. The script runs the two-node form above.
 
 ## Running and reproducing
 
@@ -101,8 +104,8 @@ From the root of this repository, 64 steps on each arm, checkpoints every 8 step
 ```bash
 NUM_ROLLOUT=64 SAVE_INTERVAL=8 srun --jobid=<id> -N2 --ntasks-per-node=1 --gpus-per-node=8 -W 0 \
     parity/slurm_launch.sh pithtrain rl                      # sync, 2 nodes
-ASYNC=1 NUM_ROLLOUT=64 SAVE_INTERVAL=8 srun --jobid=<id> -N4 --ntasks-per-node=1 --gpus-per-node=8 -W 0 \
-    parity/slurm_launch.sh pithtrain rl                      # async, 4 nodes; or: megatron rl
+ASYNC=1 NUM_ROLLOUT=64 SAVE_INTERVAL=8 srun --jobid=<id> -N2 --ntasks-per-node=1 --gpus-per-node=8 -W 0 \
+    parity/slurm_launch.sh pithtrain rl                      # async, 2 nodes; or: megatron rl
 ```
 
 Set `NUM_ROLLOUT` on every arm: the scripts default to 512 steps. A relaunch resumes from the last

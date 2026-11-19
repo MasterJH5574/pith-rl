@@ -295,10 +295,12 @@ The consequence to record with any result: **rollout-side timings are not compar
 
 ### Allocator settings
 
-Neither arm sets `SLIME_ENABLE_EXPANDABLE_SEGMENTS`, the same as the SFT pair.
+Neither colocated arm sets `SLIME_ENABLE_EXPANDABLE_SEGMENTS`, the same as the SFT pair. The PithTrain `ASYNC=1` arm sets it on the train actors through `--train-env-vars`.
 
 [`train_actor.py`](../slime/ray/train_actor.py) asks for expandable segments on every train actor, but [`torch_accelerator.py`](../slime/utils/accelerator/torch_accelerator.py) gates the request on `SLIME_ENABLE_EXPANDABLE_SEGMENTS`, which defaults to `"0"` — and only the success path logs, so a disabled allocator is indistinguishable from a working one in the log.
 
 Turning them on in the PithTrain arm was tried and backed out. It does remove the fragmentation that 8,192 tokens per GPU runs close to, but it breaks the CUDA IPC weight transport — every engine dies at the first sync with `pidfd_getfd: Operation not permitted` — and it costs 150-190 s on the first step and 20-60 s per rollout inside `sleep()`. What keeps the step on the device instead is `--log-probs-chunk-size`, 1024 on both arms, which bounds the transient fp32 copies of the logits the log-probability pass makes.
+
+The async trainer has neither problem: its weights stay on the device and the sync is a NCCL broadcast. There, on the same node and the same batches (train-only replay of an async batch mix, mean 2380 tokens, cap 7808), expandable segments left the throughput unchanged (167 vs 170 TFLOPS, 20.4 vs 20.6 s per step) and cut the reserved-but-unallocated memory at the peak from 23 to 11 GiB. The async run that OOMs at its first step with many responses at the cap (117 GiB allocated + 13 GiB reserved-unallocated on GPU 0) trains all its steps with them on. Details in mlc-ai/pith-rl#7.
 
 The step still runs at the edge of the device. Sampled every 5 s with nvidia-smi under the earlier configuration, with the PithTrain trainer offloaded and its engine at 0.7, PithTrain touches 139 of 139.8 GiB on every GPU and the caching allocator logs an out-of-memory retry on a few ranks once per step, which it recovers from; Megatron peaks at 136. A longer budget needs memory back before it needs anything else.

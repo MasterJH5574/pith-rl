@@ -115,6 +115,10 @@ INFRA_CONFIG[save-interval]=${SAVE_INTERVAL:-16}
 # Colocated on one node, the trainer offloads its state while the engines generate; with two
 # training nodes or engines of their own it stays resident on the GPU.
 if [ "$TRAIN_NODES" = 2 ] || [ "$ASYNC" = 1 ]; then INFRA_CONFIG[no-offload-train]=true; fi
+# The async trainer stays resident and syncs over NCCL, so the expandable-segments allocator costs
+# nothing here (it breaks the CUDA IPC transport of the colocated arm, README "Allocator settings").
+# At the same throughput it halves the reserved-but-unallocated memory of a long-response step.
+if [ "$ASYNC" = 1 ]; then INFRA_CONFIG[train-env-vars]='{"SLIME_ENABLE_EXPANDABLE_SEGMENTS":"1"}'; fi
 
 MAIN_ARGS=()
 for cfg in RL_CONFIG SGLANG_CONFIG WANDB_CONFIG INFRA_CONFIG; do
