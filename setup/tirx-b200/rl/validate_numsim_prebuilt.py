@@ -5,8 +5,9 @@ CPU gate (GPU stage stubbed out, nothing graded) on known-good kernels and check
 controls, each cold (numsim_prebuilt: false, the worker's --cold-numsim) and prebuilt (the
 default). Compares the reports CheckedEvaluator returns, exactly and with timing-like keys removed,
 and measures gate time from the preflight-NNN.timing.json files. Then, in an episode-style sandbox
-(4 GB workspace, model tool commands), runs harness_check.py synccheck and racecheck on the gemm
-reference cold and prebuilt and compares their outputs, times and cache hits.
+(generate.py's bootstrap, which copies the offline cargo registry; 4 GB workspace), runs the model's
+harness_check.py synccheck, racecheck and numsim on the gemm reference cold and prebuilt and
+compares their outputs, times and cache hits (numsim's feature set is not prebuilt).
 
 usage (inside a CPU step of the allocation, on the candidate's node; see validate_numsim_prebuilt.sh):
   validate_numsim_prebuilt.py <candidate executor.json> <output_dir> [--concurrency N] [--extra name=path[:task]]
@@ -91,22 +92,40 @@ async def gate(runtime, directory, source, task):
     return {'report': report, 'seconds': round(time.monotonic() - started, 1), 'timings': timings}
 
 
+# The exact empty-workspace bootstrap of a training episode (generate.py), which gives the model's
+# checker calls the offline cargo registry; checked against generate.py's source below.
+EPISODE_BOOTSTRAP = ('mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && '
+                     'test -x /usr/local/bin/apply_patch && test ! -e /workspace/kernel.py')
+# synccheck/racecheck must hit the prebuilt cache; numsim (also run by the probe tool) uses a third
+# feature set the image does not prebuild, so its hit is reported, not required.
+EPISODE_MODES = ('synccheck', 'racecheck', 'numsim')
+
+
 async def episode_checks(runtime, directory, source):
-    """Model-style tool calls in one episode sandbox: write the kernel, then each checker."""
+    """A training episode's path: the generate.py bootstrap, the kernel file, then the model's checker calls."""
+    if f"env.run('{EPISODE_BOOTSTRAP}')" not in (REPO / 'examples/tirx_agent/generate.py').read_text():
+        raise RuntimeError('The episode bootstrap differs from generate.py')
     rows = {}
     async with EnrootEnvironment(runtime['tasks']['gemm']['source_image'], task='gemm', runtime=runtime,
                                  log_dir=directory, memory='16g', workspace_size='4g', command_timeout=600) as env:
         rows['numsim_prebuilt'] = env.ready.get('numsim_prebuilt')
+        bootstrap = await env.request('run', command=EPISODE_BOOTSTRAP)
+        if bootstrap['exit_code'] or bootstrap['timed_out']:
+            raise RuntimeError(f'Episode bootstrap failed: {bootstrap}')
         write = await env.request('run', command='cat > /workspace/kernel.py', source=source)
         if write['exit_code']:
             raise RuntimeError(f'Writing the kernel failed: {write}')
-        for mode in ('synccheck', 'racecheck'):
+        for mode in EPISODE_MODES:
             started = time.monotonic()
             result = await env.request('run', command=f'python /opt/harness_check.py {mode} /workspace/kernel.py')
+            stdout = result['stdout'].decode(errors='replace')
+            try:
+                output = json.loads(stdout)
+            except ValueError:
+                output = stdout
             rows[mode] = {'seconds': round(time.monotonic() - started, 1), 'exit_code': result['exit_code'],
                           'timed_out': result['timed_out'], 'numsim_cache': result.get('numsim_cache'),
-                          'output': json.loads(result['stdout']) if not result['exit_code'] else
-                          result['stdout'].decode(errors='replace')}
+                          'output': output, 'stderr_tail': result['stderr'][-2000:]}
     return rows
 
 
@@ -191,8 +210,10 @@ async def main():
         episode[variant] = await episode_checks(variants[variant], output / 'episode' / variant,
                                                 controls['gemm-reference'][0])
     episode_ok = all(strip_timing(episode['cold'][m]['output']) == strip_timing(episode['prebuilt'][m]['output'])
-                     and episode['prebuilt'][m]['numsim_cache']['cache_hit']
-                     and episode['cold'][m]['exit_code'] == 0 for m in ('synccheck', 'racecheck'))
+                     and episode['cold'][m]['exit_code'] == episode['prebuilt'][m]['exit_code']
+                     and (m == 'numsim' or (episode['cold'][m]['exit_code'] == 0
+                                            and episode['prebuilt'][m]['numsim_cache']['cache_hit']))
+                     for m in EPISODE_MODES)
     passed &= episode_ok
     summary = {'passed': passed, 'host': socket.gethostname(), 'allocation': os.environ.get('SLURM_JOB_ID'),
                'concurrency': args.concurrency, 'rootfs': str(rootfs), 'prebuild': prebuild,
@@ -203,7 +224,9 @@ async def main():
                'median_check_seconds': {v: median(v, 'checks') for v in variants},
                'median_slurm_step_wait_seconds': {v: median(v, 'slurm_step_wait') for v in variants},
                'episode_passed': episode_ok,
-               'episode_seconds': {v: {m: episode[v][m]['seconds'] for m in ('synccheck', 'racecheck')} for v in variants},
+               'episode_seconds': {v: {m: episode[v][m]['seconds'] for m in EPISODE_MODES} for v in variants},
+               'episode_cache_hit': {v: {m: (episode[v][m]['numsim_cache'] or {}).get('cache_hit') for m in EPISODE_MODES}
+                                     for v in variants},
                'episode_seed': {v: episode[v]['numsim_prebuilt'] for v in variants},
                'kernels': rows}
     (output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
