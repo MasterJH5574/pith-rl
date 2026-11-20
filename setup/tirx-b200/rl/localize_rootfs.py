@@ -11,11 +11,18 @@ shared one: the marker equals the task image and every file of /opt/task-provena
 recorded SHA-256, as promote_enroot_runtime.py checks at promotion. It sets each task's rootfs to
 the local path and records the shared one as shared_rootfs. Call it inside a Slurm step on the node
 that will host the sandbox steps (task['node']).
+
+seed_gate_build_cache(runtime), called after localize(runtime), builds (or reuses) this node's
+trusted CPU-gate build-cache seed with gate_build_cache.py and records it as runtime['gate_cache'],
+which only CheckedEvaluator's gate sandboxes use. TIRX_GATE_BUILD_CACHE=0 skips it. If seeding
+fails, gates stay cold: slower, never different.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
@@ -46,3 +53,20 @@ def localize(runtime):
         task['shared_rootfs'] = task['rootfs']
         task['rootfs'] = local
     return local
+
+
+def seed_gate_build_cache(runtime):
+    if os.environ.get('TIRX_GATE_BUILD_CACHE', '1') == '0':
+        return None
+    try:
+        with tempfile.NamedTemporaryFile('w', suffix='.json') as executor:
+            json.dump(runtime, executor)
+            executor.flush()
+            completed = subprocess.run([runtime['python'], str(HERE / 'gate_build_cache.py'), executor.name],
+                                       stdout=subprocess.PIPE, text=True, check=True)
+        seed = json.loads(completed.stdout.strip().splitlines()[-1])
+    except Exception as error:
+        print(f'CPU gate build-cache seeding failed ({error}); gates build cold', file=sys.stderr, flush=True)
+        return None
+    runtime['gate_cache'] = seed
+    return seed

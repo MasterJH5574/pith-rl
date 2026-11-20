@@ -111,6 +111,34 @@ startup-probe failure raises `SandboxInfrastructureError`; it does not become a
 negative reward. The existing Docker backend remains the default for old runs;
 there is no unrestricted host-shell fallback.
 
+### CPU gate build-cache seed
+
+A cold gate spends about 185 s building the NumSim engine twice (synccheck's
+`analysis-core` and racecheck's `analysis` features). After `localize(runtime)`,
+the run launchers call `seed_gate_build_cache(runtime)` in
+`localize_rootfs.py`. It runs `gate_build_cache.py`, which runs the production
+gate once, through the production worker, on `controls/gemm.py` (its hash is
+checked against `controls/provenance.json`). With `--export-gate-cache`, the
+worker then copies `cargo-target/` and `dependencies/` to
+`/tmp/pith-rl-tirx-gate-cache-$UID-$SLURM_JOB_ID/<image12>-worker-<worker12>/`,
+with a `manifest.json` of file hashes. Per-kernel `artifacts/` are not copied.
+The run executor records the manifest's SHA-256 as `gate_cache`.
+
+Only `CheckedEvaluator` passes `--gate-cache`/`--gate-cache-sha256`, and only
+to its gate workers. Before its ready line, a gate worker checks the manifest
+hash and the node's CPU, because generated code uses `target-cpu=native`. It
+then copies each file into the empty tmpfs at
+`/workspace/.cache/tirx-numsim/build`, hashing the bytes as it writes them. Any
+mismatch removes the copy, and the gate builds cold. After the gate, a new or
+replaced dependency build counts as a miss. `preflight-NNN.timing.json` records
+`gate_cache.cache_hit` with the wall-clock marks, and the controller writes a
+`tirx-gate-cache` line to stderr. `TIRX_GATE_BUILD_CACHE=0` skips seeding.
+
+`enroot_worker.py` and `enroot_environment.py` are pinned by
+`execution_sha256`, so this change needs re-promotion. Run
+`validate_gate_build_cache.sh`, then `validate_worker_scheduling.sh` with
+`TIRX_VALIDATION_SANDBOX_CPUS` set to the current `sandbox_cpus`.
+
 ## Verified here
 
 `validate_enroot_worker.py` ran fixed trusted commands in CPU-only Slurm steps.

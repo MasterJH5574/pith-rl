@@ -75,8 +75,9 @@ runtime['state_directory'] = str(Path(os.environ['TIRX_RL_OUTPUT']) / 'workers')
 # Sandboxes read a verified node-local extraction of the same image, not the shared one.
 import sys
 sys.path.insert(0, 'setup/tirx-b200/rl')
-from localize_rootfs import localize
+from localize_rootfs import localize, seed_gate_build_cache
 print('Node-local task rootfs:', localize(runtime), flush=True)
+print('CPU gate build-cache seed:', seed_gate_build_cache(runtime), flush=True)
 Path(os.environ['TIRX_ENROOT_CONFIG']).write_text(json.dumps(runtime, indent=2))
 print('Verified checkpoint, applicable gates and assigned idle devices:', devices, flush=True)
 PY

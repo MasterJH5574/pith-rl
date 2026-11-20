@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import time
 
 from .environment import SandboxInfrastructureError
 
@@ -19,7 +20,7 @@ def size_bytes(value):
 
 class EnrootEnvironment:
     def __init__(self, image, *, task, runtime, log_dir=None, memory='16g',
-                 workspace_size='4g', command_timeout=600):
+                 workspace_size='4g', command_timeout=600, gate_cache=None, export_gate_cache=None):
         if not runtime.get('validated') or not runtime.get('runtime_id'):
             raise SandboxInfrastructureError('Enroot task runtime has not passed promotion checks')
         prepared = runtime['tasks'][task]
@@ -37,11 +38,18 @@ class EnrootEnvironment:
         if self.log_dir:
             self.log_dir.mkdir(parents=True, exist_ok=True)
         self.command_count = 0
+        # Only the trusted CPU gate passes these: a seed made by the trusted seeding step
+        # ({'path', 'manifest_sha256'}), or, in that step, the directory to export the cache to.
+        self.gate_cache, self.export_gate_cache = gate_cache, export_gate_cache
+        # Wall-clock marks (time.time()) for timing logs; never part of any report.
+        self.timing = {}
+        self.ready = None
         self.proc = None
         self.state = None
         self.stderr_file = None
 
     async def __aenter__(self):
+        self.timing['sandbox_enter_start'] = time.time()
         allocation = os.environ.get('SLURM_JOB_ID')
         if not allocation:
             raise SandboxInfrastructureError('Enroot requires the authorized Slurm allocation')
@@ -61,6 +69,11 @@ class EnrootEnvironment:
                '--rootfs', self.prepared['rootfs'], '--state', str(self.state),
                '--memory', str(self.memory), '--workspace-size', str(self.workspace_size),
                '--timeout', str(self.timeout), '--task', self.task, '--cpus', str(self.cpus)]
+        if self.gate_cache:
+            cmd += ['--gate-cache', self.gate_cache['path'],
+                    '--gate-cache-sha256', self.gate_cache['manifest_sha256']]
+        if self.export_gate_cache:
+            cmd += ['--export-gate-cache', str(self.export_gate_cache)]
         if self.prepared.get('node'):
             cmd.insert(cmd.index('unshare'), '--nodelist=' + self.prepared['node'])
         # Reserve distinct CPUs: overlapping workers otherwise compete with each
@@ -76,6 +89,10 @@ class EnrootEnvironment:
             ready = await self._read(1800)
             if not ready.get('ready'):
                 raise SandboxInfrastructureError(f'Enroot worker did not become ready: {ready}')
+            self.ready = ready
+            self.timing['ready'] = time.time()
+            if 'started' in ready:
+                self.timing['worker_started'] = ready['started']
             return self
         except BaseException:
             await self.__aexit__(None, None, None)
@@ -97,7 +114,9 @@ class EnrootEnvironment:
         try:
             self.proc.stdin.write((json.dumps({'method': method, **kwargs}) + '\n').encode())
             await self.proc.stdin.drain()
+            self.timing['request_sent'] = time.time()
             result = await self._read(self.timeout + 30)
+            self.timing['result_received'] = time.time()
         except (BrokenPipeError, ConnectionResetError) as error:
             raise SandboxInfrastructureError('Enroot worker disconnected') from error
         if result.get('infrastructure_error'):
