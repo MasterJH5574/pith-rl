@@ -7,6 +7,56 @@
 
 
 
+## Rollout speedup: fast recipe settled, judge is now the bottleneck — November 20, ~03:00 UTC
+
+**Original group (run 121):** 11,516 s wall time, 44,475 episode-seconds:
+
+| Part | Share | Notes |
+|---|---|---|
+| Generation | 47% | about 17 tok/s per request |
+| Sandbox tools | 19% | |
+| CPU gate | 16% | |
+| Judge | 18% | |
+
+Only 4 episodes could run at once.
+
+**Changes, all on `codex/tirx-rl-integration`:**
+- **Fast recipe** (2467cf83; the only recipe):
+  - all 20 episodes run concurrently;
+  - one TP engine per node (TP8 PithTrain, TP4 Megatron);
+  - CUDA graphs and the radix cache on, which serves 82–85% of prompt tokens;
+  - regular kernels.
+- **Sandboxes:** 4 CPUs each (re-validated, 3092411.308) and node-local rootfs (16df5c36, validated in 3185709.170).
+- **Judge client:** a 3-slot cap replaces our old client-side flock.
+
+**Engine replay of run 121's requests** (environment gaps × 0.25):
+
+| Layout | Group time | Slowest-episode generation |
+|---|---|---|
+| TP8 | 736 s | 182 s |
+| 2 × TP4 | 735 s | 187 s |
+| 4 × TP2 | 782 s | 262 s |
+| 8 × TP1 | 880 s | 418 s |
+| Megatron TP4 (SGLang 0.5.15) | 840 s | 348 s |
+
+**Log-prob agreement, full-group PithTrain replay:**
+
+| Recipe | Actions | Mean \|r−1\| | Outside [0.8, 1.2] | Extremes |
+|---|---|---|---|---|
+| Old | 341,861 | 1.70% | 0.363% | 5.3e-5 |
+| Fast | 256,695 | 1.72% | 0.393% | 7.4e-5 |
+
+Gates now accept a full-group replay (9de42eae). PithTrain gate report: `pithtrain-contexts/3185709.122/group-alignment.json`.
+
+**Remaining bottleneck: the shared kcoral judge.**
+- **Flock vs cap:** the flocked fast-recipe run waited at least 67,037 s on the lock. Under the 3-slot cap, judge throughput is about 50 calls/h instead of about 21.
+- **Server-side analysis** (the user's kcoral agent): fair lease scheduling by tenant cuts our wait by 24–43%; worker reuse for our wrapper by another ~7%. Lease-free module upload makes our wait worse.
+- **The in-kcoral two-step split** is parked on local branch `ruihang/kcoral-two-step`. Compile was a small part of our hold, and it adds a second lease wait.
+- **Compiling on our side:** with NVIDIA's stub libcuda in the sandbox, our builds are byte-identical to the judge's. Being implemented on `ruihang/kcoral-local-build`; expected hold about 12 s instead of 14–15 s.
+- **Known bug:** `worker_cpu_seconds` (RUSAGE_CHILDREN) is always about 0 under bwrap. Fix later.
+
+**PithTrain RL env:** `pithtrain_dir` refreshed to ZeRO-3 branch fedeb70, with tirx-kernels 0.1.3. The previous copy is `~/pith-train/qwen38-dense-zero3-pre-fedeb70`.
+
 ## Megatron one-step under rollout-correction-v1: update trained, checkpoint save OOM — November 19, 20:44 UTC
 
 **Run:** 3092411.209, on fs-mbz-gpu-518. Output in `workspace/one-step/3092411.209`.
