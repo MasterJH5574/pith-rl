@@ -8,6 +8,9 @@
 # TIRX_VALIDATED_EXECUTOR (default: the live validated executor) selects the runtime under test. A
 # non-default executor is a candidate: its promoted copy is written under the evidence directory
 # and the script stops there, without the judge round trip and without activating anything.
+# TIRX_ACTIVATE_CANDIDATE=1 activates such a candidate (a new sandbox image) after the judge round
+# trip: its task-runtime.json and config.json replace the validated ones (new runtime ID and image),
+# then executor.json, each with a verified rename.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
 export PATH="$HOME/.local/bin:$PATH"
@@ -49,7 +52,8 @@ for task in d['tasks'].values(): task['node']=socket.gethostname()
 d['sandbox_cpus']=int(os.environ['TIRX_VALIDATION_SANDBOX_CPUS'])
 t=p.with_suffix('.tmp'); t.write_text(json.dumps(d, indent=2)+'\n'); t.replace(p)
 PYCODE
-if [[ $TIRX_VALIDATED_EXECUTOR != "$live" ]]; then
+activate_candidate=${TIRX_ACTIVATE_CANDIDATE:-0}
+if [[ $TIRX_VALIDATED_EXECUTOR != "$live" && $activate_candidate != 1 ]]; then
   printf '{"status":"passed","candidate":"%s","activated":false}\n' "$final/candidate/executor.json" > "$output/result.json"
   echo "candidate validated, not activated: $final/candidate/executor.json"
   exit 0
@@ -59,6 +63,18 @@ RETRY_ATTEMPTS=3 retry bash setup/tirx-b200/rl/run_remote_validation.sh
 # Preserve the previous config and only activate the validated executor update (atomic rename).
 validated=workspace/runtime/tirx-enroot/validated/executor.json
 retry cp "$validated" "$final/previous-executor.json"
+if [[ $TIRX_VALIDATED_EXECUTOR != "$live" ]]; then
+  # A new image changes the runtime ID: install the matching task runtime and RL config first, so a
+  # launch in between fails closed (generate.py and EnrootEnvironment check them against each other).
+  for name in task-runtime.json config.json; do
+    retry cp "$(dirname "$validated")/$name" "$final/previous-$name"
+    diff "$final/previous-$name" "$final/candidate/$name" || true
+    retry cp "$final/candidate/$name" "$(dirname "$validated")/$name.scheduling-tmp"
+    cmp "$final/candidate/$name" "$(dirname "$validated")/$name.scheduling-tmp"
+    mv "$(dirname "$validated")/$name.scheduling-tmp" "$(dirname "$validated")/$name"
+    cmp "$final/candidate/$name" "$(dirname "$validated")/$name"
+  done
+fi
 retry cp "$final/candidate/executor.json" "$validated.scheduling-tmp"
 cmp "$final/candidate/executor.json" "$validated.scheduling-tmp"
 mv "$validated.scheduling-tmp" "$validated"
