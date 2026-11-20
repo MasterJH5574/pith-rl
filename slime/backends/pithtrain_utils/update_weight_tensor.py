@@ -46,14 +46,31 @@ from slime.utils.distributed_utils import get_gloo_group
 logger = logging.getLogger(__name__)
 
 
-def to_hf_name(canonical_name: str) -> str:
+def to_hf_name(canonical_name: str, prefix: str = "model.") -> str:
     """
     Return the HuggingFace name of a canonical parameter name.
 
-    Canonical names are HuggingFace names without the `model.` prefix. The output head, `lm_head.*`,
-    has no prefix in either form.
+    Canonical names are HuggingFace names without the text-model prefix: `model.` for a causal LM
+    checkpoint, `model.language_model.` for a multimodal one (see hf_text_prefix). The output head,
+    `lm_head.*`, has no prefix in either form.
     """
-    return canonical_name if canonical_name.startswith("lm_head.") else f"model.{canonical_name}"
+    return canonical_name if canonical_name.startswith("lm_head.") else f"{prefix}{canonical_name}"
+
+
+# A multimodal checkpoint (e.g. Qwen3.5 / Qwen3.8) nests its text tower under this prefix. Its
+# vision tower and MTP head are not trained by PithTrain, so the engines keep their loaded copies.
+MULTIMODAL_TEXT_PREFIX = "model.language_model."
+
+
+@lru_cache(maxsize=4)
+def hf_text_prefix(hf_checkpoint: str) -> str:
+    """
+    Return the prefix of the text-model tensors in the checkpoint the engines loaded.
+    """
+    names = hf_index_names(Path(hf_checkpoint))
+    if names is not None and any(name.startswith(MULTIMODAL_TEXT_PREFIX) for name in names):
+        return MULTIMODAL_TEXT_PREFIX
+    return "model."
 
 
 def iter_hf_parameters(hf_checkpoint: str, force_ue8m0_scale: bool = False) -> Iterator[tuple[str, torch.Tensor]]:
@@ -69,10 +86,11 @@ def iter_hf_parameters(hf_checkpoint: str, force_ue8m0_scale: bool = False) -> I
     holds the bf16 copy alongside the fp32 tensor.
     """
     dtypes = _checkpoint_dtypes(hf_checkpoint)
+    prefix = hf_text_prefix(hf_checkpoint)
     with open(Path(hf_checkpoint) / "config.json", encoding="utf-8") as f:
         block_size = (json.load(f).get("quantization_config") or {}).get("weight_block_size")
     for canonical_name, tensor in iter_canonical_parameters():
-        name = to_hf_name(canonical_name)
+        name = to_hf_name(canonical_name, prefix)
         if dtypes.get(name) == torch.float8_e4m3fn:
             yield from _quantize_param(
                 name, tensor.to(torch.bfloat16), block_size, force_ue8m0_scale=force_ue8m0_scale
@@ -131,6 +149,17 @@ def hf_index_names(hf_checkpoint: Path) -> set[str] | None:
         return None
     with open(index, encoding="utf-8") as f:
         return set(json.load(f)["weight_map"])
+
+
+def trained_index_names(hf_checkpoint: Path) -> set[str] | None:
+    """
+    Return the index names PithTrain must send: all of them, or only the text tower and output
+    head of a multimodal checkpoint. None if there is no index.
+    """
+    names = hf_index_names(hf_checkpoint)
+    if names is None or hf_text_prefix(str(hf_checkpoint)) != MULTIMODAL_TEXT_PREFIX:
+        return names
+    return {name for name in names if name.startswith((MULTIMODAL_TEXT_PREFIX, "lm_head."))}
 
 
 @dataclass(frozen=True)
@@ -221,7 +250,7 @@ def _build_plan(hf_checkpoint: str, bucket_bytes: int, force_ue8m0_scale: bool) 
             # has produced it.
             layout[name] = (shape, dtype, round_index)
 
-    expected = hf_index_names(Path(hf_checkpoint))
+    expected = trained_index_names(Path(hf_checkpoint))
     if expected is not None:
         missing, unexpected = sorted(expected - set(holders)), sorted(set(holders) - expected)
         assert not missing and not unexpected, (

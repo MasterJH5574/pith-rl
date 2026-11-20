@@ -611,6 +611,10 @@ class MegatronTrainRayActor(TrainRayActor):
 
             maybe_finalize_async_save(blocking=True)
 
+        # The optimizer state is gathered for the checkpoint after training has filled the caching
+        # allocator; hand its unused blocks back first (a 27B save at PP4 OOMed with 24 GiB reserved
+        # but unallocated).
+        torch.cuda.empty_cache()
         save(rollout_id, self.model, self.optimizer, self.opt_param_scheduler)
 
         if force_sync and self.args.async_save:

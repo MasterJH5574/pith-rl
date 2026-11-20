@@ -7,11 +7,53 @@ from functools import wraps
 import torch
 
 
+def _initialize_cpu_adam_checkpoint_state(hybrid):
+    """Materialize lazy CPU Adam state without a dummy parameter update."""
+    if hybrid.gpu_optimizer is not None:
+        raise ValueError('Initial checkpoint initialization requires fully offloaded CPU Adam')
+    for adam in hybrid.cpu_optimizers:
+        if not isinstance(adam, (torch.optim.Adam, torch.optim.AdamW)):
+            raise TypeError('Initial checkpoint initialization requires Torch CPU Adam')
+        for group in adam.param_groups:
+            for param in group['params']:
+                if param.device.type != 'cpu' or param.dtype != torch.float32:
+                    raise ValueError('CPU Adam master parameters must be FP32 on CPU')
+                state = adam.state[param]
+                if not state:
+                    # Match Torch Adam's lazy state at step zero. Reuse the
+                    # existing master parameter; never fabricate a dummy step.
+                    scalar_dtype = (torch.float64 if torch.get_default_dtype() == torch.float64
+                                    and not group.get('fused') else torch.float32)
+                    state['step'] = torch.zeros((), dtype=scalar_dtype, device='cpu')
+                    state['exp_avg'] = torch.zeros_like(param)
+                    state['exp_avg_sq'] = torch.zeros_like(param)
+                    if group.get('amsgrad'):
+                        state['max_exp_avg_sq'] = torch.zeros_like(param)
+    hybrid._sync_sub_optimizers_state_to_hdo()
+
+
 def patch_precision_aware_optimizer_checkpointing(optimizer):
     from transformer_engine.pytorch.optimizers import FusedAdam
 
     for distributed_optimizer in getattr(optimizer, "chained_optimizers", [optimizer]):
         adam = distributed_optimizer.optimizer
+        config = getattr(distributed_optimizer, 'config', None)
+        offloaded = (getattr(config, 'optimizer_cpu_offload', False)
+                     and getattr(config, 'optimizer', None) == 'adam')
+        if offloaded:
+            from megatron.core.optimizer.cpu_offloading.hybrid_optimizer import HybridDeviceOptimizer
+        if offloaded and isinstance(adam, HybridDeviceOptimizer) and adam.offload_fraction == 1:
+            sharded_state_dict = distributed_optimizer.sharded_state_dict
+
+            @wraps(sharded_state_dict)
+            def checkpoint_state(*args, adam=adam, original=sharded_state_dict, **kwargs):
+                # Initialize before metadata is read, on both save and restore.
+                # This also avoids Megatron's random-gradient dummy_step on load.
+                _initialize_cpu_adam_checkpoint_state(adam)
+                return original(*args, **kwargs)
+
+            distributed_optimizer.sharded_state_dict = checkpoint_state
+            continue
         if not isinstance(adam, FusedAdam) or not getattr(adam, "store_param_remainders", False):
             continue
         get_states = distributed_optimizer._get_main_param_and_optimizer_states

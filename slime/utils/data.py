@@ -256,7 +256,9 @@ class Dataset:
             else:
                 output_prompt = prompt
 
-            if processor:
+            # A multimodal checkpoint can also consume plain text. Only message
+            # lists can contain media; keep raw text unchanged for custom rollouts.
+            if processor and not isinstance(prompt, str):
                 from slime.utils.processing_utils import process_vision_info
 
                 assert isinstance(
