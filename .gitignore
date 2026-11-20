@@ -198,3 +198,10 @@ _examples_synced/
 # Local straw verification output and cross-project coordination
 /benchmark-results/
 /STRAW_COORDINATION.md
+
+# Local/cluster runtime assets and experiment state.
+/workspace/
+
+# TIRx raw evidence is preserved in checksummed handoff bundles.
+# Curated reports and bundle parts are explicitly tracked.
+/artifacts/

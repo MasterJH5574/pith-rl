@@ -1,0 +1,22 @@
+# Evaluator repair and archived group regrade
+
+The archived 20-sibling Qwen GEMM group now has **16 correct, 4 invalid, 0 ungraded** and 20 advantages. Only the two previously missing grades changed. The 16 existing sets of three verified B200 timings, task, reward formula, tie handling and normalization are identical. The correct kernels span seven performance bands. This group was collected under an earlier first-correct stopping rule. [Full group](group.json) · [original group](../pre-rl-20261103/group-result.json).
+
+| Previously missing verdict | Reproducible evidence on the original source |
+|---|---|
+| GEMM seed 102 | An unconditional store reaches row 32 of a 32-row allocation. The evaluator now proves this bounds violation when a native check cannot finish. [Report](seed-102/preflight-001.json) |
+| GEMM seed 107 | The original CUDA compilation rejects the thread scope `tx`. The CPU gate captures this specific diagnostic even when a native check is unsupported. [Report](seed-107/preflight-001.json) |
+
+## Wider failure audit
+
+Rechecked the ten exact ungraded drafts in the [archived failure inventory](../reward-validation-20261103/failures.json). Eight have definite negative verdicts. These include an unaligned memory operation identified by the native checker. Both positive controls passed GPU correctness (GEMM and attention). A separate candidate which compiles but lacks safety-check coverage remains ungraded and does not reach GPU. [Eight rechecks and positive controls](rechecked.json) · [negative control](incomplete-control.log).
+
+Two older intermediate GEMM drafts generated thousands of straight-line statements by expanding nested Python ranges. Both used to exhaust the 600-second CPU safety gate. For these large loops, the checker now tries a compact loop representation, fully unrolls it with TVM and verifies structural equality against the untouched original function before using it for safety analysis. An unequal reconstruction falls back to the original. Both native checks passed on both sources. A separate test verifies that a real race survives this transformation. The GPU worker still compiles the untouched original and uses the same numerical cases and timing protocol. The verified large-expansion case receives a bounded additional CPU budget in its GPU worker. [Seed 103 safety checks](timeout-103/preflight-001.stdout) · [seed 120 safety checks](timeout-120/preflight-001.stdout) · [Seed 103 GPU recheck](extended-original-103/gpu/evaluation-001.json) · [seed 120 diagnostic GPU recheck](full-budget-120/gpu/evaluation-001.json) · [final release recheck from original source, fresh CPU and GPU](release-120/preflight-001.json). Both exact originals passed all nine B200 cases. The evaluation requests took 317 and 688 seconds respectively. In seed 120 the 600-second worker limit was still too low. Its periodic stack samples locate the delay in NVRTC. The final bounded path allows 850 CPU seconds (875 seconds wall time inside the worker), compared with the normal 90 CPU seconds. The source and numerical/timing worker are identical on both paths. A CPU budget expiration produces ungraded feedback. These two intermediate drafts are distinct from the final candidates used to normalize the group.
+
+## Validation and reproduction
+
+[Native checker regressions](native-tests.log) · [controller regressions](controller-final.log) · [resume tests](resume-tests.log) · [image IDs](images.json) · [build script](build.py). The build uses the previous image IDs as parents. Run the recheck scripts with the durable inference Python, repository on PYTHONPATH, repository root as working directory, and a fresh evidence directory when rerunning. Each live report carries its original source digest. Release pins live in [runtime.json](../../../setup/tirx-b200/runtime.json).
+
+The durable image archive is `/raid/user_data/ruihangl/pith-rl-runtime/snapshots/20261103-adjudication/images.tar`. Restore with Docker load and check the [archive checksum](image-archive.sha256) and [two image IDs](images.json). The fresh rollout queue uses the [frozen controller and evaluator](../pre-rl-20261103/checkout-adjudicated-sha256.json).
+
+The [final controller overlay](release-controller/sha256.json) contains the increased GPU-worker budget. The fresh rollout queue was already running with the earlier frozen 600-second large-compile allowance. Preserve that cohort identity and recheck any resulting resource-limit records with the final evaluator before reporting group gradability.
