@@ -19,6 +19,33 @@ def setUpModule():
 def tearDownModule():
  ENVIRONMENT.stop();SLOTS.cleanup()
 
+ARTIFACTS={'prepare.json':b'{"identity": {}}','reference.so':b'reference','candidate.so':b'candidate'}
+
+def ready_build(files,artifacts=ARTIFACTS):
+ """What our build returns when the worker's prepare step exported its libraries."""
+ import hashlib
+ return {'exit_code':0,'timed_out':False,'truncated':False,'stdout':'{"prepared": true}\n','stderr':'',
+         'artifacts':dict(artifacts),'artifact_sha256':{k:hashlib.sha256(v).hexdigest() for k,v in artifacts.items()},
+         'source_hashes':{k:hashlib.sha256(v.encode()).hexdigest() for k,v in files.items()},
+         'worker_cpu_seconds':{'user':5.0,'system':0.5},'wall_seconds':7.0,'large_compile':False}
+
+DIGESTS=ready_build({})['artifact_sha256']
+
+def make_evaluator(directory,**kwargs):
+ from .kcoral_evaluator import KcoralEvaluator
+ return KcoralEvaluator(Path(directory)/'gpu',execution_runtime={'backend':'docker'},image='test-image',**kwargs)
+
+def evaluate(evaluator,source,stem,large_compile=False,build=ready_build):
+ """One evaluation with our sandboxed build replaced by build(files)."""
+ import asyncio
+ async def fake(runtime,image,task,files,entry,*,large_compile=False,log_dir=None):
+  return build(files)
+ with patch('examples.tirx_agent.kcoral_evaluator.build_judge_artifacts',side_effect=fake) as builder:
+  try:
+   return asyncio.run(evaluator._evaluate(source,stem,large_compile))
+  finally:
+   evaluate.builds=builder.call_count
+
 class B200SourceTests(unittest.TestCase):
  def test_public_factory_copy_and_import_preserve_boundary(self):
   spec=importlib.util.spec_from_file_location('factory_contract',BASE/'factory_contract.py')
@@ -239,7 +266,7 @@ class GpuFaultFeedbackTests(unittest.TestCase):
   from unittest.mock import MagicMock
   from .kcoral_evaluator import KcoralEvaluator, EvaluationInfrastructureError
   with tempfile.TemporaryDirectory() as root:
-   evaluator=KcoralEvaluator(Path(root)/'gpu')
+   evaluator=make_evaluator(root)
    src='candidate'; digest=hashlib.sha256(src.encode()).hexdigest()
    report={'sha256':digest,'task_id':evaluator.task_id,'correct':True,
            'compiler_version':'0.1.0rc3','reference_sha256':evaluator.hashes[evaluator.reference_name]}
@@ -248,12 +275,12 @@ class GpuFaultFeedbackTests(unittest.TestCase):
        'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
    envelope={'exit_code':0,'stdout':json.dumps(report),'stderr':'',
              'source_hashes':{**evaluator.hashes,'kernel.py':digest},
-             'device_uuid':evaluator.expected_device_uuid,'isolation':'test'}
+             'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS}
    Result=make_dataclass('Result',['status','results','request_id'])
    client.execute.return_value=Result('COMPLETED',{'evaluation':envelope},'test')
    with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
     with self.assertRaisesRegex(EvaluationInfrastructureError,'Worker compiler changed'):
-     evaluator._evaluate(src,Path(root)/'evaluation')
+     evaluate(evaluator,src,Path(root)/'evaluation')
 
  def test_cpu_budget_exhaustion_remains_ungraded_on_recorded_worker_response(self):
   import hashlib,tempfile
@@ -262,15 +289,15 @@ class GpuFaultFeedbackTests(unittest.TestCase):
   from .kcoral_evaluator import KcoralEvaluator
   from .performance_reward import failure_credit
   with tempfile.TemporaryDirectory() as root:
-   evaluator=KcoralEvaluator(Path(root)/'gpu')
+   evaluator=make_evaluator(root)
    src='candidate'; digest=hashlib.sha256(src.encode()).hexdigest()
    client=MagicMock(); client.__enter__.return_value=client
    client.health.return_value={'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
-   envelope={'exit_code':152,'stdout':'','stderr':'','source_hashes':{**evaluator.hashes,'kernel.py':digest},'device_uuid':evaluator.expected_device_uuid,'isolation':'test'}
+   envelope={'exit_code':152,'stdout':'','stderr':'','source_hashes':{**evaluator.hashes,'kernel.py':digest},'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS}
    result=make_dataclass('Result',['status','results','request_id'])
    client.execute.return_value=result('COMPLETED',{'evaluation':envelope},'test')
    with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
-    r=evaluator._evaluate(src,Path(root)/'evaluation',True)
+    r=evaluate(evaluator,src,Path(root)/'evaluation',True)
    self.assertEqual(r['failure_kind'],'gpu_worker_cpu_limit')
    self.assertIsNone(r['numerically_correct'])
    self.assertIsNone(failure_credit(r))
@@ -283,15 +310,15 @@ class GpuFaultFeedbackTests(unittest.TestCase):
   from .performance_reward import failure_credit
   Result=make_dataclass('Result',['status','results','request_id'])
   def run(codes):
-   root=tempfile.mkdtemp();evaluator=KcoralEvaluator(Path(root)/'gpu');src='candidate'
+   root=tempfile.mkdtemp();evaluator=make_evaluator(root);src='candidate'
    hashes={**evaluator.hashes,'kernel.py':hashlib.sha256(src.encode()).hexdigest()}
    client=MagicMock();client.__enter__.return_value=client
    client.health.return_value={'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
    client.execute.side_effect=[Result('COMPLETED',{'evaluation':{'exit_code':c,'stdout':'','stderr':'boom','source_hashes':hashes,
-       'device_uuid':evaluator.expected_device_uuid,'isolation':'test'}},f'r{i}') for i,c in enumerate(codes)]
+       'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS}},f'r{i}') for i,c in enumerate(codes)]
    with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
     try:
-     return client,root,evaluator._evaluate(src,Path(root)/'evaluation')
+     return client,root,evaluate(evaluator,src,Path(root)/'evaluation')
     except EvaluationInfrastructureError as error:
      return client,root,error
   client,root,r=run([137,152,137])
@@ -311,16 +338,16 @@ class GpuFaultFeedbackTests(unittest.TestCase):
   Result=make_dataclass('Result',['status','results','request_id'])
   for cpu, pressure in [({'user':6.2,'system':84.6},True), ({'user':91.0,'system':0.4},False), (None,False)]:
    with tempfile.TemporaryDirectory() as root:
-    evaluator=KcoralEvaluator(Path(root)/'gpu');src='candidate'
+    evaluator=make_evaluator(root);src='candidate'
     hashes={**evaluator.hashes,'kernel.py':hashlib.sha256(src.encode()).hexdigest()}
     envelope={'exit_code':152,'stdout':'','stderr':'','source_hashes':hashes,
-              'device_uuid':evaluator.expected_device_uuid,'isolation':'test'}
+              'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS}
     if cpu: envelope['worker_cpu_seconds']=cpu
     client=MagicMock();client.__enter__.return_value=client
     client.health.return_value={'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
     client.execute.return_value=Result('COMPLETED',{'evaluation':envelope},'r')
     with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
-     r=evaluator._evaluate(src,Path(root)/'evaluation')
+     r=evaluate(evaluator,src,Path(root)/'evaluation')
     self.assertEqual(r['worker_cpu_seconds'],cpu)
     self.assertIs(r['host_pressure_suspected'],pressure)
     self.assertEqual([k['host_pressure_suspected'] for k in r['worker_kill_retries']],[pressure]*2)
@@ -342,11 +369,11 @@ class GpuFaultFeedbackTests(unittest.TestCase):
                          ('unexpected worker failure',False),
                          ('cudaErrorMisalignedAddress (716)',True)]:
    with self.subTest(error=error,tamper=tamper), tempfile.TemporaryDirectory() as root:
-    evaluator = KcoralEvaluator(Path(root)/'gpu')
+    evaluator = make_evaluator(root)
     source = 'candidate'
     envelope = {'exit_code':134,'stdout':'','stderr':error,
                 'source_hashes':{**evaluator.hashes,'kernel.py':hashlib.sha256(source.encode()).hexdigest()},
-                'device_uuid':evaluator.expected_device_uuid,'isolation':'test'}
+                'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS}
     if tamper: envelope['source_hashes']['kernel.py']='wrong'
     client = MagicMock()
     client.__enter__.return_value = client
@@ -354,9 +381,9 @@ class GpuFaultFeedbackTests(unittest.TestCase):
     client.execute.return_value = Result('COMPLETED',{'evaluation':envelope},'request')
     with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
      if tamper or error=='unexpected worker failure':
-      with self.assertRaises(EvaluationInfrastructureError): evaluator._evaluate(source,Path(root)/'evaluation')
+      with self.assertRaises(EvaluationInfrastructureError): evaluate(evaluator,source,Path(root)/'evaluation')
      else:
-      report=evaluator._evaluate(source,Path(root)/'evaluation')
+      report=evaluate(evaluator,source,Path(root)/'evaluation')
       self.assertEqual(report['failure_kind'],'gpu_runtime_error')
       self.assertFalse(report['correct'])
       self.assertIsNone(report['numerically_correct'])
@@ -404,19 +431,19 @@ class KcoralAvailabilityTests(unittest.TestCase):
   busy={'target':{'arch':'sm_100a'},'versions':{'tvm_tirx':'0.1.0'},
         'load':{'requests_in_progress':2,'requests_waiting':2}}
   with tempfile.TemporaryDirectory() as directory:
-   evaluator=KcoralEvaluator(Path(directory)/'gpu');client=MagicMock();client.health.return_value=busy
+   evaluator=make_evaluator(directory);client=MagicMock();client.health.return_value=busy
    client.execute.side_effect=RuntimeError('submission reached')
    with patch.object(module,'Client') as cls:
     cls.return_value.__enter__.return_value=client
     with self.assertRaisesRegex(RuntimeError,'submission reached'):
-     evaluator._evaluate('source',Path(directory)/'evaluation')
+     evaluate(evaluator,'source',Path(directory)/'evaluation')
    client.execute.assert_called_once()
    self.assertEqual(client.execute.call_args.kwargs['timeout_seconds'],600)
    client.health.return_value={**busy,'versions':{'tvm_tirx':'0.2.0'}};client.execute.reset_mock()
    with patch.object(module,'Client') as cls:
     cls.return_value.__enter__.return_value=client
     with self.assertRaises(module.EvaluationInfrastructureError):
-     evaluator._evaluate('source',Path(directory)/'evaluation-2')
+     evaluate(evaluator,'source',Path(directory)/'evaluation-2')
    client.execute.assert_not_called()
 
  def test_busy_retry_window_must_be_positive(self):
@@ -433,12 +460,12 @@ class KcoralAvailabilityTests(unittest.TestCase):
   from .kcoral_evaluator import KcoralEvaluator,EvaluationInfrastructureError
   from . import kcoral_evaluator as module
   with tempfile.TemporaryDirectory() as directory:
-   evaluator=KcoralEvaluator(Path(directory)/'gpu');client=MagicMock()
+   evaluator=make_evaluator(directory);client=MagicMock()
    client.health.return_value={'target':{'arch':'sm_100a'},'versions':{'tvm_tirx':'wrong'}}
    with patch.object(module,'Client') as cls:
     cls.return_value.__enter__.return_value=client
     with self.assertRaisesRegex(EvaluationInfrastructureError,'calibrated'):
-     evaluator._evaluate('source',Path(directory)/'evaluation')
+     evaluate(evaluator,'source',Path(directory)/'evaluation')
    client.execute.assert_not_called()
 
 def _follow_on_waiter(held,release,order):
@@ -529,14 +556,14 @@ class KcoralQueueTests(unittest.TestCase):
   import hashlib,json
   from dataclasses import make_dataclass
   from unittest.mock import MagicMock
-  from .kcoral_evaluator import KcoralEvaluator
-  evaluator=KcoralEvaluator(Path(root)/'gpu');src='candidate'
+  evaluator=make_evaluator(root);src='candidate'
   digest=hashlib.sha256(src.encode()).hexdigest()
   report={'sha256':digest,'task_id':evaluator.task_id,'correct':False,
           'reference_sha256':evaluator.hashes[evaluator.reference_name]}
   envelope={'exit_code':0,'stdout':json.dumps(report),'stderr':'',
             'source_hashes':{**evaluator.hashes,'kernel.py':digest},
-            'device_uuid':evaluator.expected_device_uuid,'isolation':'test'}
+            'device_uuid':evaluator.expected_device_uuid,'isolation':'test',
+            'artifact_sha256':DIGESTS}
   client=MagicMock();client.__enter__.return_value=client
   client.health.return_value={'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'instance_id':'test'}
   Result=make_dataclass('Result',['status','results','request_id'])
@@ -551,7 +578,7 @@ class KcoralQueueTests(unittest.TestCase):
    token=module.BUSY_RETRIES.set(2)
    try:
     with patch.object(module,'Client',return_value=client):
-     evaluator._evaluate(src,Path(root)/'evaluation')
+     evaluate(evaluator,src,Path(root)/'evaluation')
    finally:
     module.BUSY_RETRIES.reset(token)
    timing=json.loads((Path(root)/'evaluation.service.json').read_text())['client_timing']
@@ -570,132 +597,256 @@ class KcoralQueueTests(unittest.TestCase):
    client.execute.side_effect=KCoralError(503,'no worker slot',request_id='req-7')
    with patch.object(module,'Client',return_value=client):
     with self.assertRaisesRegex(module.EvaluationInfrastructureError,'kcoral is busy; retry when idle'):
-     evaluator._evaluate(src,Path(root)/'evaluation')
+     evaluate(evaluator,src,Path(root)/'evaluation')
    record=json.loads((Path(root)/'evaluation.busy.json').read_text())
    self.assertFalse((Path(root)/'evaluation.service.json').exists())
   self.assertEqual((record['status_code'],record['request_id']),(503,'req-7'))
   self.assertGreaterEqual(record['busy_at'],record['client_timing']['slot_acquired'])
   self.assertIn('health_checked',record['client_timing'])
 
-class SplitJudgeTests(unittest.TestCase):
- """The judge program: a cpu_only prepare run, then a GPU measure run."""
+class LocalBuildJudgeTests(unittest.TestCase):
+ """Our build runs the worker's prepare step; the judge program only measures."""
  def executor(self):
   import types
   module=types.ModuleType('remote_executor')
   exec((BASE/'remote_executor.py').read_text(),module.__dict__)
   return module
 
- def test_program_releases_the_lease_only_around_prepare(self):
-  import tempfile
+ def client(self,report=None,artifact_sha256=None):
+  from dataclasses import make_dataclass
   from unittest.mock import MagicMock
-  from .kcoral_evaluator import KcoralEvaluator
+  Result=make_dataclass('Result',['status','results','request_id','lease_wait_ms','lease_held_ms'])
+  client=MagicMock();client.__enter__.return_value=client
+  client.health.return_value={'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'instance_id':'test'}
+  def execute(program,**kwargs):
+   import hashlib,json
+   files=next(i for i in program.instructions if i['op']=='run')['args'][0]
+   r=dict(report);r['sha256']=hashlib.sha256(files['kernel.py'].encode()).hexdigest()
+   envelope={'exit_code':0,'stdout':json.dumps(r),'stderr':'','isolation':'test','device_uuid':'aff76307-71d5-37df-fd90-83fe611b5e73',
+             'source_hashes':{k:hashlib.sha256(v.encode()).hexdigest() for k,v in files.items()},
+             'artifact_sha256':artifact_sha256 or DIGESTS,'worker_step':'measure',
+             'worker_cpu_seconds':{'user':2.0,'system':0.3},'wall_seconds':6.0}
+   execute.count+=1
+   return Result('COMPLETED',{'evaluation':envelope},f'request-{execute.count}',100.0,9000.0)
+  execute.count=0
+  client.execute.side_effect=execute
+  return client
+
+ def correct(self,evaluator):
+  return {'task_id':evaluator.task_id,'reference_sha256':evaluator.hashes[evaluator.reference_name],
+          'compiler_version':'0.1.0','correct':True,'eligible':True,'numerically_correct':True,
+          'latency_ms':0.007,'baseline_ms':0.04,'generated_code':{'candidate_cuda':'code'}}
+
+ def test_program_uploads_built_libraries_then_measures_once_on_the_gpu(self):
+  import tempfile
   from . import kcoral_evaluator as module
   with tempfile.TemporaryDirectory() as directory:
-   evaluator=KcoralEvaluator(Path(directory)/'gpu',task='attention');client=MagicMock()
-   client.health.return_value={'target':{'arch':'sm_100a'},'versions':{'tvm_tirx':'0.1.0'}}
+   evaluator=make_evaluator(directory,task='attention');client=self.client({})
    client.execute.side_effect=RuntimeError('submitted')
+   attention={k:v for k,v in ARTIFACTS.items() if k!='reference.so'}
    with patch.object(module,'Client') as cls:
     cls.return_value.__enter__.return_value=client
     with self.assertRaisesRegex(RuntimeError,'submitted'):
-     evaluator._evaluate('source',Path(directory)/'evaluation',True)
+     evaluate(evaluator,'source',Path(directory)/'evaluation',True,build=lambda f:ready_build(f,attention))
    ops=client.execute.call_args.args[0].instructions
-  functions={i['id']:i for i in ops if i['op']=='get_function'}
-  runs=[i for i in ops if i['op']=='run']
-  self.assertEqual([functions[r['fn']['$ref']]['name'] for r in runs],['prepare_isolated','measure_isolated'])
-  self.assertTrue(functions[runs[0]['fn']['$ref']].get('cpu_only'))
-  self.assertNotIn('cpu_only',functions[runs[1]['fn']['$ref']])
-  self.assertEqual(runs[0]['args'][1:],['attention_worker.py',True])
-  self.assertEqual(runs[1]['args'][2],{'$ref':runs[0]['id']})
-  self.assertEqual(runs[0]['args'][0],runs[1]['args'][0])
-  self.assertEqual(ops[-1],{'op':'return','key':'evaluation','value':{'$ref':runs[1]['id']}})
+  self.assertEqual([(i['op'],i['kind'],i['path']) for i in ops[:2]],
+                   [('upload','file','prepared/candidate.so'),('upload','file','prepared/prepare.json')])
+  self.assertEqual((ops[2]['op'],ops[2]['kind']),('upload','module'))
+  functions=[i for i in ops if i['op']=='get_function'];runs=[i for i in ops if i['op']=='run']
+  self.assertEqual([f['name'] for f in functions],['measure_isolated'])
+  self.assertNotIn('cpu_only',functions[0])
+  self.assertEqual(len(runs),1)
+  self.assertEqual(runs[0]['args'][1:],['attention_worker.py',{'artifact_sha256':ready_build({},attention)['artifact_sha256'],'large_compile':True}])
+  self.assertEqual(runs[0]['args'][0]['kernel.py'],'source')
+  self.assertEqual(ops[-1],{'op':'return','key':'evaluation','value':{'$ref':runs[0]['id']}})
 
- def fake(self,executor,stdout,exit_code=0,artifacts=('prepare.json','candidate.so'),wall=10.0):
-  """Replace the sandbox launcher; record each step's arguments."""
+ def test_build_verdict_is_the_answer_without_a_judge_request(self):
+  import hashlib,json,tempfile
+  from . import kcoral_evaluator as module
+  from .performance_reward import failure_credit
+  with tempfile.TemporaryDirectory() as directory:
+   evaluator=make_evaluator(directory)
+   def build(files):
+    verdict={'task_id':evaluator.task_id,'sha256':hashlib.sha256(files['kernel.py'].encode()).hexdigest(),
+             'reference_sha256':evaluator.hashes[evaluator.reference_name],'compiler_version':'0.1.0',
+             'device':None,'compute_capability':None,'correct':False,'eligible':False,
+             'failure_kind':'compile_error','error':'bad dtype'}
+    return {**ready_build(files,{}),'stdout':json.dumps(verdict)}
+   with patch.object(module,'Client') as cls:
+    report=evaluate(evaluator,'source',Path(directory)/'evaluation',build=build)
+   cls.assert_not_called()
+  self.assertEqual(report['failure_kind'],'compile_error');self.assertEqual(failure_credit(report),-1.)
+  self.assertIsNone(report['service_request_id']);self.assertIsNone(report['device_uuid'])
+  self.assertEqual(report['worker_steps']['prepare']['host'],'local')
+  self.assertEqual(report['trusted_source_hashes']['kernel.py'],hashlib.sha256(b'source').hexdigest())
+
+ def test_build_kill_is_ungraded_and_repeated_without_a_judge_request(self):
   import tempfile
+  from . import kcoral_evaluator as module
+  from .performance_reward import failure_credit
+  with tempfile.TemporaryDirectory() as directory:
+   evaluator=make_evaluator(directory)
+   killed=lambda files:{**ready_build(files,{}),'exit_code':152,'stdout':'','worker_cpu_seconds':{'user':91.0,'system':1.0}}
+   with patch.object(module,'Client') as cls:
+    report=evaluate(evaluator,'source',Path(directory)/'evaluation',build=killed)
+   cls.assert_not_called()
+  self.assertEqual(evaluate.builds,3)
+  self.assertEqual((report['failure_kind'],report['worker_step']),('gpu_worker_cpu_limit','prepare'))
+  self.assertIsNone(failure_credit(report));self.assertEqual(len(report['worker_kill_retries']),2)
+  self.assertFalse(report['host_pressure_suspected'])
+
+ def test_build_failure_timeout_or_identity_drift_is_infrastructure(self):
+  import tempfile
+  from . import kcoral_evaluator as module
+  from .kcoral_evaluator import EvaluationInfrastructureError
+  cases={'exit':lambda f:{**ready_build(f,{}),'exit_code':1,'stdout':'','stderr':'Traceback'},
+         'timeout':lambda f:{**ready_build(f,{}),'exit_code':None,'timed_out':True},
+         'missing':lambda f:ready_build(f,{'prepare.json':b'{}'}),
+         'sources':lambda f:ready_build({**f,'kernel.py':'other'})}
+  for name,build in cases.items():
+   with self.subTest(name), tempfile.TemporaryDirectory() as directory, patch.object(module,'Client') as cls:
+    with self.assertRaises(EvaluationInfrastructureError):
+     evaluate(make_evaluator(directory),'source',Path(directory)/'evaluation',build=build)
+    cls.assert_not_called()
+
+ def test_rechecks_share_one_build_but_each_is_its_own_request(self):
+  import asyncio,tempfile
+  from . import kcoral_evaluator as module
+  with tempfile.TemporaryDirectory() as directory:
+   evaluator=make_evaluator(directory);client=self.client(self.correct(evaluator))
+   async def fake(runtime,image,task,files,entry,*,large_compile=False,log_dir=None):
+    return ready_build(files)
+   async def run():
+    return [await evaluator(s,{'task_id':evaluator.task_id}) for s in ('a','a','a','b')]
+   with patch.object(module,'Client') as cls, patch.object(module,'build_judge_artifacts',side_effect=fake) as builder:
+    cls.return_value.__enter__.return_value=client
+    reports=asyncio.run(run())
+  self.assertEqual(builder.call_count,2)
+  self.assertEqual([r['service_request_id'] for r in reports],['request-1','request-2','request-3','request-4'])
+  self.assertEqual([r['worker_steps']['prepare']['reused_from'] for r in reports],[None,'evaluation-001','evaluation-001',None])
+  self.assertEqual(reports[0]['service_lease_ms'],{'wait':100.0,'held':9000.0})
+  self.assertEqual(reports[0]['worker_steps']['measure']['worker_cpu_seconds'],{'user':2.0,'system':0.3})
+
+ def test_judge_must_measure_the_libraries_we_built(self):
+  import tempfile
+  from . import kcoral_evaluator as module
+  from .kcoral_evaluator import EvaluationInfrastructureError
+  with tempfile.TemporaryDirectory() as directory:
+   evaluator=make_evaluator(directory)
+   client=self.client(self.correct(evaluator),artifact_sha256={**DIGESTS,'candidate.so':'0'*64})
+   with patch.object(module,'Client') as cls:
+    cls.return_value.__enter__.return_value=client
+    with self.assertRaisesRegex(EvaluationInfrastructureError,'different libraries'):
+     evaluate(evaluator,'source',Path(directory)/'evaluation')
+
+ def fake_sandbox(self,executor):
   calls=[]
   class Box:
-   def __init__(self):
-    self.root=Path(tempfile.mkdtemp());self.workspace=self.root/'work';(self.workspace/'artifacts').mkdir(parents=True)
-    for name in artifacts:(self.workspace/'artifacts'/name).write_bytes(name.encode())
-   def close(self):
-    import shutil;shutil.rmtree(self.root)
+   def close(self):pass
   def sandboxed(files,entry,args,*,gpu,large_compile,timeout,artifacts=None):
-   calls.append({'args':args,'gpu':gpu,'timeout':timeout,'artifacts':artifacts,
-                 'mounted':sorted(p.name for p in Path(artifacts).iterdir()) if artifacts else None})
-   step=stdout if not gpu else '{"correct": true}'
-   return {'exit_code':exit_code if not gpu else 0,'stdout':step,'stderr':'',
-           'worker_cpu_seconds':{'user':1.0,'system':0.5 if gpu else 0.25},'wall_seconds':wall,'trusted_paths':['t']},Box()
+   calls.append({'args':args,'gpu':gpu,'timeout':timeout,
+                 'mounted':{p.name:p.read_bytes() for p in Path(artifacts).iterdir()} if artifacts else None})
+   return {'exit_code':0,'stdout':'{"correct": true}','stderr':'','worker_cpu_seconds':{'user':1.0,'system':0.5},
+           'wall_seconds':5.0,'trusted_paths':['t']},Box()
   executor._sandboxed=sandboxed
   executor._device_uuid=lambda:'uuid'
   return calls
 
- def test_prepare_verdict_skips_the_gpu_sandbox(self):
-  import json,tempfile,sys,types
-  executor=self.executor()
-  verdict={'failure_kind':'compile_error','device':None,'compute_capability':None,'correct':False}
-  calls=self.fake(executor,json.dumps(verdict))
-  device=types.SimpleNamespace(device_name='NVIDIA B200',compute_version='10.0')
-  files={'kernel.py':'k','b200_worker.py':'w'}
-  with patch('tempfile.tempdir',tempfile.mkdtemp()), patch.dict(sys.modules,{'tvm_tirx':types.SimpleNamespace(cuda=lambda i:device)}):
-   prepared=executor.prepare_isolated(files,'b200_worker.py')
-   self.assertFalse(prepared['ready']);self.assertIsNone(prepared['artifacts'])
-   envelope=executor.measure_isolated(files,'b200_worker.py',prepared)
-  self.assertEqual([c['gpu'] for c in calls],[False])
-  self.assertEqual(json.loads(envelope['stdout']),{**verdict,'device':'NVIDIA B200','compute_capability':'10.0'})
-  self.assertEqual((envelope['worker_step'],envelope['exit_code']),('prepare',0))
-  self.assertEqual(envelope['worker_cpu_seconds'],{'user':1.0,'system':0.25})
-  self.assertNotIn('measure',envelope['steps'])
+ def uploads(self,directory,artifacts):
+  (Path(directory)/'prepared').mkdir()
+  for name,data in artifacts.items():(Path(directory)/'prepared'/name).write_bytes(data)
 
- def test_prepare_kill_is_reported_with_its_own_cpu(self):
-  import tempfile
-  executor=self.executor();calls=self.fake(executor,'',exit_code=152)
-  files={'kernel.py':'k','b200_worker.py':'w'}
-  with patch('tempfile.tempdir',tempfile.mkdtemp()):
-   envelope=executor.measure_isolated(files,'b200_worker.py',executor.prepare_isolated(files,'b200_worker.py',True))
-  self.assertEqual((envelope['exit_code'],envelope['worker_step']),(152,'prepare'))
-  self.assertEqual(envelope['worker_cpu_seconds'],{'user':1.0,'system':0.25})
-  self.assertEqual(calls[0]['timeout'],875)
-
- def test_measure_loads_verified_artifacts_within_the_single_worker_budget(self):
-  import tempfile
-  executor=self.executor();calls=self.fake(executor,'{"prepared": true}',wall=30.0)
-  files={'kernel.py':'k','b200_worker.py':'w'}
-  with patch('tempfile.tempdir',tempfile.mkdtemp()):
-   prepared=executor.prepare_isolated(files,'b200_worker.py')
-   self.assertTrue(prepared['ready']);self.assertEqual(set(prepared['artifact_sha256']),{'prepare.json','candidate.so'})
-   envelope=executor.measure_isolated(files,'b200_worker.py',prepared)
-   self.assertFalse(Path(prepared['artifacts']).exists())
-  self.assertEqual([(c['args'],c['gpu']) for c in calls],[(('prepare',),False),(('measure',),True)])
-  self.assertEqual(calls[1]['mounted'],['candidate.so','prepare.json'])
-  self.assertEqual(calls[1]['timeout'],90.0)
-  self.assertEqual((envelope['worker_step'],envelope['stdout']),('measure','{"correct": true}'))
-  self.assertEqual(envelope['steps']['prepare']['worker_cpu_seconds'],{'user':1.0,'system':0.25})
-  self.assertEqual(envelope['steps']['measure']['worker_cpu_seconds'],{'user':1.0,'system':0.5})
-
- def test_changed_artifact_or_sources_never_reach_the_gpu(self):
-  import tempfile
-  executor=self.executor();calls=self.fake(executor,'{"prepared": true}')
-  files={'kernel.py':'k','b200_worker.py':'w'}
-  with patch('tempfile.tempdir',tempfile.mkdtemp()):
-   prepared=executor.prepare_isolated(files,'b200_worker.py')
-   with self.assertRaisesRegex(RuntimeError,'different sources'):
-    executor.measure_isolated({**files,'kernel.py':'other'},'b200_worker.py',prepared)
-   (Path(prepared['artifacts'])/'candidate.so').write_bytes(b'forged')
-   with self.assertRaisesRegex(RuntimeError,'changed between steps'):
-    executor.measure_isolated(files,'b200_worker.py',prepared)
-  self.assertEqual([c['gpu'] for c in calls],[False])
-
- def test_prepare_copies_only_regular_expected_files(self):
+ def test_measure_verifies_and_mounts_the_uploaded_libraries(self):
   import os,tempfile
+  executor=self.executor();calls=self.fake_sandbox(executor)
+  files={'kernel.py':'k','b200_worker.py':'w'}
+  with tempfile.TemporaryDirectory() as directory, patch('tempfile.tempdir',tempfile.mkdtemp()):
+   self.uploads(directory,ARTIFACTS);cwd=os.getcwd();os.chdir(directory)
+   try:
+    envelope=executor.measure_isolated(files,'b200_worker.py',{'artifact_sha256':DIGESTS,'large_compile':True})
+   finally:
+    os.chdir(cwd)
+  self.assertEqual(calls,[{'args':('measure',),'gpu':True,'timeout':875,'mounted':ARTIFACTS}])
+  self.assertEqual((envelope['worker_step'],envelope['exit_code'],envelope['device_uuid']),('measure',0,'uuid'))
+  self.assertEqual(envelope['artifact_sha256'],DIGESTS)
+  self.assertEqual(envelope['worker_cpu_seconds'],{'user':1.0,'system':0.5})
+
+ def test_forged_linked_or_unexpected_uploads_never_reach_the_gpu(self):
+  import os,tempfile
+  attention={k:v for k,v in ARTIFACTS.items() if k!='reference.so'}
+  cases={'forged':(ARTIFACTS,{**DIGESTS,'candidate.so':'0'*64},'b200_worker.py','does not match'),
+         'missing':(attention,DIGESTS,'b200_worker.py','No such file'),
+         'set':(ARTIFACTS,DIGESTS,'attention_worker.py','Unexpected prepared artifact set'),
+         'link':(ARTIFACTS,DIGESTS,'b200_worker.py','Too many levels|symbolic link')}
+  for name,(uploaded,digests,entry,error) in cases.items():
+   executor=self.executor();calls=self.fake_sandbox(executor)
+   with self.subTest(name), tempfile.TemporaryDirectory() as directory, patch('tempfile.tempdir',tempfile.mkdtemp()):
+    self.uploads(directory,uploaded)
+    if name=='link':
+     os.unlink(Path(directory)/'prepared/candidate.so');os.symlink('/etc/passwd',Path(directory)/'prepared/candidate.so')
+    cwd=os.getcwd();os.chdir(directory)
+    try:
+     with self.assertRaisesRegex((RuntimeError,OSError),error):
+      executor.measure_isolated({'kernel.py':'k',entry:'w'},entry,{'artifact_sha256':digests,'large_compile':False})
+    finally:
+     os.chdir(cwd)
+    self.assertEqual(calls,[])
+
+ def test_judge_diagnostic_build_runs_without_a_gpu(self):
+  import tempfile
+  executor=self.executor();calls=[]
+  class Box:
+   def __init__(self):
+    self.root=Path(tempfile.mkdtemp());self.workspace=self.root/'work';(self.workspace/'artifacts').mkdir(parents=True)
+    for name,data in ARTIFACTS.items():(self.workspace/'artifacts'/name).write_bytes(data)
+   def close(self):
+    import shutil;shutil.rmtree(self.root)
+  def sandboxed(files,entry,args,*,gpu,large_compile,timeout,artifacts=None):
+   calls.append((args,gpu));return {'exit_code':0,'stdout':'{"prepared": true}','stderr':''},Box()
+  executor._sandboxed=sandboxed
+  result=executor.prepare_isolated({'kernel.py':'k','b200_worker.py':'w'},'b200_worker.py')
+  self.assertEqual(calls,[(('prepare',),False)]);self.assertEqual(result['artifact_sha256'],DIGESTS)
+
+ def test_build_and_judge_agree_on_entries_files_artifacts_and_loader(self):
+  import importlib.util
   executor=self.executor()
-  with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as target:
-   Path(source,'prepare.json').write_text('{}');Path(source,'other.so').write_text('x')
-   os.symlink('/etc/passwd',Path(source,'candidate.so'))
-   with self.assertRaises(OSError):
-    executor._copy_artifacts(Path(source),Path(target))
-   os.unlink(Path(source,'candidate.so'))
-   self.assertEqual(set(executor._copy_artifacts(Path(source),Path(target))),{'prepare.json'})
-   self.assertEqual(os.listdir(target),['prepare.json'])
+  spec=importlib.util.spec_from_file_location('enroot_worker',Path(__file__).with_name('enroot_worker.py'))
+  worker=importlib.util.module_from_spec(spec);spec.loader.exec_module(worker)
+  from .enroot_environment import JUDGE_LOADER
+  from . import judge_build
+  self.assertEqual(worker.JUDGE_ENTRIES,executor.ENTRIES-{'probe_worker.py'})
+  self.assertEqual(worker.JUDGE_FILES,executor.ALLOWED-{'probe_worker.py'})
+  self.assertEqual(worker.JUDGE_ARTIFACTS,executor.ARTIFACTS);self.assertEqual(judge_build.ARTIFACTS,executor.ARTIFACTS)
+  self.assertEqual(set(JUDGE_LOADER),worker.JUDGE_LOADER_NAMES)
+
+ def test_enroot_build_rejects_untrusted_requests_before_any_sandbox(self):
+  import importlib.util,tempfile,types
+  spec=importlib.util.spec_from_file_location('enroot_worker',Path(__file__).with_name('enroot_worker.py'))
+  worker=importlib.util.module_from_spec(spec);spec.loader.exec_module(worker)
+  from .enroot_environment import JUDGE_LOADER
+  with tempfile.TemporaryDirectory() as rootfs:
+   for target in JUDGE_LOADER.values():
+    path=Path(rootfs)/target.lstrip('/');path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'')
+   files={'kernel.py':'k','b200_worker.py':'w'}
+   bad=[{'files':files,'entry':'probe_worker.py','loader':JUDGE_LOADER},
+        {'files':{**files,'sitecustomize.py':'x'},'entry':'b200_worker.py','loader':JUDGE_LOADER},
+        {'files':files,'entry':'b200_worker.py','loader':{**JUDGE_LOADER,'libnvrtc.so.13':'/usr/local/cuda-13.2/lib64/libnvrtc.so.13'}},
+        {'files':files,'entry':'b200_worker.py','loader':{**JUDGE_LOADER,'libcuda.so.1':'/opt/trusted/kernel.py'}}]
+   with patch.object(worker.subprocess,'run') as run:
+    for request in bad:
+     with self.subTest(request=request), self.assertRaises(ValueError):
+      worker.judge_prepare(request,args=types.SimpleNamespace(workspace_size=1),rootfs=Path(rootfs),
+                           state=Path(rootfs),entry_script=Path('e'),environment={},count=1)
+   run.assert_not_called()
+
+ def test_docker_build_matches_the_judge_sandbox_layout(self):
+  from . import judge_build
+  command=judge_build.docker_command('image',Path('/t'),Path('/l'),'attention_worker.py',True)
+  for flag in ('--user=65534:65534','--network=none','--read-only','--cap-drop=ALL','/t:/opt/trusted:ro',
+               'LD_LIBRARY_PATH=/run/judge-loader','CUDA_VISIBLE_DEVICES=','NVIDIA_VISIBLE_DEVICES=void'):
+   self.assertIn(flag,command)
+  self.assertIn('--cpu=850:855',command[-1]);self.assertIn('/opt/trusted/attention_worker.py prepare',command[-1])
+  self.assertNotIn('--gpus',command)
 
  def test_workers_split_compile_from_timing(self):
   for name in ('b200_worker.py','attention_worker.py'):
