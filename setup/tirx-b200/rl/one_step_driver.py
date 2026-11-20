@@ -36,7 +36,16 @@ else:
     recipe = training_recipe(args)
     require_rollout_correction(args)
     print('Inference recipe:', recipe, flush=True)
-    if args.train_backend == 'pithtrain':
+    if report.get('kind') == 'group_replay':
+        # Group evidence (episode_alignment.py summarize) in place of a single capture.
+        from examples.tirx_agent.probability_alignment import validate_group_report
+        layout = None
+        if args.train_backend == 'pithtrain':
+            from slime.utils.misc import load_function
+            dist_cfg = load_function(args.pithtrain_config).distributed
+            layout = {'pp': dist_cfg.pipeline_parallel_size, 'cp': dist_cfg.context_parallel_size}
+        validate_group_report(report, args.hf_checkpoint, recipe, trainer=args.train_backend, layout=layout)
+    elif args.train_backend == 'pithtrain':
         from examples.tirx_agent.probability_alignment import validate_pithtrain_broad_report
         from slime.utils.misc import load_function
         dist_cfg = load_function(args.pithtrain_config).distributed

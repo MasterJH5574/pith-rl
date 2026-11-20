@@ -83,6 +83,26 @@ def validate_pithtrain_broad_report(report, checkpoint, layout, recipe):
     _check_capture_and_alignment(report)
 
 
+def validate_group_report(report, checkpoint, recipe, *, trainer, layout=None):
+    """Group evidence in place of a single capture (episode_alignment.py summarize): a frozen-trainer
+    replay of every action of one full rollout group, cut-off episodes included.
+
+    A single diagnostic episode applies the group thresholds to a few thousand actions; a group
+    applies them as training does. Requires the training checkpoint, the arm's trainer (and for
+    PithTrain its pp/cp layout), the inference recipe at the training TP size, complete coverage
+    and the alignment policy's batch verdict with episodes as units.
+    """
+    if (report.get('kind') != 'group_replay' or report.get('coverage_complete') is not True
+            or report.get('checkpoint') != checkpoint or report.get('trainer') != trainer):
+        raise ValueError('Require a complete group replay by the training trainer and checkpoint')
+    if not report.get('group_size') or report.get('episodes_covered') != report.get('group_size'):
+        raise ValueError('The group replay does not cover a full group')
+    if layout is not None and {k: (report.get('layout') or {}).get(k) for k in ('pp', 'cp')} != layout:
+        raise ValueError(f'Replay layout {report.get("layout")} does not match training {layout}')
+    _check_recipe(report, recipe)
+    _check_batch_alignment(report)
+
+
 def alignment_report(trainer, behavior):
     """Score action tokens of one context; never include masked observations.
 

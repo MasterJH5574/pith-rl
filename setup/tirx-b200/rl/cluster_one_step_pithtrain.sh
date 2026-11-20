@@ -69,7 +69,9 @@ sources = [*Path('setup/tirx-b200').glob('*.py'), *Path('examples/tirx_agent').g
 Path(os.environ['TIRX_RL_OUTPUT'], 'source-manifest.json').write_text(json.dumps(
     {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources}, indent=2))
 report = json.loads(Path(os.environ['TIRX_CONTEXT_REPLAY_RESULT']).read_text())
-if report.get('status') != 'passed' or len(report.get('contexts', [])) != 3:
+# A passed single-capture replay, or group evidence (validated in full by one_step_driver.py).
+if (report.get('kind') != 'group_replay'
+        and (report.get('status') != 'passed' or len(report.get('contexts', [])) != 3)):
     raise RuntimeError('PithTrain broad replay has not passed')
 verification = json.loads(Path('workspace/runtime/checkpoint-verification.json').read_text())
 if verification['status'] != 'passed' or verification['checkpoint'] != os.environ['TIRX_HF_CHECKPOINT']:

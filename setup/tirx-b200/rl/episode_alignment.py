@@ -1,4 +1,4 @@
-"""Trainer-replay alignment of a whole rollout group under a candidate inference recipe (diagnostic).
+"""Trainer-replay alignment of a whole rollout group: the probability gate's group evidence.
 
   export <run dir> <contexts.json> [--recipe JSON]
       Every trainable context of every episode in <run dir>/train (closed compaction segments and
@@ -10,8 +10,12 @@
       run of requests that extend one another (no compaction in between) becomes one context whose
       actions are those requests' sampled tokens, with SGLang's sampling log-probs.
   summarize <contexts.json> <replay output dir>
-      Per-episode and group batch health from the replay's per-context ratios, as the one-step
-      guard reports it: mean |r-1|, fraction outside [0.8, 1.2], tokens outside [0.5, 2].
+      Per-episode and group batch health from the replay's per-context ratios, and the alignment
+      policy's batch verdict (one_step.batch_alignment_decision) with episodes as its units. Writes
+      <replay output dir>/group-alignment.json, a gate report (kind group_replay) that
+      probability_alignment.validate_group_report admits as a capture-replay report's equal:
+      checkpoint, trainer, layout, the capture's inference recipe and coverage come from the replay.
+      Run with an interpreter that has torch.
 """
 import argparse
 import json
@@ -23,6 +27,8 @@ def export(run, destination, recipe):
     contexts, owners, versions = [], [], set()
     episodes = sorted(Path(run, 'train').glob('group-*-episode-*'), key=lambda p: int(p.name.rsplit('-', 1)[1]))
     for directory in episodes:
+        if not (directory / 'episode.json').exists():
+            raise ValueError(f'{directory.name} has no final sample; use export-trace for a stopped run')
         sample = json.loads((directory / 'episode.json').read_text())
         metadata = sample.get('metadata') or {}
         segments = list(metadata.get('tirx_closed_segments', [])) + [{
@@ -47,6 +53,9 @@ def export(run, destination, recipe):
         'recipe': recipe, 'original_weight_version': versions.pop(),
         'deterministic_inference': bool(parsed.get('sglang_enable_deterministic_inference')),
         'disable_radix_cache': bool(parsed.get('sglang_disable_radix_cache')),
+        'cuda_graph': not parsed.get('sglang_disable_cuda_graph'),
+        'tp_size': int(parsed['rollout_num_gpus_per_engine']),
+        'group_size': int(parsed['n_samples_per_prompt']), 'group_episodes': len(episodes),
         'infrastructure_error': None,
         'episode_interrupted': False, 'contexts': contexts, 'episode_of_context': owners,
         'generated_tokens': sum(sum(c['loss_mask']) for c in contexts)}
@@ -102,6 +111,9 @@ def export_trace(run, destination, recipe):
         'recipe': recipe, 'original_weight_version': versions.pop(), 'source': 'inference records',
         'deterministic_inference': bool(parsed.get('sglang_enable_deterministic_inference')),
         'disable_radix_cache': bool(parsed.get('sglang_disable_radix_cache')),
+        'cuda_graph': not parsed.get('sglang_disable_cuda_graph'),
+        'tp_size': int(parsed['rollout_num_gpus_per_engine']),
+        'group_size': int(parsed['n_samples_per_prompt']), 'group_episodes': len(episodes),
         'fp32_lm_head': False, 'qk_rounding_diagnostic': False, 'infrastructure_error': None,
         'episode_interrupted': False, 'contexts': contexts, 'episode_of_context': owners,
         'generated_tokens': sum(sum(c['loss_mask']) for c in contexts)}
@@ -120,20 +132,44 @@ def health(ratios):
 
 
 def summarize(contexts_path, replay):
+    import torch
+    from examples.tirx_agent.one_step import batch_alignment_decision
+
     manifest = json.loads(Path(contexts_path).read_text())
-    per_episode, group = {}, []
-    for index, owner in enumerate(manifest['episode_of_context']):
-        ratios = json.loads(Path(replay, 'trainer', f'context-{index}.json').read_text())['action_ratios']
+    result = json.loads(Path(replay, 'trainer', 'result.json').read_text())
+    per_episode, group, covered = {}, [], True
+    ids, units = {}, {'rollout_ids': [], 'log_probs': [], 'rollout_log_probs': [], 'loss_masks': []}
+    for index, (owner, context) in enumerate(zip(manifest['episode_of_context'], manifest['contexts'], strict=True)):
+        path = Path(replay, 'trainer', f'context-{index}.json')
+        evidence = json.loads(path.read_text()) if path.exists() else None
+        if evidence is None or len(evidence['action_ratios']) != sum(context['loss_mask']):
+            covered = False
+            continue
+        ratios = evidence['action_ratios']
         per_episode.setdefault(owner, []).extend(ratios)
         group.extend(ratios)
+        units['rollout_ids'].append(ids.setdefault(owner, len(ids)))
+        units['log_probs'].append(torch.tensor(ratios, dtype=torch.float64).log())
+        units['rollout_log_probs'].append(torch.zeros(len(ratios), dtype=torch.float64))
+        units['loss_masks'].append(torch.ones(len(ratios), dtype=torch.int))
     episodes = {name: health(r) for name, r in per_episode.items()}
     means = sorted(e['mean_abs_ratio_minus_1'] for e in episodes.values())
-    result = {'recipe': manifest.get('recipe'), 'group': health(group),
-              'episode_mean_abs_ratio_minus_1_range': [means[0], means[-1]],
-              'episode_mean_abs_ratio_minus_1_median': means[len(means) // 2], 'episodes': episodes}
-    Path(replay, 'group-alignment.json').write_text(json.dumps(result, indent=1))
-    print(json.dumps({k: v for k, v in result.items() if k != 'episodes'}, indent=1))
-
+    report = {'kind': 'group_replay', 'source_contexts': str(Path(contexts_path).resolve()),
+        'source_run': manifest.get('source_run'), 'checkpoint': result.get('checkpoint'),
+        'trainer': result.get('trainer', 'megatron'), 'layout': result.get('layout'),
+        'capture_deterministic_inference': manifest.get('deterministic_inference'),
+        'capture_disable_radix_cache': manifest.get('disable_radix_cache'),
+        'capture_cuda_graph': manifest.get('cuda_graph'), 'capture_tp_size': manifest.get('tp_size'),
+        'group_size': manifest.get('group_size'), 'episodes_covered': len(episodes),
+        'coverage_complete': bool(covered and manifest.get('group_episodes') == manifest.get('group_size')
+                                  == len(episodes) and len(group) == manifest['generated_tokens']),
+        'generated_tokens': manifest['generated_tokens'], 'replayed_actions': len(group),
+        'batch_alignment': batch_alignment_decision(units), 'group': health(group),
+        'episode_mean_abs_ratio_minus_1_range': [means[0], means[-1]],
+        'episode_mean_abs_ratio_minus_1_median': means[len(means) // 2], 'episodes': episodes}
+    Path(replay, 'group-alignment.json').write_text(json.dumps(report, indent=1))
+    print(json.dumps({k: v for k, v in report.items() if k not in ('episodes',)} | {
+        'batch_alignment': {k: v for k, v in report['batch_alignment'].items() if k != 'episodes'}}, indent=1))
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
