@@ -4,6 +4,13 @@ Build PithTrain micro-batches from the rollout data of one DP rank.
 Each micro-batch is one packed (1, T) row: the samples build_dp_schedule assigned to it,
 concatenated along T without padding, with cu_seqlens holding the int32 offsets [0, ..., T].
 The loss masks pass through unchanged and loss.py applies them, so no label is set to -100.
+
+Under context parallelism (cp_size > 1) PithTrain takes one unpacked sequence per micro-batch
+(cu_seqlens None) and each rank holds its two zigzag blocks of it. The sequence is padded to a
+multiple of 2 * cp_size, every rank gets its blocks' tokens and targets, and the response
+fields (masks, advantages, behavior log-probs) are gathered to the response tokens this rank's
+positions score. Per-sample denominators stay those of the whole sample, so the per-rank partial
+losses add up over the cp group (FSDP sums the gradients) to the unsplit loss.
 """
 
 import argparse
@@ -44,11 +51,26 @@ class ObjectiveInputs:
     sample_denominators: torch.Tensor | None
     advantages: torch.Tensor | None = None
     rollout_log_probs: torch.Tensor | None = None
+    response_positions: torch.Tensor | None = None
+    """
+    Under context parallelism: the local positions whose logits score a response token of the
+    micro-batch's one sample, in increasing order. None without context parallelism, where
+    response_spans says the same.
+    """
+    response_token_index: torch.Tensor | None = None
+    """
+    Under context parallelism: the index into the sample's response of each response_positions
+    entry, so per-rank values can be put back in response order.
+    """
 
     def num_loss_tokens(self) -> torch.Tensor:
         """
-        The number of loss tokens in this micro-batch, counting at least one per sample.
+        The number of loss tokens in this micro-batch, counting at least one per sample. Under
+        context parallelism the count is this rank's share, without the per-sample floor, so the
+        sum over the cp group is the sample's mask weight.
         """
+        if self.response_positions is not None:
+            return sum(mask.sum() for mask in self.loss_masks)
         return sum(torch.clamp_min(mask.sum(), 1) for mask in self.loss_masks)
 
 
@@ -106,6 +128,73 @@ def _build_microbatch(
     )
 
 
+def _build_cp_microbatch(
+    args: argparse.Namespace, rollout_data: RolloutBatch, indices: list[int], device: torch.device
+) -> Microbatch:
+    from pithtrain.contexts import distributed
+    from pithtrain.operators.cp_sequence import zigzag_spans
+
+    cp_size, cp_rank = distributed.cp_size, distributed.cp_rank
+    assert len(indices) == 1, (
+        f"context parallelism takes one sample per micro-batch (PithTrain has no packed CP "
+        f"attention), got {len(indices)}; use --micro-batch-size 1 without dynamic batching"
+    )
+    (i,) = indices
+    token_ids = rollout_data["tokens"][i]
+    total_length = int(rollout_data["total_lengths"][i])
+    response_length = int(rollout_data["response_lengths"][i])
+    mask = rollout_data["loss_masks"][i]
+    assert token_ids.size(0) == total_length, f"{token_ids.size(0)=} != {total_length=}"
+    prompt_length = total_length - response_length
+    assert prompt_length >= 1, f"sample has {prompt_length} prompt tokens"
+
+    unit = 2 * cp_size
+    padded = -(-total_length // unit) * unit
+    max_tokens = args.pithtrain.training.sequence_length
+    assert padded <= max_tokens, (
+        f"sample of {total_length} tokens pads to {padded}, above training.sequence_length ({max_tokens})"
+    )
+    tokens = torch.zeros(padded, dtype=torch.long, device=device)
+    tokens[:total_length] = token_ids
+    targets = torch.zeros(padded, dtype=torch.long, device=device)
+    targets[: total_length - 1] = token_ids[1:total_length]
+
+    front, back = zigzag_spans(cp_rank, cp_size, padded)
+    positions = torch.cat(
+        [torch.arange(front.start, front.stop, device=device), torch.arange(back.start, back.stop, device=device)]
+    )
+    # Global position p scores response token j = p - (prompt_length - 1).
+    token_index = positions - (prompt_length - 1)
+    scored = (token_index >= 0) & (token_index < response_length)
+    response_positions = scored.nonzero().squeeze(-1)
+    response_token_index = token_index[scored]
+
+    if "rollout_mask_sums" in rollout_data:
+        denominators = rollout_data["rollout_mask_sums"][indices]
+    else:
+        denominators = mask.sum().reshape(1).to(dtype=torch.float32)
+
+    def gather(key):
+        if key not in rollout_data:
+            return None
+        return rollout_data[key][i].to(device=device)[response_token_index]
+
+    return Microbatch(
+        model_inputs=(tokens[positions].unsqueeze(0),),
+        cu_seqlens=None,
+        objective_inputs=ObjectiveInputs(
+            targets=targets[positions],
+            response_spans=[(0, int(response_positions.numel()))],
+            loss_masks=[mask.to(device=device)[response_token_index]],
+            sample_denominators=denominators,
+            advantages=gather("advantages"),
+            rollout_log_probs=gather("rollout_log_probs"),
+            response_positions=response_positions,
+            response_token_index=response_token_index,
+        ),
+    )
+
+
 def _concat_response_field(rollout_data: RolloutBatch, key: str, indices: list[int]) -> torch.Tensor | None:
     """
     Concatenate a per-response-token field over the samples of one micro-batch, in response_spans
@@ -128,4 +217,8 @@ def get_microbatches(
     micro_batch_indices holds one list of local sample indices per micro-batch. build_dp_schedule
     makes their count a multiple of pithtrain.pipeline.min_chunks.
     """
-    return [_build_microbatch(args, rollout_data, indices, device) for indices in micro_batch_indices]
+    from pithtrain.contexts import distributed
+
+    # cp_size is unset until setup_distributed runs (CPU tools and tests): no context parallelism.
+    build = _build_cp_microbatch if getattr(distributed, "cp_size", 1) > 1 else _build_microbatch
+    return [build(args, rollout_data, indices, device) for indices in micro_batch_indices]

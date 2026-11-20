@@ -56,12 +56,9 @@ def get_sum_of_sample_mean(
     Both reducers seed the sum with a zero tensor rather than Python's 0, so a micro-batch with
     nothing to reduce still returns something the caller can detach and log.
     """
-    if cp_size > 1:
-        raise NotImplementedError(
-            f"get_sum_of_sample_mean does not support context_parallel_size={cp_size}: the loss "
-            f"masks would have to be sliced into the same zigzag chunks as the tokens."
-        )
-
+    # Under context parallelism data.py already gathered each rank's masks to the response tokens
+    # its positions score and kept the whole sample's denominator, so the same reduction gives this
+    # rank's share and the shares add up over the cp group. cp_size is kept for the signature only.
     if sample_denominators is None:
         sample_denominators = [mask.sum() for mask in loss_masks]
 
@@ -106,6 +103,20 @@ def _response_log_probs(
     """
     assert logits.dim() == 3 and logits.size(0) == 1, f"expected packed [1, T, V] logits, got {logits.shape}"
 
+    if objective_inputs.response_positions is not None:
+        # Context parallelism: PithTrain's fused kernel, O(T) extra memory instead of the chunked
+        # fp32 log-softmax, which matters at 32k-token sequences. Its backward overwrites the
+        # logits with their gradient, so nothing else may read them afterwards.
+        from pithtrain.operators.log_prob import log_prob_inplace
+
+        log_probs, entropy = log_prob_inplace(logits.squeeze(0), objective_inputs.targets)
+        positions = objective_inputs.response_positions
+        log_probs = log_probs[positions]
+        if not with_entropy:
+            return log_probs, None
+        entropy = entropy if with_entropy_grad else entropy.detach()
+        return log_probs, entropy[positions]
+
     log_probs, entropy = calculate_log_probs_and_entropy(
         logits.squeeze(0).contiguous(),
         objective_inputs.targets,
@@ -133,6 +144,94 @@ def _get_reducer(
     )
 
 
+MIS_FUNCTIONS = (
+    "examples.train_infer_mismatch_helper.mis.compute_mis_weights",
+    "examples.train_infer_mismatch_helper.mis.compute_mis_weights_with_cp",
+)
+
+
+def _whole_responses(objective_inputs: ObjectiveInputs, *local: torch.Tensor) -> list[list[torch.Tensor]]:
+    """
+    Per sample of the micro-batch, each per-response-token tensor over the whole response.
+
+    Without context parallelism the micro-batch already holds whole responses, split by
+    response_spans. Under it, this rank holds the tokens at response_token_index; every token
+    belongs to exactly one cp rank, so scattering into zeros and summing over the cp group gives
+    the whole response on every rank (one sample per micro-batch).
+    """
+    if objective_inputs.response_positions is None:
+        lengths = [length for _, length in objective_inputs.response_spans]
+        return [list(t.detach().float().split(lengths)) for t in local]
+    index = objective_inputs.response_token_index
+    total = int(index.max().item()) + 1 if index.numel() else 0
+    # The response length is the same on every rank; agree on it through the group.
+    size = torch.tensor([total], device=index.device)
+    torch.distributed.all_reduce(size, op=torch.distributed.ReduceOp.MAX, group=distributed.cp_group)
+    outs = []
+    for t in local:
+        full = torch.zeros(int(size.item()), dtype=torch.float32, device=t.device)
+        full[index] = t.detach().float()
+        torch.distributed.all_reduce(full, group=distributed.cp_group)
+        outs.append([full])
+    return outs
+
+
+def _local(objective_inputs: ObjectiveInputs, whole: list[torch.Tensor]) -> torch.Tensor:
+    """Back from whole responses to this rank's response tokens, concatenated in its order."""
+    if objective_inputs.response_positions is None:
+        return torch.cat(whole, dim=0)
+    (full,) = whole
+    return full[objective_inputs.response_token_index]
+
+
+def _apply_tis(
+    args: argparse.Namespace,
+    objective_inputs: ObjectiveInputs,
+    pg_loss: torch.Tensor,
+    log_probs: torch.Tensor,
+    rollout_log_probs: torch.Tensor,
+) -> tuple[torch.Tensor, list[torch.Tensor], dict[str, torch.Tensor]]:
+    """
+    Off-policy correction of the policy loss, as policy_loss_function does on the Megatron backend
+    (--use-tis): returns the weighted pg_loss, this rank's rejection-modified masks, and the
+    per-token metrics. slime's MIS rule (examples/train_infer_mismatch_helper/mis.py) runs on whole
+    responses through compute_mis_weights, the core of compute_mis_weights_with_cp, whose own
+    gather and slice speak Megatron's context-parallel layout; this backend's gather and slice
+    replace them. Any other TIS function gets the Megatron contract, without context parallelism.
+    """
+    path = args.custom_tis_function_path
+    masks = [mask.to(dtype=torch.float32) for mask in objective_inputs.loss_masks]
+    if path in MIS_FUNCTIONS:
+        from examples.train_infer_mismatch_helper.mis import compute_mis_weights
+
+        train, rollout, whole_masks = _whole_responses(
+            objective_inputs, log_probs.detach(), rollout_log_probs, torch.cat(masks)
+        )
+        weights, modified, metrics = compute_mis_weights(
+            args, train_log_probs=train, rollout_log_probs=rollout, loss_masks=whole_masks
+        )
+        if weights is not None:
+            pg_loss = pg_loss * _local(objective_inputs, weights).to(dtype=pg_loss.dtype)
+        modified_local = _local(objective_inputs, modified)
+        if objective_inputs.response_positions is None:
+            modified_masks = list(modified_local.split([length for _, length in objective_inputs.response_spans]))
+        else:
+            modified_masks = [modified_local]
+        return pg_loss, modified_masks, {f"mis_{k}": _local(objective_inputs, v).detach() for k, v in metrics.items()}
+    if path is None:
+        raise NotImplementedError(
+            "PithRL needs --custom-tis-function-path with --use-tis: the default vanilla_tis_function "
+            "lives in the Megatron backend module."
+        )
+    if objective_inputs.response_positions is not None:
+        raise NotImplementedError(f"{path} under context parallelism: only slime's MIS functions are supported")
+    lengths = [length for _, length in objective_inputs.response_spans]
+    return load_function(path)(
+        args, pg_loss=pg_loss, train_log_probs=list(log_probs.detach().split(lengths)),
+        rollout_log_probs=list(rollout_log_probs.split(lengths)), loss_masks=masks,
+        response_lengths=lengths)
+
+
 def make_sft_objective(args: argparse.Namespace, vocab_parallel_group: ProcessGroup, cp_size: int) -> Objective:
     """
     Build the closure DualPipeV.step invokes once per micro-batch for supervised fine-tuning.
@@ -156,6 +255,23 @@ def make_sft_objective(args: argparse.Namespace, vocab_parallel_group: ProcessGr
             loss = loss + 0 * logits.sum()
 
         return loss, {"loss": loss.detach()}
+
+    return objective
+
+
+def make_log_prob_objective(args: argparse.Namespace, vocab_parallel_group: ProcessGroup) -> Objective:
+    """
+    Build the closure for a forward-only replay: the per-token log-probs of every response in the
+    micro-batch, concatenated in response_spans order, at the rollout temperature the policy
+    objective scores with. It returns no loss, so the step must run under torch.no_grad().
+    """
+
+    def objective(model_outputs: tuple[torch.Tensor, ...], objective_inputs: ObjectiveInputs) -> tuple[None, torch.Tensor]:
+        (logits,) = model_outputs
+        if args.rollout_temperature != 1.0:
+            logits = logits / args.rollout_temperature
+        log_probs, _ = _response_log_probs(args, logits, vocab_parallel_group, objective_inputs, with_entropy=False)
+        return None, log_probs.detach()
 
     return objective
 
@@ -212,6 +328,24 @@ def make_policy_objective(args: argparse.Namespace, vocab_parallel_group: Proces
         )
 
         reducer = _get_reducer(args, objective_inputs, log_probs.dtype, cp_size)
+        # Mismatch metrics are defined over the pre-rejection tokens (see policy_loss_function).
+        mismatch_reducer = reducer
+        tis_metrics = None
+        if getattr(args, "use_tis", False):
+            # As policy_loss_function: weight pg_loss and reduce it over the rejection-modified masks
+            # with the original per-sample denominators; mismatch metrics stay on the original masks.
+            assert rollout_log_probs is not None, "--use-tis needs SGLang's log-probs on the rollout"
+            ois = (-ppo_kl).exp()
+            pg_loss, modified_masks, tis_metrics = _apply_tis(
+                args, objective_inputs, pg_loss, log_probs, rollout_log_probs.to(dtype=log_probs.dtype))
+            denominators = objective_inputs.sample_denominators
+            if denominators is None:
+                denominators = torch.stack([mask.sum() for mask in objective_inputs.loss_masks]).to(log_probs.dtype)
+            # Every later reduction, as on Megatron, uses the rebuilt reducer.
+            reducer = get_sum_of_sample_mean(
+                [length for _, length in objective_inputs.response_spans],
+                [mask.to(dtype=log_probs.dtype) for mask in modified_masks],
+                denominators, args.calculate_per_token_loss, cp_size)
         pg_loss = reducer(pg_loss)
         loss = pg_loss
         metrics = dict()
@@ -231,6 +365,11 @@ def make_policy_objective(args: argparse.Namespace, vocab_parallel_group: Proces
             metrics["train_rollout_logprob_abs_diff"] = reducer(
                 (compared - rollout_log_probs.to(dtype=log_probs.dtype)).abs()
             ).detach()
+
+        if tis_metrics is not None:
+            metrics["ois"] = mismatch_reducer(ois).detach()
+            for key, value in tis_metrics.items():
+                metrics[key] = mismatch_reducer(value.to(dtype=log_probs.dtype)).detach()
 
         if log_probs.numel() == 0:
             loss = loss + 0 * logits.sum()

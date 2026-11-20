@@ -158,9 +158,12 @@ def _free_port() -> int:
 
 @pytest.fixture(scope="module")
 def single_rank_group():
-    if not dist.is_initialized():
+    created = not dist.is_initialized()
+    if created:
         dist.init_process_group("gloo", init_method=f"tcp://127.0.0.1:{_free_port()}", world_size=1, rank=0)
     yield dist.new_group(ranks=[0], backend="gloo")
+    if created:  # later test files initialize their own process group
+        dist.destroy_process_group()
 
 
 def _reference_pg_loss(log_probs, behavior, advantages, masks, lengths, eps):

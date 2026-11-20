@@ -30,6 +30,15 @@ def _add_pithtrain_arguments(parser: argparse.ArgumentParser) -> argparse.Argume
     """
     group = parser.add_argument_group(title="pithtrain")
     group.add_argument("--pithtrain-config", type=str, required=True, help="Path to the PithTrainActorCfg.")
+    group.add_argument(
+        "--custom-pithtrain-before-optimizer-step-hook-path",
+        type=str,
+        default=None,
+        help=(
+            "Path to hook(args, rollout_id, step_id, gradient_norm, optimizers), called on every rank after the "
+            "gradients are clipped and before any optimizer steps; it may refuse the step by raising."
+        ),
+    )
     return parser
 
 
@@ -193,7 +202,7 @@ def validate_args(args: argparse.Namespace) -> None:
             f"PithRL doesn't support --rollout-top-p {args.rollout_top_p}: the log-probs would have to be "
             f"renormalized over the nucleus, through the keep-mask path of calculate_log_probs_and_entropy."
         )
-    for name in ("use_tis", "use_opsm", "custom_tis_function_path", "custom_pg_loss_reducer_function_path"):
+    for name in ("use_opsm", "custom_pg_loss_reducer_function_path"):
         if getattr(args, name):
             raise ValueError(
                 f"PithRL doesn't support --{name.replace('_', '-')}: the policy objective applies the "
@@ -206,12 +215,15 @@ def validate_args(args: argparse.Namespace) -> None:
             "unconditionally by the PithTrain policy objective whenever SGLang returned log-probs."
         )
 
-    if cfg.distributed.context_parallel_size > 1:
+    if cfg.distributed.context_parallel_size > 1 and (args.use_dynamic_batch_size or args.micro_batch_size != 1):
         raise ValueError(
-            f"PithRL doesn't support distributed.context_parallel_size "
-            f"{cfg.distributed.context_parallel_size}: packed ring attention does not exist yet, "
-            f"and the PithTrain model asserts cu_seqlens is None whenever cp_size > 1."
+            f"PithRL supports distributed.context_parallel_size "
+            f"{cfg.distributed.context_parallel_size} only with one sample per micro-batch "
+            f"(--micro-batch-size 1, no --use-dynamic-batch-size): packed ring attention does not "
+            f"exist yet, and the PithTrain model asserts cu_seqlens is None whenever cp_size > 1."
         )
+    if cfg.distributed.context_parallel_size > 1 and args.normalize_advantages:
+        raise ValueError("PithRL doesn't support --normalize-advantages with context parallelism yet.")
 
     if args.use_critic:
         raise ValueError(
@@ -242,13 +254,16 @@ def validate_args(args: argparse.Namespace) -> None:
             "while the trainer holds their GPUs. Give the engines GPUs of their own with "
             "--rollout-num-gpus."
         )
-    if is_async_rollout(args) and args.loss_type == "policy_loss" and not args.use_rollout_logprobs:
+    if (is_async_rollout(args) and args.loss_type == "policy_loss" and not args.use_rollout_logprobs
+            and not args.use_tis):
         raise ValueError(
             "PithRL needs --use-rollout-logprobs with an asynchronous rollout (fully-async rollout "
             "function or --flush-cache-interval other than 1): its samples come from policies older "
             "than the one being trained, and without the flag the old log-probs come from the "
             "training forward itself, so the PPO ratio is identically 1 and nothing corrects for the staleness. "
-            "With it the ratio is taken against the behavior log-probs SGLang recorded per token."
+            "With it the ratio is taken against the behavior log-probs SGLang recorded per token. "
+            "--use-tis instead corrects the train/inference gap with importance weights on the "
+            "trainer's own old log-probs, exact for the first step after each weight sync."
         )
     if args.rollout_data_transport == "straw":
         raise ValueError(

@@ -5,7 +5,9 @@
 
 set -euo pipefail
 
-SLIME_DIR=$HOME/pith-rl; PITHTRAIN_DIR=$HOME/pith-train; VENV=$SLIME_DIR/.venv
+# Paths are overridable: SLIME_DIR (pith-rl checkout), PITHTRAIN_DIR (pith-train checkout), VENV,
+# and XDG_CACHE_HOME (build caches; point it at node-local disk to keep them off shared storage).
+SLIME_DIR=${SLIME_DIR:-$HOME/pith-rl}; PITHTRAIN_DIR=${PITHTRAIN_DIR:-$HOME/pith-train}; VENV=${VENV:-$SLIME_DIR/.venv}
 SP=$VENV/lib/python3.12/site-packages
 SGLANG_VERSION=0.5.20
 DEEPGEMM_REV=559d79fb6994a58b8a15b4b93bf13ccc16edf247
@@ -13,13 +15,20 @@ FLASH_ATTN_4_VERSION=4.0.0b28
 QUACK_VERSION=0.6.5
 CUTLASS_DSL_VERSION=4.8.1
 SGLANG_ROUTER_WHEEL=https://github.com/zhuzilin/sgl-router/releases/download/v0.3.2-9daabcd/sglang_router-0.3.2-cp38-abi3-manylinux_2_28_x86_64.whl
-export VIRTUAL_ENV=$VENV XDG_CACHE_HOME=$SLIME_DIR/.cache UV_CACHE_DIR=$SLIME_DIR/.cache/uv
+export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$SLIME_DIR/.cache}
+export VIRTUAL_ENV=$VENV UV_CACHE_DIR=${UV_CACHE_DIR:-$XDG_CACHE_HOME/uv}
 
 # pithtrain and its locked dependencies. --directory reads the lock from the pith-train checkout,
 # --active installs into VENV instead of creating pith-train/.venv, and --locked fails on a stale
 # lock rather than resolving to something else. This step prunes, so it runs first.
+# pith-train does not commit a uv.lock: without one, resolve its pyproject (this writes uv.lock into
+# the checkout, which records what was installed).
 uv venv $VENV --python 3.12 --clear
-uv sync --directory $PITHTRAIN_DIR --locked --active
+if [ -f $PITHTRAIN_DIR/uv.lock ]; then
+    uv sync --directory $PITHTRAIN_DIR --locked --active
+else
+    uv sync --directory $PITHTRAIN_DIR --active
+fi
 
 # SGLang and slime's dependencies. torch==2.13.0 is already satisfied by PithTrain's 2.13.0+cu130,
 # so it stays; the cu130 index supplies the torchvision, torchaudio and torchcodec builds for it.
@@ -33,6 +42,11 @@ DG_FORCE_BUILD=1 DG_USE_LOCAL_VERSION=0 uv pip install --reinstall-package deep-
 
 # SGLang resolves flash-attn-4 to its floor; restore the version PithTrain pins.
 uv pip install "flash-attn-4[cu13]==$FLASH_ATTN_4_VERSION" --no-deps
+
+# SGLang 0.5.20 pins apache-tvm-ffi==0.1.11, but apache-tvm-tirx 0.1.0 and flash-attn-4 need a newer
+# one (import tvm_tirx aborts on 0.1.11). Restore PithTrain's pin; flashinfer accepts any 0.1.x.
+TVM_FFI_PIN=$(grep -o '"apache-tvm-ffi==[^"]*"' $PITHTRAIN_DIR/pyproject.toml | tr -d '"')
+uv pip install "$TVM_FFI_PIN" --no-deps
 
 # SGLang 0.5.20 pins quack-kernels 0.6.4 and nvidia-cutlass-dsl 4.6.2; pith-train 74e8974 (#133)
 # needs quack 0.6.5, which needs cutlass-dsl >= 4.7, and on any other quack version it disables its

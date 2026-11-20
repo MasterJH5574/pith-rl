@@ -39,11 +39,17 @@ from slime.utils.data import process_rollout_data
 from slime.utils.distributed_utils import get_gloo_group
 from slime.utils.flops_utils import calculate_fwd_flops
 from slime.utils.memory_utils import clear_memory, print_memory
-from slime.utils.misc import Box
+from slime.utils.misc import Box, load_function
 from slime.utils.types import RolloutBatch
 
 from .data import get_microbatches
-from .loss import compute_advantages_and_returns, get_sum_of_sample_mean, make_policy_objective, make_sft_objective
+from .loss import (
+    compute_advantages_and_returns,
+    get_sum_of_sample_mean,
+    make_log_prob_objective,
+    make_policy_objective,
+    make_sft_objective,
+)
 from .checkpoint_validation import validate_load, validate_start_id
 from .routing_replay import RoutingReplay
 from .update_weight_distributed import UpdateWeightFromDistributed
@@ -162,6 +168,13 @@ class PithTrainRayActor(TrainRayActor):
                 args.start_rollout_id if args.start_rollout_id is not None else start_rollout_id
             )
         self.weight_updater = UpdateWeightToTensor(args) if args.colocate else UpdateWeightFromDistributed(args)
+
+        # The same experiment hooks the Megatron actor offers. A rollout-data postprocess sees the
+        # trainer's own no-grad replay as rollout_data["log_probs"], as it does there.
+        postprocess_path = getattr(args, "rollout_data_postprocess_path", None)
+        self.rollout_data_postprocess = load_function(postprocess_path) if postprocess_path else None
+        hook_path = getattr(args, "custom_pithtrain_before_optimizer_step_hook_path", None)
+        self.before_optimizer_step_hook = load_function(hook_path) if hook_path else None
 
         clear_memory()
         if args.offload_train:
@@ -311,12 +324,44 @@ class PithTrainRayActor(TrainRayActor):
         logger.info(f"step {payload['train/step']}: {payload}")
         logging_utils.log(self.args, payload, step_key="train/step")
 
+    def _replay_log_probs(self, rollout_data: RolloutBatch) -> list[torch.Tensor]:
+        """
+        The trainer's per-token log-probs of every local response, from one forward-only step over
+        the micro-batches slime scheduled, in local sample order.
+        """
+        args, model = self.args, training.model
+        indices = rollout_data["micro_batch_indices"]
+        microbatches = get_microbatches(args, rollout_data, indices, distributed.device)
+        model.eval()
+        with torch.no_grad():
+            outputs = model.step(microbatches, make_log_prob_objective(args, self.vocab_parallel_group))
+        log_probs: list[torch.Tensor | None] = [None] * len(rollout_data["tokens"])
+        if distributed.cp_size > 1:
+            # Each rank scored only the response tokens its zigzag blocks hold; every token belongs
+            # to exactly one rank, so scattering into zeros and summing over the cp group puts the
+            # whole response back together on every rank.
+            for (i,), microbatch, values in zip(indices, microbatches, outputs, strict=True):
+                full = torch.zeros(int(rollout_data["response_lengths"][i]), dtype=torch.float32, device=distributed.device)
+                full[microbatch.objective_inputs.response_token_index] = values.float()
+                dist.all_reduce(full, op=dist.ReduceOp.SUM, group=distributed.cp_group)
+                log_probs[i] = full
+            return log_probs
+        for mb_indices, values in zip(indices, outputs, strict=True):
+            lengths = [int(rollout_data["response_lengths"][i]) for i in mb_indices]
+            for i, part in zip(mb_indices, values.split(lengths), strict=True):
+                log_probs[i] = part.float()
+        if any(value is None for value in log_probs):
+            raise RuntimeError("The replay did not cover every local sample")
+        return log_probs
+
     def _train_one_step(
         self,
         train_step: int,
         rollout_data: RolloutBatch,
         micro_batch_indices: list[list[int]],
         step_global_batch_size: int,
+        rollout_id: int = 0,
+        step_id: int = 0,
     ) -> None:
         """
         Run one optimizer step over the micro-batches slime assigned to this rank.
@@ -350,6 +395,8 @@ class PithTrainRayActor(TrainRayActor):
         # Clip the gradients, then step each optimizer and its scheduler. PithTrain can hold several
         # optimizers, such as Muon and AdamW for different parameter groups.
         gradient_norm = clip_grad_norm(model, args.clip_grad, hsdp_replica=self.cfg.distributed.hsdp_replica)
+        if self.before_optimizer_step_hook is not None:
+            self.before_optimizer_step_hook(args, rollout_id, step_id, gradient_norm, training.optimizers)
         for optimizer, scheduler in zip(training.optimizers, training.schedulers, strict=True):
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
@@ -383,11 +430,14 @@ class PithTrainRayActor(TrainRayActor):
             if isinstance(value, (list, tuple)):
                 if isinstance(value[0], torch.Tensor):
                     tensor = torch.cat(value).float()
+                    # Every cp rank holds whole samples here (data.py splits them only when it
+                    # builds micro-batches), so the cp ranks' identical stats average out in the
+                    # all_reduce below without the Megatron backend's cp_size factor.
                     if key in _PER_ROLLOUT_MEAN_KEYS:
-                        per_rollout_sum = distributed.cp_size * sum_of_sample_mean(tensor).item()
+                        per_rollout_sum = sum_of_sample_mean(tensor).item()
                         stat = (per_rollout_sum, num_rollouts / distributed.dp_size)
                     else:
-                        stat = (tensor.mean().item() * distributed.cp_size * len(value), len(value))
+                        stat = (tensor.mean().item() * len(value), len(value))
                 else:
                     stat = (float(sum(value)), len(value))
             elif isinstance(value, torch.Tensor):
@@ -457,6 +507,10 @@ class PithTrainRayActor(TrainRayActor):
             if self.args.compute_advantages_and_returns:
                 compute_advantages_and_returns(self.args, rollout_data)
 
+        if self.rollout_data_postprocess is not None:
+            rollout_data["log_probs"] = self._replay_log_probs(rollout_data)
+            self.rollout_data_postprocess(self.args, rollout_id, rollout_data)
+
         self._log_rollout_data(rollout_id, rollout_data)
 
         num_microbatches = rollout_data["num_microbatches"]
@@ -475,7 +529,9 @@ class PithTrainRayActor(TrainRayActor):
                 first_step = not self._kernels_tuned
                 if first_step:
                     tune_kernels()
-                self._train_one_step(train_step, rollout_data, step_indices, step_global_batch_size)
+                self._train_one_step(
+                    train_step, rollout_data, step_indices, step_global_batch_size, rollout_id, step_id
+                )
                 if first_step:
                     tune_kernels()
                     self._kernels_tuned = True
