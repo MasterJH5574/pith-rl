@@ -2,10 +2,8 @@
 # The PithTrain arm's probability gate on eight allocated GPUs of one node, in the cluster checkout
 # that holds the PithTrain venv (.venv-pithtrain: PithTrain + SGLang 0.5.20 + slime).
 #   1. Capture: the same fresh diagnostic kernel episode as cluster_smoke.sh --contexts (real tools,
-#      early compaction), served by SGLang 0.5.20 from the venv under the training recipe:
-#      TIRX_ROLLOUT_RECIPE=deterministic-v0 (default: deterministic inference, no radix cache, no
-#      CUDA graphs, TP1 on the first GPU) or fast-v1 (graphs and radix cache, TP TIRX_CAPTURE_TP,
-#      default 8, on the first GPUs).
+#      early compaction), served by SGLang 0.5.20 from the venv under the rollout's inference recipe
+#      (rollout_recipe.py) as the PithTrain arm's engine: TP8 on all eight GPUs.
 #   2. Replay: frozen PithTrain (pp1 x cp8 by default, TIRX_REPLAY_CP; FSDP over all eight GPUs) scores the same contexts through the
 #      PithTrain backend's micro-batch and log-prob path; the batch alignment check admits and the
 #      strict per-context and per-episode report is recorded, as megatron_context_replay.py.
@@ -55,19 +53,12 @@ PY
 all_devices=$CUDA_VISIBLE_DEVICES
 if [[ -z $replay_input ]]; then
   export TIRX_TRAINING_SLURM=1
-  # The capture runs the training engines' recipe (examples/tirx_agent/rollout_recipe.py).
-  if [[ ${TIRX_ROLLOUT_RECIPE:-deterministic-v0} == fast-v1 ]]; then
-    export TIRX_CAPTURE_CUDA_GRAPH=1 TIRX_CAPTURE_TP=${TIRX_CAPTURE_TP:-8}
-  else
-    export TIRX_DETERMINISTIC_INFERENCE=1 TIRX_DISABLE_RADIX_CACHE=1 TIRX_CAPTURE_TP=1
-  fi
-  capture_devices=$(echo "$all_devices" | cut -d, -f1-"$TIRX_CAPTURE_TP")
   export TIRX_SGLANG_PYTHON="$VENV/bin/python"
   export TIRX_KCORAL_KEY="$RL_REPO/workspace/ssh/kcoral"
   export TIRX_KCORAL_KNOWN_HOSTS="$RL_REPO/workspace/ssh/known_hosts"
-  CUDA_VISIBLE_DEVICES=$capture_devices bash setup/tirx-b200/rl/with_kcoral_tunnel.sh \
+  CUDA_VISIBLE_DEVICES=$all_devices bash setup/tirx-b200/rl/with_kcoral_tunnel.sh \
     bash setup/tirx-b200/rl/megatron_env.sh python "$RL_REPO/setup/tirx-b200/rl/sglang_smoke.py" \
-    --checkpoint "$TIRX_HF_CHECKPOINT" --output "$TIRX_MEGATRON_SMOKE_OUTPUT" --capture-kernel \
+    --checkpoint "$TIRX_HF_CHECKPOINT" --output "$TIRX_MEGATRON_SMOKE_OUTPUT" --capture-kernel --tp-size 8 \
     > "$TIRX_MEGATRON_SMOKE_OUTPUT/console.log" 2>&1
   unset TIRX_TRAINING_SLURM TIRX_SGLANG_PYTHON
   replay_input="$TIRX_MEGATRON_SMOKE_OUTPUT/capture/contexts.json"

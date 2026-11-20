@@ -30,7 +30,7 @@ if startup_only:
         raise RuntimeError('Startup validation must use the initial frozen checkpoint')
 else:
     report = json.loads(Path(os.environ['TIRX_CONTEXT_REPLAY_RESULT']).read_text())
-    # The gate's capture must have run the training engines' recipe (numerics and TP size).
+    # The engines run the inference recipe; the gate's capture must have run it at their TP size.
     from examples.tirx_agent.rollout_recipe import training_recipe
     from examples.tirx_agent.one_step import require_rollout_correction
     recipe = training_recipe(args)

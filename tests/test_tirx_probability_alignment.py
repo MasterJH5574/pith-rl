@@ -4,6 +4,8 @@ import pytest
 
 from examples.tirx_agent.probability_alignment import alignment_report
 
+TP4, TP8 = {'tp_size': 4}, {'tp_size': 8}
+
 
 def test_identity_and_sparse_errors():
     report = alignment_report([-1.] * 1000, [-1.] * 1000)
@@ -37,36 +39,37 @@ def test_broad_admission_requires_exact_policy_and_trainable_settings():
     from examples.tirx_agent.probability_alignment import POLICY, validate_broad_report
     alignment = alignment_report([-1.], [-1.])
     report = dict(status='passed', alignment_policy=POLICY.copy(), coverage_complete=True,
-        checkpoint='checkpoint', capture_deterministic_inference=True,
-        capture_disable_radix_cache=True, qwen_gdn_backend='fla',
+        checkpoint='checkpoint', capture_deterministic_inference=False,
+        capture_disable_radix_cache=False, capture_cuda_graph=True, capture_tp_size=4, qwen_gdn_backend='fla',
         capture_episode_interrupted=False, capture_infrastructure_error=None,
         episode_alignment=alignment, contexts=[{'alignment': alignment}] * 3, strict_budget_failed=False,
         batch_alignment={'policy': _policy_json(), 'status': 'within_budget'})
-    validate_broad_report(report, 'checkpoint')
+    validate_broad_report(report, 'checkpoint', TP4)
     # Reports from the concluded precision investigation still carry its fields, all False or '0'.
     validate_broad_report({**report, 'fla_disable_backend_dispatch': '0', 'fp32_lm_head': False,
         'capture_fp32_lm_head': False, 'sglang_batch_invariant': False, 'unfused_te_diagnostic': False,
-        'capture_qk_rounding_diagnostic': False}, 'checkpoint')
+        'capture_qk_rounding_diagnostic': False}, 'checkpoint', TP4)
     for field, value in [('status', 'diagnostic_passed'), ('coverage_complete', False),
-                         ('alignment_policy', {}), ('capture_disable_radix_cache', False),
+                         ('alignment_policy', {}), ('capture_disable_radix_cache', True),
+                         ('capture_tp_size', 1),
                          ('qwen_gdn_backend', 'native'), ('capture_episode_interrupted', True),
                          ('capture_infrastructure_error', 'worker crashed')]:
         changed = deepcopy(report)
         changed[field] = value
         with pytest.raises(ValueError):
-            validate_broad_report(changed, 'checkpoint')
+            validate_broad_report(changed, 'checkpoint', TP4)
     with pytest.raises(ValueError):
-        validate_broad_report(report, 'different-checkpoint')
+        validate_broad_report(report, 'different-checkpoint', TP4)
     # The batch verdict admits, also when the strict budget failed; without it nothing does.
-    validate_broad_report({**report, 'strict_budget_failed': True}, 'checkpoint')
+    validate_broad_report({**report, 'strict_budget_failed': True}, 'checkpoint', TP4)
     with pytest.raises(ValueError, match='batch alignment'):
-        validate_broad_report({k: v for k, v in report.items() if k != 'batch_alignment'}, 'checkpoint')
+        validate_broad_report({k: v for k, v in report.items() if k != 'batch_alignment'}, 'checkpoint', TP4)
     with pytest.raises(ValueError, match='batch alignment'):
         validate_broad_report({**report, 'batch_alignment': {'policy': _policy_json(), 'status': 'outside_budget'}},
-                              'checkpoint')
+                              'checkpoint', TP4)
     # Captures from the earlier code hold the verdict under 'trial' (test_gates_accept_legacy_...).
     legacy = {k: v for k, v in report.items() if k not in ('batch_alignment', 'strict_budget_failed')}
-    validate_broad_report({**legacy, 'v1_failed': True, 'trial': _legacy_verdict()}, 'checkpoint')
+    validate_broad_report({**legacy, 'v1_failed': True, 'trial': _legacy_verdict()}, 'checkpoint', TP4)
 
 
 @pytest.mark.parametrize('id_type', ['list', 'tensor'])
@@ -257,7 +260,8 @@ def _legacy_verdict(status='within_budget'):
 def _pithtrain_report(**changes):
     report = {'status': 'passed', 'coverage_complete': True, 'checkpoint': 'ckpt', 'trainer': 'pithtrain',
               'contexts': [{}, {}, {}], 'layout': {'pp': 1, 'cp': 8, 'fsdp': 8},
-              'capture_deterministic_inference': True, 'capture_disable_radix_cache': True,
+              'capture_deterministic_inference': False, 'capture_disable_radix_cache': False,
+              'capture_cuda_graph': True, 'capture_tp_size': 8,
               'capture_episode_interrupted': False, 'capture_infrastructure_error': None,
               'strict_budget_failed': True,
               'batch_alignment': {'policy': _policy_json(), 'status': 'within_budget'}}
@@ -268,9 +272,9 @@ def _pithtrain_report(**changes):
 def test_pithtrain_gate_admits_batch_verdict_in_the_training_layout():
     from examples.tirx_agent.probability_alignment import validate_pithtrain_broad_report
     layout = {'pp': 1, 'cp': 8}
-    validate_pithtrain_broad_report(_pithtrain_report(), 'ckpt', layout)
+    validate_pithtrain_broad_report(_pithtrain_report(), 'ckpt', layout, TP8)
     validate_pithtrain_broad_report(_pithtrain_report(
-        capture_fp32_lm_head=False, capture_qk_rounding_diagnostic=False), 'ckpt', layout)
+        capture_fp32_lm_head=False, capture_qk_rounding_diagnostic=False), 'ckpt', layout, TP8)
     for changes, message in [
             (dict(layout={'pp': 1, 'cp': 1}), 'layout'),
             (dict(batch_alignment={'policy': _policy_json(), 'status': 'outside_budget'}), 'batch alignment'),
@@ -279,11 +283,12 @@ def test_pithtrain_gate_admits_batch_verdict_in_the_training_layout():
             (dict(batch_alignment=None), 'batch alignment'),
             (dict(coverage_complete=False), 'complete'),
             (dict(trainer='megatron'), 'complete'),
-            (dict(capture_disable_radix_cache=False), 'recipe'),
+            (dict(capture_disable_radix_cache=True), 'recipe'),
+            (dict(capture_tp_size=4), 'recipe'),
             (dict(capture_episode_interrupted=True), 'Interrupted'),
             (dict(capture_infrastructure_error='worker crashed'), 'infrastructure')]:
         with pytest.raises(ValueError, match=message):
-            validate_pithtrain_broad_report(_pithtrain_report(**changes), 'ckpt', layout)
+            validate_pithtrain_broad_report(_pithtrain_report(**changes), 'ckpt', layout, TP8)
 
 
 @pytest.mark.parametrize('version', ['rollout-correction-v1', 'mask-extremes-trial-v2'])
@@ -296,39 +301,35 @@ def test_gates_accept_legacy_trial_verdict_with_matching_thresholds(version):
     legacy['policy']['version'] = version
     report = _pithtrain_report(v1_failed=True, trial=legacy)
     del report['batch_alignment'], report['strict_budget_failed']
-    validate_pithtrain_broad_report(report, 'ckpt', layout)
+    validate_pithtrain_broad_report(report, 'ckpt', layout, TP8)
     with pytest.raises(ValueError, match='batch alignment'):
-        validate_pithtrain_broad_report({**report, 'trial': _legacy_verdict('outside_budget')}, 'ckpt', layout)
+        validate_pithtrain_broad_report({**report, 'trial': _legacy_verdict('outside_budget')}, 'ckpt', layout, TP8)
     stricter = _legacy_verdict()
     stricter['policy']['outside_20_percent_fraction_max'] = .005
     with pytest.raises(ValueError, match='batch alignment'):
-        validate_pithtrain_broad_report({**report, 'trial': stricter}, 'ckpt', layout)
+        validate_pithtrain_broad_report({**report, 'trial': stricter}, 'ckpt', layout, TP8)
 
 
-def test_gate_requires_the_training_inference_recipe():
-    """A gate captured under one recipe (numerics and engine TP) admits only that training recipe."""
+def test_gate_requires_the_inference_recipe_at_the_training_tp_size():
+    """The one inference recipe; a capture admits only training engines of its TP size."""
     from types import SimpleNamespace
     from examples.tirx_agent.probability_alignment import validate_pithtrain_broad_report
     from examples.tirx_agent.rollout_recipe import capture_recipe, training_recipe
     layout = {'pp': 1, 'cp': 8}
-    fast = dict(capture_deterministic_inference=False, capture_disable_radix_cache=False,
-                capture_cuda_graph=True, capture_tp_size=8)
-    fast_v1_tp8 = {'name': 'fast-v1', 'tp_size': 8}
-    assert capture_recipe(_pithtrain_report(**fast)) == fast_v1_tp8
-    # Reports from before recipes were recorded are deterministic-v0 at TP1.
-    assert capture_recipe(_pithtrain_report()) == {'name': 'deterministic-v0', 'tp_size': 1}
-    validate_pithtrain_broad_report(_pithtrain_report(**fast), 'ckpt', layout, recipe=fast_v1_tp8)
-    validate_pithtrain_broad_report(_pithtrain_report(), 'ckpt', layout)
+    assert capture_recipe(_pithtrain_report()) == TP8
+    validate_pithtrain_broad_report(_pithtrain_report(), 'ckpt', layout, TP8)
+    old = dict(capture_deterministic_inference=True, capture_disable_radix_cache=True, capture_cuda_graph=False)
     for report, recipe in [
-            (_pithtrain_report(), fast_v1_tp8),                                   # old gate, new engines
-            (_pithtrain_report(**fast), None),                                    # new gate, old engines
-            (_pithtrain_report(**{**fast, 'capture_tp_size': 1}), fast_v1_tp8),   # TP differs
-            (_pithtrain_report(**{**fast, 'capture_cuda_graph': False}), fast_v1_tp8)]:  # unvalidated mix
+            (_pithtrain_report(**old), TP8),                                   # the retired recipe
+            (_pithtrain_report(capture_tp_size=8), TP4),                       # TP differs
+            (_pithtrain_report(capture_cuda_graph=False), TP8),                # a partial recipe
+            ({k: v for k, v in _pithtrain_report().items() if k != 'capture_tp_size'}, TP8)]:
         with pytest.raises(ValueError, match='recipe'):
-            validate_pithtrain_broad_report(report, 'ckpt', layout, recipe=recipe)
+            validate_pithtrain_broad_report(report, 'ckpt', layout, recipe)
     args = SimpleNamespace(sglang_enable_deterministic_inference=False, sglang_disable_radix_cache=False,
                            sglang_disable_cuda_graph=False, rollout_num_gpus_per_engine=8)
-    assert training_recipe(args) == fast_v1_tp8
-    args.sglang_enable_deterministic_inference = True
-    with pytest.raises(ValueError, match='Unvalidated'):
-        training_recipe(args)
+    assert training_recipe(args) == TP8
+    for flag, value in (('sglang_enable_deterministic_inference', True), ('sglang_disable_radix_cache', True),
+                        ('sglang_disable_cuda_graph', True)):
+        with pytest.raises(ValueError, match='inference recipe'):
+            training_recipe(SimpleNamespace(**{**vars(args), flag: value}))

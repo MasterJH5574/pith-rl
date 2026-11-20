@@ -13,10 +13,10 @@ correction_args=(--use-tis
   --custom-tis-function-path examples.train_infer_mismatch_helper.mis.compute_mis_weights_with_cp
   --custom-config-path examples/train_infer_mismatch_helper/mis.yaml)
 # Layout on one 8-GPU node: the PP4 trainer on four GPUs, one TP4 SGLang engine on the other four.
-# Inference recipe fast-v1 (examples/tirx_agent/rollout_recipe.py): CUDA graphs, radix cache, regular
+# The inference recipe (examples/tirx_agent/rollout_recipe.py): CUDA graphs, radix cache, regular
 # kernels. slime holds a rollout slot for a whole episode, so the server concurrency times the engine
-# count must cover all twenty siblings. The gate's capture must use the same recipe and TP size
-# (defer_cpu_validation.py --mode contexts --capture-tp 4 --capture-cuda-graph).
+# count must cover all twenty siblings. The gate's TP4 capture (defer_cpu_validation.py --mode
+# contexts) runs the same recipe.
 entrypoint=(python setup/tirx-b200/rl/one_step_driver.py)
 if [[ ${1:-} == --optimizer-only ]]; then
   entrypoint=(torchrun --standalone --nnodes=1 --nproc-per-node=4 setup/tirx-b200/rl/optimizer_probe.py)

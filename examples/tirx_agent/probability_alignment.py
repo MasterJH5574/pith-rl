@@ -20,14 +20,14 @@ POLICY = {
 
 
 def _check_recipe(report, recipe):
-    """The capture must have run the training engines' inference recipe (rollout_recipe.py)."""
-    from examples.tirx_agent.rollout_recipe import DEFAULT, capture_recipe
+    """The capture ran the inference recipe at the training engines' TP size (rollout_recipe.py)."""
+    from examples.tirx_agent.rollout_recipe import capture_recipe
     try:
         captured = capture_recipe(report)
-    except ValueError as error:
+    except (ValueError, KeyError) as error:
         raise ValueError('Replay configuration does not match the training recipe') from error
-    if captured != (recipe or DEFAULT):
-        raise ValueError(f'Replay configuration does not match the training recipe: {captured} != {recipe or DEFAULT}')
+    if captured != recipe:
+        raise ValueError(f'Replay configuration does not match the training recipe: {captured} != {recipe}')
 
 
 def _check_batch_alignment(report):
@@ -51,12 +51,11 @@ def _check_capture_and_alignment(report):
     _check_batch_alignment(report)
 
 
-def validate_broad_report(report, checkpoint, recipe=None):
+def validate_broad_report(report, checkpoint, recipe):
     """Only a complete replay of the trainable configuration admits a cohort.
 
-    recipe: the training engines' {'name', 'tp_size'} (rollout_recipe.training_recipe); default
-    deterministic-v0 at TP1. The batch alignment verdict admits; the strict per-context report
-    stays recorded as a diagnostic.
+    recipe: the training engines' {'tp_size'} (rollout_recipe.training_recipe). The batch alignment
+    verdict admits; the strict per-context report stays recorded as a diagnostic.
     """
     if (report.get('status') != 'passed' or report.get('alignment_policy') != POLICY
             or report.get('coverage_complete') is not True or len(report.get('contexts', [])) != 3
@@ -68,7 +67,7 @@ def validate_broad_report(report, checkpoint, recipe=None):
     _check_capture_and_alignment(report)
 
 
-def validate_pithtrain_broad_report(report, checkpoint, layout, recipe=None):
+def validate_pithtrain_broad_report(report, checkpoint, layout, recipe):
     """The PithTrain arm's admission: a complete replay by frozen PithTrain in the training layout.
 
     The Megatron-only GDN backend field of validate_broad_report does not exist for this trainer.

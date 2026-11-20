@@ -97,8 +97,6 @@ async def main(args):
             # The production compactor allows one complete summary up to 2048
             # tokens; a smaller transport cap makes it reject a truncated note.
             'temperature': 1., 'top_p': 1., 'top_k': -1, 'max_new_tokens': min(2048, remaining)}}
-        if os.environ.get('TIRX_DETERMINISTIC_INFERENCE') == '1':
-            payload['sampling_params']['sampling_seed'] = args.sampling_seed
         path = inference / f'{calls:04d}.json'
         path.write_text(json.dumps({'request': payload}))
         snapshot = out / 'sample-before-inference.tmp'
@@ -160,15 +158,13 @@ async def main(args):
     if terminal_costs is not None and generated != terminal_costs['generated_tokens']:
         raise RuntimeError('Generation records disagree with terminal token accounting')
     manifest = {'checkpoint': args.checkpoint, 'purpose': 'diagnostic only; ungraded, never train',
-        'deterministic_inference': os.environ.get('TIRX_DETERMINISTIC_INFERENCE') == '1',
-        'sampling_seed': args.sampling_seed if os.environ.get('TIRX_DETERMINISTIC_INFERENCE') == '1' else None,
+        # The rollout's inference recipe (rollout_recipe.py), at the training engines' TP size.
+        'deterministic_inference': False, 'disable_radix_cache': False, 'cuda_graph': True,
+        'tp_size': args.tp_size,
         'diagnostic_cutoff': sample.metadata.get('tirx_diagnostic_cutoff'),
         'contexts': contexts, 'compaction_attempted': cp.attempted,
         'compaction_trigger': args.compaction_trigger, 'token_budget': args.token_budget,
         'max_turns': args.max_turns,
-        'disable_radix_cache': os.environ.get('TIRX_DISABLE_RADIX_CACHE') == '1',
-        'cuda_graph': os.environ.get('TIRX_CAPTURE_CUDA_GRAPH') == '1',
-        'tp_size': int(os.environ.get('TIRX_CAPTURE_TP', '1')),
         'infrastructure_error': capture_error, 'episode_interrupted': capture_error is not None,
         'generated_tokens': generated,
         'inference_requests': calls}
@@ -195,6 +191,5 @@ if __name__ == '__main__':
         default=int(os.environ.get('TIRX_DIAGNOSTIC_TOKEN_BUDGET', '12000')))
     parser.add_argument('--max-turns', type=int,
         default=int(os.environ.get('TIRX_DIAGNOSTIC_MAX_TURNS', '6')))
-    parser.add_argument('--sampling-seed', type=int, default=20261114,
-        help='Recorded diagnostic seed when deterministic inference is enabled')
+    parser.add_argument('--tp-size', type=int, required=True, help="The serving engine's TP size")
     asyncio.run(main(parser.parse_args()))

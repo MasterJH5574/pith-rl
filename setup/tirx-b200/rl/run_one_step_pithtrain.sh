@@ -22,10 +22,10 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
 correction_args=(--use-tis
   --custom-tis-function-path examples.train_infer_mismatch_helper.mis.compute_mis_weights_with_cp
   --custom-config-path examples/train_infer_mismatch_helper/mis.yaml)
-# Inference recipe fast-v1 (examples/tirx_agent/rollout_recipe.py): CUDA graphs, radix cache, regular
+# The inference recipe (examples/tirx_agent/rollout_recipe.py): CUDA graphs, radix cache, regular
 # kernels, one TP8 engine. slime holds a rollout slot for a whole episode, so the server concurrency
-# times the engine count must cover all twenty siblings. The gate's capture must use the same recipe
-# (cluster_pithtrain_contexts.sh with TIRX_ROLLOUT_RECIPE=fast-v1).
+# times the engine count must cover all twenty siblings. The gate's TP8 capture
+# (cluster_pithtrain_contexts.sh) runs the same recipe.
 exec python setup/tirx-b200/rl/one_step_driver.py \
   --train-backend pithtrain --pithtrain-config examples.tirx_agent.pithtrain_config.cfg \
   --actor-num-nodes 1 --actor-num-gpus-per-node 8 \

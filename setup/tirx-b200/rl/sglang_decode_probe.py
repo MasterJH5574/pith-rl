@@ -17,7 +17,7 @@ def probe_decode(source, output, checkpoint, request):
     manifest = {'checkpoint': checkpoint, 'purpose': 'diagnostic only; ungraded, never train',
         'source_sha256': hashlib.sha256(source.read_bytes()).hexdigest(),
         'generated_tokens': 0, 'contexts': [], 'coverage_complete': False,
-        'deterministic_inference': os.environ.get('TIRX_DETERMINISTIC_INFERENCE') == '1',
+        'deterministic_inference': False,
         'disable_radix_cache': True,
         'scope': 'Fresh sampled continuations without radix reuse; no tools executed'}
     path = output / 'decode-contexts.json'
