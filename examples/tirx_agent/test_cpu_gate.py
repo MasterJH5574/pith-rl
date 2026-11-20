@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 GATE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200/cpu_gate.py'
+TOOL = Path(__file__).resolve().parents[2] / 'setup/tirx-b200/harness_check.py'
 
 
 def load_gate(check):
@@ -63,6 +64,66 @@ class CpuGateFindingsCapTests(unittest.TestCase):
             return {'source_sha256': 'x', 'tool': mode, 'status': 'passed', 'report': {'verdict': 'clean'}}
         _, output = self.run_gate(clean)
         self.assertEqual(json.loads(output), {m: clean(None, m) for m in ('synccheck', 'racecheck')})
+
+
+def load_tool(check):
+    """The model-facing harness_check.py with check() replaced; its own imports stubbed."""
+    stubs = {name: types.ModuleType(name) for name in ('factory_contract', 'checker_compat')}
+    stubs['factory_contract'].load_kernel = stubs['factory_contract'].validate = None
+    for name in ('CheckerUnsupportedError', 'normalize_for_checks', 'checked_loop_form'):
+        setattr(stubs['checker_compat'], name, None)
+    with patch.dict(sys.modules, stubs):
+        spec = importlib.util.spec_from_file_location('harness_check_under_test', TOOL)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    module.check = check
+    return module
+
+
+class HarnessCheckFindingsCapTests(unittest.TestCase):
+    def run_tool(self, mode, check):
+        tool = load_tool(check)
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            (workspace / 'kernel.py').write_text('kernel source')
+            out = io.StringIO()
+            code = tool.main([mode, str(workspace / 'kernel.py')], workspace, out)
+            saved = (workspace / f'{mode}-report.json').read_text()
+            archived = next((workspace / 'harness-reports').iterdir()).read_text()
+        return tool, code, out.getvalue(), saved, archived
+
+    def test_printed_and_saved_reports_are_capped(self):
+        tool, code, printed, saved, archived = self.run_tool('racecheck', flood)
+        self.assertEqual(code, 1)  # the verdict (error) still fails the command
+        self.assertEqual(printed.count('\n'), 1)
+        for text in (printed, saved, archived):
+            self.assertLess(len(text), 50_000)
+            report = json.loads(text)['report']
+            self.assertEqual(len(report['findings']), tool.FINDINGS_KEPT)
+            self.assertEqual([f['details']['index'] for f in report['findings']], list(range(tool.FINDINGS_KEPT)))
+            self.assertEqual((report['findings_total'], report['findings_truncated'], report['verdict']),
+                             (10_000, True, 'error'))
+        result = json.loads(printed)
+        reference = flood(Path(__file__), 'racecheck')
+        for key in ('tool', 'status', 'stage', 'failure_kind', 'next_step'):
+            self.assertEqual(result[key], reference[key])
+        self.assertEqual(saved, archived)
+
+    def test_probe_steps_are_capped_and_clean_reports_untouched(self):
+        def probe(path, mode):
+            race = flood(path, 'racecheck')
+            return {**{k: race[k] for k in ('status', 'stage', 'failure_kind', 'next_step', 'source_sha256')},
+                    'tool': 'probe', 'report': {'ok': False, 'steps': {'racecheck': race}}}
+        tool, code, printed, _, _ = self.run_tool('probe', probe)
+        step = json.loads(printed)['report']['steps']['racecheck']['report']
+        self.assertEqual((len(step['findings']), step['findings_total']), (tool.FINDINGS_KEPT, 10_000))
+        self.assertEqual(code, 1)
+
+        def clean(path, mode):
+            return {'source_sha256': 'x', 'tool': mode, 'status': 'passed', 'report': {'verdict': 'clean'}}
+        _, code, printed, _, _ = self.run_tool('synccheck', clean)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(printed)['report'], {'verdict': 'clean'})
 
 
 class EvaluatorKeepsFindingCountTests(unittest.IsolatedAsyncioTestCase):

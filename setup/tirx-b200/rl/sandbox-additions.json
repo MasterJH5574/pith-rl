@@ -24,7 +24,8 @@
   },
   "removed": ["/usr/local/cuda-13.2/compat"],
   "trusted_files": {
-    "/opt/cpu_gate.py": "cpu_gate.py: caps each check's findings at 50 (findings_total, findings_truncated) and prints compact JSON"
+    "/opt/cpu_gate.py": "cpu_gate.py: caps each check's findings at 50 (findings_total, findings_truncated) and prints compact JSON",
+    "/opt/harness_check.py": "harness_check.py (model tool): caps findings at 50 (findings_total, findings_truncated) in its printed result and saved reports, all compact JSON"
   },
   "references": {
     "file_cap_bytes": 1048576,

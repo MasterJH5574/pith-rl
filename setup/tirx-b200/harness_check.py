@@ -153,24 +153,48 @@ def check(path, mode):
         return {**result, **diagnostic(result)}
 
 
-if __name__ == '__main__':
+# A kernel whose threads all write every output can make racecheck emit hundreds of thousands of
+# findings; serializing them can exhaust the sandbox's memory. Reports keep the first ones.
+FINDINGS_KEPT = 50
+
+
+def cap_findings(report):
+    """Keep the first FINDINGS_KEPT findings in checker order; record the total. Nothing else changes."""
+    if isinstance(report, dict) and isinstance(report.get('findings'), list):
+        total = len(report['findings'])
+        report['findings'] = report['findings'][:FINDINGS_KEPT]
+        report['findings_total'] = total
+        report['findings_truncated'] = total > FINDINGS_KEPT
+    return report
+
+
+def main(argv=None, workspace=Path('/workspace'), stdout=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=['probe', 'synccheck', 'racecheck', 'dump', 'numsim'])
     parser.add_argument('path', nargs='?', default='/workspace/kernel.py')
-    options = parser.parse_args()
+    options = parser.parse_args(argv)
     result = check(options.path, options.mode)
-    artifact = '/workspace/' + options.mode + '-report.json'
-    serialized = json.dumps(result, indent=2)
+    # Both the saved reports and the printed result carry the capped findings, compactly.
+    cap_findings(result.get('report'))
+    for step in (result.get('report') or {}).get('steps', {}).values():
+        cap_findings(step.get('report'))
+    artifact = str(workspace / (options.mode + '-report.json'))
+    serialized = json.dumps(result, separators=(',', ':'))
     Path(artifact).write_text(serialized)
-    history = Path('/workspace/harness-reports')
+    history = workspace / 'harness-reports'
     history.mkdir(exist_ok=True)
     archived = history / (options.mode + '-' + result['source_sha256'] + '.json')
     archived.write_text(serialized)
     if 'report' in result and options.mode in ('synccheck', 'racecheck'):
-        result['report'] = {k: result['report'][k] for k in ('verdict', 'findings', 'summary', 'analysis_normalization') if k in result['report']}
+        result['report'] = {k: result['report'][k] for k in ('verdict', 'findings', 'findings_total', 'findings_truncated',
+                                                              'summary', 'analysis_normalization') if k in result['report']}
     result['full_report'] = artifact
     result['archived_report'] = str(archived)
-    print(json.dumps(result, indent=2))
+    print(json.dumps(result, separators=(',', ':')), file=stdout)
     report = result.get('report', {})
     failed = 'error' in result or (report.get('verdict', 'clean') != 'clean') or report.get('ok') is False
-    raise SystemExit(1 if failed else 0)
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
