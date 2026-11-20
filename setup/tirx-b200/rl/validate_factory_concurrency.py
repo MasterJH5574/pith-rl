@@ -19,6 +19,8 @@ async def main():
                    sandbox_cpus=int(os.environ.get('TIRX_VALIDATION_SANDBOX_CPUS', runtime.get('sandbox_cpus', 4))))
     for task in runtime['tasks'].values():
         task['node'] = socket.gethostname()
+        # A node-local extraction of the same image under test (validate_local_rootfs.sh).
+        task['rootfs'] = os.environ.get('TIRX_VALIDATION_ROOTFS', task['rootfs'])
     source = Path('workspace/one-step/2555920.4/train/group-0-episode-2/evaluations/preflight-001.py').read_text()
     digest = hashlib.sha256(source.encode()).hexdigest()
     async def check(index):
