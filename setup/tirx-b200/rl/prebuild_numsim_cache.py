@@ -42,6 +42,9 @@ import enroot_worker as worker  # noqa: E402  (stdlib only; the sandbox environm
 GATE_SECONDS = 1800
 RECORDS = ('opt/sandbox-additions.json', 'opt/task-provenance.json')
 PROBE = '/opt/.tirx-prebuild-readonly-probe'
+# enroot's start hooks rewrite these on every start, before the rootfs turns read-only. They are
+# not prebuild output; compare_image_trees still checks the exported image against the base.
+ENROOT_HOOK_PATHS = frozenset(('.lock', 'etc/apt/apt.conf.d/enroot', 'etc/group', 'etc/localtime', 'etc/passwd'))
 
 
 def listing(rootfs):
@@ -61,7 +64,8 @@ def listing(rootfs):
 
 
 def changes(before, after):
-    return sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+    return sorted(path for path in before.keys() | after.keys()
+                  if before.get(path) != after.get(path) and path not in ENROOT_HOOK_PATHS)
 
 
 def sha256(path):
