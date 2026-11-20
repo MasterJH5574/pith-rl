@@ -1,0 +1,14 @@
+# Build context prepared under the permanent rc0 runtime directory.
+FROM sha256:41d9beaa3ead58684d9aceb4415acef50cfa2c273150ace9cad3a44a0a78fdab AS gemm
+COPY wheels /opt/rc0-wheels
+RUN pip uninstall -y apache-tvm tirx-harness tirx-kernels && pip install /opt/rc0-wheels/*.whl && pip check
+COPY registry /opt/cargo/registry
+RUN rm -rf /opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels /opt/checker_compat.py && cp -a /opt/tirx-docs/tirx-wiki/references/manuals /tmp/manuals && cp -a /opt/tirx-docs/tirx-wiki/references/blogs /tmp/blogs && tirx-harness skills install --dest /opt/tirx-docs --no-fetch --force && cp -a /tmp/manuals /tmp/blogs /opt/tirx-docs/tirx-wiki/references/
+RUN mkdir -p /opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels && cp -r /opt/venv/lib/python3.12/site-packages/tirx_kernels /opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/
+COPY checker_compat.py factory_contract.py exploration_contract.py harness_check.py cpu_gate.py attention_reference.py zoo_reference.py /opt/
+COPY EXPLORATION.md /opt/tirx-docs/EXPLORATION.md
+RUN python -c 'import torch,tvm_tirx; assert torch.version.cuda is None; assert tvm_tirx.__version__ == "0.1.0rc0"' && pip freeze > /opt/rc0-freeze.txt && chmod -R a+rX /opt/tirx-docs /opt/cargo/registry
+ENV TIRX_TASK=gemm
+FROM gemm AS attention
+COPY ATTENTION.md /opt/tirx-docs/EXPLORATION.md
+ENV TIRX_TASK=attention

@@ -1,0 +1,4 @@
+FROM sha256:80eed7758bea42f97245aa18faa21edd53235071766e00378b075fb0b3d1cda9
+COPY setup/tirx-b200/factory_contract.py setup/tirx-b200/exploration_contract.py setup/tirx-b200/harness_check.py setup/tirx-b200/attention_reference.py /opt/
+COPY setup/tirx-b200/docs/ATTENTION.md /opt/tirx-docs/EXPLORATION.md
+ENV TIRX_TASK=attention

@@ -1,0 +1,93 @@
+"""Own an isolated Ray session and run the existing single-update train loop."""
+import json
+import os
+from pathlib import Path
+import sys
+
+import ray
+from slime.utils.arguments import parse_args
+from slime.observability.logging_utils import configure_logger
+
+check_only = '--check-only' in sys.argv
+startup_only = '--startup-only' in sys.argv
+if startup_only:
+    sys.argv.remove('--startup-only')
+if check_only:
+    sys.argv.remove('--check-only')
+args, restore = parse_args(return_restore_plan=True)
+output = Path(os.environ['TIRX_RL_OUTPUT'])
+output.mkdir(parents=True, exist_ok=True)
+(output / 'parsed-args.json').write_text(json.dumps(vars(args), indent=2, default=str))
+if check_only:
+    print('Single-update CLI and eval configuration parsed successfully', flush=True)
+    sys.exit(0)
+
+# Mandatory gates belong to this launch, not to an operator's recollection.
+if startup_only:
+    if args.num_rollout != 0 or args.data_source_path != 'examples.tirx_agent.one_step.NoTrainingDataSource':
+        raise RuntimeError('Startup validation requires zero updates and no training admission')
+    if args.start_rollout_id != 0 or getattr(args, 'update_weight_start_version', None) not in (None, 0):
+        raise RuntimeError('Startup validation must use the initial frozen checkpoint')
+else:
+    report = json.loads(Path(os.environ['TIRX_CONTEXT_REPLAY_RESULT']).read_text())
+    # The gate's capture must have run the training engines' recipe (numerics and TP size).
+    from examples.tirx_agent.rollout_recipe import training_recipe
+    from examples.tirx_agent.one_step import require_rollout_correction
+    recipe = training_recipe(args)
+    require_rollout_correction(args)
+    print('Inference recipe:', recipe, flush=True)
+    if args.train_backend == 'pithtrain':
+        from examples.tirx_agent.probability_alignment import validate_pithtrain_broad_report
+        from slime.utils.misc import load_function
+        dist_cfg = load_function(args.pithtrain_config).distributed
+        validate_pithtrain_broad_report(report, args.hf_checkpoint,
+            {'pp': dist_cfg.pipeline_parallel_size, 'cp': dist_cfg.context_parallel_size},
+            recipe=recipe)
+    else:
+        from examples.tirx_agent.probability_alignment import validate_broad_report
+        validate_broad_report(report, args.hf_checkpoint, recipe=recipe)
+    if (args.num_rollout, args.global_batch_size, args.n_samples_per_prompt) != (1, 20, 20):
+        raise RuntimeError('Unexpected scope: only one update on twenty fresh siblings is authorized')
+pithtrain = args.train_backend == 'pithtrain'
+# Under slime's rollout correction (--use-tis) both arms take the frozen trainer's old log-probs and
+# correct the train/inference gap with the TIS weights; SGLang's would count that gap twice.
+if args.normalize_advantages or args.use_rollout_logprobs or not args.use_tis:
+    raise RuntimeError('Require episode normalization and the backend\'s validated old-log-prob source')
+if pithtrain and (args.rollout_data_postprocess_path != 'examples.tirx_agent.one_step.guard_frozen_batch_pithtrain'
+        or args.custom_pithtrain_before_optimizer_step_hook_path
+        != 'examples.tirx_agent.one_step.guard_optimizer_step_pithtrain'):
+    raise RuntimeError('The PithTrain arm requires its replay and optimizer guards')
+# Ray workers inherit explicit experiment environment, never another user's Ray
+# cluster. The enclosing Slurm step supplies the verified idle GPUs (eight for the Megatron arm).
+env = {name: value for name, value in os.environ.items()
+       if name.startswith('TIRX_') or name in ('PYTHONPATH', 'SLURM_JOB_ID', 'SLURM_JOB_UID',
+           'SLURM_JOB_USER', 'PITH_TIRX_JUDGE_WAIT_SECONDS', 'HF_HUB_OFFLINE', 'TRANSFORMERS_OFFLINE')}
+import tempfile
+ray_dir = tempfile.mkdtemp(prefix='pith-rl-one-step-')
+ray_address = os.environ.get('TIRX_RAY_ADDRESS')
+if ray_address:  # a multi-node step started the cluster; this process is a client on its head node
+    ray.init(address=ray_address, runtime_env={'env_vars': env})
+else:
+    ray.init(address='local', num_gpus=int(os.environ.get('TIRX_RAY_NUM_GPUS', '6')), num_cpus=24,
+        include_dashboard=False, _temp_dir=ray_dir, runtime_env={'env_vars': env})
+try:
+    from train import main
+    configure_logger()
+    main(args, restore)
+    probe_name = 'initial-sync-probe.json' if startup_only else 'post-update-probe.json'
+    probe = json.loads((output / probe_name).read_text())
+    if probe['status'] != 'passed':
+        raise RuntimeError('Synchronized weights did not pass generation probe')
+    if startup_only and (output / 'train').exists():
+        raise RuntimeError('Startup check unexpectedly admitted training episodes')
+    if not startup_only:
+        for rank in range(args.actor_num_nodes * args.actor_num_gpus_per_node):
+            completion = json.loads((output / f'optimizer-completed-rank-{rank}.json').read_text())
+            if completion['status'] != 'completed':
+                raise RuntimeError(f'Optimizer completion is unverified on rank {rank}')
+    (output / 'driver-result.json').write_text(json.dumps({'status': 'passed',
+        'optimizer_updates_requested': 0 if startup_only else 1,
+        'optimizer_updates_completed': 0 if startup_only else 1,
+        'probe': probe_name, 'probe_status': probe['status']}, indent=2))
+finally:
+    ray.shutdown()

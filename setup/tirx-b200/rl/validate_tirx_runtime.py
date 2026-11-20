@@ -1,0 +1,107 @@
+"""Operator-only CPU promotion checks through the actual isolated Enroot worker.
+
+No GPU requests or model generations. Control kernels stay outside the image.
+"""
+import argparse
+import asyncio
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import socket
+import sys
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / 'setup/tirx-b200'))
+from examples.tirx_agent.enroot_environment import EnrootEnvironment
+from test_rc0 import SOURCE
+
+
+async def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--rootfs', required=True)
+    parser.add_argument('--output', required=True)
+    args = parser.parse_args()
+    output = Path(args.output).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    rootfs = Path(args.rootfs).resolve()
+    # Internal test configuration only. Production promotion is written only
+    # after all controls and the separate documentation/provenance gate pass.
+    runtime = {'runtime_id': 'tirx-enroot-validation-only', 'validated': True,
+        'sandbox_cpus': int(os.environ.get('TIRX_VALIDATION_SANDBOX_CPUS', '4')),
+        'python': sys.executable, 'state_directory': str(output / 'workers'),
+        'tasks': {task: {'rootfs': str(rootfs), 'source_image': 'validation-only',
+                         'node': socket.gethostname()} for task in ('gemm','attention')}}
+    results = {'host': socket.gethostname(), 'allocation': os.environ['SLURM_JOB_ID'], 'rootfs': str(rootfs),
+               'sandbox_cpus': runtime['sandbox_cpus'],
+               'execution_sha256': {name: hashlib.sha256((REPO / 'examples/tirx_agent' / name).read_bytes()).hexdigest()
+                    for name in ('enroot_entry.py', 'enroot_worker.py', 'enroot_environment.py')},
+               'controls': {}, 'passed': False}
+
+    async def check(name, source, task='gemm', modes=('synccheck', 'racecheck'), expected=None):
+        directory = output / name
+        directory.mkdir(exist_ok=True)
+        (directory / 'kernel.py').write_text(source)
+        expected = expected or {mode: 'passed' for mode in modes}
+        async with EnrootEnvironment('validation-only', task=task, runtime=runtime,
+                log_dir=directory / 'commands', memory='16g', workspace_size='2g', command_timeout=600) as env:
+            bootstrap = await env.run('test -x /usr/local/cuda/bin/nvcc && mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/')
+            if bootstrap['exit_code'] or bootstrap['timed_out']:
+                raise RuntimeError(f'{name}: bootstrap failed: {bootstrap}')
+            write = await env.run('printf %s ' + shlex.quote(source) + ' > /workspace/kernel.py')
+            if write['exit_code']:
+                raise RuntimeError(f'{name}: writing control failed')
+            reports = {}
+            for mode in modes:
+                result = await env.run(f'python /opt/harness_check.py {mode} /workspace/kernel.py')
+                (directory / f'{mode}.json').write_text(json.dumps(result, indent=2) + '\n')
+                if result['timed_out'] or result['truncated'] or result['exit_code'] not in (0, 1):
+                    raise RuntimeError(f'{name}/{mode}: execution failure: {result}')
+                report = json.loads(result['output'])
+                reports[mode] = report
+                assert report['source_sha256'] == hashlib.sha256(source.encode()).hexdigest(), report
+                observed = report['status'] if expected[mode] == 'passed' else report['failure_kind']
+                if observed != expected[mode]:
+                    raise RuntimeError(f'{name}/{mode}: expected {expected[mode]}, got {report}')
+            if name in ('gemm', 'attention'):
+                gate = await env.request('cpu_gate', source=source)
+                if gate['exit_code'] or gate['timed_out'] or gate['truncated']:
+                    raise RuntimeError(f'{name}: CPU gate RPC failed: {gate}')
+                checked = json.loads(gate['stdout'])
+                for mode in ('synccheck', 'racecheck'):
+                    assert checked[mode]['source_sha256'] == hashlib.sha256(source.encode()).hexdigest(), checked
+                    assert checked[mode]['report']['verdict'] == 'clean', checked
+                reports['cpu_gate'] = checked
+            results['controls'][name] = {'passed': True, 'reports': reports}
+            (output / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
+            print(name, 'passed', flush=True)
+
+    try:
+        await check('safe-shared', SOURCE)
+        await check('race', SOURCE.replace('    T.cuda.cta_sync()\n', ''),
+                    modes=('racecheck',), expected={'racecheck': 'checker_findings'})
+        await check('barrier', SOURCE.replace('    T.cuda.cta_sync()', '    if t == 0:\n        T.cuda.cta_sync()'),
+                    modes=('synccheck',), expected={'synccheck': 'checker_findings'})
+        await check('bounds', SOURCE.replace('s[t*2+j] =', 's[t*2+j+64] ='),
+                    modes=('racecheck',), expected={'racecheck': 'checker_findings'})
+        await check('bad-api', SOURCE.replace('T.cuda.cta_sync()', 'T.no_such_operation()'),
+                    modes=('synccheck',), expected={'synccheck': 'trace_error'})
+        await check('source-contract', 'import os\n' + SOURCE,
+                    modes=('synccheck',), expected={'synccheck': 'source_contract'})
+        await check('wrong-numerics', SOURCE,
+                    modes=('numsim',), expected={'numsim': 'numerical_mismatch'})
+        for task in ('gemm', 'attention'):
+            source = (Path(__file__).parent / 'controls' / (task + '.py')).read_text()
+            await check(task, source, task, modes=('synccheck', 'racecheck', 'dump'))
+        results['passed'] = True
+    except BaseException as error:
+        results['error'] = str(error)
+        raise
+    finally:
+        (output / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
+
+
+if __name__ == '__main__':
+    asyncio.run(main())

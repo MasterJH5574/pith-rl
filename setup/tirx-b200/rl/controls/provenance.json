@@ -1,0 +1,12 @@
+{
+  "gemm": {
+    "sha256": "b2b200f6477e97ec6bddb33ff29f96cd72b9018269feec5ed455a7a1e64fcd89",
+    "source": "artifacts/tirx-b200/rc2-20261112/checked-gemm/preflight-001.py",
+    "purpose": "Operator-only CPU validation; never copied into the rollout runtime or workspace."
+  },
+  "attention": {
+    "sha256": "845cd4d3590e5d0421a24959d63d23f629162adde012f2994ad5a285a3ef8ab3",
+    "source": "artifacts/tirx-b200/rc2-20261112/checked-attention/preflight-001.py",
+    "purpose": "Operator-only CPU validation; never copied into the rollout runtime or workspace."
+  }
+}

@@ -1,0 +1,4 @@
+# New task version; never retag an image used in the sealed v3 experiments.
+FROM sha256:916d6dbdb6e73bbeceb01134297307a4072adba1e8d36ecbc0d7a063ca0a6b97
+COPY setup/tirx-b200/docs/EXPLORATION.md /opt/tirx-docs/EXPLORATION.md
+COPY setup/tirx-b200/factory_contract.py /opt/factory_contract.py

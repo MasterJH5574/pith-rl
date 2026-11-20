@@ -1,0 +1,39 @@
+{
+  "timer_id": "tirx-harness-0.1.3-time-fn-v1",
+  "upstream_commit": "bf7b0e0c0336df39845e313c0824761c327daf91",
+  "evidence": "artifacts/tirx-b200/resume-20261117/harness-timing-2555920.67",
+  "timing_sha256": {
+    "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
+    "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd"
+  },
+  "tasks": {
+    "gemm_bf16_b200_open_nt_128_stable_harness_v8": {
+      "reference_ms": 0.03984,
+      "worker": "b200_worker.py",
+      "worker_sha256": "babcbce3ac51cb0676b92b9bac8caeac4148793f7d36621690db2f198eb98989",
+      "reference_sha256": "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5": {
+      "reference_ms": 0.1039995,
+      "worker": "attention_worker.py",
+      "worker_sha256": "0fd1257c86cae03395e22550ea0de0d17877f9055f22c53515652f6d4dd3a4ae",
+      "reference_sha256": "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    }
+  }
+}

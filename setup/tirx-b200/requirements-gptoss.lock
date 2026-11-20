@@ -1,0 +1,3 @@
+# Extend the exploration runtime without upgrading its Transformers/HF pair.
+-r requirements-exploration.lock
+kernels==0.11.7

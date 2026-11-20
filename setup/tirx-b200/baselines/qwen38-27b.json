@@ -1,0 +1,264 @@
+{
+  "baseline_id": "qwen38-27b-neutral-gemm128-v4-20261026",
+  "git_head": "38ba1967c0f11b28097a759635374e2af8d6a369",
+  "revision_scope": "Uncommitted worktree; source_sha256 pins the actual implementation, not git_head alone",
+  "task_id": "gemm_bf16_b200_open_nt_128_v4",
+  "model": {
+    "path": "/raid/catalyst/models/Qwen3.8-27B",
+    "files": {
+      "model-00001-of-00018.safetensors": {
+        "bytes": 3966730552,
+        "sha256": "ba0ce20aae489ad196733da5064bcdf159a1fe84f53336648196e1ebb7751b1c"
+      },
+      "model-00002-of-00018.safetensors": {
+        "bytes": 3043080328,
+        "sha256": "06a148c01bfbe3faa14a5f184a7ff29a706f7ae1c8b2705d2058e26d17a001fb"
+      },
+      "model-00003-of-00018.safetensors": {
+        "bytes": 2542796952,
+        "sha256": "2e1bf62cbcd406eaa64b60d10353e1f0ef4039d0976e56f05cabe953454f9968"
+      },
+      "model-00004-of-00018.safetensors": {
+        "bytes": 3988973152,
+        "sha256": "511e34063187882659753c4d93f3859f93c019fd438d8813071921c81d9a3f1a"
+      },
+      "model-00005-of-00018.safetensors": {
+        "bytes": 2099339864,
+        "sha256": "635cb53446dc74f219740fc59e18b774f877b803b9722e289ca62575a6efa701"
+      },
+      "model-00006-of-00018.safetensors": {
+        "bytes": 3979553696,
+        "sha256": "0bc5214fac607f0e6cc92eec3789d4b8559410ef9fce66621ba8158e8410dae0"
+      },
+      "model-00007-of-00018.safetensors": {
+        "bytes": 2108759344,
+        "sha256": "80b0c49033e9a0d5762562aa12f4acdb7f54da586f3d0110f28c48d91cf07892"
+      },
+      "model-00008-of-00018.safetensors": {
+        "bytes": 3979553696,
+        "sha256": "7192c5b66185d3592927daabee1cc19e6f6e0ce75988ee20e824b624765fda79"
+      },
+      "model-00009-of-00018.safetensors": {
+        "bytes": 2108759344,
+        "sha256": "af3c48cc37af44f3db6ae0579baf019180d48d9c527caa0a1f03ff85813a56d8"
+      },
+      "model-00010-of-00018.safetensors": {
+        "bytes": 3979553696,
+        "sha256": "163490a76f3bea3a40855b7efc04ce6d27afaf1a34f0bbde495b9491f76457c9"
+      },
+      "model-00011-of-00018.safetensors": {
+        "bytes": 2108759344,
+        "sha256": "5f3ae1b948aeee39da77aec558e8236cd65fe4d7cb7686a76bb007acc563c6d8"
+      },
+      "model-00012-of-00018.safetensors": {
+        "bytes": 3979553696,
+        "sha256": "a3de1c7114677a8f5ac5c4892c90e8238ea5c1e2038c80e757dfc87c3902ca55"
+      },
+      "model-00013-of-00018.safetensors": {
+        "bytes": 2108759344,
+        "sha256": "06ab79a41f74c9c5cb734816feb0c7fc364104b227165ee7391231e1155aa02a"
+      },
+      "model-00014-of-00018.safetensors": {
+        "bytes": 3979553696,
+        "sha256": "4138ed94603065ba884bbcadedb04d7718bb40117e85e6f5c6fc5b9c05b7a85b"
+      },
+      "model-00015-of-00018.safetensors": {
+        "bytes": 2108759344,
+        "sha256": "69224e27b9de4e7dbf6fc936c6eaae08447bda3b80a6c31a871ab451173afd22"
+      },
+      "model-00016-of-00018.safetensors": {
+        "bytes": 3979564040,
+        "sha256": "73cb9a1089fb6155cb648609478d6633be8a5c7d9ca5a05bc8925ce8a553cefe"
+      },
+      "model-00017-of-00018.safetensors": {
+        "bytes": 2108759344,
+        "sha256": "beb51f01056142ac4984bd800507b0dd0fd18de57f8e9ef6ea41d1a3598983a8"
+      },
+      "model-00018-of-00018.safetensors": {
+        "bytes": 3392197344,
+        "sha256": "1d3479509e21494658f9b64d317f5ea8e55c4025d28c702d6c4d0b356ce8ea06"
+      },
+      "config.json": {
+        "bytes": 4312,
+        "sha256": "191e0af232104ed8b65258cf3fb2b842e288008baca7633c11b82a1ac7203aab"
+      },
+      "generation_config.json": {
+        "bytes": 202,
+        "sha256": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e"
+      },
+      "tokenizer_config.json": {
+        "bytes": 17928,
+        "sha256": "b11349aafa7cdc6a320767cf7ceb29ed82f7eda5d65e8e0819e76f0ce947bf27"
+      },
+      "tokenizer.json": {
+        "bytes": 12809320,
+        "sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3"
+      },
+      "chat_template.jinja": {
+        "bytes": 8952,
+        "sha256": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041"
+      },
+      "model.safetensors.index.json": {
+        "bytes": 112216,
+        "sha256": "77042094076611b69791a610065f28b7013b8c621795fa86ddccc8bac7d1b9df"
+      }
+    },
+    "revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+    "architecture": "Qwen3_5ForConditionalGeneration",
+    "weight_contents_hashed": true
+  },
+  "image": "sha256:80eed7758bea42f97245aa18faa21edd53235071766e00378b075fb0b3d1cda9",
+  "source_sha256": {
+    "examples/tirx_agent/alignment.py": "5e66a20f96e1b4bdd19d8e1a6914840726b3b5120af3189794ca2e7eab92e0e0",
+    "examples/tirx_agent/check_b200_isolation.py": "9cb250a2b006489b98e881f44dc3c8824a3fce94e1d952e4978c0f15c3b4eb18",
+    "examples/tirx_agent/core.py": "e38513c2c2cf29dc2c0e5c2e0bf4ab7cc93860d9a99b0a4c5e958483a10baafb",
+    "examples/tirx_agent/environment.py": "3a05f48119e7c20d306b29aac2cf34762c6e3bcbfcd71ddb57cd6968f2445eee",
+    "examples/tirx_agent/explore_b200.py": "9525f70442709be6cb893c05fec58d43fee03134c2a148f65ede8e1a329158ef",
+    "examples/tirx_agent/generate.py": "14ac4fa0818c8e5a2b849633e598110eed7c4ed8f97beabd18bb4aaf0633360a",
+    "examples/tirx_agent/inference.py": "41159abe76fb161b4e5ea4d019f13d2ef83be10827640b2e9ca871a82836dd81",
+    "examples/tirx_agent/kcoral_evaluator.py": "7879ace5ee78c0e64fdf0e2d47b4338f7423ae30d48583d3130716e72c09ef27",
+    "examples/tirx_agent/milestones.py": "1018539b5a4317c6cfe30492fa40edbb6b2b90e2e8c3795c2cc6bdd526e330cb",
+    "examples/tirx_agent/smoke_b200.py": "f7a74820ba2e7d452378eefc899560f06e1c3af4707f91d1eec7e7a5f8b90c83",
+    "examples/tirx_agent/test_b200.py": "1167903137b0baded39130f28e7271f43b68039ef43257c37c24404b6124b5fc",
+    "examples/tirx_agent/test_b200_numerics.py": "92b6ebb07870ed0a2f110367cf2efae24eca5104016d84650113f20f7222167d",
+    "examples/tirx_agent/test_baseline.py": "6d8742d1b1201120f03ab85fa21b0350dc02fdea1c13c7529fd4468374b387e8",
+    "examples/tirx_agent/test_core.py": "d021994302214e61b14189f09a65cd8fcfa618e98e9bdc5c804c2a3eccfdb6c6",
+    "examples/tirx_agent/tool_grammar.py": "28151a27993ee3dadb6f2d40a5b274efb923f92a41f7ca8c6287e605eef89fc6",
+    "setup/tirx-b200/analyze_api_study.py": "5a751b8640887636aa19f9f83d177882391aaddb3c10769ffdb729e1e4acfcbe",
+    "setup/tirx-b200/apply_patch.py": "9deef3aa58b664d1d502d1af917d1da8fd573a949f1a536b2d1cdc64f0977a5b",
+    "setup/tirx-b200/audit_api_study.py": "a4ba1f6fa561ecaae46bf4684dced1c15f9ab2a0fdc09244f9855c28fb24361b",
+    "setup/tirx-b200/audit_argument_grammar.py": "3fb7854aaa121be0817213331473d433aad8d9693e46d281ec29607e400538ed",
+    "setup/tirx-b200/audit_exploration.py": "42f826c337a74f10ef57194593c656d69abeebef75ff1fc446ade1a5f0e4547c",
+    "setup/tirx-b200/audit_final_candidates.py": "edb75ca6584f9039415c342a9f4e70119eb135742dfb2fbf6025bdaa77b4b25b",
+    "setup/tirx-b200/b200_worker.py": "8d0d2646f53bc902ef02ea9b3c089556badf202e959103c9c29e0bd821ef9226",
+    "setup/tirx-b200/build.sh": "594fa06b67968279b1bf7bd9e34617a49c111165baea314646503ee36745f35c",
+    "setup/tirx-b200/check-source.sh": "5101aeeb84db052b9f64badb29f129ff3b1d679ee9352f1c0c5a6c0c85a85008",
+    "setup/tirx-b200/check_and_dump.py": "16aa290030e1e43bc447eb4d72257467d9557998b6f47712d9fbc51066408ef9",
+    "setup/tirx-b200/check_idle.py": "83bd2970ded0de6b48b0e77d0e2aaa3e60ab191c703646b690a189571fdcb027",
+    "setup/tirx-b200/check_remote_isolation.py": "ba0a016ad527d36b7d099cb7266758d4b20af98b72fba026e4b0341676f620bb",
+    "setup/tirx-b200/checker_compat.py": "47ca7c4f1dc7661250c6ac89af14bf8d7349d916f7d8b4aa12bf0d496c6b58e2",
+    "setup/tirx-b200/codex_baseline_bridge.py": "6ab5d6c0ec4f851b38fa28de48789915459a741c478457a0fa5dab3ef040dd32",
+    "setup/tirx-b200/cpu_gate.py": "242b267f9ac0be88377101aa3aaac72057a6c580b4e128b7aaa685ccb71bc6a1",
+    "setup/tirx-b200/deepseek_proxy.py": "b88f3d0b35a99754ae14530805e23c86f48aaa02a345829bf815d39033ec0b30",
+    "setup/tirx-b200/dsh_bridge_connection.py": "da17b458cb5395d59cbaea4cfb6b048ccfa93a23a0a8af6fb89ee783566850a6",
+    "setup/tirx-b200/exploration_contract.py": "6b0d830d8fd73d021a5480a20bec5d353d350a4ac3adb945a2a28fec4ca29afe",
+    "setup/tirx-b200/exploration_worker.py": "782366648825ec1d05c8d75d28b65ef904c4b97c445360c6857d1966e5c51d41",
+    "setup/tirx-b200/factory_contract.py": "0d1b4fd700ffd07eb3e05f92edef920efca622f74df3cf67b84f5b6fb9d46e22",
+    "setup/tirx-b200/harness_check.py": "d9f5f7c4f90fbc9a5358e28e13919e1b939ed915845bc599b1f1e650f60ee622",
+    "setup/tirx-b200/native_reference.py": "3aa3c1f8bcd34b4635d99982752ae4ffd64e183b1c9d9c3917a93a76445154d3",
+    "setup/tirx-b200/prepare_exploration.py": "e9623767312204853e98a6766c608fa27747067aa2acf1878857ab3c1013aacf",
+    "setup/tirx-b200/probe_service.py": "0188c39ef6278070983c164003e77600ee7b35e20add06b12e45644919d6c55e",
+    "setup/tirx-b200/probe_worker.py": "854ae50367cbb221710f8f341038b9f52df49e966224143b39078c11d3f5f34e",
+    "setup/tirx-b200/remote_executor.py": "2c55f16e3fb4559cb2a353f90b09cd3911d7972688a5320a22094dbcfd665f14",
+    "setup/tirx-b200/requirements-development.lock": "6b7141226590bb423d99889d5d3554fa24d85932f180acfcfc6537833978a749",
+    "setup/tirx-b200/requirements-exploration.lock": "f7a18db4feae72e394cdd3c244da853e68c0ed516ba1584a4d3e718b50e49ee6",
+    "setup/tirx-b200/requirements-glm53.lock": "eec0bbfef84c8bf472269ed6a2af35d21ff2e11d0e0404367997b8560bfe1f92",
+    "setup/tirx-b200/requirements-gptoss.lock": "7bd3be6939c706ff6fede394acedf3dca19cfd2c0f129f83dd5965b2cceed855",
+    "setup/tirx-b200/requirements-harness.lock": "e29b781438bf1951215ba6fe83239e505398e12d03b1880f023b3f5b4396f365",
+    "setup/tirx-b200/requirements-tooling.lock": "db8c854d55ed708b32dd913d39e2a5f1153f9e27fb24c8db07c809611d25d9e5",
+    "setup/tirx-b200/run-exploration.sh": "f67e563ebf10564892503ef4b599a8be331f093616c4185ee0a33b5242cdc723",
+    "setup/tirx-b200/run_api_study.py": "bc3997153e93bbd3a62beb52f2c6f9e65b766123b27d041ce0eaafe67616ba7d",
+    "setup/tirx-b200/run_dsh_study.py": "678ee3edef26b32e2941d7f660369d4ecc651ce01e24297e0637108c547ad504",
+    "setup/tirx-b200/run_reliability.py": "2b15e1cbe07d223f37a907e6cd8017c66f70416fcc931ce186b04422b0cde952",
+    "setup/tirx-b200/run_remote.py": "3d6c9df41c7c35fcbbbaa1712720bc02d046a4a4e006dc8cd715143dfc19a9f9",
+    "setup/tirx-b200/service_manifest.py": "87d1770bcd98b1fb342016b4b4f54ef9c8abf48546876be3217e6754a2d41f08",
+    "setup/tirx-b200/source_contract.py": "8ffa1eea08138141f4ac97d786cf8246e0d4ce83902590d4e00bb889fab7caf9",
+    "setup/tirx-b200/start-docker.sh": "024d03ba7bc3c9514fd24ba19e9e65e41ecd4af87ef78db5f9061df4b94e81d1",
+    "setup/tirx-b200/static_checks.py": "1a318bd362c3f1394b6fb38c8c0fe69a3395c01ee810566a9fd338f1c776afd4",
+    "setup/tirx-b200/validate_tooling.py": "4f2757f27798f9294938fc0578ff839b137bcc45083b072409c83cbba7414626",
+    "setup/tirx-b200/zoo_reference.py": "e702b681575deb6b288e7df9a073c90354d255db85e27a4233cba42eff4990db",
+    "slime/utils/types.py": "0e8aca6bc49dcba30975a5a325e210cd450fbb25b3c0c79c107a27986692816b",
+    "setup/tirx-b200/prompts/gemm-bf16-nt.txt": "6560941c43a9d3793296f15f701f74d98dc3949549088d8afa72ff1049e4c5d1",
+    "setup/tirx-b200/profiles/provider-neutral-coding.json": "70536510cdb0d82fae7b0696925379e2e45fea0348e1d299825ca217dc7aee83",
+    "setup/tirx-b200/docs/EXPLORATION.md": "ec44ba04f06a9d7dbf8bdc2ac8b7debfcae76aaef884a4852bfcade43092efef"
+  },
+  "prompt_sha256": "06b0e16eda5e199179ff19c755a8cada7e119dc31a4bb8d42430bb920f83f13f",
+  "prompt_parity": "Byte-identical to sealed qwen38-neutral-71/prompt.txt",
+  "profile": "setup/tirx-b200/profiles/provider-neutral-coding.json",
+  "packages": {
+    "torch": "2.10.0+cu130",
+    "transformers": "5.3.0",
+    "tokenizers": "0.22.2",
+    "fla-core": "0.6.0",
+    "triton": "3.6.0",
+    "accelerate": "1.13.0",
+    "huggingface-hub": "1.7.2",
+    "safetensors": "0.7.0",
+    "numpy": "2.5.4",
+    "ml_dtypes": "0.6.0",
+    "einops": "0.8.2"
+  },
+  "sampling": {
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20,
+    "thinking": true,
+    "max_new_tokens_per_chunk": 8192,
+    "prefix_continuation": true
+  },
+  "budgets": {
+    "max_turns": 48,
+    "max_context": 131072,
+    "timeout_seconds": 10800
+  },
+  "arguments": [
+    "--size",
+    "128",
+    "--max-turns",
+    "48",
+    "--max-context",
+    "131072",
+    "--max-new-tokens",
+    "8192",
+    "--timeout",
+    "10800",
+    "--thinking"
+  ],
+  "tools": [
+    "run_command",
+    "evaluate",
+    "submit"
+  ],
+  "verification": {
+    "cpu": [
+      "synccheck",
+      "racecheck"
+    ],
+    "gpu_cases": 9,
+    "fresh_same_source_recheck": true,
+    "mandatory_tcgen05": false,
+    "terminal_evaluation": true
+  },
+  "reliability": {
+    "seeds": [
+      100,
+      101,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108,
+      109,
+      110,
+      111,
+      112,
+      113,
+      114,
+      115,
+      116,
+      117,
+      118,
+      119,
+      120,
+      121,
+      122,
+      123
+    ],
+    "status": "prepared_not_run",
+    "retain_completed_failures": true,
+    "silent_resampling": false
+  },
+  "historical_evidence": "artifacts/tirx-b200/harness-qwen38-20261026"
+}

@@ -1,0 +1,10 @@
+{
+  "runtime_id": "stable010-enroot-9e072008831c",
+  "judge_url": "http://127.0.0.1:8901",
+  "context_tokens": 32768,
+  "acquisition_turns": 48,
+  "acquisition_tokens": 65536,
+  "optimization_turns": 64,
+  "optimization_tokens": 32768,
+  "compaction": true
+}

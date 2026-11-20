@@ -1,0 +1,12 @@
+{
+  "kcoral_url": "http://127.0.0.1:8901",
+  "evaluation_gpu_uuid": "aff76307-71d5-37df-fd90-83fe611b5e73",
+  "evaluation_device_node": "/dev/nvidia7",
+  "target": "sm_100a",
+  "inference_selection": "required explicit UUID, checked idle before launch",
+  "unusable_gpu_uuid": "e56ad157-72b3-2e86-4cd9-5769dc1f229c",
+  "unusable_reason": "CUDA context creation error 999 despite idle NVML status",
+  "runtime_root": "/tmp/ruihangl-b200",
+  "docker_endpoint": "unix:///tmp/ruihangl-b200/docker-run/docker.sock",
+  "base_image": "nvidia/cuda:13.2.0-devel-ubuntu24.04@sha256:f9492f2eea77fbc3d0c14fa8738f35946b42da72917bf5959d284ca39b4f209a"
+}

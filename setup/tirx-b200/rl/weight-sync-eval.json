@@ -1,0 +1,16 @@
+{
+  "eval": {
+    "datasets": [{
+      "name": "weight_sync_protocol",
+      "path": "setup/tirx-b200/rl/weight-sync-probe.jsonl",
+      "input_key": "prompt",
+      "apply_chat_template": false,
+      "custom_generate_function_path": "examples.tirx_agent.one_step.probe_updated_policy",
+      "n_samples_per_eval_prompt": 1,
+      "temperature": 1.0,
+      "top_p": 1.0,
+      "top_k": -1,
+      "max_response_len": 32
+    }]
+  }
+}

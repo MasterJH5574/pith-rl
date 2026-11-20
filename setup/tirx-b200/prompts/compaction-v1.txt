@@ -1,0 +1,23 @@
+Write a checkpoint that lets the model continue this same episode.
+Do not execute tools, modify files, or attempt further task work.
+
+Use these sections, with concise bullets:
+1. Objective and constraints
+2. Current artifacts and best verified result
+3. Changes attempted and observed outcomes
+4. Useful references
+5. Unresolved questions
+6. Next action
+
+Preserve exact paths, artifact identities, important error messages,
+measurements, and the conditions under which they were obtained.
+Distinguish the current working version from the best verified version.
+
+Separate verified facts from hypotheses. Do not infer success from an
+untested change or generalize an observation beyond its tested conditions.
+
+If an earlier checkpoint exists, update it: retain relevant facts,
+incorporate new evidence, and remove superseded claims.
+Refer to saved files instead of reproducing large code or logs.
+
+Output only the checkpoint. Keep it within the supplied summary budget.
