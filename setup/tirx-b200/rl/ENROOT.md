@@ -136,6 +136,8 @@ every CPU gate, and the same for the model's own checker calls.
 container after the additions are installed. That step runs the production gate
 command (`enroot_worker.GATE_COMMAND`) on `controls/gemm.py`, with a read-only
 rootfs and the exact sandbox environment (`enroot_worker.sandbox_environment`).
+It then runs the model's `harness_check.py numsim`, which the probe tool also
+runs, so its plain `python` feature set is the third prebuilt dependency build.
 It stores `cargo-target/` and `dependencies/` at `/opt/tirx-numsim-build`, with
 a manifest of file hashes, the CPU identity and the CPU model. The manifest is
 pinned in `/opt/task-provenance.json`, and `/opt/sandbox-additions.json`

@@ -13,6 +13,8 @@ build_sandbox_image.sh on the stopped build container, after the additions are i
    sandbox environment (enroot_worker.sandbox_environment: PATH, HOME=/workspace, CARGO_HOME,
    RUSTUP_HOME, /opt/venv python) and scratch /workspace and /tmp, so the dependency keys equal
    the ones every sandbox computes;
+   then, in the same workspace, the model's own `python /opt/harness_check.py numsim` (the
+   probe tool runs it too), whose plain `python` feature set is the third dependency build;
 2. exports only cargo-target/ and dependencies/ (no per-kernel artifact) to
    /opt/tirx-numsim-build with a manifest of file hashes, the CPU identity and the CPU model;
 3. records the prebuild in /opt/sandbox-additions.json and pins the manifest in
@@ -130,10 +132,31 @@ def main():
     for mode in ('synccheck', 'racecheck'):
         if checks[mode]['source_sha256'] != digest or checks[mode]['report']['verdict'] != 'clean':
             raise RuntimeError(f'Reference CPU gate is not clean: {mode}: {checks[mode]}')
+    # The model's own numsim (also run by its probe tool) builds a third feature set (python only).
+    # Same container, environment and workspace (kernel.py and the registry the gate left there),
+    # through the same command the model runs.
+    started = time.monotonic()
+    numsim = subprocess.run(
+        ['enroot', 'start', '--root', *mounts,
+         container, '/usr/bin/env', '-i', *worker.sandbox_environment('gemm', cpus),
+         '/bin/sh', '-c', 'cd /workspace && python /opt/harness_check.py numsim /workspace/kernel.py'],
+        capture_output=True, text=True, timeout=GATE_SECONDS, env=environment)
+    numsim_seconds = round(time.monotonic() - started, 1)
+    (scratch / 'numsim.stdout').write_text(numsim.stdout)
+    (scratch / 'numsim.stderr').write_text(numsim.stderr)
+    changed = changes(before, listing(rootfs))
+    if changed:
+        raise RuntimeError(f'The numsim prebuild changed the rootfs ({len(changed)} paths): {changed[:20]}')
+    try:
+        numsim_result = json.loads(numsim.stdout)
+    except ValueError:
+        raise RuntimeError(f'Reference numsim produced no report ({numsim.returncode}): {numsim.stderr[-3000:]}')
+    if numsim_result.get('source_sha256') != digest or numsim_result.get('tool') != 'numsim':
+        raise RuntimeError(f'Reference numsim identity mismatch: {numsim_result}')
     build = workspace / worker.BUILD_CACHE
     keys = sorted(os.listdir(build / 'dependencies'))
-    if len(keys) != 2:  # one dependency build per checker feature set (analysis-core, analysis)
-        raise RuntimeError(f'Expected two NumSim dependency builds, found {keys}')
+    if len(keys) != 3:  # one dependency build per feature set: analysis-core, analysis, numsim
+        raise RuntimeError(f'Expected three NumSim dependency builds, found {keys}; numsim: {numsim_result}')
     exported = worker.export_build_cache(build, destination)
     # Only the export dir is new.
     after = listing(rootfs)
@@ -147,7 +170,9 @@ def main():
     record['numsim_prebuild'] = {
         'path': '/' + str(worker.PREBUILT), **exported, 'build_node': socket.gethostname(),
         'reference': 'setup/tirx-b200/rl/controls/gemm.py', 'reference_sha256': digest,
-        'gate_seconds': seconds, 'environment': worker.sandbox_environment('gemm', cpus),
+        'gate_seconds': seconds, 'numsim_seconds': numsim_seconds,
+        'numsim_status': {k: numsim_result.get(k) for k in ('status', 'failure_kind')},
+        'environment': worker.sandbox_environment('gemm', cpus),
         'note': 'Seeded into every sandbox workspace only on nodes with this CPU identity; others build cold.'}
     record_path.write_text(json.dumps(record, indent=2) + '\n')
     provenance_path = rootfs / 'opt/task-provenance.json'

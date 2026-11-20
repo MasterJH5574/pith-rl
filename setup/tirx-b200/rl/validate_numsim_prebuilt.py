@@ -7,7 +7,7 @@ default). Compares the reports CheckedEvaluator returns, exactly and with timing
 and measures gate time from the preflight-NNN.timing.json files. Then, in an episode-style sandbox
 (generate.py's bootstrap, which copies the offline cargo registry; 4 GB workspace), runs the model's
 harness_check.py synccheck, racecheck and numsim on the gemm reference cold and prebuilt and
-compares their outputs, times and cache hits (numsim's feature set is not prebuilt).
+compares their outputs, times and cache hits.
 
 usage (inside a CPU step of the allocation, on the candidate's node; see validate_numsim_prebuilt.sh):
   validate_numsim_prebuilt.py <candidate executor.json> <output_dir> [--concurrency N] [--extra name=path[:task]]
@@ -96,8 +96,8 @@ async def gate(runtime, directory, source, task):
 # checker calls the offline cargo registry; checked against generate.py's source below.
 EPISODE_BOOTSTRAP = ('mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && '
                      'test -x /usr/local/bin/apply_patch && test ! -e /workspace/kernel.py')
-# synccheck/racecheck must hit the prebuilt cache; numsim (also run by the probe tool) uses a third
-# feature set the image does not prebuild, so its hit is reported, not required.
+# All three must hit the prebuilt cache: synccheck, racecheck and numsim (also run by the probe tool;
+# its own feature set is prebuilt too). numsim's verdict need not be clean, only equal cold and prebuilt.
 EPISODE_MODES = ('synccheck', 'racecheck', 'numsim')
 
 
@@ -211,8 +211,8 @@ async def main():
                                                 controls['gemm-reference'][0])
     episode_ok = all(strip_timing(episode['cold'][m]['output']) == strip_timing(episode['prebuilt'][m]['output'])
                      and episode['cold'][m]['exit_code'] == episode['prebuilt'][m]['exit_code']
-                     and (m == 'numsim' or (episode['cold'][m]['exit_code'] == 0
-                                            and episode['prebuilt'][m]['numsim_cache']['cache_hit']))
+                     and episode['prebuilt'][m]['numsim_cache']['cache_hit']
+                     and (m == 'numsim' or episode['cold'][m]['exit_code'] == 0)
                      for m in EPISODE_MODES)
     passed &= episode_ok
     summary = {'passed': passed, 'host': socket.gethostname(), 'allocation': os.environ.get('SLURM_JOB_ID'),
