@@ -330,11 +330,22 @@ class GpuFaultFeedbackTests(unittest.TestCase):
 if __name__=='__main__': unittest.main()
 
 class KcoralAvailabilityTests(unittest.TestCase):
+ def test_saturated_kcoral_is_reported_as_busy(self):
+  from kcoral.errors import KCoralError
+  from .kcoral_evaluator import EvaluationInfrastructureError,execute_or_busy
+  class Saturated:
+   def __init__(self,status): self.status=status
+   def execute(self,*args,**kwargs): raise KCoralError(status_code=self.status,message='server saturated')
+  with self.assertRaisesRegex(EvaluationInfrastructureError,'kcoral is busy; retry when idle'):
+   execute_or_busy(Saturated(503),None,600)
+  with self.assertRaises(KCoralError):
+   execute_or_busy(Saturated(400),None,600)
+
  def test_request_beyond_the_cap_waits_for_a_free_slot(self):
   import threading,time
   from contextlib import ExitStack
   from .kcoral_evaluator import KCORAL_MAX_IN_FLIGHT,kcoral_slot
-  self.assertEqual(KCORAL_MAX_IN_FLIGHT,6)
+  self.assertEqual(KCORAL_MAX_IN_FLIGHT,3)
   held=[ExitStack() for _ in range(KCORAL_MAX_IN_FLIGHT)]
   self.assertEqual(sorted(h.enter_context(kcoral_slot(.01)) for h in held),list(range(KCORAL_MAX_IN_FLIGHT)))
   acquired=threading.Event();release=threading.Event();slot=[]

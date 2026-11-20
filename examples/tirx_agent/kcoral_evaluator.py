@@ -10,6 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from kcoral.client import Client, Program
+from kcoral.errors import KCoralError
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 
@@ -21,9 +22,21 @@ WORKER_KILLED = {'gpu_worker_cpu_limit', 'gpu_worker_killed'}
 WORKER_KILL_RETRIES = 2
 # kcoral has eight worker slots shared by all clients and one FIFO GPU lease that our whole
 # request holds. A request that finds no free slot waits up to worker_wait_timeout_seconds
-# (1800 s) and then fails with 503, so keep at least two slots free for other clients and for
-# worker restarts: at most six of ours in flight.
-KCORAL_MAX_IN_FLIGHT = 6
+# (1800 s) and then fails with 503; with one-request workers, restarts behind long holds keep
+# slots out of the pool, so stay at three in flight and resubmit 503s.
+KCORAL_MAX_IN_FLIGHT = 3
+
+
+def execute_or_busy(client, program, timeout_seconds):
+    """client.execute, with a 503 (no worker slot freed within the server's
+    worker_wait_timeout; nothing ran, so resubmitting is safe) reported as the busy
+    condition generate() retries until its deadline."""
+    try:
+        return client.execute(program, timeout_seconds=timeout_seconds, output_limit_bytes=2000000)
+    except KCoralError as error:
+        if getattr(error, 'status_code', None) == 503:
+            raise EvaluationInfrastructureError('kcoral is busy; retry when idle') from error
+        raise
 
 
 @contextmanager
@@ -146,7 +159,7 @@ class KcoralEvaluator:
         (stem.with_suffix('.request.json')).write_text(json.dumps(p.instructions,indent=2))
         with kcoral_slot(), Client(self.url) as client:
             health = check_judge(client)
-            result=client.execute(p,timeout_seconds=895 if large_compile else 600,output_limit_bytes=2000000)
+            result=execute_or_busy(client,p,timeout_seconds=895 if large_compile else 600)
         stem.with_suffix('.service.json').write_text(json.dumps({'health':health,'result':asdict(result)},indent=2))
         if result.status!='COMPLETED':
             raise EvaluationInfrastructureError(str(result.error))
