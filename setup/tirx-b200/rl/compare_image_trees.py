@@ -104,6 +104,8 @@ def main():
     owned = owned_files(candidate, package_diff['added'])
     # The NumSim dependency builds baked in by prebuild_numsim_cache.py (pinned by task provenance).
     prebuilt = [p.lstrip('/') for p in [record.get('numsim_prebuild', {}).get('path')] if p]
+    # Trusted harness files replaced from the checkout: only these paths, only with the recorded bytes.
+    trusted = {p.lstrip('/'): e['sha256'] for p, e in record.get('trusted_files', {}).items()}
 
     old, new = scan(base), scan(candidate)
     under = lambda path, roots: any(path == r or path.startswith(r.rstrip('/') + '/') for r in roots)
@@ -113,6 +115,8 @@ def main():
             return 'removed-driver'
         if change != 'removed' and under(path, reference_roots):
             return 'references'
+        if change == 'modified' and path in trusted and new[path][0] == 'f' and new[path][2].endswith(':' + trusted[path]):
+            return 'trusted-gate'
         if change == 'added' and under(path, prebuilt):
             return 'numsim-prebuild'
         if change != 'removed' and path in owned:

@@ -5,6 +5,22 @@ import re
 import sys
 from harness_check import check
 
+# A kernel whose threads all write every output can make racecheck emit hundreds of thousands of
+# findings; serializing them ran the 16 GB gate out of memory. The feedback keeps the first ones.
+FINDINGS_KEPT = 50
+
+
+def cap_findings(checks):
+    """Keep the first FINDINGS_KEPT findings of each report in checker order; record the total."""
+    for item in checks.values():
+        report = item.get('report')
+        if isinstance(report, dict) and isinstance(report.get('findings'), list):
+            total = len(report['findings'])
+            report['findings'] = report['findings'][:FINDINGS_KEPT]
+            report['findings_total'] = total
+            report['findings_truncated'] = total > FINDINGS_KEPT
+    return checks
+
 
 def preflight(path):
     checks = {name: check(path, name) for name in ('synccheck', 'racecheck')}
@@ -30,7 +46,10 @@ def preflight(path):
     return checks
 
 
+def main(path=Path('/workspace/kernel.py'), stdin=sys.stdin, stdout=sys.stdout):
+    path.write_text(stdin.read())
+    print(json.dumps(cap_findings(preflight(path)), separators=(',', ':')), file=stdout)
+
+
 if __name__ == '__main__':
-    path = Path('/workspace/kernel.py')
-    path.write_text(sys.stdin.read())
-    print(json.dumps(preflight(path), indent=2))
+    main()

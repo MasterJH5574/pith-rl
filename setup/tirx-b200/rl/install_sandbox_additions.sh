@@ -56,6 +56,12 @@ if [[ -n $leftover ]]; then echo "Driver libraries remain: $leftover" >&2; exit 
 printf '__global__ void tirx_toolchain_probe() {}\n' > "$scratch/probe.cu"
 nvcc -arch=sm_100a -cubin "$scratch/probe.cu" -o "$scratch/probe.cubin"
 
+# 2b. Updated trusted harness files from this checkout (setup/tirx-b200/<name>), replacing the base's
+#     copy; recorded and pinned in task provenance by step 3. The NumSim prebuild runs after this.
+while read -r path; do
+  install -m 644 "/input/$(basename "$path")" "$path"
+done < <(field "'\n'.join(d.get('trusted_files', {}))")
+
 # 3. Reference documents, provenance and the additions record.
 HOME=$scratch /opt/venv/bin/python /input/rl/install_sandbox_references.py "$spec" "$scratch/added.txt"
 

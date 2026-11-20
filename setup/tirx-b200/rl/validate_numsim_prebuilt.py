@@ -45,6 +45,11 @@ def kernels(extra):
         'bounds': (SOURCE.replace('s[t*2+j] =', 's[t*2+j+64] ='), 'gemm', 'blocked'),
         'bad-api': (SOURCE.replace('T.cuda.cta_sync()', 'T.no_such_operation()'), 'gemm', 'blocked'),
         'source-contract': ('import os\n' + SOURCE, 'gemm', 'blocked'),
+        # Every thread writes every output (the shape of the kernel that ran the gate out of memory
+        # with an unbounded racecheck findings list): blocked, with the findings capped by cpu_gate.py.
+        'write-all': (SOURCE.replace(
+            '    for j in T.serial(2):\n        C[(t*2+j)//8,(t*2+j)%8] = s[((t+16)%32)*2+j]\n',
+            '    for i in T.serial(64):\n        C[i//8,i%8] = s[i]\n'), 'gemm', 'blocked'),
     }
     for item in extra:
         name, _, spec = item.partition('=')
@@ -150,6 +155,11 @@ async def main():
                    'clean' if 'cpu_checks' in cold and cold.get('failure_kind') is None else 'blocked')
         row = {'kernel': name, 'cold_verdict': verdict, 'expected': expected,
                'expected_ok': expected is None or verdict == expected}
+        race = cold.get('cpu_checks', {}).get('racecheck', {}).get('report', {})
+        row['racecheck_findings'] = {k: race.get(k) for k in ('findings_total', 'findings_truncated')}
+        row['racecheck_findings']['kept'] = len(race.get('findings', []))
+        if 'findings' in race and 'findings_total' not in race:
+            row['expected_ok'] = False  # the image's cpu_gate.py must report the count
         report = by_variant['prebuilt']['report']
         gates = by_variant['prebuilt']['timings']
         row['prebuilt'] = {

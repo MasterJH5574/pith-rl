@@ -23,6 +23,9 @@
     }
   },
   "removed": ["/usr/local/cuda-13.2/compat"],
+  "trusted_files": {
+    "/opt/cpu_gate.py": "cpu_gate.py: caps each check's findings at 50 (findings_total, findings_truncated) and prints compact JSON"
+  },
   "references": {
     "file_cap_bytes": 1048576,
     "suffixes": [".md", ".rst", ".txt", ".h", ".hpp", ".cuh", ".cu", ".cpp", ".cc", ".c", ".inl", ".py", ".toml", ".cfg"],

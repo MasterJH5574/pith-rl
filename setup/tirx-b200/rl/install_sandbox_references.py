@@ -82,7 +82,9 @@ def main():
     record = {'revision': spec['revision'], 'built_at': datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
               'apt': {'snapshot': spec['apt']['snapshot'], 'requested': spec['apt']['packages'],
                       'installed': [{'package': p, 'version': v} for p, v in added_packages]},
-              'removed': spec['removed'], 'manuals': {}, 'repositories': {}}
+              'removed': spec['removed'], 'manuals': {}, 'repositories': {},
+              'trusted_files': {path: {'sha256': sha256(Path(path)), 'note': note}
+                                for path, note in spec.get('trusted_files', {}).items()}}
     provenance_files = []
 
     # Manuals: the wiki fetcher materializes the current pages, converted to RST with Pandoc.
@@ -143,7 +145,7 @@ def main():
     RECORD.write_text(json.dumps(record, indent=2) + '\n')
 
     provenance = json.loads(PROVENANCE.read_text())
-    for path in [*provenance_files, RECORD, Path('/opt/os-packages.txt')]:
+    for path in [*provenance_files, *map(Path, record['trusted_files']), RECORD, Path('/opt/os-packages.txt')]:
         provenance[str(path)] = sha256(path)
     temporary = PROVENANCE.with_suffix('.tmp')
     temporary.write_text(json.dumps(provenance, indent=2) + '\n')
