@@ -6,6 +6,53 @@
 
 
 
+## Activating the local judge build (`ruihang/kcoral-local-build`) — November 20
+
+**Status:** rebased onto 279131e3 (six-slot FIFO queue, client_timing). Not activated.
+The judge-side bytes (`remote_executor.py`, the workers) and the executor files
+(`enroot_entry.py`, `enroot_worker.py`, `enroot_environment.py`) are unchanged by the rebase.
+So the earlier byte-identity check and calibration 3185709.357 still describe them; only the
+client (`kcoral_evaluator.py`) was merged.
+
+**Needed on Weka:**
+- The repo at this branch, including `setup/tirx-b200/harness-calibration.json`.
+- The current task image `runtime/tirx-enroot/tirx-9e07….sqsh` and its extraction with
+  `.image-sha256`. The build and tool loaders take `/usr/local/cuda-13.2/lib64/stubs/libcuda.so`,
+  `libcudart.so.13`, `libnvrtc.so.13` and `libnvJitLink.so.13` from it.
+- `workspace/runtime/controller-venv` (kcoral client), `workspace/ssh/kcoral{,known_hosts}`,
+  and a writable `workspace/runtime` for the slot locks and `kcoral-tickets/`.
+- A re-promoted `workspace/runtime/tirx-enroot/validated/executor.json`. Its
+  `execution_sha256` must match the three executor files, or `cluster_one_step*.sh` refuse
+  to start. `runtime.json` and `rl/config.json` keep runtime ID `stable010-enroot-9e072008831c`.
+- Nothing on the judge: the wrapper and workers are uploaded with every request.
+- Each evaluation's build runs in its own sandbox step on the rollout node (`sandbox_cpus` CPUs, 16 GB), like the CPU gate.
+
+**Validation, CPU-only steps in 3006977:**
+1. Optional recheck after the rebase:
+   `TIRX_ENROOT_CONFIG=<staged executor.json> validate_judge_split.sh <previous judge tree>`.
+   It runs the unit tests, build identity, old-versus-new on the controls, and the remote
+   validation. It also runs both calibrations and scores their triples. It activates nothing.
+2. `validate_worker_scheduling.sh` is the gate that activates:
+   - unit tests;
+   - `validate_enroot_worker.py` (bash, loader contents, failing `cuInit`);
+   - the concurrency check;
+   - `validate_tirx_runtime.py` (its controls must export `candidate.so` through `judge_prepare`);
+   - `promote_enroot_runtime.py`;
+   - `run_remote_validation.sh`;
+   - then the atomic rename of `validated/executor.json`.
+
+**Task IDs:**
+- `gemm_bf16_b200_open_nt_128_stable_harness_v9`: worker `0f752d01…`, reference `8a22e9de…`, 0.03984 ms.
+- `attention_bf16_b200_causal_window_128_64_17_stable_harness_v6`: worker `8d53a72d…`, reference `f9d5b642…`, 0.1039995 ms.
+- Timer `tirx-harness-0.1.3-time-fn-v1`, six CUPTI backends.
+- Both are already in `harness-calibration.json`, `generate.TASK_IDS` and `rl/{gemm,attention}.jsonl`, and the hashes match the files.
+- Never normalize a group that mixes v8/v5 and v9/v6 episodes.
+
+**Sandbox image v2:** not required. The local build uses the existing 9e07 image's stub
+libcuda. If v2 is adopted later, its only copy was lost, so it must be rebuilt:
+- run `build_sandbox_image.sh`, then `validate_sandbox_candidate.sh`, on branch `ruihang/sandbox-image-v2`;
+- the rebuild gets a new digest;
+- v2 drops `cuda/compat`, so rerun this branch's build-identity check and `validate_enroot_worker.py` on it.
 
 ## One-step runs blocked by the judge and by Weka; judge and sandbox work ready — November 20, ~14:00 UTC
 
