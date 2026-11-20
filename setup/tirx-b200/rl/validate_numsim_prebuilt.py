@@ -10,7 +10,7 @@ harness_check.py synccheck, racecheck and numsim on the gemm reference cold and 
 compares their outputs, times and cache hits.
 
 usage (inside a CPU step of the allocation, on the candidate's node; see validate_numsim_prebuilt.sh):
-  validate_numsim_prebuilt.py <candidate executor.json> <output_dir> [--concurrency N] [--extra name=path[:task]]
+  validate_numsim_prebuilt.py <candidate executor.json> <output_dir> [--concurrency N] [--extra name=path[:task[:clean|blocked]]]
 The executor need not be activated: it runs under a validation-only runtime id.
 """
 import argparse
@@ -54,8 +54,12 @@ def kernels(extra):
     }
     for item in extra:
         name, _, spec = item.partition('=')
-        path, _, task = spec.partition(':')
-        controls[name] = (Path(path).read_text(), task or 'gemm', None)
+        # name=path[:task[:expected]], expected one of clean/blocked (e.g. the real write-all kernel: ::blocked)
+        path, _, rest = spec.partition(':')
+        task, _, expected = rest.partition(':')
+        if expected not in ('', 'clean', 'blocked'):
+            raise SystemExit(f'Unknown expected verdict for {name}: {expected}')
+        controls[name] = (Path(path).read_text(), task or 'gemm', expected or None)
     return controls
 
 

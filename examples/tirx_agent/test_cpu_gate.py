@@ -1,5 +1,6 @@
-"""The trusted CPU gate caps findings before serializing; verdicts and the evaluator report keep the count."""
+"""The trusted CPU gate and the model's checker tool bound their output; verdicts are unchanged."""
 import hashlib
+import os
 import importlib.util
 import io
 import json
@@ -14,10 +15,11 @@ GATE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200/cpu_gate.py'
 TOOL = Path(__file__).resolve().parents[2] / 'setup/tirx-b200/harness_check.py'
 
 
+KEPT = 50
+
+
 def load_gate(check):
-    stub = types.ModuleType('harness_check')
-    stub.check = check
-    with patch.dict(sys.modules, {'harness_check': stub}):
+    with patch.dict(sys.modules, {'harness_check': load_tool(check)}):
         spec = importlib.util.spec_from_file_location('cpu_gate_under_test', GATE)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -48,8 +50,8 @@ class CpuGateFindingsCapTests(unittest.TestCase):
         self.assertLess(len(output), 50_000)
         checks = json.loads(output)
         race, sync = checks['racecheck']['report'], checks['synccheck']['report']
-        self.assertEqual(len(race['findings']), gate.FINDINGS_KEPT)
-        self.assertEqual([f['details']['index'] for f in race['findings']], list(range(gate.FINDINGS_KEPT)))
+        self.assertEqual(len(race['findings']), KEPT)
+        self.assertEqual([f['details']['index'] for f in race['findings']], list(range(KEPT)))
         self.assertEqual((race['findings_total'], race['findings_truncated']), (10_000, True))
         self.assertEqual((len(sync['findings']), sync['findings_total'], sync['findings_truncated']), (3, 3, False))
         # Nothing but the findings list changes.
@@ -99,8 +101,8 @@ class HarnessCheckFindingsCapTests(unittest.TestCase):
         for text in (printed, saved, archived):
             self.assertLess(len(text), 50_000)
             report = json.loads(text)['report']
-            self.assertEqual(len(report['findings']), tool.FINDINGS_KEPT)
-            self.assertEqual([f['details']['index'] for f in report['findings']], list(range(tool.FINDINGS_KEPT)))
+            self.assertEqual(len(report['findings']), KEPT)
+            self.assertEqual([f['details']['index'] for f in report['findings']], list(range(KEPT)))
             self.assertEqual((report['findings_total'], report['findings_truncated'], report['verdict']),
                              (10_000, True, 'error'))
         result = json.loads(printed)
@@ -116,7 +118,7 @@ class HarnessCheckFindingsCapTests(unittest.TestCase):
                     'tool': 'probe', 'report': {'ok': False, 'steps': {'racecheck': race}}}
         tool, code, printed, _, _ = self.run_tool('probe', probe)
         step = json.loads(printed)['report']['steps']['racecheck']['report']
-        self.assertEqual((len(step['findings']), step['findings_total']), (tool.FINDINGS_KEPT, 10_000))
+        self.assertEqual((len(step['findings']), step['findings_total']), (KEPT, 10_000))
         self.assertEqual(code, 1)
 
         def clean(path, mode):
@@ -124,6 +126,82 @@ class HarnessCheckFindingsCapTests(unittest.TestCase):
         _, code, printed, _, _ = self.run_tool('synccheck', clean)
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(printed)['report'], {'verdict': 'clean'})
+
+
+def huge(path, mode):
+    """Huge lists in several fields, a 5 MB traceback, and 1 MB of stderr from Python and fd 2."""
+    sys.stderr.write('python warning\n' * 35_000)
+    os.write(2, b'native engine log line\n' * 23_000)
+    result = flood(path, mode, count=200_000)
+    result['traceback'] = 'Traceback frame\n' * 330_000
+    result['error'] = 'E' * 2_000_000
+    report = result['report']
+    report['sites'] = [{'op': i, 'threads': list(range(256))} for i in range(20_000)]
+    report['summary'] = {'per_thread': [[j for j in range(256)] for _ in range(2_000)], 'text': 'S' * 3_000_000}
+    report['findings'][0]['details']['trace'] = ['step'] * 500_000
+    report['analysis_normalization'] = {'verified_refolded_loops': 2, 'notes': ['n'] * 100_000}
+    return result
+
+
+class BoundedGateOutputTests(unittest.TestCase):
+    def test_gate_output_and_stderr_fit_the_worker_capture_and_keep_the_verdict(self):
+        gate = load_gate(huge)
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as captured:
+            out = io.StringIO()
+            saved = os.dup(2)
+            os.dup2(captured.fileno(), 2)
+            try:
+                gate.main(Path(directory) / 'kernel.py', io.StringIO('kernel source'), out)
+            finally:
+                os.dup2(saved, 2)
+                os.close(saved)
+            captured.seek(0)
+            stderr = captured.read()
+        output = out.getvalue()
+        self.assertLess(len(output.encode()), 1_000_000)
+        self.assertLess(len(stderr), 16_000)
+        self.assertIn(b'earlier stderr bytes dropped', stderr)
+        self.assertTrue(stderr.endswith(b'native engine log line\n'))
+        checks = json.loads(output)
+        for mode in ('synccheck', 'racecheck'):
+            item = checks[mode]
+            self.assertLessEqual(len(json.dumps(item, separators=(',', ':'))), gate.CHECK_BUDGET)
+            self.assertEqual((item['report']['verdict'], item['failure_kind'], item['status'], item['stage'], item['tool']),
+                             ('error', 'checker_findings', 'failed', mode, mode))
+            self.assertEqual(item['source_sha256'], hashlib.sha256(b'kernel source').hexdigest())
+            self.assertEqual(item['report']['findings_total'], 200_000 if mode == 'racecheck' else 3)
+        race = checks['racecheck']['report']
+        self.assertTrue(race['findings_truncated'])
+        self.assertGreaterEqual(len(race['findings']), 1)
+        self.assertEqual(race['analysis_normalization']['verified_refolded_loops'], 2)
+
+    def test_bounding_keeps_small_results_identical(self):
+        tool = load_tool(None)
+        small = flood(GATE, 'synccheck')
+        self.assertEqual(tool.bound_result(small, 96 * 1024)['report']['findings'], small['report']['findings'])
+        self.assertEqual(tool.bound_result({'tool': 'dump', 'status': 'passed', 'report': {'ok': True}}, 1000),
+                         {'tool': 'dump', 'status': 'passed', 'report': {'ok': True}})
+
+    def test_model_tool_output_is_bounded_too(self):
+        tool = load_tool(huge)
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as captured:
+            workspace = Path(directory)
+            (workspace / 'kernel.py').write_text('kernel source')
+            out = io.StringIO()
+            saved = os.dup(2)
+            os.dup2(captured.fileno(), 2)
+            try:
+                code = tool.main(['racecheck', str(workspace / 'kernel.py')], workspace, out)
+            finally:
+                os.dup2(saved, 2)
+                os.close(saved)
+            report_size = (workspace / 'racecheck-report.json').stat().st_size
+        self.assertEqual(code, 1)
+        self.assertLessEqual(len(out.getvalue().encode()), tool.PRINTED_BUDGET)
+        self.assertLessEqual(report_size, tool.SAVED_BUDGET)
+        printed = json.loads(out.getvalue())
+        self.assertEqual((printed['report']['verdict'], printed['failure_kind']), ('error', 'checker_findings'))
+        self.assertEqual(printed['report']['findings_total'], 200_000)
 
 
 class EvaluatorKeepsFindingCountTests(unittest.IsolatedAsyncioTestCase):
@@ -144,6 +222,28 @@ class EvaluatorKeepsFindingCountTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((race['findings_total'], race['findings_truncated'], len(race['findings'])), (10_000, True, 50))
         self.assertEqual(report['failure_kind'], 'checker_findings')
         evaluator.gpu.assert_not_called()
+
+
+class OverflowDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_overflow_names_the_stream_and_its_size(self):
+        from .checked_evaluator import CheckedEvaluator
+        from .environment import SandboxInfrastructureError
+
+        class Overflowing:
+            timing, ready = {}, {}
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *_):
+                return None
+            async def request(self, method, **kwargs):
+                return {'exit_code': 0, 'timed_out': False, 'truncated': True, 'stdout': b'', 'stderr': '',
+                        'stdout_bytes': 12, 'stdout_limit': 1_000_000, 'stderr_bytes': 2_345_678, 'stderr_limit': 16000}
+        with tempfile.TemporaryDirectory() as directory:
+            evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused', execution_runtime={'backend': 'enroot'})
+            evaluator.gpu = AsyncMock()
+            with patch('examples.tirx_agent.checked_evaluator.make_environment', return_value=Overflowing()):
+                with self.assertRaisesRegex(SandboxInfrastructureError, r'stderr 2345678 bytes \(limit 16000\)'):
+                    await evaluator('source', {})
 
 
 if __name__ == '__main__':

@@ -6,7 +6,7 @@
 # is activated. Evidence: <candidate>/numsim-prebuilt-<job>.<step>/ (summary.json, reports.json,
 # episode.json, per-gate timing). Run on the node holding the candidate's local extraction, with
 # >= 2 + 4 x sandbox_cpus free CPUs and 64 GB.
-# usage: validate_numsim_prebuilt.sh <candidate dir> [--concurrency N] [--extra name=path[:task]] ...
+# usage: validate_numsim_prebuilt.sh <candidate dir> [--concurrency N] [--extra name=path[:task[:clean|blocked]]] ...
 set -euo pipefail
 : "${SLURM_JOB_ID:?Run in the authorized allocation}" "${SLURM_STEP_ID:?Run in a Slurm step}"
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."

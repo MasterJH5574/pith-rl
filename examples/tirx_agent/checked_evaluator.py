@@ -128,7 +128,7 @@ class CheckedEvaluator:
                 raise RuntimeError('CPU checker/source identity mismatch')
             for item in checks.values():
                 if 'report' in item:
-                    item['report'] = {k: item['report'][k] for k in ('verdict', 'findings', 'findings_total', 'findings_truncated', 'summary', 'analysis_normalization') if k in item['report']}
+                    item['report'] = {k: item['report'][k] for k in ('verdict', 'findings', 'findings_total', 'findings_truncated', 'bounded', 'summary', 'analysis_normalization') if k in item['report']}
             clean = all(checks[name].get('report', {}).get('verdict') == 'clean'
                         for name in ('synccheck', 'racecheck'))
             if clean:
@@ -171,7 +171,10 @@ class CheckedEvaluator:
                         checked = await env.request('cpu_gate', source=source)
                     timing['exit_done'] = time.time()
                     if checked['truncated']:
-                        raise SandboxInfrastructureError('CPU checker output exceeded the capture limit')
+                        raise SandboxInfrastructureError(
+                            'CPU checker output exceeded the capture limit: '
+                            f"stdout {checked.get('stdout_bytes', '?')} bytes (limit {checked.get('stdout_limit', '?')}), "
+                            f"stderr {checked.get('stderr_bytes', '?')} bytes (limit {checked.get('stderr_limit', '?')})")
                     stderr, marks = split_gate_timing(checked['stderr'])
                     timing.update(marks)
                     result = subprocess.CompletedProcess([], 124 if checked['timed_out'] else checked['exit_code'],

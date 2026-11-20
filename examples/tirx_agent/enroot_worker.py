@@ -318,6 +318,8 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None):
             proc.stderr.close()
         return {'exit_code': proc.returncode, 'timed_out': timed_out,
                 'truncated': totals['stdout'] > limit or totals['stderr'] > 16000,
+                'stdout_bytes': totals['stdout'], 'stderr_bytes': totals['stderr'],
+                'stdout_limit': limit, 'stderr_limit': 16000,
                 'stdout': bytes(captured['stdout']), 'stderr': bytes(captured['stderr'])}
 
 
