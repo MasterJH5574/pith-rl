@@ -10,6 +10,10 @@ from .environment import SandboxInfrastructureError, make_environment, sandbox_r
 CPU_GATE_SECONDS = 600
 
 
+def _out_of_memory(result):
+    return 'MemoryError' in (result.stderr or '')[-2500:]
+
+
 class CheckedEvaluator:
     """Recheck immutable bytes in a separate CPU sandbox before the GPU worker."""
     def __init__(self, directory, image, url, *, size=128, task='gemm', execution_runtime=None):
@@ -57,6 +61,23 @@ class CheckedEvaluator:
                           'next_step': 'The analysis cost grows with the size of the emitted program; large '
                                        'literal loop expansions (such as Python loops in the kernel body) can '
                                        'exceed it. Use a documented device loop and run evaluate again.'}
+                stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
+                return report
+        if result.returncode and _out_of_memory(result):
+            # The gate ran out of its sandbox memory, e.g. serializing a huge findings list. Like a
+            # timeout, repeat once in a fresh sandbox; a second failure on these exact bytes is a
+            # property of the candidate, not of the infrastructure.
+            retry = stem.with_name(stem.name + '-retry1')
+            result = await self._run_cpu_gate(source, retry)
+            if result.returncode and _out_of_memory(result):
+                report = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                          'failure_kind': 'cpu_check_memory_exceeded', 'stage': 'cpu_analysis',
+                          'exit_code': result.returncode, 'sha256': source_hash,
+                          'error': 'CPU safety analysis ran out of memory twice on these exact bytes; '
+                                   'GPU numerical evaluation was not run.',
+                          'next_step': 'The analysis output grows with the number of conflicting accesses; a '
+                                       'kernel where every thread writes every output produces enormous race '
+                                       'reports. Give each thread its own outputs and run evaluate again.'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
                 return report
         if result.returncode in (125, 126, 127):

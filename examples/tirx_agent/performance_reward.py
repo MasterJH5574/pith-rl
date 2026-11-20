@@ -42,8 +42,10 @@ INFRA_RETRY_LIMIT = 2
 
 # cpu_check_budget_exceeded: the trusted CPU analysis timed out twice, in fresh sandboxes, on
 # the same bytes (checked_evaluator). A single timeout stays cpu_check_timeout, which is unknown.
+# cpu_check_memory_exceeded: the same, for a gate that ran out of memory twice.
 INVALID = {'source_contract', 'trace_error', 'compile_error', 'correctness',
-           'gpu_runtime_error', 'checker_findings', 'numerical_mismatch', 'cpu_check_budget_exceeded'}
+           'gpu_runtime_error', 'checker_findings', 'numerical_mismatch', 'cpu_check_budget_exceeded',
+           'cpu_check_memory_exceeded'}
 
 def failure_credit(report):
     """None = unknown; withholding is different from a demonstrated failure."""
