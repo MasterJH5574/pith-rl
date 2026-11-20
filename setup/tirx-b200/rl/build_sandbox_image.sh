@@ -41,15 +41,18 @@ enroot remove --force build
 digest=$(sha256sum "$work/candidate.sqsh" | cut -d ' ' -f 1)
 [[ $digest != "$base_digest" ]]
 destination="$RUNTIME/candidates/$revision-${digest:0:12}"
-image="$destination/tirx-$digest.sqsh"
-mkdir -p "$destination"
+# TIRX_IMAGE_STORE keeps the squashfs elsewhere (e.g. node-local /tmp while the shared quota is full);
+# the candidate directory then holds only metadata and evidence. Default: next to them.
+store=${TIRX_IMAGE_STORE:-$destination}
+image="$store/tirx-$digest.sqsh"
+mkdir -p "$destination" "$store"
 if [[ ! -e $image ]]; then
   cp "$work/candidate.sqsh" "$image.partial"
   mv "$image.partial" "$image"
 fi
 rm "$work/candidate.sqsh"
-printf '%s  %s\n' "$digest" "$image" > "$image.sha256"
-sha256sum -c "$image.sha256"
+printf '%s  %s\n' "$digest" "$image" > "$destination/image.sha256"
+sha256sum -c "$destination/image.sha256"
 # Pre-promotion executor stub: just enough for prepare_local_rootfs.sh / localize_rootfs.py.
 python3 - "$destination/image.json" "$image" "$digest" <<'PY'
 import json, sys
