@@ -2,16 +2,52 @@
 
 Only Enroot executes candidate commands. The worker owns a bounded tmpfs
 outside the candidate's PID/mount namespaces, so tool calls can share files.
+
+``judge_prepare`` runs the B200 judge's own ``prepare`` step (compile, source
+contract and CPU-side checks, library export) in a fresh Enroot sandbox laid
+out as the judge's: read-only /opt/trusted, writable /work, sandbox UID 65534,
+no GPU device. The judge then only loads and times the exported libraries.
 """
 import argparse
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
+import resource
 import selectors
+import stat
 import subprocess
 import sys
 import time
+
+# The judge's trusted entry points and the files they may read: remote_executor.py's lists.
+JUDGE_ENTRIES = {'b200_worker.py', 'factory_worker.py', 'attention_worker.py'}
+JUDGE_FILES = {'b200_worker.py', 'native_reference.py', 'harness_benchmark_common.py', 'kernel.py',
+               'gpu_timing.py', 'factory_worker.py', 'factory_contract.py', 'zoo_reference.py',
+               'exploration_contract.py', 'attention_worker.py', 'attention_reference.py'}
+# What a prepare step exports for the judge's measure step (remote_executor.ARTIFACTS).
+JUDGE_ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
+JUDGE_ARTIFACT_LIMIT = 64 * 1024**2
+# Libraries the compiler needs to load, never to call: a private loader directory holds only these.
+JUDGE_LOADER_NAMES = {'libcuda.so.1', 'libcudart.so.13'}
+SANDBOX_UID = 65534
+# The judge sandbox's private directories and environment (kcoral.support.sandbox).
+JUDGE_PRIVATE = '/work/.kcoral'
+JUDGE_PRIVATE_DIRECTORIES = ('home', 'tmp', 'cache', 'cuda', 'triton', 'extensions', 'shm')
+
+
+def become_sandbox_user(argv):
+    """Exec argv as UID/GID 65534 of a new user namespace (only that ID is mapped).
+
+    Enroot then starts unprivileged and keeps this ID, which is what the judge's
+    workers require; the namespace grants nothing outside the caller's own.
+    """
+    os.unshare(os.CLONE_NEWUSER)
+    Path('/proc/self/setgroups').write_text('deny')
+    Path('/proc/self/uid_map').write_text(f'{SANDBOX_UID} 0 1')
+    Path('/proc/self/gid_map').write_text(f'{SANDBOX_UID} 0 1')
+    os.execvp(argv[0], argv)
 
 
 def step_memory_limit():
@@ -75,7 +111,112 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None):
                 'stdout': bytes(captured['stdout']), 'stderr': bytes(captured['stderr'])}
 
 
+def read_artifact(path):
+    """Read one regular file the sandbox exported, never following its links."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, 'rb') as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > JUDGE_ARTIFACT_LIMIT:
+            raise RuntimeError('Exported artifact is not a bounded regular file: ' + path.name)
+        return handle.read()
+
+
+def judge_prepare(request, *, args, rootfs, state, entry_script, environment, count):
+    """The judge's prepare step in a fresh sandbox; returns its result and exported libraries."""
+    files, entry = request['files'], request['entry']
+    large_compile = request.get('large_compile') is True
+    loader = request['loader']
+    if entry not in JUDGE_ENTRIES or entry not in files or 'kernel.py' not in files:
+        raise ValueError('Unknown trusted entry')
+    if set(files) - JUDGE_FILES or not all(isinstance(v, str) for v in files.values()):
+        raise ValueError('Unexpected upload name')
+    if set(loader) != JUDGE_LOADER_NAMES or not all(
+            isinstance(v, str) and v.startswith('/usr/local/cuda-') and '..' not in v
+            and (rootfs / v.lstrip('/')).is_file() for v in loader.values()):
+        raise ValueError('Unexpected loader library')
+    build = state / f'judge-build-{count}'
+    build.mkdir()
+    subprocess.run(['mount', '-t', 'tmpfs', '-o', f'size={args.workspace_size},mode=0755,nosuid,nodev',
+                    'tmpfs', str(build)], check=True)
+    try:
+        trusted, work, libraries, system = (build / name for name in ('trusted', 'work', 'loader', 'system'))
+        for directory in (trusted, libraries, system / 'mounts.d'):
+            directory.mkdir(parents=True)
+        for name, source in files.items():
+            (trusted / name).write_text(source)
+        for name, target in loader.items():
+            (libraries / name).symlink_to(target)  # resolved inside the sandbox's root
+        # Owned by the worker's UID, which is 65534 inside the sandbox's namespace.
+        work.mkdir(mode=0o700)
+        for name in JUDGE_PRIVATE_DIRECTORIES:
+            (work / '.kcoral' / name).mkdir(parents=True, mode=0o700)
+        # x-create makes /opt/trusted and /work as empty mountpoints in the rootfs on first use,
+        # like /opt/tirx-exec.py; the rootfs is remounted read-only before the worker runs.
+        (system / 'mounts.d/10-judge-build.fstab').write_text(f"""
+/proc /proc none rbind,ro,nosuid,nodev,noexec 0 -1
+tmpfs /dev tmpfs x-create=dir,rw,nosuid,noexec,size=1m,mode=755 0 -1
+/dev/null /dev/null none x-create=file,bind,rw,nosuid,noexec 0 -1
+/dev/zero /dev/zero none x-create=file,bind,rw,nosuid,noexec 0 -1
+/dev/random /dev/random none x-create=file,bind,rw,nosuid,noexec 0 -1
+/dev/urandom /dev/urandom none x-create=file,bind,rw,nosuid,noexec 0 -1
+/dev/full /dev/full none x-create=file,bind,rw,nosuid,noexec 0 -1
+tmpfs /dev/shm tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=16m,mode=1777 0 -1
+tmpfs /tmp tmpfs x-create=dir,rw,nosuid,nodev,size={args.workspace_size},mode=1777 0 -1
+tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
+{libraries} /run/judge-loader none x-create=dir,bind,ro,nosuid,nodev 0 -1
+{trusted} /opt/trusted none x-create=dir,bind,ro,nosuid,nodev 0 -1
+{work} /work none x-create=dir,bind,rw,nosuid,nodev 0 -1
+""".lstrip())
+        # The judge's own limits for this worker (remote_executor._sandboxed); the entry
+        # installs them as hard limits and prlimit then sets the same soft CPU limit.
+        cpu = (850, 855) if large_compile else (90, 95)
+        memory, size = 34359738368, 1073741824
+        private = {name: f'{JUDGE_PRIVATE}/{name}' for name in JUDGE_PRIVATE_DIRECTORIES}
+        command = [
+            'unshare', '--mount', '--pid', '--mount-proc', '--fork', '--kill-child', '--net', '--ipc', '--uts',
+            sys.executable, str(Path(__file__).resolve()), '--sandbox-user',
+            args.enroot, 'start', '--rc', str(state / 'rc'),
+            '--mount', f'{entry_script}:/opt/tirx-exec.py:none:bind,ro,nosuid,nodev,x-create=file', rootfs.name,
+            '/usr/bin/env', '-i', 'PATH=/opt/venv/bin:/usr/local/cuda/bin:/usr/local/bin:/usr/bin:/bin',
+            'LD_LIBRARY_PATH=/run/judge-loader', f"HOME={private['home']}",
+            *(f"{key}={private['tmp']}" for key in ('TMPDIR', 'TMP', 'TEMP')),
+            f"XDG_CACHE_HOME={private['cache']}", f"CUDA_CACHE_PATH={private['cuda']}",
+            f"TRITON_CACHE_DIR={private['triton']}", f"TORCH_EXTENSIONS_DIR={private['extensions']}",
+            f"TVM_FFI_CACHE_DIR={private['cache']}/tvm-ffi", 'PYTHONDONTWRITEBYTECODE=1', 'PYTHONNOUSERSITE=1',
+            'OMP_NUM_THREADS=2', 'OPENBLAS_NUM_THREADS=2', 'CUDA_VISIBLE_DEVICES=', 'NVIDIA_VISIBLE_DEVICES=void',
+            '/usr/bin/python3', '/opt/tirx-exec.py', str(memory), str(size), str(cpu[1]),
+            '/usr/bin/env', '-C', '/work', '/usr/bin/prlimit', f'--as={memory}', f'--cpu={cpu[0]}:{cpu[1]}',
+            f'--fsize={size}', '--', '/opt/venv/bin/python3', '/opt/trusted/' + entry, 'prepare']
+        build_environment = environment | {'ENROOT_SYSCONF_PATH': str(system)}
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        started = time.monotonic()
+        result = execute(command, timeout=875 if large_compile else 120, limit=1_000_000, env=build_environment)
+        elapsed = time.monotonic() - started
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        exported = {}
+        if not (result['exit_code'] or result['timed_out']):
+            for name in JUDGE_ARTIFACTS:
+                data = read_artifact(work / 'artifacts' / name)
+                if data is not None:
+                    exported[name] = data
+        return result | {
+            'artifacts': {name: base64.b64encode(data).decode() for name, data in exported.items()},
+            'artifact_sha256': {name: hashlib.sha256(data).hexdigest() for name, data in exported.items()},
+            'source_hashes': {name: hashlib.sha256(source.encode()).hexdigest() for name, source in files.items()},
+            'worker_cpu_seconds': {'user': round(after.ru_utime - before.ru_utime, 3),
+                                   'system': round(after.ru_stime - before.ru_stime, 3)},
+            'wall_seconds': round(elapsed, 3), 'large_compile': large_compile}
+    finally:
+        subprocess.run(['umount', str(build)], check=True)
+        build.rmdir()
+
+
 def main():
+    if sys.argv[1:2] == ['--sandbox-user']:
+        return become_sandbox_user(sys.argv[2:])
     parser = argparse.ArgumentParser()
     parser.add_argument('--enroot', default='/usr/bin/enroot')
     parser.add_argument('--rootfs', required=True)
@@ -145,6 +286,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
         raise RuntimeError(f'Enroot startup failed: {startup}')
     print(json.dumps({'ready': True, 'memory_limit': step_memory_limit(),
                       'cpus': sorted(os.sched_getaffinity(0))}), flush=True)
+    builds = 0
     try:
         while line := sys.stdin.buffer.readline(2_000_001):
             if len(line) > 2_000_000:
@@ -153,6 +295,18 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
             method = request['method']
             if method == 'close':
                 break
+            if method == 'judge_prepare':
+                builds += 1
+                result = judge_prepare(request, args=args, rootfs=rootfs, state=state, entry_script=entry,
+                                       environment=environment, count=builds)
+                if result['exit_code'] or result['timed_out']:
+                    health = execute(base + ['/bin/true'], timeout=15, limit=16000, env=environment)
+                    if health['exit_code'] or health['timed_out']:
+                        result['infrastructure_error'] = 'Independent Enroot startup probe failed'
+                result['stdout'] = base64.b64encode(result['stdout']).decode()
+                result['stderr'] = result['stderr'].decode(errors='replace')
+                print(json.dumps(result), flush=True)
+                continue
             if method == 'run':
                 argv, limit = ['/bin/sh', '-c', request['command']], 16000
             elif method == 'artifact':
