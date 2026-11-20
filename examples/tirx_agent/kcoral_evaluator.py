@@ -19,10 +19,11 @@ class EvaluationInfrastructureError(RuntimeError):
 
 WORKER_KILLED = {'gpu_worker_cpu_limit', 'gpu_worker_killed'}
 WORKER_KILL_RETRIES = 2
-# kcoral has eight worker slots shared by all tenants and one FIFO GPU lease that our whole
-# request holds. Unbounded concurrency from our episodes would occupy its workers and starve
-# other tenants; the kcoral side recommends two to three of ours in flight.
-KCORAL_MAX_IN_FLIGHT = 3
+# kcoral has eight worker slots shared by all clients and one FIFO GPU lease that our whole
+# request holds. A request that finds no free slot waits up to worker_wait_timeout_seconds
+# (1800 s) and then fails with 503, so keep at least two slots free for other clients and for
+# worker restarts: at most six of ours in flight.
+KCORAL_MAX_IN_FLIGHT = 6
 
 
 @contextmanager
