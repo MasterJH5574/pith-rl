@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from examples.tirx_agent.kcoral_evaluator import check_judge, kcoral_slot
+from examples.tirx_agent.kcoral_evaluator import KCORAL_HEADERS, check_judge, kcoral_slot
 from kcoral.client import Client, Program
 
 PROBE = '''
@@ -48,7 +48,7 @@ p.return_(key='inner', value=inner)
 (output / 'request.json').write_text(json.dumps(p.instructions, indent=2))
 record = {}
 try:
-    with kcoral_slot(), Client(os.environ['TIRX_KCORAL_URL']) as client:
+    with kcoral_slot(), Client(os.environ['TIRX_KCORAL_URL'], headers=KCORAL_HEADERS) as client:
         record['health'] = check_judge(client)
         result = client.execute(p, timeout_seconds=140, output_limit_bytes=2000000)
         record['result'] = asdict(result)

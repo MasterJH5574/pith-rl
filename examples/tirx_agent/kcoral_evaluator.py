@@ -29,6 +29,8 @@ WORKER_KILL_RETRIES = 2
 # then fails with 503, which we resubmit. The server reuses workers (--max-requests-per-worker
 # 64), so the pool stays full; six in flight leaves two slots for the other clients.
 KCORAL_MAX_IN_FLIGHT = 6
+# The judge server takes GPU-lease turns by client (--lease-policy fair); name ours.
+KCORAL_HEADERS = {'X-KCoral-Client': 'tirx-rl'}
 
 
 # generate()'s busy-retry loop publishes its retry count here; asyncio.to_thread copies the
@@ -272,7 +274,7 @@ class KcoralEvaluator:
         (stem.with_suffix('.request.json')).write_text(json.dumps(p.instructions,indent=2))
         # Wall-clock (epoch) client timestamps; the slot wait is otherwise invisible in traces.
         timing = {'request_written': time.time(), 'busy_retries': BUSY_RETRIES.get()}
-        with kcoral_slot(timing=timing), Client(self.url) as client:
+        with kcoral_slot(timing=timing), Client(self.url, headers=KCORAL_HEADERS) as client:
             health = check_judge(client)
             timing['health_checked'] = time.time()
             result=execute_or_busy(client,p,timeout_seconds=895 if large_compile else 600,
