@@ -1,0 +1,16 @@
+QWEN38_SUPPORT_HANDOFF.md
+examples/pretrain_lm/qwen3.5-27b/config.json
+pithtrain/kernels/arch.py
+pithtrain/kernels/compile_options.py
+pithtrain/models/qwen35.py
+pithtrain/models/qwen35_moe.py
+pithtrain/modules/hf_converters/_registry.py
+pithtrain/modules/hf_converters/qwen35.py
+pithtrain/modules/training.py
+pithtrain/operators/gated_delta_rule.py
+tests/configs/qwen35_dense/config.json
+tests/operators/test_gated_delta_rule_dense.py
+tests/test_dualpipev.py
+tests/test_qwen35.py
+validation/checkpoint-audit.json
+validation/cpu-tests.txt

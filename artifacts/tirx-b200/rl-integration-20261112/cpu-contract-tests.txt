@@ -1,0 +1,16 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0
+rootdir: /raid/user_data/ruihangl/pith-rl
+configfile: pyproject.toml
+plugins: anyio-4.16.0, xdist-3.8.0
+collected 37 items
+
+tests/test_tirx_training.py .......................                      [ 62%]
+tests/test_sample.py ..............                                      [100%]
+
+============================== slowest durations ===============================
+0.01s call     tests/test_tirx_training.py::test_actual_compaction_then_phase_continuation_preserves_accounting[True]
+0.01s call     tests/test_tirx_training.py::test_actual_compaction_then_phase_continuation_preserves_accounting[False]
+
+(109 durations < 0.005s hidden.  Use -vv to show these durations.)
+============================== 37 passed in 1.31s ==============================

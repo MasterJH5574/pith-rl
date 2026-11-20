@@ -1,0 +1,15 @@
+{
+  "included_in_zip": false,
+  "files": [
+    {
+      "source_path": "/raid/user_data/ruihangl/pith-rl-runtime/rl-integration-20261112/megatron.sif",
+      "bytes": 18717560832,
+      "sha256": "4cbef66cc9f8a14624bd3f9b5857db189369314daea48c792bfe0518762ff786"
+    },
+    {
+      "source_path": "/raid/user_data/ruihangl/pith-rl-runtime/rc2-20261112/task-images.tar",
+      "bytes": 13166862336,
+      "checksums_file": "/raid/user_data/ruihangl/pith-rl-runtime/rc2-20261112/SHA256SUMS"
+    }
+  ]
+}
