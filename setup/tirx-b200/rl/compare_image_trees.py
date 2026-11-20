@@ -16,7 +16,8 @@ import stat
 import sys
 
 # Rewritten by any dpkg/apt transaction, ldconfig trigger or update-alternatives call.
-BOOKKEEPING = ('var/lib/dpkg/', 'var/log/', 'var/cache/debconf/', 'etc/ld.so.cache', 'etc/alternatives/',
+BOOKKEEPING = ('var/lib/dpkg/', 'var/log/', 'var/cache/debconf/', 'etc/ld.so.cache', 'var/cache/ldconfig/',
+               'etc/alternatives/',
                'var/lib/apt/extended_states')
 # Records the additions step itself regenerates.
 RECORDS = ('opt/task-provenance.json', 'opt/os-packages.txt', 'opt/sandbox-additions.json')
