@@ -805,6 +805,31 @@ class LocalBuildJudgeTests(unittest.TestCase):
                            state=Path(rootfs),entry_script=Path('e'),environment={},count=1)
    run.assert_not_called()
 
+ def test_tool_loader_is_the_approved_stub_set_and_never_the_real_driver(self):
+  import importlib.util,tempfile
+  spec=importlib.util.spec_from_file_location('enroot_worker',Path(__file__).with_name('enroot_worker.py'))
+  worker=importlib.util.module_from_spec(spec);spec.loader.exec_module(worker)
+  from .enroot_environment import TOOL_LOADER,JUDGE_LOADER
+  self.assertEqual(set(TOOL_LOADER),{'libcuda.so.1','libcudart.so.13','libnvrtc.so.13','libnvJitLink.so.13'})
+  self.assertEqual(TOOL_LOADER['libcuda.so.1'],'/usr/local/cuda-13.2/lib64/stubs/libcuda.so')
+  with tempfile.TemporaryDirectory() as rootfs:
+   rootfs=Path(rootfs).resolve()
+   for target in [*TOOL_LOADER.values(),'/usr/local/cuda-13.2/compat/libcuda.so.1']:
+    path=rootfs/target.lstrip('/');path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'')
+   (rootfs/'usr/local/cuda-13.2/lib64/libcuda.so.1').symlink_to('../compat/libcuda.so.1')
+   self.assertEqual(worker.check_loader(TOOL_LOADER,rootfs,worker.TOOL_LOADER_NAMES),TOOL_LOADER)
+   self.assertEqual(worker.check_loader(JUDGE_LOADER,rootfs,worker.JUDGE_LOADER_NAMES),JUDGE_LOADER)
+   for bad in ({**TOOL_LOADER,'libcuda.so.1':'/usr/local/cuda-13.2/compat/libcuda.so.1'},
+               {**TOOL_LOADER,'libcuda.so.1':'/usr/local/cuda-13.2/lib64/libcuda.so.1'},
+               {**TOOL_LOADER,'libnvrtc.so.13':'/usr/local/cuda-13.2/compat/libcuda.so.1'},
+               {**TOOL_LOADER,'libcublas.so.13':'/usr/local/cuda-13.2/lib64/libcudart.so.13'},
+               JUDGE_LOADER):
+    with self.subTest(bad=bad), self.assertRaises(ValueError):
+     worker.check_loader(bad,rootfs,worker.TOOL_LOADER_NAMES)
+  source=Path(worker.__file__).read_text()
+  self.assertIn("['/bin/bash', '-c', request['command']]",source)
+  self.assertIn("'LD_LIBRARY_PATH=/run/tirx-loader'",source)
+
  def test_docker_build_matches_the_judge_sandbox_layout(self):
   from . import judge_build
   command=judge_build.docker_command('image',Path('/t'),Path('/l'),'attention_worker.py',True)
