@@ -72,7 +72,8 @@ env = {name: value for name, value in os.environ.items()
        if name.startswith('TIRX_') or name in ('PYTHONPATH', 'SLURM_JOB_ID', 'SLURM_JOB_UID',
            'SLURM_JOB_USER', 'PITH_TIRX_JUDGE_WAIT_SECONDS', 'HF_HUB_OFFLINE', 'TRANSFORMERS_OFFLINE')}
 import tempfile
-ray_dir = tempfile.mkdtemp(prefix='pith-rl-one-step-')
+# The launcher's node-local per-step directory; used as is, since Ray's socket paths must stay short.
+ray_dir = os.environ.get('TIRX_RAY_TEMP') or tempfile.mkdtemp(prefix='pith-rl-one-step-')
 ray_address = os.environ.get('TIRX_RAY_ADDRESS')
 if ray_address:  # a multi-node step started the cluster; this process is a client on its head node
     ray.init(address=ray_address, runtime_env={'env_vars': env})
