@@ -6,6 +6,109 @@
 
 
 
+## Activation runbook: local judge build + sandbox image v3 (`ruihang/rollout-combined`) — November 20
+
+**Status:** branch built, nothing deployed. It is integration 83847bdc plus the local build (eb019673…73777061, without the batching commit a92125b3) and image v3 (545344e6…1e010302). Run these steps in order to re-promote the executor once for both.
+
+**Judge use:** steps 1 and 2 and the optional rehearsal 2b are CPU-only. Only 2b, 3 (`run_remote_validation.sh`) and 4 talk to the kcoral judge. Those steps need:
+- `workspace/ssh/kcoral` and `workspace/ssh/known_hosts`;
+- `workspace/runtime/controller-venv`;
+- a writable `workspace/runtime` (slot locks, `kcoral-tickets/`).
+
+**0. Sync** this branch's pushed head to the cluster checkout `~/pith-rl/tirx-rl-integration` (it has no `.git`). Do this only while no run is using that checkout. From then on, `cluster_one_step*.sh` refuse to start until step 3 has run: the executor files changed, so the live `execution_sha256` no longer matches. On the cluster, set:
+
+```bash
+cd ~/pith-rl/tirx-rl-integration
+ALLOC=<running 3006977 element job ID>; NODE=<its node, which will also run the smoke>
+COMMIT=<git rev-parse origin/ruihang/rollout-combined>
+S="env -u SLURM_OVERLAP srun --jobid=$ALLOC --partition=lowprio --exact --nodes=1 --ntasks=1 --nodelist=$NODE --cpu-bind=cores --gres=none"
+```
+
+**1. Build v3** (CPU only). The base is the image the live `validated/executor.json` names, 9e07, checksum-verified; `TIRX_BASE_EXECUTOR` overrides it. Run this before step 3 changes that file.
+
+```bash
+$S --cpus-per-task=8 --mem=64G --time=240 --job-name=pith-rl/sandbox-build \
+  env TIRX_REPO_COMMIT=$COMMIT TIRX_IMAGE_STORE=/tmp/pith-rl-sandbox-candidates-$(id -u)-$ALLOC \
+  bash setup/tirx-b200/rl/build_sandbox_image.sh
+C=$PWD/workspace/runtime/tirx-enroot/candidates/v3-<sha12 printed as "candidate … sha256:…">
+```
+
+- The NumSim prebuild runs `controls/gemm.py` for the CPU *of this node*. A sandbox on a node with another CPU model skips the cache and builds cold, which is correct but slow. So build on the rollout node itself, in 3006977. The B200 is the remote judge host, not a sandbox node.
+- `build.json` records `numsim_prebuild.cpu_model`.
+
+**2. Validate** (CPU only, same node):
+
+```bash
+$S --cpus-per-task=2 --mem=16G --time=480 --job-name=pith-rl/sandbox-validate \
+  bash setup/tirx-b200/rl/validate_sandbox_candidate.sh "$C"
+$S --cpus-per-task=2 --mem=16G --time=240 --job-name=pith-rl/numsim-validate \
+  bash setup/tirx-b200/rl/validate_numsim_prebuilt.sh "$C"
+```
+
+- `validate_sandbox_candidate.sh` (`TIRX_CANDIDATE_PHASES=1,2,3` by default) runs four things:
+  - the nine controls, which now also run `judge_prepare` on gemm and attention and must export `candidate.so`;
+  - promotion into `$C/executor/`;
+  - the additions smoke, which also checks that the loader's `libcuda.so.1` is the stub;
+  - `validate_local_rootfs.sh`, and `validate_worker_scheduling.sh` without activation.
+- `validate_numsim_prebuilt.sh` (optional `--concurrency N`, `--extra name=path[:task]`) needs the phase-1 executor. It also needs ≥ 2 + 4 × `sandbox_cpus` free CPUs and 64 GB on the node.
+- Check that `summary.json` has identical cold and prebuilt reports and cache hits. This also confirms that `LD_LIBRARY_PATH=/run/tirx-loader`, now in `sandbox_environment`, leaves the dependency keys unchanged.
+
+**2b. Optional rehearsal (judge):** rerun the local build's comparison on the v3 candidate. Calibration 3185709.357 was taken with the old executor files.
+- `PREVIOUS_JUDGE_TREE` is a copy of the pre-sync checkout.
+- This step runs about 50 judge requests, including both calibrations (nine each).
+
+```bash
+$S --cpus-per-task=2 --mem=16G --time=480 --job-name=pith-rl/judge-split \
+  env TIRX_ENROOT_CONFIG=$C/executor/executor.json bash setup/tirx-b200/rl/validate_judge_split.sh <PREVIOUS_JUDGE_TREE> 2
+```
+
+**3. Re-promote once (judge).**
+
+```bash
+$S --cpus-per-task=2 --mem=16G --time=480 --job-name=pith-rl/worker-scheduling \
+  env TIRX_VALIDATED_EXECUTOR=$C/executor/executor.json TIRX_ACTIVATE_CANDIDATE=1 TIRX_VALIDATION_SANDBOX_CPUS=4 \
+  bash setup/tirx-b200/rl/validate_worker_scheduling.sh
+```
+
+The gate runs, in order:
+1. unit tests;
+2. `validate_enroot_worker.py`: bash, the four loader libraries, a failing `cuInit`, and the judge-build sandbox;
+3. the concurrency check;
+4. `validate_tirx_runtime.py`: the controls must pass `judge_prepare`;
+5. `promote_enroot_runtime.py`: asserts `judge_prepare.artifact_sha256` has `candidate.so`, and checks the provenance, including the pinned NumSim manifest;
+6. `run_remote_validation.sh`, through the judge;
+7. activation: `TIRX_ACTIVATE_CANDIDATE=1` (d7a8f8f8) installs `task-runtime.json` and `config.json`, then makes the atomic rename of `validated/executor.json`. Previous copies and diffs go to `workspace/worker-scheduling/<job>.<step>/`.
+
+The local build also needs:
+- the image's `/usr/local/cuda-13.2/lib64/stubs/libcuda.so`, `libcudart.so.13`, `libnvrtc.so.13` and `libnvJitLink.so.13`; `check_loader` rejects a `compat/` target;
+- unprivileged user namespaces on the node (the UID 65534 build sandbox);
+- `harness-calibration.json` with the v9/v6 entries.
+
+The judge side needs nothing: the workers are uploaded with each request.
+
+**What changes in the validated config:**
+- The runtime ID becomes `stable010-enroot-<v3 sha12>`. Images and `image_path` change to v3. `sandbox_cpus` comes from `TIRX_VALIDATION_SANDBOX_CPUS`; keep it equal to the live value, 4.
+- The repo's `setup/tirx-b200/runtime.json` and `rl/config.json` still say 9e07. The cluster path reads `validated/`, so they don't block a run. Update them in a follow-up commit once the digest is known.
+- **Placement:** with `TIRX_IMAGE_STORE` in `/tmp`, the activated `image_path` and `rootfs` are node- and allocation-local. Runs then work only on `$NODE` inside `$ALLOC`. Before using other nodes or a later allocation, stage the squashfs on Weka and re-promote.
+- **Task IDs:** the cohort is GEMM `…_stable_harness_v9` and attention `…_v6`, with timer `tirx-harness-0.1.3-time-fn-v1`. These are already in `generate.TASK_IDS`, `rl/{gemm,attention}.jsonl` and `harness-calibration.json`. Never normalize a group that mixes them with v8/v5 or with 9e07-runtime episodes.
+- `config.json` is rebuilt from the repo's `rl/config.json`. Check the step's `previous-config.json` diff for live-only edits.
+- The PithTrain checkout (`pith-rl/tirx-rl-pithtrain`) must carry the same three executor files, or its launcher refuses to start.
+
+**4. Post-activation smoke (judge):** run the first Megatron one-step on `$NODE`:
+
+```bash
+env -u SLURM_OVERLAP srun --jobid=$ALLOC --partition=lowprio --exact --nodes=1 --nodelist=$NODE --ntasks=1 \
+  --cpus-per-task=32 --cpu-bind=cores --gres=gpu:8 --mem=1100G --time=360:00 --job-name=pith-rl/tirx-one-step \
+  bash setup/tirx-b200/rl/cluster_one_step.sh <passed broad-replay result.json, as for 3185709.124>
+```
+
+Equivalently, run `defer_cpu_validation.py --mode one-step --context-result <…> --node $NODE --expected-allocation $ALLOC`. Then check:
+- `manifest.json` has the new runtime ID;
+- worker stderr has `numsim_prebuilt {"seeded": true…}`;
+- `preflight-*.timing.json` has `numsim_cache.cache_hit: true`, with `checks` in seconds rather than ~185 s;
+- the kcoral requests are measure-only, with compile and contract verdicts answered locally;
+- the FIFO slot log shows a cap of 6 and `X-KCoral-Client: tirx-rl`. A gate MemoryError, if one occurs, is retried once and then rejected as `cpu_check_memory_exceeded`; it does not leave the run ungraded.
+
 ## Activating the local judge build (`ruihang/kcoral-local-build`) — November 20
 
 **Status:** rebased onto 279131e3 (six-slot FIFO queue, client_timing). Not activated.
