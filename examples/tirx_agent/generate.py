@@ -54,7 +54,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     from .checked_evaluator import CheckedEvaluator
     from .explore_b200 import observation_formatter, task_prompt
     from .inference import TOOLS
-    from .kcoral_evaluator import EvaluationInfrastructureError, judge_wait_seconds
+    from .kcoral_evaluator import BUSY_RETRIES, EvaluationInfrastructureError, judge_wait_seconds
 
     if any(getattr(args, flag, False) for flag in
            ('partial_rollout', 'group_rm', 'use_rollout_routing_replay', 'use_score_centering')):
@@ -118,14 +118,31 @@ async def generate(args, sample, sampling_params, evaluation=False):
                                execution_runtime=execution_runtime)
 
     async def evaluate(source, metadata):
-        deadline = time.monotonic() + judge_wait_seconds()
+        started = time.monotonic()
+        deadline = started + judge_wait_seconds()
+        retries = 0
         while True:
+            # Each attempt's .service.json/.busy.json records how many busy retries preceded it.
+            token = BUSY_RETRIES.set(retries)
             try:
-                return await checked(source, metadata)
+                report = await checked(source, metadata)
             except EvaluationInfrastructureError as error:
                 if str(error) != 'kcoral is busy; retry when idle' or time.monotonic() >= deadline:
+                    if retries:
+                        print(f'{directory.name}: evaluation failed after {retries} kcoral busy retries, '
+                              f'{time.monotonic() - started:.1f}s: {error}', flush=True)
                     raise
+                retries += 1
+                print(f'{directory.name}: kcoral busy (503); retry {retries} after '
+                      f'{time.monotonic() - started:.1f}s', flush=True)
                 await asyncio.sleep(5)
+            else:
+                if retries:
+                    print(f'{directory.name}: kcoral accepted after {retries} busy retries, '
+                          f'{time.monotonic() - started:.1f}s', flush=True)
+                return report
+            finally:
+                BUSY_RETRIES.reset(token)
 
     checkpoint = Checkpoint() if config['compaction'] else None
     phase_options = dict(max_context=context, max_observation_tokens=4096,

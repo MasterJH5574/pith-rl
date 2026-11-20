@@ -9,8 +9,10 @@ Per episode the wall time (manifest.json -> episode.json) is split into
   generation   request received -> response sent, per SGLang (queue + prefill + decode)
   tool         sandbox commands (end = command-NNN.sh mtime, start = previous event end)
   cpu_gate     evaluation start -> GPU judge call (CPU safety analysis in a fresh sandbox)
-  judge_lock   GPU judge call -> request written (waiting for the shared judge lock)
-  judge_exec   request written -> service result (kcoral queue + compile + run)
+  judge_lock   waiting for one of our shared kcoral slots: the client_timing slot_wait_start ->
+               slot_acquired of every attempt (.service.json, or .busy.json for a 503). Older
+               traces without client_timing fall back to GPU judge call -> request written.
+  judge_exec   request written -> service result (kcoral queue + compile + run), less judge_lock
   other        everything else (tokenization, snapshots, bookkeeping)
 Group wall time starts at the rollout start (first episode start unless --start is given).
 
@@ -26,6 +28,15 @@ import statistics
 
 def mtime(path):
     return os.stat(path).st_mtime
+
+
+def client_timing(directory, attempt):
+    """The client-side timestamps of one judge attempt, or None for traces that predate them."""
+    for suffix in ('.service.json', '.busy.json'):
+        path = directory / (attempt + suffix)
+        if path.exists():
+            return json.loads(path.read_text()).get('client_timing')
+    return None
 
 
 def union_length(intervals):
@@ -83,7 +94,16 @@ def episode_events(directory):
                               if (stem.parent / (a + '.request.json')).exists())
             services = sorted(mtime(stem.parent / (a + '.service.json')) for a in attempts
                               if (stem.parent / (a + '.service.json')).exists())
-            if requests:
+            busy = sorted(mtime(stem.parent / (a + '.busy.json')) for a in attempts
+                          if (stem.parent / (a + '.busy.json')).exists())
+            timings = [t for t in (client_timing(stem.parent, a) for a in attempts)
+                       if t and 'slot_acquired' in t and 'slot_wait_start' in t]
+            if requests and timings:
+                waited = sum(max(0.0, t['slot_acquired'] - t['slot_wait_start']) for t in timings)
+                finished = max(services + busy) if services or busy else end
+                lock += waited
+                execute += max(0.0, finished - requests[0] - waited)
+            elif requests:
                 lock += max(0.0, requests[0] - called)
                 execute += max(0.0, (services[-1] if services else end) - requests[0])
             # kcoral's own accounting of each attempt: its queue, the exclusive GPU lease wait and hold.

@@ -10,7 +10,8 @@ from dataclasses import asdict
 from pathlib import Path
 
 from kcoral.client import Client, Program
-from .kcoral_evaluator import BASE, EvaluationInfrastructureError, kcoral_slot
+from kcoral.errors import KCoralError
+from .kcoral_evaluator import BASE, BUSY_RETRIES, EvaluationInfrastructureError, kcoral_slot, record_busy
 
 
 METRICS = (
@@ -121,10 +122,17 @@ class GPUProfiler:
         stem = self.directory / digest
         stem.with_suffix('.request.json').write_text(json.dumps(program.instructions))
         started = time.monotonic()
+        timing = {'request_written': time.time(), 'busy_retries': BUSY_RETRIES.get()}
         # kcoral's exclusive GPU lease isolates the profiled launch; the server queues it.
-        with kcoral_slot(), Client(self.url) as client:
-            result = client.execute(program, timeout_seconds=240, gpu_count=1, output_limit_bytes=2000000)
-        stem.with_suffix('.service.json').write_text(json.dumps(asdict(result), indent=2))
+        with kcoral_slot(timing=timing), Client(self.url) as client:
+            try:
+                result = client.execute(program, timeout_seconds=240, gpu_count=1, output_limit_bytes=2000000)
+            except KCoralError as error:
+                if getattr(error, 'status_code', None) == 503:
+                    record_busy(stem.with_suffix('.busy.json'), error, timing)
+                raise
+            timing['execute_returned'] = time.time()
+        stem.with_suffix('.service.json').write_text(json.dumps({**asdict(result), 'client_timing': timing}, indent=2))
         if result.status != 'COMPLETED':
             raise EvaluationInfrastructureError(str(result.error))
         envelope = result.results['profile']
