@@ -1,0 +1,538 @@
+"""CPU-only checks: python3 -m unittest examples.tirx_agent.test_core -v."""
+
+import asyncio
+import json
+import sys
+import unittest
+from types import SimpleNamespace
+
+from .core import bounded_process, compute_reward, parse_action, run_episode
+
+
+class Tokenizer:
+    """One character per token, sufficient to check bookkeeping."""
+    def encode(self, text, **_):
+        return list(text.encode())
+
+    def decode(self, ids, **_):
+        return bytes(ids).decode()
+
+    def apply_chat_template(self, messages, **_):
+        return self.encode(json.dumps(messages))
+
+
+class Sample:
+    """Test double; not a substitute for the real Slime Sample integration test."""
+    Status = SimpleNamespace(PENDING="pending", COMPLETED="completed", TRUNCATED="truncated", ABORTED="aborted")
+
+    def __init__(self):
+        self.prompt = "Write a kernel."
+        self.metadata = {"task_id": "smoke"}
+
+    def append_response_tokens(self, args, *, tokens, trainable, log_probs=None, **_):
+        self.tokens += tokens
+        self.response_length += len(tokens)
+        self.loss_mask += [int(trainable)] * len(tokens)
+        self.rollout_log_probs += log_probs if trainable else [0.0] * len(tokens)
+
+
+class Environment:
+    def __init__(self):
+        self.commands = []
+        self.source = None
+
+    async def run(self, command):
+        self.commands.append(command)
+        self.source = "# mock kernel, not TIRx"
+        return {"exit_code": 0, "output": "file written"}
+
+    async def artifact(self):
+        if self.source is None:
+            raise FileNotFoundError()
+        return self.source
+
+
+class CoreTests(unittest.IsolatedAsyncioTestCase):
+    async def test_continuation_preserves_prefix_and_stops_at_generated_budget(self):
+        sample, env, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write"}}',
+            '{"name":"evaluate","arguments":{}}',
+        ], max_turns=2, stop_on_correct=True)
+        original_tokens = list(sample.tokens)
+        original_generated = sum(sample.loss_mask)
+        original_source = env.source
+        requests = []
+        async def infer(ids, remaining):
+            requests.append(ids)
+            self.assertEqual(remaining, 17)
+            return {'meta_info': {'output_token_logprobs': [[-.2, 120, None]] * remaining,
+                                 'finish_reason': {'type': 'length'}}}
+        async def evaluate(source, metadata):
+            self.assertEqual(source, original_source)
+            return {'correct': True, 'baseline_ms': 2., 'latency_ms': 1.}
+        await run_episode(None, sample, Tokenizer(), infer, env, evaluate,
+            max_context=16384, max_generated_tokens=17,
+            continuation_observation={'instruction': 'Optimize further', 'report': {'correct': True}})
+        self.assertEqual(sample.tokens[:len(original_tokens)], original_tokens)
+        self.assertIn('Optimize further', bytes(requests[0]).decode())
+        self.assertEqual(sum(sample.loss_mask), original_generated + 17)
+        self.assertEqual(sample.metadata['tirx_termination'], 'generated_token_limit')
+        self.assertEqual(sample.metadata['tirx_best']['source'], original_source)
+        self.assertEqual(env.commands, ['write'])  # A partial action was never executed.
+        self.assertTrue(all(x == 0 for x in sample.loss_mask[len(original_tokens) - (len(sample.tokens) - sample.response_length):-17]))
+
+    async def test_continuation_rejects_changed_prompt(self):
+        sample, env, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write"}}',
+            '{"name":"evaluate","arguments":{}}',
+        ], max_turns=2, stop_on_correct=True)
+        sample.prompt = 'A different task'
+        with self.assertRaisesRegex(ValueError, 'original prompt'):
+            await run_episode(None, sample, Tokenizer(), None, env, None,
+                              continuation_observation={'instruction': 'Continue'})
+
+    async def test_instruction_override_preserves_sampled_tokens(self):
+        for text in ('Use focused executable probes.',
+                     'For this prototype, preserve the entire custom instruction.'):
+            with self.subTest(instruction_text=text):
+                result, _, generated, requests = await self.episode([
+                    '{"name":"run_command","arguments":{"command":"write"}}',
+                ], max_turns=1, instruction_text=text,
+                    tools=[{'type':'function','function':{'name':'run_command'}}])
+                prompt = bytes(result.tokens[:-result.response_length]).decode()
+                self.assertIn(text, prompt)
+                response = result.tokens[-result.response_length:]
+                self.assertEqual([t for t,m in zip(response,result.loss_mask) if m], generated)
+                self.assertEqual(len(requests), 1)
+
+    async def test_terminal_candidate_is_judged_and_rechecked_without_new_tokens(self):
+        source = '# mock kernel, not TIRx'
+        reports = [(source, {'correct':True,'baseline_ms':2,'latency_ms':1})] * 2
+        result, _, generated, requests = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write"}}',
+        ], max_turns=1, evaluate_final_candidate=True, report=reports)
+        self.assertEqual(reports, [])
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(result.metadata['tirx_termination'], 'turn_limit')
+        self.assertEqual(result.reward, 2)
+        self.assertEqual(result.metadata['tirx_terminal_evaluation']['candidate_id'], 1)
+        self.assertEqual(result.metadata['tirx_token_costs']['generated_tokens'], len(generated))
+        response = result.tokens[-result.response_length:]
+        self.assertEqual([t for t,m in zip(response,result.loss_mask) if m], generated)
+
+    async def test_terminal_evaluation_does_not_retry_unchanged_failure(self):
+        reports = [('# mock kernel, not TIRx', {'correct':False})]
+        result, _, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write"}}',
+            '{"name":"evaluate","arguments":{}}',
+        ], max_turns=2, evaluate_final_candidate=True, report=reports)
+        self.assertEqual(reports, [])
+        self.assertEqual(result.reward, -1)
+        self.assertNotIn('tirx_terminal_evaluation', result.metadata)
+
+    async def test_terminal_candidate_must_pass_fresh_recheck(self):
+        source = '# mock kernel, not TIRx'
+        reports = [(source, {'correct':True,'baseline_ms':2,'latency_ms':1}),
+                   (source, {'correct':False})]
+        result, _, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write"}}',
+        ], max_turns=1, evaluate_final_candidate=True, report=reports)
+        self.assertEqual(result.reward, -1)
+        self.assertEqual(reports, [])
+
+    async def test_terminal_candidate_can_be_judged_after_explicit_finish(self):
+        result, _, generated, requests = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write"}}',
+            '<|channel|>final<|message|>Done.<|return|>',
+        ], evaluate_final_candidate=True, action_parser=parse_action)
+        self.assertEqual(result.metadata['tirx_termination'], 'model_finished_without_submit')
+        self.assertEqual(result.reward, 2)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(sum(result.loss_mask), len(generated))
+
+    async def test_terminal_candidate_still_requires_eligibility(self):
+        reports = [('# mock kernel, not TIRx', {'correct':True,'eligible':False,
+                                               'baseline_ms':2,'latency_ms':1})]
+        result, _, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write"}}',
+        ], max_turns=1, evaluate_final_candidate=True, report=reports)
+        self.assertEqual(result.reward, -1)
+        self.assertEqual(reports, [])
+
+    async def test_terminal_option_preserves_incumbent_when_new_source_fails(self):
+        class ChangingEnvironment(Environment):
+            async def run(self, command):
+                self.source = command
+                return {'output':'written'}
+        good = {'correct':True,'baseline_ms':2,'latency_ms':1}
+        reports = [('good',good), ('bad',{'correct':False}), ('good',good)]
+        result, _, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"good"}}',
+            '{"name":"evaluate","arguments":{}}',
+            '{"name":"run_command","arguments":{"command":"bad"}}',
+        ], environment=ChangingEnvironment(), max_turns=3,
+           evaluate_final_candidate=True, report=reports)
+        self.assertEqual(reports, [])
+        self.assertEqual(result.reward, 2)
+        self.assertEqual(result.metadata['tirx_best']['source'], 'good')
+
+    async def test_first_correct_stops_and_rechecks_without_another_model_turn(self):
+        source = '# mock kernel, not TIRx'
+        result, env, _, requests = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write"}}',
+            '{"name":"evaluate","arguments":{}}',
+        ], stop_on_correct=True, report=[
+            (source, {'correct':True, 'eligible':True, 'baseline_ms':2, 'latency_ms':1}),
+            (source, {'correct':False}),
+        ])
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(result.metadata['tirx_termination'], 'first_correct')
+        self.assertEqual(result.reward, -1)
+
+    def test_harmony_action_ignores_reasoning_and_requires_one_handoff(self):
+        text = ('<|channel|>analysis<|message|>Inspect docs first.<|end|>'
+                '<|start|>assistant to=functions.run_command<|channel|>commentary'
+                '<|message|>{"command":"cat /opt/tirx-docs/EXPLORATION.md"}<|call|>')
+        self.assertEqual(parse_action(text), ('run_command', {'command': 'cat /opt/tirx-docs/EXPLORATION.md'}))
+        for invalid in (text + text, text.removesuffix('<|call|>'),
+                        text.replace('to=functions.run_command', 'to=browser.search'),
+                        text.replace('<|channel|>commentary', '<|channel|>analysis')):
+            with self.assertRaises(ValueError):
+                parse_action(invalid)
+
+    async def test_harmony_headers_remain_trainable_and_observations_masked(self):
+        result, env, generated, requests = await self.episode([
+            '<|channel|>analysis<|message|>Write first.<|end|><|start|>assistant '
+            'to=functions.run_command<|channel|>commentary<|message|>{"command":"write"}<|call|>',
+            ' to=functions.submit<|channel|>commentary<|message|>{}<|call|>',
+        ], action_parser=parse_action,
+           format_observation=lambda obs: '<|start|>functions.run_command to=assistant<|channel|>commentary<|message|>'
+           + json.dumps(obs) + '<|end|><|start|>assistant')
+        self.assertEqual(env.commands, ['write'])
+        response = result.tokens[-result.response_length:]
+        self.assertEqual([t for t, m in zip(response, result.loss_mask) if m], generated)
+        self.assertIn('<|start|>functions.run_command', bytes(requests[1]).decode())
+        self.assertTrue(bytes(requests[1]).decode().endswith('<|start|>assistant'))
+
+    async def test_harmony_final_without_candidate_ends_unsuccessfully(self):
+        result, env, generated, _ = await self.episode([
+            '<|channel|>final<|message|>I could not finish.<|return|>',
+        ], action_parser=parse_action)
+        self.assertEqual(result.metadata['tirx_termination'], 'model_finished_without_submit')
+        self.assertEqual(result.reward, -1.0)
+        self.assertEqual(env.commands, [])
+        self.assertEqual(sum(result.loss_mask), len(generated))
+
+    async def test_native_action_with_reasoning_preserves_sampled_tokens(self):
+        result, env, generated, _ = await self.episode([
+            'I will write the kernel.\n<tool_call>\n{"name":"run_command","arguments":{"command":"write"}}\n</tool_call>',
+            '<tool_call>{"name":"submit","arguments":{}}</tool_call>',
+        ])
+        self.assertEqual(env.commands, ['write'])
+        response = result.tokens[-result.response_length:]
+        self.assertEqual([t for t, m in zip(response, result.loss_mask) if m], generated)
+
+    def test_native_multiple_actions_rejected(self):
+        action = '<tool_call>{"name":"evaluate","arguments":{}}</tool_call>'
+        with self.assertRaises(ValueError):
+            parse_action(action + action)
+
+    def test_glm_native_multiline_command(self):
+        text = '<think>Read docs.</think><tool_call>run_command<arg_key>command</arg_key><arg_value>echo hello\ncat file</arg_value></tool_call>'
+        self.assertEqual(parse_action(text), ('run_command', {'command': 'echo hello\ncat file'}))
+        self.assertEqual(parse_action('<tool_call>evaluate</tool_call>'), ('evaluate', {}))
+        with self.assertRaises(ValueError):
+            parse_action(text + '<tool_call>submit</tool_call>')
+
+    def test_thinking_example_is_not_executed(self):
+        text = ('<think>I could call <tool_call>{"name":"submit","arguments":{}}</tool_call> '
+                'but first need evaluation.</think>\n'
+                '<tool_call>{"name":"evaluate","arguments":{}}</tool_call>')
+        self.assertEqual(parse_action(text), ('evaluate', {}))
+
+    async def test_fenced_action_preserves_sampled_tokens(self):
+        action = '```json\n{"name":"run_command","arguments":{"command":"write"}}\n```'
+        result, env, generated, _ = await self.episode([
+            action, '{"name":"submit","arguments":{}}',
+        ])
+        self.assertEqual(env.commands, ["write"])
+        response = result.tokens[-result.response_length:]
+        self.assertEqual([t for t, m in zip(response, result.loss_mask) if m], generated)
+        self.assertEqual(result.reward, 2.0)
+
+    async def test_formatted_observation_cap_preserves_boundaries(self):
+        class NoisyEnvironment(Environment):
+            async def run(self, command):
+                self.source = "# mock kernel"
+                return {"output": "x" * 2000}
+        result, _, _, requests = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write"}}',
+            '{"name":"submit","arguments":{}}',
+        ], environment=NoisyEnvironment(), max_observation_tokens=256,
+           format_observation=lambda obs: '<user>' + json.dumps(obs) + '</user><assistant>')
+        continuation = bytes(requests[1][-256:]).decode()
+        self.assertEqual(continuation.count('<user>'), 1)
+        self.assertTrue(continuation.endswith('</user><assistant>'))
+        self.assertIn('Observation truncated', continuation)
+
+    async def test_generation_chunks_continue_without_observation_or_lost_tokens(self):
+        sample, env, tokenizer = Sample(), Environment(), Tokenizer()
+        chunks = [('{"name":"run_command","arguments":{"command":', 'length'),
+                  ('"write"}}', 'stop'), ('{"name":"submit","arguments":{}}', 'stop')]
+        requests, generated = [], []
+        async def infer(ids, remaining):
+            requests.append(ids)
+            text, reason = chunks.pop(0)
+            tokens = tokenizer.encode(text)
+            generated.extend(tokens)
+            return {'meta_info': {'output_token_logprobs': [[-0.25, t, None] for t in tokens],
+                                  'finish_reason': {'type': reason}}}
+        async def evaluate(source, metadata):
+            return {'correct': True, 'eligible': True, 'baseline_ms': 1, 'latency_ms': 1}
+        result = await run_episode(SimpleNamespace(), sample, tokenizer, infer, env, evaluate,
+                                   max_context=10000, max_turns=2)
+        self.assertEqual(result.metadata['tirx_termination'], 'submitted')
+        self.assertEqual(env.commands, ['write'])
+        self.assertEqual(len(result.metadata['tirx_events']), 2)
+        self.assertEqual(len(result.metadata['tirx_generations']), 3)
+        self.assertEqual(requests[1], requests[0] + generated[:len(requests[1])-len(requests[0])])
+        response = result.tokens[-result.response_length:]
+        self.assertEqual([t for t, mask in zip(response, result.loss_mask) if mask], generated)
+        self.assertEqual(result.metadata['tirx_token_costs']['generated_tokens'], len(generated))
+
+    async def episode(self, actions, *, report=None, environment=None, **kwargs):
+        sample, env, tokenizer = Sample(), environment or Environment(), Tokenizer()
+        generated = []
+        requests = []
+        async def infer(ids, remaining):
+            requests.append(ids)
+            text = actions.pop(0)
+            tokens = tokenizer.encode(text)
+            generated.extend(tokens)
+            return {"text": "deliberately not used", "meta_info": {
+                "output_token_logprobs": [[-0.3, t, None] for t in tokens],
+                "finish_reason": {"type": "stop"},
+            }}
+        async def evaluate(source, metadata):
+            self.assertIsInstance(source, str)
+            self.assertEqual(metadata["task_id"], "smoke")
+            if isinstance(report, list):
+                expected_source, result = report.pop(0)
+                self.assertEqual(source, expected_source)
+                return result
+            return report or {"correct": True, "baseline_ms": 2.0, "latency_ms": 1.0}
+        result = await run_episode(None, sample, tokenizer, infer, env, evaluate, **kwargs)
+        return result, env, generated, requests
+
+    async def test_command_submit_and_masking(self):
+        result, env, generated, requests = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write kernel"}}',
+            '{"name":"submit","arguments":{}}',
+        ])
+        self.assertEqual(env.commands, ["write kernel"])
+        self.assertEqual(result.reward, 2.0)
+        self.assertEqual(result.status, "completed")
+        response = result.tokens[-result.response_length:]
+        self.assertEqual([t for t, m in zip(response, result.loss_mask) if m], generated)
+        self.assertIn(0, result.loss_mask)
+        self.assertEqual(len(result.rollout_log_probs), len(response))
+        self.assertEqual(requests[1][:len(requests[0])], requests[0])
+
+    async def test_budget_feedback_is_observation_context_only(self):
+        result, _, generated, requests = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write kernel"}}',
+            '{"name":"submit","arguments":{}}',
+        ], include_progress=True, max_turns=5)
+        progress = result.metadata['tirx_events'][0]['observation']['episode_progress']
+        self.assertEqual(progress['model_turn'], 1)
+        self.assertEqual(progress['turns_remaining'], 4)
+        self.assertFalse(progress['has_verified_candidate'])
+        self.assertIn('episode_progress', bytes(requests[1]).decode())
+        response = result.tokens[-result.response_length:]
+        self.assertEqual([t for t, m in zip(response, result.loss_mask) if m], generated)
+
+    async def test_invalid_action_recovers(self):
+        result, _, _, _ = await self.episode([
+            "bad JSON",
+            '{"name":"run_command","arguments":{"command":"write"}}',
+            '{"name":"submit","arguments":{}}',
+        ])
+        self.assertEqual(result.metadata["tirx_termination"], "submitted")
+
+    async def test_turn_limit(self):
+        result, _, _, _ = await self.episode(["bad JSON"], max_turns=1)
+        self.assertEqual(result.status, "truncated")
+        self.assertEqual(result.reward, -1)
+
+    async def test_context_limit(self):
+        with self.assertRaises(ValueError):
+            await self.episode([], max_context=1)
+
+    async def test_missing_submission_can_retry(self):
+        result, _, _, _ = await self.episode([
+            '{"name":"submit","arguments":{}}',
+            '{"name":"run_command","arguments":{"command":"write"}}',
+            '{"name":"submit","arguments":{}}',
+        ])
+        self.assertEqual(result.status, "completed")
+
+    async def test_incorrect_reward(self):
+        result, _, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write"}}',
+            '{"name":"submit","arguments":{}}',
+        ], report={"correct": False}, max_turns=2)
+        self.assertEqual(result.reward, -1)
+        self.assertEqual(result.metadata['tirx_termination'], 'turn_limit')
+
+    async def test_failed_submit_returns_feedback_then_repaired_source_is_rechecked(self):
+        class ChangingEnvironment(Environment):
+            async def run(self, command):
+                self.commands.append(command)
+                self.source = command
+                return {"output": "written"}
+        passed = {"correct": True, "eligible": True, "baseline_ms": 2, "latency_ms": 1}
+        result, env, generated, requests = await self.episode([
+            '{"name":"run_command","arguments":{"command":"broken"}}',
+            '{"name":"submit","arguments":{}}',
+            '{"name":"run_command","arguments":{"command":"repaired"}}',
+            '{"name":"submit","arguments":{}}',
+        ], environment=ChangingEnvironment(), max_turns=4, include_progress=True,
+           stop_on_correct=True, report=[
+               ('broken', {"correct": False, "error": "grid dimension must be positive"}),
+               ('repaired', passed), ('repaired', passed),
+           ])
+        feedback = result.metadata['tirx_events'][1]['observation']
+        self.assertFalse(feedback['tool_result']['submission_accepted'])
+        self.assertEqual(feedback['episode_progress']['turns_remaining'], 2)
+        self.assertIn('grid dimension must be positive', bytes(requests[2]).decode())
+        self.assertIn('Submission not accepted', bytes(requests[2]).decode())
+        self.assertEqual(env.commands, ['broken', 'repaired'])
+        self.assertEqual(result.metadata['tirx_best']['source'], 'repaired')
+        self.assertEqual(result.metadata['tirx_termination'], 'first_correct')
+        self.assertEqual(result.reward, 2)
+        response = result.tokens[-result.response_length:]
+        self.assertEqual([t for t, mask in zip(response, result.loss_mask) if mask], generated)
+
+    async def test_repeated_failed_submissions_still_exhaust_turn_budget(self):
+        for report in ({'correct': False}, {'correct': True, 'eligible': False,
+                                           'baseline_ms': 1, 'latency_ms': 1}):
+            with self.subTest(report=report):
+                result, _, _, requests = await self.episode([
+                    '{"name":"run_command","arguments":{"command":"write"}}',
+                    '{"name":"submit","arguments":{}}',
+                    '{"name":"submit","arguments":{}}',
+                ], max_turns=3, report=report)
+                self.assertEqual(len(requests), 3)
+                self.assertEqual(len(result.metadata['tirx_candidates']), 2)
+                self.assertEqual(result.metadata['tirx_termination'], 'turn_limit')
+                self.assertEqual(result.reward, -1)
+                self.assertNotIn('tirx_best', result.metadata)
+
+    async def test_bounded_output(self):
+        result = await bounded_process([sys.executable, "-c", "print('x'*100000)"], timeout=5, limit=100)
+        self.assertEqual(len(result["output"]), 100)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["exit_code"], 0)
+
+    async def test_best_snapshot_keeps_later_tokens(self):
+        class ChangingEnvironment(Environment):
+            async def run(self, command):
+                self.source = command
+                return {"output": "written"}
+        fast = {"correct": True, "baseline_ms": 4, "latency_ms": 1}
+        slow = {"correct": True, "baseline_ms": 4, "latency_ms": 2}
+        # Both scores saturate at 2: selection must use latency, not reward.
+        result, _, generated, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"fast source"}}',
+            '{"name":"evaluate","arguments":{}}',
+            '{"name":"run_command","arguments":{"command":"slow source"}}',
+            '{"name":"submit","arguments":{}}',
+        ], environment=ChangingEnvironment(), report=[
+            ("fast source", fast), ("slow source", slow), ("fast source", fast),
+        ])
+        self.assertEqual(result.metadata["tirx_best"]["id"], 1)
+        self.assertEqual(result.metadata["tirx_best"]["source"], "fast source")
+        response = result.tokens[-result.response_length:]
+        self.assertEqual([t for t, m in zip(response, result.loss_mask) if m], generated)
+        self.assertLess(result.metadata["tirx_best"]["response_end"], result.response_length)
+
+    async def test_budget_returns_incumbent(self):
+        result, _, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write"}}',
+            '{"name":"evaluate","arguments":{}}',
+        ], max_turns=2)
+        self.assertEqual(result.status, "truncated")
+        self.assertEqual(result.reward, 2)
+        self.assertEqual(result.metadata["tirx_best"]["id"], 1)
+
+    async def test_correct_but_ineligible_candidate_does_not_win(self):
+        class ChangingEnvironment(Environment):
+            async def run(self, command):
+                self.source = command
+                return {"output": "written"}
+        copy = {"correct": True, "eligible": False, "baseline_ms": 1, "latency_ms": .1}
+        changed = {"correct": True, "eligible": True, "baseline_ms": 1, "latency_ms": 1}
+        result, _, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"changed"}}',
+            '{"name":"evaluate","arguments":{}}',
+            '{"name":"run_command","arguments":{"command":"copy"}}',
+            '{"name":"submit","arguments":{}}',
+        ], environment=ChangingEnvironment(), max_turns=4, report=[
+            ("changed", changed), ("copy", copy), ("changed", changed),
+        ])
+        self.assertEqual(result.metadata['tirx_termination'], 'turn_limit')
+        self.assertEqual(result.metadata['tirx_best']['source'], 'changed')
+        self.assertEqual(result.reward, 1)
+
+    async def test_correct_copy_alone_returns_failure(self):
+        result, _, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"copy"}}',
+            '{"name":"submit","arguments":{}}',
+        ], report={"correct": True, "eligible": False, "baseline_ms": 1, "latency_ms": 1}, max_turns=2)
+        self.assertEqual(result.reward, -1)
+        self.assertNotIn('tirx_best', result.metadata)
+
+    async def test_recheck_losing_eligibility_fails(self):
+        source = "# mock kernel, not TIRx"
+        result, _, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write"}}',
+            '{"name":"submit","arguments":{}}',
+        ], report=[(source, {"correct": True, "eligible": True, "baseline_ms": 1, "latency_ms": 1}),
+                   (source, {"correct": True, "eligible": False, "baseline_ms": 1, "latency_ms": 1})])
+        self.assertEqual(result.reward, -1)
+
+    async def test_recheck_failure_is_not_rewarded(self):
+        source = "# mock kernel, not TIRx"
+        result, _, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write"}}',
+            '{"name":"submit","arguments":{}}',
+        ], report=[(source, {"correct": True, "baseline_ms": 2, "latency_ms": 1}),
+                   (source, {"correct": False})])
+        self.assertEqual(result.reward, -1)
+
+    async def test_large_observation_is_capped(self):
+        class VerboseEnvironment(Environment):
+            async def run(self, command):
+                await super().run(command)
+                return {"output": "x" * 100000}
+        result, _, _, requests = await self.episode([
+            '{"name":"run_command","arguments":{"command":"cat manual"}}',
+            '{"name":"submit","arguments":{}}',
+        ], environment=VerboseEnvironment(), max_observation_tokens=256)
+        self.assertEqual(result.loss_mask.count(0), 256)
+        self.assertIn("Observation truncated", Tokenizer().decode(requests[1]))
+
+    async def test_timeout(self):
+        result = await bounded_process([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.05)
+        self.assertTrue(result["timed_out"])
+
+    def test_schema_and_reward_validation(self):
+        for text in ('[]', '{"name":"delete","arguments":{}}', '{"name":"run_command","arguments":{}}'):
+            with self.assertRaises(ValueError):
+                parse_action(text)
+        with self.assertRaises(ValueError):
+            compute_reward({"correct": True, "baseline_ms": 1, "latency_ms": 0})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,149 @@
+"""Versioned final scoring for the calibrated B200 judge. No training dependencies."""
+import math
+import json
+from pathlib import Path
+from statistics import median, pstdev, mean
+
+VERSION = 'b200-log1p-median3-v5-cpu-budget'
+DEVICE = 'aff76307-71d5-37df-fd90-83fe611b5e73'
+# One common reference per task so variations in the Torch/Python reference
+# timing cannot reverse two candidates' relative order. Calibration provenance:
+# artifacts/tirx-b200/reward-validation-20261103/replay.json (legacy even SHA partition).
+# rc0 calibration: artifacts/tirx-b200/rc0-20261110/calibration.json.
+CALIBRATION = {
+    'gemm_bf16_b200_open_nt_128_v4': (
+        .038950555, 'b200_worker.py', '703cfcb2f09c1fc2473214c0b26041591eb03d14caa9dc53c8c70476d3e1f211',
+        '3aa3c1f8bcd34b4635d99982752ae4ffd64e183b1c9d9c3917a93a76445154d3'),
+    'attention_bf16_b200_causal_window_128_64_17_v1': (
+        .07035040259361267, 'attention_worker.py', '51824c784c69ed229be2c075c728db15ecf82df0e64595a3c72996631b77c729',
+        '6a8141ca8bc1554aa803582a881ddbeef322082bd21375a37fae0859d38a4bbb'),
+    'gemm_bf16_b200_open_nt_128_rc0_v5': (
+        0.03903743982315064, 'b200_worker.py', 'b8c78ab9028659fdf1c249c140505207558553e44d3c83e8309f3a74f420fc53',
+        '8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce'),
+    'attention_bf16_b200_causal_window_128_64_17_rc0_v2': (
+        0.07753599882125854, 'attention_worker.py', 'ae66a34e6021cb38b7cf9baaf7201b8e0b356362dc4e638228e6ad71bfebb5ee',
+        'f9b22ceb28545d301e3f1757be86cfe89a339ddaf41f6420049957139fce6150'),
+}
+CALIBRATION.update({'gemm_bf16_b200_open_nt_128_rc2_v6': (0.03903743982315064, 'b200_worker.py', 'b8c78ab9028659fdf1c249c140505207558553e44d3c83e8309f3a74f420fc53', '8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce'), 'attention_bf16_b200_causal_window_128_64_17_rc2_v3': (0.07753599882125854, 'attention_worker.py', 'ae66a34e6021cb38b7cf9baaf7201b8e0b356362dc4e638228e6ad71bfebb5ee', '6d77d39119cb62e5ac787c8f4e654ddfb395a9a9f37bf54c0b5f05a39d433b5d')})
+# Stable migration retains fixed normalization constants; distinct source/task identities.
+CALIBRATION.update({'gemm_bf16_b200_open_nt_128_stable_v7': (0.03903743982315064, 'b200_worker.py', 'b8c78ab9028659fdf1c249c140505207558553e44d3c83e8309f3a74f420fc53', '8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce'), 'attention_bf16_b200_causal_window_128_64_17_stable_v4': (0.07753599882125854, 'attention_worker.py', 'ae66a34e6021cb38b7cf9baaf7201b8e0b356362dc4e638228e6ad71bfebb5ee', 'f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17')})
+# rc0 uses a separate, calibrated timing path; historical task IDs keep their pins.
+RC0_TIMER_SHA256 = '7f0293ca8ced13f2a43309d0f0417573be3125974fdf01966a298e470fa5c69b'
+HARNESS_CALIBRATION = json.loads((Path(__file__).resolve().parents[2] /
+    'setup/tirx-b200/harness-calibration.json').read_text())
+for task, calibration in HARNESS_CALIBRATION['tasks'].items():
+    CALIBRATION[task] = (calibration['reference_ms'], calibration['worker'],
+                         calibration['worker_sha256'], calibration['reference_sha256'])
+
+# A recheck of an already-correct winner killed by the worker CPU-time limit
+# carries no numerical verdict. Repeat that slot; never retry on speed or verdict.
+INFRA_RETRY = {'gpu_worker_cpu_limit', 'gpu_worker_killed'}
+INFRA_RETRY_LIMIT = 2
+
+# cpu_check_budget_exceeded: the trusted CPU analysis timed out twice, in fresh sandboxes, on
+# the same bytes (checked_evaluator). A single timeout stays cpu_check_timeout, which is unknown.
+INVALID = {'source_contract', 'trace_error', 'compile_error', 'correctness',
+           'gpu_runtime_error', 'checker_findings', 'numerical_mismatch', 'cpu_check_budget_exceeded'}
+
+def failure_credit(report):
+    """None = unknown; withholding is different from a demonstrated failure."""
+    return -1. if report.get('failure_kind') in INVALID else None
+
+def score_rechecks(task, digest, reports):
+    reference, worker, worker_hash, oracle = CALIBRATION[task]
+    if len(reports) != 3: raise ValueError('Need three fresh checks of the same winner')
+    latencies, requests = [], set()
+    for r in reports:
+        if task in HARNESS_CALIBRATION['tasks']:
+            if (r.get('compiler_version') != '0.1.0'
+                    or r.get('timer_id') != HARNESS_CALIBRATION['timer_id']
+                    or any(r.get('trusted_source_hashes', {}).get(name) != digest
+                           for name, digest in HARNESS_CALIBRATION['timing_sha256'].items())
+                    or r.get('timing_backends') != HARNESS_CALIBRATION['tasks'][task]['timing_backends']):
+                raise ValueError('Unverified harness timing identity or backend')
+        elif ('_rc0_' in task or '_rc2_' in task or '_stable_' in task) and (r.get('compiler_version') != ('0.1.0' if '_stable_' in task else '0.1.0rc2' if '_rc2_' in task else '0.1.0rc0')
+                or r.get('timer_id') != 'cuda-event-batch-rc0-v1'
+                or r.get('trusted_source_hashes', {}).get('gpu_timing.py') != RC0_TIMER_SHA256):
+            raise ValueError('Unverified compiler or timer identity')
+        if (r.get('sha256') != digest or r.get('device_uuid') != DEVICE or
+                r.get('task_id') != task or r.get('reference_sha256') != oracle or
+                r.get('trusted_source_hashes', {}).get(worker) != worker_hash or
+                not r.get('correct') or not r.get('eligible') or not r.get('numerically_correct')):
+            raise ValueError('Unverified source, task, device, correctness or benchmark version')
+        req=(r['service_instance_id'],r['service_request_id'])
+        if not all(req) or req in requests: raise ValueError('Checks must be independent requests')
+        requests.add(req)
+        for field in ('latency_ms','baseline_ms'):
+            if not math.isfinite(r[field]) or r[field]<=0: raise ValueError('Invalid timing')
+        latencies.append(r['latency_ms'])
+    t=median(latencies)
+    lo,mid,hi=sorted(latencies)
+    stable=min(mid/lo,hi/mid)<=1.05
+    return {'version':VERSION,'task_id':task,'sha256':digest,'median_latency_ms':t,
+            'reference_ms':reference,'latencies_ms':latencies,'reward':math.log1p(reference/t),
+            'failure_kind':None, 'timing_consistent_within_5_percent':stable,
+            'timing_warning':None if stable else 'variable_timing',
+            'timing_range_ms':[lo,hi], 'timing_spread_relative':(hi-lo)/t,
+            'requests':[list(x) for x in sorted(requests)]}
+
+def group_advantages(outcomes):
+    """One matched task/policy/budget group, supplied by caller; None withholds group.
+
+    Canonicalize identical sources first. At the declared 5% resolution, group
+    nearby speeds using total bin width (no transitive chain of near-neighbors).
+    This can separate borderline pairs in mixed groups, but never produces a
+    reward gradient in an all-equivalent group. Raw latency remains available.
+    """
+    if len(outcomes)!=20: raise ValueError('Expected 20 complete siblings')
+    if len({(r['task_id'],r['version']) for r in outcomes})!=1 or outcomes[0]['version']!=VERSION:
+        raise ValueError('Mixed task or reward version')
+    if any(r['reward'] is None for r in outcomes):return None
+    sources={}
+    for row in outcomes:
+        if row['reward'] == -1.:continue
+        t=row['median_latency_ms']
+        if not math.isfinite(t) or t<=0 or not math.isfinite(row['reward']) or row['reward']<=0:
+            raise ValueError('Invalid verified score or latency')
+        sources.setdefault(row['sha256'],[]).append(t)
+    times=sorted((median(x),h) for h,x in sources.items())
+    reference=CALIBRATION[outcomes[0]['task_id']][0]
+    credits={}
+    while times:
+        first=times[0][0]
+        end=next((i for i,(t,_) in enumerate(times) if t>first*1.05),len(times))
+        bucket,times=times[:end],times[end:]
+        value=math.log1p(reference/median(t for t,_ in bucket))
+        credits.update({h:value for _,h in bucket})
+    rewards=[-1. if r['reward']==-1. else credits[r['sha256']] for r in outcomes]
+    mu,sigma=mean(rewards),pstdev(rewards)
+    return [(r-mu)/(sigma+1e-6) for r in rewards]
+
+async def final_evaluation(evaluate, source, metadata):
+    """Re-evaluate the immutable incumbent; leave uncalibrated tasks on legacy scoring."""
+    from copy import deepcopy
+    from hashlib import sha256
+    task=metadata.get('task_id')
+    reports,retried=[],[]
+    for _ in range(3 if task in CALIBRATION else 1):
+        for attempt in range(INFRA_RETRY_LIMIT+1):
+            report=await evaluate(source,deepcopy(metadata))
+            if task not in CALIBRATION:return report
+            if (report.get('failure_kind') not in INFRA_RETRY or report.get('numerically_correct') is not None
+                    or attempt==INFRA_RETRY_LIMIT):
+                break
+            retried.append({'slot':len(reports),'failure_kind':report['failure_kind'],
+                            'exit_code':report.get('exit_code')})
+        if not (report.get('correct') and report.get('eligible')):
+            report={**report,'performance_score':{'task_id':task,'version':VERSION,
+                    'reward':failure_credit(report),'failure_kind':report.get('failure_kind'),
+                    'infrastructure_retries':retried}}
+            return report
+        reports.append(report)
+    score=score_rechecks(task,sha256(source.encode()).hexdigest(),reports)
+    return {**report,'performance_score':{**score,'infrastructure_retries':retried}}
+
+
+def no_incumbent_score(task, candidates):
+    ungraded = any(failure_credit(c['report']) is None for c in candidates)
+    return {'version':VERSION, 'task_id':task, 'reward':None if ungraded else -1.,
+            'failure_kind':'ungraded' if ungraded else 'no_verified_kernel'}
