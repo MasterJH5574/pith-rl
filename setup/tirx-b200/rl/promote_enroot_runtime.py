@@ -42,6 +42,8 @@ def main():
     for task in ('gemm', 'attention'):
         report = results['controls'][task]['reports']['cpu_gate']
         assert all(report[mode]['report']['verdict'] == 'clean' for mode in ('synccheck', 'racecheck'))
+        # The evaluator's own build of each control (the judge's prepare step) exported its libraries.
+        assert 'candidate.so' in results['controls'][task]['reports']['judge_prepare']['artifact_sha256']
     image = Path(args.image).resolve(strict=True)
     with image.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
