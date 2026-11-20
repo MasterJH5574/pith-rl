@@ -1,0 +1,334 @@
+import math
+
+import pytest
+
+from examples.tirx_agent.probability_alignment import alignment_report
+
+
+def test_identity_and_sparse_errors():
+    report = alignment_report([-1.] * 1000, [-1.] * 1000)
+    assert report['status'] == 'within_budget'
+    assert report['empirical_importance_ess_fraction'] == 1
+    trainer = [-1.] * 1000
+    trainer[0] += math.log(0.7)
+    report = alignment_report(trainer, [-1.] * 1000)
+    assert report['status'] == 'within_budget'
+    assert report['outside_20_percent'] == 1
+    assert report['unit_positive_advantage_surrogate_shift'] == pytest.approx(.0003)
+    assert report['unit_negative_advantage_surrogate_shift'] == pytest.approx(-.0002)
+
+
+def test_dense_errors_and_extreme_rare_token_fail():
+    assert 'mean_absolute_ratio_error' in alignment_report([-1. + math.log(1.1)] * 100, [-1.] * 100)['failures']
+    trainer = [-10.] * 1000
+    trainer[0] += math.log(0.1)
+    assert 'extreme_ratio' in alignment_report(trainer, [-10.] * 1000)['failures']
+    assert 'outside_fraction' in alignment_report([-2.], [-1.])['failures']
+
+
+@pytest.mark.parametrize('trainer,behavior', [([], []), ([-1.], []), ([float('nan')], [-1.]), ([float('-inf')], [-1.]), ([.1], [-1.])])
+def test_invalid_probabilities_fail(trainer, behavior):
+    with pytest.raises(ValueError):
+        alignment_report(trainer, behavior)
+
+
+def test_broad_admission_requires_exact_policy_and_trainable_settings():
+    from copy import deepcopy
+    from examples.tirx_agent.probability_alignment import POLICY, validate_broad_report
+    alignment = alignment_report([-1.], [-1.])
+    report = dict(status='passed', alignment_policy=POLICY.copy(), coverage_complete=True,
+        checkpoint='checkpoint', capture_deterministic_inference=True,
+        capture_disable_radix_cache=True, qwen_gdn_backend='fla',
+        capture_episode_interrupted=False, capture_infrastructure_error=None,
+        episode_alignment=alignment, contexts=[{'alignment': alignment}] * 3, strict_budget_failed=False,
+        batch_alignment={'policy': _policy_json(), 'status': 'within_budget'})
+    validate_broad_report(report, 'checkpoint')
+    # Reports from the concluded precision investigation still carry its fields, all False or '0'.
+    validate_broad_report({**report, 'fla_disable_backend_dispatch': '0', 'fp32_lm_head': False,
+        'capture_fp32_lm_head': False, 'sglang_batch_invariant': False, 'unfused_te_diagnostic': False,
+        'capture_qk_rounding_diagnostic': False}, 'checkpoint')
+    for field, value in [('status', 'diagnostic_passed'), ('coverage_complete', False),
+                         ('alignment_policy', {}), ('capture_disable_radix_cache', False),
+                         ('qwen_gdn_backend', 'native'), ('capture_episode_interrupted', True),
+                         ('capture_infrastructure_error', 'worker crashed')]:
+        changed = deepcopy(report)
+        changed[field] = value
+        with pytest.raises(ValueError):
+            validate_broad_report(changed, 'checkpoint')
+    with pytest.raises(ValueError):
+        validate_broad_report(report, 'different-checkpoint')
+    # The batch verdict admits, also when the strict budget failed; without it nothing does.
+    validate_broad_report({**report, 'strict_budget_failed': True}, 'checkpoint')
+    with pytest.raises(ValueError, match='batch alignment'):
+        validate_broad_report({k: v for k, v in report.items() if k != 'batch_alignment'}, 'checkpoint')
+    with pytest.raises(ValueError, match='batch alignment'):
+        validate_broad_report({**report, 'batch_alignment': {'policy': _policy_json(), 'status': 'outside_budget'}},
+                              'checkpoint')
+    # Captures from the earlier code hold the verdict under 'trial' (test_gates_accept_legacy_...).
+    legacy = {k: v for k, v in report.items() if k not in ('batch_alignment', 'strict_budget_failed')}
+    validate_broad_report({**legacy, 'v1_failed': True, 'trial': _legacy_verdict()}, 'checkpoint')
+
+
+@pytest.mark.parametrize('id_type', ['list', 'tensor'])
+def test_fresh_guard_accepts_sparse_outlier_but_rejects_bad_context(id_type):
+    import torch
+    from examples.tirx_agent.one_step import frozen_batch_report
+    # The Megatron actor delivers rollout_ids as a list of ints and loss masks as int tensors.
+    ids = list(range(20)) if id_type == 'list' else torch.arange(20)
+    data = dict(rollout_ids=ids, num_microbatches=[20],
+        log_probs=[torch.full((1000,), -1.) for _ in range(20)],
+        rollout_log_probs=[torch.full((1000,), -1.) for _ in range(20)],
+        loss_masks=[torch.ones(1000, dtype=torch.int) for _ in range(20)])
+    data['log_probs'][0][0] += math.log(.7)
+    assert frozen_batch_report(data)['outside'] == 1
+    assert not frozen_batch_report(data)['failed']
+    # A bad short context cannot be hidden by the other 20,000 actions.
+    data['rollout_ids'] = [*data['rollout_ids'], 0]
+    data['log_probs'].append(torch.tensor([-1. + math.log(.7)]))
+    data['rollout_log_probs'].append(torch.tensor([-1.]))
+    data['loss_masks'].append(torch.ones(1))
+    assert frozen_batch_report(data)['failed']
+
+
+def test_fresh_guard_fails_closed_on_any_defect_after_reaching_all_reduce(tmp_path, monkeypatch):
+    """A crash in the report must still reach the collective, or other pipeline stages hang."""
+    import json
+    import sys
+    from types import ModuleType
+    import torch
+    import torch.distributed as dist
+    import examples.tirx_agent.one_step as one_step
+
+    state = ModuleType('megatron.core.parallel_state')
+    state.get_data_parallel_world_size = lambda: 1
+    state.is_pipeline_last_stage = lambda: True
+    core = ModuleType('megatron.core')
+    core.parallel_state = state
+    for name, module in (('megatron', ModuleType('megatron')), ('megatron.core', core),
+                         ('megatron.core.parallel_state', state)):
+        monkeypatch.setitem(sys.modules, name, module)
+    reduced = []
+    monkeypatch.setattr(dist, 'all_reduce', lambda tensor: reduced.append(int(tensor.item())))
+    monkeypatch.setattr(dist, 'get_rank', lambda: 3)
+    monkeypatch.setattr(torch, 'tensor', lambda value, **kw: torch.as_tensor(value, dtype=kw.get('dtype')))
+    monkeypatch.setenv('TIRX_RL_OUTPUT', str(tmp_path))
+    def broken(data):
+        raise AttributeError('unexpected field type')
+    monkeypatch.setattr(one_step, 'frozen_batch_report', broken)
+    with pytest.raises(ValueError, match='optimizer withheld'):
+        one_step.guard_frozen_batch(_correction_args(), 0, {})
+    assert reduced == [1]
+    report = json.loads((tmp_path / 'fresh-replay-rank-3.json').read_text())
+    assert report['status'] == 'failed' and 'unexpected field type' in report['error']
+
+
+def _fake_megatron(monkeypatch, tmp_path):
+    import sys
+    from types import ModuleType
+    import torch
+    import torch.distributed as dist
+
+    state = ModuleType('megatron.core.parallel_state')
+    state.get_data_parallel_world_size = lambda: 1
+    state.is_pipeline_last_stage = lambda: True
+    core = ModuleType('megatron.core')
+    core.parallel_state = state
+    for name, module in (('megatron', ModuleType('megatron')), ('megatron.core', core),
+                         ('megatron.core.parallel_state', state)):
+        monkeypatch.setitem(sys.modules, name, module)
+    reduced = []
+    monkeypatch.setattr(dist, 'all_reduce', lambda tensor: reduced.append(int(tensor.item())))
+    monkeypatch.setattr(dist, 'get_rank', lambda: 3)
+    original = torch.tensor
+    monkeypatch.setattr(torch, 'tensor', lambda value, **kw: original(value, dtype=kw.get('dtype')))
+    monkeypatch.setenv('TIRX_RL_OUTPUT', str(tmp_path))
+    return reduced
+
+
+def _group(extreme_episodes=(0,)):
+    import torch
+    data = dict(rollout_ids=list(range(20)), num_microbatches=[20],
+        log_probs=[torch.full((5000,), -1.) for _ in range(20)],
+        rollout_log_probs=[torch.full((5000,), -1.) for _ in range(20)],
+        loss_masks=[torch.ones(5000, dtype=torch.int) for _ in range(20)])
+    for e in extreme_episodes:
+        data['log_probs'][e][7] += math.log(.2)  # one ratio of 0.2: v1 extreme_ratio
+    return data
+
+
+def test_guard_admits_lone_extreme_token_without_masking(tmp_path, monkeypatch):
+    """The strict budget would withhold on one extreme ratio; the batch check admits it and leaves
+    the loss masks alone, since slime's rollout correction rejects it in the loss."""
+    import json
+    import examples.tirx_agent.one_step as one_step
+
+    reduced = _fake_megatron(monkeypatch, tmp_path)
+    data = _group()
+    one_step.guard_frozen_batch(_correction_args(), 0, data)
+    assert reduced == [0]
+    report = json.loads((tmp_path / 'fresh-replay-rank-3.json').read_text())
+    assert report['status'] == 'passed' and report['strict_budget_failed'] is True
+    assert report['batch_alignment']['extreme_tokens'] == 1 and 'trial' not in report
+    assert all(int(m.sum()) == 5000 for m in data['loss_masks'])
+
+
+def test_guard_withholds_when_misalignment_is_broad(tmp_path, monkeypatch):
+    import json
+    import examples.tirx_agent.one_step as one_step
+
+    _fake_megatron(monkeypatch, tmp_path)
+    data = _group(extreme_episodes=())
+    data['log_probs'][3][:100] += math.log(.7)  # 2% of one episode outside [0.8, 1.2]
+    with pytest.raises(ValueError, match='optimizer withheld'):
+        one_step.guard_frozen_batch(_correction_args(), 0, data)
+    report = json.loads((tmp_path / 'fresh-replay-rank-3.json').read_text())
+    assert any('episode 3: outside_fraction' in f for f in report['batch_alignment']['failures'])
+
+
+def test_guard_withholds_when_extremes_are_not_rare(tmp_path, monkeypatch):
+    import json
+    import examples.tirx_agent.one_step as one_step
+
+    _fake_megatron(monkeypatch, tmp_path)
+    data = _group(extreme_episodes=())
+    for log_probs in data['log_probs']:
+        log_probs[:6] += math.log(.2)  # 120 of 100,000 extreme: every per-episode limit holds
+    with pytest.raises(ValueError, match='optimizer withheld'):
+        one_step.guard_frozen_batch(_correction_args(), 0, data)
+    report = json.loads((tmp_path / 'fresh-replay-rank-3.json').read_text())
+    assert report['batch_alignment']['failures'] == ['group extreme_fraction 0.001200']
+
+
+def _correction_args(**changes):
+    from types import SimpleNamespace
+    import examples.tirx_agent.one_step as one_step
+    args = SimpleNamespace(context_parallel_size=1, **one_step.ROLLOUT_CORRECTION_ARGS)
+    vars(args).update(changes)
+    return args
+
+
+def test_guard_requires_slime_correction_in_the_loss(tmp_path, monkeypatch):
+    import examples.tirx_agent.one_step as one_step
+
+    _fake_megatron(monkeypatch, tmp_path)
+    for changes in (dict(use_tis=False), dict(custom_tis_function_path=None), dict(custom_config_path=None)):
+        with pytest.raises(ValueError, match='requires slime rollout correction'):
+            one_step.guard_frozen_batch(_correction_args(**changes), 0, _group())
+
+
+def test_slime_mis_config_masks_truncates_and_vetoes():
+    """The standing policy delegates per-token handling to slime's mis.py with its mis.yaml:
+    ratios outside [0.5, 2] are rejected, kept weights are capped at 2, and a ratio below 1e-4
+    rejects the whole sequence."""
+    from pathlib import Path
+    from types import SimpleNamespace
+    import torch
+    import yaml
+    from examples.train_infer_mismatch_helper.mis import compute_mis_weights
+
+    root = Path(__file__).resolve().parents[1]
+    config = yaml.safe_load((root / 'examples/train_infer_mismatch_helper/mis.yaml').read_text())
+    args = SimpleNamespace(**config)
+    rollout = [torch.full((6,), -1.), torch.full((6,), -1.)]
+    train = [r.clone() for r in rollout]
+    train[0][1] += math.log(.2)    # extreme low: rejected
+    train[0][2] += math.log(3.)    # extreme high: rejected
+    train[0][3] += math.log(1.5)   # kept, weighted
+    train[1][4] += math.log(1e-5)  # below the veto: the whole sequence is rejected
+    masks = [torch.ones(6), torch.ones(6)]
+    weights, kept, _ = compute_mis_weights(args, train_log_probs=train, rollout_log_probs=rollout, loss_masks=masks)
+    assert kept[0].tolist() == [1, 0, 0, 1, 1, 1] and kept[1].sum() == 0
+    assert weights[0][3] / weights[0][0] == pytest.approx(1.5)
+    assert weights[0][2] / weights[0][0] == pytest.approx(2.)  # truncated (and rejected)
+
+
+def _policy_json():
+    from examples.tirx_agent.one_step import ALIGNMENT_POLICY
+    return dict(ALIGNMENT_POLICY)
+
+
+def _legacy_verdict(status='within_budget'):
+    """The batch verdict as reports written before the rename hold it: under 'trial', with a
+    policy version and guard_masks."""
+    return {'policy': {**_policy_json(), 'version': 'rollout-correction-v1', 'guard_masks': False},
+            'status': status}
+
+
+def _pithtrain_report(**changes):
+    report = {'status': 'passed', 'coverage_complete': True, 'checkpoint': 'ckpt', 'trainer': 'pithtrain',
+              'contexts': [{}, {}, {}], 'layout': {'pp': 1, 'cp': 8, 'fsdp': 8},
+              'capture_deterministic_inference': True, 'capture_disable_radix_cache': True,
+              'capture_episode_interrupted': False, 'capture_infrastructure_error': None,
+              'strict_budget_failed': True,
+              'batch_alignment': {'policy': _policy_json(), 'status': 'within_budget'}}
+    report.update(changes)
+    return report
+
+
+def test_pithtrain_gate_admits_batch_verdict_in_the_training_layout():
+    from examples.tirx_agent.probability_alignment import validate_pithtrain_broad_report
+    layout = {'pp': 1, 'cp': 8}
+    validate_pithtrain_broad_report(_pithtrain_report(), 'ckpt', layout)
+    validate_pithtrain_broad_report(_pithtrain_report(
+        capture_fp32_lm_head=False, capture_qk_rounding_diagnostic=False), 'ckpt', layout)
+    for changes, message in [
+            (dict(layout={'pp': 1, 'cp': 1}), 'layout'),
+            (dict(batch_alignment={'policy': _policy_json(), 'status': 'outside_budget'}), 'batch alignment'),
+            (dict(batch_alignment={'policy': {**_policy_json(), 'group_extreme_fraction_max': 1.},
+                                   'status': 'within_budget'}), 'batch alignment'),
+            (dict(batch_alignment=None), 'batch alignment'),
+            (dict(coverage_complete=False), 'complete'),
+            (dict(trainer='megatron'), 'complete'),
+            (dict(capture_disable_radix_cache=False), 'recipe'),
+            (dict(capture_episode_interrupted=True), 'Interrupted'),
+            (dict(capture_infrastructure_error='worker crashed'), 'infrastructure')]:
+        with pytest.raises(ValueError, match=message):
+            validate_pithtrain_broad_report(_pithtrain_report(**changes), 'ckpt', layout)
+
+
+@pytest.mark.parametrize('version', ['rollout-correction-v1', 'mask-extremes-trial-v2'])
+def test_gates_accept_legacy_trial_verdict_with_matching_thresholds(version):
+    """Captures from the earlier code record the verdict under 'trial'; its version and guard_masks
+    are ignored and the thresholds must equal ALIGNMENT_POLICY."""
+    from examples.tirx_agent.probability_alignment import validate_pithtrain_broad_report
+    layout = {'pp': 1, 'cp': 8}
+    legacy = _legacy_verdict()
+    legacy['policy']['version'] = version
+    report = _pithtrain_report(v1_failed=True, trial=legacy)
+    del report['batch_alignment'], report['strict_budget_failed']
+    validate_pithtrain_broad_report(report, 'ckpt', layout)
+    with pytest.raises(ValueError, match='batch alignment'):
+        validate_pithtrain_broad_report({**report, 'trial': _legacy_verdict('outside_budget')}, 'ckpt', layout)
+    stricter = _legacy_verdict()
+    stricter['policy']['outside_20_percent_fraction_max'] = .005
+    with pytest.raises(ValueError, match='batch alignment'):
+        validate_pithtrain_broad_report({**report, 'trial': stricter}, 'ckpt', layout)
+
+
+def test_gate_requires_the_training_inference_recipe():
+    """A gate captured under one recipe (numerics and engine TP) admits only that training recipe."""
+    from types import SimpleNamespace
+    from examples.tirx_agent.probability_alignment import validate_pithtrain_broad_report
+    from examples.tirx_agent.rollout_recipe import capture_recipe, training_recipe
+    layout = {'pp': 1, 'cp': 8}
+    fast = dict(capture_deterministic_inference=False, capture_disable_radix_cache=False,
+                capture_cuda_graph=True, capture_tp_size=8)
+    fast_v1_tp8 = {'name': 'fast-v1', 'tp_size': 8}
+    assert capture_recipe(_pithtrain_report(**fast)) == fast_v1_tp8
+    # Reports from before recipes were recorded are deterministic-v0 at TP1.
+    assert capture_recipe(_pithtrain_report()) == {'name': 'deterministic-v0', 'tp_size': 1}
+    validate_pithtrain_broad_report(_pithtrain_report(**fast), 'ckpt', layout, recipe=fast_v1_tp8)
+    validate_pithtrain_broad_report(_pithtrain_report(), 'ckpt', layout)
+    for report, recipe in [
+            (_pithtrain_report(), fast_v1_tp8),                                   # old gate, new engines
+            (_pithtrain_report(**fast), None),                                    # new gate, old engines
+            (_pithtrain_report(**{**fast, 'capture_tp_size': 1}), fast_v1_tp8),   # TP differs
+            (_pithtrain_report(**{**fast, 'capture_cuda_graph': False}), fast_v1_tp8)]:  # unvalidated mix
+        with pytest.raises(ValueError, match='recipe'):
+            validate_pithtrain_broad_report(report, 'ckpt', layout, recipe=recipe)
+    args = SimpleNamespace(sglang_enable_deterministic_inference=False, sglang_disable_radix_cache=False,
+                           sglang_disable_cuda_graph=False, rollout_num_gpus_per_engine=8)
+    assert training_recipe(args) == fast_v1_tp8
+    args.sglang_enable_deterministic_inference = True
+    with pytest.raises(ValueError, match='Unvalidated'):
+        training_recipe(args)

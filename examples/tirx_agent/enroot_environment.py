@@ -1,0 +1,154 @@
+"""Docker-free execution through a dedicated, memory-bounded Slurm worker."""
+import asyncio
+import base64
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+
+from .environment import SandboxInfrastructureError
+
+
+def size_bytes(value):
+    value = str(value).lower()
+    if value[-1] in 'kmg':
+        return int(value[:-1]) * {'k': 1024, 'm': 1024**2, 'g': 1024**3}[value[-1]]
+    return int(value)
+
+
+class EnrootEnvironment:
+    def __init__(self, image, *, task, runtime, log_dir=None, memory='16g',
+                 workspace_size='4g', command_timeout=600):
+        if not runtime.get('validated') or not runtime.get('runtime_id'):
+            raise SandboxInfrastructureError('Enroot task runtime has not passed promotion checks')
+        prepared = runtime['tasks'][task]
+        if prepared['source_image'] != image:
+            raise SandboxInfrastructureError('Enroot rootfs and pinned task image disagree')
+        self.runtime, self.prepared, self.task = runtime, prepared, task
+        # Hardware threads per sandbox: its own Slurm step and the worker's fixed affinity.
+        # Only wall time depends on it; limits, checks and verdicts do not.
+        self.cpus = int(runtime.get('sandbox_cpus', 2))
+        if self.cpus not in (2, 4, 6, 8):
+            raise SandboxInfrastructureError('Unsupported sandbox CPU count: ' + str(self.cpus))
+        self.memory, self.workspace_size = size_bytes(memory), size_bytes(workspace_size)
+        self.timeout = command_timeout
+        self.log_dir = Path(log_dir) if log_dir else None
+        if self.log_dir:
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+        self.command_count = 0
+        self.proc = None
+        self.state = None
+        self.stderr_file = None
+
+    async def __aenter__(self):
+        allocation = os.environ.get('SLURM_JOB_ID')
+        if not allocation:
+            raise SandboxInfrastructureError('Enroot requires the authorized Slurm allocation')
+        # This directory must be shared with the worker node; only the empty
+        # mountpoint lives on disk. Candidate files live in the private tmpfs.
+        state_parent = Path(self.runtime['state_directory'])
+        state_parent.mkdir(parents=True, exist_ok=True)
+        self.state = Path(tempfile.mkdtemp(prefix='tirx-enroot-', dir=state_parent))
+        self.stderr_file = (self.state / 'worker.stderr').open('wb')
+        worker = Path(__file__).with_name('enroot_worker.py').resolve()
+        cmd = ['srun', '--jobid=' + allocation, '--partition=lowprio', '--exact',
+               '--nodes=1', '--ntasks=1', f'--cpus-per-task={self.cpus}', '--cpu-bind=cores', '--gres=none',
+               '--mem=' + str((self.memory + 1024**2 - 1) // 1024**2), '--time=240',
+               '--job-name=pith-rl/tirx-enroot', '--input=0',
+               'unshare', '--user', '--map-root-user', '--mount', '--pid', '--mount-proc', '--fork', '--kill-child',
+               self.runtime['python'], str(worker), '--enroot', self.runtime.get('enroot', '/usr/bin/enroot'),
+               '--rootfs', self.prepared['rootfs'], '--state', str(self.state),
+               '--memory', str(self.memory), '--workspace-size', str(self.workspace_size),
+               '--timeout', str(self.timeout), '--task', self.task, '--cpus', str(self.cpus)]
+        if self.prepared.get('node'):
+            cmd.insert(cmd.index('unshare'), '--nodelist=' + self.prepared['node'])
+        # Reserve distinct CPUs: overlapping workers otherwise compete with each
+        # other and the trainer while compiling the native safety checker.
+        launch_env = dict(os.environ)
+        launch_env.pop('SLURM_OVERLAP', None)
+        try:
+            self.proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, stderr=self.stderr_file, limit=96 * 1024**2,
+                env=launch_env)
+            # srun waits while the allocation lacks free CPUs or memory for this step; with twenty
+            # concurrent episodes that wait is scheduling, not a dead worker.
+            ready = await self._read(1800)
+            if not ready.get('ready'):
+                raise SandboxInfrastructureError(f'Enroot worker did not become ready: {ready}')
+            return self
+        except BaseException:
+            await self.__aexit__(None, None, None)
+            raise
+
+    async def _read(self, timeout):
+        try:
+            line = await asyncio.wait_for(self.proc.stdout.readline(), timeout)
+            if not line:
+                detail = (self.state / 'worker.stderr').read_text(errors='replace')[-2500:]
+                raise SandboxInfrastructureError('Enroot worker exited: ' + detail)
+            return json.loads(line)
+        except (asyncio.TimeoutError, ValueError) as error:
+            raise SandboxInfrastructureError('Enroot worker RPC failed') from error
+
+    async def request(self, method, **kwargs):
+        if not self.proc or self.proc.returncode is not None:
+            raise SandboxInfrastructureError('Enroot worker is unavailable')
+        try:
+            self.proc.stdin.write((json.dumps({'method': method, **kwargs}) + '\n').encode())
+            await self.proc.stdin.drain()
+            result = await self._read(self.timeout + 30)
+        except (BrokenPipeError, ConnectionResetError) as error:
+            raise SandboxInfrastructureError('Enroot worker disconnected') from error
+        if result.get('infrastructure_error'):
+            raise SandboxInfrastructureError(result['infrastructure_error'])
+        result['stdout'] = base64.b64decode(result['stdout'], validate=True)
+        return result
+
+    async def run(self, command):
+        self.command_count += 1
+        result = await self.request('run', command=command)
+        output = result['stdout'].decode(errors='replace') + result['stderr']
+        if self.log_dir:
+            stem = self.log_dir / f'command-{self.command_count:03d}'
+            stem.with_suffix('.sh').write_text(command)
+            stem.with_suffix('.log').write_text(output)
+        return {key: result[key] for key in ('exit_code', 'timed_out', 'truncated')} | {'output': output}
+
+    async def artifact(self):
+        result = await self.request('artifact')
+        if result['timed_out']:
+            raise RuntimeError('Artifact read timed out')
+        if result['exit_code']:
+            raise FileNotFoundError('kernel.py')
+        if result['truncated']:
+            raise RuntimeError('Artifact exceeds prototype\'s 1 MB limit')
+        return result['stdout'].decode()
+
+    async def snapshot(self, destination):
+        result = await self.request('snapshot')
+        if result['exit_code'] or result['timed_out'] or result['truncated']:
+            raise SandboxInfrastructureError('Workspace snapshot failed or exceeded 64 MiB')
+        Path(destination).write_bytes(result['stdout'])
+
+    async def __aexit__(self, *_):
+        if self.proc and self.proc.returncode is None:
+            try:
+                self.proc.stdin.write(b'{"method":"close"}\n')
+                await self.proc.stdin.drain()
+                await asyncio.wait_for(self.proc.wait(), 10)
+            except (asyncio.TimeoutError, BrokenPipeError, ConnectionResetError):
+                # Terminating srun cancels its own step; never cancel an array
+                # or another user's step. Slurm owns descendant cleanup.
+                self.proc.terminate()
+                try:
+                    await asyncio.wait_for(self.proc.wait(), 15)
+                except asyncio.TimeoutError:
+                    self.proc.kill()
+                    await self.proc.wait()
+        if self.stderr_file:
+            self.stderr_file.close()
+        if self.state:
+            if self.log_dir:
+                shutil.copyfile(self.state / 'worker.stderr', self.log_dir / 'worker.stderr')
+            shutil.rmtree(self.state)

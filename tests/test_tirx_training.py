@@ -1,0 +1,481 @@
+"""CPU contracts for complete episodes crossing the TIRx/trainer boundary."""
+import asyncio
+from copy import deepcopy
+import json
+import math
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import pytest
+from slime.utils.types import Sample
+from examples.tirx_agent.core import run_episode
+from examples.tirx_agent.generate import policy_versions, validate_sampling
+from examples.tirx_agent.performance_reward import VERSION, CALIBRATION, group_advantages
+from examples.tirx_agent.test_core import Tokenizer, Environment
+from examples.tirx_agent.training import export_episode, post_process_rewards, UngradedEpisode
+
+NUM_GPUS = 0
+TASK = 'gemm_bf16_b200_open_nt_128_rc2_v6'
+ARGS = SimpleNamespace(n_samples_per_prompt=20, normalize_advantages=False)
+
+
+def episode(index=0):
+    latency = .005 * (1 + index / 4)
+    reward = math.log1p(CALIBRATION[TASK][0] / latency)
+    score = dict(version=VERSION, task_id=TASK, sha256=str(index),
+                 median_latency_ms=latency, reward=reward)
+    return Sample(group_index=0, index=index, rollout_id=index, prompt='task',
+        tokens=[1,2,3,4,5], response_length=3, loss_mask=[1,0,1],
+        rollout_log_probs=[-.1,0.,-.2], weight_versions=['v0'], reward=reward,
+        status=Sample.Status.COMPLETED, metadata={'tirx_performance_score':score,
+        'tirx_policy_versions':['v0'], 'tirx_token_costs':{'generated_tokens':2}})
+
+
+def compacted(index=0, landed=True):
+    sample = episode(index)
+    old = dict(kind='execution', tokens=sample.tokens.copy(), response_length=3,
+               loss_mask=[1,0,1], rollout_log_probs=[-.1,0.,-.2], weight_versions=['v0'])
+    summary = dict(kind='summary', tokens=[9,10,11], response_length=2,
+                   loss_mask=[1,1], rollout_log_probs=[-.3,-.4], weight_versions=['v0'], landed=landed)
+    sample.metadata['tirx_closed_segments'] = [old, summary]
+    sample.metadata['tirx_token_costs']['generated_tokens'] = 6
+    sample.metadata['tirx_inference_only'] = True
+    return sample
+
+
+@pytest.mark.parametrize('landed', [True, False])
+def test_summary_and_execution_are_disjoint_training_contexts(landed):
+    source = compacted(landed=landed)
+    rows = export_episode(source)
+    assert len(rows) == 3
+    assert sum(sum(s.loss_mask) for s in rows) == 6
+    assert {s.rollout_id for s in rows} == {source.rollout_id}
+    assert all(s.metadata.get('tirx_inference_only') is None for s in rows)
+    assert rows[1].tokens == [9,10,11]  # exact original summary context, not retokenized note
+    rows[0].tokens.append(99)
+    assert source.metadata['tirx_closed_segments'][0]['tokens'] == [1,2,3,4,5]
+
+
+def test_segments_do_not_change_group_normalization_or_episode_count():
+    episodes = [compacted(0)] + [episode(i) for i in range(1,20)]
+    expected = group_advantages([s.metadata['tirx_performance_score'] for s in episodes])
+    rows = [row for s in episodes for row in export_episode(s)]
+    raw, advantages = post_process_rewards(ARGS, rows)
+    assert len(rows) == 22
+    assert advantages == [expected[0]] * 3 + expected[1:]
+    assert raw == [s.reward for s in rows]
+    _, reverse = post_process_rewards(ARGS, rows[::-1])
+    assert reverse == pytest.approx(advantages[::-1])
+
+
+@pytest.mark.parametrize('landed', [True, False])
+def test_framework_conversion_and_schedule_preserve_compacted_episodes(landed):
+    from slime.data.batch_builder import BatchBuilder
+    from slime.observability.rollout_data_utils import tensorize_rollout_data_for_training
+    from slime.utils.dp_schedule import build_dp_schedule
+
+    episodes = [compacted(0, landed=landed)] + [episode(i) for i in range(1, 20)]
+    rows = [Sample.from_dict(json.loads(json.dumps(row.to_dict())))
+            for source in episodes for row in export_episode(source)]
+    args = SimpleNamespace(**vars(ARGS),
+        custom_reward_post_process_path='examples.tirx_agent.training.post_process_rewards',
+        custom_convert_samples_to_train_data_path=None,
+        micro_batch_size=1, use_dynamic_batch_size=False,
+        balance_data=False, balance_by_flops=False)
+    data = BatchBuilder(args).convert(rows)
+    assert data['rollout_ids'] == [0, 0, 0] + list(range(1, 20))
+    assert data['rollout_mask_sums'] == [6, 6, 6] + [2] * 19
+    assert data['rollout_log_probs'] == [row.rollout_log_probs for row in rows]
+    assert data['loss_masks'] == [row.loss_mask for row in rows]
+    assert data['tokens'] == [row.tokens for row in rows]
+    expected = group_advantages([source.metadata['tirx_performance_score'] for source in episodes])
+    assert data['rewards'] == [expected[0]] * 3 + expected[1:]
+
+    lengths = [len(tokens) for tokens in data['tokens']]
+    partitions, microbatches, counts, batch_sizes = build_dp_schedule(
+        args, dict(dp_size=2, cp_size=1, vpp_size=1, microbatch_group_size_per_vp_stage=1),
+        lengths, global_batch_size=20, rollout_indices=data['rollout_ids'])
+    assert batch_sizes == [20]  # Twenty episodes, even with twenty-two contexts.
+    tensorize_rollout_data_for_training(data)
+    contributions = [0.] * 20
+    seen = []
+    for partition, batches in zip(partitions, microbatches, strict=True):
+        assert len(batches) == sum(counts)
+        for batch in batches:
+            for local_index in batch:
+                index = partition[local_index]
+                seen.append(index)
+                # Whole-episode denominators remain valid when segments land in
+                # different microbatches/ranks; their normalized weights sum to one.
+                rid = int(data['rollout_ids'][index])
+                contributions[rid] += float(data['loss_masks'][index].sum() / data['rollout_mask_sums'][index])
+    assert sorted(seen) == list(range(len(rows)))
+    assert contributions == pytest.approx([1.] * 20)
+
+
+def test_duplicate_sources_and_five_percent_ties_have_no_artificial_gradient():
+    episodes = [episode(i) for i in range(20)]
+    for s in episodes:
+        s.metadata['tirx_performance_score']['sha256'] = 'same-verified-source'
+    rows = [row for s in episodes for row in export_episode(s)]
+    assert post_process_rewards(ARGS, rows)[1] == [0.] * 20
+
+
+@pytest.mark.parametrize('damage,match', [
+    ('unknown','verified terminal'), ('mixed','exactly one'),
+    ('context_version','provenance'), ('missing_tokens','lost or duplicated'),
+    ('bad_mask','Invalid loss mask'), ('bad_logp','behavior'), ('misaligned','Misaligned')])
+def test_export_rejects_broken_training_records(damage, match):
+    s = compacted()
+    if damage == 'unknown': s.metadata['tirx_performance_score']['reward'] = None
+    if damage == 'mixed': s.metadata['tirx_policy_versions'].append('v1')
+    if damage == 'context_version': s.metadata['tirx_closed_segments'][1]['weight_versions'] = []
+    if damage == 'missing_tokens': s.metadata['tirx_token_costs']['generated_tokens'] += 1
+    if damage == 'bad_mask': s.loss_mask[0] = 2
+    if damage == 'bad_logp': s.rollout_log_probs[0] = float('nan')
+    if damage == 'misaligned': s.tokens = [1]
+    with pytest.raises((ValueError, UngradedEpisode), match=match): export_episode(s)
+
+
+def test_incomplete_group_and_second_whitening_are_rejected():
+    rows = [row for i in range(19) for row in export_episode(episode(i))]
+    with pytest.raises(ValueError, match='20 complete'): post_process_rewards(ARGS, rows)
+    with pytest.raises(ValueError, match='whitening'):
+        post_process_rewards(SimpleNamespace(n_samples_per_prompt=20, normalize_advantages=True), rows)
+    rows.append(deepcopy(rows[0]))
+    with pytest.raises(ValueError, match='Duplicate training context'): post_process_rewards(ARGS, rows)
+
+
+@pytest.mark.parametrize('mutation', ['unknown','policy','score'])
+def test_one_bad_sibling_withholds_every_advantage(mutation):
+    rows = [row for i in range(20) for row in export_episode(episode(i))]
+    if mutation == 'unknown': rows[-1].metadata['tirx_performance_score']['reward'] = None
+    if mutation == 'policy': rows[-1].metadata['tirx_policy_versions'] = ['v1']
+    if mutation == 'score': rows[-1].reward += 1
+    with pytest.raises((ValueError, UngradedEpisode)): post_process_rewards(ARGS, rows)
+
+
+def test_real_sample_tool_masks_and_continuation():
+    async def run():
+        tokenizer, env = Tokenizer(), Environment()
+        s = Sample(prompt='Write a kernel', metadata={'task_id':'smoke'})
+        texts = iter(['{"name":"run_command","arguments":{"command":"write"}}',
+                      '{"name":"evaluate","arguments":{}}',
+                      '{"name":"submit","arguments":{}}'])
+        async def infer(ids, budget):
+            tokens = tokenizer.encode(next(texts))
+            return {'meta_info':{'output_token_logprobs':[[-.2,i,None] for i in tokens],
+                    'finish_reason':{'type':'stop'}, 'weight_version':'v0'}}
+        async def evaluate(source, metadata):
+            return {'correct':True, 'eligible':True, 'latency_ms':1., 'baseline_ms':2.}
+        await run_episode(SimpleNamespace(), s, tokenizer, infer, env, evaluate,
+                          max_context=16384, stop_on_correct=True)
+        count = sum(s.loss_mask)
+        prefix = s.tokens.copy()
+        await run_episode(SimpleNamespace(), s, tokenizer, infer, env, evaluate,
+            max_context=16384, max_generated_tokens=1000,
+            continuation_observation={'instruction':'optimize'})
+        assert s.tokens[:len(prefix)] == prefix
+        assert sum(s.loss_mask) > count
+        assert s.weight_versions == ['v0'] * 3
+        assert len(s.rollout_log_probs) == len(s.loss_mask) == s.response_length
+        assert all(p == 0 for p,m in zip(s.rollout_log_probs,s.loss_mask) if m == 0)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('params', [{'top_p':.95}, {'temperature':.6}, {'top_k':20}, {'min_p':.1}])
+def test_sampling_gate(params):
+    with pytest.raises(ValueError, match='full-support'): validate_sampling(params)
+
+
+def test_version_gate():
+    assert policy_versions({'weight_version':'0', 'weight_versions':[{'version':'0'}]}) == {'0'}
+    for meta in ({}, {'weight_version':None}, {'weight_version':'1','weight_versions':[{'version':'0'}]}):
+        with pytest.raises(ValueError): policy_versions(meta)
+
+
+@pytest.mark.parametrize('accept_summary', [True, False])
+def test_actual_compaction_then_phase_continuation_preserves_accounting(accept_summary):
+    from examples.tirx_agent.compaction import Checkpoint
+
+    class NativeTokenizer(Tokenizer):
+        def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=False, **kwargs):
+            text = ''.join('<|im_start|>' + m['role'] + '\n' + m['content'] + '<|im_end|>\n' for m in messages)
+            if add_generation_prompt: text += '<|im_start|>assistant\n'
+            return self.encode(text) if tokenize else text
+
+    class VerboseEnvironment(Environment):
+        async def run(self, command):
+            await super().run(command)
+            return {'output':'x' * 1000, 'exit_code':0}
+
+    async def run():
+        tok, env, cp = NativeTokenizer(), VerboseEnvironment(), Checkpoint(.01)
+        s = Sample(group_index=0, index=0, rollout_id=0, prompt='Write a kernel',
+                   metadata={'task_id':'smoke', 'tirx_policy_versions':['v0']})
+        calls = iter(['{"name":"run_command","arguments":{"command":"write"}}'] * 3 +
+                     ['{"name":"evaluate","arguments":{}}', '{"name":"submit","arguments":{}}'])
+        sampled = 0
+        async def infer(ids, remaining):
+            nonlocal sampled
+            if 'Write a factual continuation checkpoint' in tok.decode(ids):
+                text = 'Kernel saved; evaluate next.' if accept_summary else '<tool_call>'
+            else: text = next(calls)
+            output = tok.encode(text)
+            sampled += len(output)
+            return {'meta_info':{'output_token_logprobs':[[-.2,i,None] for i in output],
+                    'finish_reason':{'type':'stop'}, 'weight_version':'v0'}}
+        async def evaluate(source, metadata):
+            return {'correct':True, 'eligible':True, 'latency_ms':1., 'baseline_ms':2.}
+        def format_observation(observation):
+            import json
+            return '<|im_start|>user\n' + json.dumps(observation) + '<|im_end|>\n<|im_start|>assistant\n'
+        options = dict(instruction_text='Use tools.', max_context=20000, max_observation_tokens=2000,
+                       max_generated_tokens=5000, compaction=cp, format_observation=format_observation)
+        await run_episode(SimpleNamespace(), s, tok, infer, env, evaluate, stop_on_correct=True, **options)
+        assert cp.attempted
+        assert s.metadata['tirx_closed_segments'][1]['landed'] == accept_summary
+        first_count = sampled
+        await run_episode(SimpleNamespace(), s, tok, infer, env, evaluate,
+            continuation_observation={'instruction':'Optimize', 'first_correct_report':{'correct':True}}, **options)
+        assert sampled > first_count
+        assert s.metadata['tirx_token_costs']['generated_tokens'] == sampled
+        # Replace only the mock evaluator's synthetic score to test the real export boundary.
+        s.metadata['tirx_performance_score'] = episode().metadata['tirx_performance_score']
+        s.reward = s.metadata['tirx_performance_score']['reward']
+        rows = export_episode(s)
+        assert sum(sum(row.loss_mask) for row in rows) == sampled
+        assert len(rows) == 3
+    asyncio.run(run())
+
+
+def test_one_step_source_admits_one_group_and_preserves_cursor(monkeypatch):
+    from slime.data.data_source import RolloutDataSource
+    from examples.tirx_agent.one_step import OneGroupDataSource, NoTrainingDataSource
+
+    class Dataset:
+        samples = [Sample(prompt='kernel task')]
+        def __len__(self): return len(self.samples)
+
+    def init(source, args):
+        source.args = args
+        source.dataset = Dataset()
+        source.consumers = {}
+        source._restored_consumers = {}
+        source.epoch_id = source.sample_group_index = source.sample_index = source.sample_offset = 0
+        source.metadata = {}
+
+    monkeypatch.setattr(RolloutDataSource, '__init__', init)
+    args = SimpleNamespace(num_rollout=1, rollout_batch_size=1, n_samples_per_prompt=20,
+                           rollout_shuffle=False)
+    source = OneGroupDataSource(args)
+    assert source.get_samples(0) == []
+    group, = source.get_samples(50)
+    assert len(group) == 20
+    assert [sample.index for sample in group] == list(range(20))
+    assert {sample.group_index for sample in group} == {0}
+    assert source.get_samples(1) == []
+    restored = OneGroupDataSource(args)
+    restored.load_state_dict(source.state_dict())
+    assert restored.get_samples(1) == []
+    with pytest.raises(RuntimeError, match='read-only'):
+        restored.add_samples([group])
+    with pytest.raises(ValueError, match='zero training rollouts'):
+        NoTrainingDataSource(args)
+    args.num_rollout = 0
+    startup = NoTrainingDataSource(args)
+    assert startup.get_samples(50) == []
+    assert startup.sample_group_index == startup.sample_index == 0
+
+
+@pytest.mark.parametrize('field,value', [('num_rollout', 2), ('rollout_batch_size', 2), ('n_samples_per_prompt', 19)])
+def test_one_step_source_rejects_expanded_training_scope(field, value):
+    from examples.tirx_agent.one_step import OneGroupDataSource
+    config = dict(num_rollout=1, rollout_batch_size=1, n_samples_per_prompt=20)
+    config[field] = value
+    with pytest.raises(ValueError, match='twenty siblings'):
+        OneGroupDataSource(SimpleNamespace(**config))
+
+
+def test_fresh_batch_replay_guard_masks_observations_and_checks_all_episodes():
+    import torch
+    from examples.tirx_agent.one_step import frozen_batch_report
+    data = dict(rollout_ids=torch.arange(20), num_microbatches=[20],
+        log_probs=[torch.tensor([-.2, -100.]) for _ in range(20)],
+        rollout_log_probs=[torch.tensor([-.2, 0.]) for _ in range(20)],
+        loss_masks=[torch.tensor([1, 0]) for _ in range(20)])
+    assert frozen_batch_report(data)['outside'] == 0
+    assert not frozen_batch_report(data)['failed']
+    data['log_probs'][-1][0] = -10.
+    assert frozen_batch_report(data)['outside'] == 1
+    assert frozen_batch_report(data)['failed']
+    data['log_probs'][-1][0] = float('nan')
+    assert frozen_batch_report(data)['outside'] == 1
+    assert frozen_batch_report(data)['failed']
+    data['rollout_ids'][-1] = 0
+    with pytest.raises(ValueError, match='twenty original'):
+        frozen_batch_report(data)
+    data['rollout_ids'][-1] = 19
+    data['loss_masks'][-1] = torch.tensor([2, 0])
+    with pytest.raises(ValueError, match='action mask'):
+        frozen_batch_report(data)
+
+
+def test_sglang_prefill_replay_aligns_ids_and_masks_observations(tmp_path):
+    import runpy
+    replay = runpy.run_path(str(Path(__file__).resolve().parents[1] /
+        'setup/tirx-b200/rl/sglang_context_replay.py'))['replay_contexts']
+    source = tmp_path / 'contexts.json'
+    source.write_text(json.dumps({'status': 'passed', 'checkpoint': 'frozen', 'contexts': [{
+        'tokens': [10, 11, 12, 13, 14], 'response_length': 3, 'kind': 'execution',
+        'rollout_log_probs': [-.1, 0., -.3], 'loss_mask': [1, 0, 1]}]}))
+    pairs = [[None, 10, None], [-.2, 11, None], [-.1, 12, None], [-100., 13, None], [-.3, 14, None]]
+
+    def request(path, payload):
+        assert path == '/generate' and payload['logprob_start_len'] == 0
+        return {'meta_info': {'weight_version': 'frozen-checkpoint-smoke',
+                             'input_token_logprobs': pairs}}
+
+    result = replay(source, tmp_path, 'frozen', request)
+    assert result['contexts'][0]['action_tokens'] == 2
+    assert result['contexts'][0]['ratio_min'] == result['contexts'][0]['ratio_max'] == 1
+    pairs.pop(0)  # The alternative API representation omits the first prompt token.
+    assert replay(source, tmp_path, 'frozen', request)['status'] == 'passed'
+    pairs[-1][1] = 99
+    with pytest.raises(ValueError, match='token IDs'):
+        replay(source, tmp_path, 'frozen', request)
+    pairs[-1][1] = 14
+    pairs[-1][0] = -1.
+    with pytest.raises(ValueError, match='prefill/decode mismatch'):
+        replay(source, tmp_path, 'frozen', request)
+    assert json.loads((tmp_path / 'prefill-result.json').read_text())['contexts'][0]['outside_0_8_to_1_2'] == 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(pytest.main([__file__]))
+
+
+@pytest.mark.parametrize('outcome', ['success', 'skipped', 'nonfinite', 'exception'])
+def test_optimizer_guard_records_actual_completion_and_rejects_second_call(tmp_path, monkeypatch, outcome):
+    import torch.distributed as dist
+    from examples.tirx_agent.one_step import guard_optimizer_step
+    monkeypatch.setenv('TIRX_RL_OUTPUT', str(tmp_path))
+    monkeypatch.setattr(dist, 'get_rank', lambda: 0)
+    (tmp_path / 'fresh-replay-rank-0.json').write_text(json.dumps({'status': 'passed'}))
+    calls = []
+    def step():
+        calls.append(True)
+        if outcome == 'exception':
+            raise RuntimeError('interrupted optimizer')
+        return outcome != 'skipped', float('nan') if outcome == 'nonfinite' else 2., 0
+    optimizer = SimpleNamespace(step=step)
+    guard_optimizer_step(None, 0, 0, None, optimizer, None)
+    assert not (tmp_path / 'optimizer-completed-rank-0.json').exists()
+    if outcome == 'success':
+        assert optimizer.step() == (True, 2., 0)
+    else:
+        with pytest.raises((ValueError, RuntimeError)):
+            optimizer.step()
+    record = json.loads((tmp_path / 'optimizer-completed-rank-0.json').read_text())
+    assert record['status'] == ('completed' if outcome == 'success' else 'failed')
+    with pytest.raises(FileExistsError):
+        optimizer.step()
+    assert len(calls) == 1
+
+
+def test_incomplete_probability_diagnostic_cannot_claim_full_coverage(tmp_path):
+    import runpy
+    replay = runpy.run_path(str(Path(__file__).resolve().parents[1] /
+        'setup/tirx-b200/rl/sglang_context_replay.py'))['replay_contexts']
+    source = tmp_path / 'contexts.json'
+    manifest = {'checkpoint': 'frozen', 'purpose': 'diagnostic only; ungraded, never train',
+        'generated_tokens': 1, 'contexts': [{'tokens': [10, 11], 'response_length': 1,
+        'kind': 'execution', 'loss_mask': [1], 'rollout_log_probs': [-.2]}]}
+    source.write_text(json.dumps(manifest))
+    def request(path, payload):
+        return {'meta_info': {'weight_version': 'frozen-checkpoint-smoke',
+            'input_token_logprobs': [[None, 10, None], [-.2, 11, None]]}}
+    with pytest.raises(ValueError, match='validated capture'):
+        replay(source, tmp_path, 'frozen', request)
+    report = replay(source, tmp_path, 'frozen', request, allow_incomplete=True)
+    assert report['status'] == 'diagnostic_passed' and not report['coverage_complete']
+    assert 'status' not in json.loads(source.read_text())
+    manifest['generated_tokens'] = 2
+    source.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match='action accounting'):
+        replay(source, tmp_path, 'frozen', request, allow_incomplete=True)
+
+
+def test_diagnostic_scheduler_respects_node_reservations_and_unknown_hostlists():
+    import runpy
+    blockers = runpy.run_path(str(Path(__file__).resolve().parents[1] /
+        'setup/tirx-b200/rl/defer_cpu_validation.py'))['gpu_blocking_steps']
+    text = '\n'.join([
+        'StepId=3006977_80.5 NodeList=node-[108,298] TRES=cpu=256,gres/gpu=16',
+        'StepId=3006977_80.10 NodeList=node-298 TRES=cpu=128,gres/gpu=8',
+        'StepId=3006977_80.11 NodeList=node-108 TRES=cpu=16,gres/gpu=1',
+        'StepId=3006977_80.12 NodeList=node-[101,102] TRES=gres/gpu=2',
+        'StepId=3006977_80.13 NodeList=node-108 TRES=cpu=4,mem=16G'])
+    assert blockers(text, ['3006977_80.5'], 'node-108') == ['3006977_80.11', '3006977_80.12']
+    assert blockers(text, ['3006977_80.5']) == ['3006977_80.10', '3006977_80.11', '3006977_80.12']
+    assert blockers(text, [], 'node-108')[0] == '3006977_80.5'
+    assert blockers(text, ['3006977_80.5'], 'node-108', capacity=8) == ['3006977_80.11', '3006977_80.12']
+    exact = '\n'.join(line for line in text.splitlines() if '.12 ' not in line)
+    assert blockers(exact, ['3006977_80.5'], 'node-108', capacity=8) == []
+    assert blockers(exact, ['3006977_80.5'], 'node-108', capacity=8, required=8) == ['3006977_80.11']
+    assert blockers(text, ['3006977_80.5'], 'node-108', capacity=8,
+                    node_lists={'node-[101,102]': ['node-101', 'node-102']}) == []
+    assert blockers(text, ['3006977_80.5'], 'node-108', capacity=8,
+                    node_lists={'node-[101,102]': ['node-108', 'node-102']}) == ['3006977_80.11', '3006977_80.12']
+
+
+def test_prefix_probe_excludes_target_from_input_and_validates_score_identity(tmp_path):
+    import runpy
+    probe = runpy.run_path(str(Path(__file__).resolve().parents[1] /
+        'setup/tirx-b200/rl/sglang_prefix_probe.py'))['probe_prefixes']
+    source = tmp_path / 'points.json'
+    source.write_text(json.dumps({'checkpoint': 'frozen', 'points': [{
+        'prefix': [10, 11], 'token': 12, 'recorded_logprob': -.2, 'prefill_logprob': -.4}]}))
+    pair = [-.2, 12, None]
+    def request(path, payload):
+        assert payload['input_ids'] == [10, 11]
+        assert payload['token_ids_logprob'] == [12]
+        return {'meta_info': {'weight_version': 'frozen-checkpoint-smoke',
+            'output_token_ids_logprobs': [[pair]]}}
+    result = probe(source, tmp_path, 'frozen', request)
+    assert result['status'] == 'diagnostic_complete'
+    assert result['points'][0]['prefix_vs_recorded'] == 1
+    pair[1] = 99
+    with pytest.raises(ValueError, match='target-token'):
+        probe(source, tmp_path, 'frozen', request)
+
+
+@pytest.mark.parametrize('fused', [False, True])
+def test_cpu_adam_checkpoint_initialization_preserves_weights_and_first_update(fused):
+    import torch
+    from slime.backends.megatron_utils.transformer_engine import _initialize_cpu_adam_checkpoint_state
+    param = torch.nn.Parameter(torch.tensor([1., -2., .5]))
+    reference = torch.nn.Parameter(param.detach().clone())
+    adam = torch.optim.AdamW([param], lr=.01, fused=fused)
+    reference_adam = torch.optim.AdamW([reference], lr=.01, fused=fused)
+    hybrid = SimpleNamespace(gpu_optimizer=None, cpu_optimizers=[adam])
+    def sync():
+        hybrid.state = {param: {**adam.state[param], 'master_param': param}}
+    hybrid._sync_sub_optimizers_state_to_hdo = sync
+    before = param.detach().clone()
+    _initialize_cpu_adam_checkpoint_state(hybrid)
+    assert torch.equal(param, before) and param.grad is None
+    assert adam.state[param]['step'].item() == 0
+    assert not adam.state[param]['exp_avg'].any()
+    assert hybrid.state[param]['master_param'] is param
+    param.grad = torch.tensor([.2, -.3, .7])
+    reference.grad = param.grad.clone()
+    adam.step()
+    reference_adam.step()
+    assert torch.equal(param, reference)
+    moment = adam.state[param]['exp_avg'].clone()
+    _initialize_cpu_adam_checkpoint_state(hybrid)
+    assert adam.state[param]['step'].item() == 1
+    assert torch.equal(adam.state[param]['exp_avg'], moment)
