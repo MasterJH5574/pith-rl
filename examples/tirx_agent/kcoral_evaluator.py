@@ -1,4 +1,11 @@
-"""Trusted kcoral adapter with a fresh nested sandbox for each candidate."""
+"""Trusted kcoral adapter: our sandboxed build, then the judge's sandboxed GPU step.
+
+Each evaluation first runs the trusted worker's ``prepare`` step on our CPUs, in a
+fresh sandbox laid out as the judge's (judge_build.py). A verdict from it (source
+contract, compile error) is the evaluation's answer with no judge request. Otherwise
+one kcoral program uploads the exported libraries as files, then the module, and one
+GPU run of ``measure_isolated`` loads, tests and times them in a fresh bwrap.
+"""
 import asyncio
 from contextlib import contextmanager
 import contextvars
@@ -16,7 +23,18 @@ from pathlib import Path
 from kcoral.client import Client, Program
 from kcoral.errors import KCoralError
 
+from .environment import sandbox_runtime
+from .judge_build import build_judge_artifacts, describe
+
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
+BUILD_ISOLATION = ('fresh sandbox on our CPUs as the judge lays it out: UID 65534, no GPU device or '
+                   'network, readonly runtime and sources')
+# Recent builds kept per evaluator (about 0.5 MB each): enough for an incumbent's rechecks.
+BUILD_CACHE_SIZE = 8
+# The judge worker's exit codes for SIGXCPU (soft limit) or SIGKILL (hard limit), directly or
+# via a wrapper. Neither can establish a kernel defect.
+KILLED_EXIT_CODES = {-24: 'gpu_worker_cpu_limit', 152: 'gpu_worker_cpu_limit',
+                     -9: 'gpu_worker_killed', 137: 'gpu_worker_killed'}
 
 class EvaluationInfrastructureError(RuntimeError):
     pass
@@ -25,7 +43,7 @@ class EvaluationInfrastructureError(RuntimeError):
 WORKER_KILLED = {'gpu_worker_cpu_limit', 'gpu_worker_killed'}
 WORKER_KILL_RETRIES = 2
 # kcoral has eight worker slots shared by all clients and one GPU lease. Our request holds the
-# lease only for its measure step (compilation runs cpu_only), but it occupies a worker
+# lease only for its measure step (we compile before submitting), but it occupies a worker
 # throughout. A request that finds no free slot waits up to worker_wait_timeout_seconds (1800 s)
 # and then fails with 503, which we resubmit. The server reuses workers
 # (--max-requests-per-worker 64), so the pool stays full; six in flight leaves two slots for the
@@ -201,8 +219,39 @@ def check_judge(client):
     return health
 
 
+def default_image(runtime, task):
+    """The pinned task image for this sandbox backend."""
+    if runtime['backend'] == 'enroot':
+        return runtime['tasks'][task]['source_image']
+    return json.loads((BASE / 'runtime.json').read_text())['images'][task]
+
+
+def trusted_files(task, size=128):
+    """The judge's trusted sources for one task: task id, worker entry, reference name, files."""
+    names = ['gpu_timing.py', 'factory_contract.py', 'exploration_contract.py', 'zoo_reference.py']
+    if task == 'gemm':
+        task_id = f'gemm_bf16_b200_open_nt_{size}_stable_harness_v9'
+        worker = 'b200_worker.py' if size == 128 else 'factory_worker.py'
+        reference_name = 'native_reference.py' if size == 128 else 'zoo_reference.py'
+        names += ['b200_worker.py', 'native_reference.py']
+    elif task == 'attention':
+        task_id = 'attention_bf16_b200_causal_window_128_64_17_stable_harness_v6'
+        worker = 'attention_worker.py'
+        reference_name = 'attention_reference.py'
+        names += ['attention_worker.py', 'attention_reference.py']
+    else:
+        raise ValueError('Unknown task: ' + task)
+    files = {name: (BASE/name).read_text() for name in names}
+    if task == 'gemm' and size == 1024:
+        files['factory_worker.py'] = ('import json\nfrom b200_worker import main\n'
+                                      'print(json.dumps(main(size=1024)))\n')
+    files['harness_benchmark_common.py'] = (BASE/'upstream/benchmark_common.py').read_text()
+    return task_id, worker, reference_name, files
+
+
 class KcoralEvaluator:
-    def __init__(self, output_dir, *, url='http://127.0.0.1:8901', expected_device_uuid='aff76307-71d5-37df-fd90-83fe611b5e73', size=128, task='gemm'):
+    def __init__(self, output_dir, *, url='http://127.0.0.1:8901', expected_device_uuid='aff76307-71d5-37df-fd90-83fe611b5e73', size=128, task='gemm',
+                 execution_runtime=None, image=None):
         self.directory = Path(output_dir)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.url = url
@@ -212,30 +261,20 @@ class KcoralEvaluator:
         self.count = 0
         self.lock = asyncio.Lock()
         self.wrapper = (BASE/'remote_executor.py').read_text()
-        names = ['gpu_timing.py', 'factory_contract.py', 'exploration_contract.py', 'zoo_reference.py']
-        if task == 'gemm':
-            self.task_id = f'gemm_bf16_b200_open_nt_{size}_stable_harness_v9'
-            self.worker = 'b200_worker.py' if size == 128 else 'factory_worker.py'
-            self.reference_name = 'native_reference.py' if size == 128 else 'zoo_reference.py'
-            names += ['b200_worker.py', 'native_reference.py']
-        elif task == 'attention':
-            self.task_id = 'attention_bf16_b200_causal_window_128_64_17_stable_harness_v6'
-            self.worker = 'attention_worker.py'
-            self.reference_name = 'attention_reference.py'
-            names += ['attention_worker.py', 'attention_reference.py']
-        else:
-            raise ValueError('Unknown task: ' + task)
-        self.files = {name: (BASE/name).read_text() for name in names}
-        if task == 'gemm' and size == 1024:
-            self.files['factory_worker.py'] = ('import json\nfrom b200_worker import main\n'
-                                              'print(json.dumps(main(size=1024)))\n')
-        self.files['harness_benchmark_common.py'] = (BASE/'upstream/benchmark_common.py').read_text()
+        self.task_id, self.worker, self.reference_name, self.files = trusted_files(task, size)
         trusted = self.directory/'trusted'
         trusted.mkdir()
         for name, source in {**self.files, 'remote_executor.py':self.wrapper}.items():
             (trusted/name).write_text(source)
         self.hashes={k:hashlib.sha256(v.encode()).hexdigest() for k,v in self.files.items()}
         (trusted/'sha256.json').write_text(json.dumps(self.hashes,indent=2))
+        # Where our build runs: the same sandbox backend and pinned image as the CPU gate.
+        self.task = task
+        self.execution_runtime = execution_runtime if execution_runtime is not None else sandbox_runtime()
+        self.image = image if image is not None else default_image(self.execution_runtime, task)
+        # Builds of identical trusted bytes are reproducible (byte-identical libraries), so the
+        # three final rechecks of one kernel share one build; each still has its own judge request.
+        self.builds = {}
 
     async def __call__(self, source, metadata, *, large_compile=False):
         if metadata.get('task_id') != self.task_id:
@@ -244,9 +283,9 @@ class KcoralEvaluator:
             self.count += 1
             stem = self.directory/f'evaluation-{self.count:03d}'
             stem.with_suffix('.py').write_text(source)
-            return await asyncio.to_thread(self._evaluate, source, stem, large_compile)
+            return await self._evaluate(source, stem, large_compile)
 
-    def _evaluate(self, source, stem, large_compile=False):
+    async def _evaluate(self, source, stem, large_compile=False):
         # A worker killed by its CPU-time limit reports no verdict. The same bytes have
         # passed in seconds and then been killed at ~100 s on the shared B200 host, so
         # repeat the identical request a bounded number of times. Never retry on a
@@ -254,7 +293,7 @@ class KcoralEvaluator:
         kills = []
         for attempt in range(WORKER_KILL_RETRIES + 1):
             attempt_stem = stem if attempt == 0 else stem.with_name(f'{stem.name}-retry{attempt}')
-            report = self._evaluate_once(source, attempt_stem, large_compile)
+            report = await self._evaluate_once(source, attempt_stem, large_compile)
             if report.get('failure_kind') not in WORKER_KILLED or attempt == WORKER_KILL_RETRIES:
                 break
             kills.append({'exit_code': report.get('exit_code'), 'failure_kind': report['failure_kind'],
@@ -266,17 +305,85 @@ class KcoralEvaluator:
             report['worker_kill_retries'] = kills
         return report
 
-    def _evaluate_once(self, source, stem, large_compile=False):
-        # One program, two runs in the same worker and request workspace. kcoral releases the
-        # GPU lease around the cpu_only prepare run (compile and CPU-side checks); the measure
-        # run holds it to load, test and time, and returns the prepare verdict if there is one.
+    async def _build(self, files, stem, large_compile):
+        """Our run of the worker's prepare step; reused for identical trusted bytes."""
+        key = hashlib.sha256(json.dumps([sorted(files.items()), self.worker, large_compile]).encode()).hexdigest()
+        if key in self.builds:
+            build, original = self.builds[key]
+            stem.with_suffix('.build.json').write_text(json.dumps({'reused_from': original}, indent=2))
+            return build | {'reused_from': original}
+        build = await build_judge_artifacts(self.execution_runtime, self.image, self.task, files, self.worker,
+                                            large_compile=large_compile, log_dir=stem.with_suffix('.build'))
+        stem.with_suffix('.build.json').write_text(json.dumps(describe(build), indent=2, default=str))
+        if build['timed_out']:
+            raise EvaluationInfrastructureError('Trusted build exceeded its wall-clock budget')
+        expected = {'prepare.json', 'candidate.so'} | ({'reference.so'} if self.worker != 'attention_worker.py' else set())
+        build['ready'] = False
+        if build['exit_code'] == 0:
+            try:
+                build['ready'] = json.loads(build['stdout']) == {'prepared': True}
+            except ValueError:
+                raise EvaluationInfrastructureError('Trusted build returned no report') from None
+            if build['ready'] and set(build['artifacts']) != expected:
+                raise EvaluationInfrastructureError('Trusted build exported an unexpected artifact set')
+        if build['exit_code'] == 0:
+            self.builds[key] = build, stem.name
+            while len(self.builds) > BUILD_CACHE_SIZE:
+                self.builds.pop(next(iter(self.builds)))
+        return build
+
+    def _killed(self, source, exit_code, cpu, step):
+        expected_hash = hashlib.sha256(source.encode()).hexdigest()
+        return {'correct': False, 'eligible': False, 'numerically_correct': None,
+                'failure_kind': KILLED_EXIT_CODES[exit_code], 'stage': 'gpu_worker', 'worker_step': step,
+                'sha256': expected_hash, 'task_id': self.task_id,
+                'reference_sha256': self.hashes[self.reference_name],
+                'exit_code': exit_code, 'worker_cpu_seconds': cpu,
+                # Direct reclaim during other tenants' memory spikes is charged as
+                # system time; such kills are host pressure, not candidate work.
+                'host_pressure_suspected': bool(cpu) and cpu.get('system', 0) > cpu.get('user', 0),
+                'error': 'The isolated evaluation worker exhausted its CPU allowance before reporting a numerical verdict.',
+                'next_step': 'Inspect the size of the emitted program. For large literal loop expansions, try a documented device loop and run evaluate again.'}
+
+    async def _evaluate_once(self, source, stem, large_compile=False):
         files={**self.files,'kernel.py':source}
+        expected_hashes={**self.hashes,'kernel.py':hashlib.sha256(source.encode()).hexdigest()}
+        build = await self._build(files, stem, large_compile)
+        if build['source_hashes'] != expected_hashes:
+            raise EvaluationInfrastructureError('Built evaluator/source identity mismatch')
+        prepare_step = {'exit_code': build['exit_code'], 'worker_cpu_seconds': build.get('worker_cpu_seconds'),
+                        'wall_seconds': build.get('wall_seconds'), 'host': 'local',
+                        'reused_from': build.get('reused_from')}
+        if build['exit_code'] in KILLED_EXIT_CODES:
+            report = self._killed(source, build['exit_code'], build.get('worker_cpu_seconds'), 'prepare')
+            report['worker_steps'] = {'prepare': prepare_step}
+            stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
+            return report
+        if build['exit_code']:
+            # No GPU in this sandbox, so no CUDA fault can be candidate feedback here.
+            raise EvaluationInfrastructureError(f"Trusted build exit {build['exit_code']}: {build['stderr'][-4000:]}")
+        if not build['ready']:
+            # The worker's own verdict before any GPU work (source contract, compile error).
+            # It leaves the GPU's identity fields empty; no judge request is made.
+            report = json.loads(build['stdout'])
+            report = self._check_identity(report, source)
+            report.update(service_request_id=None, service_instance_id=None, device_uuid=None,
+                          isolation=BUILD_ISOLATION, trusted_source_hashes=build['source_hashes'],
+                          worker_steps={'prepare': prepare_step})
+            report.setdefault('worker_cpu_seconds', build.get('worker_cpu_seconds'))
+            stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
+            return report
+        return await asyncio.to_thread(self._measure, source, stem, files, build, prepare_step, large_compile)
+
+    def _measure(self, source, stem, files, build, prepare_step, large_compile):
+        # File uploads release the GPU lease; the module upload takes it, so the request waits
+        # once in kcoral's FIFO and then holds the lease only to load, test and time.
         p=Program()
+        for name, data in sorted(build['artifacts'].items()):
+            p.upload_file(blob=data, path='prepared/'+name)
         m=p.upload(kind='module', source=self.wrapper)
-        prepare=p.get_function(module=m,name='prepare_isolated',cpu_only=True)
-        measure=p.get_function(module=m,name='measure_isolated')
-        prepared=p.run(fn=prepare,args=[files,self.worker,large_compile])
-        r=p.run(fn=measure,args=[files,self.worker,prepared])
+        f=p.get_function(module=m,name='measure_isolated')
+        r=p.run(fn=f,args=[files,self.worker,{'artifact_sha256':build['artifact_sha256'],'large_compile':large_compile}])
         p.return_(key='evaluation',value=r)
         (stem.with_suffix('.request.json')).write_text(json.dumps(p.instructions,indent=2))
         # Wall-clock (epoch) client timestamps; the slot wait is otherwise invisible in traces.
@@ -296,24 +403,13 @@ class KcoralEvaluator:
         expected_hashes={**self.hashes,'kernel.py':hashlib.sha256(source.encode()).hexdigest()}
         if envelope.get('source_hashes') != expected_hashes:
             raise EvaluationInfrastructureError('Uploaded evaluator/source identity mismatch')
+        if envelope.get('artifact_sha256') != build['artifact_sha256']:
+            raise EvaluationInfrastructureError('Judge measured different libraries than we built')
         if envelope.get('device_uuid') != self.expected_device_uuid:
             raise EvaluationInfrastructureError('Service used an unexpected physical GPU')
         cpu = envelope.get('worker_cpu_seconds')
-        if envelope['exit_code'] in (-24, 152, -9, 137):
-            # SIGXCPU (soft limit) or SIGKILL (hard limit), directly or via bubblewrap.
-            # Neither can establish a kernel defect.
-            report = {'correct': False, 'eligible': False, 'numerically_correct': None,
-                      'failure_kind': 'gpu_worker_cpu_limit' if envelope['exit_code'] in (-24, 152) else 'gpu_worker_killed',
-                      'stage': 'gpu_worker', 'worker_step': envelope.get('worker_step'),
-                      'sha256': expected_hashes['kernel.py'], 'task_id': self.task_id,
-                      'reference_sha256': self.hashes[self.reference_name],
-                      'exit_code': envelope['exit_code'],
-                      'worker_cpu_seconds': cpu,
-                      # Direct reclaim during other tenants' memory spikes is charged as
-                      # system time; such kills are host pressure, not candidate work.
-                      'host_pressure_suspected': bool(cpu) and cpu.get('system', 0) > cpu.get('user', 0),
-                      'error': 'The isolated evaluation worker exhausted its CPU allowance before reporting a numerical verdict.',
-                      'next_step': 'Inspect the size of the emitted program. For large literal loop expansions, try a documented device loop and run evaluate again.'}
+        if envelope['exit_code'] in KILLED_EXIT_CODES:
+            report = self._killed(source, envelope['exit_code'], cpu, envelope.get('worker_step'))
         elif envelope['exit_code']:
             # CUDA can abort the fresh worker before it serializes its report.
             # These specific memory faults are actionable candidate feedback;
@@ -329,6 +425,26 @@ class KcoralEvaluator:
                       'next_step': 'Inspect pointer bounds and alignment of emitted memory instructions, including vectorized accesses and shared-memory row strides. CPU logical-access checks do not establish hardware vector alignment.'}
         else:
             report=json.loads(envelope['stdout'])
+        report = self._check_identity(report, source)
+        report['service_request_id']=result.request_id
+        report['service_instance_id']=health['instance_id']
+        report['isolation']=envelope['isolation']
+        report['trusted_source_hashes']=envelope.get('source_hashes',{})
+        report['device_uuid']=envelope.get('device_uuid')
+        report.setdefault('worker_cpu_seconds', cpu)
+        # Per step: exit code, user/system CPU and wall seconds; and the request's GPU lease.
+        report['worker_steps']={'prepare': prepare_step,
+                                'measure': {k: envelope.get(k) for k in ('exit_code', 'worker_cpu_seconds', 'wall_seconds')}}
+        report['worker_marks']=envelope.get('marks')
+        report['service_lease_ms']={'wait':getattr(result,'lease_wait_ms',None),'held':getattr(result,'lease_held_ms',None)}
+        for name,code in report.pop('generated_code',{}).items():
+            if name not in {'reference_cuda','candidate_cuda','reference_ptx','candidate_ptx'}:
+                raise EvaluationInfrastructureError('Unexpected code label')
+            stem.with_name(stem.name+'-'+name).with_suffix('.txt').write_text(code)
+        stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
+        return report
+
+    def _check_identity(self, report, source):
         if report.get('sha256') != hashlib.sha256(source.encode()).hexdigest():
             raise EvaluationInfrastructureError('Candidate/report hash mismatch')
         if report.get('reference_sha256') != self.hashes[self.reference_name] or report.get('task_id') != self.task_id:
@@ -338,19 +454,4 @@ class KcoralEvaluator:
         version=report.get('compiler_version')
         if version not in (None, '0.1.0') or (report.get('correct') and version != '0.1.0'):
             raise EvaluationInfrastructureError(f'Worker compiler changed: expected 0.1.0, got {version}')
-        report['service_request_id']=result.request_id
-        report['service_instance_id']=health['instance_id']
-        report['isolation']=envelope['isolation']
-        report['trusted_source_hashes']=envelope.get('source_hashes',{})
-        report['device_uuid']=envelope.get('device_uuid')
-        report.setdefault('worker_cpu_seconds', cpu)
-        # Per step: exit code, user/system CPU and wall seconds; and the request's GPU lease.
-        report['worker_steps']=envelope.get('steps')
-        report['worker_marks']=envelope.get('marks')
-        report['service_lease_ms']={'wait':getattr(result,'lease_wait_ms',None),'held':getattr(result,'lease_held_ms',None)}
-        for name,code in report.pop('generated_code',{}).items():
-            if name not in {'reference_cuda','candidate_cuda','reference_ptx','candidate_ptx'}:
-                raise EvaluationInfrastructureError('Unexpected code label')
-            stem.with_name(stem.name+'-'+name).with_suffix('.txt').write_text(code)
-        stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
         return report
