@@ -1,0 +1,299 @@
+"""Deferred validation in a user-authorized Slurm array.
+
+No builds run on login nodes. CPU validation retries preemption. GPU smoke
+stops on preemption so it cannot race the other experiment's allocation restart.
+"""
+import argparse
+import fcntl
+import json
+import re
+from pathlib import Path
+import shlex
+import subprocess
+import time
+
+REPO = Path(__file__).resolve().parents[3]
+
+
+def remote(command, **kwargs):
+    return subprocess.run(['ssh', '-o', 'IdentityAgent=none', 'ifm',
+                           'ssh ifm-l001 ' + shlex.quote(command)], **kwargs)
+
+
+
+def gpu_blocking_steps(step_text, verified_holders, node=None, *, capacity=None, required=1, node_lists=None):
+    blockers = []
+    reserved, known = 0, True
+    for line in step_text.splitlines():
+        if not line.startswith('StepId=') or not any(int(n) > 0 for n in
+                re.findall(r'gres/gpu(?::[^=, ]+)?=(\d+)', line)):
+            continue
+        step = line.split()[0].split('=', 1)[1]
+        if step in verified_holders:
+            continue
+        match = re.search(r'\bNodeList=([^ ]+)', line)
+        expanded = (node_lists or {}).get(match[1]) if match else None
+        if node and expanded and node not in expanded:
+            continue
+        # Exclude only an unambiguous reservation on different nodes. A
+        # compressed/unknown host list stays blocking rather than being guessed.
+        if (node and match and match[1] not in ('(null)', 'None')
+                and '[' not in match[1] and node not in match[1].split(',')):
+            continue
+        blockers.append(step)
+        tres = re.search(r'\bTRES=([^ ]+)', line)
+        if not match or (match[1] != node and expanded != [node]) or not tres:
+            known = False
+        else:
+            counts = re.findall(r'gres/gpu(?::[^=, ]+)?=(\d+)', tres[1])
+            if not counts:
+                known = False
+            reserved += sum(map(int, counts))
+    if capacity is not None and known and reserved + required <= capacity:
+        return []
+    return blockers
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--array', type=int, choices=(2394207, 3006977), default=3006977,
+                        help='Authorized array: 3006977 (PithSim, default) or 2394207 (bench lane)')
+    parser.add_argument('--queue-name', choices=('contexts',),
+                        help='Track replay of an existing capture in its original contexts queue')
+    parser.add_argument('--expected-allocation', help='Stop if this inspected allocation is replaced')
+    parser.add_argument('--mode', choices=('cpu', 'megatron', 'sglang', 'replay', 'contexts', 'contexts-replay', 'sglang-replay', 'sglang-prefix', 'sglang-decode', 'optimizer', 'startup', 'one-step', 'one-step-pithtrain'), default='cpu')
+    parser.add_argument('--generation', help='Cluster generation.json path for frozen replay')
+    parser.add_argument('--judge-preflight-status', help='CPU-only judge preflight exit-status.txt required before GPU reservation')
+    parser.add_argument('--context-result', help='Passed cluster broad-replay result.json for the one-step run')
+    parser.add_argument('--context-input', help='Existing cluster contexts.json for replay without regeneration')
+    parser.add_argument('--deterministic-inference', action='store_true', help='Use SGLang deterministic inference for diagnostic capture or prefill replay')
+    parser.add_argument('--diagnostic-compaction-trigger', type=float)
+    parser.add_argument('--diagnostic-token-budget', type=int)
+    parser.add_argument('--diagnostic-max-turns', type=int)
+    parser.add_argument('--initial-recovery', action='store_true', help='Optimizer-only initial checkpoint save and fresh-process restore, with zero updates')
+    parser.add_argument('--disable-radix-cache', action='store_true', help='Disable cached prefix reuse for a fresh diagnostic capture')
+    parser.add_argument('--capture-tp', type=int, default=1,
+        help='contexts: capture with this engine TP size on as many GPUs (the training recipe, rollout_recipe.py)')
+    parser.add_argument('--capture-cuda-graph', action='store_true',
+        help='contexts: capture with CUDA graphs (fast-v1 recipe)')
+    parser.add_argument('--allow-spare-gpus', action='store_true',
+        help='Allow unused capacity on the selected eight-GPU H200 node; still require assigned-device idleness')
+    parser.add_argument('--node', help='Restrict the request and reservation check to one allocated node')
+    parser.add_argument('--nodes', help='one-step-pithtrain: the two allocated nodes, trainer first, comma-separated')
+    parser.add_argument('--pithtrain-load', help='one-step-pithtrain: the step-0 DCP root (holding torch-dcp/)')
+    parser.add_argument('--verified-holder-step', action='append', default=[],
+                        help='Exact step ID independently verified to run only the allocation heartbeat')
+    args = parser.parse_args()
+    mode = args.mode
+    if args.queue_name and mode != 'contexts-replay':
+        parser.error('--queue-name requires contexts-replay')
+    if args.initial_recovery and mode != 'optimizer':
+        parser.error('--initial-recovery requires optimizer mode')
+    if args.disable_radix_cache and mode != 'contexts':
+        parser.error('--disable-radix-cache requires contexts; scoring probes already disable it')
+    if args.diagnostic_compaction_trigger is not None and (mode != 'contexts' or not 0 < args.diagnostic_compaction_trigger < 1):
+        parser.error('Diagnostic compaction trigger requires contexts and a fraction between zero and one')
+    if args.diagnostic_token_budget is not None and (mode != 'contexts' or args.diagnostic_token_budget <= 0):
+        parser.error('Diagnostic token budget requires contexts and a positive budget')
+    if args.diagnostic_max_turns is not None and (mode != 'contexts' or args.diagnostic_max_turns < 4):
+        parser.error('Diagnostic turn budget requires contexts and at least four turns')
+    if mode == 'replay' and not args.generation:
+        parser.error('--generation is required for replay')
+    if args.judge_preflight_status and mode not in ('one-step', 'one-step-pithtrain'):
+        parser.error('--judge-preflight-status requires one-step')
+    if mode in ('one-step', 'one-step-pithtrain') and not args.context_result:
+        parser.error('--context-result is required for one-step')
+    if mode == 'one-step-pithtrain' and (not args.pithtrain_load or not args.nodes or len(args.nodes.split(',')) != 2):
+        parser.error('one-step-pithtrain requires --pithtrain-load and --nodes trainer,engines')
+    if mode in ('contexts-replay', 'sglang-replay', 'sglang-prefix', 'sglang-decode') and not args.context_input:
+        parser.error('--context-input is required for context replay modes')
+    if args.deterministic_inference and mode not in ('contexts', 'sglang-replay', 'sglang-prefix', 'sglang-decode'):
+        parser.error('--deterministic-inference requires contexts or sglang-replay')
+    if (args.capture_tp != 1 or args.capture_cuda_graph) and mode != 'contexts':
+        parser.error('--capture-tp/--capture-cuda-graph require contexts')
+    if args.capture_tp not in (1, 2, 4, 8):
+        parser.error('--capture-tp must be 1, 2, 4 or 8')
+    if args.allow_spare_gpus and not args.node:
+        parser.error('--allow-spare-gpus requires an explicit allocated node')
+    queue_name = args.queue_name or mode
+    QUEUE = REPO / ('workspace/validation-queue' if mode == 'cpu' else f'workspace/{queue_name}-queue')
+    QUEUE.mkdir(parents=True, exist_ok=True)
+    with (QUEUE / 'launcher.lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        attempts = 0
+        run_id = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
+
+        def state(status, **fields):
+            temporary = QUEUE / 'status.tmp'
+            temporary.write_text(json.dumps({'status': status, 'array': args.array,
+                'attempts': attempts, 'node': args.node, 'allow_spare_gpus': args.allow_spare_gpus, 'updated_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                **fields}, indent=2) + '\n')
+            temporary.replace(QUEUE / 'status.json')
+
+        while True:
+            state('WAITING_FOR_ARRAY')
+            try:
+                query = remote(f"squeue -h -j {args.array} -t RUNNING -o '%A'",
+                               capture_output=True, text=True, timeout=45)
+            except subprocess.TimeoutExpired:
+                time.sleep(180)
+                continue
+            jobs = query.stdout.split()
+            if query.returncode:
+                time.sleep(180)
+                continue
+            if args.expected_allocation and args.expected_allocation not in jobs:
+                state('ALLOCATION_REVALIDATION_REQUIRED', expected_allocation=args.expected_allocation, running_allocations=jobs)
+                return
+            if not jobs:
+                time.sleep(180)
+                continue
+            allocation = args.expected_allocation or jobs[0]
+            if not allocation.isdigit():
+                state('FAILED', error='Unexpected allocation ID', output=query.stdout)
+                return
+            if args.judge_preflight_status:
+                readiness = remote('cat ' + shlex.quote(args.judge_preflight_status),
+                                   capture_output=True, text=True, timeout=45)
+                if readiness.returncode:
+                    state('WAITING_FOR_ENVIRONMENT', allocation=allocation,
+                          preflight=args.judge_preflight_status,
+                          launch_log=str(REPO / 'workspace/judge-readiness-retry.log'))
+                    time.sleep(180)
+                    continue
+                if readiness.stdout.strip() != 'exit_code=0':
+                    state('FAILED', allocation=allocation,
+                          exit_code=1, error='CPU-only B200 preflight failed; no training GPUs requested',
+                          launch_log=str(REPO / 'workspace/judge-readiness-retry.log'),
+                          preflight=args.judge_preflight_status, result=readiness.stdout.strip())
+                    return
+            if mode != 'cpu':
+                try:
+                    steps = remote('scontrol show step ' + allocation + ' -o',
+                                   capture_output=True, text=True, timeout=45)
+                except subprocess.TimeoutExpired:
+                    time.sleep(180)
+                    continue
+                if steps.returncode:
+                    time.sleep(180)
+                    continue
+                node_lists = {}
+                if args.node or args.nodes:
+                    compressed = set()
+                    for line in steps.stdout.splitlines():
+                        if not line.startswith('StepId=') or line.split()[0].split('=', 1)[1] in args.verified_holder_step:
+                            continue
+                        match = re.search(r'\bNodeList=([^ ]+)', line)
+                        if match and '[' in match[1]:
+                            compressed.add(match[1])
+                    for hosts in sorted(compressed):
+                        try:
+                            expanded = remote('scontrol show hostnames ' + shlex.quote(hosts),
+                                              capture_output=True, text=True, timeout=45)
+                        except subprocess.TimeoutExpired:
+                            continue
+                        if expanded.returncode == 0 and expanded.stdout.split():
+                            node_lists[hosts] = expanded.stdout.split()
+                if mode == 'one-step-pithtrain':
+                    # Both nodes must have all eight GPUs free of every step but the verified holder.
+                    blockers = {}
+                    for node in args.nodes.split(','):
+                        found = gpu_blocking_steps(steps.stdout, args.verified_holder_step, node,
+                            capacity=8, required=8, node_lists=node_lists)
+                        if found:
+                            blockers[node] = found
+                else:
+                    blockers = gpu_blocking_steps(steps.stdout, args.verified_holder_step, args.node,
+                        capacity=8 if args.allow_spare_gpus else None,
+                        required=8 if mode in ('one-step', 'startup') else 4 if mode == 'optimizer' else args.capture_tp,
+                        node_lists=node_lists)
+                if blockers:
+                    state('WAITING_FOR_GPU_STEPS', allocation=allocation, blocking_steps=blockers)
+                    time.sleep(180)
+                    continue
+            attempts += 1
+            log = QUEUE / f'attempt-{run_id}-{attempts:03d}-{allocation}.log'
+            command = (
+                f'srun --jobid={allocation} --partition=lowprio --overlap --exact '
+                '--nodes=1 --ntasks=1 --cpus-per-task=4 --cpu-bind=cores '
+                '--gres=none --mem=16G --time=90:00 '
+                '--job-name=pith-rl/tirx-runtime-validation '
+                'bash pith-rl/tirx-rl-integration/setup/tirx-b200/rl/queued_cpu_validation.sh')
+            if mode != 'cpu':
+                # The step check above and the device-use check in cluster_smoke
+                # are required: Slurm can share with an overlapping holder even
+                # when this request does not specify --overlap.
+                command = (
+                    f'env -u SLURM_OVERLAP srun --jobid={allocation} --partition=lowprio --exact '
+                    '--nodes=1 --ntasks=1 --cpus-per-task=4 --cpu-bind=cores '
+                    f'--gres=gpu:{args.capture_tp} --mem=128G --time=45:00 '
+                    f'--job-name=pith-rl/tirx-{queue_name}-smoke '
+                    'bash pith-rl/tirx-rl-integration/setup/tirx-b200/rl/cluster_smoke.sh'
+                    + (' --sglang' if mode == 'sglang' else
+                       ' --replay ' + shlex.quote(args.generation) if mode == 'replay' else
+                       ' --contexts' if mode == 'contexts' else
+                       ' --' + mode + ' ' + shlex.quote(args.context_input)
+                       if mode in ('contexts-replay', 'sglang-replay', 'sglang-prefix', 'sglang-decode') else ''))
+                if args.deterministic_inference:
+                    command = 'TIRX_DETERMINISTIC_INFERENCE=1 ' + command
+            if mode in ('one-step', 'startup', 'optimizer'):
+                # Node budget (128 CPUs, 1,612 GB): this step 32 CPUs / 1,100 GB leaves 96 CPUs and
+                # 512 GB for the rollout's sandbox steps (4 CPUs, 16 GB each): 24 at once.
+                memory_gib = 1000 if mode == 'startup' else 1100
+                if mode == 'optimizer' and not args.initial_recovery:
+                    memory_gib = 512
+                command = (
+                    f'env -u SLURM_OVERLAP srun --jobid={allocation} --partition=lowprio --exact '
+                    '--nodes=1 --ntasks=1 --cpus-per-task=32 --cpu-bind=cores '
+                    f'--gres=gpu:{4 if mode == "optimizer" else 8} --mem={memory_gib}G --time={120 if mode in ("startup", "optimizer") else 360}:00 '
+                    f'--job-name=pith-rl/tirx-{mode} '
+                    'bash pith-rl/tirx-rl-integration/setup/tirx-b200/rl/cluster_one_step.sh '
+                    + ('--startup-only' if mode == 'startup' else '--optimizer-only' if mode == 'optimizer' else shlex.quote(args.context_result)))
+            if mode == 'one-step-pithtrain':
+                command = (
+                    f'env -u SLURM_OVERLAP srun --jobid={allocation} --partition=lowprio --exact '
+                    '--nodes=2 --nodelist=' + shlex.quote(args.nodes) + ' --ntasks-per-node=1 '
+                    # Per node 32 CPUs / 1,200 GB: the trainer node keeps 96 CPUs and 412 GB for the
+                    # sandbox steps (4 CPUs, 16 GB each), about 24 at once.
+                    '--cpus-per-task=32 --cpu-bind=cores --gres=gpu:8 --mem=1200G --time=480:00 '
+                    '--job-name=pith-rl/tirx-one-step-pithtrain '
+                    'bash pith-rl/tirx-rl-pithtrain/setup/tirx-b200/rl/cluster_one_step_pithtrain.sh '
+                    + shlex.quote(args.context_result) + ' ' + shlex.quote(args.pithtrain_load))
+            if args.node:
+                command = command.replace('--nodes=1 ', '--nodes=1 --nodelist=' + shlex.quote(args.node) + ' ', 1)
+            if args.initial_recovery:
+                command = 'TIRX_INITIAL_RECOVERY=1 ' + command
+            if args.capture_tp != 1:
+                command = f'TIRX_CAPTURE_TP={args.capture_tp} ' + command
+            if args.capture_cuda_graph:
+                command = 'TIRX_CAPTURE_CUDA_GRAPH=1 ' + command
+            if args.disable_radix_cache:
+                command = 'TIRX_DISABLE_RADIX_CACHE=1 ' + command
+            if args.diagnostic_compaction_trigger is not None:
+                command = f'TIRX_DIAGNOSTIC_COMPACTION_TRIGGER={args.diagnostic_compaction_trigger} ' + command
+            if args.diagnostic_token_budget is not None:
+                command = f'TIRX_DIAGNOSTIC_TOKEN_BUDGET={args.diagnostic_token_budget} ' + command
+            if args.diagnostic_max_turns is not None:
+                command = f'TIRX_DIAGNOSTIC_MAX_TURNS={args.diagnostic_max_turns} ' + command
+            state('SUBMITTING_OR_RUNNING', allocation=allocation, launch_log=str(log))
+            with log.open('w') as stream:
+                result = remote(command, stdout=stream, stderr=subprocess.STDOUT)
+            if result.returncode == 0:
+                state('SUCCEEDED', allocation=allocation, launch_log=str(log))
+                return
+            detail = log.read_text(errors='replace')[-8000:]
+            if ('DUE TO PREEMPTION' in detail or 'Job is pending execution' in detail
+                    or 'Expired or invalid job' in detail):
+                if mode != 'cpu':
+                    state('INTERRUPTED', allocation=allocation, launch_log=str(log))
+                    return
+                state('WAITING_AFTER_PREEMPTION', allocation=allocation, launch_log=str(log))
+                time.sleep(180)
+                continue
+            state('FAILED', allocation=allocation, exit_code=result.returncode,
+                  launch_log=str(log), error=detail)
+            return
+
+
+if __name__ == '__main__':
+    main()

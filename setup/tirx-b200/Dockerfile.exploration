@@ -1,0 +1,15 @@
+FROM tirx-rollout:b200-check-runner
+COPY requirements-development.lock /opt/requirements-development.lock
+RUN pip install --no-cache-dir -r /opt/requirements-development.lock && pip check
+# Remove our task solution and legacy task examples from the visible filesystem.
+# Canonical public library examples remain available as an explicitly open-book KB.
+RUN rm -rf /opt/trusted /opt/tirx-docs/local /opt/tirx-docs/legacy /opt/static_checks.py /opt/check_and_dump.py /opt/reference-static-checks.json
+COPY wiki/references/manuals/ptx_isa.rst /opt/tirx-docs/tirx-wiki/references/manuals/ptx_isa.rst
+COPY kernel-reference /opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels
+COPY factory_contract.py zoo_reference.py checker_compat.py exploration_contract.py harness_check.py cpu_gate.py /opt/
+# Keep the executable GEMM reference identical to the archived public checkout.
+COPY zoo_reference.py /opt/venv/lib/python3.12/site-packages/tirx_kernels/gemm/fp16_bf16_gemm.py
+COPY EXPLORATION.md /opt/tirx-docs/EXPLORATION.md
+RUN chmod -R a+rX /opt/tirx-docs
+RUN python -c 'import hashlib, inspect; import tirx_kernels.gemm.fp16_bf16_gemm as public; from pathlib import Path; assert Path(inspect.getfile(public)).read_bytes() == Path("/opt/zoo_reference.py").read_bytes(); import torch; from tirx_kernels.gemm.fp16_bf16_gemm import make_kernel; assert torch.version.cuda is None; assert len(make_kernel("bf16", 1024, 1024, 1024).params) == 3' && pip freeze > /opt/development-freeze.txt
+ENV CARGO_HOME=/workspace/cargo

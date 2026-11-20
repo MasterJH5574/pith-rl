@@ -1,0 +1,5 @@
+# Overlay on an immutable task image; preserve its installed tools and task.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+COPY checker_compat.py harness_check.py cpu_gate.py /opt/
+COPY guide.md /opt/tirx-docs/EXPLORATION.md

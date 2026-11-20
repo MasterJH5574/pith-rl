@@ -1,0 +1,122 @@
+"""Manual integration probe requiring a Slurm CPU step and prepared rootfs.
+
+Uses fixed trusted commands only. Not a generic CI test: it exercises this
+cluster's namespace, seccomp, mount, and Slurm cgroup policies.
+"""
+import argparse
+import asyncio
+import base64
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import socket
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--enroot', default='/usr/bin/enroot')
+    parser.add_argument('--rootfs', required=True)
+    parser.add_argument('--output', required=True)
+    parser.add_argument('--adapter', action='store_true')
+    parser.add_argument('--cpus', type=int, default=2,
+                        help='Sandbox CPU count under test; the enclosing step must grant exactly this many')
+    args = parser.parse_args()
+    worker = Path(__file__).resolve().parents[3] / 'examples/tirx_agent/enroot_worker.py'
+    results = {}
+    with tempfile.TemporaryDirectory(prefix='tirx-enroot-worker-') as state:
+        (Path(state) / 'host-only-sentinel').write_text('must not be visible')
+        cmd = ['unshare', '--user', '--map-root-user', '--mount', '--pid', '--mount-proc', '--fork', '--kill-child',
+               sys.executable, str(worker), '--enroot', args.enroot,
+               '--rootfs', args.rootfs, '--state', state, '--memory', str(2 * 1024**3),
+               '--workspace-size', str(16 * 1024**2), '--timeout', '5', '--cpus', str(args.cpus)]
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        def rpc(method, **kwargs):
+            proc.stdin.write(json.dumps({'method': method, **kwargs}) + '\n')
+            proc.stdin.flush()
+            line = proc.stdout.readline()
+            if not line:
+                raise RuntimeError('Worker exited: ' + proc.stderr.read())
+            result = json.loads(line)
+            result['stdout'] = base64.b64decode(result['stdout']).decode(errors='replace')
+            return result
+        try:
+            ready = proc.stdout.readline()
+            if not ready:
+                raise RuntimeError('Worker startup failed: ' + proc.stderr.read())
+            results['startup'] = json.loads(ready)
+            cases = {
+                'create': "printf 'persistent kernel' > kernel.py",
+                'persist': "test \"$(cat kernel.py)\" = 'persistent kernel'",
+                'isolation': f"test ! -e {state}/host-only-sentinel && test ! -e /dev/nvidia0 && test ! -S /var/run/docker.sock",
+                'readonly': "! touch /usr/tirx-probe",
+                'capabilities': "python3 -c 'from pathlib import Path; s=dict(line.split(\":\",1) for line in Path(\"/proc/self/status\").read_text().splitlines() if \":\" in line); assert all(int(s[k].strip(),16)==0 for k in (\"CapEff\",\"CapPrm\",\"CapBnd\",\"CapAmb\")); assert s[\"NoNewPrivs\"].strip()==\"1\"'",
+                'network': "python3 -c 'import socket; assert socket.if_nameindex()==[(1,\"lo\")]'",
+                'remount': "! mount -o remount,rw /",
+                'nested_userns': "! unshare --user --map-root-user true",
+                'affinity': f"python3 -c 'import os; before=os.sched_getaffinity(0); assert len(before)<={args.cpus};\ntry: os.sched_setaffinity(0, range(128))\nexcept PermissionError: pass\nelse: raise AssertionError(\"affinity widened\")'",
+                'storage': "python3 -c 'import errno;\ntry:\n f=open(\"full\",\"wb\"); f.write(b\"x\"*(20*1024**2)); f.close()\nexcept OSError as e: assert e.errno==errno.ENOSPC\nelse: raise AssertionError(\"storage unbounded\")'",
+                'clear_storage': 'rm full',
+                'process_limit': "python3 -c 'import errno,resource,subprocess; resource.setrlimit(resource.RLIMIT_NPROC,(16,16)); children=[]; blocked=False\ntry:\n for i in range(24):\n  try: children.append(subprocess.Popen([\"sleep\",\"10\"]))\n  except OSError as e: assert e.errno==errno.EAGAIN; blocked=True; break\nfinally:\n for p in children: p.kill()\n for p in children: p.wait()\nassert blocked and 0<len(children)<16'",
+                'fresh_processes': "test \"$(find /proc -maxdepth 1 -name '[0-9]*' | wc -l)\" -lt 10",
+            }
+            for name, command in cases.items():
+                results[name] = rpc('run', command=command)
+                if results[name]['exit_code'] or results[name]['timed_out']:
+                    raise RuntimeError(f'{name} failed: {results[name]}')
+            results['artifact'] = rpc('artifact')
+            assert results['artifact']['stdout'] == 'persistent kernel'
+            results['timeout'] = rpc('run', command='setsid sleep 30 & wait')
+            assert results['timeout']['timed_out']
+            results['after_timeout'] = rpc('run', command='cat kernel.py')
+            assert results['after_timeout']['stdout'] == 'persistent kernel'
+            results['passed'] = True
+        finally:
+            if proc.poll() is None:
+                proc.stdin.write('{"method":"close"}\n')
+                proc.stdin.flush()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            results['worker_exit_code'] = proc.returncode
+            results['worker_stderr'] = proc.stderr.read()
+            Path(args.output).write_text(json.dumps(results, indent=2) + '\n')
+            proc.stdin.close()
+            proc.stdout.close()
+            proc.stderr.close()
+    print(json.dumps(results, indent=2))
+    if args.adapter:
+        sys.path.insert(0, str(worker.parents[2]))
+        from examples.tirx_agent.enroot_environment import EnrootEnvironment
+
+        async def validate_adapter():
+            # This is explicitly a test fixture, never a promoted TIRx runtime.
+            runtime = {'validated': True, 'runtime_id': 'probe-only', 'sandbox_cpus': args.cpus,
+                'enroot': args.enroot, 'python': sys.executable,
+                'state_directory': str(Path(args.output).resolve().parent / 'adapter-state'),
+                'tasks': {'gemm': {'source_image': 'probe-only', 'rootfs': args.rootfs,
+                                   'node': socket.gethostname()}}}
+            async with EnrootEnvironment('probe-only', task='gemm', runtime=runtime,
+                    memory='2g', workspace_size='16m', command_timeout=5) as env:
+                assert (await env.run('echo adapter > kernel.py'))['exit_code'] == 0
+                assert await env.artifact() == 'adapter\n'
+                assert (await env.run('setsid sleep 30 & wait'))['timed_out']
+                assert await env.artifact() == 'adapter\n'
+                snapshot = Path(args.output).with_suffix('.tar')
+                await env.snapshot(snapshot)
+                import tarfile
+                with tarfile.open(snapshot) as archive:
+                    assert archive.extractfile('./kernel.py').read() == b'adapter\n'
+            return {'passed': True, 'worker_exit_code': env.proc.returncode}
+        results['adapter'] = asyncio.run(validate_adapter())
+        Path(args.output).write_text(json.dumps(results, indent=2) + '\n')
+        print(json.dumps(results['adapter']))
+
+
+if __name__ == '__main__':
+    main()

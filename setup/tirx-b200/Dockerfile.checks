@@ -1,0 +1,8 @@
+FROM tirx-rollout:b200-v1
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh && sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain 1.97.1 && rm /tmp/rustup-init.sh
+ENV PATH=/opt/cargo/bin:$PATH
+RUN chmod -R a+rX /opt/cargo /opt/rustup
+COPY setup/tirx-b200/static_checks.py /opt/static_checks.py
+RUN python /opt/static_checks.py > /opt/reference-static-checks.json
+RUN chmod -R a+rX /opt/cargo /opt/rustup

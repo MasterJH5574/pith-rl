@@ -1,0 +1,3 @@
+# Add to the recorded local-model inference environment, not the GPU judge.
+xgrammar==0.2.8
+apache-tvm-ffi==0.1.11

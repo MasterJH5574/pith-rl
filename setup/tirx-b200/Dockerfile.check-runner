@@ -1,0 +1,2 @@
+FROM tirx-rollout:b200-checks
+COPY setup/tirx-b200/check_and_dump.py /opt/check_and_dump.py
