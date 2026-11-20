@@ -90,6 +90,14 @@ def main():
     # Like a sandbox (enroot_worker sets the same), whatever the site enroot.conf default is.
     environment = dict(os.environ, ENROOT_ROOTFS_WRITABLE='no')
     mounts = ['--mount', f'{workspace}:/workspace:none:bind,rw', '--mount', f'{temporary}:/tmp:none:bind,rw']
+    # enroot's start hooks rewrite .lock, /etc/passwd, /etc/group, /etc/localtime and
+    # /etc/apt/apt.conf.d/enroot before the rootfs turns read-only; the install step's start already
+    # did, and the v2 export plus compare_image_trees showed no such difference. Take the baseline
+    # after one no-op start, so later starts and the gate must change nothing at all.
+    warmup = subprocess.run(['enroot', 'start', '--root', *mounts, container, '/bin/true'],
+                            env=environment, capture_output=True, text=True, timeout=120)
+    if warmup.returncode:
+        raise RuntimeError(f'The build container did not start: {warmup.stderr[-2000:]}')
     before = listing(rootfs)
     probe = subprocess.run(['enroot', 'start', '--root', *mounts, container, '/bin/sh', '-c',
                             f'if touch {PROBE} 2>/dev/null; then rm -f {PROBE}; exit 1; fi'],
@@ -98,7 +106,7 @@ def main():
         raise RuntimeError(f'The prebuild rootfs is writable; refusing to run the gate: {probe.stderr[-2000:]}')
     changed = changes(before, listing(rootfs))
     if changed:
-        raise RuntimeError(f'Starting the read-only build container changed the rootfs: {changed[:20]}')
+        raise RuntimeError(f'A second start of the read-only build container changed the rootfs: {changed[:20]}')
     started = time.monotonic()
     completed = subprocess.run(
         ['enroot', 'start', '--root', *mounts,
