@@ -36,6 +36,11 @@ started=$(date -u +%FT%TZ)
 enroot start --root --rw \
   --mount "$REPO/setup/tirx-b200:/input:none:bind,ro,x-create=dir" \
   build /bin/bash /input/rl/install_sandbox_additions.sh
+# Bake the CPU gate's NumSim dependency builds into the image: the production gate command on the
+# reference control, in the read-only build rootfs under the exact sandbox environment. Generated
+# code is built for this node's CPU (target-cpu=native); the build record names the CPU model.
+"$REPO/workspace/runtime/controller-venv/bin/python" setup/tirx-b200/rl/prebuild_numsim_cache.py \
+  build "$ENROOT_DATA_PATH/build" "$work/prebuild" | tee "$work/numsim-prebuild.json"
 enroot export --output "$work/candidate.sqsh" build
 enroot remove --force build
 digest=$(sha256sum "$work/candidate.sqsh" | cut -d ' ' -f 1)
@@ -74,7 +79,9 @@ json.dump({'revision': '$revision', 'image': '$image', 'sha256': '$digest',
            'base_image': '$base_image', 'base_sha256': '$base_digest', 'base_executor': '$base_executor',
            'repo_commit': os.environ.get('TIRX_REPO_COMMIT'),  # the cluster copy is rsynced without .git
            'node': socket.gethostname(), 'step': '$SLURM_JOB_ID.$SLURM_STEP_ID', 'started': '$started',
-           'local_rootfs': '$rootfs', 'diff_passed': $status == 0}, open(sys.argv[1], 'w'), indent=2)
+           'local_rootfs': '$rootfs', 'diff_passed': $status == 0,
+           'image_bytes': os.path.getsize('$image'), 'base_image_bytes': os.path.getsize('$base_image'),
+           'numsim_prebuild': json.loads(open('$work/numsim-prebuild.json').read())}, open(sys.argv[1], 'w'), indent=2)
 PY
 echo "candidate $image sha256:$digest rootfs $rootfs diff_status $status"
 exit "$status"

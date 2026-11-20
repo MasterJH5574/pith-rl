@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import resource
 import selectors
+import shutil
 import stat
 import subprocess
 import sys
@@ -52,6 +53,211 @@ def become_sandbox_user(argv):
     Path('/proc/self/uid_map').write_text(f'{SANDBOX_UID} 0 1')
     Path('/proc/self/gid_map').write_text(f'{SANDBOX_UID} 0 1')
     os.execvp(argv[0], argv)
+
+
+# The NumSim native-build cache the harness uses under HOME=/workspace. The sandbox image carries a
+# prebuilt copy of its engine/pyo3 dependency builds (cargo-target/ and dependencies/; never
+# per-kernel artifacts) at /opt/tirx-numsim-build, made at image build time by running the gate
+# command below in this sandbox environment (build_sandbox_image.sh, prebuild_numsim_cache.py).
+BUILD_CACHE = Path('.cache/tirx-numsim/build')
+SEED_PARTS = ('cargo-target', 'dependencies')
+PREBUILT = Path('opt/tirx-numsim-build')
+# Stderr markers around the gate's registry copy and checker run (stdout carries only the checks).
+GATE_TIMING = 'tirx-gate-timing'
+GATE_COMMAND = (
+    f't() {{ echo "{GATE_TIMING} $1 $(date +%s.%N)" >&2; }}; t registry_copy_start; '
+    'mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && t registry_copy_done && '
+    't python_start && { python /opt/cpu_gate.py; s=$?; t python_done; exit $s; }')
+
+
+def sandbox_environment(task, cpus):
+    """The exact environment of every sandbox command; NumSim's build identity depends on it."""
+    # /run/tirx-loader is the worker's read-only CUDA stub directory; the image-build prebuild has
+    # no such mount, where the same (then missing) entry is ignored by the dynamic loader.
+    return ['PATH=/opt/venv/bin:/opt/cargo/bin:/usr/local/cuda/bin:/usr/local/bin:/usr/bin:/bin',
+            'HOME=/workspace', 'CARGO_HOME=/workspace/cargo', 'RUSTUP_HOME=/opt/rustup', f'TIRX_TASK={task}',
+            'CARGO_NET_OFFLINE=true',
+            f'OMP_NUM_THREADS={cpus}', f'OPENBLAS_NUM_THREADS={cpus}',
+            'TVM_FFI_CACHE_DIR=/tmp/tvm-ffi', 'TVM_CACHE_DIR=/tmp/tvm-cache', 'LD_LIBRARY_PATH=/run/tirx-loader',
+            'CUDA_VISIBLE_DEVICES=', 'NVIDIA_VISIBLE_DEVICES=void']
+
+
+def cpu_model():
+    for line in Path('/proc/cpuinfo').read_text().splitlines():
+        key, _, value = line.partition(':')
+        if key.strip() == 'model name':
+            return value.strip()
+    return ''
+
+
+def cpu_identity():
+    """Generated code uses target-cpu=native, which the harness keys only as the literal 'native'."""
+    flags = ''
+    for line in Path('/proc/cpuinfo').read_text().splitlines():
+        key, _, value = line.partition(':')
+        if key.strip() == 'flags':
+            flags = ' '.join(sorted(value.split()))
+            break
+    return hashlib.sha256(f'{cpu_model()}\n{flags}'.encode()).hexdigest()
+
+
+def _seed_path(relative):
+    path = Path(relative)
+    if (path.is_absolute() or not path.parts or path.parts[0] not in SEED_PARTS
+            or any(part in ('', '.', '..') for part in path.parts)):
+        raise ValueError(f'Unexpected seed path: {relative}')
+    return path
+
+
+def _copy_hashed(source, target):
+    """Copy without following a final symlink; return (sha256, size) of the bytes written."""
+    digest, size = hashlib.sha256(), 0
+    with open(os.open(source, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as reader, \
+            open(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as writer:
+        while chunk := reader.read(1 << 20):
+            digest.update(chunk)
+            size += len(chunk)
+            writer.write(chunk)
+    return digest.hexdigest(), size
+
+
+def export_build_cache(build, destination):
+    """Trusted image build only: copy a finished build cache's dependency builds with a manifest."""
+    build, destination = Path(build), Path(destination)
+    destination.mkdir(mode=0o755)
+    entries, total = [], 0
+    for part in SEED_PARTS:
+        if not (build / part).is_dir() or (build / part).is_symlink():
+            raise RuntimeError(f'NumSim build cache lacks {part}/')
+        for directory, dirnames, filenames in os.walk(build / part):
+            dirnames.sort()
+            names = sorted(dirnames) + sorted(filenames)
+            for source in ([build / part] if directory == str(build / part) else []) + [
+                    Path(directory) / name for name in names]:
+                relative = source.relative_to(build)
+                target = destination / relative
+                metadata = source.lstat()
+                entry = {'path': str(relative), 'mode': metadata.st_mode & 0o755,
+                         'mtime_ns': metadata.st_mtime_ns}
+                if source.is_symlink():
+                    link = os.readlink(source)
+                    if os.path.isabs(link) or not (source.parent / link).resolve().is_relative_to(build.resolve()):
+                        raise RuntimeError(f'NumSim build cache symlink leaves the cache: {relative}')
+                    entry.update(type='symlink', target=link)
+                    os.symlink(link, target)
+                elif source.is_dir():
+                    entry['type'] = 'dir'
+                    target.mkdir(mode=0o755)
+                elif source.is_file():
+                    digest, size = _copy_hashed(source, target)
+                    target.chmod(0o444)
+                    entry.update(type='file', size=size, sha256=digest)
+                    total += size
+                else:
+                    raise RuntimeError(f'Unsupported file in NumSim build cache: {relative}')
+                entries.append(entry)
+    manifest = {'format': 1, 'cpu': cpu_identity(), 'cpu_model': cpu_model(), 'bytes': total,
+                'entries': entries, 'dependency_keys': sorted(os.listdir(build / 'dependencies'))}
+    encoded = json.dumps(manifest, indent=1, sort_keys=True).encode()
+    (destination / 'manifest.json').write_bytes(encoded)
+    (destination / 'manifest.json').chmod(0o444)
+    return {'manifest_sha256': hashlib.sha256(encoded).hexdigest(), 'bytes': total, 'entries': len(entries),
+            'dependency_keys': manifest['dependency_keys'], 'cpu': manifest['cpu'],
+            'cpu_model': manifest['cpu_model']}
+
+
+def seed_build_cache(seed, expected_sha256, workspace):
+    """Copy a verified prebuilt cache into a fresh workspace; any mismatch leaves a cold workspace.
+
+    Files are hashed as they are written, so the bytes the sandbox sees are the bytes in the
+    manifest whose SHA-256 is pinned by the image's task provenance.
+    """
+    started = time.monotonic()
+    cache = Path(workspace) / '.cache'
+    try:
+        if cache.exists() or cache.is_symlink():
+            raise RuntimeError('Workspace is not fresh')
+        encoded = (Path(seed) / 'manifest.json').read_bytes()
+        if hashlib.sha256(encoded).hexdigest() != expected_sha256:
+            raise RuntimeError('Prebuilt manifest hash mismatch')
+        manifest = json.loads(encoded)
+        if manifest.get('format') != 1:
+            raise RuntimeError('Unknown prebuilt manifest format')
+        if manifest.get('cpu') != cpu_identity():
+            raise RuntimeError(f'Prebuilt for a different CPU ({manifest.get("cpu_model")}, '
+                               f'this node: {cpu_model()})')
+        build = Path(workspace) / BUILD_CACHE
+        build.mkdir(mode=0o700, parents=True)
+        for directory in (cache, build.parent, build):
+            directory.chmod(0o700)
+        times = []
+        for entry in manifest['entries']:
+            relative = _seed_path(entry['path'])
+            target = build / relative
+            if entry['type'] == 'dir':
+                target.mkdir(mode=0o700)
+            elif entry['type'] == 'symlink':
+                if os.path.isabs(entry['target']) or not os.path.normpath(
+                        relative.parent / entry['target']).startswith(relative.parts[0] + os.sep):
+                    raise RuntimeError(f'Prebuilt symlink leaves the cache: {relative}')
+                os.symlink(entry['target'], target)
+                continue
+            elif entry['type'] == 'file':
+                digest, size = _copy_hashed(Path(seed) / relative, target)
+                if digest != entry['sha256'] or size != entry['size']:
+                    raise RuntimeError(f'Prebuilt file hash mismatch: {relative}')
+            else:
+                raise RuntimeError(f'Unknown prebuilt entry type: {entry["type"]}')
+            os.chmod(target, ((entry['mode'] & 0o755) | 0o600) if entry['type'] == 'file' else 0o700)
+            times.append((target, entry['mtime_ns']))
+        # Cargo fingerprints compare mtimes; restore them (directories last, deepest first).
+        for target, mtime in sorted(times, key=lambda item: (item[0].is_dir(), -len(item[0].parts))):
+            os.utime(target, ns=(mtime, mtime))
+        return {'seeded': True, 'manifest_sha256': expected_sha256, 'bytes': manifest['bytes'],
+                'entries': len(manifest['entries']), 'seconds': round(time.monotonic() - started, 3)}
+    except Exception as error:
+        shutil.rmtree(cache, ignore_errors=True)
+        return {'seeded': False, 'reason': f'{type(error).__name__}: {error}',
+                'seconds': round(time.monotonic() - started, 3)}
+
+
+def seed_from_image(rootfs, workspace):
+    """The image's prebuilt cache, pinned by its /opt/task-provenance.json entry."""
+    seed = Path(rootfs) / PREBUILT
+    if not (seed / 'manifest.json').is_file():
+        return {'seeded': False, 'reason': 'This image has no prebuilt NumSim cache', 'seconds': 0}
+    try:
+        provenance = json.loads((Path(rootfs) / 'opt/task-provenance.json').read_text())
+        expected = provenance['/' + str(PREBUILT / 'manifest.json')]
+    except (OSError, ValueError, KeyError) as error:
+        return {'seeded': False, 'reason': f'Prebuilt manifest is not in task provenance: {error}', 'seconds': 0}
+    return seed_build_cache(seed, expected, workspace)
+
+
+def dependency_builds(workspace):
+    """Identity of each NumSim dependency build present (inode and mtime of its manifest)."""
+    root = Path(workspace) / BUILD_CACHE / 'dependencies'
+    if root.is_symlink() or not root.is_dir():
+        return {}
+    state = {}
+    for name in sorted(os.listdir(root))[:64]:
+        manifest = root / name / 'manifest.json'
+        if (root / name).is_symlink() or manifest.is_symlink():
+            state[name] = None
+            continue
+        try:
+            metadata = manifest.lstat()
+            state[name] = [metadata.st_ino, metadata.st_mtime_ns]
+        except OSError:
+            state[name] = None
+    return state
+
+
+def cache_outcome(seed, before, after):
+    """A hit means a verified prebuilt seed and no dependency build during the command."""
+    built = sorted(name for name in after if after[name] is None or before.get(name) != after[name])
+    return {'seeded': bool(seed and seed.get('seeded')),
+            'cache_hit': bool(seed and seed.get('seeded')) and not built, 'dependency_builds': built}
 
 
 def step_memory_limit():
@@ -246,7 +452,10 @@ def main():
     parser.add_argument('--timeout', type=int, default=600)
     parser.add_argument('--task', choices=('gemm', 'attention'), default='gemm')
     parser.add_argument('--loader', required=True, help='JSON {library name: path in the rootfs}')
+    # Validation only: leave the image's prebuilt NumSim cache unused (a cold build, as before).
+    parser.add_argument('--cold-numsim', action='store_true')
     args = parser.parse_args()
+    started = time.time()
     if not os.environ.get('SLURM_STEP_ID') or step_memory_limit() > args.memory:
         raise RuntimeError('Worker requires its own bounded CPU Slurm step')
     rootfs = Path(args.rootfs).resolve(strict=True)
@@ -262,6 +471,11 @@ def main():
     subprocess.run(['mount', '-t', 'tmpfs', '-o', f'size={args.workspace_size},mode=1777,nosuid,nodev',
                     'tmpfs', str(workspace)], check=True)
     os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:args.cpus])
+    # Trusted setup in the empty tmpfs, before any candidate request.
+    seed = ({'seeded': False, 'reason': 'disabled (--cold-numsim)', 'seconds': 0} if args.cold_numsim
+            else seed_from_image(rootfs, workspace))
+    print('numsim_prebuilt ' + json.dumps(seed), file=sys.stderr, flush=True)
+    builds = dependency_builds(workspace)
     system = state / 'system'
     (system / 'mounts.d').mkdir(parents=True)
     for directory in ('user', 'runtime', 'home'):
@@ -293,12 +507,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
     base = ['unshare', '--mount', '--pid', '--mount-proc', '--fork', '--kill-child',
         '--net', '--ipc', '--uts', args.enroot, 'start', '--root', '--rc', str(rc),
         '--mount', f'{entry}:/opt/tirx-exec.py:none:bind,ro,nosuid,nodev,x-create=file', rootfs.name,
-        '/usr/bin/env', '-i', 'PATH=/opt/venv/bin:/opt/cargo/bin:/usr/local/cuda/bin:/usr/local/bin:/usr/bin:/bin',
-        'HOME=/workspace', 'CARGO_HOME=/workspace/cargo', 'RUSTUP_HOME=/opt/rustup', f'TIRX_TASK={args.task}',
-        'CARGO_NET_OFFLINE=true',
-        f'OMP_NUM_THREADS={args.cpus}', f'OPENBLAS_NUM_THREADS={args.cpus}',
-        'TVM_FFI_CACHE_DIR=/tmp/tvm-ffi', 'TVM_CACHE_DIR=/tmp/tvm-cache', 'LD_LIBRARY_PATH=/run/tirx-loader',
-        'CUDA_VISIBLE_DEVICES=', 'NVIDIA_VISIBLE_DEVICES=void',
+        '/usr/bin/env', '-i', *sandbox_environment(args.task, args.cpus),
         '/usr/bin/python3', '/opt/tirx-exec.py', str(args.memory), str(args.workspace_size), str(args.timeout)]
     if args.task == 'attention':
         position = base.index(rootfs.name)
@@ -308,8 +517,9 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
     if startup['exit_code'] or startup['timed_out']:
         raise RuntimeError(f'Enroot startup failed: {startup}')
     print(json.dumps({'ready': True, 'memory_limit': step_memory_limit(),
-                      'cpus': sorted(os.sched_getaffinity(0))}), flush=True)
-    builds = 0
+                      'cpus': sorted(os.sched_getaffinity(0)), 'started': started,
+                      'numsim_prebuilt': seed}), flush=True)
+    judge_builds = 0
     try:
         while line := sys.stdin.buffer.readline(2_000_001):
             if len(line) > 2_000_000:
@@ -319,9 +529,9 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
             if method == 'close':
                 break
             if method == 'judge_prepare':
-                builds += 1
+                judge_builds += 1
                 result = judge_prepare(request, args=args, rootfs=rootfs, state=state, entry_script=entry,
-                                       environment=environment, count=builds)
+                                       environment=environment, count=judge_builds)
                 if result['exit_code'] or result['timed_out']:
                     health = execute(base + ['/bin/true'], timeout=15, limit=16000, env=environment)
                     if health['exit_code'] or health['timed_out']:
@@ -338,12 +548,17 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
                 argv = ['/bin/tar', '--exclude=./cargo', '--exclude=./.cache', '-C', '/workspace', '-cf', '-', '.']
                 limit = 64 * 1024**2
             elif method == 'cpu_gate':
-                argv = ['/bin/sh', '-c', 'mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && python /opt/cpu_gate.py']
+                argv = ['/bin/sh', '-c', GATE_COMMAND]
                 limit = 1_000_000
             else:
                 raise ValueError('Unknown RPC method')
             result = execute(base + argv, timeout=args.timeout, limit=limit, env=environment,
                              input_bytes=request.get('source', '').encode())
+            if method in ('run', 'cpu_gate'):
+                after = dependency_builds(workspace)
+                result['numsim_cache'] = cache_outcome(seed, builds, after)
+                builds = after
+                print(f'numsim_cache {method} ' + json.dumps(result['numsim_cache']), file=sys.stderr, flush=True)
             if result['exit_code'] or result['timed_out']:
                 health = execute(base + ['/bin/true'], timeout=15, limit=16000, env=environment)
                 if health['exit_code'] or health['timed_out']:

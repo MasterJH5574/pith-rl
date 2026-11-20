@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import time
 
 from .environment import SandboxInfrastructureError
 
@@ -47,11 +48,15 @@ class EnrootEnvironment:
         if self.log_dir:
             self.log_dir.mkdir(parents=True, exist_ok=True)
         self.command_count = 0
+        # Wall-clock marks (time.time()) for timing logs; never part of any report.
+        self.timing = {}
+        self.ready = None
         self.proc = None
         self.state = None
         self.stderr_file = None
 
     async def __aenter__(self):
+        self.timing['sandbox_enter_start'] = time.time()
         allocation = os.environ.get('SLURM_JOB_ID')
         if not allocation:
             raise SandboxInfrastructureError('Enroot requires the authorized Slurm allocation')
@@ -72,6 +77,10 @@ class EnrootEnvironment:
                '--memory', str(self.memory), '--workspace-size', str(self.workspace_size),
                '--timeout', str(self.timeout), '--task', self.task, '--cpus', str(self.cpus),
                '--loader', json.dumps(TOOL_LOADER)]
+        # The worker seeds every workspace with the image's prebuilt NumSim cache; a validation
+        # runtime may set numsim_prebuilt: false to compare against cold builds.
+        if self.runtime.get('numsim_prebuilt', True) is False:
+            cmd.append('--cold-numsim')
         if self.prepared.get('node'):
             cmd.insert(cmd.index('unshare'), '--nodelist=' + self.prepared['node'])
         # Reserve distinct CPUs: overlapping workers otherwise compete with each
@@ -87,6 +96,10 @@ class EnrootEnvironment:
             ready = await self._read(1800)
             if not ready.get('ready'):
                 raise SandboxInfrastructureError(f'Enroot worker did not become ready: {ready}')
+            self.ready = ready
+            self.timing['ready'] = time.time()
+            if 'started' in ready:
+                self.timing['worker_started'] = ready['started']
             return self
         except BaseException:
             await self.__aexit__(None, None, None)
@@ -108,7 +121,9 @@ class EnrootEnvironment:
         try:
             self.proc.stdin.write((json.dumps({'method': method, **kwargs}) + '\n').encode())
             await self.proc.stdin.drain()
+            self.timing['request_sent'] = time.time()
             result = await self._read(self.timeout + 30)
+            self.timing['result_received'] = time.time()
         except (BrokenPipeError, ConnectionResetError) as error:
             raise SandboxInfrastructureError('Enroot worker disconnected') from error
         if result.get('infrastructure_error'):

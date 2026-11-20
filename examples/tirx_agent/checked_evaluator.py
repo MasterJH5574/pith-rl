@@ -2,12 +2,44 @@
 import asyncio
 import hashlib
 import json
+import re
 import subprocess
+import sys
+import time
 from .kcoral_evaluator import KcoralEvaluator
 from .performance_reward import INVALID
 from .environment import SandboxInfrastructureError, make_environment, sandbox_runtime
 
 CPU_GATE_SECONDS = 600
+# Stderr marks the Enroot worker's gate command prints (enroot_worker.GATE_COMMAND).
+GATE_TIMING_LINE = re.compile(r'tirx-gate-timing (registry_copy_start|registry_copy_done|python_start|python_done) '
+                              r'(\d+(?:\.\d+)?)')
+GATE_DURATIONS = {'slurm_step_wait': ('sandbox_enter_start', 'worker_started'),
+                  'worker_startup': ('worker_started', 'ready'),
+                  'registry_copy': ('registry_copy_start', 'registry_copy_done'),
+                  'checks': ('python_start', 'python_done'),
+                  'gate_request': ('request_sent', 'result_received'),
+                  'sandbox_exit': ('result_received', 'exit_done'),
+                  'total': ('call_start', 'exit_done')}
+
+
+def split_gate_timing(stderr):
+    """Remove the gate command's own timing marks, so reports see the checker's stderr unchanged.
+
+    Only the first start/copy/python-start marks and the last python-done mark are taken; anything
+    else, including look-alike lines printed by the checked program, stays in stderr.
+    """
+    lines = stderr.splitlines(keepends=True)
+    marks, taken = {}, set()
+    for name in ('registry_copy_start', 'registry_copy_done', 'python_start', 'python_done'):
+        order = reversed(range(len(lines))) if name == 'python_done' else range(len(lines))
+        for index in order:
+            match = GATE_TIMING_LINE.fullmatch(lines[index].rstrip('\n'))
+            if index not in taken and match and match[1] == name:
+                marks[name] = float(match[2])
+                taken.add(index)
+                break
+    return ''.join(line for index, line in enumerate(lines) if index not in taken), marks
 
 
 def _out_of_memory(result):
@@ -121,6 +153,7 @@ class CheckedEvaluator:
 
     async def _run_cpu_gate(self, source, stem):
         """One trusted CPU preflight in a fresh sandbox; a timeout is returned as exit 124."""
+        timing, env, checked = {'call_start': time.time()}, None, None
         argv = ['docker', 'run', '--rm', '-i', '--runtime=runc', '--network=none',
                 '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges',
                 '--user=65534:65534', '--memory=16g', '--cpus=4', '--pids-limit=256',
@@ -129,20 +162,52 @@ class CheckedEvaluator:
                 '--tmpfs', '/tmp:rw,exec,size=2g,mode=1777', '--entrypoint', '/bin/sh',
                 self.image, '-c', f'mkdir /workspace/cargo; cp -r /opt/cargo/registry /workspace/cargo/; timeout -k 2 {CPU_GATE_SECONDS} python /opt/cpu_gate.py']
         try:
-            if self.execution_runtime['backend'] == 'enroot':
-                async with make_environment(self.image, task=self.task, runtime=self.execution_runtime,
-                        log_dir=stem.with_suffix('.sandbox'), memory='16g', workspace_size='2g',
-                        command_timeout=CPU_GATE_SECONDS) as env:
-                    checked = await env.request('cpu_gate', source=source)
-                if checked['truncated']:
-                    raise SandboxInfrastructureError('CPU checker output exceeded the capture limit')
-                result = subprocess.CompletedProcess([], 124 if checked['timed_out'] else checked['exit_code'],
-                    checked['stdout'].decode(errors='replace'), checked['stderr'])
-            else:
-                result = await asyncio.to_thread(subprocess.run, argv, input=source, text=True,
-                                                 capture_output=True, timeout=CPU_GATE_SECONDS + 20)
-        except subprocess.TimeoutExpired:
-            result = subprocess.CompletedProcess(argv, 124, '', 'CPU analysis timed out')
+            try:
+                if self.execution_runtime['backend'] == 'enroot':
+                    env = make_environment(self.image, task=self.task, runtime=self.execution_runtime,
+                            log_dir=stem.with_suffix('.sandbox'), memory='16g', workspace_size='2g',
+                            command_timeout=CPU_GATE_SECONDS)
+                    async with env:
+                        checked = await env.request('cpu_gate', source=source)
+                    timing['exit_done'] = time.time()
+                    if checked['truncated']:
+                        raise SandboxInfrastructureError('CPU checker output exceeded the capture limit')
+                    stderr, marks = split_gate_timing(checked['stderr'])
+                    timing.update(marks)
+                    result = subprocess.CompletedProcess([], 124 if checked['timed_out'] else checked['exit_code'],
+                        checked['stdout'].decode(errors='replace'), stderr)
+                    raw_stderr = checked['stderr']
+                else:
+                    result = await asyncio.to_thread(subprocess.run, argv, input=source, text=True,
+                                                     capture_output=True, timeout=CPU_GATE_SECONDS + 20)
+                    raw_stderr = result.stderr
+            except subprocess.TimeoutExpired:
+                result = subprocess.CompletedProcess(argv, 124, '', 'CPU analysis timed out')
+                raw_stderr = result.stderr
+        finally:
+            self._write_gate_timing(stem, timing, env, checked)
         stem.with_suffix('.stdout').write_text(result.stdout)
-        stem.with_suffix('.stderr').write_text(result.stderr)
+        stem.with_suffix('.stderr').write_text(raw_stderr)
         return result
+
+    @staticmethod
+    def _write_gate_timing(stem, timing, env, checked):
+        """Diagnostics only: wall-clock marks and the NumSim cache outcome, never in the report."""
+        timing.setdefault('exit_done', time.time())
+        marks = getattr(env, 'timing', None)
+        record = {**(marks if isinstance(marks, dict) else {}), **timing}
+        ready = getattr(env, 'ready', None)
+        if isinstance(ready, dict) and 'numsim_prebuilt' in ready:
+            record['numsim_prebuilt'] = ready['numsim_prebuilt']
+        if isinstance(checked, dict) and 'numsim_cache' in checked:
+            record['numsim_cache'] = checked['numsim_cache']
+        record['durations'] = {name: round(record[end] - record[start], 3)
+                               for name, (start, end) in GATE_DURATIONS.items()
+                               if isinstance(record.get(start), (int, float)) and isinstance(record.get(end), (int, float))}
+        stem.with_suffix('.timing.json').write_text(json.dumps(record, indent=2))
+        if 'numsim_cache' in record or 'numsim_prebuilt' in record:
+            # stderr only: stdout is not used, and the checks' stdout is the gate's result.
+            print(f'tirx-gate-cache {stem.name} ' + json.dumps(
+                {'cache_hit': record.get('numsim_cache', {}).get('cache_hit', False),
+                 'prebuilt': record.get('numsim_prebuilt'), 'gate': record.get('numsim_cache'),
+                 'durations': record['durations']}), file=sys.stderr, flush=True)

@@ -127,6 +127,32 @@ startup-probe failure raises `SandboxInfrastructureError`; it does not become a
 negative reward. The existing Docker backend remains the default for old runs;
 there is no unrestricted host-shell fallback.
 
+### Prebuilt NumSim cache (sandbox image v3)
+
+A sandbox's first synccheck/racecheck used to build the NumSim engine from
+scratch, twice (`analysis-core`, then `analysis`). That cost about 185 s of
+every CPU gate, and the same for the model's own checker calls.
+`build_sandbox_image.sh` now runs `prebuild_numsim_cache.py` on the build
+container after the additions are installed. That step runs the production gate
+command (`enroot_worker.GATE_COMMAND`) on `controls/gemm.py`, with a read-only
+rootfs and the exact sandbox environment (`enroot_worker.sandbox_environment`).
+It stores `cargo-target/` and `dependencies/` at `/opt/tirx-numsim-build`, with
+a manifest of file hashes, the CPU identity and the CPU model. The manifest is
+pinned in `/opt/task-provenance.json`, and `/opt/sandbox-additions.json`
+records the build node and size.
+
+At startup, before the ready line, every worker (gate and episode) copies that
+cache into its empty tmpfs at `/workspace/.cache/tirx-numsim/build`. The copy
+goes ahead only if the manifest hash matches its provenance entry and the CPU
+identity matches. The worker hashes every file as it writes it. On any mismatch
+(for example, a node with a different CPU from the build node), it removes the
+copy and the sandbox builds cold, as before. Each `run` and `cpu_gate` result
+carries `numsim_cache.cache_hit`, which is false when a dependency build was new
+or replaced. The gate also writes `preflight-NNN.timing.json` and a
+`tirx-gate-cache` stderr line. An executor with `"numsim_prebuilt": false`
+passes `--cold-numsim`; only validation uses it.
+`validate_numsim_prebuilt.sh <candidate>` compares cold and prebuilt checks.
+
 ## Verified here
 
 `validate_enroot_worker.py` ran fixed trusted commands in CPU-only Slurm steps.

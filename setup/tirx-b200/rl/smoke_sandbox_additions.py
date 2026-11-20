@@ -33,6 +33,11 @@ def checks(record, spec):
     yield 'no-real-driver', ("test ! -e /usr/local/cuda/compat && "
                              "! python -c \"import ctypes; ctypes.CDLL('libcuda.so.1')\" 2>/dev/null && "
                              "test -z \"$(find / -xdev -name 'libcuda.so*' ! -path '*/stubs/*' 2>/dev/null)\"")
+    if 'numsim_prebuild' in record:
+        # The worker copied the image's NumSim dependency builds into this fresh workspace.
+        keys = ' '.join(record['numsim_prebuild']['dependency_keys'])
+        yield 'numsim-prebuilt', (f'for k in {keys}; do test -f /workspace/.cache/tirx-numsim/build/dependencies/$k/manifest.json '
+                                  '|| exit 1; done && test -f /opt/tirx-numsim-build/manifest.json')
     yield 'stub-link', ("cd /tmp && printf '#include <cuda.h>\\nint main(){return cuInit(0)==CUDA_SUCCESS;}\\n' > s.cu && "
                         "nvcc -arch=sm_100a s.cu -o s -L/usr/local/cuda/lib64/stubs -lcuda && "
                         "nvcc -arch=sm_100a -cubin -o s.cubin s.cu && cuobjdump -sass s.cubin > /dev/null")

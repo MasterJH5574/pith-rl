@@ -102,6 +102,8 @@ def main():
         else:
             reference_roots.append(str(destination))
     owned = owned_files(candidate, package_diff['added'])
+    # The NumSim dependency builds baked in by prebuild_numsim_cache.py (pinned by task provenance).
+    prebuilt = [p.lstrip('/') for p in [record.get('numsim_prebuild', {}).get('path')] if p]
 
     old, new = scan(base), scan(candidate)
     under = lambda path, roots: any(path == r or path.startswith(r.rstrip('/') + '/') for r in roots)
@@ -111,6 +113,8 @@ def main():
             return 'removed-driver'
         if change != 'removed' and under(path, reference_roots):
             return 'references'
+        if change == 'added' and under(path, prebuilt):
+            return 'numsim-prebuild'
         if change != 'removed' and path in owned:
             return 'new-packages'
         if path in RECORDS:
