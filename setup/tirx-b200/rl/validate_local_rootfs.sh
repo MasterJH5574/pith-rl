@@ -2,7 +2,8 @@
 # CPU-only re-validation of the sandbox on this node's local extraction of the validated image
 # (localize_rootfs.py): the same isolation, cold-checker concurrency and nine CPU controls that
 # validate_worker_scheduling.sh runs on the shared extraction, at the validated sandbox_cpus. The
-# validated executor is not changed: run launchers localize per run. Evidence goes to
+# validated executor is not changed: run launchers localize per run. TIRX_VALIDATED_EXECUTOR selects a
+# candidate executor instead of the live one. Evidence goes to
 # workspace/worker-scheduling/local-rootfs-<job>.<step>.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
@@ -14,7 +15,8 @@ exec > >(tee "$output/console.log") 2>&1
 publish() { mkdir -p "$final" && cp -r "$output/." "$final/"; }
 trap 'code=$?; printf "exit_code=%s\n" "$code" > "$output/exit-status.txt"; publish || true' EXIT
 python="$PWD/workspace/runtime/controller-venv/bin/python"
-validated=workspace/runtime/tirx-enroot/validated/executor.json
+validated=${TIRX_VALIDATED_EXECUTOR:-workspace/runtime/tirx-enroot/validated/executor.json}
+export TIRX_VALIDATED_EXECUTOR=$validated
 cpus=$("$python" -c "import json; print(json.load(open('$validated')).get('sandbox_cpus', 2))")
 export TIRX_VALIDATION_SANDBOX_CPUS=$cpus
 rootfs=$("$python" - "$validated" <<'PY'

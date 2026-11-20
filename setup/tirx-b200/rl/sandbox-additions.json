@@ -1,0 +1,63 @@
+{
+  "revision": "v2",
+  "apt": {
+    "snapshot": "20261116T193000Z",
+    "snapshot_url": "https://snapshot.ubuntu.com/ubuntu",
+    "release_dates": {
+      "noble": "Thu, 25 Apr 2024 15:10:33 UTC",
+      "noble-updates": "Mon, 16 Nov 2026 17:31:46 UTC",
+      "noble-backports": "Sun, 15 Nov 2026 21:26:59 UTC",
+      "noble-security": "Mon, 16 Nov 2026 16:09:48 UTC"
+    },
+    "packages": ["time", "xxd", "bsdextrautils", "file", "jq", "tree", "bc", "less", "unzip"],
+    "commands": {
+      "time": "/usr/bin/time -f %e true",
+      "xxd": "printf AB | xxd",
+      "hexdump": "printf AB | hexdump -C",
+      "file": "file /usr/bin/python3.12",
+      "jq": "echo '{\"a\":1}' | jq -e .a",
+      "tree": "tree -L 1 /opt/tirx-docs",
+      "bc": "echo '2^10' | bc",
+      "less": "less --version",
+      "unzip": "unzip -v"
+    }
+  },
+  "removed": ["/usr/local/cuda-13.2/compat"],
+  "references": {
+    "file_cap_bytes": 1048576,
+    "suffixes": [".md", ".rst", ".txt", ".h", ".hpp", ".cuh", ".cu", ".cpp", ".cc", ".c", ".inl", ".py", ".toml", ".cfg"],
+    "manuals": ["cuda_programming_guide"],
+    "repositories": {
+      "tirx-kernels": {
+        "commit": "5a2ea35c9db896c1b532da7ed7b1d323b8e2bc51",
+        "note": "v0.1.3, the installed tirx-kernels release; adds the root files beside the installed package copy",
+        "paths": ["/README.md", "/LICENSE"]
+      },
+      "cutlass": {
+        "commit": "af951046cd9cac9301d8e3e90863fd8d7edc9fa9",
+        "paths": ["/README.md", "/LICENSE.txt", "/include/", "/examples/", "/media/docs/"]
+      },
+      "deep-gemm": {
+        "commit": "5081f8513af57e61696de4f4f04b0e707ffb503e",
+        "paths": ["/*"]
+      },
+      "flash-attention": {
+        "commit": "dbabcc788590e793eee11566d7253906187e612e",
+        "paths": ["/README.md", "/LICENSE", "/csrc/", "/hopper/", "/flash_attn/"]
+      },
+      "flashinfer": {
+        "commit": "7eae60fb4f9ee437df67ba9891f7b6691a12fee0",
+        "paths": ["/README.md", "/LICENSE", "/include/", "/docs/", "/flashinfer/*.py", "/flashinfer/attention/",
+                  "/csrc/*.cu", "/csrc/*.cuh", "/csrc/*.h", "/csrc/*.cpp"]
+      },
+      "flash-linear-attention": {
+        "commit": "42c22207f6767e7cf5e46e89be70fd0d9040776d",
+        "paths": ["/README.md", "/LICENSE", "/fla/"]
+      },
+      "flashkda": {
+        "commit": "b8a96a6db49e785ba0ee103e9d87d2588ffcc4f2",
+        "paths": ["/*"]
+      }
+    }
+  }
+}

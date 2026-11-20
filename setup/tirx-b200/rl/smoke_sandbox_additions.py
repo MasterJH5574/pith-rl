@@ -1,0 +1,64 @@
+"""CPU-only smoke of a sandbox image revision's additions through the actual isolated Enroot worker.
+
+Runs, as an agent would, every added tool, reads every added reference, and confirms that the real
+CUDA driver is gone while the stub still links. usage (inside a CPU Slurm step on the executor's
+node): smoke_sandbox_additions.py EXECUTOR_JSON OUTPUT_DIR
+"""
+import asyncio
+import json
+from pathlib import Path
+import sys
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO))
+from examples.tirx_agent.enroot_environment import EnrootEnvironment
+
+WIKI = '/opt/tirx-docs/tirx-wiki/references'
+
+
+def checks(record, spec):
+    yield 'time-keyword', 'time true'  # sh has no time keyword; this needs /usr/bin/time
+    for name, command in spec['apt']['commands'].items():
+        yield 'tool-' + name, command
+    yield 'manual-cuda-guide', f"rg -c 'cudaLaunchKernelEx|Thread Block Clusters' {WIKI}/manuals/cuda_programming_guide.rst"
+    yield 'tirx-kernels-readme', f'head -n 5 {WIKI}/repos/tirx-kernels/README.md && test -d {WIKI}/repos/tirx-kernels/tirx_kernels'
+    for name, entry in record['repositories'].items():
+        if name != 'tirx-kernels':
+            yield 'repo-' + name, (f"grep -q {entry['commit']} {entry['destination']}/SNAPSHOT.md && "
+                                   f"test $(find {entry['destination']} -type f | wc -l) -eq {entry['files'] + 1}")
+    yield 'cute-headers', f'test -n "$(rg -l tcgen05 {WIKI}/repos/cutlass/include/cute)"'
+    yield 'provenance', ("python -c \"import hashlib, json; d=json.load(open('/opt/task-provenance.json')); "
+                         "bad=[p for p, h in d.items() if hashlib.sha256(open(p, 'rb').read()).hexdigest() != h]; "
+                         "assert not bad, bad; print(len(d), 'provenance files verified')\"")
+    yield 'no-real-driver', ("test ! -e /usr/local/cuda/compat && "
+                             "! python -c \"import ctypes; ctypes.CDLL('libcuda.so.1')\" 2>/dev/null && "
+                             "test -z \"$(find / -xdev -name 'libcuda.so*' ! -path '*/stubs/*' 2>/dev/null)\"")
+    yield 'stub-link', ("cd /tmp && printf '#include <cuda.h>\\nint main(){return cuInit(0)==CUDA_SUCCESS;}\\n' > s.cu && "
+                        "nvcc -arch=sm_100a s.cu -o s -L/usr/local/cuda/lib64/stubs -lcuda && "
+                        "nvcc -arch=sm_100a -cubin -o s.cubin s.cu && cuobjdump -sass s.cubin > /dev/null")
+
+
+async def main():
+    executor, output = json.loads(Path(sys.argv[1]).read_text()), Path(sys.argv[2]).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    spec = json.loads((Path(__file__).with_name('sandbox-additions.json')).read_text())
+    rootfs = Path(executor['tasks']['gemm']['rootfs'])
+    record = json.loads((rootfs / 'opt/sandbox-additions.json').read_text())
+    executor['state_directory'] = str(output / 'workers')
+    results, passed = {}, True
+    for task in ('gemm', 'attention'):
+        async with EnrootEnvironment(executor['tasks'][task]['source_image'], task=task, runtime=executor,
+                                     log_dir=output / task, memory='8g', workspace_size='2g',
+                                     command_timeout=300) as env:
+            for name, command in (checks(record, spec) if task == 'gemm' else [('startup', 'true')]):
+                result = await env.run(command)
+                ok = result['exit_code'] == 0 and not result['timed_out']
+                passed &= ok
+                results[f'{task}/{name}'] = {'command': command, 'passed': ok, **result}
+                print(f'{task}/{name}:', 'ok' if ok else f"FAILED {result}", flush=True)
+    (output / 'smoke.json').write_text(json.dumps({'passed': passed, 'results': results}, indent=2) + '\n')
+    assert passed, 'smoke checks failed'
+
+
+if __name__ == '__main__':
+    asyncio.run(main())

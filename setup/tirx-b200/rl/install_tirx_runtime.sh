@@ -66,3 +66,5 @@ nvcc --version > /opt/cuda-toolchain.txt
 sha256sum /usr/local/cuda/bin/nvcc >> /opt/cuda-toolchain.txt
 rm /tmp/tirx-toolchain-probe.cu /tmp/tirx-toolchain-probe.ptx
 python /input/rl/finalize_tirx_runtime.py
+# Sandbox revision on top (sandbox-additions.json): agent tools, no real driver, pinned references.
+bash /input/rl/install_sandbox_additions.sh
