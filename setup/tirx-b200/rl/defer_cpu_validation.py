@@ -66,16 +66,10 @@ def main():
     parser.add_argument('--judge-preflight-status', help='CPU-only judge preflight exit-status.txt required before GPU reservation')
     parser.add_argument('--context-result', help='Passed cluster broad-replay result.json for the one-step run')
     parser.add_argument('--context-input', help='Existing cluster contexts.json for replay without regeneration')
-    parser.add_argument('--deterministic-inference', action='store_true', help='Use SGLang deterministic inference for diagnostic capture or prefill replay')
     parser.add_argument('--diagnostic-compaction-trigger', type=float)
     parser.add_argument('--diagnostic-token-budget', type=int)
     parser.add_argument('--diagnostic-max-turns', type=int)
     parser.add_argument('--initial-recovery', action='store_true', help='Optimizer-only initial checkpoint save and fresh-process restore, with zero updates')
-    parser.add_argument('--disable-radix-cache', action='store_true', help='Disable cached prefix reuse for a fresh diagnostic capture')
-    parser.add_argument('--capture-tp', type=int, default=1,
-        help='contexts: capture with this engine TP size on as many GPUs (the training recipe, rollout_recipe.py)')
-    parser.add_argument('--capture-cuda-graph', action='store_true',
-        help='contexts: capture with CUDA graphs (fast-v1 recipe)')
     parser.add_argument('--allow-spare-gpus', action='store_true',
         help='Allow unused capacity on the selected eight-GPU H200 node; still require assigned-device idleness')
     parser.add_argument('--node', help='Restrict the request and reservation check to one allocated node')
@@ -89,8 +83,6 @@ def main():
         parser.error('--queue-name requires contexts-replay')
     if args.initial_recovery and mode != 'optimizer':
         parser.error('--initial-recovery requires optimizer mode')
-    if args.disable_radix_cache and mode != 'contexts':
-        parser.error('--disable-radix-cache requires contexts; scoring probes already disable it')
     if args.diagnostic_compaction_trigger is not None and (mode != 'contexts' or not 0 < args.diagnostic_compaction_trigger < 1):
         parser.error('Diagnostic compaction trigger requires contexts and a fraction between zero and one')
     if args.diagnostic_token_budget is not None and (mode != 'contexts' or args.diagnostic_token_budget <= 0):
@@ -107,12 +99,6 @@ def main():
         parser.error('one-step-pithtrain requires --pithtrain-load and --nodes trainer,engines')
     if mode in ('contexts-replay', 'sglang-replay', 'sglang-prefix', 'sglang-decode') and not args.context_input:
         parser.error('--context-input is required for context replay modes')
-    if args.deterministic_inference and mode not in ('contexts', 'sglang-replay', 'sglang-prefix', 'sglang-decode'):
-        parser.error('--deterministic-inference requires contexts or sglang-replay')
-    if (args.capture_tp != 1 or args.capture_cuda_graph) and mode != 'contexts':
-        parser.error('--capture-tp/--capture-cuda-graph require contexts')
-    if args.capture_tp not in (1, 2, 4, 8):
-        parser.error('--capture-tp must be 1, 2, 4 or 8')
     if args.allow_spare_gpus and not args.node:
         parser.error('--allow-spare-gpus requires an explicit allocated node')
     queue_name = args.queue_name or mode
@@ -205,7 +191,7 @@ def main():
                 else:
                     blockers = gpu_blocking_steps(steps.stdout, args.verified_holder_step, args.node,
                         capacity=8 if args.allow_spare_gpus else None,
-                        required=8 if mode in ('one-step', 'startup') else 4 if mode == 'optimizer' else args.capture_tp,
+                        required=8 if mode in ('one-step', 'startup') else 4 if mode in ('optimizer', 'contexts') else 1,
                         node_lists=node_lists)
                 if blockers:
                     state('WAITING_FOR_GPU_STEPS', allocation=allocation, blocking_steps=blockers)
@@ -226,7 +212,8 @@ def main():
                 command = (
                     f'env -u SLURM_OVERLAP srun --jobid={allocation} --partition=lowprio --exact '
                     '--nodes=1 --ntasks=1 --cpus-per-task=4 --cpu-bind=cores '
-                    f'--gres=gpu:{args.capture_tp} --mem=128G --time=45:00 '
+                    # A contexts capture serves the Megatron arm's TP4 engine; replays use one GPU.
+                    f'--gres=gpu:{4 if mode == "contexts" else 1} --mem=128G --time=45:00 '
                     f'--job-name=pith-rl/tirx-{queue_name}-smoke '
                     'bash pith-rl/tirx-rl-integration/setup/tirx-b200/rl/cluster_smoke.sh'
                     + (' --sglang' if mode == 'sglang' else
@@ -234,8 +221,6 @@ def main():
                        ' --contexts' if mode == 'contexts' else
                        ' --' + mode + ' ' + shlex.quote(args.context_input)
                        if mode in ('contexts-replay', 'sglang-replay', 'sglang-prefix', 'sglang-decode') else ''))
-                if args.deterministic_inference:
-                    command = 'TIRX_DETERMINISTIC_INFERENCE=1 ' + command
             if mode in ('one-step', 'startup', 'optimizer'):
                 # Node budget (128 CPUs, 1,612 GB): this step 32 CPUs / 1,100 GB leaves 96 CPUs and
                 # 512 GB for the rollout's sandbox steps (4 CPUs, 16 GB each): 24 at once.
@@ -263,12 +248,6 @@ def main():
                 command = command.replace('--nodes=1 ', '--nodes=1 --nodelist=' + shlex.quote(args.node) + ' ', 1)
             if args.initial_recovery:
                 command = 'TIRX_INITIAL_RECOVERY=1 ' + command
-            if args.capture_tp != 1:
-                command = f'TIRX_CAPTURE_TP={args.capture_tp} ' + command
-            if args.capture_cuda_graph:
-                command = 'TIRX_CAPTURE_CUDA_GRAPH=1 ' + command
-            if args.disable_radix_cache:
-                command = 'TIRX_DISABLE_RADIX_CACHE=1 ' + command
             if args.diagnostic_compaction_trigger is not None:
                 command = f'TIRX_DIAGNOSTIC_COMPACTION_TRIGGER={args.diagnostic_compaction_trigger} ' + command
             if args.diagnostic_token_budget is not None:

@@ -37,6 +37,7 @@ if [[ ${1:-} == --replay ]]; then
   export TIRX_REPLAY_INPUT=${2:?Provide the successful generation.json path}
   shift 2
 fi
+export TIRX_SMOKE_MODE=$smoke
 : "${SLURM_JOB_ID:?Run inside the authorized Slurm allocation}"
 : "${CUDA_VISIBLE_DEVICES:?Slurm must assign a GPU}"
 RL_REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)
@@ -88,8 +89,8 @@ if report['status'] != 'passed' or report['checkpoint'] != os.environ['TIRX_HF_C
     raise RuntimeError('The exact source checkpoint has not been verified at this path')
 devices = subprocess.check_output([
     'nvidia-smi', '--query-gpu=uuid', '--format=csv,noheader'], text=True).strip().splitlines()
-# A contexts capture under a multi-GPU training recipe needs that engine's TP size (TIRX_CAPTURE_TP).
-expected = int(os.environ.get('TIRX_CAPTURE_TP', '1'))
+# A contexts capture serves the Megatron arm's engine: TP4 on four GPUs. Other smokes use one.
+expected = 4 if os.environ.get('TIRX_SMOKE_MODE') == 'contexts' else 1
 if len(devices) != expected:
     raise RuntimeError(f'Smoke expects exactly {expected} visible GPU(s), got {devices}')
 processes = subprocess.check_output([
@@ -107,7 +108,7 @@ if [[ $smoke == contexts ]]; then
   export TIRX_KCORAL_KNOWN_HOSTS="$RL_REPO/workspace/ssh/known_hosts"
   bash setup/tirx-b200/rl/with_kcoral_tunnel.sh \
     bash setup/tirx-b200/rl/megatron_env.sh python "$RL_REPO/setup/tirx-b200/rl/sglang_smoke.py" \
-    --checkpoint "$TIRX_HF_CHECKPOINT" --output "$TIRX_MEGATRON_SMOKE_OUTPUT" --capture-kernel \
+    --checkpoint "$TIRX_HF_CHECKPOINT" --output "$TIRX_MEGATRON_SMOKE_OUTPUT" --capture-kernel --tp-size 4 \
     > "$TIRX_MEGATRON_SMOKE_OUTPUT/console.log" 2>&1
   export TIRX_REPLAY_INPUT="$TIRX_MEGATRON_SMOKE_OUTPUT/capture/contexts.json"
   # The frozen Megatron replay is single-GPU; a multi-GPU capture hands it the first device.

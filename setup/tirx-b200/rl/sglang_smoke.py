@@ -18,6 +18,8 @@ def main():
     parser.add_argument('--checkpoint', required=True)
     parser.add_argument('--output', required=True)
     parser.add_argument('--capture-kernel', action='store_true')
+    parser.add_argument('--tp-size', type=int, default=1,
+                        help="Engine TP size: the training arm's (4 Megatron, 8 PithTrain) for a capture")
     parser.add_argument('--replay-contexts', help='Replay existing contexts through SGLang input logprobs')
     parser.add_argument('--prefix-points', help='Selected exact-prefix next-token numerical diagnostic')
     parser.add_argument('--decode-points', help='Fresh continuations from saved prefixes without radix reuse')
@@ -41,17 +43,14 @@ def main():
         capture_output=True, text=True, check=True).stdout.strip()
     command = [server_python, '-m', 'sglang.launch_server', '--model-path', args.checkpoint,
                '--host', '127.0.0.1', '--port', str(port),
-               # Capture under the training engines' recipe (rollout_recipe.py): TP size and graphs.
-               '--tp-size', os.environ.get('TIRX_CAPTURE_TP', '1'), '--dtype', 'bfloat16',
+               # The rollout's inference recipe (rollout_recipe.py): CUDA graphs, radix cache,
+               # regular kernels, at the training engines' TP size.
+               '--tp-size', str(args.tp_size), '--dtype', 'bfloat16',
                '--context-length', '32768', '--mem-fraction-static', '0.8',
                '--weight-version', 'frozen-checkpoint-smoke']
-    if os.environ.get('TIRX_CAPTURE_CUDA_GRAPH') != '1':
-        command.append('--disable-cuda-graph')
-    if (args.replay_contexts or args.prefix_points or args.decode_points
-            or os.environ.get('TIRX_DISABLE_RADIX_CACHE') == '1'):
+    if args.replay_contexts or args.prefix_points or args.decode_points:
+        # Scoring diagnostics must not reuse cached prefixes.
         command.append('--disable-radix-cache')
-    if os.environ.get('TIRX_DETERMINISTIC_INFERENCE') == '1':
-        command.append('--enable-deterministic-inference')
     (output / 'server-command.json').write_text(json.dumps(command, indent=2))
     (output / 'result.json').write_text(json.dumps(result, indent=2))
 
@@ -118,11 +117,7 @@ def main():
                 subprocess.run([str(repo / 'workspace/runtime/controller-venv/bin/python'),
                     str(repo / 'setup/tirx-b200/rl/capture_kernel_replay.py'),
                     '--checkpoint', args.checkpoint, '--output', str(output / 'capture'),
-                    '--url', f'http://127.0.0.1:{port}',
-                    # TIRX_CAPTURE_SAMPLING_SEED records another diagnostic seed (e.g. after a
-                    # deterministic rejected summary on a new runtime); default as before.
-                    *(['--sampling-seed', os.environ['TIRX_CAPTURE_SAMPLING_SEED']]
-                      if os.environ.get('TIRX_CAPTURE_SAMPLING_SEED') else [])], check=True)
+                    '--url', f'http://127.0.0.1:{port}', '--tp-size', str(args.tp_size)], check=True)
                 capture = json.loads((output / 'capture/contexts.json').read_text())
                 result.update(status='passed', stage='kernel_capture_complete',
                     capture_infrastructure_error=capture.get('infrastructure_error'),
