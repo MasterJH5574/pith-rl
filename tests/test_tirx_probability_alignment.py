@@ -333,3 +333,71 @@ def test_gate_requires_the_inference_recipe_at_the_training_tp_size():
                         ('sglang_disable_cuda_graph', True)):
         with pytest.raises(ValueError, match='inference recipe'):
             training_recipe(SimpleNamespace(**{**vars(args), flag: value}))
+
+def _group_report(**changes):
+    report = {'kind': 'group_replay', 'checkpoint': 'ckpt', 'trainer': 'pithtrain',
+              'layout': {'pp': 1, 'cp': 8, 'fsdp': 8}, 'capture_deterministic_inference': False,
+              'capture_disable_radix_cache': False, 'capture_cuda_graph': True, 'capture_tp_size': 8,
+              'group_size': 20, 'episodes_covered': 20, 'coverage_complete': True,
+              'batch_alignment': {'policy': _policy_json(), 'status': 'within_budget'}}
+    report.update(changes)
+    return report
+
+
+def test_group_replay_report_admits_as_gate_evidence():
+    from examples.tirx_agent.probability_alignment import validate_group_report
+    layout = {'pp': 1, 'cp': 8}
+    validate_group_report(_group_report(), 'ckpt', TP8, trainer='pithtrain', layout=layout)
+    validate_group_report(_group_report(trainer='megatron', layout='one context per forward', capture_tp_size=4),
+                          'ckpt', TP4, trainer='megatron')
+    for changes, message in [
+            (dict(kind=None), 'complete group replay'),
+            (dict(coverage_complete=False), 'complete group replay'),
+            (dict(checkpoint='other'), 'complete group replay'),
+            (dict(trainer='megatron'), 'complete group replay'),
+            (dict(episodes_covered=19), 'full group'),
+            (dict(group_size=None), 'full group'),
+            (dict(layout={'pp': 1, 'cp': 1}), 'layout'),
+            (dict(capture_tp_size=4), 'recipe'),
+            (dict(capture_disable_radix_cache=True), 'recipe'),
+            (dict(batch_alignment={'policy': _policy_json(), 'status': 'outside_budget'}), 'batch alignment')]:
+        with pytest.raises(ValueError, match=message):
+            validate_group_report(_group_report(**changes), 'ckpt', TP8, trainer='pithtrain', layout=layout)
+
+
+def test_group_summary_judges_episodes_as_units(tmp_path):
+    """summarize: per-episode limits apply per sibling and group limits to all actions."""
+    import importlib.util
+    import json
+    import math
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location('episode_alignment', Path(__file__).resolve().parents[1]
+                                                  / 'setup/tirx-b200/rl/episode_alignment.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    contexts, owners = [], []
+    for episode in range(20):
+        contexts.append({'loss_mask': [1] * 100})
+        owners.append(f'group-0-episode-{episode}')
+    manifest = {'contexts': contexts, 'episode_of_context': owners, 'generated_tokens': 2000,
+                'deterministic_inference': False, 'disable_radix_cache': False, 'cuda_graph': True,
+                'tp_size': 8, 'group_size': 20, 'group_episodes': 20, 'source_run': 'run'}
+    (tmp_path / 'contexts.json').write_text(json.dumps(manifest))
+    (tmp_path / 'trainer').mkdir()
+    (tmp_path / 'trainer/result.json').write_text(json.dumps(
+        {'checkpoint': 'ckpt', 'trainer': 'pithtrain', 'layout': {'pp': 1, 'cp': 8}}))
+    for index in range(20):
+        ratios = [1.01] * 100
+        if index == 0:
+            ratios[0] = 1.5  # one sibling: 1% outside [0.8, 1.2], within its 1% limit; group 0.05%
+        (tmp_path / f'trainer/context-{index}.json').write_text(json.dumps({'action_ratios': ratios}))
+    module.summarize(tmp_path / 'contexts.json', tmp_path)
+    report = json.loads((tmp_path / 'group-alignment.json').read_text())
+    assert report['coverage_complete'] and report['episodes_covered'] == 20
+    assert report['batch_alignment']['status'] == 'within_budget'
+    assert len(report['batch_alignment']['episodes']) == 20
+    assert math.isclose(report['batch_alignment']['group_outside_20_percent_fraction'], 1 / 2000)
+    # A missing context breaks coverage.
+    (tmp_path / 'trainer/context-3.json').unlink()
+    module.summarize(tmp_path / 'contexts.json', tmp_path)
+    assert not json.loads((tmp_path / 'group-alignment.json').read_text())['coverage_complete']
