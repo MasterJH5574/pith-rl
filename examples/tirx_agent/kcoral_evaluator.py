@@ -1,10 +1,14 @@
 """Trusted kcoral adapter with a fresh nested sandbox for each candidate."""
 import asyncio
 from contextlib import contextmanager
+import contextvars
+import errno
 import fcntl
 import hashlib
 import json
 import os
+import socket
+import threading
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -27,40 +31,149 @@ WORKER_KILL_RETRIES = 2
 KCORAL_MAX_IN_FLIGHT = 3
 
 
-def execute_or_busy(client, program, timeout_seconds):
+# generate()'s busy-retry loop publishes its retry count here; asyncio.to_thread copies the
+# context, so the evaluation thread records it in client_timing.
+BUSY_RETRIES = contextvars.ContextVar('kcoral_busy_retries', default=0)
+
+
+def record_busy(path, error, timing):
+    """Best-effort evidence for a 503: no service result exists, so nothing else is written."""
+    try:
+        path.write_text(json.dumps({'status_code': 503, 'busy_at': time.time(),
+            'request_id': getattr(error, 'request_id', None), 'kind': getattr(error, 'kind', None),
+            'message': getattr(error, 'message', str(error)), 'client_timing': timing}, indent=2))
+    except OSError:
+        pass  # a full quota must not replace the busy condition with a crash
+
+
+def execute_or_busy(client, program, timeout_seconds, busy_path=None, timing=None):
     """client.execute, with a 503 (no worker slot freed within the server's
     worker_wait_timeout; nothing ran, so resubmitting is safe) reported as the busy
-    condition generate() retries until its deadline."""
+    condition generate() retries until its deadline. With busy_path, a 503 leaves a
+    .busy.json record first."""
     try:
         return client.execute(program, timeout_seconds=timeout_seconds, output_limit_bytes=2000000)
     except KCoralError as error:
         if getattr(error, 'status_code', None) == 503:
+            if busy_path is not None:
+                record_busy(busy_path, error, timing)
             raise EvaluationInfrastructureError('kcoral is busy; retry when idle') from error
         raise
 
 
+def _try_slot(directory):
+    """Lock a free slot file without waiting; return (index, handle) or None."""
+    for index in range(KCORAL_MAX_IN_FLIGHT):
+        handle = open(os.path.join(directory, f'kcoral-slot-{index}.lock'), 'a')
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.close()
+            continue
+        return index, handle
+    return None
+
+
+def _enqueue(tickets):
+    """Create and flock this waiter's ticket; return (name, handle).
+
+    The name orders the queue: wall-clock nanoseconds (shared across hosts up to clock skew),
+    then host, pid and thread to break ties. The ticket is locked under a hidden name and then
+    renamed, so no peer can see it unlocked and mistake it for a dead waiter's.
+    """
+    os.makedirs(tickets, exist_ok=True)
+    name = f'{time.time_ns():020d}-{socket.gethostname()}-{os.getpid()}-{threading.get_ident()}'
+    hidden = os.path.join(tickets, '.' + name)
+    handle = open(hidden, 'w')
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        os.rename(hidden, os.path.join(tickets, name))
+    except BaseException:
+        handle.close()
+        try:
+            os.unlink(hidden)
+        except OSError:
+            pass
+        raise
+    return name, handle
+
+
+def _older_live_ticket(tickets, name):
+    """Whether a live waiter queued before `name`. Tickets whose flock can be taken belong to
+    dead processes (the kernel released their lock) and are removed."""
+    for other in sorted(os.listdir(tickets)):
+        if other >= name:
+            return False
+        if other.startswith('.'):
+            continue
+        path = os.path.join(tickets, other)
+        try:
+            handle = open(path, 'r+')  # writable for flock emulation on network filesystems; never creates
+        except FileNotFoundError:
+            continue  # its owner took a slot meanwhile
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        else:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+        finally:
+            handle.close()
+    return False
+
+
 @contextmanager
-def kcoral_slot(poll_seconds=0.5):
+def kcoral_slot(poll_seconds=0.5, timing=None):
     """Hold one of KCORAL_MAX_IN_FLIGHT cross-process slots around one kcoral request.
 
     The slots are flock'd files $TIRX_RL_RUNTIME/kcoral-slot-{0,1,2}.lock (required), shared by
-    every process of ours that submits to the judge.
+    every process of ours that submits to the judge. Waiters are served first come, first
+    served: each holds a flock'd ticket in $TIRX_RL_RUNTIME/kcoral-tickets/, and only the
+    oldest live ticket may take a free slot, so a follow-on request queues behind older ones.
+
+    If the ticket cannot be created (for example ENOSPC/EDQUOT on a full quota), the waiter
+    falls back to unordered polling for a slot rather than failing the evaluation.
+
+    `timing`, when given, receives wall-clock (epoch) slot_wait_start and slot_acquired, the
+    slot index, the number of tickets ahead at enqueue, and the queue mode.
     """
+    timing = {} if timing is None else timing
     directory = os.environ['TIRX_RL_RUNTIME']
-    while True:
-        for index in range(KCORAL_MAX_IN_FLIGHT):
-            handle = open(os.path.join(directory, f'kcoral-slot-{index}.lock'), 'a')
+    tickets = os.path.join(directory, 'kcoral-tickets')
+    timing['slot_wait_start'] = time.time()
+    ticket = None
+    try:
+        name, ticket = _enqueue(tickets)
+    except OSError as error:
+        timing['queue'] = f'unordered ({errno.errorcode.get(error.errno, error.errno)})'
+    else:
+        timing['queue'] = 'fifo'
+        timing['queue_position'] = sum(1 for other in os.listdir(tickets)
+                                       if not other.startswith('.') and other < name)
+    try:
+        while True:
+            if ticket is None or not _older_live_ticket(tickets, name):
+                taken = _try_slot(directory)
+                if taken:
+                    break
+            time.sleep(poll_seconds)
+    finally:
+        if ticket is not None:
             try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                handle.close()
-                continue
-            try:
-                yield index
-            finally:
-                handle.close()  # closing the descriptor releases the lock
-            return
-        time.sleep(poll_seconds)
+                os.unlink(os.path.join(tickets, name))
+            except OSError:
+                pass
+            ticket.close()
+    index, handle = taken
+    timing['slot_acquired'] = time.time()
+    timing['slot_index'] = index
+    try:
+        yield index
+    finally:
+        handle.close()  # closing the descriptor releases the lock
 
 
 def judge_wait_seconds():
@@ -157,10 +270,15 @@ class KcoralEvaluator:
         r=p.run(fn=f,args=[{**self.files,'kernel.py':source},self.worker, True, large_compile])
         p.return_(key='evaluation',value=r)
         (stem.with_suffix('.request.json')).write_text(json.dumps(p.instructions,indent=2))
-        with kcoral_slot(), Client(self.url) as client:
+        # Wall-clock (epoch) client timestamps; the slot wait is otherwise invisible in traces.
+        timing = {'request_written': time.time(), 'busy_retries': BUSY_RETRIES.get()}
+        with kcoral_slot(timing=timing), Client(self.url) as client:
             health = check_judge(client)
-            result=execute_or_busy(client,p,timeout_seconds=895 if large_compile else 600)
-        stem.with_suffix('.service.json').write_text(json.dumps({'health':health,'result':asdict(result)},indent=2))
+            timing['health_checked'] = time.time()
+            result=execute_or_busy(client,p,timeout_seconds=895 if large_compile else 600,
+                                   busy_path=stem.with_suffix('.busy.json'),timing=timing)
+            timing['execute_returned'] = time.time()
+        stem.with_suffix('.service.json').write_text(json.dumps({'health':health,'result':asdict(result),'client_timing':timing},indent=2))
         if result.status!='COMPLETED':
             raise EvaluationInfrastructureError(str(result.error))
         envelope=result.results['evaluation']

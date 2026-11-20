@@ -406,3 +406,138 @@ class KcoralAvailabilityTests(unittest.TestCase):
     with self.assertRaisesRegex(EvaluationInfrastructureError,'calibrated'):
      evaluator._evaluate('source',Path(directory)/'evaluation')
    client.execute.assert_not_called()
+
+def _follow_on_waiter(held,release,order):
+ # Holds a slot, then re-requests the moment it frees it, as a recheck does.
+ from examples.tirx_agent.kcoral_evaluator import kcoral_slot
+ with kcoral_slot(.01):
+  held.set();release.wait(10)
+ with kcoral_slot(.01): order.put('follow-on')
+
+def _older_waiter(order,hold):
+ from examples.tirx_agent.kcoral_evaluator import kcoral_slot
+ with kcoral_slot(.2):
+  order.put('older');time.sleep(hold)
+
+def _hold_ticket(ready):
+ import os
+ from examples.tirx_agent.kcoral_evaluator import _enqueue
+ ticket=_enqueue(os.path.join(os.environ['TIRX_RL_RUNTIME'],'kcoral-tickets'));ready.set();time.sleep(60)
+
+import time
+
+class KcoralQueueTests(unittest.TestCase):
+ def tickets(self):
+  import os
+  return os.path.join(os.environ['TIRX_RL_RUNTIME'],'kcoral-tickets')
+
+ def test_follow_on_request_does_not_overtake_an_older_waiter(self):
+  import multiprocessing,os
+  from contextlib import ExitStack
+  from .kcoral_evaluator import kcoral_slot
+  context=multiprocessing.get_context('fork')
+  held,release=context.Event(),context.Event();order=context.Queue()
+  with ExitStack() as stack:
+   indices={stack.enter_context(kcoral_slot(.01)) for _ in range(2)}
+   follow=context.Process(target=_follow_on_waiter,args=(held,release,order));follow.start()
+   self.assertTrue(held.wait(5))
+   older=context.Process(target=_older_waiter,args=(order,.5));older.start()
+   deadline=time.monotonic()+5
+   while not [n for n in os.listdir(self.tickets()) if not n.startswith('.')]:
+    self.assertLess(time.monotonic(),deadline);time.sleep(.01)
+   # The older waiter polls slowly; without the queue the follow-on caller would win the slot.
+   release.set()
+   self.assertEqual([order.get(timeout=10),order.get(timeout=10)],['older','follow-on'])
+   follow.join(10);older.join(10)
+  self.assertEqual((follow.exitcode,older.exitcode),(0,0))
+  self.assertEqual(len(indices),2)
+  self.assertEqual([n for n in os.listdir(self.tickets()) if not n.startswith('.')],[])
+
+ def test_dead_waiters_tickets_do_not_block(self):
+  import multiprocessing,os,threading
+  from .kcoral_evaluator import kcoral_slot
+  os.makedirs(self.tickets(),exist_ok=True)
+  # An unlocked leftover, as a crashed process leaves it.
+  Path(self.tickets(),'00000000000000000001-gone-1-1').touch()
+  timing={}
+  with kcoral_slot(.01,timing=timing): pass
+  self.assertEqual(timing['queue'],'fifo')
+  self.assertLess(timing['slot_acquired']-timing['slot_wait_start'],2)
+  self.assertFalse(Path(self.tickets(),'00000000000000000001-gone-1-1').exists())
+  # A live older waiter blocks until its process dies.
+  context=multiprocessing.get_context('fork');ready=context.Event()
+  owner=context.Process(target=_hold_ticket,args=(ready,));owner.start()
+  try:
+   self.assertTrue(ready.wait(5))
+   acquired=threading.Event()
+   def wait():
+    with kcoral_slot(.01): acquired.set()
+   thread=threading.Thread(target=wait);thread.start()
+   self.assertFalse(acquired.wait(.3))
+   owner.kill();owner.join(5)
+   self.assertTrue(acquired.wait(5));thread.join(5)
+  finally:
+   if owner.is_alive(): owner.kill()
+  self.assertEqual([n for n in os.listdir(self.tickets()) if not n.startswith('.')],[])
+
+ def test_full_quota_falls_back_to_unordered_slots(self):
+  import errno
+  from . import kcoral_evaluator as module
+  timing={}
+  with patch.object(module,'_enqueue',side_effect=OSError(errno.ENOSPC,'No space left on device')):
+   with module.kcoral_slot(.01,timing=timing) as index:
+    self.assertIn(index,range(module.KCORAL_MAX_IN_FLIGHT))
+  self.assertEqual(timing['queue'],'unordered (ENOSPC)')
+  self.assertIn('slot_acquired',timing)
+
+ def evaluator_and_client(self,root):
+  import hashlib,json
+  from dataclasses import make_dataclass
+  from unittest.mock import MagicMock
+  from .kcoral_evaluator import KcoralEvaluator
+  evaluator=KcoralEvaluator(Path(root)/'gpu');src='candidate'
+  digest=hashlib.sha256(src.encode()).hexdigest()
+  report={'sha256':digest,'task_id':evaluator.task_id,'correct':False,
+          'reference_sha256':evaluator.hashes[evaluator.reference_name]}
+  envelope={'exit_code':0,'stdout':json.dumps(report),'stderr':'',
+            'source_hashes':{**evaluator.hashes,'kernel.py':digest},
+            'device_uuid':evaluator.expected_device_uuid,'isolation':'test'}
+  client=MagicMock();client.__enter__.return_value=client
+  client.health.return_value={'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'instance_id':'test'}
+  Result=make_dataclass('Result',['status','results','request_id'])
+  client.execute.return_value=Result('COMPLETED',{'evaluation':envelope},'r')
+  return evaluator,client,src
+
+ def test_service_record_has_client_timing(self):
+  import json,tempfile
+  from . import kcoral_evaluator as module
+  with tempfile.TemporaryDirectory() as root:
+   evaluator,client,src=self.evaluator_and_client(root)
+   token=module.BUSY_RETRIES.set(2)
+   try:
+    with patch.object(module,'Client',return_value=client):
+     evaluator._evaluate(src,Path(root)/'evaluation')
+   finally:
+    module.BUSY_RETRIES.reset(token)
+   timing=json.loads((Path(root)/'evaluation.service.json').read_text())['client_timing']
+  order=['request_written','slot_wait_start','slot_acquired','health_checked','execute_returned']
+  self.assertEqual([timing[k] for k in order],sorted(timing[k] for k in order))
+  self.assertEqual((timing['busy_retries'],timing['queue']),(2,'fifo'))
+  self.assertIn(timing['slot_index'],range(module.KCORAL_MAX_IN_FLIGHT))
+  self.assertIsInstance(timing['queue_position'],int)
+
+ def test_busy_rejection_leaves_a_record(self):
+  import json,tempfile
+  from kcoral.errors import KCoralError
+  from . import kcoral_evaluator as module
+  with tempfile.TemporaryDirectory() as root:
+   evaluator,client,src=self.evaluator_and_client(root)
+   client.execute.side_effect=KCoralError(503,'no worker slot',request_id='req-7')
+   with patch.object(module,'Client',return_value=client):
+    with self.assertRaisesRegex(module.EvaluationInfrastructureError,'kcoral is busy; retry when idle'):
+     evaluator._evaluate(src,Path(root)/'evaluation')
+   record=json.loads((Path(root)/'evaluation.busy.json').read_text())
+   self.assertFalse((Path(root)/'evaluation.service.json').exists())
+  self.assertEqual((record['status_code'],record['request_id']),(503,'req-7'))
+  self.assertGreaterEqual(record['busy_at'],record['client_timing']['slot_acquired'])
+  self.assertIn('health_checked',record['client_timing'])
