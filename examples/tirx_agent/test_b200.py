@@ -542,3 +542,132 @@ class KcoralQueueTests(unittest.TestCase):
   self.assertEqual((record['status_code'],record['request_id']),(503,'req-7'))
   self.assertGreaterEqual(record['busy_at'],record['client_timing']['slot_acquired'])
   self.assertIn('health_checked',record['client_timing'])
+
+class SplitJudgeTests(unittest.TestCase):
+ """The judge program: a cpu_only prepare run, then a GPU measure run."""
+ def executor(self):
+  import types
+  module=types.ModuleType('remote_executor')
+  exec((BASE/'remote_executor.py').read_text(),module.__dict__)
+  return module
+
+ def test_program_releases_the_lease_only_around_prepare(self):
+  import tempfile
+  from unittest.mock import MagicMock
+  from .kcoral_evaluator import KcoralEvaluator
+  from . import kcoral_evaluator as module
+  with tempfile.TemporaryDirectory() as directory:
+   evaluator=KcoralEvaluator(Path(directory)/'gpu',task='attention');client=MagicMock()
+   client.health.return_value={'target':{'arch':'sm_100a'},'versions':{'tvm_tirx':'0.1.0'}}
+   client.execute.side_effect=RuntimeError('submitted')
+   with patch.object(module,'Client') as cls:
+    cls.return_value.__enter__.return_value=client
+    with self.assertRaisesRegex(RuntimeError,'submitted'):
+     evaluator._evaluate('source',Path(directory)/'evaluation',True)
+   ops=client.execute.call_args.args[0].instructions
+  functions={i['id']:i for i in ops if i['op']=='get_function'}
+  runs=[i for i in ops if i['op']=='run']
+  self.assertEqual([functions[r['fn']['$ref']]['name'] for r in runs],['prepare_isolated','measure_isolated'])
+  self.assertTrue(functions[runs[0]['fn']['$ref']].get('cpu_only'))
+  self.assertNotIn('cpu_only',functions[runs[1]['fn']['$ref']])
+  self.assertEqual(runs[0]['args'][1:],['attention_worker.py',True])
+  self.assertEqual(runs[1]['args'][2],{'$ref':runs[0]['id']})
+  self.assertEqual(runs[0]['args'][0],runs[1]['args'][0])
+  self.assertEqual(ops[-1],{'op':'return','key':'evaluation','value':{'$ref':runs[1]['id']}})
+
+ def fake(self,executor,stdout,exit_code=0,artifacts=('prepare.json','candidate.so'),wall=10.0):
+  """Replace the sandbox launcher; record each step's arguments."""
+  import tempfile
+  calls=[]
+  class Box:
+   def __init__(self):
+    self.root=Path(tempfile.mkdtemp());self.workspace=self.root/'work';(self.workspace/'artifacts').mkdir(parents=True)
+    for name in artifacts:(self.workspace/'artifacts'/name).write_bytes(name.encode())
+   def close(self):
+    import shutil;shutil.rmtree(self.root)
+  def sandboxed(files,entry,args,*,gpu,large_compile,timeout,artifacts=None):
+   calls.append({'args':args,'gpu':gpu,'timeout':timeout,'artifacts':artifacts,
+                 'mounted':sorted(p.name for p in Path(artifacts).iterdir()) if artifacts else None})
+   step=stdout if not gpu else '{"correct": true}'
+   return {'exit_code':exit_code if not gpu else 0,'stdout':step,'stderr':'',
+           'worker_cpu_seconds':{'user':1.0,'system':0.5 if gpu else 0.25},'wall_seconds':wall,'trusted_paths':['t']},Box()
+  executor._sandboxed=sandboxed
+  executor._device_uuid=lambda:'uuid'
+  return calls
+
+ def test_prepare_verdict_skips_the_gpu_sandbox(self):
+  import json,tempfile,sys,types
+  executor=self.executor()
+  verdict={'failure_kind':'compile_error','device':None,'compute_capability':None,'correct':False}
+  calls=self.fake(executor,json.dumps(verdict))
+  device=types.SimpleNamespace(device_name='NVIDIA B200',compute_version='10.0')
+  files={'kernel.py':'k','b200_worker.py':'w'}
+  with patch('tempfile.tempdir',tempfile.mkdtemp()), patch.dict(sys.modules,{'tvm_tirx':types.SimpleNamespace(cuda=lambda i:device)}):
+   prepared=executor.prepare_isolated(files,'b200_worker.py')
+   self.assertFalse(prepared['ready']);self.assertIsNone(prepared['artifacts'])
+   envelope=executor.measure_isolated(files,'b200_worker.py',prepared)
+  self.assertEqual([c['gpu'] for c in calls],[False])
+  self.assertEqual(json.loads(envelope['stdout']),{**verdict,'device':'NVIDIA B200','compute_capability':'10.0'})
+  self.assertEqual((envelope['worker_step'],envelope['exit_code']),('prepare',0))
+  self.assertEqual(envelope['worker_cpu_seconds'],{'user':1.0,'system':0.25})
+  self.assertNotIn('measure',envelope['steps'])
+
+ def test_prepare_kill_is_reported_with_its_own_cpu(self):
+  import tempfile
+  executor=self.executor();calls=self.fake(executor,'',exit_code=152)
+  files={'kernel.py':'k','b200_worker.py':'w'}
+  with patch('tempfile.tempdir',tempfile.mkdtemp()):
+   envelope=executor.measure_isolated(files,'b200_worker.py',executor.prepare_isolated(files,'b200_worker.py',True))
+  self.assertEqual((envelope['exit_code'],envelope['worker_step']),(152,'prepare'))
+  self.assertEqual(envelope['worker_cpu_seconds'],{'user':1.0,'system':0.25})
+  self.assertEqual(calls[0]['timeout'],875)
+
+ def test_measure_loads_verified_artifacts_within_the_single_worker_budget(self):
+  import tempfile
+  executor=self.executor();calls=self.fake(executor,'{"prepared": true}',wall=30.0)
+  files={'kernel.py':'k','b200_worker.py':'w'}
+  with patch('tempfile.tempdir',tempfile.mkdtemp()):
+   prepared=executor.prepare_isolated(files,'b200_worker.py')
+   self.assertTrue(prepared['ready']);self.assertEqual(set(prepared['artifact_sha256']),{'prepare.json','candidate.so'})
+   envelope=executor.measure_isolated(files,'b200_worker.py',prepared)
+   self.assertFalse(Path(prepared['artifacts']).exists())
+  self.assertEqual([(c['args'],c['gpu']) for c in calls],[(('prepare',),False),(('measure',),True)])
+  self.assertEqual(calls[1]['mounted'],['candidate.so','prepare.json'])
+  self.assertEqual(calls[1]['timeout'],90.0)
+  self.assertEqual((envelope['worker_step'],envelope['stdout']),('measure','{"correct": true}'))
+  self.assertEqual(envelope['steps']['prepare']['worker_cpu_seconds'],{'user':1.0,'system':0.25})
+  self.assertEqual(envelope['steps']['measure']['worker_cpu_seconds'],{'user':1.0,'system':0.5})
+
+ def test_changed_artifact_or_sources_never_reach_the_gpu(self):
+  import tempfile
+  executor=self.executor();calls=self.fake(executor,'{"prepared": true}')
+  files={'kernel.py':'k','b200_worker.py':'w'}
+  with patch('tempfile.tempdir',tempfile.mkdtemp()):
+   prepared=executor.prepare_isolated(files,'b200_worker.py')
+   with self.assertRaisesRegex(RuntimeError,'different sources'):
+    executor.measure_isolated({**files,'kernel.py':'other'},'b200_worker.py',prepared)
+   (Path(prepared['artifacts'])/'candidate.so').write_bytes(b'forged')
+   with self.assertRaisesRegex(RuntimeError,'changed between steps'):
+    executor.measure_isolated(files,'b200_worker.py',prepared)
+  self.assertEqual([c['gpu'] for c in calls],[False])
+
+ def test_prepare_copies_only_regular_expected_files(self):
+  import os,tempfile
+  executor=self.executor()
+  with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as target:
+   Path(source,'prepare.json').write_text('{}');Path(source,'other.so').write_text('x')
+   os.symlink('/etc/passwd',Path(source,'candidate.so'))
+   with self.assertRaises(OSError):
+    executor._copy_artifacts(Path(source),Path(target))
+   os.unlink(Path(source,'candidate.so'))
+   self.assertEqual(set(executor._copy_artifacts(Path(source),Path(target))),{'prepare.json'})
+   self.assertEqual(os.listdir(target),['prepare.json'])
+
+ def test_workers_split_compile_from_timing(self):
+  for name in ('b200_worker.py','attention_worker.py'):
+   source=(BASE/name).read_text()
+   prepare=source[source.index('def prepare('):source.index('def measure(')]
+   measure=source[source.index('def measure('):source.index('def main(')]
+   self.assertIn('export_library',prepare);self.assertNotIn('samples_ms',prepare);self.assertNotIn('tvm.cuda(',prepare)
+   self.assertNotIn('tvm.compile(',measure);self.assertNotIn('load_kernel(',measure)
+   self.assertIn('samples_ms(',measure);self.assertIn('Executable(tvm_ffi.load_module(',measure)
