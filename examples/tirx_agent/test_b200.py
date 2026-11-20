@@ -180,6 +180,40 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    self.assertEqual(failure_credit(report),-1.)
    self.assertEqual(failure_credit({'failure_kind':'cpu_check_timeout'}),None)
 
+ async def test_cpu_gate_out_of_memory_twice_fails_the_candidate(self):
+  import subprocess, tempfile
+  from unittest.mock import AsyncMock
+  from .checked_evaluator import CheckedEvaluator
+  from .performance_reward import failure_credit
+  oom=subprocess.CompletedProcess(['docker'],1,stdout='',stderr='Traceback (most recent call last):\nMemoryError\n')
+  with tempfile.TemporaryDirectory() as root:
+   e=CheckedEvaluator(Path(root),'test-image','http://unused')
+   e.gpu=AsyncMock()
+   with patch('examples.tirx_agent.checked_evaluator.subprocess.run',side_effect=[oom,oom]) as cpu:
+    report=await e('source',{})
+   self.assertEqual(cpu.call_count,2)
+   self.assertEqual(report['failure_kind'],'cpu_check_memory_exceeded')
+   self.assertIsNone(report['numerically_correct'])
+   e.gpu.assert_not_called()
+   self.assertEqual(failure_credit(report),-1.)
+
+ async def test_single_cpu_gate_out_of_memory_is_rechecked_then_graded_normally(self):
+  import hashlib, json, subprocess, tempfile
+  from unittest.mock import AsyncMock
+  from .checked_evaluator import CheckedEvaluator
+  with tempfile.TemporaryDirectory() as root:
+   e=CheckedEvaluator(Path(root),'test-image','http://unused')
+   e.gpu=AsyncMock(return_value={'correct':True})
+   src='kernel'; sha=hashlib.sha256(src.encode()).hexdigest()
+   checks={n:{'source_sha256':sha,'tool':n,'report':{'verdict':'clean'}} for n in ('synccheck','racecheck')}
+   oom=subprocess.CompletedProcess(['docker'],1,stdout='',stderr='MemoryError\n')
+   ok=subprocess.CompletedProcess(['docker'],0,stdout=json.dumps(checks),stderr='')
+   with patch('examples.tirx_agent.checked_evaluator.subprocess.run',side_effect=[oom,ok]) as cpu:
+    report=await e(src,{})
+   self.assertEqual(cpu.call_count,2)
+   self.assertTrue(report['correct'])
+   e.gpu.assert_awaited_once()
+
  async def test_single_cpu_timeout_is_rechecked_then_graded_normally(self):
   import hashlib, json, subprocess, tempfile
   from unittest.mock import AsyncMock
