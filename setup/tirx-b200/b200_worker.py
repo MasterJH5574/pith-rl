@@ -1,4 +1,7 @@
-"""Trusted fixed-shape BF16 GEMM evaluation, exclusively inside GPU containers."""
+"""Trusted fixed-shape BF16 GEMM evaluation in two sandboxed steps.
+
+``prepare`` compiles and checks without a GPU; ``measure`` tests and times on it.
+"""
 import hashlib
 import importlib.util
 import json
@@ -9,6 +12,9 @@ import sys
 from factory_contract import TASK_IDS, load_kernel, validate
 
 REFERENCE = "/opt/trusted/native_reference.py"
+# Written by the prepare step; mounted read-only for the measure step.
+ARTIFACTS = Path("/work/artifacts")
+PREPARED = Path("/opt/artifacts")
 MMA = "tcgen05.mma.cta_group::1.kind::f16"
 
 
@@ -20,25 +26,23 @@ def load(path, entry="gemm"):
     return getattr(module, entry)
 
 
-def main(*, size=128):
+def prepare(*, size=128):
+    """CPU sandbox without a GPU: compile both kernels for sm_100a, apply the
+    CPU-side checks and export the libraries the measure step will time."""
     import os
     if os.getuid() != 65534:
         raise RuntimeError("Evaluator must run as sandbox UID 65534")
-    import numpy as np
-    import ml_dtypes
     import tvm_tirx as tvm
     import tvm_tirx.tirx
-    from gpu_timing import samples_ms, TIMER_ID, BACKENDS
-    dev = tvm.cuda(0)
-    if not dev.exist:
-        raise RuntimeError("Evaluation GPU unavailable")
+    from gpu_timing import TIMER_ID
     source = Path("/opt/trusted/kernel.py").read_text()
     reference_path = '/opt/trusted/zoo_reference.py' if size == 1024 else REFERENCE
     reference_source = Path(reference_path).read_text()
-    task_id = f'gemm_bf16_b200_open_nt_{size}_stable_harness_v8'
+    task_id = f'gemm_bf16_b200_open_nt_{size}_stable_harness_v9'
+    # The measure step fills the GPU's identity fields (None here; no device is visible).
     identity = {"task_id": task_id, "sha256": hashlib.sha256(source.encode()).hexdigest(),
                 "reference_sha256": hashlib.sha256(reference_source.encode()).hexdigest(),
-                "sandbox_uid": os.getuid(), "device": dev.device_name, "compute_capability": dev.compute_version, "arch": "sm_100a", "shape": [size,size,size],
+                "sandbox_uid": os.getuid(), "device": None, "compute_capability": None, "arch": "sm_100a", "shape": [size,size,size],
                 "input_dtype": "bfloat16", "accumulator_dtype": "float32", "output_dtype": "bfloat16",
                 "operation": "A @ B.T", "input_layouts": {"A": "row-major M,K", "B": "row-major N,K"},
                 "baseline": "trusted TIRx " + Path(reference_path).name, "number": 50, "repeat": 3,
@@ -78,13 +82,54 @@ def main(*, size=128):
         raise RuntimeError("Reference lost expected BF16/FP32 tensor-core MMA instruction")
     candidate_mma = [f'tcgen05.mma.cta_group::{group}.kind::f16' for group in (1, 2)
                      if f'tcgen05.mma.cta_group::{group}.kind::f16' in codes['candidate_cuda']]
+    ARTIFACTS.mkdir()
+    reference.export_library(str(ARTIFACTS / 'reference.so'))
+    candidate.export_library(str(ARTIFACTS / 'candidate.so'))
+    (ARTIFACTS / 'prepare.json').write_text(json.dumps({
+        'size': size, 'identity': identity, 'generated_code': codes, 'candidate_mma': candidate_mma,
+        'target': json.loads(json.dumps(target.export(), default=str)),
+        'candidate_parameter_ranks': [len(param.shape) for param in candidate_function.params]}))
+    return {'prepared': True}
+
+
+def measure(*, size=128):
+    """GPU sandbox: load the prepared libraries, test correctness and time them."""
+    import os
+    if os.getuid() != 65534:
+        raise RuntimeError("Evaluator must run as sandbox UID 65534")
+    import numpy as np
+    import ml_dtypes
+    import tvm_ffi
+    import tvm_tirx as tvm
+    import tvm_tirx.tirx
+    from tvm_tirx.codegen import Executable
+    from gpu_timing import samples_ms, TIMER_ID, BACKENDS
+    dev = tvm.cuda(0)
+    if not dev.exist:
+        raise RuntimeError("Evaluation GPU unavailable")
+    prepared = json.loads((PREPARED / 'prepare.json').read_text())
+    identity = prepared['identity']
+    if (prepared['size'] != size or identity['compiler_version'] != tvm.__version__
+            or identity['timer_id'] != TIMER_ID
+            or identity['sha256'] != hashlib.sha256(Path("/opt/trusted/kernel.py").read_bytes()).hexdigest()):
+        raise RuntimeError("Prepared artifacts do not match this evaluation")
+    # The compile target was resolved without a visible GPU; it must equal the one resolved here.
+    target = tvm.target.Target({"kind": "cuda", "arch": "sm_100a"})
+    if json.loads(json.dumps(target.export(), default=str)) != prepared['target']:
+        raise RuntimeError("Compile target differs between the prepare and measure sandboxes")
+    identity.update(device=dev.device_name, compute_capability=dev.compute_version)
+    # The objects tvm.compile returned in the prepare step, reloaded from its export.
+    reference, candidate = (Executable(tvm_ffi.load_module(str(PREPARED / name)))
+                            for name in ('reference.so', 'candidate.so'))
+    codes = prepared['generated_code']
+    candidate_mma = prepared['candidate_mma']
     seed = secrets.randbits(32)
     rng = np.random.default_rng(seed)
     bf16 = ml_dtypes.bfloat16
     shape = (size,size)
     A, B, C = [tvm.runtime.empty(shape, 'bfloat16', dev) for _ in range(3)]
-    candidate_args = [array._create_view((size*size,)) if len(param.shape) == 1 else array
-                      for array, param in zip((A, B, C), candidate_function.params, strict=True)]
+    candidate_args = [array._create_view((size*size,)) if rank == 1 else array
+                      for array, rank in zip((A, B, C), prepared['candidate_parameter_ranks'], strict=True)]
     def cases():
         for i, scale in enumerate([0.125, 1.0, 8.0]):
             yield f'random_{i}', rng.normal(size=shape).astype('float32')*scale, rng.normal(size=shape).astype('float32')*scale
@@ -151,6 +196,15 @@ def main(*, size=128):
             "latency_ms": float(np.median(cand)),
             "timing_backends": list(BACKENDS), "baseline_samples_ms": ref, "candidate_samples_ms": cand,
             "generated_code": codes}
+
+
+def main(*, size=128, step=None):
+    step = step or sys.argv[1]
+    if step == 'prepare':
+        return prepare(size=size)
+    if step == 'measure':
+        return measure(size=size)
+    raise ValueError('Unknown evaluation step')
 
 
 if __name__ == '__main__':
