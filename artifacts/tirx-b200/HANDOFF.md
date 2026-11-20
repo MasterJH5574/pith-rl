@@ -7,6 +7,51 @@
 
 
 
+## One-step runs blocked by the judge and by Weka; judge and sandbox work ready — November 20, ~14:00 UTC
+
+**Megatron one-step 3185709.124** (fast recipe, TP4, 3-slot cap):
+- The rollout died at 3 h 15 min. kcoral answered one evaluation with HTTP 503 "server saturated": no worker slot freed within its 1800 s `worker_wait_timeout`.
+- Timeline (`rollout_timeline.py`): 11/20 episodes done, 70 judge calls.
+
+  | Part | Time |
+  |---|---|
+  | Generation | 3,111 s |
+  | Tools | 10,793 s |
+  | CPU gate | 4,641 s |
+  | Judge (client view) | 58,061 s |
+  | — kcoral queue | 14,890 s |
+  | — lease wait | 8,033 s |
+  | — lease held | 1,394 s |
+
+- **Fix, ba38c1e6:**
+  - A 503 becomes the busy condition that generate() retries until its deadline.
+  - The cap is back at 3 until the server stops retiring a worker after every request; `--max-requests-per-worker 64` is recommended to the user.
+
+**PithTrain one-step 3185709.259:**
+- It started on the refreshed environment: PithTrain fedeb70 and tirx-kernels 0.1.3. Trainer init and weight sync passed.
+- It died 37 s into the rollout on ENOSPC at about 05:43 UTC. The shared Weka quota was full because of other tenants, and it couldn't write ray-done, so the step hung until cancelled.
+- The Megatron retry launcher was stopped too. Both relaunch once 1 GB writes succeed.
+- `runtime/tirx-enroot/tirx-base.sqsh` is byte-identical (cmp) to `tirx-9e07….sqsh`. Hard-linking it would free 8.5 GB, but that is awaiting the user.
+
+**Ready, not activated:**
+- **Local judge build:** branch `ruihang/kcoral-local-build`, worktree `pith-rl-local-build`.
+  - Our trusted sandbox compiles each candidate with the stub libcuda and libcudart; the output is byte-identical to the judge's builds.
+  - The judge runs only the measure step; compile and contract verdicts are answered locally in 3–4 s with no judge request.
+  - Old and new verdicts are equal.
+  - New task IDs: GEMM v9, attention v6, with calibration.
+  - The same branch runs tool commands under bash and puts a 4-library stub loader in tool sandboxes.
+  - No lease-hold reduction is demonstrated under contention.
+  - The apparent 3% attention speedup is judge-host drift: 28.6–28.75 µs before about 06:30 UTC, 27.7–27.8 µs after, identical old vs new back to back.
+- **Sandbox image v2:** branch `ruihang/sandbox-image-v2`.
+  - Candidate sha 338becb1…, layered on 9e07.
+  - Adds time, xxd, bsdextrautils, file, jq, tree, bc, less and unzip; removes the compat driver; adds 89.6 MB of pinned reference sources and the CUDA guide.
+  - Isolation, concurrency and controls pass.
+  - The image is node-local only (441, allocation 3185709) until Weka has room.
+- **kcoral fair lease scheduling patch:** `/home/ruihangl/Workspace/kcoral-fair-lease.patch` on kcoral f5a32c2.
+  - Adds opt-in `--lease-policy fair`, `X-KCoral-Client`, optional tokens, and maintenance priority.
+  - H200 test: short-client wait 3.93 → 1.86 s.
+  - For the user to deploy.
+
 ## Rollout speedup: fast recipe settled, judge is now the bottleneck — November 20, ~03:00 UTC
 
 **Original group (run 121):** 11,516 s wall time, 44,475 episode-seconds:
