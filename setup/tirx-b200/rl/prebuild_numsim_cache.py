@@ -7,7 +7,9 @@ build_sandbox_image.sh on the stopped build container, after the additions are i
 
 1. runs the production gate command (enroot_worker.GATE_COMMAND: registry copy, then
    /opt/cpu_gate.py, i.e. synccheck and racecheck) on controls/gemm.py (hash checked against
-   controls/provenance.json) in that container, with the read-only root filesystem, the exact
+   controls/provenance.json) in that container, with the root filesystem read-only
+   (ENROOT_ROOTFS_WRITABLE=no, as the worker sets it, probed before the gate; the site
+   enroot.conf may default to writable, which let Python write bytecode into /opt), the exact
    sandbox environment (enroot_worker.sandbox_environment: PATH, HOME=/workspace, CARGO_HOME,
    RUSTUP_HOME, /opt/venv python) and scratch /workspace and /tmp, so the dependency keys equal
    the ones every sandbox computes;
@@ -27,6 +29,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -37,6 +40,28 @@ sys.path.insert(0, str(REPO / 'examples/tirx_agent'))
 import enroot_worker as worker  # noqa: E402  (stdlib only; the sandbox environment and cache format)
 
 GATE_SECONDS = 1800
+RECORDS = ('opt/sandbox-additions.json', 'opt/task-provenance.json')
+PROBE = '/opt/.tirx-prebuild-readonly-probe'
+
+
+def listing(rootfs):
+    """Every path of the rootfs: type, mode, and for non-directories size, mtime and link target."""
+    entries = {}
+    for directory, dirnames, filenames in os.walk(rootfs):
+        for name in dirnames + filenames:
+            path = os.path.join(directory, name)
+            info = os.lstat(path)
+            relative = os.path.relpath(path, rootfs)
+            if stat.S_ISDIR(info.st_mode):
+                entries[relative] = ('d', info.st_mode)
+            else:
+                entries[relative] = ('l' if stat.S_ISLNK(info.st_mode) else 'f', info.st_mode, info.st_size,
+                                     info.st_mtime_ns, os.readlink(path) if stat.S_ISLNK(info.st_mode) else None)
+    return entries
+
+
+def changes(before, after):
+    return sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
 
 
 def sha256(path):
@@ -62,17 +87,31 @@ def main():
     temporary.chmod(0o1777)
     source, digest = reference()
     cpus = int(os.environ.get('SLURM_CPUS_PER_TASK', '4'))
+    # Like a sandbox (enroot_worker sets the same), whatever the site enroot.conf default is.
+    environment = dict(os.environ, ENROOT_ROOTFS_WRITABLE='no')
+    mounts = ['--mount', f'{workspace}:/workspace:none:bind,rw', '--mount', f'{temporary}:/tmp:none:bind,rw']
+    before = listing(rootfs)
+    probe = subprocess.run(['enroot', 'start', '--root', *mounts, container, '/bin/sh', '-c',
+                            f'if touch {PROBE} 2>/dev/null; then rm -f {PROBE}; exit 1; fi'],
+                           env=environment, capture_output=True, text=True, timeout=120)
+    if probe.returncode:
+        raise RuntimeError(f'The prebuild rootfs is writable; refusing to run the gate: {probe.stderr[-2000:]}')
+    changed = changes(before, listing(rootfs))
+    if changed:
+        raise RuntimeError(f'Starting the read-only build container changed the rootfs: {changed[:20]}')
     started = time.monotonic()
-    # No --rw: like a sandbox, nothing outside the scratch /workspace and /tmp is writable.
     completed = subprocess.run(
-        ['enroot', 'start', '--root',
-         '--mount', f'{workspace}:/workspace:none:bind,rw', '--mount', f'{temporary}:/tmp:none:bind,rw',
+        ['enroot', 'start', '--root', *mounts,
          container, '/usr/bin/env', '-i', *worker.sandbox_environment('gemm', cpus),
          '/bin/sh', '-c', 'cd /workspace && ' + worker.GATE_COMMAND],
-        input=source, capture_output=True, text=True, timeout=GATE_SECONDS)
+        input=source, capture_output=True, text=True, timeout=GATE_SECONDS, env=environment)
     seconds = round(time.monotonic() - started, 1)
     (scratch / 'gate.stdout').write_text(completed.stdout)
     (scratch / 'gate.stderr').write_text(completed.stderr)
+    # Nothing outside the scratch mounts may have changed (no bytecode, caches or logs in the image).
+    changed = changes(before, listing(rootfs))
+    if changed:
+        raise RuntimeError(f'The prebuild changed the rootfs ({len(changed)} paths): {changed[:20]}')
     if completed.returncode:
         raise RuntimeError(f'Reference CPU gate failed ({completed.returncode}): {completed.stderr[-3000:]}')
     checks = json.loads(completed.stdout)
@@ -84,6 +123,12 @@ def main():
     if len(keys) != 2:  # one dependency build per checker feature set (analysis-core, analysis)
         raise RuntimeError(f'Expected two NumSim dependency builds, found {keys}')
     exported = worker.export_build_cache(build, destination)
+    # Only the export dir is new.
+    after = listing(rootfs)
+    changed = [path for path in changes(before, after) if path != str(worker.PREBUILT)
+               and not path.startswith(str(worker.PREBUILT) + os.sep)]
+    if changed:
+        raise RuntimeError(f'The prebuild export changed paths outside {worker.PREBUILT}: {changed[:20]}')
 
     record_path = rootfs / 'opt/sandbox-additions.json'
     record = json.loads(record_path.read_text())
@@ -101,6 +146,10 @@ def main():
     for path, expected in provenance.items():
         if sha256(rootfs / path.lstrip('/')) != expected:
             raise RuntimeError(f'Task provenance mismatch: {path}')
+    changed = [path for path in changes(before, listing(rootfs)) if path not in RECORDS
+               and path != str(worker.PREBUILT) and not path.startswith(str(worker.PREBUILT) + os.sep)]
+    if changed:
+        raise RuntimeError(f'The prebuild changed paths outside {worker.PREBUILT} and its records: {changed[:20]}')
     shutil.rmtree(workspace, ignore_errors=True)  # build_sandbox_image.sh removes any remainder
     shutil.rmtree(temporary, ignore_errors=True)
     print(json.dumps({k: v for k, v in record['numsim_prebuild'].items() if k != 'environment'}))
