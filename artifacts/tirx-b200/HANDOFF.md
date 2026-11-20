@@ -99,6 +99,16 @@ libcuda. If v2 is adopted later, its only copy was lost, so it must be rebuilt:
   - H200 test: short-client wait 3.93 → 1.86 s.
   - For the user to deploy.
 
+## Sandbox image v2 candidate: validated, not activated — November 20, ~07:30 UTC
+
+Candidate `sha256:338becb1a956…` (runtime `stable010-enroot-338becb1a956`) layers the approved
+agent tools, the real-driver removal and pinned docs-only references onto the 9e07 image. The diff
+shows only additions: 0 existing packages changed and 0 unexpected paths. The nine controls,
+an in-sandbox smoke, `validate_local_rootfs.sh` and `validate_worker_scheduling.sh` passed
+against a candidate executor, and the live runtime is unchanged. The squashfs is node-local on
+441 because the shared quota is full. Activation needs the image staged on Weka and the
+runtime-ID update in `runtime.json` and `config.json`. [Candidate record](sandbox-image-v2-20261120/README.md)
+
 ## Rollout speedup: fast recipe settled, judge is now the bottleneck — November 20, ~03:00 UTC
 
 **Original group (run 121):** 11,516 s wall time, 44,475 episode-seconds:
