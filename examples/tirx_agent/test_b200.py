@@ -847,3 +847,129 @@ class LocalBuildJudgeTests(unittest.TestCase):
    self.assertIn('export_library',prepare);self.assertNotIn('samples_ms',prepare);self.assertNotIn('tvm.cuda(',prepare)
    self.assertNotIn('tvm.compile(',measure);self.assertNotIn('load_kernel(',measure)
    self.assertIn('samples_ms(',measure);self.assertIn('Executable(tvm_ffi.load_module(',measure)
+
+class BatchedRecheckTests(unittest.TestCase):
+ """The three final rechecks of a calibrated task travel in one judge request."""
+ def client(self,outcomes):
+  """A fake kcoral client: each return key of a program takes the next outcome (a latency, an
+  exit code for a killed worker, or 'fault'); the measure runs' order is the program's."""
+  import hashlib,json
+  from dataclasses import make_dataclass
+  from unittest.mock import MagicMock
+  from .performance_reward import HARNESS_CALIBRATION
+  Result=make_dataclass('Result',['status','results','request_id','lease_wait_ms','lease_held_ms'])
+  client=MagicMock();client.__enter__.return_value=client
+  client.health.return_value={'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'instance_id':'test'}
+  outcomes=list(outcomes);programs=[]
+  def execute(program,**kwargs):
+   programs.append(program.instructions)
+   runs={i['id']:i for i in program.instructions if i['op']=='run'}
+   results={}
+   for op in (i for i in program.instructions if i['op']=='return'):
+    files=runs[op['value']['$ref']]['args'][0];task=next(iter(HARNESS_CALIBRATION['tasks']))
+    outcome=outcomes.pop(0)
+    envelope={'stderr':'','isolation':'test','device_uuid':'aff76307-71d5-37df-fd90-83fe611b5e73',
+              'source_hashes':{k:hashlib.sha256(v.encode()).hexdigest() for k,v in files.items()},
+              'artifact_sha256':DIGESTS,'worker_step':'measure','worker_cpu_seconds':{'user':2.0,'system':0.3},'wall_seconds':6.0}
+    if outcome=='fault':
+     envelope.update(exit_code=134,stdout='',stderr='cudaErrorIllegalAddress')
+    elif isinstance(outcome,int):
+     envelope.update(exit_code=outcome,stdout='')
+    else:
+     report={'task_id':self.task_id,'sha256':hashlib.sha256(files['kernel.py'].encode()).hexdigest(),
+             'reference_sha256':self.reference_sha256,'compiler_version':'0.1.0','correct':True,'eligible':True,
+             'numerically_correct':True,'latency_ms':outcome,'baseline_ms':0.0398,
+             'timer_id':HARNESS_CALIBRATION['timer_id'],
+             'timing_backends':HARNESS_CALIBRATION['tasks'][self.task_id]['timing_backends']}
+     envelope.update(exit_code=0,stdout=json.dumps(report))
+    results[op['key']]=envelope
+   return Result('COMPLETED',results,f'request-{len(programs)}',100.0,9000.0)
+  client.execute.side_effect=execute
+  return client,programs
+
+ def final(self,root,outcomes,batched):
+  """final_evaluation of one kernel through a KcoralEvaluator, batched or one request per recheck."""
+  import asyncio
+  from . import kcoral_evaluator as module
+  from .performance_reward import final_evaluation
+  evaluator=make_evaluator(root)
+  self.task_id=evaluator.task_id;self.reference_sha256=evaluator.hashes[evaluator.reference_name]
+  client,programs=self.client(outcomes)
+  if batched:
+   evaluate=evaluator
+  else:
+   async def evaluate(source,metadata):
+    return await evaluator(source,metadata)
+  async def fake(runtime,image,task,files,entry,*,large_compile=False,log_dir=None):
+   return ready_build(files)
+  with patch.object(module,'build_judge_artifacts',side_effect=fake),patch.object(module,'Client',return_value=client):
+   report=asyncio.run(final_evaluation(evaluate,'candidate',{'task_id':self.task_id}))
+  return report,programs,evaluator
+
+ def test_one_request_carries_all_three_rechecks_with_the_same_decision(self):
+  import json,tempfile
+  latencies=[0.00702,0.00731,0.00698]
+  with tempfile.TemporaryDirectory() as old_root, tempfile.TemporaryDirectory() as new_root:
+   old,old_programs,_=self.final(old_root,latencies,batched=False)
+   new,new_programs,evaluator=self.final(new_root,latencies,batched=True)
+   records=[json.loads((evaluator.directory/f'evaluation-{i:03d}.json').read_text()) for i in (1,2,3)]
+   services=[json.loads((evaluator.directory/f'evaluation-{i:03d}.service.json').read_text()) for i in (1,2,3)]
+  self.assertEqual((len(old_programs),len(new_programs)),(3,1))
+  ops=new_programs[0]
+  runs=[i for i in ops if i['op']=='run']
+  self.assertEqual(len(runs),3)
+  self.assertEqual([i['op'] for i in ops].count('get_function'),1)
+  self.assertEqual([i['key'] for i in ops if i['op']=='return'],['evaluation-0','evaluation-1','evaluation-2'])
+  # Every run measures the same build with the same worker, arguments and manifest as a lone request.
+  lone=[i for i in old_programs[0] if i['op']=='run'][0]
+  self.assertTrue(all(r['args']==lone['args'] for r in runs))
+  self.assertEqual([i for i in ops if i['op']=='upload'],[i for i in old_programs[0] if i['op']=='upload'])
+  # The decision is unchanged; only the request identities differ.
+  identity=('requests',)
+  self.assertEqual({k:v for k,v in new['performance_score'].items() if k not in identity},
+                   {k:v for k,v in old['performance_score'].items() if k not in identity})
+  self.assertEqual(new['performance_score']['latencies_ms'],latencies)
+  self.assertEqual(new['performance_score']['requests'],[['test','request-1',i] for i in range(3)])
+  self.assertEqual(old['performance_score']['requests'],[['test',f'request-{i}'] for i in (1,2,3)])
+  # Each recheck keeps its own report and service record.
+  self.assertEqual([r['latency_ms'] for r in records],latencies)
+  self.assertEqual([r['service_batch'] for r in records],[{'index':i,'size':3} for i in range(3)])
+  self.assertEqual([list(s['result']['results']) for s in services],[[f'evaluation-{i}'] for i in range(3)])
+
+ def test_killed_recheck_in_a_batch_repeats_alone(self):
+  import tempfile
+  with tempfile.TemporaryDirectory() as root:
+   report,programs,_=self.final(root,[0.007,152,0.0071,0.0072],batched=True)
+  self.assertEqual([sum(i['op']=='run' for i in p) for p in programs],[3,1])
+  score=report['performance_score']
+  self.assertEqual(score['latencies_ms'],[0.007,0.0072,0.0071])
+  self.assertEqual(score['requests'],[['test','request-1',0],['test','request-1',2],['test','request-2']])
+
+ def test_failing_recheck_stops_the_decision_where_separate_requests_would(self):
+  import tempfile
+  for batched in (False,True):
+   with self.subTest(batched=batched), tempfile.TemporaryDirectory() as root:
+    # A CUDA fault in the second recheck is a failing verdict; the third is never consulted.
+    report,programs,_=self.final(root,[0.007,'fault',0.0071],batched=batched)
+    self.assertEqual(len(programs),1 if batched else 2)
+    self.assertEqual(report['failure_kind'],'gpu_runtime_error')
+    self.assertEqual(report['performance_score']['reward'],-1.)
+
+ def test_checked_evaluator_passes_the_batch_through_once_cpu_checked(self):
+  import asyncio,hashlib,json,subprocess,tempfile
+  from unittest.mock import AsyncMock,call
+  from .checked_evaluator import CheckedEvaluator
+  with tempfile.TemporaryDirectory() as root:
+   e=CheckedEvaluator(Path(root),'test-image','http://unused')
+   e.gpu=AsyncMock(return_value=[{'correct':True,'eligible':True,'latency_ms':t} for t in (1,2,3)])
+   src='kernel';sha=hashlib.sha256(src.encode()).hexdigest()
+   checks={n:{'source_sha256':sha,'tool':n,'report':{'verdict':'clean'}} for n in ('synccheck','racecheck')}
+   with patch('examples.tirx_agent.checked_evaluator.subprocess.run',
+              return_value=subprocess.CompletedProcess([],0,json.dumps(checks),'')) as cpu:
+    reports=asyncio.run(e(src,{},repeats=3))
+   cpu.assert_called_once()
+   self.assertEqual(e.gpu.await_args_list,[call(src,{},repeats=3)])
+   records=[json.loads((Path(root)/f'preflight-{i:03d}.json').read_text()) for i in (1,2,3)]
+  self.assertEqual([r['latency_ms'] for r in reports],[1,2,3])
+  self.assertEqual(records,reports)
+  self.assertEqual([r.get('cpu_checks_reused_from') for r in records],[None,'preflight-001','preflight-001'])

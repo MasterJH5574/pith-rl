@@ -14,6 +14,8 @@ Per episode the wall time (manifest.json -> episode.json) is split into
                traces without client_timing fall back to GPU judge call -> request written.
   judge_exec   request written -> service result (kcoral queue + compile + run), less judge_lock
   other        everything else (tokenization, snapshots, bookkeeping)
+Batched final rechecks share one request, written under the batch's first stem; the other
+rechecks' preflight and service records (batch index > 0) are not counted again.
 Group wall time starts at the rollout start (first episode start unless --start is given).
 
 usage: rollout_timeline.py <run output dir containing train/> [--start EPOCH] [--json out.json]
@@ -37,6 +39,12 @@ def client_timing(directory, attempt):
         if path.exists():
             return json.loads(path.read_text()).get('client_timing')
     return None
+
+
+def batch_follower(directory, attempt):
+    """Whether this attempt is a later recheck of a batched request counted under its first stem."""
+    path = directory / (attempt + '.service.json')
+    return path.exists() and (json.loads(path.read_text()).get('batch') or {}).get('index', 0) > 0
 
 
 def union_length(intervals):
@@ -74,6 +82,8 @@ def episode_events(directory):
     preflights = []
     for path in sorted(evaluations.glob('preflight-*.py')):
         if re.fullmatch(r'preflight-\d+\.py', path.name) and path.with_suffix('.json').exists():
+            if (json.loads(path.with_suffix('.json').read_text()).get('service_batch') or {}).get('index', 0) > 0:
+                continue  # its batch's first preflight covers it
             preflights.append((mtime(path), mtime(path.with_suffix('.json'))))
     # Each judge call belongs to the latest evaluation started by then (mtimes tie at boundaries).
     owner = {}
@@ -85,11 +95,14 @@ def episode_events(directory):
         calls = owner.get(index, [])
         cpu_gate = (calls[0][0] - start) if calls else end - start
         lock = execute = queue = lease_wait = lease_held = 0.0
+        followers = 0
         for called, stem_py in calls:
             stem = stem_py.with_suffix('')
             # Retries keep their own files; the first request marks the lock acquisition.
-            attempts = [stem.name] + [p.name.removesuffix('.request.json') for p in
-                                      stem.parent.glob(stem.name + '-retry*.request.json')]
+            attempts = [a for a in [stem.name] + [p.name.removesuffix('.request.json') for p in
+                                                  stem.parent.glob(stem.name + '-retry*.request.json')]
+                        if not batch_follower(stem.parent, a)]
+            followers += batch_follower(stem.parent, stem.name)
             requests = sorted(mtime(stem.parent / (a + '.request.json')) for a in attempts
                               if (stem.parent / (a + '.request.json')).exists())
             services = sorted(mtime(stem.parent / (a + '.service.json')) for a in attempts
@@ -115,7 +128,7 @@ def episode_events(directory):
                     lease_wait += (result.get('lease_wait_ms') or 0) / 1e3
                     lease_held += (result.get('lease_held_ms') or 0) / 1e3
         events.append({'kind': 'evaluation', 'start': start, 'end': end, 'cpu_gate': max(0.0, cpu_gate),
-            'judge_lock': lock, 'judge_exec': execute, 'gpu_calls': len(calls),
+            'judge_lock': lock, 'judge_exec': execute, 'gpu_calls': len(calls) - followers,
             'kcoral_queue': queue, 'lease_wait': lease_wait, 'lease_held': lease_held})
     command_ends = sorted(mtime(p) for p in (directory / 'commands').glob('command-*.sh'))
     return events, command_ends

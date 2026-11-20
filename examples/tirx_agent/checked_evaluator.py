@@ -23,23 +23,38 @@ class CheckedEvaluator:
         self.gpu = KcoralEvaluator(directory / 'gpu', url=url, size=size, task=task,
                                    execution_runtime=self.execution_runtime, image=image)
 
-    async def _evaluate_clean(self, source, metadata, checks):
+    # final_evaluation may pass repeats=3 and receive the rechecks as a list.
+    batches_rechecks = True
+
+    async def _evaluate_clean(self, source, metadata, checks, repeats=1):
+        options = {'repeats': repeats} if repeats > 1 else {}
         if any(item.get('report', {}).get('analysis_normalization', {}).get('verified_refolded_loops')
                for item in checks.values()):
-            return await self.gpu(source, metadata, large_compile=True)
-        return await self.gpu(source, metadata)
+            options['large_compile'] = True
+        reports = await self.gpu(source, metadata, **options)
+        return reports if repeats > 1 else [reports]
 
-    async def __call__(self, source, metadata):
-        self.count += 1
-        stem = self.directory / f'preflight-{self.count:03d}'
-        stem.with_suffix('.py').write_text(source)
+    async def __call__(self, source, metadata, *, repeats=1):
+        """One evaluation, or with repeats > 1 the GPU rechecks of one CPU-checked kernel as a list
+        (KcoralEvaluator._evaluate_batch); each recheck keeps its own preflight record."""
+        stems = []
+        for _ in range(repeats):
+            self.count += 1
+            stems.append(self.directory / f'preflight-{self.count:03d}')
+            stems[-1].with_suffix('.py').write_text(source)
+        reports = await self._check(source, metadata, stems)
+        return reports if repeats > 1 else reports[0]
+
+    async def _check(self, source, metadata, stems):
+        stem = stems[0]
         source_hash = hashlib.sha256(source.encode()).hexdigest()
         if source_hash in self.cpu_cache:
             checks, original = self.cpu_cache[source_hash]
-            report = await self._evaluate_clean(source, metadata, checks)
-            report.update(cpu_checks=checks, cpu_checks_reused_from=original)
-            stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
-            return report
+            reports = await self._evaluate_clean(source, metadata, checks, len(stems))
+            for report, own in zip(reports, stems):
+                report.update(cpu_checks=checks, cpu_checks_reused_from=original)
+                own.with_suffix('.json').write_text(json.dumps(report, indent=2))
+            return reports
         result = await self._run_cpu_gate(source, stem)
         cpu_timeouts = []
         if result.returncode == 124:
@@ -60,14 +75,14 @@ class CheckedEvaluator:
                                        'literal loop expansions (such as Python loops in the kernel body) can '
                                        'exceed it. Use a documented device loop and run evaluate again.'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
-                return report
+                return [report]
         if result.returncode in (125, 126, 127):
             raise SandboxInfrastructureError(
                 f'CPU evaluation sandbox could not start (exit {result.returncode}): {result.stderr[-2500:]}')
         if result.returncode:
-            report = {'correct': False, 'eligible': False, 'numerically_correct': None,
-                      'failure_kind': 'cpu_check_timeout' if result.returncode == 124 else 'cpu_check_execution',
-                      'exit_code': result.returncode, 'error': result.stderr[-2500:]}
+            reports = [{'correct': False, 'eligible': False, 'numerically_correct': None,
+                        'failure_kind': 'cpu_check_timeout' if result.returncode == 124 else 'cpu_check_execution',
+                        'exit_code': result.returncode, 'error': result.stderr[-2500:]}]
         else:
             checks = json.loads(result.stdout)
             if any(checks[name].get('source_sha256') != source_hash or checks[name].get('tool') != name
@@ -80,23 +95,27 @@ class CheckedEvaluator:
                         for name in ('synccheck', 'racecheck'))
             if clean:
                 self.cpu_cache[source_hash] = checks, stem.name
-                report = await self._evaluate_clean(source, metadata, checks)
-                report['cpu_checks'] = checks
+                reports = await self._evaluate_clean(source, metadata, checks, len(stems))
+                reports[0]['cpu_checks'] = checks
+                for report in reports[1:]:
+                    report.update(cpu_checks=checks, cpu_checks_reused_from=stem.name)
             else:
                 blocked = [item for item in checks.values()
                            if item.get('report', {}).get('verdict') != 'clean']
                 failed = next((item for item in blocked if item.get('failure_kind') in INVALID), blocked[0])
-                report = {'correct': False, 'eligible': False,
-                          'numerically_correct': None,
-                          'failure_kind': failed.get('failure_kind') or 'cpu_checks',
-                          'stage': failed.get('stage', failed['tool']),
-                          'next_step': failed.get('next_step', 'Inspect CPU findings; GPU evaluation was not run.'),
-                          'cpu_checks': checks}
-        report['sha256'] = source_hash
-        if cpu_timeouts:
-            report['cpu_check_timeouts'] = cpu_timeouts
-        stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
-        return report
+                reports = [{'correct': False, 'eligible': False,
+                            'numerically_correct': None,
+                            'failure_kind': failed.get('failure_kind') or 'cpu_checks',
+                            'stage': failed.get('stage', failed['tool']),
+                            'next_step': failed.get('next_step', 'Inspect CPU findings; GPU evaluation was not run.'),
+                            'cpu_checks': checks}]
+        for report in reports:
+            report['sha256'] = source_hash
+            if cpu_timeouts:
+                report['cpu_check_timeouts'] = cpu_timeouts
+        for report, own in zip(reports, stems):
+            own.with_suffix('.json').write_text(json.dumps(report, indent=2))
+        return reports
 
     async def _run_cpu_gate(self, source, stem):
         """One trusted CPU preflight in a fresh sandbox; a timeout is returned as exit 124."""

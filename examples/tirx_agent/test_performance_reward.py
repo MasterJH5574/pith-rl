@@ -95,6 +95,17 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
             await final_evaluation(evaluate,SOURCE,{'task_id':TASK})
             self.assertEqual(evaluate.await_count,1)
 
+    def test_batched_rechecks_are_distinct_runs_of_one_request(self):
+        rows=[dict(r,service_request_id='r',service_batch={'index':i,'size':3})
+              for i,r in enumerate(reports([.002,.00201,.00202]))]
+        score=score_rechecks(TASK,SHA,rows)
+        self.assertEqual(score['requests'],[['i','r',0],['i','r',1],['i','r',2]])
+        self.assertEqual(score['median_latency_ms'],.00201)
+        for damaged in ([*rows[:2],dict(rows[2],service_batch=rows[1]['service_batch'])],
+                        [dict(r,service_batch=None) for r in rows]):
+            with self.assertRaisesRegex(ValueError,'independent'):
+                score_rechecks(TASK,SHA,damaged)
+
     def test_disagreeing_timings_scored_and_flagged(self):
         score = score_rechecks(TASK, SHA, reports([.01084288, .01503168, .01692576]))
         self.assertAlmostEqual(score['reward'], math.log1p(CALIBRATION[TASK][0]/.01503168))

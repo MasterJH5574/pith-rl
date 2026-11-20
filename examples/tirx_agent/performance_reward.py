@@ -71,7 +71,10 @@ def score_rechecks(task, digest, reports):
                 not r.get('correct') or not r.get('eligible') or not r.get('numerically_correct')):
             raise ValueError('Unverified source, task, device, correctness or benchmark version')
         req=(r['service_instance_id'],r['service_request_id'])
-        if not all(req) or req in requests: raise ValueError('Checks must be independent requests')
+        if not all(req): raise ValueError('Checks must be independent requests')
+        # Batched rechecks share one request; each is a separate measure run in it.
+        if r.get('service_batch') is not None: req+=(r['service_batch']['index'],)
+        if req in requests: raise ValueError('Checks must be independent requests or runs')
         requests.add(req)
         for field in ('latency_ms','baseline_ms'):
             if not math.isfinite(r[field]) or r[field]<=0: raise ValueError('Invalid timing')
@@ -84,7 +87,7 @@ def score_rechecks(task, digest, reports):
             'failure_kind':None, 'timing_consistent_within_5_percent':stable,
             'timing_warning':None if stable else 'variable_timing',
             'timing_range_ms':[lo,hi], 'timing_spread_relative':(hi-lo)/t,
-            'requests':[list(x) for x in sorted(requests)]}
+            'requests':[list(x) for x in sorted(requests,key=lambda x:(x[:2],x[2:]))]}
 
 def group_advantages(outcomes):
     """One matched task/policy/budget group, supplied by caller; None withholds group.
@@ -119,14 +122,22 @@ def group_advantages(outcomes):
     return [(r-mu)/(sigma+1e-6) for r in rewards]
 
 async def final_evaluation(evaluate, source, metadata):
-    """Re-evaluate the immutable incumbent; leave uncalibrated tasks on legacy scoring."""
+    """Re-evaluate the immutable incumbent; leave uncalibrated tasks on legacy scoring.
+
+    An evaluator with batches_rechecks runs the three rechecks in one judge request
+    (evaluate(..., repeats=3) returns them in slot order); each is then consumed exactly as a
+    separate evaluation would be, and retries of a slot are separate requests.
+    """
     from copy import deepcopy
     from hashlib import sha256
     task=metadata.get('task_id')
     reports,retried=[],[]
+    batch=[]
+    if task in CALIBRATION and getattr(evaluate,'batches_rechecks',False) is True:
+        batch=list(await evaluate(source,deepcopy(metadata),repeats=3))
     for _ in range(3 if task in CALIBRATION else 1):
         for attempt in range(INFRA_RETRY_LIMIT+1):
-            report=await evaluate(source,deepcopy(metadata))
+            report=batch.pop(0) if attempt==0 and batch else await evaluate(source,deepcopy(metadata))
             if task not in CALIBRATION:return report
             if (report.get('failure_kind') not in INFRA_RETRY or report.get('numerically_correct') is not None
                     or attempt==INFRA_RETRY_LIMIT):

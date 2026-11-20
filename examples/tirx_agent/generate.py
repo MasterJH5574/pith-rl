@@ -117,7 +117,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
     checked = CheckedEvaluator(directory / 'evaluations', image, config['judge_url'], task=task,
                                execution_runtime=execution_runtime)
 
-    async def evaluate(source, metadata):
+    async def evaluate(source, metadata, **options):
+        # options: repeats=3 from final_evaluation (one judge request for the rechecks).
         started = time.monotonic()
         deadline = started + judge_wait_seconds()
         retries = 0
@@ -125,7 +126,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
             # Each attempt's .service.json/.busy.json records how many busy retries preceded it.
             token = BUSY_RETRIES.set(retries)
             try:
-                report = await checked(source, metadata)
+                report = await checked(source, metadata, **options)
             except EvaluationInfrastructureError as error:
                 if str(error) != 'kcoral is busy; retry when idle' or time.monotonic() >= deadline:
                     if retries:
@@ -143,6 +144,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 return report
             finally:
                 BUSY_RETRIES.reset(token)
+
+    evaluate.batches_rechecks = True
 
     checkpoint = Checkpoint() if config['compaction'] else None
     phase_options = dict(max_context=context, max_observation_tokens=4096,

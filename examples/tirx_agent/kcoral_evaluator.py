@@ -4,7 +4,8 @@ Each evaluation first runs the trusted worker's ``prepare`` step on our CPUs, in
 fresh sandbox laid out as the judge's (judge_build.py). A verdict from it (source
 contract, compile error) is the evaluation's answer with no judge request. Otherwise
 one kcoral program uploads the exported libraries as files, then the module, and one
-GPU run of ``measure_isolated`` loads, tests and times them in a fresh bwrap.
+GPU run of ``measure_isolated`` loads, tests and times them in a fresh bwrap. The three
+final rechecks of a kernel share one such program, with one measure run each.
 """
 import asyncio
 from contextlib import contextmanager
@@ -273,27 +274,74 @@ class KcoralEvaluator:
         self.execution_runtime = execution_runtime if execution_runtime is not None else sandbox_runtime()
         self.image = image if image is not None else default_image(self.execution_runtime, task)
         # Builds of identical trusted bytes are reproducible (byte-identical libraries), so the
-        # three final rechecks of one kernel share one build; each still has its own judge request.
+        # three final rechecks of one kernel share one build.
         self.builds = {}
 
-    async def __call__(self, source, metadata, *, large_compile=False):
+    # final_evaluation may pass repeats=3 and receive the rechecks as a list.
+    batches_rechecks = True
+
+    async def __call__(self, source, metadata, *, large_compile=False, repeats=1):
+        """One evaluation, or with repeats > 1 a list of up to `repeats` independent checks of
+        the same bytes, in slot order (see _evaluate_batch)."""
         if metadata.get('task_id') != self.task_id:
             raise EvaluationInfrastructureError('Unknown trusted task_id')
         async with self.lock:
-            self.count += 1
-            stem = self.directory/f'evaluation-{self.count:03d}'
-            stem.with_suffix('.py').write_text(source)
-            return await self._evaluate(source, stem, large_compile)
+            stems = []
+            for _ in range(repeats):
+                self.count += 1
+                stems.append(self.directory/f'evaluation-{self.count:03d}')
+                stems[-1].with_suffix('.py').write_text(source)
+            if repeats == 1:
+                return await self._evaluate(source, stems[0], large_compile)
+            if large_compile:
+                # Three large-budget measures need not fit one request's 900 s cap; keep
+                # separate requests there.
+                return [await self._evaluate(source, stem, large_compile) for stem in stems]
+            return await self._evaluate_batch(source, stems, large_compile)
 
-    async def _evaluate(self, source, stem, large_compile=False):
+    async def _evaluate_batch(self, source, stems, large_compile=False):
+        """The rechecks of one kernel as one judge request: one shared build, then one kcoral
+        program that runs measure_isolated once per recheck, back to back under one GPU lease,
+        each in its own fresh bwrap with the unchanged worker, timing and checks. Each recheck
+        keeps its own stem and report, tagged with service_batch {index, size}.
+
+        Reports are returned in slot order and stop after the first failing verdict: that is
+        where final_evaluation stops. A recheck killed by the CPU limit is retried alone, as
+        _evaluate does, before later slots are read; if it stays killed, final_evaluation's own
+        slot retries follow. A build verdict or kill applies to every slot, so only the first
+        slot's report is returned.
+        """
+        prepared = await self._prepare(source, stems[0], large_compile)
+        if isinstance(prepared, dict):
+            return [await self._evaluate(source, stems[0], large_compile, first=prepared)]
+        files, build, prepare_step = prepared
+        for stem in stems[1:]:
+            stem.with_suffix('.build.json').write_text(json.dumps({'reused_from': stems[0].name}, indent=2))
+        result, health = await asyncio.to_thread(self._submit, stems, files, build, large_compile)
+        reports = []
+        for index, stem in enumerate(stems):
+            report = self._report(source, stem, files, build, prepare_step, result, health,
+                                  key=f'evaluation-{index}', batch={'index': index, 'size': len(stems)})
+            if report.get('failure_kind') in WORKER_KILLED:
+                report = await self._evaluate(source, stem, large_compile, first=report)
+            reports.append(report)
+            if report.get('failure_kind') not in WORKER_KILLED and not (report.get('correct') and report.get('eligible')):
+                break
+        return reports
+
+    async def _evaluate(self, source, stem, large_compile=False, first=None):
         # A worker killed by its CPU-time limit reports no verdict. The same bytes have
         # passed in seconds and then been killed at ~100 s on the shared B200 host, so
         # repeat the identical request a bounded number of times. Never retry on a
         # verdict or a measured speed; every attempt keeps its own evidence files.
+        # `first`, when given, is attempt 0's report, already obtained (from a batch).
         kills = []
         for attempt in range(WORKER_KILL_RETRIES + 1):
             attempt_stem = stem if attempt == 0 else stem.with_name(f'{stem.name}-retry{attempt}')
-            report = await self._evaluate_once(source, attempt_stem, large_compile)
+            if attempt == 0 and first is not None:
+                report = first
+            else:
+                report = await self._evaluate_once(source, attempt_stem, large_compile)
             if report.get('failure_kind') not in WORKER_KILLED or attempt == WORKER_KILL_RETRIES:
                 break
             kills.append({'exit_code': report.get('exit_code'), 'failure_kind': report['failure_kind'],
@@ -346,6 +394,15 @@ class KcoralEvaluator:
                 'next_step': 'Inspect the size of the emitted program. For large literal loop expansions, try a documented device loop and run evaluate again.'}
 
     async def _evaluate_once(self, source, stem, large_compile=False):
+        prepared = await self._prepare(source, stem, large_compile)
+        if isinstance(prepared, dict):
+            return prepared
+        files, build, prepare_step = prepared
+        return await asyncio.to_thread(self._measure, source, stem, files, build, prepare_step, large_compile)
+
+    async def _prepare(self, source, stem, large_compile=False):
+        """Our build: the final report when it needs no judge request (a verdict or a kill),
+        else (files, build, prepare_step) for the measure step."""
         files={**self.files,'kernel.py':source}
         expected_hashes={**self.hashes,'kernel.py':hashlib.sha256(source.encode()).hexdigest()}
         build = await self._build(files, stem, large_compile)
@@ -373,31 +430,54 @@ class KcoralEvaluator:
             report.setdefault('worker_cpu_seconds', build.get('worker_cpu_seconds'))
             stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
             return report
-        return await asyncio.to_thread(self._measure, source, stem, files, build, prepare_step, large_compile)
+        return files, build, prepare_step
 
     def _measure(self, source, stem, files, build, prepare_step, large_compile):
+        result, health = self._submit([stem], files, build, large_compile)
+        return self._report(source, stem, files, build, prepare_step, result, health, key='evaluation')
+
+    def _submit(self, stems, files, build, large_compile):
+        """One judge request measuring the build once per stem. The request (and a 503 record) is
+        written under the first stem; each stem gets its own service record."""
         # File uploads release the GPU lease; the module upload takes it, so the request waits
-        # once in kcoral's FIFO and then holds the lease only to load, test and time.
+        # once in kcoral's FIFO and then holds the lease only to load, test and time. Several
+        # measure runs follow each other under that one lease, each in a fresh bwrap.
         p=Program()
         for name, data in sorted(build['artifacts'].items()):
             p.upload_file(blob=data, path='prepared/'+name)
         m=p.upload(kind='module', source=self.wrapper)
         f=p.get_function(module=m,name='measure_isolated')
-        r=p.run(fn=f,args=[files,self.worker,{'artifact_sha256':build['artifact_sha256'],'large_compile':large_compile}])
-        p.return_(key='evaluation',value=r)
-        (stem.with_suffix('.request.json')).write_text(json.dumps(p.instructions,indent=2))
+        manifest={'artifact_sha256':build['artifact_sha256'],'large_compile':large_compile}
+        for index in range(len(stems)):
+            r=p.run(fn=f,args=[files,self.worker,manifest])
+            p.return_(key='evaluation' if len(stems) == 1 else f'evaluation-{index}',value=r)
+        (stems[0].with_suffix('.request.json')).write_text(json.dumps(p.instructions,indent=2))
         # Wall-clock (epoch) client timestamps; the slot wait is otherwise invisible in traces.
         timing = {'request_written': time.time(), 'busy_retries': BUSY_RETRIES.get()}
         with kcoral_slot(timing=timing), Client(self.url) as client:
             health = check_judge(client)
             timing['health_checked'] = time.time()
+            # Each measure run is bounded by its 120 s (875 s) sandbox timeout; batches are
+            # never large-budget, so three runs fit the 600 s request.
             result=execute_or_busy(client,p,timeout_seconds=895 if large_compile else 600,
-                                   busy_path=stem.with_suffix('.busy.json'),timing=timing)
+                                   busy_path=stems[0].with_suffix('.busy.json'),timing=timing)
             timing['execute_returned'] = time.time()
-        stem.with_suffix('.service.json').write_text(json.dumps({'health':health,'result':asdict(result),'client_timing':timing},indent=2))
+        record={'health':health,'result':asdict(result),'client_timing':timing}
+        if len(stems) == 1:
+            stems[0].with_suffix('.service.json').write_text(json.dumps(record,indent=2))
+        for index, stem in enumerate(stems if len(stems) > 1 else ()):
+            # Each recheck's record carries only its own run's result, plus the batch's stems.
+            results={k:v for k,v in (record['result'].get('results') or {}).items() if k==f'evaluation-{index}'}
+            own={**record,'result':{**record['result'],'results':results},
+                 'batch':{'index':index,'stems':[s.name for s in stems]}}
+            stem.with_suffix('.service.json').write_text(json.dumps(own,indent=2))
         if result.status!='COMPLETED':
             raise EvaluationInfrastructureError(str(result.error))
-        envelope=result.results['evaluation']
+        return result, health
+
+    def _report(self, source, stem, files, build, prepare_step, result, health, *, key, batch=None):
+        """One measure run's report from its envelope in the request result."""
+        envelope=result.results[key]
         stem.with_suffix('.stdout').write_text(envelope['stdout'])
         stem.with_suffix('.stderr').write_text(envelope['stderr'])
         expected_hashes={**self.hashes,'kernel.py':hashlib.sha256(source.encode()).hexdigest()}
@@ -428,6 +508,9 @@ class KcoralEvaluator:
         report = self._check_identity(report, source)
         report['service_request_id']=result.request_id
         report['service_instance_id']=health['instance_id']
+        if batch is not None:
+            # Which measure run of the shared request this recheck is.
+            report['service_batch']=batch
         report['isolation']=envelope['isolation']
         report['trusted_source_hashes']=envelope.get('source_hashes',{})
         report['device_uuid']=envelope.get('device_uuid')

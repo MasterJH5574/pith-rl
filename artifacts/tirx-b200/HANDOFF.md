@@ -54,6 +54,13 @@ libcuda. If v2 is adopted later, its only copy was lost, so it must be rebuilt:
 - the rebuild gets a new digest;
 - v2 drops `cuda/compat`, so rerun this branch's build-identity check and `validate_enroot_worker.py` on it.
 
+**Batched final rechecks (separate commit, can be dropped):**
+- A calibrated task's three final rechecks are now one judge request instead of three. That is one slot wait and one lease wait.
+- The request runs `measure_isolated` three times back to back under one lease, each run in a fresh bwrap with unchanged timing and checks.
+- Reports stay per recheck and carry `service_batch` {index, size}. `score_rechecks` accepts distinct runs of one request.
+- Large-compile kernels keep three separate requests.
+- No validation script exercises the batched path on the real judge yet: `run_remote_validation.sh` still sends three single requests. Watch the first one-step's final rechecks.
+
 ## One-step runs blocked by the judge and by Weka; judge and sandbox work ready — November 20, ~14:00 UTC
 
 **Megatron one-step 3185709.124** (fast recipe, TP4, 3-slot cap):
