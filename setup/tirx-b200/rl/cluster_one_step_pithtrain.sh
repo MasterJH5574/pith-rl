@@ -93,6 +93,11 @@ for task in runtime['tasks'].values():
         raise RuntimeError('Task rootfs identity mismatch')
     task['node'] = socket.gethostname()
 runtime['state_directory'] = str(Path(os.environ['TIRX_RL_OUTPUT']) / 'workers')
+# Sandboxes read a verified node-local extraction of the same image, not the shared one.
+import sys
+sys.path.insert(0, 'setup/tirx-b200/rl')
+from localize_rootfs import localize
+print('Node-local task rootfs:', localize(runtime), flush=True)
 Path(os.environ['TIRX_ENROOT_CONFIG']).write_text(json.dumps(runtime, indent=2))
 print('Verified checkpoint, PithTrain replay gate, step-0 DCP and eight idle GPUs:', devices, flush=True)
 PY
