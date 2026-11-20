@@ -23,7 +23,7 @@ pytest.importorskip("pithtrain")
 from pithtrain.contexts import distributed  # noqa: E402
 from pithtrain.operators.cp_sequence import zigzag_spans  # noqa: E402
 
-from slime.backends.pithtrain_utils.data import get_microbatches  # noqa: E402
+from slime.backends.pithtrain_utils.data import bucket_length, get_microbatches  # noqa: E402
 from slime.backends.pithtrain_utils.loss import get_sum_of_sample_mean  # noqa: E402
 
 
@@ -61,7 +61,7 @@ def test_cp_microbatches_partition_and_reduce_like_cp1(monkeypatch, cp_size, per
     reference = build(monkeypatch, data, 1, 0)
     ref_inputs = reference.objective_inputs
     # A per-position quantity standing in for log-probs: any function of the global position.
-    padded = -(-total // (2 * cp_size)) * (2 * cp_size)
+    padded = bucket_length(total, args().pithtrain.training.sequence_length, 2 * cp_size)
     per_position = torch.randn(padded, generator=torch.Generator().manual_seed(1))
 
     def reduce(inputs, values):

@@ -2,18 +2,20 @@
 Build PithTrain micro-batches from the rollout data of one DP rank.
 
 Each micro-batch is one packed (1, T) row: the samples build_dp_schedule assigned to it,
-concatenated along T without padding, with cu_seqlens holding the int32 offsets [0, ..., T].
+concatenated along T and padded up to a length bucket by one more document that nothing scores,
+with cu_seqlens holding the int32 offsets [0, ..., T].
 The loss masks pass through unchanged and loss.py applies them, so no label is set to -100.
 
 Under context parallelism (cp_size > 1) PithTrain takes one unpacked sequence per micro-batch
 (cu_seqlens None) and each rank holds its two zigzag blocks of it. The sequence is padded to a
-multiple of 2 * cp_size, every rank gets its blocks' tokens and targets, and the response
-fields (masks, advantages, behavior log-probs) are gathered to the response tokens this rank's
-positions score. Per-sample denominators stay those of the whole sample, so the per-rank partial
+length bucket (a multiple of 2 * cp_size), every rank gets its blocks' tokens and targets, and
+the response fields (masks, advantages, behavior log-probs) are gathered to the response tokens
+this rank's positions score. Per-sample denominators stay those of the whole sample, so the per-rank partial
 losses add up over the cp group (FSDP sums the gradients) to the unsplit loss.
 """
 
 import argparse
+import math
 from dataclasses import dataclass
 
 import torch
@@ -74,6 +76,44 @@ class ObjectiveInputs:
         return sum(torch.clamp_min(mask.sum(), 1) for mask in self.loss_masks)
 
 
+LENGTH_BUCKETS_PER_OCTAVE = 4
+LENGTH_BUCKET_OCTAVES = 3
+LENGTH_BUCKETS_BELOW = 4
+"""Steps of the bottom octave's floor: sequence_length / 32."""
+
+
+def length_buckets(sequence_length: int, unit: int) -> list[int]:
+    """
+    The token counts micro-batches are padded up to, in increasing order, each a multiple of unit
+    within sequence_length: 4 per octave over the top 3 octaves (at most 19% padding there), then
+    every sequence_length / 32 below (at most that much padding).
+
+    PithTrain's compiled decoder stages keep the token count symbolic in forward-only steps, but
+    AOTAutograd's backward compile specializes their training graphs to it (it restrides saved
+    activations to the forward's concrete strides). Every new length would compile a graph per
+    layer variant, and RL sees new lengths every step. With at most 16 buckets, forward_stage1
+    holds at most variants x (16 training + 2 forward-only) graphs: 54 for the dense Qwen3.5
+    layers under CP (3 variants), below torch._dynamo's recompile_limit of 64.
+    """
+    cap = sequence_length // unit * unit
+    top = LENGTH_BUCKETS_PER_OCTAVE * LENGTH_BUCKET_OCTAVES
+    sizes = [cap * 2 ** (-j / LENGTH_BUCKETS_PER_OCTAVE) for j in range(top + 1)]
+    bottom = cap / 2**LENGTH_BUCKET_OCTAVES
+    sizes += [bottom * i / LENGTH_BUCKETS_BELOW for i in range(1, LENGTH_BUCKETS_BELOW)]
+    return sorted({min(cap, -(-math.ceil(size) // unit) * unit) for size in sizes if size > 0})
+
+
+def bucket_length(num_tokens: int, sequence_length: int, unit: int) -> int:
+    """
+    The smallest length bucket that holds num_tokens, or num_tokens rounded up to unit when it
+    exceeds every bucket (the callers then reject it against sequence_length).
+    """
+    for size in length_buckets(sequence_length, unit):
+        if size >= num_tokens:
+            return size
+    return -(-num_tokens // unit) * unit
+
+
 def _build_microbatch(
     args: argparse.Namespace, rollout_data: RolloutBatch, indices: list[int], device: torch.device
 ) -> Microbatch:
@@ -94,8 +134,11 @@ def _build_microbatch(
         f"({max_tokens}). Raise it in the --pithtrain-config file, or lower --max-tokens-per-gpu "
         f"so slime packs smaller micro-batches. Sample lengths here: {total_lengths}."
     )
+    # Padded up to the length bucket by one more document, which nothing scores.
+    padded = bucket_length(num_tokens, max_tokens, 1)
+    padding = [tokens[0].new_zeros(padded - num_tokens)] if padded > num_tokens else []
 
-    targets = torch.zeros(num_tokens, dtype=torch.long, device=device)
+    targets = torch.zeros(padded, dtype=torch.long, device=device)
     response_spans: list[tuple[int, int]] = []
     for offset, token_ids, total_length, response_length in zip(
         offsets[:-1], tokens, total_lengths, response_lengths, strict=True
@@ -115,8 +158,8 @@ def _build_microbatch(
         sample_denominators = rollout_data["rollout_mask_sums"][indices]
 
     return Microbatch(
-        model_inputs=(torch.cat(tokens).unsqueeze(0),),
-        cu_seqlens=torch.tensor(offsets, dtype=torch.int32, device=device),
+        model_inputs=(torch.cat([*tokens, *padding]).unsqueeze(0),),
+        cu_seqlens=torch.tensor(offsets + ([padded] if padding else []), dtype=torch.int32, device=device),
         objective_inputs=ObjectiveInputs(
             targets=targets,
             response_spans=response_spans,
@@ -149,8 +192,8 @@ def _build_cp_microbatch(
     assert prompt_length >= 1, f"sample has {prompt_length} prompt tokens"
 
     unit = 2 * cp_size
-    padded = -(-total_length // unit) * unit
     max_tokens = args.pithtrain.training.sequence_length
+    padded = bucket_length(total_length, max_tokens, unit)
     assert padded <= max_tokens, (
         f"sample of {total_length} tokens pads to {padded}, above training.sequence_length ({max_tokens})"
     )
