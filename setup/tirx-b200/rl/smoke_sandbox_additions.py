@@ -1,7 +1,7 @@
 """CPU-only smoke of a sandbox image revision's additions through the actual isolated Enroot worker.
 
 Runs, as an agent would, every added tool, reads every added reference, and confirms that the real
-CUDA driver is gone while the stub still links. usage (inside a CPU Slurm step on the executor's
+CUDA driver is gone: only the stub links, and the loader's libcuda.so.1 is that stub. usage (inside a CPU Slurm step on the executor's
 node): smoke_sandbox_additions.py EXECUTOR_JSON OUTPUT_DIR
 """
 import asyncio
@@ -17,7 +17,7 @@ WIKI = '/opt/tirx-docs/tirx-wiki/references'
 
 
 def checks(record, spec):
-    yield 'time-keyword', 'time true'  # sh has no time keyword; this needs /usr/bin/time
+    yield 'time', 'time true && /usr/bin/time true'  # the bash keyword and the added binary
     for name, command in spec['apt']['commands'].items():
         yield 'tool-' + name, command
     yield 'manual-cuda-guide', f"rg -c 'cudaLaunchKernelEx|Thread Block Clusters' {WIKI}/manuals/cuda_programming_guide.rst"
@@ -30,8 +30,11 @@ def checks(record, spec):
     yield 'provenance', ("python -c \"import hashlib, json; d=json.load(open('/opt/task-provenance.json')); "
                          "bad=[p for p, h in d.items() if hashlib.sha256(open(p, 'rb').read()).hexdigest() != h]; "
                          "assert not bad, bad; print(len(d), 'provenance files verified')\"")
+    # Tool commands load libcuda.so.1 from the worker's loader directory, which links NVIDIA's stub;
+    # its cuInit fails. No other libcuda is left in the image (find stays off the /run tmpfs).
     yield 'no-real-driver', ("test ! -e /usr/local/cuda/compat && "
-                             "! python -c \"import ctypes; ctypes.CDLL('libcuda.so.1')\" 2>/dev/null && "
+                             "case $(readlink -f /run/tirx-loader/libcuda.so.1) in */stubs/libcuda.so) ;; *) exit 1;; esac && "
+                             "python -c \"import ctypes; assert ctypes.CDLL('libcuda.so.1').cuInit(0) != 0\" && "
                              "test -z \"$(find / -xdev -name 'libcuda.so*' ! -path '*/stubs/*' 2>/dev/null)\"")
     if 'numsim_prebuild' in record:
         # The worker copied the image's NumSim dependency builds into this fresh workspace.
