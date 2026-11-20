@@ -18,11 +18,29 @@ import types
 
 import pytest
 
-from slime.utils.data import filter_long_prompt
+from slime.utils.data import Dataset, filter_long_prompt
 from slime.utils.types import Sample
 
 
 NUM_GPUS = 0
+
+
+def test_raw_text_dataset_with_processor_preserves_prompt(tmp_path, monkeypatch):
+    import json
+
+    path = tmp_path / "text.jsonl"
+    prompt = "Keep this exact custom rollout prompt."
+    path.write_text(json.dumps({"text": prompt}) + "\n")
+    module = types.ModuleType("slime.utils.processing_utils")
+
+    def unexpected_media_processing(*args):
+        raise AssertionError("Plain text must not enter media processing")
+
+    module.process_vision_info = unexpected_media_processing
+    monkeypatch.setitem(sys.modules, "slime.utils.processing_utils", module)
+    dataset = Dataset(str(path), tokenizer=None, processor=object(), max_length=None)
+    assert dataset[0].prompt == prompt
+    assert dataset[0].multimodal_inputs is None
 
 
 @pytest.fixture
