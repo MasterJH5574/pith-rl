@@ -1,4 +1,5 @@
-"""Own an isolated Ray session and run the existing single-update train loop."""
+"""Own an isolated Ray session and run the existing train loop: one update (run_one_step*.sh), or
+TIRX_ASYNC_STEPS asynchronous updates (run_async_pithtrain.sh, examples/tirx_agent/async_steps.py)."""
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ if check_only:
     sys.argv.remove('--check-only')
 args, restore = parse_args(return_restore_plan=True)
 output = Path(os.environ['TIRX_RL_OUTPUT'])
+async_steps = int(os.environ['TIRX_ASYNC_STEPS']) if os.environ.get('TIRX_ASYNC_STEPS') else None
 output.mkdir(parents=True, exist_ok=True)
 (output / 'parsed-args.json').write_text(json.dumps(vars(args), indent=2, default=str))
 if check_only:
@@ -55,7 +57,12 @@ else:
     else:
         from examples.tirx_agent.probability_alignment import validate_broad_report
         validate_broad_report(report, args.hf_checkpoint, recipe=recipe)
-    if (args.num_rollout, args.global_batch_size, args.n_samples_per_prompt) != (1, 20, 20):
+    if async_steps is not None:
+        if args.train_backend != 'pithtrain':
+            raise RuntimeError('The asynchronous run is the PithTrain arm')
+        from examples.tirx_agent.async_steps import require_async_scope
+        require_async_scope(args, async_steps)
+    elif (args.num_rollout, args.global_batch_size, args.n_samples_per_prompt) != (1, 20, 20):
         raise RuntimeError('Unexpected scope: only one update on twenty fresh siblings is authorized')
 pithtrain = args.train_backend == 'pithtrain'
 # Under slime's rollout correction (--use-tis) both arms take the frozen trainer's old log-probs and
@@ -80,24 +87,56 @@ if ray_address:  # a multi-node step started the cluster; this process is a clie
 else:
     ray.init(address='local', num_gpus=int(os.environ.get('TIRX_RAY_NUM_GPUS', '6')), num_cpus=24,
         include_dashboard=False, _temp_dir=ray_dir, runtime_env={'env_vars': env})
+ranks = args.actor_num_nodes * args.actor_num_gpus_per_node
+updates = 0 if startup_only else async_steps or 1
+step_results = None
+if async_steps is not None:
+    # Per-step driver-result.json and rollout timeline, refreshed while the run goes.
+    import threading
+    from async_step_results import summarize
+    stop = threading.Event()
+
+    def refresh_steps():
+        while not stop.wait(300):
+            try:
+                summarize(output, async_steps, ranks)
+            except Exception as error:
+                print('Per-step results not refreshed:', repr(error), flush=True)
+
+    step_results = threading.Thread(target=refresh_steps, name='tirx-step-results', daemon=True)
+    step_results.start()
 try:
     from train import main
+    from examples.tirx_agent.async_steps import step_output
     configure_logger()
     main(args, restore)
     probe_name = 'initial-sync-probe.json' if startup_only else 'post-update-probe.json'
     probe = json.loads((output / probe_name).read_text())
     if probe['status'] != 'passed':
         raise RuntimeError('Synchronized weights did not pass generation probe')
+    if not startup_only and probe.get('weight_version') != str(updates + 1):
+        raise RuntimeError(f'Engines do not serve weight version {updates + 1} after {updates} updates')
     if startup_only and (output / 'train').exists():
         raise RuntimeError('Startup check unexpectedly admitted training episodes')
-    if not startup_only:
-        for rank in range(args.actor_num_nodes * args.actor_num_gpus_per_node):
-            completion = json.loads((output / f'optimizer-completed-rank-{rank}.json').read_text())
+    for rollout_id in range(updates):
+        directory = step_output(output, args.num_rollout, rollout_id)
+        for rank in range(ranks):
+            completion = json.loads((directory / f'optimizer-completed-rank-{rank}.json').read_text())
             if completion['status'] != 'completed':
-                raise RuntimeError(f'Optimizer completion is unverified on rank {rank}')
-    (output / 'driver-result.json').write_text(json.dumps({'status': 'passed',
-        'optimizer_updates_requested': 0 if startup_only else 1,
-        'optimizer_updates_completed': 0 if startup_only else 1,
-        'probe': probe_name, 'probe_status': probe['status']}, indent=2))
+                raise RuntimeError(f'Optimizer completion is unverified on rank {rank} of rollout {rollout_id}')
+    result = {'status': 'passed', 'optimizer_updates_requested': updates,
+        'optimizer_updates_completed': updates,
+        'probe': probe_name, 'probe_status': probe['status'], 'weight_version': probe.get('weight_version')}
+    if async_steps is not None:
+        result['steps'] = [step['status'] for step in summarize(output, async_steps, ranks)]
+        if result['steps'] != ['passed'] * async_steps:
+            raise RuntimeError(f'Per-step verdicts are not all passed: {result["steps"]}')
+    (output / 'driver-result.json').write_text(json.dumps(result, indent=2))
 finally:
+    if step_results is not None:
+        stop.set()
+        try:
+            summarize(output, async_steps, ranks)
+        except Exception as error:
+            print('Per-step results not written:', repr(error), flush=True)
     ray.shutdown()
