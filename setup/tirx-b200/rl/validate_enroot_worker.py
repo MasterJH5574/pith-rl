@@ -25,6 +25,7 @@ def main():
                         help='Sandbox CPU count under test; the enclosing step must grant exactly this many')
     args = parser.parse_args()
     worker = Path(__file__).resolve().parents[3] / 'examples/tirx_agent/enroot_worker.py'
+    sys.path.insert(0, str(worker.parents[2]))
     results = {}
     with tempfile.TemporaryDirectory(prefix='tirx-enroot-worker-') as state:
         (Path(state) / 'host-only-sentinel').write_text('must not be visible')
@@ -67,6 +68,28 @@ def main():
                 results[name] = rpc('run', command=command)
                 if results[name]['exit_code'] or results[name]['timed_out']:
                     raise RuntimeError(f'{name} failed: {results[name]}')
+            # The judge build sandbox: a probe in place of a trusted worker entry, run as `<entry> prepare`.
+            probe = ("import json,os,socket\n"
+                     "s=dict(l.split(':',1) for l in open('/proc/self/status').read().splitlines() if ':' in l)\n"
+                     "print(json.dumps({'uid':os.getuid(),'gid':os.getgid(),'cwd':os.getcwd(),"
+                     "'caps':[int(s[k],16) for k in ('CapInh','CapPrm','CapEff','CapBnd','CapAmb')],"
+                     "'no_new_privs':s['NoNewPrivs'].strip(),'networks':socket.if_nameindex(),"
+                     "'gpu':any(n.startswith('nvidia') for n in os.listdir('/dev')),"
+                     "'trusted_writable':os.access('/opt/trusted',os.W_OK),'root_writable':os.access('/usr',os.W_OK),"
+                     "'workspace':os.listdir('/workspace'),'sentinel':os.path.exists('" + state + "/host-only-sentinel'),"
+                     "'loader':sorted(os.listdir('/run/judge-loader')),"
+                     "'limits':[l.split()[-3:-1] for l in open('/proc/self/limits') if l.startswith(('Max cpu','Max address','Max file size'))]}))\n")
+            from examples.tirx_agent.enroot_environment import JUDGE_LOADER
+            build = rpc('judge_prepare', files={'kernel.py': 'unused', 'factory_worker.py': probe},
+                        entry='factory_worker.py', loader=JUDGE_LOADER)
+            results['judge_build_sandbox'] = build
+            seen = json.loads(build['stdout'])
+            expected = {'uid': 65534, 'gid': 65534, 'cwd': '/work', 'caps': [0] * 5, 'no_new_privs': '1',
+                        'networks': [[1, 'lo']], 'gpu': False, 'trusted_writable': False, 'root_writable': False,
+                        'workspace': [], 'sentinel': False, 'loader': sorted(JUDGE_LOADER),
+                        'limits': [['90', '95'], ['1073741824', '1073741824'], ['34359738368', '34359738368']]}
+            if build['exit_code'] or seen != expected:
+                raise RuntimeError(f'judge build sandbox differs: {seen} {build["stderr"][-2000:]}')
             results['artifact'] = rpc('artifact')
             assert results['artifact']['stdout'] == 'persistent kernel'
             results['timeout'] = rpc('run', command='setsid sleep 30 & wait')
