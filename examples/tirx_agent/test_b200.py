@@ -330,18 +330,18 @@ class GpuFaultFeedbackTests(unittest.TestCase):
 if __name__=='__main__': unittest.main()
 
 class KcoralAvailabilityTests(unittest.TestCase):
- def test_fourth_concurrent_request_waits_for_a_free_slot(self):
+ def test_request_beyond_the_cap_waits_for_a_free_slot(self):
   import threading,time
   from contextlib import ExitStack
   from .kcoral_evaluator import KCORAL_MAX_IN_FLIGHT,kcoral_slot
-  self.assertEqual(KCORAL_MAX_IN_FLIGHT,3)
-  held=[ExitStack() for _ in range(3)]
-  self.assertEqual(sorted(h.enter_context(kcoral_slot(.01)) for h in held),[0,1,2])
+  self.assertEqual(KCORAL_MAX_IN_FLIGHT,6)
+  held=[ExitStack() for _ in range(KCORAL_MAX_IN_FLIGHT)]
+  self.assertEqual(sorted(h.enter_context(kcoral_slot(.01)) for h in held),list(range(KCORAL_MAX_IN_FLIGHT)))
   acquired=threading.Event();release=threading.Event();slot=[]
-  def fourth():
+  def extra():
    with kcoral_slot(.01) as index:
     slot.append(index);acquired.set();release.wait(5)
-  thread=threading.Thread(target=fourth);thread.start()
+  thread=threading.Thread(target=extra);thread.start()
   try:
    self.assertFalse(acquired.wait(.3))
    held[1].close()
