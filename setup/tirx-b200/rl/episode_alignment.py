@@ -5,6 +5,10 @@
       the final execution context) becomes one context of a pithtrain_context_replay.py /
       megatron_context_replay.py input. Requires one frozen policy version per episode; it is
       relabelled to the replay scripts' frozen label. The manifest is diagnostic only: never train.
+  export-trace <run dir> <contexts.json> [--recipe JSON]
+      The same from the per-request inference records alone, so unfinished episodes count too: each
+      run of requests that extend one another (no compaction in between) becomes one context whose
+      actions are those requests' sampled tokens, with SGLang's sampling log-probs.
   summarize <contexts.json> <replay output dir>
       Per-episode and group batch health from the replay's per-context ratios, as the one-step
       guard reports it: mean |r-1|, fraction outside [0.8, 1.2], tokens outside [0.5, 2].
@@ -51,6 +55,61 @@ def export(run, destination, recipe):
                       'generated_tokens': manifest['generated_tokens']}))
 
 
+def export_trace(run, destination, recipe):
+    contexts, owners, versions = [], [], set()
+    episodes = sorted(Path(run, 'train').glob('group-*-episode-*'), key=lambda p: int(p.name.rsplit('-', 1)[1]))
+
+    def close(segment, owner):
+        if segment is None:
+            return
+        tokens, spans = segment
+        mask = [0] * len(tokens)
+        logprobs = [0.0] * len(tokens)
+        for start, values in spans:
+            for offset, value in enumerate(values):
+                mask[start + offset] = 1
+                logprobs[start + offset] = value
+        prompt = spans[0][0]
+        contexts.append({'kind': 'trace', 'tokens': tokens, 'response_length': len(tokens) - prompt,
+            'loss_mask': mask[prompt:], 'rollout_log_probs': logprobs[prompt:],
+            'weight_versions': ['frozen-checkpoint-smoke'] * (len(tokens) - prompt)})
+        owners.append(owner)
+
+    for directory in episodes:
+        segment = None
+        for path in sorted((directory / 'inference').glob('generation-*.json')):
+            data = json.loads(path.read_text())
+            if 'output' not in data:
+                continue
+            ids = data['request']['input_ids']
+            meta = data['output']['meta_info']
+            pairs = meta['output_token_logprobs']
+            versions.add(meta['weight_version'])
+            out = [p[1] for p in pairs]
+            if segment is None or ids[:len(segment[0])] != segment[0]:
+                close(segment, directory.name)
+                segment = (list(ids), [])
+            else:
+                segment = (list(ids), segment[1])
+            segment[1].append((len(ids), [p[0] for p in pairs]))
+            segment = (segment[0] + out, segment[1])
+        close(segment, directory.name)
+    if len(versions) != 1:
+        raise ValueError(f'The group crossed policy versions: {versions}')
+    parsed = json.loads(Path(run, 'parsed-args.json').read_text())
+    manifest = {'checkpoint': parsed['hf_checkpoint'], 'status': 'passed',
+        'purpose': 'diagnostic only; ungraded, never train', 'source_run': str(Path(run).resolve()),
+        'recipe': recipe, 'original_weight_version': versions.pop(), 'source': 'inference records',
+        'deterministic_inference': bool(parsed.get('sglang_enable_deterministic_inference')),
+        'disable_radix_cache': bool(parsed.get('sglang_disable_radix_cache')),
+        'fp32_lm_head': False, 'qk_rounding_diagnostic': False, 'infrastructure_error': None,
+        'episode_interrupted': False, 'contexts': contexts, 'episode_of_context': owners,
+        'generated_tokens': sum(sum(c['loss_mask']) for c in contexts)}
+    Path(destination).write_text(json.dumps(manifest))
+    print(json.dumps({'contexts': len(contexts), 'episodes': len(set(owners)),
+                      'generated_tokens': manifest['generated_tokens']}))
+
+
 def health(ratios):
     n = len(ratios)
     return {'actions': n, 'mean_abs_ratio_minus_1': sum(abs(r - 1) for r in ratios) / n,
@@ -81,10 +140,14 @@ if __name__ == '__main__':
     sub = parser.add_subparsers(dest='command', required=True)
     e = sub.add_parser('export')
     e.add_argument('run'); e.add_argument('destination'); e.add_argument('--recipe', default='{}')
+    t = sub.add_parser('export-trace')
+    t.add_argument('run'); t.add_argument('destination'); t.add_argument('--recipe', default='{}')
     s = sub.add_parser('summarize')
     s.add_argument('contexts'); s.add_argument('replay')
     args = parser.parse_args()
     if args.command == 'export':
         export(args.run, args.destination, json.loads(args.recipe))
+    elif args.command == 'export-trace':
+        export_trace(args.run, args.destination, json.loads(args.recipe))
     else:
         summarize(args.contexts, args.replay)
