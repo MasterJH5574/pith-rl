@@ -1,0 +1,45 @@
+# Sourced by cluster_one_step*.sh on each node of the step: source node_local_output.sh <results dir>
+# The shared Weka quota fills up for hours at a time (other tenants), so a run writes only to this
+# node's /tmp: outputs ($TIRX_RL_OUTPUT), its checkpoint and Ray's temp. On exit, publish_results
+# copies everything but the checkpoint and the sandbox state to <results dir> on Weka, retrying
+# every minute for an hour. The checkpoint stays on this node; checkpoint.json records the node,
+# the path and checkpoint.sha256 (a hash of every file), the proof that it was saved.
+TIRX_RESULTS=${1:?Supply the shared results directory}
+export TIRX_RUN_LOCAL="/tmp/tirx-run-$SLURM_JOB_ID.$SLURM_STEP_ID"
+export TIRX_RL_OUTPUT="$TIRX_RUN_LOCAL/output"
+# Short: Ray's AF_UNIX socket paths under its session directory must stay within 107 bytes.
+export TIRX_RAY_TEMP="$TIRX_RUN_LOCAL/ray"
+mkdir -p "$TIRX_RL_OUTPUT" "$TIRX_RAY_TEMP"
+
+publish_results() {
+  local status=$? attempt
+  set +e
+  # On SIGTERM Slurm also ends the console tee; a closed pipe must not stop the copy.
+  trap '' PIPE
+  local checkpoint="$TIRX_RL_OUTPUT/checkpoint"
+  if [[ -d $checkpoint ]]; then
+    # Batches of eight lines stay below PIPE_BUF, so parallel hashers never interleave a line.
+    (cd "$checkpoint" && find . -type f -print0 | xargs -0 -r -n 8 -P 16 sha256sum | sort -k 2) \
+      > "$TIRX_RL_OUTPUT/checkpoint.sha256"
+    printf '{"node": "%s", "path": "%s", "files": %d, "bytes": %d, "manifest": "checkpoint.sha256"}\n' \
+      "$(hostname)" "$checkpoint" "$(wc -l < "$TIRX_RL_OUTPUT/checkpoint.sha256")" \
+      "$(du -sb "$checkpoint" | cut -f1)" > "$TIRX_RL_OUTPUT/checkpoint.json"
+    cat "$TIRX_RL_OUTPUT/checkpoint.json"
+  fi
+  echo "Publishing $(hostname):$TIRX_RL_OUTPUT to $TIRX_RESULTS (exit status $status)"
+  for attempt in $(seq 1 "${TIRX_PUBLISH_ATTEMPTS:-60}"); do
+    if mkdir -p "$TIRX_RESULTS" &&
+        tar -C "$TIRX_RL_OUTPUT" --exclude=./checkpoint --exclude=./workers -cf - . |
+        tar -C "$TIRX_RESULTS" -xf -; then
+      echo "Published results to $TIRX_RESULTS"
+      exit "$status"
+    fi
+    echo "Publishing attempt $attempt failed (shared quota full?); retrying in 60 s" >&2
+    sleep 60
+  done
+  echo "Results not published; they remain on $(hostname):$TIRX_RL_OUTPUT" >&2
+  exit $(( status ? status : 1 ))
+}
+trap publish_results EXIT
+# Slurm's SIGTERM (cancel, time limit, a failed peer task) still publishes what exists.
+trap 'exit 143' TERM

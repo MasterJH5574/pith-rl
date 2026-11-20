@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Inside the container (megatron_env.sh), for cluster_one_step_pithtrain.sh.
-#   head <venv> <ip> <port> <output dir>: start the Ray head with eight GPUs, wait until the worker
+#   head <venv> <ip> <port> <ray temp>: start the Ray head with eight GPUs, wait until the worker
 #     adds eight more, run the PithTrain driver, then stop Ray; exits with the driver's status.
-#   worker <venv> <address> <output dir>: join the head with eight GPUs until <output dir>/ray-done.
+#   worker <venv> <address> <ray temp>: join the head with eight GPUs until the head's port stops
+#     answering (the driver finished and Ray stopped, or node 0 failed).
+# <ray temp> is the step's node-local directory, at the same path on both nodes.
 set -uo pipefail
 role=$1 venv=$2
 export PATH="$venv/bin:$PATH"
@@ -11,10 +13,10 @@ export PATH="$venv/bin:$PATH"
 export RAY_AUTH_MODE=token
 case $role in
   head)
-    ip=$3 port=$4 out=$5
+    ip=$3 port=$4
+    export RAY_TMPDIR=$5
     ray start --head --node-ip-address="$ip" --port="$port" --num-gpus=8 --num-cpus=48 \
-      --include-dashboard=false --disable-usage-stats || exit 1
-    touch "$out/ray-head-up"
+      --temp-dir="$RAY_TMPDIR" --include-dashboard=false --disable-usage-stats || exit 1
     ready=0
     for _ in $(seq 1 120); do
       if python - <<'PY'
@@ -32,9 +34,18 @@ PY
     ray stop --force
     exit $rc;;
   worker)
-    address=$3 out=$4
+    address=$3
+    export RAY_TMPDIR=$4
     ray start --address="$address" --num-gpus=8 --num-cpus=16 --disable-usage-stats || exit 1
-    until [[ -f "$out/ray-done" ]]; do sleep 10; done
+    misses=0
+    while (( misses < 3 )); do
+      if timeout 5 bash -c 'exec 3<>"/dev/tcp/${0%:*}/${0##*:}"' "$address" 2>/dev/null; then
+        misses=0
+      else
+        misses=$((misses + 1))
+      fi
+      sleep 10
+    done
     ray stop --force;;
   *) echo "usage: $0 head|worker ..." >&2; exit 2;;
 esac

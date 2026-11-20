@@ -19,8 +19,8 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
 export TIRX_CONTAINER_ENGINE=enroot TIRX_TRAINING_SLURM=1 TIRX_SANDBOX_BACKEND=enroot
 export TIRX_RL_RUNTIME=$(readlink -f workspace/runtime)
 export TIRX_HF_CHECKPOINT=$(readlink -f workspace/models/Qwen3.8-27B)
-export TIRX_RL_OUTPUT="$PWD/workspace/$mode/$SLURM_JOB_ID.$SLURM_STEP_ID"
-mkdir -p "$TIRX_RL_OUTPUT"
+# Outputs, checkpoint and Ray temp stay on this node; results are copied here at exit.
+source setup/tirx-b200/rl/node_local_output.sh "$PWD/workspace/$mode/$SLURM_JOB_ID.$SLURM_STEP_ID"
 exec > >(tee "$TIRX_RL_OUTPUT/console.log") 2>&1
 export TIRX_ENROOT_CONFIG="$TIRX_RL_OUTPUT/executor.json"
 export TIRX_TASK_RUNTIME="$TIRX_RL_RUNTIME/tirx-enroot/validated/task-runtime.json"

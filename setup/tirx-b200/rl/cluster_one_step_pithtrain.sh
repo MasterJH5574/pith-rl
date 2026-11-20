@@ -5,9 +5,13 @@
 #   node 0: verification, then one container that starts the Ray head with its eight GPUs (the
 #           trainer, pp1 x cp8), waits for node 1, and runs the driver (run_one_step_pithtrain.sh);
 #   node 1: one container that joins the head as a Ray worker exposing its eight GPUs (the SGLang
-#           engines, run_one_step_pithtrain.sh) and leaves when node 0 writes ray-done.
+#           engines, run_one_step_pithtrain.sh) once the head's Ray port answers, and leaves when
+#           it stops answering. No marker file: nothing here needs storage both nodes share.
 # The actor placement group (eight bundles, created first, PACK) can only fit on node 0, and the
 # rollout group then takes node 1's eight GPUs. Sandbox steps run on node 0 (executor node).
+# Each node writes only to its own /tmp (node_local_output.sh) and copies its results to the shared
+# workspace at exit; the checkpoint stays on node 0. Launch with srun --kill-on-bad-exit=1, so a
+# failed head also ends the worker.
 # usage: cluster_one_step_pithtrain.sh <passed PithTrain broad-replay result.json> <step-0 DCP root>
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
@@ -29,7 +33,7 @@ export TIRX_EXTRA_RO_MOUNTS="$BASE_PYTHON,$PITHTRAIN_DIR,$TIRX_PITHTRAIN_SRC,$CO
 export TIRX_CONTAINER_ENGINE=enroot TIRX_TRAINING_SLURM=1 TIRX_SANDBOX_BACKEND=enroot
 export TIRX_RL_RUNTIME=$(readlink -f workspace/runtime)
 export TIRX_HF_CHECKPOINT=$(readlink -f workspace/models/Qwen3.8-27B)
-export TIRX_RL_OUTPUT="$PWD/workspace/one-step-pithtrain/$SLURM_JOB_ID.$SLURM_STEP_ID"
+source setup/tirx-b200/rl/node_local_output.sh "$PWD/workspace/one-step-pithtrain/$SLURM_JOB_ID.$SLURM_STEP_ID"
 export TIRX_ENROOT_CONFIG="$TIRX_RL_OUTPUT/executor.json"
 export TIRX_TASK_RUNTIME="$TIRX_RL_RUNTIME/tirx-enroot/validated/task-runtime.json"
 export TIRX_RL_CONFIG="$TIRX_RL_RUNTIME/tirx-enroot/validated/config.json"
@@ -37,24 +41,26 @@ export TIRX_KCORAL_KEY="$PWD/workspace/ssh/kcoral"
 export TIRX_KCORAL_KNOWN_HOSTS="$PWD/workspace/ssh/known_hosts"
 export PITH_TIRX_JUDGE_WAIT_SECONDS=${PITH_TIRX_JUDGE_WAIT_SECONDS:-3600}
 export OMP_NUM_THREADS=6
-mkdir -p "$TIRX_RL_OUTPUT"
 head_host=$(scontrol show hostnames "$SLURM_STEP_NODELIST" | head -1)
 head_ip=$(getent ahostsv4 "$head_host" | awk 'NR==1{print $1}')
 port=$((6400 + SLURM_STEP_ID % 500))
 export TIRX_RAY_ADDRESS="$head_ip:$port"
-done_file="$TIRX_RL_OUTPUT/ray-done"
 
 if [[ $node != 0 ]]; then
   exec > "$TIRX_RL_OUTPUT/worker-node$node.log" 2>&1
-  until [[ -f "$TIRX_RL_OUTPUT/ray-head-up" || -f "$done_file" ]]; do sleep 5; done
-  [[ -f "$done_file" ]] && exit 0
+  # Node 0 verifies, localizes the task image and probes the judge before it starts Ray. Bounded,
+  # in case it dies without srun ending this task.
+  deadline=$((SECONDS + ${TIRX_RAY_HEAD_WAIT_SECONDS:-7200}))
+  until timeout 5 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$head_ip" "$port" 2>/dev/null; do
+    if (( SECONDS > deadline )); then echo "Ray head $TIRX_RAY_ADDRESS never answered" >&2; exit 1; fi
+    sleep 5
+  done
   bash setup/tirx-b200/rl/megatron_env.sh bash setup/tirx-b200/rl/pithtrain_ray_node.sh \
-    worker "$VENV" "$TIRX_RAY_ADDRESS" "$TIRX_RL_OUTPUT"
+    worker "$VENV" "$TIRX_RAY_ADDRESS" "$TIRX_RAY_TEMP"
   exit 0
 fi
 
 exec > >(tee "$TIRX_RL_OUTPUT/console.log") 2>&1
-trap 'touch "$done_file"' EXIT
 uv run --no-project --python /usr/bin/python3 python - <<'PY'
 import hashlib
 import json
@@ -107,6 +113,6 @@ bash -c '
   uv run --no-project --python "$PWD/workspace/runtime/controller-venv/bin/python" \
     python setup/tirx-b200/rl/probe_remote_cuda.py "$TIRX_RL_OUTPUT/judge-liveness" &&
   bash setup/tirx-b200/rl/megatron_env.sh bash setup/tirx-b200/rl/pithtrain_ray_node.sh \
-    head "$0" "$1" "$2" "$TIRX_RL_OUTPUT"
+    head "$0" "$1" "$2" "$TIRX_RAY_TEMP"
 ' "$VENV" "$head_ip" "$port"
 cat "$TIRX_RL_OUTPUT/driver-result.json"

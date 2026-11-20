@@ -237,7 +237,8 @@ def main():
             if mode == 'one-step-pithtrain':
                 command = (
                     f'env -u SLURM_OVERLAP srun --jobid={allocation} --partition=lowprio --exact '
-                    '--nodes=2 --nodelist=' + shlex.quote(args.nodes) + ' --ntasks-per-node=1 '
+                    # A failed head task ends the worker's too, which would otherwise wait on it.
+                    '--nodes=2 --nodelist=' + shlex.quote(args.nodes) + ' --ntasks-per-node=1 --kill-on-bad-exit=1 '
                     # Per node 32 CPUs / 1,200 GB: the trainer node keeps 96 CPUs and 412 GB for the
                     # sandbox steps (4 CPUs, 16 GB each), about 24 at once.
                     '--cpus-per-task=32 --cpu-bind=cores --gres=gpu:8 --mem=1200G --time=480:00 '

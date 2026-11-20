@@ -17,8 +17,8 @@ if [[ ${TIRX_CONTAINER_ENGINE:-apptainer} == enroot ]]; then
     echo 'Finish image preparation and checksum verification before starting the runtime' >&2
     exit 1
   fi
-  # Only this regenerable extraction cache is node-local. The immutable image,
-  # model, home/cache and all experiment results remain on persistent storage.
+  # This regenerable extraction cache is node-local, as is a one-step run's directory
+  # (node_local_output.sh). The immutable image, model and home/cache remain on persistent storage.
   export ENROOT_DATA_PATH="/tmp/pith-rl-tirx-enroot-$UID-${SLURM_JOB_ID:?}"
   export ENROOT_RUNTIME_PATH="/tmp/pith-rl-tirx-enroot-${SLURM_JOB_ID:?}-${SLURM_STEP_ID:?}"
   export ENROOT_MOUNT_HOME=no
@@ -45,6 +45,9 @@ if [[ ${TIRX_CONTAINER_ENGINE:-apptainer} == enroot ]]; then
   fi
   mounts+=(--mount "$RL_RUNTIME:$RL_RUNTIME:none:bind,rw,x-create=dir"
            --mount "$RL_CHECKPOINT:$RL_CHECKPOINT:none:bind,ro,x-create=dir")
+  if [[ -n ${TIRX_RUN_LOCAL:-} ]]; then
+    mounts+=(--mount "$TIRX_RUN_LOCAL:$TIRX_RUN_LOCAL:none:bind,rw,x-create=dir")
+  fi
   if [[ ${TIRX_TRAINING_SLURM:-0} == 1 ]]; then
     # Enroot's shadow hook replaces passwd/group in the shared extraction.
     # A file bind can disappear from a live container when a later launch
@@ -99,7 +102,7 @@ if [[ ${TIRX_CONTAINER_ENGINE:-apptainer} == enroot ]]; then
       TIRX_HF_CHECKPOINT TIRX_CONTEXT_REPLAY_RESULT PITH_TIRX_JUDGE_WAIT_SECONDS \
       TIRX_SGLANG_PYTHON TIRX_PITHTRAIN_REPLAY_OUTPUT \
       TIRX_DIAGNOSTIC_COMPACTION_TRIGGER TIRX_DIAGNOSTIC_TOKEN_BUDGET TIRX_DIAGNOSTIC_MAX_TURNS \
-      TIRX_PITHTRAIN_LOAD TIRX_RAY_ADDRESS TIRX_RAY_NUM_GPUS TIRX_REPLAY_CP; do
+      TIRX_PITHTRAIN_LOAD TIRX_RAY_ADDRESS TIRX_RAY_NUM_GPUS TIRX_RAY_TEMP TIRX_REPLAY_CP; do
     if [[ -v $name ]]; then environment+=(--env "$name=${!name}"); fi
   done
   if [[ -v TIRX_RUNTIME_PROBE_OUTPUT ]]; then
