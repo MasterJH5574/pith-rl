@@ -17,8 +17,8 @@ from .training import UngradedEpisode, export_episode
 from .workflow import OBJECTIVE, PHASE_NOTICE
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
-TASK_IDS = {'gemm': 'gemm_bf16_b200_open_nt_128_stable_harness_v8',
-            'attention': 'attention_bf16_b200_causal_window_128_64_17_stable_harness_v5'}
+TASK_IDS = {'gemm': 'gemm_bf16_b200_open_nt_128_stable_harness_v9',
+            'attention': 'attention_bf16_b200_causal_window_128_64_17_stable_harness_v6'}
 
 
 def save(path, value):

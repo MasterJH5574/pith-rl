@@ -24,10 +24,12 @@ class EvaluationInfrastructureError(RuntimeError):
 
 WORKER_KILLED = {'gpu_worker_cpu_limit', 'gpu_worker_killed'}
 WORKER_KILL_RETRIES = 2
-# kcoral has eight worker slots shared by all clients and one GPU lease that our whole request
-# holds. A request that finds no free slot waits up to worker_wait_timeout_seconds (1800 s) and
-# then fails with 503, which we resubmit. The server reuses workers (--max-requests-per-worker
-# 64), so the pool stays full; six in flight leaves two slots for the other clients.
+# kcoral has eight worker slots shared by all clients and one GPU lease. Our request holds the
+# lease only for its measure step (compilation runs cpu_only), but it occupies a worker
+# throughout. A request that finds no free slot waits up to worker_wait_timeout_seconds (1800 s)
+# and then fails with 503, which we resubmit. The server reuses workers
+# (--max-requests-per-worker 64), so the pool stays full; six in flight leaves two slots for the
+# other clients.
 KCORAL_MAX_IN_FLIGHT = 6
 # The judge server takes GPU-lease turns by client (--lease-policy fair); name ours.
 KCORAL_HEADERS = {'X-KCoral-Client': 'tirx-rl'}
@@ -214,12 +216,12 @@ class KcoralEvaluator:
         self.wrapper = (BASE/'remote_executor.py').read_text()
         names = ['gpu_timing.py', 'factory_contract.py', 'exploration_contract.py', 'zoo_reference.py']
         if task == 'gemm':
-            self.task_id = f'gemm_bf16_b200_open_nt_{size}_stable_harness_v8'
+            self.task_id = f'gemm_bf16_b200_open_nt_{size}_stable_harness_v9'
             self.worker = 'b200_worker.py' if size == 128 else 'factory_worker.py'
             self.reference_name = 'native_reference.py' if size == 128 else 'zoo_reference.py'
             names += ['b200_worker.py', 'native_reference.py']
         elif task == 'attention':
-            self.task_id = 'attention_bf16_b200_causal_window_128_64_17_stable_harness_v5'
+            self.task_id = 'attention_bf16_b200_causal_window_128_64_17_stable_harness_v6'
             self.worker = 'attention_worker.py'
             self.reference_name = 'attention_reference.py'
             names += ['attention_worker.py', 'attention_reference.py']
@@ -258,6 +260,7 @@ class KcoralEvaluator:
             if report.get('failure_kind') not in WORKER_KILLED or attempt == WORKER_KILL_RETRIES:
                 break
             kills.append({'exit_code': report.get('exit_code'), 'failure_kind': report['failure_kind'],
+                          'worker_step': report.get('worker_step'),
                           'worker_cpu_seconds': report.get('worker_cpu_seconds'),
                           'host_pressure_suspected': report.get('host_pressure_suspected'),
                           'service_request_id': report.get('service_request_id')})
@@ -266,10 +269,16 @@ class KcoralEvaluator:
         return report
 
     def _evaluate_once(self, source, stem, large_compile=False):
+        # One program, two runs in the same worker and request workspace. kcoral releases the
+        # GPU lease around the cpu_only prepare run (compile and CPU-side checks); the measure
+        # run holds it to load, test and time, and returns the prepare verdict if there is one.
+        files={**self.files,'kernel.py':source}
         p=Program()
         m=p.upload(kind='module', source=self.wrapper)
-        f=p.get_function(module=m,name='execute_isolated')
-        r=p.run(fn=f,args=[{**self.files,'kernel.py':source},self.worker, True, large_compile])
+        prepare=p.get_function(module=m,name='prepare_isolated',cpu_only=True)
+        measure=p.get_function(module=m,name='measure_isolated')
+        prepared=p.run(fn=prepare,args=[files,self.worker,large_compile])
+        r=p.run(fn=measure,args=[files,self.worker,prepared])
         p.return_(key='evaluation',value=r)
         (stem.with_suffix('.request.json')).write_text(json.dumps(p.instructions,indent=2))
         # Wall-clock (epoch) client timestamps; the slot wait is otherwise invisible in traces.
@@ -297,7 +306,7 @@ class KcoralEvaluator:
             # Neither can establish a kernel defect.
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'gpu_worker_cpu_limit' if envelope['exit_code'] in (-24, 152) else 'gpu_worker_killed',
-                      'stage': 'gpu_worker',
+                      'stage': 'gpu_worker', 'worker_step': envelope.get('worker_step'),
                       'sha256': expected_hashes['kernel.py'], 'task_id': self.task_id,
                       'reference_sha256': self.hashes[self.reference_name],
                       'exit_code': envelope['exit_code'],
@@ -337,6 +346,10 @@ class KcoralEvaluator:
         report['trusted_source_hashes']=envelope.get('source_hashes',{})
         report['device_uuid']=envelope.get('device_uuid')
         report.setdefault('worker_cpu_seconds', cpu)
+        # Per step: exit code, user/system CPU and wall seconds; and the request's GPU lease.
+        report['worker_steps']=envelope.get('steps')
+        report['worker_marks']=envelope.get('marks')
+        report['service_lease_ms']={'wait':getattr(result,'lease_wait_ms',None),'held':getattr(result,'lease_held_ms',None)}
         for name,code in report.pop('generated_code',{}).items():
             if name not in {'reference_cuda','candidate_cuda','reference_ptx','candidate_ptx'}:
                 raise EvaluationInfrastructureError('Unexpected code label')
