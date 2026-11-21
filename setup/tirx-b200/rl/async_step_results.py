@@ -51,7 +51,7 @@ def step_result(output, rollout_id, ranks):
     alignment = replay.get('batch_alignment') or {}
     result['batch_alignment'] = {k: alignment.get(k) for k in (
         'status', 'actions', 'group_outside_20_percent_fraction', 'group_extreme_fraction',
-        'extreme_tokens', 'failures')}
+        'extreme_tokens', 'failures', 'per_episode_warnings')}
     episodes = sorted({int(e['episode']) for e in replay.get('episodes', [])})
     traces = {e: sorted((output / 'train').glob(f'group-*-episode-{e}')) for e in episodes}
     groups = sorted({int(p.name.split('-')[1]) for paths in traces.values() for p in paths})
