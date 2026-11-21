@@ -1,64 +1,109 @@
 #!/usr/bin/env bash
-# Trusted build only, in a CPU Slurm step. Never use these build mounts for agents.
+# Trusted build of the task base image, in a CPU Slurm step. Never use these build mounts for agents.
+# Pins come from release.json: the CUDA devel image (its toolkit is copied in), the Ubuntu base
+# squashfs, the apt snapshot and the Python versions. Parameters:
+#   TIRX_HARNESS_COMMIT  full tirx-harness commit to build (default: release.json harness_commit)
+#   TIRX_IMAGE_STORE     directory for the CUDA source image, harness clone, enroot data and the
+#                        result (default workspace/runtime/tirx-enroot; use node-local /tmp)
+#   TIRX_BASE_FRESH=1    discard a previous build container in the store and start from Ubuntu
+# The result is tirx-base-<sha12>.sqsh in the store with base-build.json beside it. Sandbox
+# additions and the NumSim cache are layered by build_sandbox_image.sh with TIRX_BASE_EXECUTOR
+# pointing at base-image.json; promotion is separate.
 set -euo pipefail
-: "${SLURM_JOB_ID:?Run in the authorized allocation}"
+: "${SLURM_JOB_ID:?Run in the authorized allocation}" "${SLURM_STEP_ID:?Run in a Slurm step}"
 REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)
-RUNTIME="$REPO/workspace/runtime/tirx-enroot"
-export ENROOT_DATA_PATH="/tmp/pith-rl-tirx-task-$UID-$SLURM_JOB_ID"
-export ENROOT_RUNTIME_PATH="/tmp/pith-rl-tirx-task-run-$UID-$SLURM_JOB_ID-${SLURM_STEP_ID:?}"
-export ENROOT_CACHE_PATH="$REPO/workspace/cache/enroot"
+RL="$REPO/setup/tirx-b200/rl"
+pin() { python3 -c "import json,sys; d=json.load(open('$RL/release.json')); print(eval(sys.argv[1]) or '')" "$1"; }
+cuda_version=$(pin "d['cuda']['version']")
+cuda_ref=$(pin "d['cuda']['image']")
+ubuntu_image=$(pin "d['ubuntu']['image']")
+[[ $ubuntu_image == /* ]] || ubuntu_image="$REPO/$ubuntu_image"
+ubuntu_sha256=$(pin "d['ubuntu']['sha256']")
+apt_snapshot=$(pin "d['ubuntu']['apt_snapshot']")
+harness_commit=${TIRX_HARNESS_COMMIT:-$(pin "d['harness_commit']")}
+[[ $harness_commit =~ ^[0-9a-f]{40}$ ]] || { echo 'Set TIRX_HARNESS_COMMIT to a full tirx-harness commit' >&2; exit 1; }
+store=${TIRX_IMAGE_STORE:-$REPO/workspace/runtime/tirx-enroot}
+cuda_tag=cuda${cuda_version//./}
+export ENROOT_DATA_PATH="$store/enroot-data"
+export ENROOT_RUNTIME_PATH="/tmp/pith-rl-tirx-base-run-$UID-$SLURM_JOB_ID-$SLURM_STEP_ID"
+export ENROOT_CACHE_PATH="$store/enroot-cache"
 export ENROOT_MAX_PROCESSORS=${SLURM_CPUS_PER_TASK:-4}
 export NVIDIA_VISIBLE_DEVICES=void CUDA_VISIBLE_DEVICES= ENROOT_MOUNT_HOME=no
-mkdir -p "$RUNTIME" "$ENROOT_DATA_PATH" "$ENROOT_RUNTIME_PATH" "$RUNTIME/cache"
+mkdir -p "$store/cache" "$ENROOT_DATA_PATH" "$ENROOT_RUNTIME_PATH" "$ENROOT_CACHE_PATH"
 chmod 700 "$ENROOT_DATA_PATH" "$ENROOT_RUNTIME_PATH"
-exec 9> "$RUNTIME/build.lock"
+trap 'rm -rf -- "$ENROOT_RUNTIME_PATH"' EXIT
+exec 9> "$store/base-build.lock"
 flock -n 9
-cuda_image="$RUNTIME/cuda132-devel.sqsh"
-cuda_source="$RUNTIME/cache/cuda132-devel"
+uv=$(command -v uv || echo "$HOME/.local/bin/uv")
+started=$(date -u +%FT%TZ)
+
+cuda_image="$store/$cuda_tag-devel.sqsh"
+cuda_source="$store/cache/$cuda_tag-devel"
 if [[ ! -f "$cuda_image" ]]; then
-  # Same immutable CUDA base as setup/tirx-b200/Dockerfile.
-  enroot import -o "$cuda_image.partial" docker://nvidia/cuda:sha256:f9492f2eea77fbc3d0c14fa8738f35946b42da72917bf5959d284ca39b4f209a
+  enroot import -o "$cuda_image.partial" "docker://$cuda_ref"
   mv "$cuda_image.partial" "$cuda_image"
   sha256sum "$cuda_image" > "$cuda_image.sha256"
 fi
 sha256sum -c "$cuda_image.sha256"
 if [[ ! -f "$cuda_source/COMPLETE" ]]; then
-  # This feature-owned partial extraction is disposable after preemption.
+  # Disposable partial extraction after preemption.
   rm -rf -- "$cuda_source"
-  unsquashfs -processors "$ENROOT_MAX_PROCESSORS" -d "$cuda_source" "$cuda_image" usr/local/cuda-13.2
-  test -x "$cuda_source/usr/local/cuda-13.2/bin/nvcc"
+  unsquashfs -processors "$ENROOT_MAX_PROCESSORS" -d "$cuda_source" "$cuda_image" "usr/local/cuda-$cuda_version"
+  test -x "$cuda_source/usr/local/cuda-$cuda_version/bin/nvcc"
   touch "$cuda_source/COMPLETE"
 fi
-if [[ ! -d "$RUNTIME/tirx-harness/.git" ]]; then
-  git clone --filter=blob:none https://github.com/mlc-ai/tirx-harness.git "$RUNTIME/tirx-harness"
+
+harness="$store/tirx-harness"
+if [[ ! -d "$harness/.git" ]]; then
+  git clone --filter=blob:none https://github.com/mlc-ai/tirx-harness.git "$harness"
 fi
-git -C "$RUNTIME/tirx-harness" fetch --tags origin
-git -C "$RUNTIME/tirx-harness" checkout --detach bf7b0e0c0336df39845e313c0824761c327daf91
-if [[ ! -f "$RUNTIME/ubuntu24.sqsh" ]]; then
-  enroot import -o "$RUNTIME/ubuntu24.sqsh" docker://ubuntu:24.04
-  sha256sum "$RUNTIME/ubuntu24.sqsh" > "$RUNTIME/ubuntu24.sqsh.sha256"
+git -C "$harness" fetch --tags origin
+git -C "$harness" cat-file -e "$harness_commit^{commit}" 2>/dev/null || git -C "$harness" fetch origin "$harness_commit"
+git -C "$harness" checkout --detach "$harness_commit"
+[[ $(git -C "$harness" rev-parse HEAD) == "$harness_commit" ]]
+
+# Read-only copy of the pinned Ubuntu squashfs, verified.
+cp "$ubuntu_image" "$store/ubuntu24.sqsh.partial"
+[[ $(sha256sum "$store/ubuntu24.sqsh.partial" | cut -d ' ' -f 1) == "$ubuntu_sha256" ]] || { echo 'Ubuntu image checksum mismatch' >&2; exit 1; }
+if [[ ${TIRX_BASE_FRESH:-0} == 1 ]]; then enroot remove --force tirx-base 2>/dev/null || true; fi
+if [[ ! -d "$ENROOT_DATA_PATH/tirx-base" ]]; then
+  enroot create --name tirx-base "$store/ubuntu24.sqsh.partial"
 fi
-sha256sum -c "$RUNTIME/ubuntu24.sqsh.sha256"
-if [[ ! -d "$ENROOT_DATA_PATH/tirx" ]]; then
-  if [[ -f "$RUNTIME/tirx-base.sqsh.sha256" ]]; then
-    sha256sum -c "$RUNTIME/tirx-base.sqsh.sha256"
-    enroot create --name tirx "$RUNTIME/tirx-base.sqsh"
-  else
-    enroot create --name tirx "$RUNTIME/ubuntu24.sqsh"
-  fi
-fi
+rm "$store/ubuntu24.sqsh.partial"
 enroot start --root --rw \
   --mount "$REPO/setup/tirx-b200:/input:none:bind,ro,x-create=dir" \
-  --mount "$RUNTIME/tirx-harness:/harness-source:none:bind,ro,x-create=dir" \
-  --mount "$RUNTIME/cache:/build-cache:none:bind,rw,x-create=dir" \
-  --mount "$cuda_source/usr/local/cuda-13.2:/cuda-source:none:bind,ro,x-create=dir" \
-  --mount "$(command -v uv):/usr/local/bin/uv:none:bind,ro,x-create=file" \
-  --env "CARGO_BUILD_JOBS=$ENROOT_MAX_PROCESSORS" \
-  tirx /bin/bash /input/rl/install_tirx_runtime.sh
+  --mount "$harness:/harness-source:none:bind,ro,x-create=dir" \
+  --mount "$store/cache:/build-cache:none:bind,rw,x-create=dir" \
+  --mount "$cuda_source/usr/local/cuda-$cuda_version:/cuda-source:none:bind,ro,x-create=dir" \
+  --mount "$uv:/usr/local/bin/uv:none:bind,ro,x-create=file" \
+  --env "CARGO_BUILD_JOBS=$ENROOT_MAX_PROCESSORS" --env "TIRX_CUDA_VERSION=$cuda_version" \
+  --env "TIRX_APT_SNAPSHOT=$apt_snapshot" --env "TIRX_SANDBOX_ADDITIONS=${TIRX_SANDBOX_ADDITIONS:-0}" \
+  tirx-base /bin/bash /input/rl/install_tirx_runtime.sh
 # Export only after all installation steps succeed. This is a NEW image identity.
-enroot export --force --output "$RUNTIME/tirx-base.partial.sqsh" tirx
-mv "$RUNTIME/tirx-base.partial.sqsh" "$RUNTIME/tirx-base.sqsh"
-sha256sum "$RUNTIME/tirx-base.sqsh" > "$RUNTIME/tirx-base.sqsh.sha256"
-cp "$RUNTIME/tirx-base.sqsh.sha256" "$RUNTIME/tirx-base.stable010-ready"
-printf '%s\n' "$ENROOT_DATA_PATH/tirx" > "$RUNTIME/build-rootfs-path.txt"
-hostname > "$RUNTIME/build-node.txt"
+enroot export --force --output "$store/tirx-base.partial.sqsh" tirx-base
+digest=$(sha256sum "$store/tirx-base.partial.sqsh" | cut -d ' ' -f 1)
+image="$store/tirx-base-${digest:0:12}.sqsh"
+mv "$store/tirx-base.partial.sqsh" "$image"
+printf '%s  %s\n' "$digest" "$image" > "$image.sha256"
+rootfs="$ENROOT_DATA_PATH/tirx-base"
+# The executor stub build_sandbox_image.sh reads as TIRX_BASE_EXECUTOR.
+python3 - "$store/base-image.json" "$image" "$digest" <<'PY'
+import json, sys
+path, image, digest = sys.argv[1:]
+task = {'source_image': 'sha256:' + digest, 'rootfs': None, 'node': None}
+json.dump({'image_path': image, 'tasks': {'gemm': task, 'attention': dict(task)}}, open(path, 'w'), indent=2)
+PY
+python3 - "$store/base-build.json" <<PY
+import json, os, socket, sys
+root = '$rootfs'
+read = lambda p: open(os.path.join(root, p.lstrip('/'))).read()
+json.dump({'image': '$image', 'sha256': '$digest', 'image_bytes': os.path.getsize('$image'),
+           'harness_commit': read('/opt/harness-commit.txt').strip(), 'cuda_image': '$cuda_ref',
+           'cuda_image_sha256': open('$cuda_image.sha256').read().split()[0],
+           'cuda_toolchain': read('/opt/cuda-toolchain.txt'), 'ubuntu_sha256': '$ubuntu_sha256',
+           'apt_snapshot': '$apt_snapshot', 'runtime_versions': json.loads(read('/opt/runtime-versions.json')),
+           'sandbox_additions': os.path.exists(os.path.join(root, 'opt/sandbox-additions.json')),
+           'repo_commit': os.environ.get('TIRX_REPO_COMMIT'), 'node': socket.gethostname(),
+           'step': '$SLURM_JOB_ID.$SLURM_STEP_ID', 'started': '$started'}, open(sys.argv[1], 'w'), indent=2)
+PY
+echo "base $image sha256:$digest harness $harness_commit"

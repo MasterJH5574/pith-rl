@@ -1030,7 +1030,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
    files={'kernel.py':'k','b200_worker.py':'w'}
    bad=[{'files':files,'entry':'probe_worker.py','loader':JUDGE_LOADER},
         {'files':{**files,'sitecustomize.py':'x'},'entry':'b200_worker.py','loader':JUDGE_LOADER},
-        {'files':files,'entry':'b200_worker.py','loader':{**JUDGE_LOADER,'libnvrtc.so.13':'/usr/local/cuda-13.2/lib64/libnvrtc.so.13'}},
+        {'files':files,'entry':'b200_worker.py','loader':{**JUDGE_LOADER,'libnvrtc.so.13':'/usr/local/cuda-13.4/lib64/libnvrtc.so.13'}},
         {'files':files,'entry':'b200_worker.py','loader':{**JUDGE_LOADER,'libcuda.so.1':'/opt/trusted/kernel.py'}}]
    with patch.object(worker.subprocess,'run') as run:
     for request in bad:
@@ -1045,18 +1045,18 @@ class LocalBuildJudgeTests(unittest.TestCase):
   worker=importlib.util.module_from_spec(spec);spec.loader.exec_module(worker)
   from .enroot_environment import TOOL_LOADER,JUDGE_LOADER
   self.assertEqual(set(TOOL_LOADER),{'libcuda.so.1','libcudart.so.13','libnvrtc.so.13','libnvJitLink.so.13'})
-  self.assertEqual(TOOL_LOADER['libcuda.so.1'],'/usr/local/cuda-13.2/lib64/stubs/libcuda.so')
+  self.assertEqual(TOOL_LOADER['libcuda.so.1'],'/usr/local/cuda-13.4/lib64/stubs/libcuda.so')
   with tempfile.TemporaryDirectory() as rootfs:
    rootfs=Path(rootfs).resolve()
-   for target in [*TOOL_LOADER.values(),'/usr/local/cuda-13.2/compat/libcuda.so.1']:
+   for target in [*TOOL_LOADER.values(),'/usr/local/cuda-13.4/compat/libcuda.so.1']:
     path=rootfs/target.lstrip('/');path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'')
-   (rootfs/'usr/local/cuda-13.2/lib64/libcuda.so.1').symlink_to('../compat/libcuda.so.1')
+   (rootfs/'usr/local/cuda-13.4/lib64/libcuda.so.1').symlink_to('../compat/libcuda.so.1')
    self.assertEqual(worker.check_loader(TOOL_LOADER,rootfs,worker.TOOL_LOADER_NAMES),TOOL_LOADER)
    self.assertEqual(worker.check_loader(JUDGE_LOADER,rootfs,worker.JUDGE_LOADER_NAMES),JUDGE_LOADER)
-   for bad in ({**TOOL_LOADER,'libcuda.so.1':'/usr/local/cuda-13.2/compat/libcuda.so.1'},
-               {**TOOL_LOADER,'libcuda.so.1':'/usr/local/cuda-13.2/lib64/libcuda.so.1'},
-               {**TOOL_LOADER,'libnvrtc.so.13':'/usr/local/cuda-13.2/compat/libcuda.so.1'},
-               {**TOOL_LOADER,'libcublas.so.13':'/usr/local/cuda-13.2/lib64/libcudart.so.13'},
+   for bad in ({**TOOL_LOADER,'libcuda.so.1':'/usr/local/cuda-13.4/compat/libcuda.so.1'},
+               {**TOOL_LOADER,'libcuda.so.1':'/usr/local/cuda-13.4/lib64/libcuda.so.1'},
+               {**TOOL_LOADER,'libnvrtc.so.13':'/usr/local/cuda-13.4/compat/libcuda.so.1'},
+               {**TOOL_LOADER,'libcublas.so.13':'/usr/local/cuda-13.4/lib64/libcudart.so.13'},
                JUDGE_LOADER):
     with self.subTest(bad=bad), self.assertRaises(ValueError):
      worker.check_loader(bad,rootfs,worker.TOOL_LOADER_NAMES)
