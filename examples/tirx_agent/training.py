@@ -9,7 +9,10 @@ class UngradedEpisode(RuntimeError):
     """Withhold the group instead of training on an unknown reward or resampling it."""
 
 
-def export_episode(sample):
+def export_episode(sample, allow_crossing=False):
+    """One training sample per context segment of a graded episode. With allow_crossing (in-place
+    weight syncs, async_steps.allows_policy_crossing) the episode may span policy versions; each
+    segment then carries a subset of them."""
     from slime.utils.types import Sample
 
     score = sample.metadata.get('tirx_performance_score')
@@ -18,7 +21,7 @@ def export_episode(sample):
     if sample.reward != score['reward'] or not math.isfinite(sample.reward):
         raise ValueError('Sample and terminal score disagree')
     versions = sample.metadata.get('tirx_policy_versions', [])
-    if len(versions) != 1:
+    if not versions or (len(versions) != 1 and not allow_crossing):
         raise ValueError('Initial RL smoke requires exactly one recorded policy version per episode')
     episode_id = sample.rollout_id if sample.rollout_id is not None else sample.index
     if episode_id is None or sample.group_index is None:
@@ -36,7 +39,9 @@ def export_episode(sample):
             raise ValueError('Invalid loss mask or behavior log-probabilities')
         if not any(mask):
             continue  # A resumed context with no sampled action has no training loss.
-        if set(context.get('weight_versions', [])) != set(versions):
+        context_versions = set(context.get('weight_versions', []))
+        if (not context_versions or not context_versions <= set(versions)
+                or (not allow_crossing and context_versions != set(versions))):
             raise ValueError('Context policy provenance is missing or differs from its episode')
         segment = Sample(group_index=sample.group_index, index=sample.index, rollout_id=episode_id,
                          prompt=sample.prompt, tokens=list(tokens), response_length=length,
@@ -63,6 +68,10 @@ def post_process_rewards(args, samples):
         raise ValueError('The pinned normalization recipe requires twenty sibling episodes')
     if args.normalize_advantages:
         raise ValueError('Disable trainer-wide advantage whitening; normalize once per episode group')
+    from .async_steps import allows_policy_crossing
+    # Siblings of an asynchronous group may differ in the policies they ran under (a weight sync
+    # paused them in place); slime's TIS/MIS correction in the loss accounts for each token's.
+    crossing = allows_policy_crossing(args)
     groups = {}
     segments = set()
     for sample in samples:
@@ -80,7 +89,7 @@ def post_process_rewards(args, samples):
         if score['version'] != VERSION or sample.reward != score['reward']:
             raise ValueError('Reward/version mismatch')
         versions = tuple(meta['tirx_policy_versions'])
-        if len(versions) != 1:
+        if not versions or (len(versions) != 1 and not crossing):
             raise ValueError('Mixed or missing episode policy version')
         episodes = groups.setdefault(sample.group_index, {})
         record = (score, versions)
@@ -89,7 +98,7 @@ def post_process_rewards(args, samples):
         episodes[sample.rollout_id] = record
     advantages = {}
     for group_id, episodes in groups.items():
-        if len({v for _,v in episodes.values()}) != 1:
+        if len({v for _,v in episodes.values()}) != 1 and not crossing:
             raise ValueError('The initial smoke group must use a single frozen policy')
         ids = list(episodes)
         values = group_advantages([episodes[i][0] for i in ids])

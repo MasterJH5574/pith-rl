@@ -12,6 +12,8 @@
 # Each node writes only to its own /tmp (node_local_output.sh) and copies its results to the shared
 # workspace at exit; the checkpoint stays on node 0. Launch with srun --kill-on-bad-exit=1, so a
 # failed head also ends the worker.
+# cluster_async_pithtrain.sh runs the asynchronous multi-step run through this script on the same
+# layout: it sets TIRX_RUN_SCRIPT (what node 0 runs) and TIRX_RESULTS_ROOT (where results go).
 # usage: cluster_one_step_pithtrain.sh <passed PithTrain broad-replay result.json> <step-0 DCP root>
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
@@ -33,7 +35,9 @@ export TIRX_EXTRA_RO_MOUNTS="$BASE_PYTHON,$PITHTRAIN_DIR,$TIRX_PITHTRAIN_SRC,$CO
 export TIRX_CONTAINER_ENGINE=enroot TIRX_TRAINING_SLURM=1 TIRX_SANDBOX_BACKEND=enroot
 export TIRX_RL_RUNTIME=$(readlink -f workspace/runtime)
 export TIRX_HF_CHECKPOINT=$(readlink -f workspace/models/Qwen3.8-27B)
-source setup/tirx-b200/rl/node_local_output.sh "$PWD/workspace/one-step-pithtrain/$SLURM_JOB_ID.$SLURM_STEP_ID"
+export TIRX_RUN_SCRIPT=${TIRX_RUN_SCRIPT:-run_one_step_pithtrain.sh}
+source setup/tirx-b200/rl/node_local_output.sh \
+  "$PWD/${TIRX_RESULTS_ROOT:-workspace/one-step-pithtrain}/$SLURM_JOB_ID.$SLURM_STEP_ID"
 export TIRX_ENROOT_CONFIG="$TIRX_RL_OUTPUT/executor.json"
 export TIRX_TASK_RUNTIME="$TIRX_RL_RUNTIME/tirx-enroot/validated/task-runtime.json"
 export TIRX_RL_CONFIG="$TIRX_RL_RUNTIME/tirx-enroot/validated/config.json"

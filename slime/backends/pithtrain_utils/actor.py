@@ -484,6 +484,17 @@ class PithTrainRayActor(TrainRayActor):
             payload["perf/step_time"] = wait + train
             payload["perf/wait_time_ratio"] = wait / (wait + train)
 
+        # torch.compile's running totals on this rank. The length buckets in data.py bound them, so
+        # across steps they should stop growing, below recompile_limit per compiled function.
+        from torch._dynamo.utils import counters
+
+        payload["perf/dynamo_unique_graphs"] = counters["stats"]["unique_graphs"]
+        payload["perf/dynamo_frames_compiled"] = counters["frames"]["ok"]
+        logger.info(
+            f"dynamo after rollout {rollout_id}: {payload['perf/dynamo_unique_graphs']} unique graphs, "
+            f"{payload['perf/dynamo_frames_compiled']} frames compiled"
+        )
+
         logger.info(f"perf {rollout_id}: {payload}")
         payload["rollout/step"] = compute_rollout_step(self.args, rollout_id)
         logging_utils.log(self.args, payload, step_key="rollout/step")

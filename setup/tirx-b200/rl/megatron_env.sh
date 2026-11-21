@@ -45,6 +45,12 @@ if [[ ${TIRX_CONTAINER_ENGINE:-apptainer} == enroot ]]; then
   fi
   mounts+=(--mount "$RL_RUNTIME:$RL_RUNTIME:none:bind,rw,x-create=dir"
            --mount "$RL_CHECKPOINT:$RL_CHECKPOINT:none:bind,ro,x-create=dir")
+  # Triton, Inductor and CUDA JIT caches live on this node for the whole allocation: on shared
+  # storage, a compile failed reading its own cache entry with ESTALE. FlashInfer keeps its
+  # prebuilt workspace under $RL_RUNTIME/home.
+  compile_cache="/tmp/pith-rl-compile-cache-$UID-${SLURM_JOB_ID:?}"
+  mkdir -p "$compile_cache"/{triton,inductor,nv}
+  mounts+=(--mount "$compile_cache:$compile_cache:none:bind,rw,x-create=dir")
   if [[ -n ${TIRX_RUN_LOCAL:-} ]]; then
     mounts+=(--mount "$TIRX_RUN_LOCAL:$TIRX_RUN_LOCAL:none:bind,rw,x-create=dir")
   fi
@@ -93,6 +99,8 @@ if [[ ${TIRX_CONTAINER_ENGINE:-apptainer} == enroot ]]; then
     --env "HF_HUB_OFFLINE=1" --env "TRANSFORMERS_OFFLINE=1"
     --env "OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}"
     --env "FLASHINFER_WORKSPACE_BASE=$RL_RUNTIME/home/flashinfer"
+    --env "TRITON_CACHE_DIR=$compile_cache/triton" --env "TORCHINDUCTOR_CACHE_DIR=$compile_cache/inductor"
+    --env "CUDA_CACHE_PATH=$compile_cache/nv"
     --env "TIRX_RL_RUNTIME=$RL_RUNTIME"
     --env "TIRX_MEGATRON_SMOKE_OUTPUT=${TIRX_MEGATRON_SMOKE_OUTPUT:-$RL_REPO/workspace/megatron-smoke}")
   for name in MASTER_ADDR MASTER_PORT RANK WORLD_SIZE LOCAL_RANK \
@@ -102,7 +110,8 @@ if [[ ${TIRX_CONTAINER_ENGINE:-apptainer} == enroot ]]; then
       TIRX_HF_CHECKPOINT TIRX_CONTEXT_REPLAY_RESULT PITH_TIRX_JUDGE_WAIT_SECONDS \
       TIRX_SGLANG_PYTHON TIRX_PITHTRAIN_REPLAY_OUTPUT \
       TIRX_DIAGNOSTIC_COMPACTION_TRIGGER TIRX_DIAGNOSTIC_TOKEN_BUDGET TIRX_DIAGNOSTIC_MAX_TURNS \
-      TIRX_PITHTRAIN_LOAD TIRX_RAY_ADDRESS TIRX_RAY_NUM_GPUS TIRX_RAY_TEMP TIRX_REPLAY_CP; do
+      TIRX_PITHTRAIN_LOAD TIRX_RAY_ADDRESS TIRX_RAY_NUM_GPUS TIRX_RAY_TEMP TIRX_REPLAY_CP \
+      TIRX_RUN_SCRIPT TIRX_ASYNC_STEPS TIRX_SAVE_EVERY TIRX_PROMPT_DATA; do
     if [[ -v $name ]]; then environment+=(--env "$name=${!name}"); fi
   done
   if [[ -v TIRX_RUNTIME_PROBE_OUTPUT ]]; then

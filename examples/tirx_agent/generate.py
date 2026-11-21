@@ -38,13 +38,21 @@ def validate_sampling(params):
         raise ValueError('Initial RL requires temperature=1 and unmodified full-support sampling')
 
 
-def policy_versions(meta):
+def policy_versions(meta, allow_crossing=False):
+    """The policy versions SGLang reports for one response. A response spans several only when a
+    weight sync paused it in place (async_steps.allows_policy_crossing); then its spans must be
+    consecutive versions ending at the reported one."""
     versions = [span['version'] for span in meta.get('weight_versions', [])]
     if 'weight_version' not in meta:
         raise ValueError('SGLang did not report its weight version')
     versions.append(meta['weight_version'])
-    if any(v is None or str(v) == '' for v in versions) or len(set(versions)) != 1:
-        raise ValueError('A generation crossed policy versions or lacks provenance')
+    if any(v is None or str(v) == '' for v in versions):
+        raise ValueError('A generation lacks policy provenance')
+    if len(set(versions)) != 1:
+        if not allow_crossing:
+            raise ValueError('A generation crossed policy versions')
+        if not all(str(v).isdigit() for v in versions) or [int(v) for v in versions] != sorted(map(int, versions)):
+            raise ValueError(f'Policy versions of a paused generation are not in order: {versions}')
     return set(versions)
 
 
@@ -55,6 +63,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     from .explore_b200 import observation_formatter, task_prompt
     from .inference import TOOLS
     from .kcoral_evaluator import BUSY_RETRIES, EvaluationInfrastructureError, judge_wait_seconds
+    from .async_steps import allows_policy_crossing
 
     if any(getattr(args, flag, False) for flag in
            ('partial_rollout', 'group_rm', 'use_rollout_routing_replay', 'use_score_centering')):
@@ -95,6 +104,10 @@ async def generate(args, sample, sampling_params, evaluation=False):
          'sampling':sampling_params, 'prompt':sample.prompt, 'instructions':instructions})
     generation = 0
     versions = set()
+    # Under in-place weight syncs (the asynchronous run) an episode may continue under the next
+    # policy; each token keeps the log-prob of the policy that sampled it. Otherwise it must finish
+    # under the one policy it started with.
+    crossing = allows_policy_crossing(args) and not evaluation
 
     async def infer(ids, remaining):
         nonlocal generation
@@ -108,9 +121,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
         output = await post(f'http://{args.sglang_router_ip}:{args.sglang_router_port}/generate',
                             request, headers=headers)
         save(path, {'request':request, 'output':output})
-        versions.update(policy_versions(output['meta_info']))
-        sample.metadata['tirx_policy_versions'] = sorted(versions)
-        if len(versions) != 1:
+        versions.update(policy_versions(output['meta_info'], allow_crossing=crossing))
+        sample.metadata['tirx_policy_versions'] = sorted(versions, key=lambda v: (len(str(v)), str(v)))
+        if len(versions) != 1 and not crossing:
             raise ValueError('Initial smoke episode must finish under one frozen policy')
         return output
 
@@ -184,6 +197,6 @@ async def generate(args, sample, sampling_params, evaluation=False):
                         max_turns=config['optimization_turns'], stop_on_correct=False,
                         max_generated_tokens=config['optimization_tokens'],
                         continuation_observation=initial, **phase_options)
-        return export_episode(sample)
+        return export_episode(sample, allow_crossing=crossing)
     finally:
         save(directory / 'episode.json', sample.to_dict())

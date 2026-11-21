@@ -16,7 +16,10 @@ Per episode the wall time (manifest.json -> episode.json) is split into
   other        everything else (tokenization, snapshots, bookkeeping)
 Group wall time starts at the rollout start (first episode start unless --start is given).
 
-usage: rollout_timeline.py <run output dir containing train/> [--start EPOCH] [--json out.json]
+A run of several steps (run_async_pithtrain.sh) holds one group per step: --group G selects the
+episodes of train/group-G-episode-*. Without it every episode under train/ counts as one group.
+
+usage: rollout_timeline.py <run output dir containing train/> [--group G] [--start EPOCH] [--json out.json]
 """
 import argparse
 import json
@@ -179,21 +182,26 @@ def concurrency_profile(intervals, start, end):
     return {k: round(v, 1) for k, v in sorted(seconds.items())}
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('run')
-    parser.add_argument('--start', type=float, help='Rollout start (epoch seconds)')
-    parser.add_argument('--json')
-    args = parser.parse_args()
-    run = Path(args.run)
+def groups(run):
+    """The group indices under <run>/train, in increasing order."""
+    names = (p.name.split('-') for p in (Path(run) / 'train').glob('group-*-episode-*'))
+    return sorted({int(parts[1]) for parts in names})
+
+
+def group_timeline(run, group=None, start=None):
+    """The group summary and per-episode rows of one group (all of train/ when group is None)."""
+    run = Path(run)
+    pattern = 'group-*-episode-*' if group is None else f'group-{group}-episode-*'
     episodes, generations = [], []
-    for directory in sorted((run / 'train').glob('group-*-episode-*'), key=lambda p: int(p.name.rsplit('-', 1)[1])):
+    for directory in sorted((run / 'train').glob(pattern), key=lambda p: int(p.name.rsplit('-', 1)[1])):
         if not (directory / 'manifest.json').exists():
             continue
         summary, events = analyze_episode(directory)
         episodes.append(summary)
         generations += events
-    start = args.start if args.start is not None else min(e['start'] for e in episodes)
+    if not episodes:
+        raise ValueError(f'No episodes under {run / "train" / pattern}')
+    start = start if start is not None else min(e['start'] for e in episodes)
     end = max(e['end'] for e in episodes)
     for e in episodes:
         e['slot_wait'] = e['start'] - start
@@ -201,7 +209,9 @@ def main():
             'judge_lock', 'judge_exec', 'kcoral_queue', 'lease_wait', 'lease_held', 'eval_other', 'other',
             'slot_wait')
     slowest = max(episodes, key=lambda e: e['end'])
-    group = {'run': str(run), 'episodes': len(episodes), 'group_wall': end - start,
+    decode = [g['completion_tokens'] / g['decode'] for g in generations if g['decode'] > 0.5]
+    prefill = [(g['prompt_tokens'] - g['cached_tokens']) / g['prefill'] for g in generations if g['prefill'] > 0.5]
+    summary = {'run': str(run), 'group': group, 'episodes': len(episodes), 'group_wall': end - start,
         'finished_episodes': sum(e['finished'] for e in episodes),
         'slowest_episode': {k: (round(v, 1) if isinstance(v, float) else v) for k, v in slowest.items()
                             if k in ('episode',) + keys},
@@ -215,11 +225,21 @@ def main():
         'requests': len(generations),
         'requests_in_flight_seconds': concurrency_profile(
             [(g['start'], g['end']) for g in generations], start, end),
-        'generation_busy_fraction': union_length([(g['start'], g['end']) for g in generations]) / (end - start),
-        'median_decode_tok_s_per_request': statistics.median(
-            g['completion_tokens'] / g['decode'] for g in generations if g['decode'] > 0.5),
-        'median_prefill_tok_s': statistics.median(
-            (g['prompt_tokens'] - g['cached_tokens']) / g['prefill'] for g in generations if g['prefill'] > 0.5)}
+        'generation_busy_fraction': (union_length([(g['start'], g['end']) for g in generations]) / (end - start)
+                                     if end > start else None),
+        'median_decode_tok_s_per_request': statistics.median(decode) if decode else None,
+        'median_prefill_tok_s': statistics.median(prefill) if prefill else None}
+    return summary, episodes
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('run')
+    parser.add_argument('--group', type=int, help='One group of a multi-step run (train/group-G-episode-*)')
+    parser.add_argument('--start', type=float, help='Rollout start (epoch seconds)')
+    parser.add_argument('--json')
+    args = parser.parse_args()
+    group, episodes = group_timeline(args.run, args.group, args.start)
     print(json.dumps({k: v for k, v in group.items() if k not in ('start', 'end')}, indent=1))
     header = ('episode', 'finished', 'wall', 'slot_wait', 'turns', 'generation', 'gen_prefill', 'gen_decode', 'tool',
               'cpu_gate', 'judge_lock', 'judge_exec', 'kcoral_queue', 'lease_wait', 'lease_held', 'other',

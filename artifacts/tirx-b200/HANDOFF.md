@@ -6,6 +6,69 @@
 
 
 
+## Asynchronous multi-step PithTrain run (`ruihang/tirx-pithtrain-async`) — November 20
+
+**Status:** built and tested locally (torch-free tests only), never run on GPUs. The branch is the deployed base 0e9ddea7 (`ruihang/bounded-gate-output`), plus the length buckets (cherry-pick of 25bc07aa), plus this launcher. It changes none of the three executor files, so the live `validated/executor.json` still matches.
+
+**What it runs:** `defer_cpu_validation.py --mode async-pithtrain --steps N` starts `cluster_async_pithtrain.sh` → `run_async_pithtrain.sh`.
+- **Layout:** the PithTrain one-step's two nodes and everything `cluster_one_step_pithtrain.sh` does:
+  - verification and the node-local task rootfs;
+  - node-local outputs with copy-back to `workspace/async-pithtrain/<job>.<step>/`;
+  - the judge liveness probe;
+  - kcoral `X-KCoral-Client: tirx-rl` and the six FIFO slots (both in the unchanged client).
+- **Async mode:** slime's fully-async worker plus the flags `ASYNC=1` sets in `parity/run-qwen3-30B-A3B-rl-pithtrain.sh`: `--no-offload-train`, expandable segments through `--train-env-vars`, and the NCCL weight broadcast. The trainer steps while the engine generates the next group. Three settings differ from `ASYNC=1`, and the driver refuses any other launch (`examples/tirx_agent/async_steps.py`):
+  - `--flush-cache-interval 0` (main defaults to 1). A flushing sync aborts in-flight requests, and an aborted TIRx turn cannot resume: the episode would end ungraded and fail the run. So every sync pauses generation in place (PipelineRL; slime's in-place mode). An episode may then continue under the next policy. Each token keeps the log-prob of the policy that sampled it, and only this mode relaxes the one-policy-per-episode checks in `generate.py`/`training.py`.
+  - The alignment policy (`--use-tis` with `mis.yaml`) on the trainer's own old log-probs, not `--use-rollout-logprobs`: slime refuses both at once. The batch-health guard runs on every rollout.
+  - `--sglang-server-concurrency 20`. Main's rule is one step's worth of requests in flight (256 × 2 engines = 64 groups × 8). One TIRx step is one group of 20.
+- **Staleness:** the worker keeps one group in flight and at most one finished group queued. Group k+1 starts when step k's group is collected and runs during step k's training and sync, so a group trains at most **one policy behind**. Each `steps/rollout-<r>/driver-result.json` records `max_staleness`; slime logs `rollout/staleness/*`.
+- **Groups:** `BoundedGroupDataSource` is slime's dataset cursor, admitting exactly N groups and read-only, so a failed group is never replaced. It refuses task rows other than GEMM v9 / attention v6.
+  - The default `--prompt-data` is `gemm.jsonl`: the one row again each step, as a new epoch.
+  - `--prompt-data setup/tirx-b200/rl/tasks.jsonl` alternates GEMM and attention. Attention has never run in RL.
+- **Checkpoints:** saved after the last update. With `--save-every K`, also after every K-th update, but only one is kept: after the update that precedes a save, rank 0 deletes the earlier checkpoints under `--save`. Never the step-0 `--load`.
+  - An intermediate save snapshots slime's data source, which drains the group in flight first. The trainer waits for that group, so use K only when a mid-run checkpoint is worth that.
+- **Outputs, per step:** traces in `train/group-<g>-episode-*`. In `steps/rollout-<r>/`:
+  - the guard and optimizer files of the one-step;
+  - `driver-result.json`;
+  - `rollout-timeline.json` (or run `rollout_timeline.py <run> --group <g>`).
+
+  The driver refreshes the per-step results every 5 minutes and at exit. The final `driver-result.json` requires N completed updates on all 8 ranks, every step passed, and weight version N + 1 on the engine.
+- **Recompiles:** no `recompile_limit` override; PithTrain's 64 plus the length buckets. The actor logs `dynamo after rollout <r>: <n> unique graphs, <m> frames compiled` and reports `perf/dynamo_*`. Syncing this branch replaces the cluster PithTrain checkout's uncommitted `recompile_limit = 256` diagnostic in `actor.py`; copy it aside first if it is still wanted.
+
+**Before launching:**
+1. Let the running PithTrain one-step (3280666, started 23:45 UTC) finish. The launcher waits for the GPU steps on both nodes anyway.
+2. **/tmp on node 0:** about 540 GB free, and a checkpoint is about 300 GB, so keep one checkpoint per node. The one-step leaves one at `fs-mbz-gpu-086:/tmp/tirx-run-3280666.<its step>/output/checkpoint`. Record its `checkpoint.json`/`checkpoint.sha256`, then delete it before the async run reaches its first save.
+3. Sync this branch's pushed head to the cluster PithTrain checkout `~/pith-rl/tirx-rl-pithtrain`, only while nothing runs from it.
+
+**First 3-step run** (from a local checkout of this branch; allocation 3280666 = array element 3006977_94):
+
+```bash
+python3 setup/tirx-b200/rl/defer_cpu_validation.py --array 3006977 --expected-allocation 3280666 \
+  --verified-holder-step 3006977_94.0 --mode async-pithtrain --steps 3 \
+  --nodes fs-mbz-gpu-086,fs-mbz-gpu-266 \
+  --pithtrain-load /mnt/weka/shrd/ci/haok/pith-rl/tirx-rl-integration/workspace/pithtrain-checkpoints/qwen38-27b-step0 \
+  --context-result /mnt/weka/shrd/ci/haok/pith-rl/tirx-rl-integration/workspace/pithtrain-contexts/3185709.122/group-alignment.json
+```
+
+Status is in `workspace/async-pithtrain-queue/status.json` and the launch log next to it. The srun time limit is 480 + 240 × (N − 1) minutes, so 16 h for N = 3.
+
+**Afterwards, check:**
+- `driver-result.json`: `passed`, `optimizer_updates_completed: 3`, `weight_version: "4"`, `steps: [passed ×3]`. `post-update-probe.json` shows version 4.
+- Each `steps/rollout-<r>/driver-result.json`:
+  - replay `passed` with its `batch_alignment` numbers;
+  - 8/8 ranks completed, with the grad norm;
+  - `groups: [r]`;
+  - `max_staleness` ≤ 1 (0 for rollout 0).
+
+  If the guard withholds a later step, compare its numbers with step 0's. Policy drift adds to the train/inference gap there.
+- The rollout timeline per group, compared with the one-step's.
+- The actor log's `dynamo after rollout` lines should stop growing after the first steps. There should be no `recompile_limit` warning.
+- `checkpoint.json` on 086 should list one checkpoint, `torch-dcp/00000003`.
+- As in the one-step:
+  - `manifest.json` has runtime `stable010-enroot-cec8f62a1684`;
+  - `numsim_prebuilt` is seeded;
+  - the kcoral requests are measure-only;
+  - the FIFO slot log shows a cap of 6 and client `tirx-rl`.
+
 ## Activation runbook: local judge build + sandbox image v3 (`ruihang/rollout-combined`) — November 20
 
 **Status:** branch built, nothing deployed. It is integration 83847bdc plus the local build (eb019673…73777061, without the batching commit a92125b3) and image v3 (545344e6…1e010302). Run these steps in order to re-promote the executor once for both.

@@ -34,7 +34,12 @@ NUM_GPUS = 0
 def correction_args():
     """The guard requires slime's rollout correction in the loss (run_one_step_pithtrain.sh)."""
     from examples.tirx_agent.one_step import ROLLOUT_CORRECTION_ARGS
-    return SimpleNamespace(**ROLLOUT_CORRECTION_ARGS)
+    return SimpleNamespace(num_rollout=1, **ROLLOUT_CORRECTION_ARGS)
+
+
+def run_args(num_rollout=1, **fields):
+    """The launch arguments the optimizer guard reads."""
+    return SimpleNamespace(num_rollout=num_rollout, save=None, save_interval=None, load=None, **fields)
 
 
 def _stub(name, **attributes):
@@ -105,7 +110,7 @@ def test_frozen_batch_guard_withholds_update(tmp_path, monkeypatch, pithtrain_co
 def test_frozen_batch_guard_refuses_other_layouts(tmp_path, monkeypatch, pithtrain_context, world):
     from examples.tirx_agent.one_step import guard_frozen_batch_pithtrain
     monkeypatch.setenv('TIRX_RL_OUTPUT', str(tmp_path))
-    with pytest.raises(ValueError, match='rollout zero'):
+    with pytest.raises(ValueError, match='authorized'):
         guard_frozen_batch_pithtrain(correction_args(), 1, fresh_group())
     monkeypatch.setattr(pithtrain_context, 'pp_size', 2)
     with pytest.raises(ValueError, match='PP=1'):
@@ -133,7 +138,7 @@ def test_frozen_batch_guard_requires_rollout_correction(tmp_path, monkeypatch, p
     from examples.tirx_agent.one_step import guard_frozen_batch_pithtrain
     monkeypatch.setenv('TIRX_RL_OUTPUT', str(tmp_path))
     with pytest.raises(ValueError, match='requires slime rollout correction'):
-        guard_frozen_batch_pithtrain(SimpleNamespace(use_tis=False), 0, fresh_group())
+        guard_frozen_batch_pithtrain(SimpleNamespace(num_rollout=1, use_tis=False), 0, fresh_group())
 
 
 @pytest.mark.parametrize('outcome', ['success', 'exception'])
@@ -149,7 +154,7 @@ def test_optimizer_guard_records_completion_and_rejects_second_step(tmp_path, mo
             raise RuntimeError('interrupted optimizer')
 
     optimizer = SimpleNamespace(step=step)
-    guard_optimizer_step_pithtrain(None, 0, 0, torch.tensor(2.), (optimizer,))
+    guard_optimizer_step_pithtrain(run_args(), 0, 0, torch.tensor(2.), (optimizer,))
     assert json.loads((tmp_path / 'optimizer-entry-rank-0.json').read_text())['grad_norm'] == 2.
     assert not (tmp_path / 'optimizer-completed-rank-0.json').exists()
     if outcome == 'success':
@@ -163,7 +168,7 @@ def test_optimizer_guard_records_completion_and_rejects_second_step(tmp_path, mo
         optimizer.step()
     assert len(calls) == 1
     with pytest.raises(FileExistsError):  # a second admission fails on the entry marker
-        guard_optimizer_step_pithtrain(None, 0, 0, torch.tensor(2.), (optimizer,))
+        guard_optimizer_step_pithtrain(run_args(), 0, 0, torch.tensor(2.), (optimizer,))
 
 
 @pytest.mark.parametrize('defect', ['second_step', 'replay_failed', 'nonfinite', 'two_optimizers'])
@@ -178,8 +183,54 @@ def test_optimizer_guard_fails_closed(tmp_path, monkeypatch, world, defect):
     norm = torch.tensor(float('nan') if defect == 'nonfinite' else 1.)
     optimizers = (optimizer, optimizer) if defect == 'two_optimizers' else (optimizer,)
     with pytest.raises(ValueError):
-        guard_optimizer_step_pithtrain(None, 0, step_id, norm, optimizers)
+        guard_optimizer_step_pithtrain(run_args(), 0, step_id, norm, optimizers)
     assert not (tmp_path / 'optimizer-completed-rank-0.json').exists() and not calls
+
+
+def test_async_guards_audit_every_rollout_in_its_own_directory(tmp_path, monkeypatch, pithtrain_context, world):
+    """The asynchronous run checks and audits each of its rollouts under steps/rollout-<id>/, wraps
+    the optimizer's own step every time (not the previous rollout's wrapper), and refuses a rollout
+    beyond the authorized count."""
+    from examples.tirx_agent.one_step import guard_frozen_batch_pithtrain, guard_optimizer_step_pithtrain
+    monkeypatch.setenv('TIRX_RL_OUTPUT', str(tmp_path))
+    args = SimpleNamespace(**{**vars(correction_args()), **vars(run_args(num_rollout=3))})
+    calls = []
+    optimizer = SimpleNamespace(step=lambda: calls.append(True))
+    for rollout_id in range(3):
+        guard_frozen_batch_pithtrain(args, rollout_id, fresh_group())
+        guard_optimizer_step_pithtrain(args, rollout_id, 0, torch.tensor(1.), (optimizer,))
+        optimizer.step()
+        directory = tmp_path / 'steps' / f'rollout-{rollout_id}'
+        assert json.loads((directory / 'fresh-replay-rank-0.json').read_text())['rollout_id'] == rollout_id
+        assert json.loads((directory / 'optimizer-completed-rank-0.json').read_text())['status'] == 'completed'
+    assert len(calls) == 3 and not (tmp_path / 'fresh-replay-rank-0.json').exists()
+    with pytest.raises(ValueError, match='authorized'):
+        guard_frozen_batch_pithtrain(args, 3, fresh_group())
+    with pytest.raises(ValueError, match='authorized'):
+        guard_optimizer_step_pithtrain(args, 3, 0, torch.tensor(1.), (optimizer,))
+
+
+@pytest.mark.parametrize('rollout_id,saves', [(1, True), (0, False)])
+def test_optimizer_guard_keeps_one_checkpoint_per_node(tmp_path, monkeypatch, world, rollout_id, saves):
+    """Before a save (every 2nd update here, and the last), rank 0 deletes the earlier checkpoints
+    under --save, never the step-0 checkpoint under --load."""
+    from examples.tirx_agent.one_step import guard_optimizer_step_pithtrain
+    monkeypatch.setenv('TIRX_RL_OUTPUT', str(tmp_path / 'out'))
+    save, load = tmp_path / 'out' / 'checkpoint', tmp_path / 'step0'
+    for root, step in ((save, 0), (load, 0)):
+        (root / 'torch-dcp' / f'{step:08d}').mkdir(parents=True)
+        (root / 'torch-dcp' / f'{step:08d}' / '.metadata').write_text('')
+    args = run_args(num_rollout=4, save=str(save), save_interval=2, load=str(load))
+    directory = tmp_path / 'out' / 'steps' / f'rollout-{rollout_id}'
+    directory.mkdir(parents=True)
+    (directory / 'fresh-replay-rank-0.json').write_text(json.dumps({'status': 'passed'}))
+    optimizer = SimpleNamespace(step=lambda: None)
+    guard_optimizer_step_pithtrain(args, rollout_id, 0, torch.tensor(1.), (optimizer,))
+    optimizer.step()
+    record = json.loads((directory / 'optimizer-completed-rank-0.json').read_text())
+    assert record['pruned_checkpoints'] == (['00000000'] if saves else [])
+    assert (save / 'torch-dcp' / '00000000').exists() != saves
+    assert (load / 'torch-dcp' / '00000000' / '.metadata').exists()
 
 
 def test_log_prob_objective_scores_responses_without_loss(pithtrain_context, world):
