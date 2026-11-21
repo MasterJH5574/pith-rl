@@ -31,6 +31,12 @@ def ready_build(files,artifacts=ARTIFACTS):
 
 DIGESTS=ready_build({})['artifact_sha256']
 
+def judge_hashes(evaluator,source):
+ """The source hashes the judge reports: our trusted files, the candidate and the measure launcher."""
+ import hashlib
+ return {**evaluator.hashes,'kernel.py':hashlib.sha256(source.encode()).hexdigest(),
+         'measure_launcher.py':hashlib.sha256(evaluator.launcher.encode()).hexdigest()}
+
 def make_evaluator(directory,**kwargs):
  from .kcoral_evaluator import KcoralEvaluator
  return KcoralEvaluator(Path(directory)/'gpu',execution_runtime={'backend':'docker'},image='test-image',**kwargs)
@@ -274,7 +280,7 @@ class GpuFaultFeedbackTests(unittest.TestCase):
    client.health.return_value={'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},
        'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
    envelope={'exit_code':0,'stdout':json.dumps(report),'stderr':'',
-             'source_hashes':{**evaluator.hashes,'kernel.py':digest},
+             'source_hashes':judge_hashes(evaluator,src),
              'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS}
    Result=make_dataclass('Result',['status','results','request_id'])
    client.execute.return_value=Result('COMPLETED',{'evaluation':envelope},'test')
@@ -293,7 +299,7 @@ class GpuFaultFeedbackTests(unittest.TestCase):
    src='candidate'; digest=hashlib.sha256(src.encode()).hexdigest()
    client=MagicMock(); client.__enter__.return_value=client
    client.health.return_value={'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
-   envelope={'exit_code':152,'stdout':'','stderr':'','source_hashes':{**evaluator.hashes,'kernel.py':digest},'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS}
+   envelope={'exit_code':152,'stdout':'','stderr':'','source_hashes':judge_hashes(evaluator,src),'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS}
    result=make_dataclass('Result',['status','results','request_id'])
    client.execute.return_value=result('COMPLETED',{'evaluation':envelope},'test')
    with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
@@ -311,7 +317,7 @@ class GpuFaultFeedbackTests(unittest.TestCase):
   Result=make_dataclass('Result',['status','results','request_id'])
   def run(codes):
    root=tempfile.mkdtemp();evaluator=make_evaluator(root);src='candidate'
-   hashes={**evaluator.hashes,'kernel.py':hashlib.sha256(src.encode()).hexdigest()}
+   hashes=judge_hashes(evaluator,src)
    client=MagicMock();client.__enter__.return_value=client
    client.health.return_value={'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
    client.execute.side_effect=[Result('COMPLETED',{'evaluation':{'exit_code':c,'stdout':'','stderr':'boom','source_hashes':hashes,
@@ -339,7 +345,7 @@ class GpuFaultFeedbackTests(unittest.TestCase):
   for cpu, pressure in [({'user':6.2,'system':84.6},True), ({'user':91.0,'system':0.4},False), (None,False)]:
    with tempfile.TemporaryDirectory() as root:
     evaluator=make_evaluator(root);src='candidate'
-    hashes={**evaluator.hashes,'kernel.py':hashlib.sha256(src.encode()).hexdigest()}
+    hashes=judge_hashes(evaluator,src)
     envelope={'exit_code':152,'stdout':'','stderr':'','source_hashes':hashes,
               'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS}
     if cpu: envelope['worker_cpu_seconds']=cpu
@@ -372,7 +378,7 @@ class GpuFaultFeedbackTests(unittest.TestCase):
     evaluator = make_evaluator(root)
     source = 'candidate'
     envelope = {'exit_code':134,'stdout':'','stderr':error,
-                'source_hashes':{**evaluator.hashes,'kernel.py':hashlib.sha256(source.encode()).hexdigest()},
+                'source_hashes':judge_hashes(evaluator,source),
                 'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS}
     if tamper: envelope['source_hashes']['kernel.py']='wrong'
     client = MagicMock()
@@ -561,7 +567,7 @@ class KcoralQueueTests(unittest.TestCase):
   report={'sha256':digest,'task_id':evaluator.task_id,'correct':False,
           'reference_sha256':evaluator.hashes[evaluator.reference_name]}
   envelope={'exit_code':0,'stdout':json.dumps(report),'stderr':'',
-            'source_hashes':{**evaluator.hashes,'kernel.py':digest},
+            'source_hashes':judge_hashes(evaluator,src),
             'device_uuid':evaluator.expected_device_uuid,'isolation':'test',
             'artifact_sha256':DIGESTS}
   client=MagicMock();client.__enter__.return_value=client
@@ -757,28 +763,70 @@ class LocalBuildJudgeTests(unittest.TestCase):
           'compiler_version':'0.1.0','correct':True,'eligible':True,'numerically_correct':True,
           'latency_ms':0.007,'baseline_ms':0.04,'generated_code':{'candidate_cuda':'code'}}
 
- def test_program_uploads_built_libraries_then_measures_once_on_the_gpu(self):
-  import tempfile
+ def submitted(self,directory,split=True):
+  """The program one attention evaluation submits, with SPLIT_MEASURE as given."""
   from . import kcoral_evaluator as module
+  evaluator=make_evaluator(directory,task='attention');client=self.client({})
+  client.execute.side_effect=RuntimeError('submitted')
+  attention={k:v for k,v in ARTIFACTS.items() if k!='reference.so'}
+  with patch.object(module,'Client') as cls, patch.object(module,'SPLIT_MEASURE',split):
+   cls.return_value.__enter__.return_value=client
+   with self.assertRaisesRegex(RuntimeError,'submitted'):
+    evaluate(evaluator,'source',Path(directory)/'evaluation',True,build=lambda f:ready_build(f,attention))
+  manifest={'artifact_sha256':ready_build({},attention)['artifact_sha256'],'large_compile':True}
+  return evaluator,client.execute.call_args.args[0],manifest
+
+ def test_program_uploads_built_libraries_then_prepares_off_and_measures_on_the_gpu(self):
+  import tempfile
   with tempfile.TemporaryDirectory() as directory:
-   evaluator=make_evaluator(directory,task='attention');client=self.client({})
-   client.execute.side_effect=RuntimeError('submitted')
-   attention={k:v for k,v in ARTIFACTS.items() if k!='reference.so'}
-   with patch.object(module,'Client') as cls:
-    cls.return_value.__enter__.return_value=client
-    with self.assertRaisesRegex(RuntimeError,'submitted'):
-     evaluate(evaluator,'source',Path(directory)/'evaluation',True,build=lambda f:ready_build(f,attention))
-   ops=client.execute.call_args.args[0].instructions
+   evaluator,program,manifest=self.submitted(directory)
+  ops=program.instructions
   self.assertEqual([(i['op'],i['kind'],i['path']) for i in ops[:2]],
                    [('upload','file','prepared/candidate.so'),('upload','file','prepared/prepare.json')])
   self.assertEqual((ops[2]['op'],ops[2]['kind']),('upload','module'))
+  # module -> get_function(prepare, cpu_only) -> get_function(measure) -> run prepare -> run measure -> return
+  self.assertEqual([i['op'] for i in ops[3:]],['get_function','get_function','run','run','return'])
+  prepare,measure,run_prepare,run_measure,returned=ops[3:]
+  self.assertEqual((prepare['name'],prepare.get('cpu_only')),('prepare_measure',True))
+  self.assertEqual(measure['name'],'measure_prepared');self.assertFalse(measure.get('cpu_only',False))
+  self.assertEqual([prepare['module'],measure['module']],[{'$ref':ops[2]['id']}]*2)
+  self.assertEqual(run_prepare['fn'],{'$ref':prepare['id']})
+  self.assertEqual(run_prepare['args'][1:],['attention_worker.py',manifest])
+  files=run_prepare['args'][0]
+  self.assertEqual(files['kernel.py'],'source')
+  self.assertEqual(files['measure_launcher.py'],(BASE/'measure_launcher.py').read_text())
+  self.assertEqual({k:v for k,v in files.items() if k!='measure_launcher.py'},{**evaluator.files,'kernel.py':'source'})
+  # measure_prepared gets prepare_measure's return value, by reference within the request.
+  self.assertEqual((run_measure['fn'],run_measure['args']),({'$ref':measure['id']},[{'$ref':run_prepare['id']}]))
+  self.assertEqual(returned,{'op':'return','key':'evaluation','value':{'$ref':run_measure['id']}})
+
+ def test_single_run_fallback_measures_once_on_the_gpu(self):
+  import tempfile
+  with tempfile.TemporaryDirectory() as directory:
+   evaluator,program,manifest=self.submitted(directory,split=False)
+  ops=program.instructions
   functions=[i for i in ops if i['op']=='get_function'];runs=[i for i in ops if i['op']=='run']
   self.assertEqual([f['name'] for f in functions],['measure_isolated'])
   self.assertNotIn('cpu_only',functions[0])
   self.assertEqual(len(runs),1)
-  self.assertEqual(runs[0]['args'][1:],['attention_worker.py',{'artifact_sha256':ready_build({},attention)['artifact_sha256'],'large_compile':True}])
-  self.assertEqual(runs[0]['args'][0]['kernel.py'],'source')
+  self.assertEqual(runs[0]['args'][1:],['attention_worker.py',manifest])
+  self.assertEqual(runs[0]['args'][0],{**evaluator.files,'kernel.py':'source'})
   self.assertEqual(ops[-1],{'op':'return','key':'evaluation','value':{'$ref':runs[0]['id']}})
+
+ def test_fallback_and_split_reports_agree(self):
+  import tempfile
+  from . import kcoral_evaluator as module
+  reports={}
+  for split in (True,False):
+   with tempfile.TemporaryDirectory() as directory:
+    evaluator=make_evaluator(directory);client=self.client(self.correct(evaluator))
+    with patch.object(module,'Client') as cls, patch.object(module,'SPLIT_MEASURE',split):
+     cls.return_value.__enter__.return_value=client
+     reports[split]=evaluate(evaluator,'source',Path(directory)/'evaluation')
+  launcher=reports[True]['trusted_source_hashes'].pop('measure_launcher.py')
+  self.assertEqual(launcher,__import__('hashlib').sha256((BASE/'measure_launcher.py').read_bytes()).hexdigest())
+  for report in reports.values(): report.pop('service_request_id')
+  self.assertEqual(reports[True],reports[False])
 
  def test_build_verdict_is_the_answer_without_a_judge_request(self):
   import hashlib,json,tempfile
@@ -935,7 +983,8 @@ class LocalBuildJudgeTests(unittest.TestCase):
   from .enroot_environment import JUDGE_LOADER
   from . import judge_build
   self.assertEqual(worker.JUDGE_ENTRIES,executor.ENTRIES-{'probe_worker.py'})
-  self.assertEqual(worker.JUDGE_FILES,executor.ALLOWED-{'probe_worker.py'})
+  # The launcher runs only on the judge, in the split measure; our build never needs it.
+  self.assertEqual(worker.JUDGE_FILES,executor.ALLOWED-{'probe_worker.py',executor.LAUNCHER})
   self.assertEqual(worker.JUDGE_ARTIFACTS,executor.ARTIFACTS);self.assertEqual(judge_build.ARTIFACTS,executor.ARTIFACTS)
   self.assertEqual(set(JUDGE_LOADER),worker.JUDGE_LOADER_NAMES)
 
@@ -1001,3 +1050,267 @@ class LocalBuildJudgeTests(unittest.TestCase):
    self.assertIn('export_library',prepare);self.assertNotIn('samples_ms',prepare);self.assertNotIn('tvm.cuda(',prepare)
    self.assertNotIn('tvm.compile(',measure);self.assertNotIn('load_kernel(',measure)
    self.assertIn('samples_ms(',measure);self.assertIn('Executable(tvm_ffi.load_module(',measure)
+
+# measure_launcher.main in a fresh process, with its trusted directory and preload list replaced.
+LAUNCH = r"""
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location('measure_launcher', sys.argv[1])
+launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)
+launcher.TRUSTED = sys.argv[2]
+sys.path.insert(0, sys.argv[2])
+preload = json.loads(sys.argv[3])
+if preload is not None: launcher.PRELOAD = tuple(preload)
+sys.exit(launcher.main(['measure_launcher.py', *sys.argv[4:]]))
+"""
+# A stand-in worker entry: its own __main__ reports argv and imports, then exits as told.
+ENTRY = r"""
+import json, os, sys
+if __name__ == '__main__':
+    report = {'argv': sys.argv, 'noisy_loaded': 'noisy' in sys.modules,
+              'bridge_env': os.environ.get('TVM_FFI_DISABLE_TORCH_C_DLPACK')}
+    torch = sys.modules.get('torch')
+    if torch is not None:
+        report['cuda_initialized_at_go'] = torch.cuda.is_initialized()
+    print(json.dumps(report))
+    code = int(os.environ.get('ENTRY_EXIT', '0'))
+    if code == 1: raise RuntimeError('uncaught worker error')
+    sys.exit(code)
+"""
+
+class MeasureLauncherTests(unittest.TestCase):
+ """The launcher imports before go without touching the GPU, then runs the entry's own __main__."""
+ def launch(self,*args,stdin='go\n',preload=('noisy',),env=None,timeout=60,entry=ENTRY,extra=None):
+  import json,os,subprocess,sys,tempfile
+  with tempfile.TemporaryDirectory() as trusted:
+   Path(trusted,'b200_worker.py').write_text(entry)
+   # Writes to stdout at import, from Python and from C, as library loaders sometimes do.
+   Path(trusted,'noisy.py').write_text("import os, sys\nprint('python noise')\nsys.stdout.flush()\nos.write(1, b'c noise\\n')\n")
+   for name,source in (extra or {}).items(): Path(trusted,name).write_text(source)
+   command=[sys.executable,'-c',LAUNCH,str(BASE/'measure_launcher.py'),trusted,json.dumps(preload),*args]
+   environment={**os.environ,**(env or {})}
+   if stdin!='hold':
+    return subprocess.run(command,input=stdin,capture_output=True,text=True,timeout=timeout,env=environment)
+   with subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=environment) as proc:
+    proc.wait(timeout=timeout)
+    return subprocess.CompletedProcess(command,proc.returncode,proc.stdout.read(),proc.stderr.read())
+
+ def test_ready_then_go_runs_the_entry_main_with_measure_argv(self):
+  import json
+  out=self.launch('b200_worker.py','30')
+  self.assertEqual(out.returncode,0,out.stderr)
+  ready,report=out.stdout.splitlines()
+  self.assertTrue(ready.startswith('ready '))
+  self.assertEqual(json.loads(ready[6:])['imported'],['noisy'])
+  report=json.loads(report)
+  self.assertEqual(report['argv'],['/'.join([report['argv'][0].rsplit('/',1)[0],'b200_worker.py']),'measure'])
+  self.assertTrue(report['argv'][0].endswith('/b200_worker.py'))
+  self.assertTrue(report['noisy_loaded'])
+  self.assertIsNone(report['bridge_env'])  # the deferral is undone before the worker runs
+  self.assertIn('python noise',out.stderr);self.assertIn('c noise',out.stderr)
+
+ def test_worker_exit_codes_pass_through(self):
+  out=self.launch('b200_worker.py','30',env={'ENTRY_EXIT':'70'})
+  self.assertEqual(out.returncode,70)
+  out=self.launch('b200_worker.py','30',env={'ENTRY_EXIT':'1'})
+  self.assertEqual(out.returncode,1);self.assertIn('uncaught worker error',out.stderr)
+
+ def test_eof_or_timeout_before_go_exits_without_running_the_entry(self):
+  out=self.launch('b200_worker.py','30',stdin='')
+  self.assertEqual((out.returncode,out.stdout.count('\n')),(0,1))
+  self.assertTrue(out.stdout.startswith('ready '))
+  out=self.launch('b200_worker.py','0.5',stdin='hold')  # stdin stays open, and silent
+  self.assertEqual(out.returncode,124);self.assertIn('no go within',out.stderr)
+  self.assertEqual(out.stdout.count('\n'),1)
+
+ def test_unknown_entry_or_command_is_refused(self):
+  self.assertEqual(self.launch('kernel.py','30').returncode,2)
+  out=self.launch('b200_worker.py','30',stdin='start\n')
+  self.assertEqual(out.returncode,2);self.assertNotIn('argv',out.stdout)
+
+ def test_self_check_refuses_to_report_ready_after_cuda_init(self):
+  fake="import sys, types\ncuda = types.SimpleNamespace(is_initialized=lambda: True)\nsys.modules['torch'] = types.SimpleNamespace(cuda=cuda)\n"
+  out=self.launch('b200_worker.py','30',preload=('fake_torch',),extra={'fake_torch.py':fake})
+  self.assertEqual(out.returncode,75);self.assertEqual(out.stdout,'')
+  self.assertIn('torch_cuda_initialized',out.stderr)
+
+ def test_self_check_sees_open_nvidia_files(self):
+  import importlib.util,os
+  spec=importlib.util.spec_from_file_location('measure_launcher',BASE/'measure_launcher.py')
+  launcher=importlib.util.module_from_spec(spec);spec.loader.exec_module(launcher)
+  self.assertEqual(launcher.gpu_touched(),{})
+  real=os.readlink
+  with patch('os.readlink',side_effect=lambda p:'/dev/nvidiactl' if p.endswith('/0') else real(p)):
+   self.assertEqual(launcher.gpu_touched(),{'nvidia_files':['/dev/nvidiactl']})
+
+ def test_real_runtime_imports_leave_the_gpu_untouched(self):
+  # On a host with the runtime (and a GPU, if any): the default preload list passes the
+  # self-check, and Torch is still uninitialized when the worker starts after go.
+  import importlib.util,json
+  if any(importlib.util.find_spec(m) is None for m in ('torch','tvm_ffi','tvm_tirx')):
+   self.skipTest('the TIRx runtime is not installed here')
+  trusted={name:(BASE/name).read_text() for name in ('gpu_timing.py','factory_contract.py','attention_reference.py')}
+  trusted['harness_benchmark_common.py']=(BASE/'upstream/benchmark_common.py').read_text()
+  out=self.launch('b200_worker.py','60',preload=None,extra=trusted,timeout=300)
+  self.assertEqual(out.returncode,0,out.stderr[-3000:])
+  ready,report=out.stdout.splitlines()
+  ready=json.loads(ready[6:])
+  self.assertEqual(ready['failed'],{});self.assertTrue(ready['bridge_deferred'])
+  self.assertFalse(json.loads(report)['cuda_initialized_at_go'])
+
+ def test_launcher_entries_match_the_judge(self):
+  import importlib.util,types
+  spec=importlib.util.spec_from_file_location('measure_launcher',BASE/'measure_launcher.py')
+  launcher=importlib.util.module_from_spec(spec);spec.loader.exec_module(launcher)
+  executor=types.ModuleType('remote_executor');exec((BASE/'remote_executor.py').read_text(),executor.__dict__)
+  self.assertEqual(launcher.ENTRIES,executor.ENTRIES)
+  self.assertNotIn(executor.LAUNCHER,executor.ENTRIES);self.assertIn(executor.LAUNCHER,executor.ALLOWED)
+  self.assertNotIn('flashinfer.testing',launcher.PRELOAD)  # it initializes CUDA on import
+
+
+# A stand-in for bwrap running the launcher: like bwrap's namespace init, a forked child outlives
+# the launcher, and the protocol follows sys.argv[1].
+FAKE_LAUNCHER = r"""
+import os, sys, time
+mode = sys.argv[1]
+if os.fork() == 0:
+    for fd in (0, 1, 2): os.close(fd)
+    time.sleep(0.3); os._exit(0)
+sys.stderr.write('importing\n'); sys.stderr.flush()
+if mode == 'exit152': sys.exit(152)
+if mode == 'hang_before_ready': time.sleep(30); sys.exit(0)
+if mode == 'garbage': print('hello', flush=True); time.sleep(30)
+print('ready {"import_seconds": 0.1}', flush=True)
+if sys.stdin.readline() != 'go\n': sys.exit(0)
+if mode == 'crash_after_go': sys.stderr.write('boom\n'); sys.exit(70)
+if mode == 'hang_after_go': time.sleep(30)
+print('{"correct": true}')
+"""
+
+# A kcoral-like supervisor (child subreaper) forks a worker that runs prepare_measure and then
+# the action under test, as kcoral runs the two instructions, then lists every leftover child.
+SPLIT_SUPERVISOR = r"""
+import ctypes, gc, json, os, sys, tempfile, time, types
+executor = types.ModuleType('remote_executor')
+exec(open(sys.argv[1]).read(), executor.__dict__)
+mode, action, digests = sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
+class Box:
+    closed = 0
+    def close(self): Box.closed += 1
+def launch(files, program, *, gpu, large_compile, artifacts=None):
+    assert program[0] == '/opt/trusted/measure_launcher.py' and gpu and os.path.isdir(artifacts)
+    launch.program, launch.artifacts = program, artifacts
+    return Box(), [sys.executable, '-c', open(sys.argv[5]).read(), mode], {}, ['t']
+executor._sandbox_launch = launch
+executor._device_uuid = (lambda: 1 / 0) if action == 'uuid_fails' else (lambda: 'uuid')
+executor.READY_TIMEOUT = 1
+executor._budget = lambda large: 1
+assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0
+done_r, done_w = os.pipe()
+runner = os.fork()
+if runner == 0:
+    os.close(done_r)
+    os.chdir(sys.argv[6])
+    files = {'kernel.py': 'k', 'b200_worker.py': 'w', 'measure_launcher.py': 'l'}
+    report = {}
+    try:
+        prepared = executor.prepare_measure(files, 'b200_worker.py', {'artifact_sha256': digests, 'large_compile': False})
+        report['prepared'] = True
+        if action == 'drop':
+            del prepared; gc.collect()  # kcoral clears its values; measure never runs
+        else:
+            report['envelope'] = executor.measure_prepared(prepared)
+    except BaseException as error:
+        report['error'] = type(error).__name__ + ': ' + str(error)[:300]
+    flag = ctypes.c_int(-1)
+    ctypes.CDLL(None).prctl(37, ctypes.byref(flag), 0, 0, 0)
+    report.update(runner_children=sorted(executor._children()), subreaper_after=flag.value,
+                  boxes_closed=Box.closed, staged_left=os.path.exists(getattr(launch, 'artifacts', '')))
+    os.write(done_w, json.dumps(report).encode()); os.close(done_w)
+    time.sleep(1.0)  # alive, as a kcoral worker, while the supervisor checks
+    os._exit(0)
+os.close(done_w)
+chunks = []
+while True:
+    chunk = os.read(done_r, 1 << 20)
+    if not chunk: break
+    chunks.append(chunk)
+report = json.loads(b''.join(chunks))
+time.sleep(0.6)  # long enough for any orphan of the sandbox to be adopted by us
+report['adopted'] = sorted(executor._children() - {runner})
+print(json.dumps(report))
+os.waitpid(runner, 0)
+"""
+
+class SplitMeasureTests(unittest.TestCase):
+ """prepare_measure/measure_prepared leave no child behind, so kcoral keeps reusing the worker."""
+ def run_split(self,mode,action='measure'):
+  import json,subprocess,sys,tempfile
+  with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as scratch:
+   (Path(directory)/'prepared').mkdir()
+   for name,data in ARTIFACTS.items():(Path(directory)/'prepared'/name).write_bytes(data)
+   fake=Path(scratch)/'fake_launcher.py';fake.write_text(FAKE_LAUNCHER)
+   out=subprocess.run([sys.executable,'-c',SPLIT_SUPERVISOR,str(BASE/'remote_executor.py'),mode,action,
+                       json.dumps(DIGESTS),str(fake),directory],capture_output=True,text=True,timeout=60,
+                      env={'PATH':'/usr/bin:/bin','TMPDIR':scratch})
+  self.assertEqual(out.returncode,0,out.stderr)
+  report=json.loads(out.stdout)
+  self.assertEqual((report['runner_children'],report['adopted']),([],[]),report)
+  self.assertEqual(report['subreaper_after'],0)
+  self.assertFalse(report['staged_left'])
+  if report.get('prepared') or 'error' not in report: self.assertEqual(report['boxes_closed'],1)
+  return report
+
+ def test_success(self):
+  envelope=self.run_split('ok')['envelope']
+  self.assertEqual((envelope['exit_code'],envelope['stdout'],envelope['stderr']),(0,'{"correct": true}\n','importing\n'))
+  self.assertEqual((envelope['worker_step'],envelope['device_uuid'],envelope['artifact_sha256']),('measure','uuid',DIGESTS))
+  self.assertEqual(set(envelope),{'isolation','trusted_paths','source_hashes','artifact_sha256','worker_step','exit_code',
+                                  'stdout','stderr','worker_cpu_seconds','wall_seconds','device_uuid','marks'})
+  marks=envelope['marks']
+  self.assertLessEqual(marks['prepare'][0],marks['prepare'][1]);self.assertLessEqual(marks['prepare'][1],marks['go'])
+  self.assertLessEqual(marks['measure'][0],marks['go']);self.assertLessEqual(marks['go'],marks['measure'][1])
+  self.assertEqual(marks['launcher'],{'import_seconds':0.1})
+  self.assertEqual(set(envelope['worker_cpu_seconds']),{'user','system'})
+
+ def test_exit_before_ready_is_the_measure_result(self):
+  # A CPU-limit kill during startup reaches the evaluator as it did from a single run.
+  report=self.run_split('exit152')
+  self.assertEqual((report['envelope']['exit_code'],report['envelope']['stderr']),(152,'importing\n'))
+  self.assertNotIn('go',report['envelope']['marks'])
+
+ def test_failure_in_prepare(self):
+  for mode,error in (('hang_before_ready','not ready within 1 s'),('garbage','Unexpected measure launcher output')):
+   with self.subTest(mode):
+    report=self.run_split(mode)
+    self.assertNotIn('prepared',report);self.assertIn(error,report['error'])
+
+ def test_failure_in_measure(self):
+  report=self.run_split('hang_after_go')
+  self.assertIn('TimeoutExpired',report['error'])
+  report=self.run_split('crash_after_go')
+  self.assertEqual((report['envelope']['exit_code'],report['envelope']['stderr']),(70,'importing\nboom\n'))
+  report=self.run_split('ok','uuid_fails')
+  self.assertIn('ZeroDivisionError',report['error'])
+
+ def test_go_never_sent(self):
+  report=self.run_split('ok','drop')
+  self.assertTrue(report['prepared']);self.assertNotIn('error',report)
+
+ def test_forged_uploads_never_start_a_sandbox(self):
+  import os,tempfile,types
+  executor=types.ModuleType('remote_executor');exec((BASE/'remote_executor.py').read_text(),executor.__dict__)
+  executor._sandbox_launch=lambda *a,**k:self.fail('sandbox started')
+  files={'kernel.py':'k','b200_worker.py':'w','measure_launcher.py':'l'}
+  with tempfile.TemporaryDirectory() as directory, patch('tempfile.tempdir',tempfile.mkdtemp()):
+   (Path(directory)/'prepared').mkdir()
+   for name,data in ARTIFACTS.items():(Path(directory)/'prepared'/name).write_bytes(data)
+   cwd=os.getcwd();os.chdir(directory)
+   try:
+    with self.assertRaisesRegex(RuntimeError,'does not match'):
+     executor.prepare_measure(files,'b200_worker.py',{'artifact_sha256':{**DIGESTS,'candidate.so':'0'*64},'large_compile':False})
+    with self.assertRaisesRegex(ValueError,'launcher'):
+     executor.prepare_measure({'kernel.py':'k','b200_worker.py':'w'},'b200_worker.py',{'artifact_sha256':DIGESTS,'large_compile':False})
+    with self.assertRaisesRegex(ValueError,'Unknown trusted entry'):
+     executor.prepare_measure(files,'measure_launcher.py',{'artifact_sha256':DIGESTS,'large_compile':False})
+   finally:
+    os.chdir(cwd)
