@@ -1,4 +1,5 @@
 """Infrastructure failures must not consume further model turns or become rewards."""
+import json
 import tempfile
 import unittest
 import subprocess
@@ -66,6 +67,98 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
             argv = spawn.call_args.args
             self.assertIn('--cpus-per-task=6', argv)
             self.assertEqual(argv[argv.index('--cpus') + 1], '6')
+
+    def placement_runtime(self, local, shared, slots=(2, 2)):
+        return {'validated': True, 'runtime_id': 'test', 'python': 'python', 'sandbox_cpus': 4, 'backend': 'enroot',
+                'state_directory': local,
+                'tasks': {'gemm': {'source_image': 'img', 'rootfs': '/tmp/rootfs', 'node': 'n0'}},
+                'placement': {'nodes': [
+                    {'node': 'n0', 'slots': slots[0], 'state_directory': local},
+                    {'node': 'n1', 'slots': slots[1], 'state_directory': shared, 'shared_state': True}]}}
+
+    async def test_sandboxes_spread_over_nodes_by_free_slots(self):
+        from . import environment
+        from .enroot_environment import EnrootEnvironment
+        with tempfile.TemporaryDirectory() as local, tempfile.TemporaryDirectory() as shared, \
+                patch.dict(environment._ACTIVE, clear=True):
+            runtime = self.placement_runtime(local, shared)
+            chosen = [environment.acquire_node(runtime)['node'] for _ in range(5)]
+            # Alternate while both have room, then the least oversubscribed (n0 on a tie).
+            self.assertEqual(chosen, ['n0', 'n1', 'n0', 'n1', 'n0'])
+            environment.release_node('n0')
+            environment.release_node('n0')
+            self.assertEqual(environment.acquire_node(runtime)['node'], 'n0')
+            self.assertEqual(environment._ACTIVE, {'n0': 2, 'n1': 2})
+            # One listed node, or a node without slots, keeps the unplaced executor as before.
+            single = {**runtime, 'placement': {'nodes': runtime['placement']['nodes'][:1]}}
+            self.assertIsInstance(environment.make_environment('img', task='gemm', runtime=single), EnrootEnvironment)
+            idle = self.placement_runtime(local, shared, slots=(24, 0))
+            self.assertIsInstance(environment.make_environment('img', task='gemm', runtime=idle), EnrootEnvironment)
+            self.assertIsInstance(environment.make_environment('img', task='gemm', runtime=runtime),
+                                  environment.PlacedEnvironment)
+
+    async def test_unwritable_shared_state_falls_back_to_the_other_node(self):
+        from . import environment
+        with tempfile.TemporaryDirectory() as local, patch.dict(environment._ACTIVE, clear=True):
+            runtime = self.placement_runtime(local, '/proc/no-such-state', slots=(1, 4))
+            self.assertEqual(environment.acquire_node(runtime)['node'], 'n0')
+            self.assertEqual(environment._ACTIVE, {'n0': 1, 'n1': 0})
+            only = {**runtime, 'placement': {'nodes': runtime['placement']['nodes'][1:]}}
+            with self.assertRaises(SandboxInfrastructureError):
+                environment.acquire_node(only)
+
+    async def test_placed_sandbox_runs_on_its_node_with_that_nodes_state(self):
+        from . import environment
+        with tempfile.TemporaryDirectory() as local, tempfile.TemporaryDirectory() as shared, \
+                tempfile.TemporaryDirectory() as logs, patch.dict(environment._ACTIVE, clear=True):
+            runtime = self.placement_runtime(local, shared)
+            environment.acquire_node(runtime)  # n0 is busier, so the next sandbox goes to n1
+            env = environment.make_environment('img', task='gemm', runtime=runtime, log_dir=Path(logs) / 'commands')
+            with patch.dict(os.environ, {'SLURM_JOB_ID': '1'}), \
+                    patch('asyncio.create_subprocess_exec', new=AsyncMock(side_effect=RuntimeError('stop'))) as spawn:
+                with self.assertRaises(RuntimeError):
+                    await env.__aenter__()
+            argv = spawn.call_args.args
+            self.assertIn('--nodelist=n1', argv)
+            self.assertTrue(argv[argv.index('--state') + 1].startswith(shared))
+            self.assertEqual(argv[argv.index('--rootfs') + 1], '/tmp/rootfs')
+            self.assertEqual(json.loads((Path(logs) / 'commands' / 'placement.json').read_text())['node'], 'n1')
+            self.assertEqual(env.timing['sandbox_node'], 'n1')
+            # A failed start returns its slot; the validated runtime itself is untouched.
+            self.assertEqual(environment._ACTIVE, {'n0': 1, 'n1': 0})
+            self.assertEqual(runtime['tasks']['gemm']['node'], 'n0')
+            self.assertEqual(runtime['state_directory'], local)
+
+    async def test_placed_sandbox_releases_its_slot_on_exit(self):
+        from . import environment
+        with tempfile.TemporaryDirectory() as local, tempfile.TemporaryDirectory() as shared, \
+                patch.dict(environment._ACTIVE, clear=True):
+            env = environment.make_environment('img', task='gemm', runtime=self.placement_runtime(local, shared))
+            with patch('examples.tirx_agent.enroot_environment.EnrootEnvironment.__aenter__', new=AsyncMock()), \
+                    patch('examples.tirx_agent.enroot_environment.EnrootEnvironment.__aexit__', new=AsyncMock()), \
+                    patch('examples.tirx_agent.enroot_environment.EnrootEnvironment.run',
+                          new=AsyncMock(return_value=response())):
+                async with env as entered:
+                    self.assertIs(entered, env)
+                    self.assertEqual(environment._ACTIVE, {'n0': 1})
+                    self.assertEqual((await env.run('true'))['exit_code'], 0)
+            self.assertEqual(environment._ACTIVE, {'n0': 0})
+
+    async def test_judge_build_is_placed_like_any_sandbox(self):
+        from . import environment
+        from .judge_build import build_judge_artifacts
+        with tempfile.TemporaryDirectory() as local, tempfile.TemporaryDirectory() as shared, \
+                patch.dict(environment._ACTIVE, clear=True):
+            runtime = self.placement_runtime(local, shared)
+            prepare = AsyncMock(return_value={'exit_code': 0})
+            with patch('examples.tirx_agent.enroot_environment.EnrootEnvironment.__aenter__', new=AsyncMock()), \
+                    patch('examples.tirx_agent.enroot_environment.EnrootEnvironment.__aexit__', new=AsyncMock()), \
+                    patch('examples.tirx_agent.enroot_environment.EnrootEnvironment.judge_prepare', new=prepare), \
+                    patch.object(environment, 'acquire_node', wraps=environment.acquire_node) as acquire:
+                self.assertEqual(await build_judge_artifacts(runtime, 'img', 'gemm', {}, 'b200_worker.py'),
+                                 {'exit_code': 0})
+            acquire.assert_called_once()
+            self.assertEqual(environment._ACTIVE, {'n0': 0})
 
     async def test_enroot_worker_loss_never_grades_or_calls_gpu(self):
         with tempfile.TemporaryDirectory() as directory:

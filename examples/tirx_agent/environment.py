@@ -4,7 +4,10 @@ import uuid
 import asyncio
 import json
 import os
+import shutil
 import subprocess
+import tempfile
+import threading
 from pathlib import Path
 
 from .core import bounded_process
@@ -36,7 +39,118 @@ def make_environment(image, *, task, runtime=None, **kwargs):
     if runtime['backend'] != 'enroot':
         raise SandboxInfrastructureError(f"Unknown sandbox backend: {runtime['backend']}")
     from .enroot_environment import EnrootEnvironment
+    if len(placement_nodes(runtime)) > 1:
+        return PlacedEnvironment(image, task=task, runtime=runtime, **kwargs)
     return EnrootEnvironment(image, task=task, runtime=runtime, **kwargs)
+
+
+# Sandbox placement over several nodes of the allocation. The run's executor.json may carry
+# placement.nodes, written by cluster_one_step_pithtrain.sh: one entry per node with its Slurm node
+# name, its slots (how many 4-CPU, 16 GB sandbox steps its share of the allocation holds next to
+# the GPU step) and the state directory its workers use. Each node runs sandboxes from its own
+# verified node-local extraction of the same image, at the same path (localize_rootfs.py). The
+# validated executor itself is unchanged: a placed sandbox is an EnrootEnvironment whose task entry
+# names the chosen node (srun --nodelist) and whose state directory that node can see.
+#
+# Every sandbox (an episode's tool sandbox, a CPU gate, a judge build) goes to the node with the
+# most free slots, the first listed on a tie, so long-lived tool sandboxes alternate between nodes
+# and short-lived ones fill whichever has room. Slots only steer the choice; Slurm still enforces
+# each node's CPUs and memory, and srun waits when a node is full. All episodes of a run share one
+# process (slime's rollout worker), so a process-wide count is the whole run's.
+_PLACEMENT_LOCK = threading.Lock()
+_ACTIVE = {}
+
+
+def placement_nodes(runtime):
+    return [node for node in (runtime.get('placement') or {}).get('nodes', []) if node.get('slots', 0) > 0]
+
+
+def _state_writable(node):
+    """A shared state directory may sit on storage whose quota is full; an episode must not fail on
+    a mkdir that the other node would have served. Node-local directories are not probed."""
+    if not node.get('shared_state'):
+        return True
+    try:
+        Path(node['state_directory']).mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(tempfile.mkdtemp(prefix='probe-', dir=node['state_directory']))
+        return True
+    except OSError:
+        return False
+
+
+def acquire_node(runtime):
+    """Count one more sandbox on the node with the most free slots and return its entry."""
+    nodes = placement_nodes(runtime)
+    if not nodes:
+        raise SandboxInfrastructureError('Sandbox placement lists no node with slots')
+    excluded = set()
+    while True:
+        with _PLACEMENT_LOCK:
+            candidates = [node for node in nodes if node['node'] not in excluded]
+            if not candidates:
+                raise SandboxInfrastructureError('No sandbox node has a writable state directory')
+            chosen = max(candidates, key=lambda node: node['slots'] - _ACTIVE.get(node['node'], 0))
+            _ACTIVE[chosen['node']] = _ACTIVE.get(chosen['node'], 0) + 1
+        if _state_writable(chosen):
+            return chosen
+        release_node(chosen['node'])
+        excluded.add(chosen['node'])
+
+
+def release_node(name):
+    with _PLACEMENT_LOCK:
+        _ACTIVE[name] -= 1
+
+
+def placed_runtime(runtime, task, node):
+    """The runtime one sandbox on `node` uses: same validated executor, that node and its state."""
+    prepared = dict(runtime['tasks'][task], node=node['node'])
+    if node.get('rootfs'):
+        prepared['rootfs'] = node['rootfs']
+    return {**runtime, 'state_directory': node['state_directory'],
+            'tasks': {**runtime['tasks'], task: prepared}}
+
+
+class PlacedEnvironment:
+    """An EnrootEnvironment on the node acquire_node chooses when it is entered."""
+
+    def __init__(self, image, *, task, runtime, log_dir=None, **kwargs):
+        from .enroot_environment import EnrootEnvironment
+        # Fail on a bad runtime or image now, as an unplaced environment does.
+        EnrootEnvironment(image, task=task, runtime=runtime, **kwargs)
+        self.image, self.task, self.runtime = image, task, runtime
+        self.log_dir, self.kwargs = log_dir, kwargs
+        self.env = None
+        self.node = None
+
+    def __getattr__(self, name):
+        env = self.__dict__.get('env')
+        if env is None:
+            raise AttributeError(name)
+        return getattr(env, name)
+
+    async def __aenter__(self):
+        from .enroot_environment import EnrootEnvironment
+        node = acquire_node(self.runtime)
+        try:
+            self.env = EnrootEnvironment(self.image, task=self.task, runtime=placed_runtime(self.runtime, self.task, node),
+                                         log_dir=self.log_dir, **self.kwargs)
+            self.node = node['node']
+            self.env.timing['sandbox_node'] = self.node
+            if self.log_dir:
+                Path(self.log_dir, 'placement.json').write_text(json.dumps(
+                    {'node': self.node, 'state_directory': node['state_directory']}))
+            await self.env.__aenter__()
+        except BaseException:
+            release_node(node['node'])
+            raise
+        return self
+
+    async def __aexit__(self, *exc):
+        try:
+            return await self.env.__aexit__(*exc)
+        finally:
+            release_node(self.node)
 
 
 class DockerEnvironment:
