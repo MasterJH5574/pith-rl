@@ -7,8 +7,8 @@ Torch-free tests of the asynchronous multi-step TIRx launch (run_async_pithtrain
   3. defer_cpu_validation.py builds the async srun next to an unchanged one-step srun, and refuses
      incomplete or misplaced async options.
   4. rollout_timeline.py selects one group, and async_step_results.py writes each step's verdict
-     and timeline from what the guards and episodes write.
-  5. The cluster wrapper refuses a launch without a step count.
+     and timeline from what the guards and episodes write, with one or two groups per step.
+  5. The cluster wrapper refuses a launch without a step count or with more than two groups.
 
 Runs with unittest (python -m unittest tests.test_tirx_async_launch) or pytest.
 """
@@ -28,7 +28,8 @@ RL = REPO / 'setup/tirx-b200/rl'
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(RL))
 
-from examples.tirx_agent.async_steps import allows_policy_crossing, require_async_scope, step_output  # noqa: E402
+from examples.tirx_agent.async_steps import (  # noqa: E402
+    allows_policy_crossing, require_async_scope, staleness_bound, step_output)
 from examples.tirx_agent.generate import policy_versions  # noqa: E402
 import async_step_results  # noqa: E402
 import rollout_timeline  # noqa: E402
@@ -41,7 +42,7 @@ def load(name):
     return module
 
 
-def launched_arguments(steps=3, save_every=None):
+def launched_arguments(steps=3, save_every=None, groups=None):
     """The driver's argv from run_async_pithtrain.sh, captured by a stand-in python."""
     with tempfile.TemporaryDirectory() as scratch:
         scratch = Path(scratch)
@@ -52,6 +53,8 @@ def launched_arguments(steps=3, save_every=None):
                    TIRX_ASYNC_STEPS=str(steps))
         if save_every is not None:
             env['TIRX_SAVE_EVERY'] = str(save_every)
+        if groups is not None:
+            env['TIRX_GROUPS_IN_FLIGHT'] = str(groups)
         run = subprocess.run(['bash', str(RL / 'run_async_pithtrain.sh')], env=env, capture_output=True, text=True)
         if run.returncode:
             return run, None
@@ -94,6 +97,30 @@ class LaunchScope(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'num-rollout'):
                 require_async_scope(args, steps + 1)
 
+    def test_two_groups_in_flight_train_together(self):
+        run, argv = launched_arguments(3, groups=2)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        args = namespace(argv)
+        require_async_scope(args, 3, 2)
+        self.assertEqual((args.sglang_server_concurrency, args.rollout_batch_size, args.global_batch_size),
+                         (40, 2, 40))
+        with self.assertRaisesRegex(ValueError, 'rollout-batch-size'):
+            require_async_scope(args, 3, 1)
+        # Two in flight but one per step is not the authorized layout, nor is a third group.
+        args.rollout_batch_size, args.global_batch_size = 1, 20
+        with self.assertRaisesRegex(ValueError, 'rollout-batch-size'):
+            require_async_scope(args, 3, 2)
+        _, argv = launched_arguments(3)
+        with self.assertRaisesRegex(ValueError, 'groups in flight'):
+            require_async_scope(namespace(argv), 3, 3)
+        for groups in (0, 3, 'x'):
+            run, argv = launched_arguments(3, groups=groups)
+            self.assertEqual(run.returncode, 2, groups)
+            self.assertIsNone(argv)
+
+    def test_staleness_bound_is_the_pool(self):
+        self.assertEqual([staleness_bound(g) for g in (1, 2)], [1, 2])
+
     def test_scope_refuses_departures(self):
         _, argv = launched_arguments()
         departures = dict(flush_cache_interval=1, sglang_server_concurrency=40, use_rollout_logprobs=True,
@@ -118,6 +145,13 @@ class LaunchScope(unittest.TestCase):
                              env=env, capture_output=True, text=True)
         self.assertEqual(run.returncode, 2)
         self.assertIn('TIRX_ASYNC_STEPS', run.stderr)
+
+    def test_cluster_wrapper_refuses_three_groups(self):
+        env = dict(os.environ, TIRX_ASYNC_STEPS='3', TIRX_GROUPS_IN_FLIGHT='3')
+        run = subprocess.run(['bash', str(RL / 'cluster_async_pithtrain.sh'), 'r.json', 'step0'],
+                             env=env, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn('TIRX_GROUPS_IN_FLIGHT', run.stderr)
 
     def test_scripts_parse(self):
         for name in ('run_async_pithtrain.sh', 'cluster_async_pithtrain.sh', 'cluster_one_step_pithtrain.sh',
@@ -175,13 +209,27 @@ class DeferredLaunch(unittest.TestCase):
         self.assertEqual(plain[0], 'TIRX_ASYNC_STEPS=1')
         self.assertIn('--time=480:00', plain)
 
+    def test_two_group_command(self):
+        words = shlex.split(self.defer.pithtrain_command('async-pithtrain', '3280666', 'fs-mbz-gpu-086,fs-mbz-gpu-266',
+                                                         self.result, self.step0, 3, None, None, 2))
+        self.assertEqual(words[:2], ['TIRX_ASYNC_STEPS=3', 'TIRX_GROUPS_IN_FLIGHT=2'])
+        self.assertIn('--time=1440:00', words)
+        words = shlex.split(self.defer.pithtrain_command('async-pithtrain', '1', 'a,b', 'r', 's', 1, None, None,
+                                                         2, '24,16'))
+        self.assertEqual(words[:3], ['TIRX_ASYNC_STEPS=1', 'TIRX_GROUPS_IN_FLIGHT=2', 'TIRX_SANDBOX_SLOTS=24,16'])
+        self.assertIn('--time=720:00', words)
+
     def test_argument_errors(self):
         common = ['--nodes', 'a,b', '--pithtrain-load', 's', '--context-result', 'r', '--expected-allocation', '1']
         for extra in (['--mode', 'async-pithtrain'],
                       ['--mode', 'async-pithtrain', '--steps', '0'],
                       ['--mode', 'async-pithtrain', '--steps', '2', '--save-every', '3'],
                       ['--mode', 'one-step-pithtrain', '--steps', '2'],
-                      ['--mode', 'async-pithtrain', '--steps', '2', '--nodes', 'a']):
+                      ['--mode', 'async-pithtrain', '--steps', '2', '--nodes', 'a'],
+                      ['--mode', 'async-pithtrain', '--steps', '2', '--groups-in-flight', '3'],
+                      ['--mode', 'one-step-pithtrain', '--groups-in-flight', '2'],
+                      ['--mode', 'async-pithtrain', '--steps', '2', '--sandbox-slots', '0,24'],
+                      ['--mode', 'async-pithtrain', '--steps', '2', '--sandbox-slots', '24']):
             run = subprocess.run([sys.executable, str(RL / 'defer_cpu_validation.py'), *common, *extra],
                                  capture_output=True, text=True, cwd=REPO)
             self.assertEqual(run.returncode, 2, (extra, run.stderr))
@@ -259,6 +307,58 @@ class StepResults(unittest.TestCase):
         self.assertFalse((self.run / 'steps' / 'rollout-2').exists())
         write(self.run / 'steps' / 'rollout-1' / 'optimizer-completed-rank-1.json', {'status': 'failed'}, 0)
         self.assertEqual([r['status'] for r in async_step_results.summarize(self.run, 3, 2)], ['passed', 'failed'])
+
+
+class TwoGroupStepResults(unittest.TestCase):
+    """Two groups per step: step 0 trains groups 0 and 1, step 1 groups 2 and 3."""
+
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.run = Path(self.scratch.name)
+        layout = {0: ((0, (0, 1), ['1']), (1, (20, 21), ['1'])),
+                  1: ((2, (40, 41), ['1', '2']), (3, (60, 61), ['2']))}
+        alignment = {'status': 'within_budget', 'actions': 100, 'extreme_tokens': 0}
+        for rollout_id, groups in layout.items():
+            episodes = []
+            for group, ids, versions in groups:
+                for episode in ids:
+                    trace(self.run, group, episode, 1000 * (group + 1) + episode, versions)
+                    write(self.run / 'train' / f'group-{group}-episode-{episode}' / 'commands' / 'placement.json',
+                          {'node': f'node-{episode % 2}'}, 0)
+                episodes += ids
+            directory = self.run / 'steps' / f'rollout-{rollout_id}'
+            write(directory / 'fresh-replay-rank-0.json', {'status': 'passed', 'batch_alignment': alignment,
+                  'episodes': [{'episode': e} for e in episodes]}, 0)
+            write(directory / 'optimizer-completed-rank-0.json', {'status': 'completed', 'grad_norm': 0.5}, 0)
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def test_both_groups_reported_per_step(self):
+        first, second = async_step_results.summarize(self.run, 2, 1, 2)
+        self.assertEqual([first['status'], second['status']], ['passed', 'passed'])
+        self.assertEqual((first['groups'], first['max_staleness']), ([0, 1], 0))
+        self.assertEqual((second['groups'], second['policy_versions'], second['max_staleness']), ([2, 3], [1, 2], 1))
+        self.assertEqual(second['staleness_bound'], 2)
+        self.assertEqual([t['group'] for t in second['timelines']], [2, 3])
+        self.assertEqual(second['timelines'][0]['sandbox_nodes'], {'node-0': 1, 'node-1': 1})
+        self.assertNotIn('timeline', second)
+        timeline = json.loads((self.run / 'steps' / 'rollout-1' / 'rollout-timeline.json').read_text())
+        self.assertEqual([g['group']['group'] for g in timeline['groups']], [2, 3])
+
+    def test_one_group_per_step_layout_flags_two(self):
+        first = async_step_results.summarize(self.run, 2, 1, 1)[0]
+        self.assertEqual(first['status'], 'failed')
+        self.assertIn('expected 1 per step', first['problems'][0])
+
+    def test_staleness_beyond_the_bound_fails_the_step(self):
+        # A group that started under policy 1 and trained at rollout 3 (trainer version 4) is 3 behind.
+        directory = self.run / 'steps' / 'rollout-3'
+        for name in ('fresh-replay-rank-0.json', 'optimizer-completed-rank-0.json'):
+            write(directory / name, json.loads((self.run / 'steps' / 'rollout-0' / name).read_text()), 0)
+        result = async_step_results.step_result(self.run, 3, 1, 2)
+        self.assertEqual((result['max_staleness'], result['status']), (3, 'failed'))
+        self.assertIn('above the bound 2', result['problems'][0])
 
 
 if __name__ == '__main__':

@@ -55,13 +55,19 @@ def gpu_blocking_steps(step_text, verified_holders, node=None, *, capacity=None,
 
 
 def pithtrain_command(mode, allocation, nodes, context_result, pithtrain_load, steps=None,
-                      save_every=None, prompt_data=None):
-    """The two-node srun of the PithTrain one-step, or of the asynchronous run of `steps` updates."""
+                      save_every=None, prompt_data=None, groups=1, sandbox_slots=None):
+    """The two-node srun of the PithTrain one-step, or of the asynchronous run of `steps` updates
+    with `groups` groups in flight (each step trains on all of them)."""
     if mode == 'async-pithtrain':
         script, name = 'cluster_async_pithtrain.sh', 'tirx-async-pithtrain'
-        # The one-step's 8 h covered one group; allow about 4 h more per further group.
-        minutes = 480 + 240 * (steps - 1)
+        # The one-step's 8 h covered one group; allow about 4 h more per further step. Two groups
+        # share the judge and the engine, so allow half as long again.
+        minutes = (480 + 240 * (steps - 1)) * (groups + 1) // 2
         environment = f'TIRX_ASYNC_STEPS={steps} '
+        if groups != 1:
+            environment += f'TIRX_GROUPS_IN_FLIGHT={groups} '
+        if sandbox_slots is not None:
+            environment += f'TIRX_SANDBOX_SLOTS={sandbox_slots} '
         if save_every is not None:
             environment += f'TIRX_SAVE_EVERY={save_every} '
         if prompt_data is not None:
@@ -106,6 +112,11 @@ def main():
                         '(default: only after the last; one checkpoint is kept)')
     parser.add_argument('--prompt-data', help='async-pithtrain: task rows, relative to the cluster checkout '
                         '(default setup/tirx-b200/rl/gemm.jsonl; tasks.jsonl alternates GEMM and attention)')
+    parser.add_argument('--groups-in-flight', type=int, choices=(1, 2),
+                        help='async-pithtrain: groups the rollout worker keeps in flight, and so groups per '
+                        'optimizer step (default 1)')
+    parser.add_argument('--sandbox-slots', help='async-pithtrain: sandbox steps per node, "<node 0>,<node 1>" '
+                        '(default 24,0 with one group, 24,24 with two)')
     parser.add_argument('--verified-holder-step', action='append', default=[],
                         help='Exact step ID independently verified to run only the allocation heartbeat')
     args = parser.parse_args()
@@ -129,8 +140,11 @@ def main():
         parser.error('--context-result is required for one-step')
     if pithtrain and (not args.pithtrain_load or not args.nodes or len(args.nodes.split(',')) != 2):
         parser.error(f'{mode} requires --pithtrain-load and --nodes trainer,engines')
-    if (args.steps, args.save_every, args.prompt_data) != (None, None, None) and mode != 'async-pithtrain':
-        parser.error('--steps, --save-every and --prompt-data require async-pithtrain')
+    if ((args.steps, args.save_every, args.prompt_data, args.groups_in_flight, args.sandbox_slots)
+            != (None,) * 5 and mode != 'async-pithtrain'):
+        parser.error('--steps, --save-every, --prompt-data, --groups-in-flight and --sandbox-slots require async-pithtrain')
+    if args.sandbox_slots is not None and not re.fullmatch(r'[1-9][0-9]*,[0-9]+', args.sandbox_slots):
+        parser.error('--sandbox-slots is "<node 0 slots >= 1>,<node 1 slots>"')
     if mode == 'async-pithtrain' and (args.steps is None or args.steps < 1):
         parser.error('async-pithtrain requires --steps N >= 1')
     if args.save_every is not None and not 1 <= args.save_every <= args.steps:
@@ -274,7 +288,8 @@ def main():
                     + ('--startup-only' if mode == 'startup' else '--optimizer-only' if mode == 'optimizer' else shlex.quote(args.context_result)))
             if pithtrain:
                 command = pithtrain_command(mode, allocation, args.nodes, args.context_result,
-                    args.pithtrain_load, args.steps, args.save_every, args.prompt_data)
+                    args.pithtrain_load, args.steps, args.save_every, args.prompt_data,
+                    args.groups_in_flight or 1, args.sandbox_slots)
             if args.node:
                 command = command.replace('--nodes=1 ', '--nodes=1 --nodelist=' + shlex.quote(args.node) + ' ', 1)
             if args.initial_recovery:

@@ -218,6 +218,14 @@ def test_async_source_admits_the_authorized_groups_of_cohort_tasks(monkeypatch):
     assert [g[0].group_index for g in groups] == [0, 1, 2]
     assert [s.index for g in groups for s in g] == list(range(60))
     assert source.get_samples(1) == []
+    # Two groups in flight: two groups per step, so 3 steps admit 6 groups.
+    two = BoundedGroupDataSource(SimpleNamespace(num_rollout=3, rollout_batch_size=2, n_samples_per_prompt=20,
+                                                 rollout_shuffle=False))
+    assert [g[0].group_index for _ in range(8) for g in two.get_samples(1)] == list(range(6))
+    for size in (0, 3):
+        with pytest.raises(ValueError, match='groups per rollout'):
+            BoundedGroupDataSource(SimpleNamespace(num_rollout=3, rollout_batch_size=size, n_samples_per_prompt=20,
+                                                   rollout_shuffle=False))
     with pytest.raises(RuntimeError, match='read-only'):
         source.add_samples([groups[0]])
     rows[1] = Sample(prompt='old', metadata={'task': 'gemm', 'task_id': 'gemm_bf16_b200_open_nt_128_stable_harness_v8'})
@@ -367,6 +375,18 @@ def test_one_step_source_rejects_expanded_training_scope(field, value):
         OneGroupDataSource(SimpleNamespace(**config))
 
 
+def test_fresh_batch_of_two_groups_needs_all_forty_episodes():
+    import torch
+    from examples.tirx_agent.one_step import admit_batch
+    data = dict(rollout_ids=torch.arange(40), num_microbatches=[40],
+        log_probs=[torch.tensor([-.2, -100.]) for _ in range(40)],
+        rollout_log_probs=[torch.tensor([-.2, 0.]) for _ in range(40)],
+        loss_masks=[torch.tensor([1, 0]) for _ in range(40)])
+    assert not admit_batch(data, 40)['failed']
+    with pytest.raises(ValueError, match='Require 20 original'):
+        admit_batch(data)
+
+
 def test_fresh_batch_replay_guard_masks_observations_and_checks_all_episodes():
     import torch
     from examples.tirx_agent.one_step import frozen_batch_report
@@ -383,7 +403,7 @@ def test_fresh_batch_replay_guard_masks_observations_and_checks_all_episodes():
     assert frozen_batch_report(data)['outside'] == 1
     assert frozen_batch_report(data)['failed']
     data['rollout_ids'][-1] = 0
-    with pytest.raises(ValueError, match='twenty original'):
+    with pytest.raises(ValueError, match='Require 20 original'):
         frozen_batch_report(data)
     data['rollout_ids'][-1] = 19
     data['loss_masks'][-1] = torch.tensor([2, 0])
