@@ -115,7 +115,7 @@ def test_fresh_guard_fails_closed_on_any_defect_after_reaching_all_reduce(tmp_pa
     monkeypatch.setattr(dist, 'get_rank', lambda: 3)
     monkeypatch.setattr(torch, 'tensor', lambda value, **kw: torch.as_tensor(value, dtype=kw.get('dtype')))
     monkeypatch.setenv('TIRX_RL_OUTPUT', str(tmp_path))
-    def broken(data):
+    def broken(data, *_):
         raise AttributeError('unexpected field type')
     monkeypatch.setattr(one_step, 'frozen_batch_report', broken)
     with pytest.raises(ValueError, match='optimizer withheld'):
