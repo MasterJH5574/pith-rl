@@ -132,8 +132,8 @@ async def main(options):
             shutil.copy2(path, destination / path.name)
     shutil.copy2(BASE / 'runtime.json', implementation / 'setup/runtime.json')
     size = options.size
-    task_id = ('attention_bf16_b200_causal_window_128_64_17_stable_harness_v5' if options.task == 'attention'
-               else f'gemm_bf16_b200_open_nt_{size}_stable_harness_v8')
+    task_id = ('attention_bf16_b200_causal_window_128_64_17_stable_harness_v6' if options.task == 'attention'
+               else f'gemm_bf16_b200_open_nt_{size}_stable_harness_v9')
     task = task_prompt(size, options.max_turns, options.max_context, options.task)
     (directory / 'prompt.txt').write_text(task)
     sample = Sample(prompt=task, metadata={'task_id': task_id, 'condition': 'no-starter'})

@@ -14,15 +14,27 @@ def main():
     # would still permit remounting the runtime. Drop bounding and active sets.
     if libc.prctl(38, 1, 0, 0, 0):  # PR_SET_NO_NEW_PRIVS
         raise OSError(ctypes.get_errno(), 'PR_SET_NO_NEW_PRIVS')
+    # The judge's build sandbox runs as unprivileged UID 65534, which lacks CAP_SETPCAP and so
+    # cannot shrink its bounding set; it must then hold no capability at all (checked below).
+    bounded = True
     for cap in range(64):
-        if libc.prctl(24, cap, 0, 0, 0) and ctypes.get_errno() != errno.EINVAL:
-            raise OSError(ctypes.get_errno(), 'PR_CAPBSET_DROP')
+        if libc.prctl(24, cap, 0, 0, 0):
+            error = ctypes.get_errno()
+            if error == errno.EPERM and os.getuid() != 0:
+                bounded = False
+            elif error != errno.EINVAL:
+                raise OSError(error, 'PR_CAPBSET_DROP')
     class Header(ctypes.Structure):
         _fields_ = [('version', ctypes.c_uint32), ('pid', ctypes.c_int)]
     class Data(ctypes.Structure):
         _fields_ = [('effective', ctypes.c_uint32), ('permitted', ctypes.c_uint32), ('inheritable', ctypes.c_uint32)]
     if libc.capset(ctypes.byref(Header(0x20080522, 0)), (Data * 2)()):
         raise OSError(ctypes.get_errno(), 'capset')
+    if not bounded:
+        with open('/proc/self/status') as status:
+            fields = dict(line.split(':', 1) for line in status if ':' in line)
+        if any(int(fields[key], 16) for key in ('CapInh', 'CapPrm', 'CapEff', 'CapAmb')):
+            raise PermissionError('Unprivileged sandbox user still holds capabilities')
     for kind, value in ((resource.RLIMIT_AS, memory), (resource.RLIMIT_NPROC, 128),
                         (resource.RLIMIT_CPU, timeout), (resource.RLIMIT_FSIZE, storage),
                         (resource.RLIMIT_NOFILE, 1024), (resource.RLIMIT_CORE, 0)):

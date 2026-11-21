@@ -1,25 +1,57 @@
-"""Trusted kcoral entry point. Candidate execution is confined to a fresh bwrap."""
+"""Trusted kcoral entry points. Candidate execution is confined to a fresh bwrap.
 
-def execute_isolated(files, entry, gpu=True, large_compile=False):
-    import os
-    import sys
-    import subprocess
+An evaluation is one kcoral program. The client has already run the worker's
+``prepare`` step (compile for sm_100a, source contract, CPU-side checks) in its
+own CPU sandbox and uploads the exported libraries as files, which releases the
+GPU lease. ``measure_isolated`` then holds the lease only to load them, test
+correctness and time them in a sandbox that has the GPU.
+"""
+
+import time as _time
+
+# When kcoral imported this module (under the GPU lease); with the measure marks it splits the
+# request's lease hold. All on this worker's monotonic clock.
+LOADED = _time.monotonic()
+ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'attention_worker.py'}
+ALLOWED = {'probe_worker.py', 'b200_worker.py', 'native_reference.py',
+           'harness_benchmark_common.py', 'kernel.py', 'gpu_timing.py', 'factory_worker.py', 'factory_contract.py', 'zoo_reference.py', 'exploration_contract.py', 'attention_worker.py', 'attention_reference.py'}
+# What a prepare step may hand to its measure step; anything else stays in its sandbox.
+ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
+# Where the client uploads them, relative to the request workspace.
+UPLOADS = 'prepared'
+
+ISOLATION = 'fresh bubblewrap: unshared PID/network/user/mount; readonly runtime and sources'
+
+
+def _check(files, entry):
+    # These bytes come from controller-owned setup files, never model tool arguments.
+    if entry not in ENTRIES:
+        raise ValueError('Unknown trusted entry')
+    if set(files) - ALLOWED:
+        raise ValueError('Unexpected upload name')
+
+
+def _runtime_paths():
     import pathlib
     import tvm_tirx as tvm
     import tvm_tirx.base
-    import hashlib
-    import torch
-    from kcoral.support.sandbox import Sandbox
-
-    # These bytes come from controller-owned setup files, never model tool arguments.
-    if entry not in {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'attention_worker.py'}:
-        raise ValueError('Unknown trusted entry')
-    allowed = {'probe_worker.py', 'b200_worker.py', 'native_reference.py',
-               'harness_benchmark_common.py', 'kernel.py', 'gpu_timing.py', 'factory_worker.py', 'factory_contract.py', 'zoo_reference.py', 'exploration_contract.py', 'attention_worker.py', 'attention_reference.py'}
-    if set(files) - allowed:
-        raise ValueError('Unexpected upload name')
     tvm_python = pathlib.Path(tvm.__file__).parent.parent
     tvm_lib = pathlib.Path(tvm.base._LOADED_LIBS["tvm_tirx_compiler"]._name).resolve().parent
+    return tvm_python, tvm_lib
+
+
+def _sandboxed(files, entry, args, *, gpu, large_compile, timeout, artifacts=None):
+    """Run one trusted worker in a fresh bwrap as uid 65534 under prlimit.
+
+    Returns the worker's result and its sandbox; the caller closes the sandbox.
+    """
+    import os
+    import sys
+    import subprocess
+    import resource
+    from kcoral.support.sandbox import Sandbox
+
+    tvm_python, tvm_lib = _runtime_paths()
     box = Sandbox((tvm_python, tvm_lib))
     try:
         trusted = box.root / 'trusted'
@@ -27,26 +59,129 @@ def execute_isolated(files, entry, gpu=True, large_compile=False):
         for name, source in files.items():
             (trusted / name).write_text(source)
         cpu_budget = '--cpu=850:855' if large_compile else '--cpu=90:95'
-        cmd = box.command(0 if gpu else None, program=('/usr/bin/prlimit', '--as=34359738368', cpu_budget, '--fsize=1073741824', '--', sys.executable, '/opt/trusted/' + entry))
+        cmd = box.command(0 if gpu else None, program=('/usr/bin/prlimit', '--as=34359738368', cpu_budget, '--fsize=1073741824', '--', sys.executable, '/opt/trusted/' + entry, *args))
         cmd[1:1] = ['--uid', '65534', '--gid', '65534']
         # Mount trusted programs and immutable input separately from writable /work.
         end = len(cmd) - 1 - cmd[::-1].index('--remount-ro')
-        cmd[end:end] = ['--ro-bind', str(trusted), '/opt/trusted']
+        mounts = ['--ro-bind', str(trusted), '/opt/trusted']
+        if artifacts is not None:
+            mounts += ['--ro-bind', str(artifacts), '/opt/artifacts']
+        cmd[end:end] = mounts
         # Inherit only CUDA selection and required loader paths, never credentials.
         env = {k:os.environ[k] for k in ('PATH','LD_LIBRARY_PATH','CUDA_VISIBLE_DEVICES') if k in os.environ}
         env['OMP_NUM_THREADS']='2'; env['OPENBLAS_NUM_THREADS']='2'
         # CPU time of the reaped sandbox tree. RLIMIT_CPU counts system time, which
         # includes direct page reclaim under host memory pressure; report both parts.
-        import resource
+        import time
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
-        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=875 if large_compile else 120)
+        started = time.monotonic()
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
+        elapsed = time.monotonic() - started
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         return {'exit_code':proc.returncode, 'stdout':proc.stdout, 'stderr':proc.stderr,
                 'worker_cpu_seconds':{'user':round(after.ru_utime-before.ru_utime, 3),
                                       'system':round(after.ru_stime-before.ru_stime, 3)},
-                'isolation':'fresh bubblewrap: unshared PID/network/user/mount; readonly runtime and sources',
-                'trusted_paths':[str(tvm_python),str(tvm_lib)],
-                'device_uuid':str(torch.cuda.get_device_properties(0).uuid),
-                'source_hashes':{k:hashlib.sha256(v.encode()).hexdigest() for k,v in files.items()}}
+                'wall_seconds':round(elapsed, 3),
+                'trusted_paths':[str(tvm_python),str(tvm_lib)]}, box
+    except BaseException:
+        box.close()
+        raise
+
+
+def _source_hashes(files):
+    import hashlib
+    return {k:hashlib.sha256(v.encode()).hexdigest() for k,v in files.items()}
+
+
+def _device_uuid():
+    import torch
+    return str(torch.cuda.get_device_properties(0).uuid)
+
+
+def execute_isolated(files, entry, gpu=True, large_compile=False):
+    """One sandboxed worker that holds the GPU lease throughout (operator probes)."""
+    _check(files, entry)
+    result, box = _sandboxed(files, entry, (), gpu=gpu, large_compile=large_compile,
+                             timeout=875 if large_compile else 120)
+    box.close()
+    del result['wall_seconds']
+    return {**result, 'isolation':ISOLATION, 'device_uuid':_device_uuid(),
+            'source_hashes':_source_hashes(files)}
+
+
+def _read_regular(path):
+    """Bytes of one regular file, never following a link."""
+    import os
+    import stat
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise RuntimeError('Prepared artifact is not a regular file: ' + str(path))
+        return handle.read()
+
+
+def _expected_artifacts(entry):
+    return set(ARTIFACTS) - ({'reference.so'} if entry == 'attention_worker.py' else set())
+
+
+def prepare_isolated(files, entry, large_compile=False):
+    """Diagnostic only, run ``cpu_only``: the worker's prepare step in a sandbox here.
+
+    Evaluations no longer use it (the client builds and uploads the libraries);
+    it returns the digests of what this host exports, to compare the two builds.
+    """
+    import hashlib
+    _check(files, entry)
+    result, box = _sandboxed(files, entry, ('prepare',), gpu=False, large_compile=large_compile,
+                             timeout=875 if large_compile else 120)
+    try:
+        digests = {}
+        if result['exit_code'] == 0:
+            for name in sorted(_expected_artifacts(entry)):
+                path = box.workspace / 'artifacts' / name
+                if path.exists():
+                    digests[name] = hashlib.sha256(_read_regular(path)).hexdigest()
     finally:
         box.close()
+    return {**result, 'artifact_sha256': digests, 'source_hashes': _source_hashes(files)}
+
+
+def measure_isolated(files, entry, manifest):
+    """GPU step: load the libraries the client's trusted build uploaded, then test and time them.
+
+    The program first uploads them as files under ``UPLOADS`` of the request workspace (this
+    process's working directory; file uploads release the GPU lease). ``manifest`` gives their
+    sha256 digests and whether the compile used the large budget. The worker's measure step
+    checks the compiler version, timer and resolved sm_100a target recorded at build time and
+    loads the libraries through the same ``Executable`` path ``tvm.compile`` returns.
+    """
+    import hashlib
+    import os
+    import pathlib
+    import shutil
+    import tempfile
+    started = _time.monotonic()
+    _check(files, entry)
+    digests = manifest['artifact_sha256']
+    if set(digests) != _expected_artifacts(entry):
+        raise RuntimeError('Unexpected prepared artifact set')
+    large_compile = manifest['large_compile'] is True
+    artifacts = pathlib.Path(tempfile.mkdtemp(prefix='tirx-prepared-'))
+    try:
+        for name, digest in digests.items():
+            data = _read_regular(pathlib.Path(UPLOADS) / name)
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise RuntimeError('Prepared artifact does not match its manifest: ' + name)
+            (artifacts / name).write_bytes(data)
+            os.chmod(artifacts / name, 0o444)
+        result, box = _sandboxed(files, entry, ('measure',), gpu=True, large_compile=large_compile,
+                                 timeout=875 if large_compile else 120, artifacts=artifacts)
+        box.close()
+    finally:
+        shutil.rmtree(artifacts, ignore_errors=True)
+    device_uuid = _device_uuid()
+    return {'isolation':ISOLATION, 'trusted_paths':result['trusted_paths'], 'source_hashes':_source_hashes(files),
+            'artifact_sha256':digests, 'worker_step':'measure', 'exit_code':result['exit_code'],
+            'stdout':result['stdout'], 'stderr':result['stderr'], 'worker_cpu_seconds':result['worker_cpu_seconds'],
+            'wall_seconds':result['wall_seconds'], 'device_uuid':device_uuid,
+            'marks':{'module':LOADED, 'measure':[started, _time.monotonic()]}}

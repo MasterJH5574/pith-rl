@@ -1,30 +1,35 @@
-"""Trusted attention compilation, numerical testing and timing in the GPU sandbox."""
+"""Trusted attention evaluation in two sandboxed steps.
+
+``prepare`` compiles without a GPU; ``measure`` tests and times on it.
+"""
 import hashlib
 import json
 import os
 from pathlib import Path
 import secrets
+import sys
+
+# Written by the prepare step; mounted read-only for the measure step.
+ARTIFACTS = Path('/work/artifacts')
+PREPARED = Path('/opt/artifacts')
 
 
-def main():
-    import numpy as np
-    import ml_dtypes
-    import torch
+def prepare():
+    """CPU sandbox without a GPU: compile for sm_100a and export the library."""
     import tvm_tirx as tvm
     import tvm_tirx.tirx
-    from gpu_timing import samples_ms, TIMER_ID, BACKENDS
+    from gpu_timing import TIMER_ID
     from factory_contract import load_kernel
-    from attention_reference import SIZE, DIM, WINDOW, TASK_ID, reference, cases, assess
+    from attention_reference import SIZE, DIM, WINDOW
     if os.getuid() != 65534:
         raise RuntimeError('Expected isolated unprivileged worker')
     source = Path('/opt/trusted/kernel.py').read_bytes()
-    identity = {'task_id':'attention_bf16_b200_causal_window_128_64_17_stable_harness_v5', 'sha256':hashlib.sha256(source).hexdigest(),
+    identity = {'task_id':'attention_bf16_b200_causal_window_128_64_17_stable_harness_v6', 'sha256':hashlib.sha256(source).hexdigest(),
         'reference_sha256':hashlib.sha256(Path('/opt/trusted/attention_reference.py').read_bytes()).hexdigest(),
         'compiled':False,'numerically_correct':None,'correct':False,'eligible':False,
         'instruction_policy':'unrestricted','timer_id':TIMER_ID,'compiler_version':tvm.__version__,'shape':[SIZE,DIM],'window':WINDOW,
         'arch':'sm_100a','input_dtype':'bfloat16','accumulator_dtype':'float32','output_dtype':'bfloat16',
         'baseline':'Torch FP32 masked attention, BF16 output; correctness independently checked on CPU'}
-    dev = tvm.cuda(0)
     try:
         fn = load_kernel('/opt/trusted/kernel.py', entry='attention', parameters=('Q','K','V','O'))
         if len(fn.params)!=4 or any(str(p.dtype)!='bfloat16' or
@@ -37,8 +42,41 @@ def main():
     cuda = '\n'.join(m.inspect_source() for m in executable.mod.imports if m.kind=='cuda')
     identity.update(compiled=True,generated_code={'candidate_cuda':cuda},
                     tensor_core_mma='tcgen05' if 'tcgen05.mma' in cuda else None)
+    ARTIFACTS.mkdir()
+    executable.export_library(str(ARTIFACTS / 'candidate.so'))
+    (ARTIFACTS / 'prepare.json').write_text(json.dumps({'identity':identity,
+        'target':json.loads(json.dumps(target.export(),default=str)),
+        'candidate_parameter_ranks':[len(p.shape) for p in fn.params]}))
+    return {'prepared': True}
+
+
+def measure():
+    """GPU sandbox: load the prepared library, test correctness and time it."""
+    import numpy as np
+    import ml_dtypes
+    import torch
+    import tvm_ffi
+    import tvm_tirx as tvm
+    import tvm_tirx.tirx
+    from tvm_tirx.codegen import Executable
+    from gpu_timing import samples_ms, TIMER_ID, BACKENDS
+    from attention_reference import SIZE, DIM, WINDOW, TASK_ID, reference, cases, assess
+    if os.getuid() != 65534:
+        raise RuntimeError('Expected isolated unprivileged worker')
+    prepared = json.loads((PREPARED / 'prepare.json').read_text())
+    identity = prepared['identity']
+    if (identity['compiler_version'] != tvm.__version__ or identity['timer_id'] != TIMER_ID
+            or identity['sha256'] != hashlib.sha256(Path('/opt/trusted/kernel.py').read_bytes()).hexdigest()):
+        raise RuntimeError('Prepared artifacts do not match this evaluation')
+    dev = tvm.cuda(0)
+    # The compile target was resolved without a visible GPU; it must equal the one resolved here.
+    target = tvm.target.Target({'kind':'cuda','arch':'sm_100a'})
+    if json.loads(json.dumps(target.export(),default=str)) != prepared['target']:
+        raise RuntimeError('Compile target differs between the prepare and measure sandboxes')
+    # The object tvm.compile returned in the prepare step, reloaded from its export.
+    executable = Executable(tvm_ffi.load_module(str(PREPARED / 'candidate.so')))
     arrays = [tvm.runtime.empty((SIZE,DIM),'bfloat16',dev) for _ in range(4)]
-    args = [a._create_view((SIZE*DIM,)) if len(p.shape)==1 else a for a,p in zip(arrays,fn.params,strict=True)]
+    args = [a._create_view((SIZE*DIM,)) if rank==1 else a for a,rank in zip(arrays,prepared['candidate_parameter_ranks'],strict=True)]
     seed = secrets.randbits(32)
     reports = []
     rows=torch.arange(SIZE,device='cuda')[:,None]
@@ -75,6 +113,15 @@ def main():
         'correctness_cases':reports,'input_seed':seed,'tolerance':'atol=rtol=0.01 against BF16-rounded independent oracle',
         'latency_ms':float(np.median(measured)),'baseline_ms':float(np.median(timing)),
         'timing_backends':list(BACKENDS),'candidate_samples_ms':measured,'baseline_samples_ms':timing}
+
+
+def main(step=None):
+    step = step or sys.argv[1]
+    if step == 'prepare':
+        return prepare()
+    if step == 'measure':
+        return measure()
+    raise ValueError('Unknown evaluation step')
 
 
 if __name__=='__main__':

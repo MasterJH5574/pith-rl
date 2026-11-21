@@ -106,6 +106,16 @@ remounts and CPU-affinity expansion. Aggregate memory is enforced by Slurm;
 CPU affinity is inherited and cannot be widened. Network access to the B200
 judge belongs to the controller, outside this sandbox.
 
+The judge's build step (`judge_prepare` RPC) runs the trusted B200 worker's
+`prepare` step for each evaluation in a separate fresh worker and a fresh
+sandbox laid out as the judge's: read-only `/opt/trusted`, writable `/work`,
+UID 65534 (Enroot starts unprivileged in a user namespace mapping only that
+ID), the judge's prlimit values, and NVIDIA's stub `libcuda` plus `libcudart`
+alone on a private loader path. The candidate's tool workspace is not visible.
+The judge then only loads, tests and times the exported libraries. On first use
+Enroot creates the empty mountpoints `/work` and `/opt/trusted` in the rootfs,
+as it does for `/opt/tirx-exec.py`.
+
 CPU preflight uses a separate fresh worker/workspace. Worker or independent
 startup-probe failure raises `SandboxInfrastructureError`; it does not become a
 negative reward. The existing Docker backend remains the default for old runs;

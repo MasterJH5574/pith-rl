@@ -16,6 +16,7 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / 'setup/tirx-b200'))
 from examples.tirx_agent.enroot_environment import EnrootEnvironment
+from examples.tirx_agent.kcoral_evaluator import trusted_files
 from test_rc0 import SOURCE
 
 
@@ -74,6 +75,15 @@ async def main():
                     assert checked[mode]['source_sha256'] == hashlib.sha256(source.encode()).hexdigest(), checked
                     assert checked[mode]['report']['verdict'] == 'clean', checked
                 reports['cpu_gate'] = checked
+                # The judge's prepare step on this control, as the evaluator runs it before a request.
+                _, entry, _, files = trusted_files(task)
+                built = await env.judge_prepare({**files, 'kernel.py': source}, entry)
+                expected = {'prepare.json', 'candidate.so'} | ({'reference.so'} if task == 'gemm' else set())
+                if (built['exit_code'] or built['timed_out'] or json.loads(built['stdout']) != {'prepared': True}
+                        or set(built['artifacts']) != expected):
+                    raise RuntimeError(f"{name}: judge build failed: {built['exit_code']} {built['stderr'][-2000:]}")
+                reports['judge_prepare'] = {k: built[k] for k in ('artifact_sha256', 'source_hashes',
+                                                                  'worker_cpu_seconds', 'wall_seconds')}
             results['controls'][name] = {'passed': True, 'reports': reports}
             (output / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
             print(name, 'passed', flush=True)

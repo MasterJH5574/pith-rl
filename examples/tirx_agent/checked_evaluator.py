@@ -23,7 +23,9 @@ class CheckedEvaluator:
         self.cpu_cache = {}
         self.task = task
         self.execution_runtime = execution_runtime if execution_runtime is not None else sandbox_runtime()
-        self.gpu = KcoralEvaluator(directory / 'gpu', url=url, size=size, task=task)
+        # The judge's prepare step runs in this backend's sandbox from the same pinned image.
+        self.gpu = KcoralEvaluator(directory / 'gpu', url=url, size=size, task=task,
+                                   execution_runtime=self.execution_runtime, image=image)
 
     async def _evaluate_clean(self, source, metadata, checks):
         if any(item.get('report', {}).get('analysis_normalization', {}).get('verified_refolded_loops')
