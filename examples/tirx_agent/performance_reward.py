@@ -120,11 +120,74 @@ def group_advantages(outcomes):
     mu,sigma=mean(rewards),pstdev(rewards)
     return [(r-mu)/(sigma+1e-6) for r in rewards]
 
-async def final_evaluation(evaluate, source, metadata):
-    """Re-evaluate the immutable incumbent; leave uncalibrated tasks on legacy scoring."""
+def calibration_identity(task):
+    """Everything score_rechecks pins for one task: two triples with the same identity are comparable."""
+    from hashlib import sha256
+    harness = HARNESS_CALIBRATION['tasks'].get(task)
+    pins = [VERSION, task, list(CALIBRATION[task]), RC0_TIMER_SHA256, harness,
+            HARNESS_CALIBRATION['timer_id'] if harness else None,
+            HARNESS_CALIBRATION['timing_sha256'] if harness else None]
+    return sha256(json.dumps(pins, sort_keys=True).encode()).hexdigest()
+
+
+def recheck_record(task, digest, report, origin):
+    """One episode's final evaluation, kept so a later one of the same bytes can reuse it."""
+    from copy import deepcopy
+    return {'origin': deepcopy(origin), 'task_id': task, 'sha256': digest,
+            'calibration': calibration_identity(task) if task in CALIBRATION else None,
+            'report': deepcopy(report)}
+
+
+def reusable_recheck(record, task, digest):
+    """True only for a complete, valid triple of these exact bytes under this task and calibration.
+
+    A failed, unknown (infrastructure) or incomplete earlier evaluation is never reused.
+    The score must be exactly what score_rechecks returns for its three latencies.
+    """
+    if (task not in CALIBRATION or record.get('task_id') != task or record.get('sha256') != digest
+            or record.get('calibration') != calibration_identity(task)):
+        return False
+    report = record.get('report') or {}
+    score = report.get('performance_score') or {}
+    latencies, requests = score.get('latencies_ms'), score.get('requests')
+    if (not report.get('correct') or not report.get('eligible') or report.get('sha256') != digest
+            or score.get('version') != VERSION or score.get('task_id') != task
+            or score.get('sha256') != digest or score.get('failure_kind') is not None
+            or score.get('rechecks_reused_from') is not None
+            or not isinstance(latencies, list) or len(latencies) != 3
+            or not isinstance(requests, list) or len(requests) != 3
+            or not all(isinstance(r, list) and len(r) == 2 and all(r) for r in requests)
+            or len({tuple(r) for r in requests}) != 3
+            or not all(isinstance(t, (int, float)) and math.isfinite(t) and t > 0 for t in latencies)):
+        return False
+    lo, mid, hi = sorted(latencies)
+    reference = CALIBRATION[task][0]
+    stable = min(mid/lo, hi/mid) <= 1.05
+    return (score.get('reference_ms') == reference and score.get('median_latency_ms') == mid
+            and score.get('reward') == math.log1p(reference/mid)
+            and score.get('timing_consistent_within_5_percent') == stable
+            and score.get('timing_range_ms') == [lo, hi])
+
+
+async def final_evaluation(evaluate, source, metadata, earlier=()):
+    """Re-evaluate the immutable incumbent; leave uncalibrated tasks on legacy scoring.
+
+    ``earlier``: this episode's previous final evaluations (recheck_record). When one of them
+    is a complete, valid triple of the same bytes under the same task and calibration, its
+    three independent requests are the recheck: no new request is sent, the score is the
+    same, and ``rechecks_reused_from`` names where it came from.
+    """
     from copy import deepcopy
     from hashlib import sha256
     task=metadata.get('task_id')
+    digest=sha256(source.encode()).hexdigest()
+    for record in earlier:
+        if reusable_recheck(record, task, digest):
+            report=deepcopy(record['report'])
+            report['performance_score']={**report['performance_score'],
+                'rechecks_reused_from':{**deepcopy(record['origin']),
+                                        'requests':deepcopy(report['performance_score']['requests'])}}
+            return report
     reports,retried=[],[]
     for _ in range(3 if task in CALIBRATION else 1):
         for attempt in range(INFRA_RETRY_LIMIT+1):
@@ -141,7 +204,7 @@ async def final_evaluation(evaluate, source, metadata):
                     'infrastructure_retries':retried}}
             return report
         reports.append(report)
-    score=score_rechecks(task,sha256(source.encode()).hexdigest(),reports)
+    score=score_rechecks(task,digest,reports)
     return {**report,'performance_score':{**score,'infrastructure_retries':retried}}
 
 

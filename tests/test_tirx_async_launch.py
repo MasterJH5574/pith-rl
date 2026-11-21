@@ -234,6 +234,16 @@ class StepResults(unittest.TestCase):
         with self.assertRaises(ValueError):
             rollout_timeline.group_timeline(self.run, 7)
 
+    def test_timeline_counts_reused_rechecks_apart_from_judge_calls(self):
+        # A reused final triple sends no request and writes no evaluation file.
+        directory = self.run / 'train' / 'group-1-episode-21'
+        score = {'rechecks_reused_from': {'phase': 'acquisition', 'requests': [['i', '1'], ['i', '2'], ['i', '3']]}}
+        write(directory / 'episode.json', {'metadata': {'tirx_policy_versions': ['2'],
+                                                        'tirx_performance_score': score}}, 2041)
+        summary, episodes = rollout_timeline.group_timeline(self.run, 1)
+        self.assertEqual([e['reused_rechecks'] for e in episodes], [0, 3])
+        self.assertEqual((summary['reused_rechecks'], summary['judge_calls']), (3, 0))
+
     def test_step_results(self):
         results = async_step_results.summarize(self.run, 3, 2)
         self.assertEqual([r['status'] for r in results], ['passed', 'incomplete'])

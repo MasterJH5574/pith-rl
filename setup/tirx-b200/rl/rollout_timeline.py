@@ -16,6 +16,11 @@ Per episode the wall time (manifest.json -> episode.json) is split into
   other        everything else (tokenization, snapshots, bookkeeping)
 Group wall time starts at the rollout start (first episode start unless --start is given).
 
+A final recheck of bytes already rechecked earlier in the episode reuses that triple and sends no
+judge request, so it leaves no evaluation files and adds nothing above. reused_rechecks counts
+those reused requests (episode.json: tirx_performance_score.rechecks_reused_from); they are not
+in judge_calls.
+
 A run of several steps (run_async_pithtrain.sh) holds one group per step: --group G selects the
 episodes of train/group-G-episode-*. Without it every episode under train/ counts as one group.
 
@@ -124,6 +129,15 @@ def episode_events(directory):
     return events, command_ends
 
 
+def reused_rechecks(directory):
+    """Judge requests the final evaluation reused from an earlier triple instead of sending."""
+    path = directory / 'episode.json'
+    if not path.exists():
+        return 0
+    score = json.loads(path.read_text()).get('metadata', {}).get('tirx_performance_score') or {}
+    return len((score.get('rechecks_reused_from') or {}).get('requests', []))
+
+
 def analyze_episode(directory):
     events, command_ends = episode_events(directory)
     start = mtime(directory / 'manifest.json')
@@ -162,6 +176,7 @@ def analyze_episode(directory):
         'lease_wait': sum(e['lease_wait'] for e in evaluations),
         'lease_held': sum(e['lease_held'] for e in evaluations),
         'judge_calls': sum(e['gpu_calls'] for e in evaluations),
+        'reused_rechecks': reused_rechecks(directory),
         'finished': (directory / 'episode.json').exists()}
     evaluation = union_length([(e['start'], e['end']) for e in evaluations])
     summary['eval_other'] = evaluation - summary['cpu_gate'] - summary['judge_lock'] - summary['judge_exec']
@@ -216,6 +231,7 @@ def group_timeline(run, group=None, start=None):
         'slowest_episode': {k: (round(v, 1) if isinstance(v, float) else v) for k, v in slowest.items()
                             if k in ('episode',) + keys},
         'judge_calls': sum(e['judge_calls'] for e in episodes),
+        'reused_rechecks': sum(e['reused_rechecks'] for e in episodes),
         'start': start, 'end': end,
         'sum': {k: round(sum(e[k] for e in episodes), 1) for k in keys},
         'median_episode': {k: round(statistics.median(e[k] for e in episodes), 1) for k in keys},
