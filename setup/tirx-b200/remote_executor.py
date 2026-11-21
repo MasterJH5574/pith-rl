@@ -3,8 +3,11 @@
 An evaluation is one kcoral program. The client has already run the worker's
 ``prepare`` step (compile for sm_100a, source contract, CPU-side checks) in its
 own CPU sandbox and uploads the exported libraries as files, which releases the
-GPU lease. ``measure_isolated`` then holds the lease only to load them, test
-correctness and time them in a sandbox that has the GPU.
+GPU lease. Two runs then measure them in one fresh sandbox that has the GPU:
+``prepare_measure`` (declared ``cpu_only``, so without the lease) verifies the
+uploads, starts the sandbox and lets ``measure_launcher.py`` import the runtime;
+``measure_prepared`` (under the lease) tells it to go and collects the report.
+``measure_isolated`` is the same measure as a single GPU run.
 """
 
 import time as _time
@@ -13,14 +16,22 @@ import time as _time
 # request's lease hold. All on this worker's monotonic clock.
 LOADED = _time.monotonic()
 ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'attention_worker.py'}
+# Runs an entry's measure step in the split measure; never an entry itself.
+LAUNCHER = 'measure_launcher.py'
 ALLOWED = {'probe_worker.py', 'b200_worker.py', 'native_reference.py',
-           'harness_benchmark_common.py', 'kernel.py', 'gpu_timing.py', 'factory_worker.py', 'factory_contract.py', 'zoo_reference.py', 'exploration_contract.py', 'attention_worker.py', 'attention_reference.py'}
+           'harness_benchmark_common.py', 'kernel.py', 'gpu_timing.py', 'factory_worker.py', 'factory_contract.py', 'zoo_reference.py', 'exploration_contract.py', 'attention_worker.py', 'attention_reference.py',
+           LAUNCHER}
 # What a prepare step may hand to its measure step; anything else stays in its sandbox.
 ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
 # Where the client uploads them, relative to the request workspace.
 UPLOADS = 'prepared'
 
 ISOLATION = 'fresh bubblewrap: unshared PID/network/user/mount; readonly runtime and sources'
+# Split measure: seconds from launch to the launcher's ready line (startup and imports only;
+# the measure keeps its own budget from go), and how long the launcher waits for go before it
+# exits by itself. A request that still waits for the lease then has outlived the client.
+READY_TIMEOUT = 120
+GO_TIMEOUT = 900
 
 
 def _check(files, entry):
@@ -134,10 +145,11 @@ def _run_reaped(cmd, env, timeout):
                            'system':round(after.ru_stime-before.ru_stime, 3)}
 
 
-def _sandboxed(files, entry, args, *, gpu, large_compile, timeout, artifacts=None):
-    """Run one trusted worker in a fresh bwrap as uid 65534 under prlimit.
+def _sandbox_launch(files, program, *, gpu, large_compile, artifacts=None):
+    """A fresh sandbox holding ``files``, and the command that runs ``program`` in it.
 
-    Returns the worker's result and its sandbox; the caller closes the sandbox.
+    The program runs as uid 65534 under prlimit, with the GPU when ``gpu``. Returns
+    (sandbox, command, environment, trusted_paths); the caller closes the sandbox.
     """
     import os
     import sys
@@ -151,7 +163,7 @@ def _sandboxed(files, entry, args, *, gpu, large_compile, timeout, artifacts=Non
         for name, source in files.items():
             (trusted / name).write_text(source)
         cpu_budget = '--cpu=850:855' if large_compile else '--cpu=90:95'
-        cmd = box.command(0 if gpu else None, program=('/usr/bin/prlimit', '--as=34359738368', cpu_budget, '--fsize=1073741824', '--', sys.executable, '/opt/trusted/' + entry, *args))
+        cmd = box.command(0 if gpu else None, program=('/usr/bin/prlimit', '--as=34359738368', cpu_budget, '--fsize=1073741824', '--', sys.executable, *program))
         cmd[1:1] = ['--uid', '65534', '--gid', '65534']
         # Mount trusted programs and immutable input separately from writable /work.
         end = len(cmd) - 1 - cmd[::-1].index('--remount-ro')
@@ -162,10 +174,24 @@ def _sandboxed(files, entry, args, *, gpu, large_compile, timeout, artifacts=Non
         # Inherit only CUDA selection and required loader paths, never credentials.
         env = {k:os.environ[k] for k in ('PATH','LD_LIBRARY_PATH','CUDA_VISIBLE_DEVICES') if k in os.environ}
         env['OMP_NUM_THREADS']='2'; env['OPENBLAS_NUM_THREADS']='2'
+        return box, cmd, env, [str(tvm_python), str(tvm_lib)]
+    except BaseException:
+        box.close()
+        raise
+
+
+def _sandboxed(files, entry, args, *, gpu, large_compile, timeout, artifacts=None):
+    """Run one trusted worker in a fresh bwrap as uid 65534 under prlimit.
+
+    Returns the worker's result and its sandbox; the caller closes the sandbox.
+    """
+    box, cmd, env, trusted_paths = _sandbox_launch(files, ('/opt/trusted/' + entry, *args), gpu=gpu,
+                                                   large_compile=large_compile, artifacts=artifacts)
+    try:
         proc, elapsed, cpu = _run_reaped(cmd, env, timeout)
         return {'exit_code':proc.returncode, 'stdout':proc.stdout, 'stderr':proc.stderr,
                 'worker_cpu_seconds':cpu, 'wall_seconds':round(elapsed, 3),
-                'trusted_paths':[str(tvm_python),str(tvm_lib)]}, box
+                'trusted_paths':trusted_paths}, box
     except BaseException:
         box.close()
         raise
@@ -229,22 +255,16 @@ def prepare_isolated(files, entry, large_compile=False):
     return {**result, 'artifact_sha256': digests, 'source_hashes': _source_hashes(files)}
 
 
-def measure_isolated(files, entry, manifest):
-    """GPU step: load the libraries the client's trusted build uploaded, then test and time them.
+def _stage_artifacts(entry, manifest):
+    """Verify the uploaded libraries against ``manifest`` and copy them, read-only, to a new directory.
 
-    The program first uploads them as files under ``UPLOADS`` of the request workspace (this
-    process's working directory; file uploads release the GPU lease). ``manifest`` gives their
-    sha256 digests and whether the compile used the large budget. The worker's measure step
-    checks the compiler version, timer and resolved sm_100a target recorded at build time and
-    loads the libraries through the same ``Executable`` path ``tvm.compile`` returns.
+    Returns (directory, digests, large_compile); the caller removes the directory.
     """
     import hashlib
     import os
     import pathlib
     import shutil
     import tempfile
-    started = _time.monotonic()
-    _check(files, entry)
     digests = manifest['artifact_sha256']
     if set(digests) != _expected_artifacts(entry):
         raise RuntimeError('Unexpected prepared artifact set')
@@ -257,14 +277,233 @@ def measure_isolated(files, entry, manifest):
                 raise RuntimeError('Prepared artifact does not match its manifest: ' + name)
             (artifacts / name).write_bytes(data)
             os.chmod(artifacts / name, 0o444)
+    except BaseException:
+        shutil.rmtree(artifacts, ignore_errors=True)
+        raise
+    return artifacts, digests, large_compile
+
+
+def _budget(large_compile):
+    """Wall seconds a measure may run, matching its prlimit CPU budget."""
+    return 875 if large_compile else 120
+
+
+def _measure_envelope(files, digests, result, device_uuid, marks):
+    return {'isolation':ISOLATION, 'trusted_paths':result['trusted_paths'], 'source_hashes':_source_hashes(files),
+            'artifact_sha256':digests, 'worker_step':'measure', 'exit_code':result['exit_code'],
+            'stdout':result['stdout'], 'stderr':result['stderr'], 'worker_cpu_seconds':result['worker_cpu_seconds'],
+            'wall_seconds':result['wall_seconds'], 'device_uuid':device_uuid, 'marks':marks}
+
+
+def measure_isolated(files, entry, manifest):
+    """GPU step: load the libraries the client's trusted build uploaded, then test and time them.
+
+    The program first uploads them as files under ``UPLOADS`` of the request workspace (this
+    process's working directory; file uploads release the GPU lease). ``manifest`` gives their
+    sha256 digests and whether the compile used the large budget. The worker's measure step
+    checks the compiler version, timer and resolved sm_100a target recorded at build time and
+    loads the libraries through the same ``Executable`` path ``tvm.compile`` returns.
+    """
+    import shutil
+    started = _time.monotonic()
+    _check(files, entry)
+    artifacts, digests, large_compile = _stage_artifacts(entry, manifest)
+    try:
         result, box = _sandboxed(files, entry, ('measure',), gpu=True, large_compile=large_compile,
-                                 timeout=875 if large_compile else 120, artifacts=artifacts)
+                                 timeout=_budget(large_compile), artifacts=artifacts)
         box.close()
     finally:
         shutil.rmtree(artifacts, ignore_errors=True)
     device_uuid = _device_uuid()
-    return {'isolation':ISOLATION, 'trusted_paths':result['trusted_paths'], 'source_hashes':_source_hashes(files),
-            'artifact_sha256':digests, 'worker_step':'measure', 'exit_code':result['exit_code'],
-            'stdout':result['stdout'], 'stderr':result['stderr'], 'worker_cpu_seconds':result['worker_cpu_seconds'],
-            'wall_seconds':result['wall_seconds'], 'device_uuid':device_uuid,
-            'marks':{'module':LOADED, 'measure':[started, _time.monotonic()]}}
+    return _measure_envelope(files, digests, result, device_uuid,
+                             {'module':LOADED, 'measure':[started, _time.monotonic()]})
+
+
+def _text(data):
+    """Decode captured output as subprocess.run(text=True) does."""
+    import locale
+    return data.decode(locale.getpreferredencoding(False)).replace('\r\n', '\n').replace('\r', '\n')
+
+
+def _until_ready(proc, deadline):
+    """Read the launcher's stdout and stderr until its first stdout line, EOF or ``deadline``.
+
+    Returns (line, stdout after the line, stderr so far); line is None on EOF or timeout.
+    Both pipes are drained, so a chatty import cannot block the launcher on a full pipe.
+    """
+    import os
+    import selectors
+    out, err = bytearray(), bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(proc.stdout, selectors.EVENT_READ, out)
+        selector.register(proc.stderr, selectors.EVENT_READ, err)
+        while b'\n' not in out and selector.get_map():
+            remaining = deadline - _time.monotonic()
+            if remaining <= 0:
+                break
+            for key, _ in selector.select(remaining):
+                chunk = os.read(key.fd, 65536)
+                if chunk:
+                    key.data.extend(chunk)
+                else:
+                    selector.unregister(key.fileobj)
+    if b'\n' not in out:
+        return None, bytes(out), bytes(err)
+    line, _, rest = bytes(out).partition(b'\n')
+    return line, rest, bytes(err)
+
+
+class _PreparedMeasure:
+    """One launched measure sandbox, from prepare_measure to measure_prepared.
+
+    It owns the launcher process, the subreaper that adopts the bwrap namespace init, the
+    sandbox and the staged libraries. ``close`` kills and reaps whatever still runs and frees
+    the rest; it runs on every failure, after the measure, and when kcoral drops the handle
+    (the engine clears its values before the worker checks for children).
+    """
+
+    def __init__(self, files, entry, digests):
+        self.files, self.entry, self.digests = files, entry, digests
+        self.proc = self.tree = self.box = self.artifacts = None
+        self.cpu_before = self.launcher = self.trusted_paths = None
+        self.large_compile, self.wall, self.marks = False, 0.0, {}
+        self.stdout, self.stderr = b'', b''
+        self.result = None  # set when the launcher exited before go
+        self.closed = False
+
+    def reap(self):
+        """Kill the launcher if it runs, wait for it and reap the namespace init."""
+        try:
+            if self.proc is not None:
+                if self.proc.poll() is None:
+                    self.proc.kill()  # bwrap; --die-with-parent takes the namespace down
+                self.proc.wait()
+                for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+        finally:
+            tree, self.tree = self.tree, None
+            if tree is not None:
+                tree.__exit__(None, None, None)
+
+    def cpu(self):
+        import resource
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return {'user':round(after.ru_utime-self.cpu_before.ru_utime, 3),
+                'system':round(after.ru_stime-self.cpu_before.ru_stime, 3)}
+
+    def close(self):
+        import shutil
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self.reap()
+        finally:
+            if self.box is not None:
+                self.box.close()
+            if self.artifacts is not None:
+                shutil.rmtree(self.artifacts, ignore_errors=True)
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+def prepare_measure(files, entry, manifest):
+    """cpu_only step of the split measure: everything before the GPU work, without the lease.
+
+    Verifies and stages the uploads as measure_isolated does, then starts the same sandbox
+    with the GPU device and the same prlimits, running ``measure_launcher.py <entry>``: it
+    imports the runtime without touching the GPU and reports ``ready``. Returns the handle
+    for measure_prepared. If the launcher exits first (for example killed by its CPU limit),
+    the handle carries that exit as the measure's result. Missing ``ready`` within
+    READY_TIMEOUT, or any error here, kills and reaps the sandbox and raises.
+    """
+    import resource
+    import subprocess
+    started = _time.monotonic()
+    _check(files, entry)
+    if LAUNCHER not in files:
+        raise ValueError('The split measure needs the trusted launcher')
+    artifacts, digests, large_compile = _stage_artifacts(entry, manifest)
+    prepared = _PreparedMeasure(files, entry, digests)
+    prepared.artifacts, prepared.large_compile = artifacts, large_compile
+    try:
+        prepared.box, cmd, env, prepared.trusted_paths = _sandbox_launch(
+            files, ('/opt/trusted/' + LAUNCHER, entry, str(GO_TIMEOUT)), gpu=True,
+            large_compile=large_compile, artifacts=artifacts)
+        prepared.cpu_before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        prepared.tree = _ReapedSandboxTree().__enter__()
+        launched = _time.monotonic()
+        prepared.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE)
+        line, prepared.stdout, prepared.stderr = _until_ready(prepared.proc, launched + READY_TIMEOUT)
+        prepared.wall = _time.monotonic() - launched
+        if line is not None and line.startswith(b'ready '):
+            import json
+            prepared.launcher = json.loads(line[len(b'ready '):])
+        elif line is not None:
+            raise RuntimeError('Unexpected measure launcher output: ' + _text(line)[:200])
+        else:
+            try:  # both pipes closed: the launcher is exiting
+                prepared.proc.wait(timeout=max(1.0, launched + READY_TIMEOUT - _time.monotonic()))
+            except subprocess.TimeoutExpired:
+                raise RuntimeError(f'The measure launcher was not ready within {READY_TIMEOUT} s: '
+                                   + _text(prepared.stderr)[-2000:]) from None
+            # It exited before ready: that exit is the measure's result, as in a single run.
+            out, err = prepared.proc.communicate()
+            prepared.wall = _time.monotonic() - launched
+            prepared.reap()
+            prepared.result = {'exit_code':prepared.proc.returncode, 'stdout':_text(prepared.stdout + out),
+                               'stderr':_text(prepared.stderr + err), 'worker_cpu_seconds':prepared.cpu(),
+                               'wall_seconds':round(prepared.wall, 3), 'trusted_paths':prepared.trusted_paths}
+            prepared.close()
+        prepared.marks = {'module':LOADED, 'prepare':[started, _time.monotonic()]}
+        if prepared.result is None:
+            prepared.marks['launcher'] = prepared.launcher
+        return prepared
+    except BaseException:
+        prepared.close()
+        raise
+
+
+def measure_prepared(prepared):
+    """GPU step of the split measure: start the prepared sandbox's measure and collect it.
+
+    Writes ``go``; the measure has its own CPU-and-wall budget (120 s, or 875 s for a large
+    compile) from that moment, so no wait for the lease counts against it. Then reaps the
+    sandbox and returns the envelope measure_isolated returns, with prepare/measure marks.
+    wall_seconds is the sandbox's own time: launch to ready plus go to exit.
+    """
+    import subprocess
+    started = _time.monotonic()
+    try:
+        if prepared.result is None:
+            if prepared.closed or prepared.proc.poll() is not None:
+                raise RuntimeError('The measure launcher exited before go: '
+                                   + _text(prepared.stderr)[-2000:])
+            go = _time.monotonic()
+            try:
+                out, err = prepared.proc.communicate(b'go\n', timeout=_budget(prepared.large_compile))
+            except subprocess.TimeoutExpired:
+                prepared.proc.kill()
+                prepared.proc.communicate()
+                raise
+            ended = _time.monotonic()
+            prepared.reap()
+            prepared.result = {'exit_code':prepared.proc.returncode, 'stdout':_text(prepared.stdout + out),
+                               'stderr':_text(prepared.stderr + err), 'worker_cpu_seconds':prepared.cpu(),
+                               'wall_seconds':round(prepared.wall + ended - go, 3),
+                               'trusted_paths':prepared.trusted_paths}
+            prepared.marks['go'] = go
+    finally:
+        prepared.close()
+    device_uuid = _device_uuid()
+    return _measure_envelope(prepared.files, prepared.digests, prepared.result, device_uuid,
+                             {**prepared.marks, 'measure':[started, _time.monotonic()]})
