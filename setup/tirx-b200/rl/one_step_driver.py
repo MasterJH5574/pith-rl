@@ -18,6 +18,8 @@ if check_only:
 args, restore = parse_args(return_restore_plan=True)
 output = Path(os.environ['TIRX_RL_OUTPUT'])
 async_steps = int(os.environ['TIRX_ASYNC_STEPS']) if os.environ.get('TIRX_ASYNC_STEPS') else None
+# Groups in flight, and so groups per step (run_async_pithtrain.sh, async_steps.py).
+groups = int(os.environ.get('TIRX_GROUPS_IN_FLIGHT') or 1)
 output.mkdir(parents=True, exist_ok=True)
 (output / 'parsed-args.json').write_text(json.dumps(vars(args), indent=2, default=str))
 if check_only:
@@ -61,7 +63,7 @@ else:
         if args.train_backend != 'pithtrain':
             raise RuntimeError('The asynchronous run is the PithTrain arm')
         from examples.tirx_agent.async_steps import require_async_scope
-        require_async_scope(args, async_steps)
+        require_async_scope(args, async_steps, groups)
     elif (args.num_rollout, args.global_batch_size, args.n_samples_per_prompt) != (1, 20, 20):
         raise RuntimeError('Unexpected scope: only one update on twenty fresh siblings is authorized')
 pithtrain = args.train_backend == 'pithtrain'
@@ -99,7 +101,7 @@ if async_steps is not None:
     def refresh_steps():
         while not stop.wait(300):
             try:
-                summarize(output, async_steps, ranks)
+                summarize(output, async_steps, ranks, groups)
             except Exception as error:
                 print('Per-step results not refreshed:', repr(error), flush=True)
 
@@ -128,7 +130,7 @@ try:
         'optimizer_updates_completed': updates,
         'probe': probe_name, 'probe_status': probe['status'], 'weight_version': probe.get('weight_version')}
     if async_steps is not None:
-        result['steps'] = [step['status'] for step in summarize(output, async_steps, ranks)]
+        result['steps'] = [step['status'] for step in summarize(output, async_steps, ranks, groups)]
         if result['steps'] != ['passed'] * async_steps:
             raise RuntimeError(f'Per-step verdicts are not all passed: {result["steps"]}')
     (output / 'driver-result.json').write_text(json.dumps(result, indent=2))
@@ -136,7 +138,7 @@ finally:
     if step_results is not None:
         stop.set()
         try:
-            summarize(output, async_steps, ranks)
+            summarize(output, async_steps, ranks, groups)
         except Exception as error:
             print('Per-step results not written:', repr(error), flush=True)
     ray.shutdown()
