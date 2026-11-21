@@ -9,6 +9,12 @@ import tempfile
 
 from .environment import SandboxInfrastructureError
 
+# The judge's prepare step compiles for sm_100a without a GPU. The CUDA runtime library must load
+# but is never called there, so the rootfs's NVIDIA stub stands in for the driver. Only these two
+# libraries are on the loader path; NVRTC and its builtins resolve exactly as in the judge.
+JUDGE_LOADER = {'libcuda.so.1': '/usr/local/cuda-13.2/lib64/stubs/libcuda.so',
+                'libcudart.so.13': '/usr/local/cuda-13.2/lib64/libcudart.so.13'}
+
 
 def size_bytes(value):
     value = str(value).lower()
@@ -124,6 +130,17 @@ class EnrootEnvironment:
         if result['truncated']:
             raise RuntimeError('Artifact exceeds prototype\'s 1 MB limit')
         return result['stdout'].decode()
+
+    async def judge_prepare(self, files, entry, *, large_compile=False):
+        """The judge's prepare step on these trusted files, in a fresh sandbox of this worker.
+
+        Returns its exit code, output, CPU and wall seconds, and the exported artifacts as bytes.
+        """
+        result = await self.request('judge_prepare', files=files, entry=entry,
+                                    large_compile=large_compile, loader=JUDGE_LOADER)
+        artifacts = {name: base64.b64decode(data, validate=True) for name, data in result.pop('artifacts').items()}
+        result['stdout'] = result['stdout'].decode(errors='replace')
+        return result | {'artifacts': artifacts}
 
     async def snapshot(self, destination):
         result = await self.request('snapshot')
