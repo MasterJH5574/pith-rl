@@ -26,13 +26,15 @@ def main():
     args = parser.parse_args()
     worker = Path(__file__).resolve().parents[3] / 'examples/tirx_agent/enroot_worker.py'
     sys.path.insert(0, str(worker.parents[2]))
+    from examples.tirx_agent.enroot_environment import TOOL_LOADER
     results = {}
     with tempfile.TemporaryDirectory(prefix='tirx-enroot-worker-') as state:
         (Path(state) / 'host-only-sentinel').write_text('must not be visible')
         cmd = ['unshare', '--user', '--map-root-user', '--mount', '--pid', '--mount-proc', '--fork', '--kill-child',
                sys.executable, str(worker), '--enroot', args.enroot,
                '--rootfs', args.rootfs, '--state', state, '--memory', str(2 * 1024**3),
-               '--workspace-size', str(16 * 1024**2), '--timeout', '5', '--cpus', str(args.cpus)]
+               '--workspace-size', str(16 * 1024**2), '--timeout', '5', '--cpus', str(args.cpus),
+               '--loader', json.dumps(TOOL_LOADER)]
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True)
         def rpc(method, **kwargs):
@@ -63,6 +65,9 @@ def main():
                 'clear_storage': 'rm full',
                 'process_limit': "python3 -c 'import errno,resource,subprocess; resource.setrlimit(resource.RLIMIT_NPROC,(16,16)); children=[]; blocked=False\ntry:\n for i in range(24):\n  try: children.append(subprocess.Popen([\"sleep\",\"10\"]))\n  except OSError as e: assert e.errno==errno.EAGAIN; blocked=True; break\nfinally:\n for p in children: p.kill()\n for p in children: p.wait()\nassert blocked and 0<len(children)<16'",
                 'fresh_processes': "test \"$(find /proc -maxdepth 1 -name '[0-9]*' | wc -l)\" -lt 10",
+                'bash': 'test -n "$BASH_VERSION"',
+                # Only the approved CUDA libraries, read-only; libcuda is NVIDIA's stub (no driver, no GPU).
+                'cuda_loader': "test \"$LD_LIBRARY_PATH\" = /run/tirx-loader && test \"$(ls /run/tirx-loader | sort | tr '\\n' ' ')\" = 'libcuda.so.1 libcudart.so.13 libnvJitLink.so.13 libnvrtc.so.13 ' && ! touch /run/tirx-loader/x && case $(readlink -f /run/tirx-loader/libcuda.so.1) in */stubs/libcuda.so) ;; *) exit 1;; esac && python3 -c 'import ctypes; [ctypes.CDLL(n) for n in (\"libcudart.so.13\",\"libnvrtc.so.13\",\"libnvJitLink.so.13\")]; c=ctypes.CDLL(\"libcuda.so.1\"); assert c.cuInit(0)!=0'",
             }
             for name, command in cases.items():
                 results[name] = rpc('run', command=command)

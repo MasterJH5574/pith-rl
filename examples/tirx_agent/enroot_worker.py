@@ -29,8 +29,12 @@ JUDGE_FILES = {'b200_worker.py', 'native_reference.py', 'harness_benchmark_commo
 # What a prepare step exports for the judge's measure step (remote_executor.ARTIFACTS).
 JUDGE_ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
 JUDGE_ARTIFACT_LIMIT = 64 * 1024**2
-# Libraries the compiler needs to load, never to call: a private loader directory holds only these.
+# CUDA libraries a sandbox may load from a private read-only loader directory on LD_LIBRARY_PATH.
+# libcuda.so.1 is always NVIDIA's stub, never cuda/compat's real driver; no GPU device is present.
+# The judge build exposes only the two the compiler must load (never call), so NVRTC and its
+# builtins resolve as in the judge; tool commands also get NVRTC and nvJitLink.
 JUDGE_LOADER_NAMES = {'libcuda.so.1', 'libcudart.so.13'}
+TOOL_LOADER_NAMES = JUDGE_LOADER_NAMES | {'libnvrtc.so.13', 'libnvJitLink.so.13'}
 SANDBOX_UID = 65534
 # The judge sandbox's private directories and environment (kcoral.support.sandbox).
 JUDGE_PRIVATE = '/work/.kcoral'
@@ -111,6 +115,26 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None):
                 'stdout': bytes(captured['stdout']), 'stderr': bytes(captured['stderr'])}
 
 
+def check_loader(loader, rootfs, names):
+    """Validate a {library name: path in the rootfs} map before linking it into a sandbox."""
+    if not isinstance(loader, dict) or set(loader) != names:
+        raise ValueError('Unexpected loader library')
+    for name, target in loader.items():
+        resolved = (rootfs / str(target).lstrip('/')).resolve()
+        if (not isinstance(target, str) or not target.startswith('/usr/local/cuda-') or '..' in target
+                or '/compat/' in target or not resolved.is_file() or not resolved.is_relative_to(rootfs)
+                or '/compat/' in str(resolved.relative_to(rootfs))
+                or (name == 'libcuda.so.1') != (target.endswith('/stubs/libcuda.so'))):
+            raise ValueError('Unexpected loader library: ' + name)
+    return loader
+
+
+def link_loader(directory, loader):
+    directory.mkdir()
+    for name, target in loader.items():
+        (directory / name).symlink_to(target)  # resolved inside the sandbox's root
+
+
 def read_artifact(path):
     """Read one regular file the sandbox exported, never following its links."""
     try:
@@ -128,27 +152,22 @@ def judge_prepare(request, *, args, rootfs, state, entry_script, environment, co
     """The judge's prepare step in a fresh sandbox; returns its result and exported libraries."""
     files, entry = request['files'], request['entry']
     large_compile = request.get('large_compile') is True
-    loader = request['loader']
     if entry not in JUDGE_ENTRIES or entry not in files or 'kernel.py' not in files:
         raise ValueError('Unknown trusted entry')
     if set(files) - JUDGE_FILES or not all(isinstance(v, str) for v in files.values()):
         raise ValueError('Unexpected upload name')
-    if set(loader) != JUDGE_LOADER_NAMES or not all(
-            isinstance(v, str) and v.startswith('/usr/local/cuda-') and '..' not in v
-            and (rootfs / v.lstrip('/')).is_file() for v in loader.values()):
-        raise ValueError('Unexpected loader library')
+    loader = check_loader(request['loader'], rootfs, JUDGE_LOADER_NAMES)
     build = state / f'judge-build-{count}'
     build.mkdir()
     subprocess.run(['mount', '-t', 'tmpfs', '-o', f'size={args.workspace_size},mode=0755,nosuid,nodev',
                     'tmpfs', str(build)], check=True)
     try:
         trusted, work, libraries, system = (build / name for name in ('trusted', 'work', 'loader', 'system'))
-        for directory in (trusted, libraries, system / 'mounts.d'):
+        for directory in (trusted, system / 'mounts.d'):
             directory.mkdir(parents=True)
         for name, source in files.items():
             (trusted / name).write_text(source)
-        for name, target in loader.items():
-            (libraries / name).symlink_to(target)  # resolved inside the sandbox's root
+        link_loader(libraries, loader)
         # Owned by the worker's UID, which is 65534 inside the sandbox's namespace.
         work.mkdir(mode=0o700)
         for name in JUDGE_PRIVATE_DIRECTORIES:
@@ -226,6 +245,7 @@ def main():
     parser.add_argument('--cpus', type=int, default=2)
     parser.add_argument('--timeout', type=int, default=600)
     parser.add_argument('--task', choices=('gemm', 'attention'), default='gemm')
+    parser.add_argument('--loader', required=True, help='JSON {library name: path in the rootfs}')
     args = parser.parse_args()
     if not os.environ.get('SLURM_STEP_ID') or step_memory_limit() > args.memory:
         raise RuntimeError('Worker requires its own bounded CPU Slurm step')
@@ -233,6 +253,7 @@ def main():
     if rootfs == Path('/') or not (rootfs / 'usr/bin/prlimit').exists():
         raise RuntimeError('An explicit prepared root filesystem with prlimit is required')
     state = Path(args.state).resolve(strict=True)
+    loader = check_loader(json.loads(args.loader), rootfs, TOOL_LOADER_NAMES)
     # mount is trusted setup, before reading any candidate request. This mount
     # exists only in the worker's private mount namespace.
     subprocess.run(['mount', '--make-rprivate', '/'], check=True)
@@ -245,6 +266,7 @@ def main():
     (system / 'mounts.d').mkdir(parents=True)
     for directory in ('user', 'runtime', 'home'):
         (state / directory).mkdir()
+    link_loader(state / 'loader', loader)
     fstab = rootfs / 'etc/fstab'
     if fstab.exists() and any(line.strip() and not line.lstrip().startswith('#') for line in fstab.read_text().splitlines()):
         raise RuntimeError('Rollout rootfs must not supply additional mounts')
@@ -257,6 +279,7 @@ tmpfs /dev tmpfs x-create=dir,rw,nosuid,noexec,size=1m,mode=755 0 -1
 tmpfs /dev/shm tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=16m,mode=1777 0 -1
 tmpfs /tmp tmpfs x-create=dir,rw,nosuid,nodev,size={args.workspace_size},mode=1777 0 -1
 tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
+{state / 'loader'} /run/tirx-loader none x-create=dir,bind,ro,nosuid,nodev 0 -1
 {workspace} /workspace none x-create=dir,bind,rw,nosuid,nodev 0 -1
 """.lstrip())
     rc = state / 'rc'
@@ -274,7 +297,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
         'HOME=/workspace', 'CARGO_HOME=/workspace/cargo', 'RUSTUP_HOME=/opt/rustup', f'TIRX_TASK={args.task}',
         'CARGO_NET_OFFLINE=true',
         f'OMP_NUM_THREADS={args.cpus}', f'OPENBLAS_NUM_THREADS={args.cpus}',
-        'TVM_FFI_CACHE_DIR=/tmp/tvm-ffi', 'TVM_CACHE_DIR=/tmp/tvm-cache',
+        'TVM_FFI_CACHE_DIR=/tmp/tvm-ffi', 'TVM_CACHE_DIR=/tmp/tvm-cache', 'LD_LIBRARY_PATH=/run/tirx-loader',
         'CUDA_VISIBLE_DEVICES=', 'NVIDIA_VISIBLE_DEVICES=void',
         '/usr/bin/python3', '/opt/tirx-exec.py', str(args.memory), str(args.workspace_size), str(args.timeout)]
     if args.task == 'attention':
@@ -308,7 +331,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
                 print(json.dumps(result), flush=True)
                 continue
             if method == 'run':
-                argv, limit = ['/bin/sh', '-c', request['command']], 16000
+                argv, limit = ['/bin/bash', '-c', request['command']], 16000
             elif method == 'artifact':
                 argv, limit = ['/bin/cat', '/workspace/kernel.py'], 1_000_000
             elif method == 'snapshot':
