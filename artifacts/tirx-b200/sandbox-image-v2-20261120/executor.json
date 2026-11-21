@@ -1,0 +1,27 @@
+{
+  "runtime_id": "stable010-enroot-338becb1a956",
+  "validated": true,
+  "enroot": "/usr/bin/enroot",
+  "python": "/mnt/weka/home/hao.kang/pith-rl/sandbox-image-v2/workspace/runtime/controller-venv/bin/python",
+  "state_directory": "/mnt/weka/shrd/ci/haok/pith-rl/tirx-rl-integration/workspace/runtime/tirx-enroot/candidates/v2-338becb1a956/executor/sandboxes",
+  "tasks": {
+    "gemm": {
+      "rootfs": "/tmp/pith-rl-tirx-rootfs-4688-3185709/validated-338becb1a956",
+      "source_image": "sha256:338becb1a95642e737d694634c6c9622292cf30a9c354821042dc95421c92f30",
+      "node": "fs-mbz-gpu-441"
+    },
+    "attention": {
+      "rootfs": "/tmp/pith-rl-tirx-rootfs-4688-3185709/validated-338becb1a956",
+      "source_image": "sha256:338becb1a95642e737d694634c6c9622292cf30a9c354821042dc95421c92f30",
+      "node": "fs-mbz-gpu-441"
+    }
+  },
+  "cpu_validation": "/mnt/weka/shrd/ci/haok/pith-rl/tirx-rl-integration/workspace/runtime/tirx-enroot/candidates/v2-338becb1a956/controls/results.json",
+  "image_path": "/tmp/pith-rl-sandbox-candidates-4688-3185709/tirx-338becb1a95642e737d694634c6c9622292cf30a9c354821042dc95421c92f30.sqsh",
+  "execution_sha256": {
+    "enroot_entry.py": "fd12221ebc160227657a00e7f66bc91040ec61191905fcd4cc9cbfc491873d7d",
+    "enroot_worker.py": "83d0cd9f1a1e30d63b4a3ca1a805c47d9521da31177d671b95dbb51fff943610",
+    "enroot_environment.py": "a8478776bd06af3ed5ed68c7f65f2ba0bfbde5f1de52f5da04fa269602cc4301"
+  },
+  "sandbox_cpus": 4
+}

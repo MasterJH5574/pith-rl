@@ -1,0 +1,39 @@
+{
+  "passed": true,
+  "base": "/tmp/pith-rl-sandbox-compare-4688-3185709-278/base",
+  "candidate": "/tmp/pith-rl-tirx-rootfs-4688-3185709/validated-338becb1a956",
+  "base_entries": 43800,
+  "candidate_entries": 48948,
+  "unchanged_entries": 43771,
+  "packages": {
+    "base": 201,
+    "candidate": 214,
+    "added": {
+      "bc:amd64": "1.07.1-3ubuntu4",
+      "bsdextrautils:amd64": "2.39.3-9ubuntu6.6",
+      "file:amd64": "1:5.45-3build1",
+      "jq:amd64": "1.7.1-3ubuntu0.24.04.2",
+      "less:amd64": "590-2ubuntu2.1",
+      "libjq1:amd64": "1.7.1-3ubuntu0.24.04.2",
+      "libmagic-mgc:amd64": "1:5.45-3build1",
+      "libmagic1t64:amd64": "1:5.45-3build1",
+      "libonig5:amd64": "6.9.9-1build1",
+      "time:amd64": "1.9-0.2build1",
+      "tree:amd64": "2.1.1-2ubuntu3.24.04.2",
+      "unzip:amd64": "6.0-28ubuntu4.1",
+      "xxd:amd64": "2:9.1.0016-1ubuntu7.20"
+    },
+    "removed": [],
+    "changed": {}
+  },
+  "summary": {
+    "new-packages/added": 104,
+    "package-bookkeeping/added": 44,
+    "package-bookkeeping/modified": 12,
+    "records/added": 1,
+    "records/modified": 2,
+    "references/added": 5014,
+    "removed-driver/removed": 15
+  },
+  "unexpected": []
+}

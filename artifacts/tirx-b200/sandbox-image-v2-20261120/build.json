@@ -1,0 +1,15 @@
+{
+  "revision": "v2",
+  "image": "/tmp/pith-rl-sandbox-candidates-4688-3185709/tirx-338becb1a95642e737d694634c6c9622292cf30a9c354821042dc95421c92f30.sqsh",
+  "sha256": "338becb1a95642e737d694634c6c9622292cf30a9c354821042dc95421c92f30",
+  "base_image": "/mnt/weka/shrd/ci/haok/pith-rl/tirx-rl-integration/workspace/runtime/tirx-enroot/tirx-9e072008831c440b00b7f3af5495a36e8011fff29158e44059ca60148dff2718.sqsh",
+  "base_sha256": "9e072008831c440b00b7f3af5495a36e8011fff29158e44059ca60148dff2718",
+  "base_executor": "/mnt/weka/home/hao.kang/pith-rl/sandbox-image-v2/workspace/runtime/tirx-enroot/validated/executor.json",
+  "repo_commit": "65c10631",
+  "node": "fs-mbz-gpu-441",
+  "step": "3185709.276",
+  "started": "2026-11-20T05:33:33Z",
+  "local_rootfs": "/tmp/pith-rl-tirx-rootfs-4688-3185709/validated-338becb1a956",
+  "diff_passed": true,
+  "diff_rerun_commit": "07911eb6"
+}

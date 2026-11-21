@@ -14,7 +14,8 @@ from examples.tirx_agent.environment import make_environment
 async def main():
     output = Path(sys.argv[1]).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    runtime = json.loads(Path('workspace/runtime/tirx-enroot/validated/executor.json').read_text())
+    runtime = json.loads(Path(os.environ.get('TIRX_VALIDATED_EXECUTOR',
+                                             'workspace/runtime/tirx-enroot/validated/executor.json')).read_text())
     runtime.update(backend='enroot', state_directory=str(output/'workers'),
                    sandbox_cpus=int(os.environ.get('TIRX_VALIDATION_SANDBOX_CPUS', runtime.get('sandbox_cpus', 4))))
     for task in runtime['tasks'].values():
