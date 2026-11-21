@@ -31,13 +31,15 @@ def main():
             raise RuntimeError('Executor changed since validation: ' + name)
     versions = json.loads((root / 'opt/runtime-versions.json').read_text())
     assert versions['apache-tvm-tirx'] == '0.1.0'
-    for name, version in json.loads(Path(__file__).with_name('release.json').read_text())['versions'].items():
+    release = json.loads(Path(__file__).with_name('release.json').read_text())
+    for name, version in release['versions'].items():
         assert versions[name] == version, (name, versions[name], version)
     commit = (root / 'opt/harness-commit.txt').read_text().strip()
-    # The sandbox revision may pin a newer harness (install_sandbox_harness.py); else the release one.
-    release = json.loads(Path(__file__).with_name('release.json').read_text())
+    # A layered revision (v4: install_sandbox_harness.py) pins its own harness; else the release one.
     additions = json.loads(Path(__file__).with_name('sandbox-additions.json').read_text())
-    assert commit == additions.get('harness', {}).get('commit', release['harness_commit']), commit
+    expected = additions.get('harness', {}).get('commit') or release['harness_commit']
+    if not expected or commit != expected:
+        raise RuntimeError(f'Harness {commit} is not the expected harness {expected}')
     provenance = json.loads((root / 'opt/task-provenance.json').read_text())
     for path, digest in provenance.items():
         if hashlib.sha256((root / path.lstrip('/')).read_bytes()).hexdigest() != digest:

@@ -4,9 +4,25 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive UV_CACHE_DIR=/build-cache/uv UV_LINK_MODE=copy
 export RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
 export PATH=/opt/venv/bin:/opt/cargo/bin:/usr/local/cuda/bin:/usr/local/bin:/usr/bin:/bin
-mkdir -p /usr/local/cuda-13.2
-cp -a /cuda-source/. /usr/local/cuda-13.2/
-ln -sfn cuda-13.2 /usr/local/cuda
+cuda=cuda-${TIRX_CUDA_VERSION:?}
+mkdir -p "/usr/local/$cuda"
+cp -a /cuda-source/. "/usr/local/$cuda/"
+ln -sfn "$cuda" /usr/local/cuda
+if [[ -n ${TIRX_APT_SNAPSHOT:-} ]]; then
+  # The image's own apt lists come from the pinned snapshot (sandbox additions use the same one).
+  sed -i -E "s#^URIs: http://(archive|security)\.ubuntu\.com/ubuntu/?#URIs: https://snapshot.ubuntu.com/ubuntu/$TIRX_APT_SNAPSHOT/#" \
+    /etc/apt/sources.list.d/ubuntu.sources
+  grep -q "snapshot.ubuntu.com/ubuntu/$TIRX_APT_SNAPSHOT/" /etc/apt/sources.list.d/ubuntu.sources
+  if grep -E '^URIs:' /etc/apt/sources.list.d/ubuntu.sources | grep -vq snapshot.ubuntu.com; then
+    echo 'An apt source is not the snapshot' >&2; exit 1
+  fi
+  if [[ ! -e /etc/ssl/certs/ca-certificates.crt ]]; then
+    # The snapshot is HTTPS-only and the Ubuntu image has no CA bundle yet. Bootstrap it without
+    # TLS peer checks; apt still verifies every index and package against the archive keyring.
+    apt-get -o Acquire::https::Verify-Peer=false update
+    apt-get -o Acquire::https::Verify-Peer=false install -y --no-install-recommends ca-certificates
+  fi
+fi
 apt-get update
 apt-get install -y --no-install-recommends python3 python3-venv python3-dev \
   build-essential pkg-config libseccomp2 libcap2 ca-certificates curl git ripgrep \
@@ -53,10 +69,17 @@ from pathlib import Path
 assert torch.version.cuda is None
 assert tvm_tirx.__version__ == '0.1.0'
 assert m.version('apache-tvm-ffi') == '0.1.16'
-for name, version in json.loads(Path('/input/rl/release.json').read_text())['versions'].items():
+release = json.loads(Path('/input/rl/release.json').read_text())
+for name, version in release['versions'].items():
     assert m.version(name) == version, (name, m.version(name), version)
+# NVRTC from the wheel and the toolkit (its headers and the tool loader's libnvrtc) are one release.
+lib = Path('/usr/local/cuda/lib64')
+nvrtc = (lib / 'libnvrtc.so.13').resolve().name.removeprefix('libnvrtc.so.')
+cudart = (lib / 'libcudart.so.13').resolve().name.removeprefix('libcudart.so.')
+assert nvrtc == m.version('nvidia-cuda-nvrtc'), (nvrtc, m.version('nvidia-cuda-nvrtc'))
+assert cudart.startswith(release['cuda']['version'] + '.'), cudart
 Path('/opt/runtime-versions.json').write_text(json.dumps({name:m.version(name) for name in
-    ['torch','apache-tvm-tirx','apache-tvm-ffi','tirx-harness','tirx-kernels','kcoral']}, indent=2)+'\n')
+    ['torch', *release['versions']]}, indent=2)+'\n')
 PY
 chmod -R a+rX /opt/cargo /opt/rustup /opt/tirx-docs /opt/venv
 # Fail during the trusted build if the offline compiler cannot target B200.
@@ -67,4 +90,5 @@ sha256sum /usr/local/cuda/bin/nvcc >> /opt/cuda-toolchain.txt
 rm /tmp/tirx-toolchain-probe.cu /tmp/tirx-toolchain-probe.ptx
 python /input/rl/finalize_tirx_runtime.py
 # Sandbox revision on top (sandbox-additions.json): agent tools, no real driver, pinned references.
-bash /input/rl/install_sandbox_additions.sh
+# Off by default: build_sandbox_image.sh layers it, with the NumSim cache and a diff against this base.
+if [[ ${TIRX_SANDBOX_ADDITIONS:-0} == 1 ]]; then bash /input/rl/install_sandbox_additions.sh; fi

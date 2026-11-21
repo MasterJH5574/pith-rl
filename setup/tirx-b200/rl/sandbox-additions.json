@@ -1,15 +1,5 @@
 {
-  "revision": "v4",
-  "base_revision": "v3",
-  "harness": {
-    "repository": "https://github.com/MasterJH5574/tirx-harness",
-    "branch": "ruihang/numsim-cta-shapes",
-    "commit": "127798b5c36fb2f5835fd384bc13c48d1a3180b8",
-    "base_commit": "bf7b0e0c0336df39845e313c0824761c327daf91",
-    "version": "0.1.3",
-    "numsim_abi": 39,
-    "note": "Single squashed commit on bf7b0e0c: NumSim accepts multi-dimensional and partial-warp CTAs (frontend, engine, synccheck and racecheck); ABI 38 -> 39, so the prebuilt NumSim cache is rebuilt"
-  },
+  "revision": "v5",
   "apt": {
     "snapshot": "20261116T193000Z",
     "snapshot_url": "https://snapshot.ubuntu.com/ubuntu",
@@ -32,7 +22,7 @@
       "unzip": "unzip -v"
     }
   },
-  "removed": ["/usr/local/cuda-13.2/compat"],
+  "removed": ["/usr/local/cuda-13.4/compat"],
   "trusted_files": {
     "/opt/cpu_gate.py": "cpu_gate.py: bounded output (lists 50 with <field>_total, strings 4 KB, 96 KB per check with a status-only fallback; verdicts unchanged), checker stderr reduced to its last 8 KB, compact JSON",
     "/opt/harness_check.py": "harness_check.py (model tool): the same bounding; printed result at most 12 KB, saved reports at most 1 MB, compact JSON; verdicts and exit codes unchanged"

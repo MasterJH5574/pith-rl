@@ -15,10 +15,11 @@ from .environment import SandboxInfrastructureError
 # GPU device exists. Tool commands get the runtime, NVRTC and nvJitLink. The judge's prepare step
 # compiles for sm_100a and only needs libcuda and libcudart to load; with only those two, NVRTC
 # and its builtins resolve exactly as in the judge, which byte-identical builds confirm.
-JUDGE_LOADER = {'libcuda.so.1': '/usr/local/cuda-13.2/lib64/stubs/libcuda.so',
-                'libcudart.so.13': '/usr/local/cuda-13.2/lib64/libcudart.so.13'}
-TOOL_LOADER = JUDGE_LOADER | {'libnvrtc.so.13': '/usr/local/cuda-13.2/lib64/libnvrtc.so.13',
-                              'libnvJitLink.so.13': '/usr/local/cuda-13.2/lib64/libnvJitLink.so.13'}
+CUDA_HOME = '/usr/local/cuda-13.4'  # the image's toolkit (release.json cuda.version)
+JUDGE_LOADER = {'libcuda.so.1': f'{CUDA_HOME}/lib64/stubs/libcuda.so',
+                'libcudart.so.13': f'{CUDA_HOME}/lib64/libcudart.so.13'}
+TOOL_LOADER = JUDGE_LOADER | {'libnvrtc.so.13': f'{CUDA_HOME}/lib64/libnvrtc.so.13',
+                              'libnvJitLink.so.13': f'{CUDA_HOME}/lib64/libnvJitLink.so.13'}
 
 
 def size_bytes(value):
