@@ -36,6 +36,13 @@ def checks(record, spec):
                              "case $(readlink -f /run/tirx-loader/libcuda.so.1) in */stubs/libcuda.so) ;; *) exit 1;; esac && "
                              "python -c \"import ctypes; assert ctypes.CDLL('libcuda.so.1').cuInit(0) != 0\" && "
                              "test -z \"$(find / -xdev -name 'libcuda.so*' ! -path '*/stubs/*' 2>/dev/null)\"")
+    if 'harness' in record:
+        # The replaced harness is the one the sandbox imports, at the pinned commit and NumSim ABI.
+        harness = record['harness']
+        yield 'harness', (f"test \"$(cat /opt/harness-commit.txt)\" = {harness['commit']} && "
+                          "python -c \"import tirx_harness, tirx_harness.numsim.abi as a; "
+                          "assert tirx_harness.__file__.startswith('/opt/venv/'), tirx_harness.__file__; "
+                          f"assert a.NUMSIM_ABI_VERSION == {harness['numsim_abi']}, a.NUMSIM_ABI_VERSION\"")
     if 'numsim_prebuild' in record:
         # The worker copied the image's NumSim dependency builds into this fresh workspace.
         keys = ' '.join(record['numsim_prebuild']['dependency_keys'])

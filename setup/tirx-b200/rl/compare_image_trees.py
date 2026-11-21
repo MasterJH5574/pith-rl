@@ -5,6 +5,8 @@ Every path is compared by type, permission bits, size, content SHA-256 and symli
 additions record (/opt/sandbox-additions.json in the candidate): files owned by newly installed
 packages, the pinned references, the removed paths, and the package-database and bookkeeping
 files an install necessarily rewrites. Anything else is unexpected and fails the comparison.
+A revision that replaces the harness (install_sandbox_harness.py) may also change exactly the files
+its record lists, with the recorded bytes, and the prebuilt NumSim cache it rebuilds.
 usage: compare_image_trees.py BASE_ROOT CANDIDATE_ROOT OUTPUT_DIR
 """
 from concurrent.futures import ProcessPoolExecutor
@@ -104,6 +106,20 @@ def main():
     owned = owned_files(candidate, package_diff['added'])
     # The NumSim dependency builds baked in by prebuild_numsim_cache.py (pinned by task provenance).
     prebuilt = [p.lstrip('/') for p in [record.get('numsim_prebuild', {}).get('path')] if p]
+    # A layered revision rebuilds the prebuild its base already had: any change there (pinned by provenance).
+    prebuilt_changes = ('added', 'modified', 'removed') if 'base_revision' in record else ('added',)
+    # A replaced harness: the installed files, their bytecode, the wheel and the commit file, only with
+    # the recorded bytes, and only the recorded removals (with their bytecode).
+    harness = record.get('harness', {})
+    harness_files = {p.lstrip('/'): d for p, d in {**harness.get('installed', {}), **harness.get('bytecode', {})}.items()}
+    if harness:
+        harness_files['opt/harness-commit.txt'] = hashlib.sha256((harness['commit'] + '\n').encode()).hexdigest()
+        harness_files[harness['wheel'].lstrip('/')] = harness['wheel_sha256']
+    harness_removed = {p.lstrip('/') for p in harness.get('removed', [])}
+
+    def removed_bytecode(path):
+        parent, _, name = path.rpartition('/__pycache__/')
+        return bool(parent) and name.endswith('.pyc') and f"{parent}/{name.split('.')[0]}.py" in harness_removed
     # Trusted harness files replaced from the checkout: only these paths, only with the recorded bytes.
     trusted = {p.lstrip('/'): e['sha256'] for p, e in record.get('trusted_files', {}).items()}
 
@@ -117,8 +133,13 @@ def main():
             return 'references'
         if change == 'modified' and path in trusted and new[path][0] == 'f' and new[path][2].endswith(':' + trusted[path]):
             return 'trusted-gate'
-        if change == 'added' and under(path, prebuilt):
+        if change in prebuilt_changes and under(path, prebuilt):
             return 'numsim-prebuild'
+        if (change != 'removed' and path in harness_files and new[path][0] == 'f'
+                and new[path][2].endswith(':' + harness_files[path])):
+            return 'harness'
+        if change == 'removed' and (path in harness_removed or removed_bytecode(path)):
+            return 'harness'
         if change != 'removed' and path in owned:
             return 'new-packages'
         if path in RECORDS:

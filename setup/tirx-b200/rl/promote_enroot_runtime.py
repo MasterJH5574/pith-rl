@@ -34,7 +34,10 @@ def main():
     for name, version in json.loads(Path(__file__).with_name('release.json').read_text())['versions'].items():
         assert versions[name] == version, (name, versions[name], version)
     commit = (root / 'opt/harness-commit.txt').read_text().strip()
-    assert commit == 'bf7b0e0c0336df39845e313c0824761c327daf91'
+    # The sandbox revision may pin a newer harness (install_sandbox_harness.py); else the release one.
+    release = json.loads(Path(__file__).with_name('release.json').read_text())
+    additions = json.loads(Path(__file__).with_name('sandbox-additions.json').read_text())
+    assert commit == additions.get('harness', {}).get('commit', release['harness_commit']), commit
     provenance = json.loads((root / 'opt/task-provenance.json').read_text())
     for path, digest in provenance.items():
         if hashlib.sha256((root / path.lstrip('/')).read_bytes()).hexdigest() != digest:

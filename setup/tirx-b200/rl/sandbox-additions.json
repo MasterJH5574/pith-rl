@@ -1,5 +1,15 @@
 {
-  "revision": "v3",
+  "revision": "v4",
+  "base_revision": "v3",
+  "harness": {
+    "repository": "https://github.com/MasterJH5574/tirx-harness",
+    "branch": "ruihang/numsim-cta-shapes",
+    "commit": "127798b5c36fb2f5835fd384bc13c48d1a3180b8",
+    "base_commit": "bf7b0e0c0336df39845e313c0824761c327daf91",
+    "version": "0.1.3",
+    "numsim_abi": 39,
+    "note": "Single squashed commit on bf7b0e0c: NumSim accepts multi-dimensional and partial-warp CTAs (frontend, engine, synccheck and racecheck); ABI 38 -> 39, so the prebuilt NumSim cache is rebuilt"
+  },
   "apt": {
     "snapshot": "20261116T193000Z",
     "snapshot_url": "https://snapshot.ubuntu.com/ubuntu",
