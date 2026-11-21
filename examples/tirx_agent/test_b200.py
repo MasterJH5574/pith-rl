@@ -1197,8 +1197,11 @@ class Box:
     closed = 0
     def close(self): Box.closed += 1
 def launch(files, program, *, gpu, large_compile, artifacts=None):
-    assert program[0] == '/opt/trusted/measure_launcher.py' and gpu and os.path.isdir(artifacts)
+    assert gpu and os.path.isdir(artifacts)
     launch.program, launch.artifacts = program, artifacts
+    if program == ('/opt/trusted/b200_worker.py', 'measure'):  # the single-run fallback
+        return Box(), [sys.executable, '-c', 'print(\'{"single": true}\')'], {}, ['t']
+    assert program[0] == '/opt/trusted/measure_launcher.py'
     return Box(), [sys.executable, '-c', open(sys.argv[5]).read(), mode], {}, ['t']
 executor._sandbox_launch = launch
 executor._device_uuid = (lambda: 1 / 0) if action == 'uuid_fails' else (lambda: 'uuid')
@@ -1218,6 +1221,8 @@ if runner == 0:
         if action == 'drop':
             del prepared; gc.collect()  # kcoral clears its values; measure never runs
         else:
+            if action == 'kill': prepared.proc.kill()
+            if action in ('kill', 'late'): time.sleep(1.0)  # the launcher is gone before go
             report['envelope'] = executor.measure_prepared(prepared)
     except BaseException as error:
         report['error'] = type(error).__name__ + ': ' + str(error)[:300]
@@ -1243,12 +1248,12 @@ os.waitpid(runner, 0)
 
 class SplitMeasureTests(unittest.TestCase):
  """prepare_measure/measure_prepared leave no child behind, so kcoral keeps reusing the worker."""
- def run_split(self,mode,action='measure'):
+ def run_split(self,mode,action='measure',launcher=FAKE_LAUNCHER,boxes=1):
   import json,subprocess,sys,tempfile
   with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as scratch:
    (Path(directory)/'prepared').mkdir()
    for name,data in ARTIFACTS.items():(Path(directory)/'prepared'/name).write_bytes(data)
-   fake=Path(scratch)/'fake_launcher.py';fake.write_text(FAKE_LAUNCHER)
+   fake=Path(scratch)/'fake_launcher.py';fake.write_text(launcher)
    out=subprocess.run([sys.executable,'-c',SPLIT_SUPERVISOR,str(BASE/'remote_executor.py'),mode,action,
                        json.dumps(DIGESTS),str(fake),directory],capture_output=True,text=True,timeout=60,
                       env={'PATH':'/usr/bin:/bin','TMPDIR':scratch})
@@ -1257,7 +1262,7 @@ class SplitMeasureTests(unittest.TestCase):
   self.assertEqual((report['runner_children'],report['adopted']),([],[]),report)
   self.assertEqual(report['subreaper_after'],0)
   self.assertFalse(report['staged_left'])
-  if report.get('prepared') or 'error' not in report: self.assertEqual(report['boxes_closed'],1)
+  if report.get('prepared') or 'error' not in report: self.assertEqual(report['boxes_closed'],boxes)
   return report
 
  def test_success(self):
@@ -1291,6 +1296,24 @@ class SplitMeasureTests(unittest.TestCase):
   self.assertEqual((report['envelope']['exit_code'],report['envelope']['stderr']),(70,'importing\nboom\n'))
   report=self.run_split('ok','uuid_fails')
   self.assertIn('ZeroDivisionError',report['error'])
+
+ def test_launcher_gone_before_go_falls_back_to_a_single_run(self):
+  # The lease wait outlasted the go timeout, or the launcher died: measure_prepared runs the
+  # measure as measure_isolated within its lease and records the launcher's exit.
+  real=f'import sys\nsys.argv[1:]={[str(BASE/"measure_launcher.py"),str(BASE),"[]","b200_worker.py","0.3"]!r}\n'+LAUNCH
+  for mode,action,launcher,code,stderr in (('ok','kill',FAKE_LAUNCHER,-9,'importing\n'),
+                                           ('real','late',real,124,'measure_launcher: no go within 0.3 s\n')):
+   with self.subTest(action):
+    envelope=self.run_split(mode,action,launcher,boxes=2)['envelope']
+    self.assertEqual((envelope['exit_code'],envelope['stdout'],envelope['worker_step']),(0,'{"single": true}\n','measure'))
+    self.assertEqual(set(envelope),{'isolation','trusted_paths','source_hashes','artifact_sha256','worker_step','exit_code',
+                                    'stdout','stderr','worker_cpu_seconds','wall_seconds','device_uuid','marks'})
+    self.assertEqual((envelope['device_uuid'],envelope['artifact_sha256']),('uuid',DIGESTS))
+    marks=envelope['marks'];fallback=marks['fallback']
+    self.assertEqual((fallback['launcher_exit_code'],fallback['launcher_stderr']),(code,stderr))
+    self.assertEqual(fallback['launcher_stdout'],'')
+    self.assertNotIn('go',marks);self.assertIn('launcher',marks)
+    self.assertLessEqual(marks['prepare'][1],marks['measure'][0])
 
  def test_go_never_sent(self):
   report=self.run_split('ok','drop')
