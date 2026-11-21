@@ -40,6 +40,78 @@ def _runtime_paths():
     return tvm_python, tvm_lib
 
 
+def _children():
+    """Every child of this process, from all threads, including zombies."""
+    import pathlib
+    found = set()
+    for task in pathlib.Path('/proc/self/task').iterdir():
+        try:
+            found.update(map(int, (task / 'children').read_text().split()))
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+    return found
+
+
+def _reap_new_children(existing, grace=2.0):
+    """Wait for (and after ``grace`` kill) every child not in ``existing``; never block."""
+    import os
+    import signal
+    import time
+    deadline, killed = time.monotonic() + grace, False
+    while True:
+        pending = _children() - existing
+        for pid in pending:
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                pass
+        pending = _children() - existing
+        if not pending:
+            return
+        if time.monotonic() >= deadline:
+            if killed:
+                return  # kcoral still sees it and retires this worker, as before
+            for pid in pending:
+                try:
+                    os.kill(pid, signal.SIGKILL)  # our unreaped child: its PID cannot be reused
+                except ProcessLookupError:
+                    pass
+            deadline, killed = time.monotonic() + grace, True
+        time.sleep(0.005)
+
+
+class _ReapedSandboxTree:
+    """Adopt and reap the bwrap PID-namespace init, so a request leaves no child behind.
+
+    With --unshare-pid, bwrap forks a namespace init that forks the program. bwrap exits
+    as soon as the program reports its status and never waits for that init, so the init
+    (killed by --die-with-parent, so a zombie) is reparented to the nearest child subreaper:
+    kcoral's worker supervisor, which then reports a leftover child and retires the worker
+    after every request. While this is entered this process is the subreaper, the init is
+    reparented here, and leaving reaps it. Nothing inside the sandbox changes.
+    """
+
+    def __enter__(self):
+        import ctypes
+        self._libc = ctypes.CDLL(None, use_errno=True)
+        previous = ctypes.c_int(0)
+        self._libc.prctl(37, ctypes.byref(previous), 0, 0, 0)  # PR_GET_CHILD_SUBREAPER
+        self._restore = previous.value == 0
+        # PR_SET_CHILD_SUBREAPER; if refused, launch exactly as before.
+        self._adopting = self._libc.prctl(36, 1, 0, 0, 0) == 0
+        self._existing = _children()
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if self._adopting:
+                _reap_new_children(self._existing)
+        finally:
+            if self._adopting and self._restore:
+                self._libc.prctl(36, 0, 0, 0, 0)
+        return False
+
+
 def _sandboxed(files, entry, args, *, gpu, large_compile, timeout, artifacts=None):
     """Run one trusted worker in a fresh bwrap as uid 65534 under prlimit.
 
@@ -75,9 +147,11 @@ def _sandboxed(files, entry, args, *, gpu, large_compile, timeout, artifacts=Non
         import time
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         started = time.monotonic()
-        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
-        elapsed = time.monotonic() - started
-        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        with _ReapedSandboxTree():
+            proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
+            # Read before the namespace init is reaped, so both values keep their meaning.
+            elapsed = time.monotonic() - started
+            after = resource.getrusage(resource.RUSAGE_CHILDREN)
         return {'exit_code':proc.returncode, 'stdout':proc.stdout, 'stderr':proc.stderr,
                 'worker_cpu_seconds':{'user':round(after.ru_utime-before.ru_utime, 3),
                                       'system':round(after.ru_stime-before.ru_stime, 3)},
