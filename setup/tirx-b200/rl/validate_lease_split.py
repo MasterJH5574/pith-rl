@@ -28,7 +28,14 @@ rootfs; the libraries are saved under <output_dir>/reference-artifacts for --art
 
 usage: validate_lease_split.py <output_dir> --url URL --server-log-dir DIR
                                [--artifacts DIR] [--measures 20] [--skip-timeout]
+       validate_lease_split.py <output_dir> --remote --url $TIRX_KCORAL_URL [--requests 9]
        validate_lease_split.py <output_dir> --build-only
+
+--remote targets the shared B200 judge (run_lease_split_remote.sh): each request holds one of
+our kcoral_slot() FIFO slots and is resubmitted on 503; single and split alternate for G1 and
+G3 on the same requests, and G5 sends the two failures that complete (launcher exit before
+ready, worker crash after go) with the worker probe. No G4 (nvidia-smi on the judge host) or G6.
+Failed requests are reported in the summary, never dereferenced.
 """
 import argparse
 import asyncio
@@ -43,10 +50,12 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from examples.tirx_agent.kcoral_evaluator import KCORAL_HEADERS, LAUNCHER, KcoralEvaluator
+from examples.tirx_agent.kcoral_evaluator import (KCORAL_HEADERS, LAUNCHER, EvaluationInfrastructureError,
+                                                  KcoralEvaluator, check_judge, execute_or_busy, kcoral_slot)
 from kcoral.client import Client, Program
 
 ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
+BUSY_ATTEMPTS = 10
 
 # Validation-only stand-in for b200_worker's measure step on a GPU that cannot run sm_100a.
 PORTABLE_WORKER = r'''
@@ -167,8 +176,9 @@ def utc_now():
 
 
 class Judge:
-    def __init__(self, url, wrapper, launcher, output):
+    def __init__(self, url, wrapper, launcher, output, *, shared=False):
         self.url, self.wrapper, self.launcher, self.output = url, wrapper, launcher, output
+        self.shared = shared  # a judge other runs use: take our kcoral_slot, resubmit on 503
         self.count = 0
 
     def program(self, split, files, entry, manifest, artifacts, *, between=None, identity=False):
@@ -203,11 +213,25 @@ class Judge:
     def execute(self, label, program, timeout=600):
         self.count += 1
         index = self.count
-        submitted = time.time()
-        with Client(self.url, headers=KCORAL_HEADERS) as client:
-            result = client.execute(program, timeout_seconds=timeout, output_limit_bytes=2000000)
+        timing = {}
+        if self.shared:
+            for attempt in range(BUSY_ATTEMPTS):
+                try:
+                    with kcoral_slot(timing=timing), Client(self.url, headers=KCORAL_HEADERS) as client:
+                        submitted = time.time()
+                        result = execute_or_busy(client, program, timeout)
+                    break
+                except EvaluationInfrastructureError:
+                    if attempt == BUSY_ATTEMPTS - 1:
+                        raise
+                    time.sleep(60)  # no worker slot freed (503); nothing ran
+        else:
+            submitted = time.time()
+            with Client(self.url, headers=KCORAL_HEADERS) as client:
+                result = client.execute(program, timeout_seconds=timeout, output_limit_bytes=2000000)
         returned = time.time()
-        record = {'label': label, 'submitted': submitted, 'returned': returned, 'result': asdict(result)}
+        record = {'label': label, 'submitted': submitted, 'returned': returned, 'client_timing': timing,
+                  'result': asdict(result)}
         (self.output / 'requests' / f'{index:03d}-{label}.json').write_text(json.dumps(record, indent=2, default=str))
         return row(label, result, submitted, returned)
 
@@ -229,7 +253,7 @@ def row(label, result, submitted, returned):
             'lease_wait_ms': result.lease_wait_ms, 'lease_held_ms': result.lease_held_ms,
             'client_ms': (returned - submitted) * 1000, 'submitted': submitted, 'returned': returned,
             'prepare_ms': span('prepare'), 'measure_run_ms': span('measure'), 'marks': marks,
-            'wall_seconds': envelope.get('wall_seconds'), 'worker_cpu_seconds': envelope.get('worker_cpu_seconds'),
+            'device_uuid': envelope.get('device_uuid'), 'wall_seconds': envelope.get('wall_seconds'), 'worker_cpu_seconds': envelope.get('worker_cpu_seconds'),
             'stderr_tail': (envelope.get('stderr') or '')[-1500:],
             'between': results.get('between'), 'worker': results.get('worker')}
 
@@ -247,6 +271,66 @@ def intervals(rows, key):
 def overlap_seconds(first, second):
     """Total overlap between intervals of different requests."""
     return sum(max(0.0, min(a1, b1) - max(a0, b0)) for a0, a1, i in first for b0, b1, j in second if i != j)
+
+
+def ok(r):
+    return r['status'] == 'COMPLETED' and r['exit_code'] == 0
+
+
+def summarize_g1(rows, expected):
+    """Lease hold against the worker marks per path. Failed rows are counted, never dereferenced."""
+    g1 = {}
+    for name, items in rows.items():
+        excess = [r['lease_held_ms'] - r['measure_run_ms'] for r in items
+                  if r['lease_held_ms'] is not None and r['measure_run_ms'] is not None]
+        g1[name] = {'completed': sum(ok(r) for r in items), 'requests': len(items),
+                    'failed': [{k: r[k] for k in ('label', 'status', 'exit_code', 'error', 'stderr_tail')}
+                               for r in items if not ok(r)],
+                    'lease_held_ms': median(r['lease_held_ms'] for r in items if ok(r)),
+                    'lease_wait_ms': median(r['lease_wait_ms'] for r in items if ok(r)),
+                    'measure_run_ms': median(r['measure_run_ms'] for r in items if ok(r)),
+                    'prepare_ms': median(r['prepare_ms'] for r in items if ok(r)),
+                    'held_minus_measure_run_ms': median(excess),
+                    'client_ms': median(r['client_ms'] for r in items)}
+    def ordered(r):
+        m = r['marks']
+        return (isinstance(m.get('prepare'), list) and isinstance(m.get('measure'), list) and 'go' in m
+                and m['prepare'][1] <= m['go'] <= m['measure'][1])
+    split = [r for r in rows['split'] if ok(r)]
+    g1['split_marks_ordered'] = bool(split) and all(ordered(r) for r in split)
+    numbers = [g1['single']['lease_held_ms'], g1['split']['lease_held_ms'],
+               g1['split']['held_minus_measure_run_ms'], g1['split']['prepare_ms']]
+    g1['pass'] = bool(g1['single']['completed'] == g1['split']['completed'] == expected
+                      and g1['split_marks_ordered'] and None not in numbers
+                      and numbers[1] < numbers[0] and numbers[2] < numbers[3])
+    return g1
+
+
+def summarize_g3(timing, expected):
+    """Timing medians per path; the paths agree within 3% or the larger relative IQR."""
+    g3 = {}
+    for name, items in timing.items():
+        good = [r for r in items if ok(r)]
+        latencies = [r['latency_ms'] for r in good if r['latency_ms'] is not None]
+        baselines = [r['baseline_ms'] for r in good if r['baseline_ms'] is not None]
+        quartiles = statistics.quantiles(baselines, n=4) if len(baselines) >= 4 else None
+        g3[name] = {'measures': len(items), 'valid': len(baselines), 'baseline_ms_median': median(baselines),
+                    'latency_ms_median': median(latencies),
+                    'baseline_ms_iqr': quartiles[2] - quartiles[0] if quartiles else None,
+                    'timing_backends': sorted({b for r in good for b in (r['timing_backends'] or [])}),
+                    'device_uuids': sorted({str(r['device_uuid']) for r in good}),
+                    'baseline_ms': baselines, 'latency_ms': latencies}
+    single, split = g3['single'], g3['split']
+    if single['valid'] and split['valid']:
+        g3['relative_difference'] = split['baseline_ms_median'] / single['baseline_ms_median'] - 1
+        noise = max(single['baseline_ms_iqr'] or 0, split['baseline_ms_iqr'] or 0) / single['baseline_ms_median']
+        g3['relative_noise_iqr'] = noise
+        g3['pass'] = (single['valid'] == split['valid'] == expected
+                      and abs(g3['relative_difference']) <= max(0.03, noise)
+                      and single['timing_backends'] == split['timing_backends'])
+    else:
+        g3['pass'] = False
+    return g3
 
 
 def retired_events(log_dir, since, until):
@@ -277,9 +361,14 @@ def main():
     parser.add_argument('--concurrency', type=int, default=6)
     parser.add_argument('--rounds', type=int, default=2)
     parser.add_argument('--skip-timeout', action='store_true', help='skip the 120 s measure-timeout case')
+    parser.add_argument('--remote', action='store_true',
+                        help='the shared B200 judge: G1, G3 and two G5 cases only, each request in one of our kcoral slots')
+    parser.add_argument('--requests', type=int, default=9, help='--remote: requests per path')
     args = parser.parse_args()
-    if not args.build_only and not (args.url and args.server_log_dir):
-        parser.error('--url and --server-log-dir are required unless --build-only')
+    if not args.build_only and not args.url:
+        parser.error('--url is required unless --build-only')
+    if not (args.build_only or args.remote or args.server_log_dir):
+        parser.error('--server-log-dir is required for a local server')
     output = Path(args.output)
     (output / 'requests').mkdir(parents=True, exist_ok=True)
     started = utc_now()
@@ -306,7 +395,7 @@ def main():
     if args.build_only:
         return
     with Client(args.url, headers=KCORAL_HEADERS) as client:
-        health = client.health()
+        health = check_judge(client) if args.remote else client.health()
     arch = health.get('target', {}).get('arch')
     manifest = {'artifact_sha256': {k: hashlib.sha256(v).hexdigest() for k, v in artifacts.items()}, 'large_compile': False}
     if arch == 'sm_100a':
@@ -315,9 +404,12 @@ def main():
         entry = 'probe_worker.py'
         files = {**evaluator.files, 'kernel.py': reference, 'probe_worker.py': PORTABLE_WORKER}
         workload = f'portable torch NT GEMM via probe_worker.py ({arch} cannot run the sm_100a reference)'
-    judge = Judge(args.url, evaluator.wrapper, evaluator.launcher, output)
+    judge = Judge(args.url, evaluator.wrapper, evaluator.launcher, output, shared=args.remote)
     summary = {'started': started.isoformat(), 'url': args.url, 'health': health, 'workload': workload,
-               'entry': entry, 'artifacts': build_note, 'artifact_sha256': manifest['artifact_sha256']}
+               'entry': entry, 'artifacts': build_note, 'artifact_sha256': manifest['artifact_sha256'],
+               'mode': 'remote' if args.remote else 'local'}
+    if args.remote:
+        return remote(args, judge, summary, files, entry, manifest, artifacts, evaluator, reference, output)
 
     def save():
         (output / 'summary.json').write_text(json.dumps(summary, indent=2, default=str))
@@ -336,22 +428,7 @@ def main():
         for split in (False, True):
             name = 'split' if split else 'single'
             rows[name].append(measure(split, f'g1-{name}-{i}'))
-    g1 = {}
-    for name, items in rows.items():
-        excess = [r['lease_held_ms'] - r['measure_run_ms'] for r in items
-                  if r['lease_held_ms'] is not None and r['measure_run_ms'] is not None]
-        g1[name] = {'completed': sum(r['status'] == 'COMPLETED' and r['exit_code'] == 0 for r in items),
-                    'requests': len(items), 'lease_held_ms': median(r['lease_held_ms'] for r in items),
-                    'lease_wait_ms': median(r['lease_wait_ms'] for r in items),
-                    'measure_run_ms': median(r['measure_run_ms'] for r in items),
-                    'prepare_ms': median(r['prepare_ms'] for r in items),
-                    'held_minus_measure_run_ms': median(excess),
-                    'client_ms': median(r['client_ms'] for r in items)}
-    ordered = all(r['marks']['prepare'][1] <= r['marks']['go'] <= r['marks']['measure'][1] for r in rows['split'])
-    g1['split_marks_ordered'] = ordered
-    g1['pass'] = bool(g1['single']['completed'] == g1['split']['completed'] == args.timeline_requests and ordered
-                      and g1['split']['lease_held_ms'] < g1['single']['lease_held_ms']
-                      and g1['split']['held_minus_measure_run_ms'] < g1['split']['prepare_ms'])
+    g1 = summarize_g1(rows, args.timeline_requests)
     g1['rows'] = rows
     summary['g1_lease_timeline'] = g1
     save()
@@ -362,25 +439,7 @@ def main():
         for split in ((False, True) if i % 2 == 0 else (True, False)):
             name = 'split' if split else 'single'
             timing[name].append(measure(split, f'g3-{name}-{i}'))
-    g3 = {}
-    for name, items in timing.items():
-        latencies = [r['latency_ms'] for r in items if r['latency_ms'] is not None]
-        baselines = [r['baseline_ms'] for r in items if r['baseline_ms'] is not None]
-        quartiles = statistics.quantiles(baselines, n=4) if len(baselines) >= 4 else [None, None, None]
-        g3[name] = {'measures': len(items), 'valid': len(baselines), 'baseline_ms_median': median(baselines),
-                    'latency_ms_median': median(latencies), 'baseline_ms_iqr': (quartiles[2] - quartiles[0]) if quartiles[0] is not None else None,
-                    'timing_backends': sorted({b for r in items for b in (r['timing_backends'] or [])}),
-                    'baseline_ms': baselines, 'latency_ms': latencies}
-    single, split = g3['single'], g3['split']
-    if single['valid'] and split['valid']:
-        g3['relative_difference'] = split['baseline_ms_median'] / single['baseline_ms_median'] - 1
-        noise = max(single['baseline_ms_iqr'] or 0, split['baseline_ms_iqr'] or 0) / single['baseline_ms_median']
-        g3['relative_noise_iqr'] = noise
-        g3['pass'] = (single['valid'] == split['valid'] == args.measures
-                      and abs(g3['relative_difference']) <= max(0.03, noise)
-                      and single['timing_backends'] == split['timing_backends'])
-    else:
-        g3['pass'] = False
+    g3 = summarize_g3(timing, args.measures)
     summary['g3_timing'] = g3
     save()
 
@@ -463,6 +522,65 @@ def main():
     print(json.dumps({'workload': workload, 'pass': summary['pass'],
                       'g1_lease_held_ms': {k: g1[k]['lease_held_ms'] for k in ('single', 'split')},
                       'g3_relative_difference': g3.get('relative_difference'), 'g6_speedup': g6['speedup']}, indent=2))
+    if not all(summary['pass'].values()):
+        raise SystemExit(1)
+
+
+def remote(args, judge, summary, files, entry, manifest, artifacts, evaluator, reference, output):
+    """The shared B200 judge: small and in our kcoral slots. No nvidia-smi (G4), no throughput (G6)."""
+    def save():
+        (output / 'summary.json').write_text(json.dumps(summary, indent=2, default=str))
+
+    def measure(split, label, **extra):
+        return judge.execute(label, judge.program(split, files, entry, manifest, artifacts, **extra))
+
+    if entry != evaluator.worker:
+        raise SystemExit('--remote expects the sm_100a judge and the b200_worker reference GEMM')
+    # One warm-up per path, then alternate (order flipped every pair) so drift hits both alike.
+    for split in (False, True):
+        measure(split, 'warmup-' + ('split' if split else 'single'))
+    rows = {'single': [], 'split': []}
+    for i in range(args.requests):
+        for split in ((False, True) if i % 2 == 0 else (True, False)):
+            name = 'split' if split else 'single'
+            rows[name].append(measure(split, f'g13-{name}-{i}'))
+            summary['rows'] = rows
+            save()
+    summary['g1_lease_timeline'] = summarize_g1(rows, args.requests)
+    summary['g3_timing'] = summarize_g3(rows, args.requests)
+    save()
+
+    # G5: two failures that still complete, so the worker probe in the same request shows any
+    # leftover child (kcoral retires a worker that has one).
+    portable = {**evaluator.files, 'kernel.py': reference}
+    cases = []
+    for name, program, expected in (
+            ('launcher_exits_before_ready', _with_launcher(judge, files, entry, manifest, artifacts), 3),
+            ('worker_crashes_after_go', judge.program(True, {**portable, 'probe_worker.py': CRASH_WORKER},
+                                                      'probe_worker.py', manifest, artifacts, identity=True), 1)):
+        r = judge.execute('g5-' + name, program)
+        worker = r['worker'] or {}
+        r['case'], r['expected'] = name, expected
+        r['ok'] = (r['status'] == 'COMPLETED' and r['exit_code'] == expected
+                   and worker.get('children') == [] and worker.get('parent_adopted') == [])
+        cases.append(r)
+    after = measure(True, 'g5-after', identity=True)
+    worker = after['worker'] or {}
+    summary['g5_failures'] = {
+        'pass': all(c['ok'] for c in cases) and ok(after) and worker.get('children') == []
+                and worker.get('parent_adopted') == [],
+        'worker_pids': [(c['worker'] or {}).get('pid') for c in cases] + [worker.get('pid')],
+        'cases': cases, 'after': after}
+    summary['finished'] = utc_now().isoformat()
+    summary['pass'] = {g: summary[k]['pass'] for g, k in (('G1', 'g1_lease_timeline'), ('G3', 'g3_timing'),
+                                                         ('G5', 'g5_failures'))}
+    save()
+    g1, g3 = summary['g1_lease_timeline'], summary['g3_timing']
+    print(json.dumps({'workload': summary['workload'], 'pass': summary['pass'],
+                      'g1_lease_held_ms': {k: g1[k]['lease_held_ms'] for k in ('single', 'split')},
+                      'g1_prepare_ms': g1['split']['prepare_ms'],
+                      'g3_baseline_ms': {k: g3[k]['baseline_ms_median'] for k in ('single', 'split')},
+                      'g3_relative_difference': g3.get('relative_difference')}, indent=2))
     if not all(summary['pass'].values()):
         raise SystemExit(1)
 
