@@ -155,6 +155,21 @@ or replaced. The gate also writes `preflight-NNN.timing.json` and a
 passes `--cold-numsim`; only validation uses it.
 `validate_numsim_prebuilt.sh <candidate>` compares cold and prebuilt checks.
 
+### Replacing the harness (sandbox image v4)
+
+A revision with `base_revision` and `harness` in `sandbox-additions.json`
+layers on that revision's image instead of installing the additions again.
+`build_sandbox_image.sh` then needs `TIRX_HARNESS_SOURCE`, a clean checkout of
+the pinned commit, mounted read-only into the build container.
+`install_sandbox_harness.py` builds the wheel offline with the image's own
+toolchain, as `install_tirx_runtime.sh` built the base one. It checks every
+wheel file against the commit's Git blobs, reinstalls by the old RECORD, and
+updates `/opt/wheels`, `/opt/harness-commit.txt`, the records and the
+provenance. It also drops the base's prebuilt NumSim cache, whose dependency
+keys depend on the harness, so the prebuild step rebuilds it.
+`compare_image_trees.py` accepts only the recorded harness bytes, and
+`promote_enroot_runtime.py` expects the revision's harness commit.
+
 ## Verified here
 
 `validate_enroot_worker.py` ran fixed trusted commands in CPU-only Slurm steps.
