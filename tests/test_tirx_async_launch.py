@@ -308,6 +308,17 @@ class StepResults(unittest.TestCase):
         write(self.run / 'steps' / 'rollout-1' / 'optimizer-completed-rank-1.json', {'status': 'failed'}, 0)
         self.assertEqual([r['status'] for r in async_step_results.summarize(self.run, 3, 2)], ['passed', 'failed'])
 
+    def test_step_result_records_excluded_episodes(self):
+        directory = self.run / 'steps' / 'rollout-0'
+        replay = json.loads((directory / 'fresh-replay-rank-0.json').read_text())
+        replay.update(episodes=[{'episode': 0}], excluded_episodes=[1])
+        write(directory / 'fresh-replay-rank-0.json', replay, 0)
+        excluded = {'reason': 'Acquisition needs evaluator adjudication: ungraded', 'failure_kind': 'ungraded'}
+        write(self.run / 'train' / 'group-0-episode-1' / 'excluded.json', excluded, 0)
+        result = async_step_results.step_result(self.run, 0, 2)
+        self.assertEqual((result['status'], result['episodes'], result['groups']), ('passed', 2, [0]))
+        self.assertEqual(result['excluded_episodes'], [{'episode': 1, **excluded}])
+
 
 class TwoGroupStepResults(unittest.TestCase):
     """Two groups per step: step 0 trains groups 0 and 1, step 1 groups 2 and 3."""

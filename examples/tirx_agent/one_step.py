@@ -123,9 +123,14 @@ async def probe_updated_policy(args, sample, sampling_params, evaluation=False):
 
 
 def frozen_batch_report(data, episodes=20):
-    """Check all sampled actions in the fresh batch (`episodes` siblings), excluding observations."""
+    """Check all sampled actions in the fresh batch (`episodes` siblings), excluding observations.
+
+    An ungraded episode reaches the trainer as one fully masked placeholder (training.excluded_episode;
+    a graded episode exports no context without actions). It counts toward `episodes` and is listed
+    in excluded_episodes, at most MAX_UNGRADED_PER_GROUP per twenty; it has no actions to check."""
     import torch
     from examples.tirx_agent.probability_alignment import POLICY, alignment_report
+    from examples.tirx_agent.training import MAX_UNGRADED_PER_GROUP
 
     if 'log_probs' not in data:
         raise ValueError('The fresh group must be replayed before the optimizer step')
@@ -133,11 +138,20 @@ def frozen_batch_report(data, episodes=20):
     ids = [int(i) for i in data['rollout_ids']]
     if len(set(ids)) != episodes or len(data['num_microbatches']) != 1:
         raise ValueError(f'Require {episodes} original episodes and exactly one optimizer step')
+    groups = episodes // 20
     reports = []
     episodes = {}
+    masked = {}
+    for rid, mask in zip(ids, data['loss_masks'], strict=True):
+        masked[rid] = masked.get(rid, True) and not mask.any()
+    excluded = sorted(rid for rid, empty in masked.items() if empty)
+    if len(excluded) > MAX_UNGRADED_PER_GROUP * groups:
+        raise ValueError(f'{len(excluded)} excluded episodes, above {MAX_UNGRADED_PER_GROUP} per group')
     for rid, trainer, rollout, mask in zip(ids, data['log_probs'], data['rollout_log_probs'], data['loss_masks'], strict=True):
         if trainer.shape != rollout.shape or mask.shape != trainer.shape:
             raise ValueError('Fresh replay lost its response masks')
+        if masked[rid] and mask.numel() == 1 and mask.item() == 0:
+            continue  # an excluded episode's placeholder
         if not ((mask == 0) | (mask == 1)).all() or not mask.any():
             raise ValueError('Invalid or empty action mask')
         mask = mask.bool()
@@ -161,8 +175,8 @@ def frozen_batch_report(data, episodes=20):
             alignment = {'status': 'outside_budget', 'error': str(error)}
         episode_reports.append({'episode': rid, 'alignment': alignment})
     failed = any(r['alignment']['status'] != 'within_budget' for r in reports + episode_reports)
-    return {'contexts': reports, 'episodes': episode_reports, 'alignment_policy': POLICY.copy(),
-            'failed': failed, 'outside': sum(r['outside'] for r in reports)}
+    return {'contexts': reports, 'episodes': episode_reports, 'excluded_episodes': excluded,
+            'alignment_policy': POLICY.copy(), 'failed': failed, 'outside': sum(r['outside'] for r in reports)}
 
 
 # The admission policy. Per-token handling is slime's own rollout correction in the loss
@@ -194,7 +208,8 @@ def require_rollout_correction(args):
 
 
 def batch_alignment_decision(data):
-    """The batch-level admission verdict under ALIGNMENT_POLICY over all action tokens."""
+    """The batch-level admission verdict under ALIGNMENT_POLICY over all action tokens. A context
+    without actions (an excluded episode's placeholder) contributes nothing."""
     import torch
 
     policy = ALIGNMENT_POLICY
@@ -202,6 +217,8 @@ def batch_alignment_decision(data):
     episodes = {}
     for rid, trainer, rollout, mask in zip(data['rollout_ids'], data['log_probs'], data['rollout_log_probs'], data['loss_masks'], strict=True):
         mask = torch.as_tensor(mask).bool()
+        if not mask.any():
+            continue
         r = (torch.as_tensor(trainer) - torch.as_tensor(rollout)).double().exp()[mask]
         e = episodes.setdefault(int(rid), {'actions': 0, 'abs_error': 0., 'outside': 0, 'extreme': 0})
         e['actions'] += int(mask.sum())

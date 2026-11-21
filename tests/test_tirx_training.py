@@ -14,7 +14,8 @@ from examples.tirx_agent.core import run_episode
 from examples.tirx_agent.generate import policy_versions, validate_sampling
 from examples.tirx_agent.performance_reward import VERSION, CALIBRATION, group_advantages
 from examples.tirx_agent.test_core import Tokenizer, Environment
-from examples.tirx_agent.training import export_episode, post_process_rewards, UngradedEpisode
+from examples.tirx_agent.training import (MAX_UNGRADED_PER_GROUP, evaluator_ungraded, excluded_episode, export_episode,
+                                          post_process_rewards, UngradedEpisode)
 
 NUM_GPUS = 0
 TASK = 'gemm_bf16_b200_open_nt_128_rc2_v6'
@@ -141,11 +142,84 @@ def test_export_rejects_broken_training_records(damage, match):
 
 def test_incomplete_group_and_second_whitening_are_rejected():
     rows = [row for i in range(19) for row in export_episode(episode(i))]
-    with pytest.raises(ValueError, match='20 complete'): post_process_rewards(ARGS, rows)
+    with pytest.raises(ValueError, match='20 siblings'): post_process_rewards(ARGS, rows)
     with pytest.raises(ValueError, match='whitening'):
         post_process_rewards(SimpleNamespace(n_samples_per_prompt=20, normalize_advantages=True), rows)
     rows.append(deepcopy(rows[0]))
     with pytest.raises(ValueError, match='Duplicate training context'): post_process_rewards(ARGS, rows)
+
+
+def ungraded(index):
+    """An episode the evaluator left without a grade, as generate.py excludes it."""
+    sample = episode(index)
+    sample.status = Sample.Status.ABORTED
+    sample.metadata['tirx_performance_score'] = dict(version=VERSION, task_id=TASK, reward=None,
+                                                     failure_kind='ungraded')
+    sample.metadata['task_id'] = TASK
+    return excluded_episode(sample, 'Acquisition needs evaluator adjudication: ungraded')
+
+
+def test_only_evaluator_ungraded_episodes_are_excludable():
+    sample = episode(0)
+    assert not evaluator_ungraded(sample)
+    sample.metadata['tirx_performance_score']['reward'] = None  # no_incumbent_score's 'ungraded'
+    assert evaluator_ungraded(sample)
+    aborted = episode(1)  # inference abort: no terminal score at all
+    aborted.status = Sample.Status.ABORTED
+    del aborted.metadata['tirx_performance_score']
+    assert not evaluator_ungraded(aborted)
+
+
+def test_ungraded_sibling_is_excluded_and_its_group_normalizes_over_the_rest():
+    graded = [episode(i) for i in range(18)]
+    rows = [row for s in graded for row in export_episode(s)] + [ungraded(18), ungraded(19)]
+    placeholder = rows[-1]
+    # slime's remove_sample placeholder; FAILED, since the fully-async worker requeues ABORTED groups.
+    assert placeholder.remove_sample and placeholder.status == Sample.Status.FAILED
+    assert placeholder.loss_mask == [0] and placeholder.rollout_id == 19
+    assert placeholder.metadata['tirx_excluded']['failure_kind'] == 'ungraded'
+    raw, advantages = post_process_rewards(ARGS, rows)
+    expected = group_advantages([s.metadata['tirx_performance_score'] for s in graded], excluded=2)
+    assert advantages == expected + [0., 0.]
+    assert sum(expected) == pytest.approx(0, abs=1e-9)
+    assert raw[-2:] == [0., 0.]
+    _, reverse = post_process_rewards(ARGS, rows[::-1])
+    assert reverse == pytest.approx(advantages[::-1])
+
+
+def test_excluded_episode_has_no_loss_after_framework_conversion():
+    from slime.data.batch_builder import BatchBuilder
+    rows = [row for i in range(19) for row in export_episode(episode(i))] + [ungraded(19)]
+    rows = [Sample.from_dict(json.loads(json.dumps(row.to_dict()))) for row in rows]
+    args = SimpleNamespace(**vars(ARGS),
+        custom_reward_post_process_path='examples.tirx_agent.training.post_process_rewards',
+        custom_convert_samples_to_train_data_path=None)
+    data = BatchBuilder(args).convert(rows)
+    assert data['loss_masks'][-1] == [0] and data['rollout_mask_sums'][-1] == 0
+    assert data['rewards'][-1] == 0. and data['rollout_ids'][-1] == 19
+    assert data['rewards'][:19] == group_advantages(
+        [episode(i).metadata['tirx_performance_score'] for i in range(19)], excluded=1)
+
+
+def test_too_many_ungraded_siblings_withhold_the_group():
+    assert MAX_UNGRADED_PER_GROUP == 2
+    rows = [row for i in range(17) for row in export_episode(episode(i))] + [ungraded(i) for i in (17, 18, 19)]
+    with pytest.raises(UngradedEpisode, match='3 ungraded siblings'):
+        post_process_rewards(ARGS, rows)
+    # A missing sibling is not an excluded one: the group must still account for all twenty.
+    rows = [row for i in range(18) for row in export_episode(episode(i))] + [ungraded(18)]
+    with pytest.raises(ValueError, match='20 siblings'):
+        post_process_rewards(ARGS, rows)
+
+
+@pytest.mark.parametrize('damage', ['unmasked', 'not_removed', 'graded_twice'])
+def test_excluded_placeholder_must_be_masked_and_alone(damage):
+    rows = [row for i in range(19) for row in export_episode(episode(i))] + [ungraded(19)]
+    if damage == 'unmasked': rows[-1].loss_mask = [1]
+    if damage == 'not_removed': rows[-1].remove_sample = False
+    if damage == 'graded_twice': rows[-1].rollout_id = rows[-1].metadata['tirx_episode_id'] = 0
+    with pytest.raises(ValueError, match='placeholder|both graded and excluded'):
+        post_process_rewards(ARGS, rows)
 
 
 @pytest.mark.parametrize('mutation', ['unknown','policy','score'])
@@ -385,6 +459,24 @@ def test_fresh_batch_of_two_groups_needs_all_forty_episodes():
     assert not admit_batch(data, 40)['failed']
     with pytest.raises(ValueError, match='Require 20 original'):
         admit_batch(data)
+
+
+def test_fresh_batch_guard_skips_excluded_placeholders_up_to_the_limit():
+    import torch
+    from examples.tirx_agent.one_step import admit_batch
+    data = dict(rollout_ids=list(range(40)), num_microbatches=[40],
+        log_probs=[torch.tensor([-.2, -100.]) for _ in range(40)],
+        rollout_log_probs=[torch.tensor([-.2, 0.]) for _ in range(40)],
+        loss_masks=[torch.tensor([1, 0]) for _ in range(40)])
+    for e in (5, 30, 31, 32):  # placeholders: one masked token
+        data['log_probs'][e], data['rollout_log_probs'][e] = torch.tensor([-3.]), torch.tensor([0.])
+        data['loss_masks'][e] = torch.tensor([0])
+    report = admit_batch(data, 40)
+    assert not report['failed'] and report['excluded_episodes'] == [5, 30, 31, 32]
+    assert report['batch_alignment']['actions'] == 36
+    data['loss_masks'][33] = torch.tensor([0, 0])
+    with pytest.raises(ValueError, match='5 excluded episodes, above 2 per group'):
+        admit_batch(data, 40)
 
 
 def test_fresh_batch_replay_guard_masks_observations_and_checks_all_episodes():

@@ -13,7 +13,7 @@ import time
 from .compaction import Checkpoint
 from .core import run_episode
 from .environment import make_environment, sandbox_runtime
-from .training import UngradedEpisode, export_episode
+from .training import UngradedEpisode, evaluator_ungraded, excluded_episode, export_episode
 from .workflow import OBJECTIVE, PHASE_NOTICE
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
@@ -198,5 +198,15 @@ async def generate(args, sample, sampling_params, evaluation=False):
                         max_generated_tokens=config['optimization_tokens'],
                         continuation_observation=initial, **phase_options)
         return export_episode(sample, allow_crossing=crossing)
+    except UngradedEpisode as error:
+        # An inference abort, or an evaluation rollout, still stops the run.
+        if evaluation or not evaluator_ungraded(sample):
+            raise
+        # Not trained on, not resampled: the trace stays for adjudication, and post_process_rewards
+        # withholds the step if too many siblings of this group end the same way.
+        placeholder = excluded_episode(sample, str(error))
+        save(directory / 'excluded.json', placeholder.metadata['tirx_excluded'])
+        print(f'{directory.name}: excluded from training: {error}', flush=True)
+        return [placeholder]
     finally:
         save(directory / 'episode.json', sample.to_dict())
