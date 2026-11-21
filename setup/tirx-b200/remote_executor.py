@@ -112,6 +112,28 @@ class _ReapedSandboxTree:
         return False
 
 
+def _run_reaped(cmd, env, timeout):
+    """Run one sandbox launch; return it, its wall time and the sandbox tree's CPU time.
+
+    RLIMIT_CPU counts system time, which includes direct page reclaim under host memory
+    pressure; report both parts. The wall time ends when the launcher returns. The CPU
+    time is read after the namespace init is reaped: RUSAGE_CHILDREN only counts waited-for
+    descendants, and the sandboxed program's CPU reaches this process through that init
+    (bwrap itself never waits for it), so an earlier read sees almost nothing.
+    """
+    import resource
+    import subprocess
+    import time
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    started = time.monotonic()
+    with _ReapedSandboxTree():
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
+        elapsed = time.monotonic() - started
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return proc, elapsed, {'user':round(after.ru_utime-before.ru_utime, 3),
+                           'system':round(after.ru_stime-before.ru_stime, 3)}
+
+
 def _sandboxed(files, entry, args, *, gpu, large_compile, timeout, artifacts=None):
     """Run one trusted worker in a fresh bwrap as uid 65534 under prlimit.
 
@@ -119,8 +141,6 @@ def _sandboxed(files, entry, args, *, gpu, large_compile, timeout, artifacts=Non
     """
     import os
     import sys
-    import subprocess
-    import resource
     from kcoral.support.sandbox import Sandbox
 
     tvm_python, tvm_lib = _runtime_paths()
@@ -142,20 +162,9 @@ def _sandboxed(files, entry, args, *, gpu, large_compile, timeout, artifacts=Non
         # Inherit only CUDA selection and required loader paths, never credentials.
         env = {k:os.environ[k] for k in ('PATH','LD_LIBRARY_PATH','CUDA_VISIBLE_DEVICES') if k in os.environ}
         env['OMP_NUM_THREADS']='2'; env['OPENBLAS_NUM_THREADS']='2'
-        # CPU time of the reaped sandbox tree. RLIMIT_CPU counts system time, which
-        # includes direct page reclaim under host memory pressure; report both parts.
-        import time
-        before = resource.getrusage(resource.RUSAGE_CHILDREN)
-        started = time.monotonic()
-        with _ReapedSandboxTree():
-            proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
-            # Read before the namespace init is reaped, so both values keep their meaning.
-            elapsed = time.monotonic() - started
-            after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        proc, elapsed, cpu = _run_reaped(cmd, env, timeout)
         return {'exit_code':proc.returncode, 'stdout':proc.stdout, 'stderr':proc.stderr,
-                'worker_cpu_seconds':{'user':round(after.ru_utime-before.ru_utime, 3),
-                                      'system':round(after.ru_stime-before.ru_stime, 3)},
-                'wall_seconds':round(elapsed, 3),
+                'worker_cpu_seconds':cpu, 'wall_seconds':round(elapsed, 3),
                 'trusted_paths':[str(tvm_python),str(tvm_lib)]}, box
     except BaseException:
         box.close()

@@ -356,7 +356,7 @@ class GpuFaultFeedbackTests(unittest.TestCase):
  def test_remote_executor_reports_sandbox_cpu_split(self):
   source=(Path(__file__).resolve().parents[2]/'setup/tirx-b200/remote_executor.py').read_text()
   self.assertIn("resource.getrusage(resource.RUSAGE_CHILDREN)", source)
-  self.assertIn("'worker_cpu_seconds':{'user'", source)
+  self.assertIn("'worker_cpu_seconds':cpu", source)
 
  def test_known_memory_fault_is_feedback_but_unknown_abort_still_raises(self):
   import hashlib, tempfile
@@ -640,6 +640,20 @@ os.waitpid(runner, 0)
 # Like bwrap --unshare-pid: the launcher returns while its forked "init" still lives.
 FAKE_BWRAP = ['import os, time', 'if os.fork() == 0:', '    time.sleep(0.3)', '    os._exit(0)', 'print("ran")']
 
+# remote_executor's own launch helper, run in a fresh process (it becomes a subreaper).
+MEASURE = r"""
+import json, sys, types
+executor = types.ModuleType('remote_executor')
+exec(open(sys.argv[1]).read(), executor.__dict__)
+proc, elapsed, cpu = executor._run_reaped(json.loads(sys.argv[2]), {}, 60)
+print(json.dumps({'exit_code': proc.returncode, 'stdout': proc.stdout, 'elapsed': elapsed, 'cpu': cpu,
+                  'children': sorted(executor._children())}))
+"""
+BURN = 'import time\nend = time.process_time() + 0.6\nwhile time.process_time() < end: pass\n'
+BURNING_BWRAP = ['import os, time', 'if os.fork() == 0:', '    os.close(1); os.close(2)',
+                 '    end = time.process_time() + 0.6',
+                 '    while time.process_time() < end: pass', '    os._exit(0)', 'print("ran")']
+
 class SandboxReapingTests(unittest.TestCase):
  """A judge request must leave no child for kcoral's supervisor, or kcoral retires the worker."""
  def supervise(self,command,reap):
@@ -680,11 +694,35 @@ class SandboxReapingTests(unittest.TestCase):
   self.assertEqual((report['exit_code'],report['stdout']),(0,'ran\n'))
   self.assertEqual((report['runner_children'],report['adopted']),([],[]))
 
- def test_sandbox_launch_reaps_and_keeps_the_timing_reads_inside(self):
-  source=(BASE/'remote_executor.py').read_text()
-  block=source[source.index('with _ReapedSandboxTree():'):source.index("return {'exit_code':proc.returncode")]
-  for line in ('subprocess.run(cmd','elapsed = time.monotonic() - started','after = resource.getrusage'):
-   self.assertIn(line,block)
+ def measure(self,command):
+  import json,subprocess,sys
+  out=subprocess.run([sys.executable,'-c',MEASURE,str(BASE/'remote_executor.py'),json.dumps(command)],
+                     capture_output=True,text=True,timeout=60)
+  self.assertEqual(out.returncode,0,out.stderr)
+  return json.loads(out.stdout)
+
+ def test_sandbox_cpu_includes_the_reaped_namespace_init(self):
+  # The launcher returns at once; its surviving "init" burns the CPU, as the program under
+  # bwrap's init does. Its time counts only once it is reaped; the wall time ends at the launcher.
+  import sys
+  report=self.measure([sys.executable,'-c','\n'.join(BURNING_BWRAP)])
+  self.assertEqual((report['exit_code'],report['stdout']),(0,'ran\n'))
+  self.assertGreaterEqual(report['cpu']['user']+report['cpu']['system'],0.5)
+  self.assertLess(report['elapsed'],0.5)
+  self.assertEqual(report['children'],[])
+
+ def test_real_bwrap_sandbox_cpu_is_reported(self):
+  import shutil,subprocess,sys
+  bwrap=shutil.which('bwrap')
+  if bwrap is None: self.skipTest('bwrap is not installed')
+  prefix=[bwrap,'--unshare-all','--unshare-user','--die-with-parent','--new-session','--cap-drop','ALL',
+          '--disable-userns','--ro-bind','/','/','--proc','/proc','--dev','/dev','--']
+  if subprocess.run(prefix+['/bin/true'],capture_output=True).returncode:
+   self.skipTest('unprivileged bwrap namespaces are unavailable here')
+  report=self.measure(prefix+[sys.executable,'-c',BURN+'print("ran")'])
+  self.assertEqual((report['exit_code'],report['stdout']),(0,'ran\n'))
+  self.assertGreaterEqual(report['cpu']['user']+report['cpu']['system'],0.5)
+  self.assertEqual(report['children'],[])
 
 class LocalBuildJudgeTests(unittest.TestCase):
  """Our build runs the worker's prepare step; the judge program only measures."""

@@ -321,7 +321,10 @@ Gates now accept a full-group replay (9de42eae). PithTrain gate report: `pithtra
 - **Server-side analysis** (the user's kcoral agent): fair lease scheduling by tenant cuts our wait by 24–43%; worker reuse for our wrapper by another ~7%. Lease-free module upload makes our wait worse.
 - **The in-kcoral two-step split** is parked on local branch `ruihang/kcoral-two-step`. Compile was a small part of our hold, and it adds a second lease wait.
 - **Compiling on our side:** with NVIDIA's stub libcuda in the sandbox, our builds are byte-identical to the judge's. Being implemented on `ruihang/kcoral-local-build`; expected hold about 12 s instead of 14–15 s.
-- **Known bug:** `worker_cpu_seconds` (RUSAGE_CHILDREN) is always about 0 under bwrap. Fix later.
+- **Fixed (branch `ruihang/rollout-next`):** `worker_cpu_seconds` (RUSAGE_CHILDREN) was always about 0 under bwrap,
+  because it was read before the bwrap namespace init was reaped. `remote_executor._run_reaped` now reads it after
+  the reap, so it reports the sandbox's real CPU time (a real-bwrap test measures 0.001 s before, >= 0.5 s after).
+  `wall_seconds` and `marks` are unchanged. Values from earlier traces remain about 0.
 
 **PithTrain RL env:** `pithtrain_dir` refreshed to ZeRO-3 branch fedeb70, with tirx-kernels 0.1.3. The previous copy is `~/pith-train/qwen38-dense-zero3-pre-fedeb70`.
 
