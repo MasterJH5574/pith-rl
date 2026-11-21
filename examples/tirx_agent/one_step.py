@@ -2,7 +2,38 @@
 from slime.data.data_source import RolloutDataSource
 
 
-class OneGroupDataSource(RolloutDataSource):
+class BoundedGroupDataSource(RolloutDataSource):
+    """slime's dataset cursor (--prompt-data, epochs, --rollout-shuffle), admitting exactly
+    --num-rollout groups of twenty siblings, one per optimizer step.
+
+    The fully-async worker asks for the next group as soon as one is in flight; past the authorized
+    count it gets none, so no episode starts that no step would train on. The source is read-only,
+    so a failed group cannot be silently replaced or rebuffered. Every row must name the cohort's
+    task identity (generate.TASK_IDS: GEMM v9, attention v6), so no group mixes in v8/v5 tasks.
+    """
+
+    def __init__(self, args):
+        if args.num_rollout < 1 or (args.rollout_batch_size, args.n_samples_per_prompt) != (1, 20):
+            raise ValueError('TIRx training admits groups of twenty siblings of one prompt per rollout')
+        super().__init__(args)
+        if self.dataset is None or not len(self.dataset):
+            raise ValueError('TIRx training requires task prompts')
+        from .generate import TASK_IDS
+        for sample in self.dataset.samples:
+            metadata = sample.metadata or {}
+            if TASK_IDS.get(metadata.get('task')) != metadata.get('task_id'):
+                raise ValueError(f'Task row outside the cohort {sorted(TASK_IDS.values())}: {metadata}')
+
+    def get_samples(self, num_samples):
+        if num_samples < 0:
+            raise ValueError('Cannot request a negative number of prompt groups')
+        remaining = self.args.num_rollout - self.sample_group_index
+        if not num_samples or remaining <= 0:
+            return []
+        return super().get_samples(min(num_samples, remaining))
+
+
+class OneGroupDataSource(BoundedGroupDataSource):
     """Use the framework's persisted cursor, but admit exactly twenty siblings.
 
     The async worker may request another group as soon as the first is consumed.
@@ -13,16 +44,9 @@ class OneGroupDataSource(RolloutDataSource):
     def __init__(self, args):
         if (args.num_rollout, args.rollout_batch_size, args.n_samples_per_prompt) != (1, 1, 20):
             raise ValueError('One-step TIRx requires one rollout with twenty siblings of one prompt')
-        super().__init__(args)
+        RolloutDataSource.__init__(self, args)
         if self.dataset is None or len(self.dataset) != 1:
             raise ValueError('One-step TIRx requires exactly one task prompt')
-
-    def get_samples(self, num_samples):
-        if num_samples < 0:
-            raise ValueError('Cannot request a negative number of prompt groups')
-        if not num_samples or self.sample_group_index >= 1:
-            return []
-        return super().get_samples(1)
 
 
 class NoTrainingDataSource(RolloutDataSource):
@@ -38,7 +62,10 @@ class NoTrainingDataSource(RolloutDataSource):
 
 
 async def probe_updated_policy(args, sample, sampling_params, evaluation=False):
-    """Evaluation-only protocol check after the initial sync and one update sync."""
+    """Evaluation-only protocol check after the initial sync, or after the final update sync.
+
+    The initial sync publishes weight version 1 and every update one more, so after the run's last
+    update the engines must serve version --num-rollout + 1 (2 for the one-step run)."""
     import json
     import math
     import os
@@ -49,9 +76,10 @@ async def probe_updated_policy(args, sample, sampling_params, evaluation=False):
 
     if not evaluation:
         raise ValueError('The weight-sync probe is evaluation-only')
-    expected = str((sample.metadata or {}).get('expected_weight_version', '2'))
-    if expected not in ('1', '2') or (expected == '1' and args.num_rollout != 0):
-        raise ValueError('Initial-sync probe is restricted to zero-update startup validation')
+    expected = str((sample.metadata or {}).get('expected_weight_version', args.num_rollout + 1))
+    if expected != str(args.num_rollout + 1):
+        raise ValueError(f'Probe expects weight version {expected} after {args.num_rollout} updates; '
+                         'the initial-sync probe is restricted to zero-update startup validation')
     tokenizer = GenerateState(args).tokenizer
     ids = tokenizer.apply_chat_template([{'role': 'user', 'content': sample.prompt}],
         tokenize=True, return_dict=False, add_generation_prompt=True, enable_thinking=True)
@@ -296,22 +324,32 @@ def guard_optimizer_step(args, rollout_id, step_id, model, optimizer, opt_param_
     optimizer.step = audited_step
 
 
+def authorize_rollout(args, rollout_id):
+    """The one-step run authorizes rollout zero; the asynchronous run (run_async_pithtrain.sh)
+    rollouts 0 .. --num-rollout - 1, one optimizer update each."""
+    if not 0 <= rollout_id < args.num_rollout:
+        raise ValueError(f'Rollout {rollout_id} is outside the {args.num_rollout} authorized updates')
+
+
 def guard_frozen_batch_pithtrain(args, rollout_id, data):
     """PithTrain counterpart of guard_frozen_batch, run by the PithTrain actor before training.
 
     data holds this data-parallel rank's share of the twenty siblings, with log_probs the
     trainer's no-grad replay of them. The shares are gathered over the training ranks, every rank
-    checks the whole group, and the update is withheld everywhere unless all twenty pass.
+    checks the whole group, and the update is withheld everywhere unless all twenty pass. The
+    asynchronous run applies the same check to every rollout's group, written under
+    steps/rollout-<id>/ (async_steps.step_output).
     """
     import json
     import os
-    from pathlib import Path
     import torch
     import torch.distributed as dist
     from pithtrain.contexts import distributed
+    from .async_steps import step_output
 
-    if rollout_id != 0 or distributed.pp_size != 1:
-        raise ValueError('One-step guard expects rollout zero and PP=1')
+    authorize_rollout(args, rollout_id)
+    if distributed.pp_size != 1:
+        raise ValueError('The PithTrain guard expects PP=1')
     require_rollout_correction(args)
     keys = ('rollout_ids', 'log_probs', 'rollout_log_probs', 'loss_masks')
     local = {key: [torch.as_tensor(x).detach().cpu() if key != 'rollout_ids' else int(x) for x in data[key]]
@@ -330,28 +368,52 @@ def guard_frozen_batch_pithtrain(args, rollout_id, data):
     device = 'cuda' if dist.get_backend() == 'nccl' else 'cpu'
     bad = torch.tensor(int(report['failed']), device=device, dtype=torch.int64)
     dist.all_reduce(bad)  # every rank reaches this, so a defect on one cannot strand the others
-    report.update(status='passed' if bad.item() == 0 else 'failed',
-        scope='fresh frozen twenty-sibling batch before any update (PithTrain replay)')
-    path = Path(os.environ['TIRX_RL_OUTPUT']) / f'fresh-replay-rank-{dist.get_rank()}.json'
-    path.write_text(json.dumps(report, indent=2))
+    report.update(status='passed' if bad.item() == 0 else 'failed', rollout_id=rollout_id,
+        scope='fresh twenty-sibling batch before its update (PithTrain replay)')
+    directory = step_output(os.environ['TIRX_RL_OUTPUT'], args.num_rollout, rollout_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f'fresh-replay-rank-{dist.get_rank()}.json').write_text(json.dumps(report, indent=2))
     if bad.item():
         raise ValueError('Fresh cohort probabilities do not align; optimizer withheld')
 
 
+def prune_checkpoints(args, rollout_id):
+    """Before the save that follows this rollout's update, delete the earlier checkpoints under
+    --save: a node's /tmp holds one 27B checkpoint (about 300 GB of about 540 GB free), not two.
+    Every step below the coming one is removed, complete or not, but never anything under --load."""
+    import shutil
+    from pathlib import Path
+    from slime.utils.misc import should_run_periodic_action
+
+    if not args.save or not should_run_periodic_action(rollout_id, args.save_interval, None, args.num_rollout):
+        return []
+    root = Path(args.save, 'torch-dcp')
+    load = Path(args.load).resolve() if getattr(args, 'load', None) else None
+    removed = []
+    for step in sorted(root.glob('[0-9]' * 8)):
+        if int(step.name) > rollout_id or (load is not None and step.resolve().is_relative_to(load)):
+            continue
+        shutil.rmtree(step)
+        removed.append(step.name)
+    return removed
+
+
 def guard_optimizer_step_pithtrain(args, rollout_id, step_id, gradient_norm, optimizers):
     """PithTrain counterpart of guard_optimizer_step, run after clipping and before any optimizer
-    step: exactly one authorized update, a passed fresh replay, a finite gradient norm, and a
-    record of the optimizer's actual completion, in the files one_step_driver.py checks for the
-    Megatron arm. Later calls fail on the exclusive markers."""
+    step: exactly one update per authorized rollout, a passed fresh replay, a finite gradient norm,
+    and a record of the optimizer's actual completion, in the files one_step_driver.py checks.
+    Later calls within the rollout fail on the exclusive markers. In a multi-step run, rank 0 then
+    deletes the previous checkpoint if this rollout saves (prune_checkpoints)."""
     import json
     import math
     import os
-    from pathlib import Path
     import torch.distributed as dist
+    from .async_steps import step_output
 
-    if rollout_id != 0 or step_id != 0:
-        raise ValueError('Only the first optimizer step is authorized')
-    output = Path(os.environ['TIRX_RL_OUTPUT'])
+    authorize_rollout(args, rollout_id)
+    if step_id != 0:
+        raise ValueError('Only one optimizer step per rollout is authorized')
+    output = step_output(os.environ['TIRX_RL_OUTPUT'], args.num_rollout, rollout_id)
     rank = dist.get_rank()
     replay = json.loads((output / f'fresh-replay-rank-{rank}.json').read_text())
     if replay['status'] != 'passed':
@@ -363,9 +425,10 @@ def guard_optimizer_step_pithtrain(args, rollout_id, step_id, gradient_norm, opt
     if not math.isfinite(norm):
         raise ValueError('Non-finite gradient norm; optimizer withheld')
     if len(optimizers) != 1:
-        raise ValueError('The one-step run is authorized for exactly one optimizer')
+        raise ValueError('The TIRx run is authorized for exactly one optimizer')
     (optimizer,) = optimizers
-    original_step = optimizer.step
+    # Wrap the optimizer's own step, not the previous rollout's wrapper.
+    original_step = optimizer.__dict__.setdefault('_tirx_unaudited_step', optimizer.step)
 
     def audited_step(*step_args, **step_kwargs):
         with (output / f'optimizer-call-rank-{rank}.json').open('x') as stream:
@@ -374,6 +437,11 @@ def guard_optimizer_step_pithtrain(args, rollout_id, step_id, gradient_norm, opt
         try:
             result = original_step(*step_args, **step_kwargs)
             record['status'] = 'completed'
+            if rank == 0 and args.num_rollout > 1:
+                try:
+                    record['pruned_checkpoints'] = prune_checkpoints(args, rollout_id)
+                except Exception as error:  # the update stands; the save then fails on space
+                    record['prune_error'] = repr(error)
             return result
         except BaseException as error:
             record['error'] = repr(error)

@@ -157,6 +157,74 @@ def test_one_bad_sibling_withholds_every_advantage(mutation):
     with pytest.raises((ValueError, UngradedEpisode)): post_process_rewards(ARGS, rows)
 
 
+ASYNC_ARGS = SimpleNamespace(n_samples_per_prompt=20, normalize_advantages=False, flush_cache_interval=0)
+
+
+def crossed(index=0):
+    """A compacted episode whose last context continued under the next policy after an in-place sync."""
+    sample = compacted(index)
+    for context in sample.metadata['tirx_closed_segments']:
+        context['weight_versions'] = ['1']
+    sample.weight_versions = ['1', '2']
+    sample.metadata['tirx_policy_versions'] = ['1', '2']
+    return sample
+
+
+def test_async_episode_may_span_consecutive_policies():
+    with pytest.raises(ValueError, match='exactly one'):
+        export_episode(crossed())
+    rows = export_episode(crossed(), allow_crossing=True)
+    assert [row.weight_versions for row in rows] == [['1'], ['1'], ['1', '2']]
+    assert all(row.metadata['tirx_policy_versions'] == ['1', '2'] for row in rows)
+    foreign = crossed()
+    foreign.metadata['tirx_closed_segments'][0]['weight_versions'] = ['3']
+    with pytest.raises(ValueError, match='provenance'):
+        export_episode(foreign, allow_crossing=True)
+
+
+def test_async_group_normalizes_siblings_of_different_policies():
+    episodes = [crossed(0)] + [episode(i) for i in range(1, 20)]
+    rows = [row for s in episodes for row in export_episode(s, allow_crossing=True)]
+    with pytest.raises(ValueError, match='single frozen policy'):
+        post_process_rewards(ARGS, rows)
+    expected = group_advantages([s.metadata['tirx_performance_score'] for s in episodes])
+    assert post_process_rewards(ASYNC_ARGS, rows)[1] == [expected[0]] * 3 + expected[1:]
+
+
+def test_async_source_admits_the_authorized_groups_of_cohort_tasks(monkeypatch):
+    from slime.data.data_source import RolloutDataSource
+    from examples.tirx_agent.generate import TASK_IDS
+    from examples.tirx_agent.one_step import BoundedGroupDataSource
+
+    rows = [Sample(prompt=task, metadata={'task': task, 'task_id': TASK_IDS[task]}) for task in ('gemm', 'attention')]
+
+    class Dataset:
+        samples = rows
+        def __len__(self): return len(self.samples)
+
+    def init(source, args):
+        source.args = args
+        source.dataset = Dataset()
+        source.consumers = {}
+        source._restored_consumers = {}
+        source.epoch_id = source.sample_group_index = source.sample_index = source.sample_offset = 0
+        source.metadata = {}
+
+    monkeypatch.setattr(RolloutDataSource, '__init__', init)
+    args = SimpleNamespace(num_rollout=3, rollout_batch_size=1, n_samples_per_prompt=20, rollout_shuffle=False)
+    source = BoundedGroupDataSource(args)
+    groups = [group for _ in range(5) for group in source.get_samples(1)]
+    assert [g[0].prompt for g in groups] == ['gemm', 'attention', 'gemm']  # the next epoch wraps
+    assert [g[0].group_index for g in groups] == [0, 1, 2]
+    assert [s.index for g in groups for s in g] == list(range(60))
+    assert source.get_samples(1) == []
+    with pytest.raises(RuntimeError, match='read-only'):
+        source.add_samples([groups[0]])
+    rows[1] = Sample(prompt='old', metadata={'task': 'gemm', 'task_id': 'gemm_bf16_b200_open_nt_128_stable_harness_v8'})
+    with pytest.raises(ValueError, match='outside the cohort'):
+        BoundedGroupDataSource(args)
+
+
 def test_real_sample_tool_masks_and_continuation():
     async def run():
         tokenizer, env = Tokenizer(), Environment()

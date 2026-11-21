@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Inside the container (megatron_env.sh), for cluster_one_step_pithtrain.sh.
 #   head <venv> <ip> <port> <ray temp>: start the Ray head with eight GPUs, wait until the worker
-#     adds eight more, run the PithTrain driver, then stop Ray; exits with the driver's status.
+#     adds eight more, run the PithTrain driver (TIRX_RUN_SCRIPT, default run_one_step_pithtrain.sh),
+#     then stop Ray; exits with the driver's status.
 #   worker <venv> <address> <ray temp>: join the head with eight GPUs until the head's port stops
 #     answering (the driver finished and Ray stopped, or node 0 failed).
 # <ray temp> is the step's node-local directory, at the same path on both nodes.
@@ -29,7 +30,7 @@ PY
       sleep 10
     done
     if [[ $ready != 1 ]]; then echo "Ray worker did not join with eight GPUs" >&2; ray stop --force; exit 1; fi
-    bash setup/tirx-b200/rl/run_one_step_pithtrain.sh
+    bash "setup/tirx-b200/rl/${TIRX_RUN_SCRIPT:-run_one_step_pithtrain.sh}"
     rc=$?
     ray stop --force
     exit $rc;;

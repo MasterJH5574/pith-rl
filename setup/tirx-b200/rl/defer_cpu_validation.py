@@ -54,6 +54,32 @@ def gpu_blocking_steps(step_text, verified_holders, node=None, *, capacity=None,
     return blockers
 
 
+def pithtrain_command(mode, allocation, nodes, context_result, pithtrain_load, steps=None,
+                      save_every=None, prompt_data=None):
+    """The two-node srun of the PithTrain one-step, or of the asynchronous run of `steps` updates."""
+    if mode == 'async-pithtrain':
+        script, name = 'cluster_async_pithtrain.sh', 'tirx-async-pithtrain'
+        # The one-step's 8 h covered one group; allow about 4 h more per further group.
+        minutes = 480 + 240 * (steps - 1)
+        environment = f'TIRX_ASYNC_STEPS={steps} '
+        if save_every is not None:
+            environment += f'TIRX_SAVE_EVERY={save_every} '
+        if prompt_data is not None:
+            environment += f'TIRX_PROMPT_DATA={shlex.quote(prompt_data)} '
+    else:
+        script, name, minutes, environment = 'cluster_one_step_pithtrain.sh', 'tirx-one-step-pithtrain', 480, ''
+    return (
+        environment + f'env -u SLURM_OVERLAP srun --jobid={allocation} --partition=lowprio --exact '
+        # A failed head task ends the worker's too, which would otherwise wait on it.
+        '--nodes=2 --nodelist=' + shlex.quote(nodes) + ' --ntasks-per-node=1 --kill-on-bad-exit=1 '
+        # Per node 32 CPUs / 1,200 GB: the trainer node keeps 96 CPUs and 412 GB for the
+        # sandbox steps (4 CPUs, 16 GB each), about 24 at once.
+        f'--cpus-per-task=32 --cpu-bind=cores --gres=gpu:8 --mem=1200G --time={minutes}:00 '
+        f'--job-name=pith-rl/{name} '
+        f'bash pith-rl/tirx-rl-pithtrain/setup/tirx-b200/rl/{script} '
+        + shlex.quote(context_result) + ' ' + shlex.quote(pithtrain_load))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--array', type=int, choices=(2394207, 3006977), default=3006977,
@@ -61,7 +87,7 @@ def main():
     parser.add_argument('--queue-name', choices=('contexts',),
                         help='Track replay of an existing capture in its original contexts queue')
     parser.add_argument('--expected-allocation', help='Stop if this inspected allocation is replaced')
-    parser.add_argument('--mode', choices=('cpu', 'megatron', 'sglang', 'replay', 'contexts', 'contexts-replay', 'sglang-replay', 'sglang-prefix', 'sglang-decode', 'optimizer', 'startup', 'one-step', 'one-step-pithtrain'), default='cpu')
+    parser.add_argument('--mode', choices=('cpu', 'megatron', 'sglang', 'replay', 'contexts', 'contexts-replay', 'sglang-replay', 'sglang-prefix', 'sglang-decode', 'optimizer', 'startup', 'one-step', 'one-step-pithtrain', 'async-pithtrain'), default='cpu')
     parser.add_argument('--generation', help='Cluster generation.json path for frozen replay')
     parser.add_argument('--judge-preflight-status', help='CPU-only judge preflight exit-status.txt required before GPU reservation')
     parser.add_argument('--context-result', help='Passed cluster broad-replay result.json for the one-step run')
@@ -75,6 +101,11 @@ def main():
     parser.add_argument('--node', help='Restrict the request and reservation check to one allocated node')
     parser.add_argument('--nodes', help='one-step-pithtrain: the two allocated nodes, trainer first, comma-separated')
     parser.add_argument('--pithtrain-load', help='one-step-pithtrain: the step-0 DCP root (holding torch-dcp/)')
+    parser.add_argument('--steps', type=int, help='async-pithtrain: rollout groups and optimizer updates')
+    parser.add_argument('--save-every', type=int, help='async-pithtrain: also save after every K-th update '
+                        '(default: only after the last; one checkpoint is kept)')
+    parser.add_argument('--prompt-data', help='async-pithtrain: task rows, relative to the cluster checkout '
+                        '(default setup/tirx-b200/rl/gemm.jsonl; tasks.jsonl alternates GEMM and attention)')
     parser.add_argument('--verified-holder-step', action='append', default=[],
                         help='Exact step ID independently verified to run only the allocation heartbeat')
     args = parser.parse_args()
@@ -91,12 +122,19 @@ def main():
         parser.error('Diagnostic turn budget requires contexts and at least four turns')
     if mode == 'replay' and not args.generation:
         parser.error('--generation is required for replay')
-    if args.judge_preflight_status and mode not in ('one-step', 'one-step-pithtrain'):
+    pithtrain = mode in ('one-step-pithtrain', 'async-pithtrain')
+    if args.judge_preflight_status and mode not in ('one-step', 'one-step-pithtrain', 'async-pithtrain'):
         parser.error('--judge-preflight-status requires one-step')
-    if mode in ('one-step', 'one-step-pithtrain') and not args.context_result:
+    if mode in ('one-step', 'one-step-pithtrain', 'async-pithtrain') and not args.context_result:
         parser.error('--context-result is required for one-step')
-    if mode == 'one-step-pithtrain' and (not args.pithtrain_load or not args.nodes or len(args.nodes.split(',')) != 2):
-        parser.error('one-step-pithtrain requires --pithtrain-load and --nodes trainer,engines')
+    if pithtrain and (not args.pithtrain_load or not args.nodes or len(args.nodes.split(',')) != 2):
+        parser.error(f'{mode} requires --pithtrain-load and --nodes trainer,engines')
+    if (args.steps, args.save_every, args.prompt_data) != (None, None, None) and mode != 'async-pithtrain':
+        parser.error('--steps, --save-every and --prompt-data require async-pithtrain')
+    if mode == 'async-pithtrain' and (args.steps is None or args.steps < 1):
+        parser.error('async-pithtrain requires --steps N >= 1')
+    if args.save_every is not None and not 1 <= args.save_every <= args.steps:
+        parser.error('--save-every must lie between 1 and --steps')
     if mode in ('contexts-replay', 'sglang-replay', 'sglang-prefix', 'sglang-decode') and not args.context_input:
         parser.error('--context-input is required for context replay modes')
     if args.allow_spare_gpus and not args.node:
@@ -180,7 +218,7 @@ def main():
                             continue
                         if expanded.returncode == 0 and expanded.stdout.split():
                             node_lists[hosts] = expanded.stdout.split()
-                if mode == 'one-step-pithtrain':
+                if pithtrain:
                     # Both nodes must have all eight GPUs free of every step but the verified holder.
                     blockers = {}
                     for node in args.nodes.split(','):
@@ -234,17 +272,9 @@ def main():
                     f'--job-name=pith-rl/tirx-{mode} '
                     'bash pith-rl/tirx-rl-integration/setup/tirx-b200/rl/cluster_one_step.sh '
                     + ('--startup-only' if mode == 'startup' else '--optimizer-only' if mode == 'optimizer' else shlex.quote(args.context_result)))
-            if mode == 'one-step-pithtrain':
-                command = (
-                    f'env -u SLURM_OVERLAP srun --jobid={allocation} --partition=lowprio --exact '
-                    # A failed head task ends the worker's too, which would otherwise wait on it.
-                    '--nodes=2 --nodelist=' + shlex.quote(args.nodes) + ' --ntasks-per-node=1 --kill-on-bad-exit=1 '
-                    # Per node 32 CPUs / 1,200 GB: the trainer node keeps 96 CPUs and 412 GB for the
-                    # sandbox steps (4 CPUs, 16 GB each), about 24 at once.
-                    '--cpus-per-task=32 --cpu-bind=cores --gres=gpu:8 --mem=1200G --time=480:00 '
-                    '--job-name=pith-rl/tirx-one-step-pithtrain '
-                    'bash pith-rl/tirx-rl-pithtrain/setup/tirx-b200/rl/cluster_one_step_pithtrain.sh '
-                    + shlex.quote(args.context_result) + ' ' + shlex.quote(args.pithtrain_load))
+            if pithtrain:
+                command = pithtrain_command(mode, allocation, args.nodes, args.context_result,
+                    args.pithtrain_load, args.steps, args.save_every, args.prompt_data)
             if args.node:
                 command = command.replace('--nodes=1 ', '--nodes=1 --nodelist=' + shlex.quote(args.node) + ' ', 1)
             if args.initial_recovery:
