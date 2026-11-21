@@ -69,7 +69,7 @@ class RoutingReplay:
         Fill the store for one optimizer step, packing routes in the order data.py packs tokens.
 
         SGLang records a route for every token except the last one of each sample, so one padding
-        row is appended per sample, and more for the padding document of an FP8 micro-batch. No
+        row is appended per sample, and more for the padding document of a micro-batch. No
         loss term reads those positions, but the gate still routes them, so the padding holds valid
         expert indices.
         """
