@@ -325,6 +325,12 @@ Gates now accept a full-group replay (9de42eae). PithTrain gate report: `pithtra
   because it was read before the bwrap namespace init was reaped. `remote_executor._run_reaped` now reads it after
   the reap, so it reports the sandbox's real CPU time (a real-bwrap test measures 0.001 s before, >= 0.5 s after).
   `wall_seconds` and `marks` are unchanged. Values from earlier traces remain about 0.
+- **Final-recheck reuse (branch `ruihang/rollout-next`):** when the optimization phase ends on the same bytes
+  as an earlier complete, valid triple in the episode (same task ID and calibration), `final_evaluation` reuses
+  that triple: no new kcoral requests, the same score, and `performance_score.rechecks_reused_from`
+  {phase, termination, candidate_id, requests}. Any other case sends three fresh requests as before. Saves the
+  ~42% of judge time spent re-measuring unchanged incumbents. `rollout_timeline.py` reports `reused_rechecks`
+  apart from `judge_calls`.
 
 **PithTrain RL env:** `pithtrain_dir` refreshed to ZeRO-3 branch fedeb70, with tirx-kernels 0.1.3. The previous copy is `~/pith-train/qwen38-dense-zero3-pre-fedeb70`.
 
