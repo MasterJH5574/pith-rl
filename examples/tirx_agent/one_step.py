@@ -170,13 +170,23 @@ def frozen_batch_report(data, episodes=20):
 # sequence veto below 1e-4), as verl, miles and IcePop do. The guard keeps only this batch-level
 # health check, which fails closed: these frameworks log it, we withhold the update. It never masks
 # tokens and never voids a group for rare extreme tokens; the correction handles those in the loss.
+#
+# Only the whole-batch thresholds gate the optimizer. The per-episode ones are recorded as warnings
+# (per_episode_warnings): one episode's mean |r-1| sits close to the batch's own, so a 20-episode
+# batch puts its largest episode near any fixed per-episode cap. Over 180 episodes of the async
+# run, per-episode mean |r-1| had median 0.0175, p90 0.0188 and max 0.0202 (on-policy step 1 had
+# max 0.0183); one episode at 0.0202 stopped the run while the batch had outside fraction 0.0041
+# and extreme fraction 4.7e-5. An episode that is broadly off still moves the batch fractions.
 ALIGNMENT_POLICY = {
-    "mean_absolute_ratio_error_max": 0.02,          # per episode
-    "outside_20_percent_fraction_max": 0.01,        # per episode
-    "group_outside_20_percent_fraction_max": 0.005, # whole group
+    "mean_absolute_ratio_error_max": 0.02,          # per episode, warning only
+    "outside_20_percent_fraction_max": 0.01,        # per episode, warning only
+    "group_outside_20_percent_fraction_max": 0.005, # whole batch, gates
     "extreme_band": [0.5, 2.0],
-    "group_extreme_fraction_max": 1e-3,             # whole group, outside extreme_band
+    "group_extreme_fraction_max": 1e-3,             # whole batch, outside extreme_band, gates
 }
+# Recorded with every verdict. v1 also gated on the per-episode thresholds, so a v1 verdict that
+# admitted would admit under v2 too (probability_alignment._check_batch_alignment accepts both).
+ALIGNMENT_POLICY_VERSION = 'alignment-batch-gate-v2'
 ROLLOUT_CORRECTION_ARGS = {
     "use_tis": True,
     "custom_tis_function_path": "examples.train_infer_mismatch_helper.mis.compute_mis_weights_with_cp",
@@ -194,7 +204,8 @@ def require_rollout_correction(args):
 
 
 def batch_alignment_decision(data):
-    """The batch-level admission verdict under ALIGNMENT_POLICY over all action tokens."""
+    """The batch-level admission verdict under ALIGNMENT_POLICY over all action tokens: failures
+    (whole-batch thresholds) withhold the update; per_episode_warnings are recorded only."""
     import torch
 
     policy = ALIGNMENT_POLICY
@@ -208,13 +219,13 @@ def batch_alignment_decision(data):
         e['abs_error'] += float((r - 1).abs().nan_to_num(posinf=1e6).sum())
         e['outside'] += int(((~torch.isfinite(r)) | (r < .8) | (r > 1.2)).sum())
         e['extreme'] += int(((~torch.isfinite(r)) | (r < low) | (r > high)).sum())
-    failures, summary = [], []
+    failures, warnings, summary = [], [], []
     for rid, e in sorted(episodes.items()):
         mean, outside = e['abs_error'] / e['actions'], e['outside'] / e['actions']
         if mean > policy["mean_absolute_ratio_error_max"]:
-            failures.append(f'episode {rid}: mean_absolute_ratio_error {mean:.4f}')
+            warnings.append(f'episode {rid}: mean_absolute_ratio_error {mean:.4f}')
         if outside > policy["outside_20_percent_fraction_max"]:
-            failures.append(f'episode {rid}: outside_fraction {outside:.4f}')
+            warnings.append(f'episode {rid}: outside_fraction {outside:.4f}')
         summary.append({'episode': rid, 'actions': e['actions'], 'mean_absolute_ratio_error': mean,
                         'outside_20_percent_fraction': outside, 'extreme_tokens': e['extreme']})
     actions = sum(e['actions'] for e in episodes.values())
@@ -225,8 +236,9 @@ def batch_alignment_decision(data):
         failures.append(f'group outside_fraction {group_outside:.5f}')
     if group_extreme > policy["group_extreme_fraction_max"]:
         failures.append(f'group extreme_fraction {group_extreme:.6f}')
-    return {'policy': {**policy, 'extreme_band': list(policy['extreme_band'])},
+    return {'policy': {**policy, 'extreme_band': list(policy['extreme_band']), 'version': ALIGNMENT_POLICY_VERSION},
             'status': 'within_budget' if not failures else 'outside_budget', 'failures': failures,
+            'per_episode_warnings': warnings,
             'actions': actions, 'group_outside_20_percent_fraction': group_outside,
             'group_extreme_fraction': group_extreme, 'extreme_tokens': extreme_tokens,
             'episodes': summary}
@@ -340,7 +352,7 @@ def guard_frozen_batch_pithtrain(args, rollout_id, data):
 
     data holds this data-parallel rank's share of the twenty siblings, with log_probs the
     trainer's no-grad replay of them. The shares are gathered over the training ranks, every rank
-    checks the whole group, and the update is withheld everywhere unless all twenty pass. The
+    checks the whole group, and the update is withheld everywhere unless the batch verdict admits. The
     asynchronous run applies the same check to every rollout's batch, written under
     steps/rollout-<id>/ (async_steps.step_output): with two groups in flight that batch is both
     groups, 40 episodes, and the group-level thresholds of ALIGNMENT_POLICY apply to the whole
