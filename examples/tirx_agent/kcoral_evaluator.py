@@ -3,8 +3,10 @@
 Each evaluation first runs the trusted worker's ``prepare`` step on our CPUs, in a
 fresh sandbox laid out as the judge's (judge_build.py). A verdict from it (source
 contract, compile error) is the evaluation's answer with no judge request. Otherwise
-one kcoral program uploads the exported libraries as files, then the module, and one
-GPU run of ``measure_isolated`` loads, tests and times them in a fresh bwrap.
+one kcoral program uploads the exported libraries as files, then the module, and measures
+them in a fresh bwrap: a cpu_only run of ``prepare_measure`` verifies them and starts the
+sandbox, whose launcher imports the runtime without the GPU lease, and a GPU run of
+``measure_prepared`` loads, tests and times them.
 """
 import asyncio
 from contextlib import contextmanager
@@ -51,6 +53,13 @@ WORKER_KILL_RETRIES = 2
 KCORAL_MAX_IN_FLIGHT = 6
 # The judge server takes GPU-lease turns by client (--lease-policy fair); name ours.
 KCORAL_HEADERS = {'X-KCoral-Client': 'tirx-rl'}
+
+
+# The judge measures in two runs of one request: prepare_measure (cpu_only: verify the uploads,
+# start the sandbox and import) and measure_prepared (holds the GPU lease: test and time).
+# False restores the single GPU run of measure_isolated, with the same sandbox and result.
+SPLIT_MEASURE = True
+LAUNCHER = 'measure_launcher.py'
 
 
 # generate()'s busy-retry loop publishes its retry count here; asyncio.to_thread copies the
@@ -263,10 +272,12 @@ class KcoralEvaluator:
         self.count = 0
         self.lock = asyncio.Lock()
         self.wrapper = (BASE/'remote_executor.py').read_text()
+        # Runs the worker's measure step on the judge in the split measure; not part of our build.
+        self.launcher = (BASE/LAUNCHER).read_text()
         self.task_id, self.worker, self.reference_name, self.files = trusted_files(task, size)
         trusted = self.directory/'trusted'
         trusted.mkdir()
-        for name, source in {**self.files, 'remote_executor.py':self.wrapper}.items():
+        for name, source in {**self.files, 'remote_executor.py':self.wrapper, LAUNCHER:self.launcher}.items():
             (trusted/name).write_text(source)
         self.hashes={k:hashlib.sha256(v.encode()).hexdigest() for k,v in self.files.items()}
         (trusted/'sha256.json').write_text(json.dumps(self.hashes,indent=2))
@@ -378,14 +389,22 @@ class KcoralEvaluator:
         return await asyncio.to_thread(self._measure, source, stem, files, build, prepare_step, large_compile)
 
     def _measure(self, source, stem, files, build, prepare_step, large_compile):
-        # File uploads release the GPU lease; the module upload takes it, so the request waits
-        # once in kcoral's FIFO and then holds the lease only to load, test and time.
+        # File uploads release the GPU lease and the module upload takes it. In the split measure
+        # the cpu_only prepare run releases it again while the sandbox starts and imports, and the
+        # measure run takes it back to load, test and time, so the lease is held for GPU work.
+        split = SPLIT_MEASURE
+        judge_files = {**files, LAUNCHER: self.launcher} if split else files
+        manifest = {'artifact_sha256':build['artifact_sha256'],'large_compile':large_compile}
         p=Program()
         for name, data in sorted(build['artifacts'].items()):
             p.upload_file(blob=data, path='prepared/'+name)
         m=p.upload(kind='module', source=self.wrapper)
-        f=p.get_function(module=m,name='measure_isolated')
-        r=p.run(fn=f,args=[files,self.worker,{'artifact_sha256':build['artifact_sha256'],'large_compile':large_compile}])
+        if split:
+            prepare=p.get_function(module=m,name='prepare_measure',cpu_only=True)
+            measure=p.get_function(module=m,name='measure_prepared')
+            r=p.run(fn=measure,args=[p.run(fn=prepare,args=[judge_files,self.worker,manifest])])
+        else:
+            r=p.run(fn=p.get_function(module=m,name='measure_isolated'),args=[judge_files,self.worker,manifest])
         p.return_(key='evaluation',value=r)
         (stem.with_suffix('.request.json')).write_text(json.dumps(p.instructions,indent=2))
         # Wall-clock (epoch) client timestamps; the slot wait is otherwise invisible in traces.
@@ -403,7 +422,7 @@ class KcoralEvaluator:
         stem.with_suffix('.stdout').write_text(envelope['stdout'])
         stem.with_suffix('.stderr').write_text(envelope['stderr'])
         expected_hashes={**self.hashes,'kernel.py':hashlib.sha256(source.encode()).hexdigest()}
-        if envelope.get('source_hashes') != expected_hashes:
+        if envelope.get('source_hashes') != {k:hashlib.sha256(v.encode()).hexdigest() for k,v in judge_files.items()}:
             raise EvaluationInfrastructureError('Uploaded evaluator/source identity mismatch')
         if envelope.get('artifact_sha256') != build['artifact_sha256']:
             raise EvaluationInfrastructureError('Judge measured different libraries than we built')
