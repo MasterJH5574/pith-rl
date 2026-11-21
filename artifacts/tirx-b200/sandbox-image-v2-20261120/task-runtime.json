@@ -1,0 +1,21 @@
+{
+  "runtime_id": "stable010-enroot-338becb1a956",
+  "images": {
+    "gemm": "sha256:338becb1a95642e737d694634c6c9622292cf30a9c354821042dc95421c92f30",
+    "attention": "sha256:338becb1a95642e737d694634c6c9622292cf30a9c354821042dc95421c92f30"
+  },
+  "image_format": "enroot-squashfs",
+  "compiler": "0.1.0",
+  "ffi": "0.1.16",
+  "harness_commit": "bf7b0e0c0336df39845e313c0824761c327daf91",
+  "image_path": "/tmp/pith-rl-sandbox-candidates-4688-3185709/tirx-338becb1a95642e737d694634c6c9622292cf30a9c354821042dc95421c92f30.sqsh",
+  "versions": {
+    "torch": "2.15.0+cpu",
+    "apache-tvm-tirx": "0.1.0",
+    "apache-tvm-ffi": "0.1.16",
+    "tirx-harness": "0.1.3",
+    "tirx-kernels": "0.1.3",
+    "kcoral": "0.1.2"
+  },
+  "note": "Reconstructed CPU runtime; original Docker cohorts remain unchanged."
+}

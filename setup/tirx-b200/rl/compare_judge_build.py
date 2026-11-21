@@ -22,8 +22,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from compare_judge_split import cases
 from examples.tirx_agent.environment import sandbox_runtime
 from examples.tirx_agent.judge_build import build_judge_artifacts, describe
-from examples.tirx_agent.kcoral_evaluator import (BASE, check_judge, default_image, kcoral_slot,
-                                                   trusted_files)
+from examples.tirx_agent.kcoral_evaluator import (BASE, KCORAL_HEADERS, check_judge, default_image,
+                                                   kcoral_slot, trusted_files)
 from kcoral.client import Client, Program
 
 
@@ -32,7 +32,7 @@ def judge_build(url, files, entry):
     m = p.upload(kind='module', source=(BASE / 'remote_executor.py').read_text())
     f = p.get_function(module=m, name='prepare_isolated', cpu_only=True)
     p.return_(key='build', value=p.run(fn=f, args=[files, entry, False]))
-    with kcoral_slot(), Client(url) as client:
+    with kcoral_slot(), Client(url, headers=KCORAL_HEADERS) as client:
         health = check_judge(client)
         result = client.execute(p, timeout_seconds=600, output_limit_bytes=2000000)
     if result.status != 'COMPLETED':

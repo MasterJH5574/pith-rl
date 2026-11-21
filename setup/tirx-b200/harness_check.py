@@ -153,24 +153,133 @@ def check(path, mode):
         return {**result, **diagnostic(result)}
 
 
-if __name__ == '__main__':
+# A kernel whose threads all write every output can make the checkers return hundreds of thousands
+# of findings (and other huge lists or strings); serializing them exhausted the gate's memory and its
+# output limit. Results are bounded by construction before anything is serialized. The verdict and
+# the other identity/status fields are never altered.
+LIST_KEPT = 50
+STRING_KEPT = 4096
+KEYS_KEPT = 200
+FALLBACK_FINDINGS = 5
+PROTECTED = ('verdict', 'ok', 'failure_kind', 'status', 'stage', 'source_sha256', 'tool')
+
+
+def _string(text, keep):
+    if len(text) <= keep:
+        return text
+    head = keep // 3
+    return (f'{text[:head]}\n... [{len(text) - keep} characters truncated] ...\n'
+            f'{text[len(text) - (keep - head):]}')
+
+
+def _bound(value, keep=STRING_KEPT, items=LIST_KEPT, depth=0):
+    if isinstance(value, str):
+        return _string(value, keep)
+    if depth > 16:
+        return '[nested value truncated]'
+    if isinstance(value, (list, tuple)):
+        return [_bound(v, keep, items, depth + 1) for v in value[:items]]
+    if isinstance(value, dict):
+        # Short status fields are copied verbatim (a verdict is never altered); anything else is bounded.
+        out = {k: value[k] for k in PROTECTED if k in value and (
+            value[k] is None or isinstance(value[k], (bool, int, float))
+            or (isinstance(value[k], str) and len(value[k]) <= 1024))}
+        for index, (key, item) in enumerate(value.items()):
+            if index >= KEYS_KEPT:
+                out['keys_total'] = len(value)
+                break
+            if key in out:
+                continue
+            out[key] = _bound(item, keep, items, depth + 1)
+            if isinstance(item, (list, tuple)) and (key == 'findings' or len(item) > items):
+                # Bounding twice keeps the original count.
+                earlier = value.get(f'{key}_total')
+                total = max(len(item), earlier if isinstance(earlier, int) else 0)
+                out[f'{key}_total'] = total
+                out[f'{key}_truncated'] = total > min(len(item), items)
+        return out
+    return value
+
+
+def _size(value):
+    return len(json.dumps(value, separators=(',', ':'), default=str).encode())
+
+
+def bound_result(result, budget):
+    """A result whose compact JSON is at most `budget` bytes; same verdict and status fields.
+
+    Lists keep their first LIST_KEPT entries (checker order) with <field>_total, strings keep
+    STRING_KEPT characters around a marker. Over budget, only the identity, status, verdict,
+    counts and the first FALLBACK_FINDINGS findings remain.
+    """
+    bounded = _bound(result)
+    if _size(bounded) <= budget:
+        return bounded
+
+    def fallback(report, keep, findings):
+        if not isinstance(report, dict):
+            return _bound(report, keep, 10)
+        out = {k: report[k] for k in PROTECTED if k in report and not isinstance(report[k], (dict, list))}
+        for key, item in report.items():
+            if key.endswith(('_total', '_truncated')) and not isinstance(item, (dict, list, str)):
+                out[key] = item
+        if isinstance(report.get('findings'), list):
+            out['findings'] = [_bound(f, keep, 10) for f in report['findings'][:findings]]
+        if isinstance(report.get('steps'), dict):
+            out['steps'] = {name: fallback(step, keep, findings) for name, step in report['steps'].items()}
+        loops = (report.get('analysis_normalization') or {}).get('verified_refolded_loops') \
+            if isinstance(report.get('analysis_normalization'), dict) else None
+        if loops is not None:
+            out['analysis_normalization'] = {'verified_refolded_loops': loops}
+        out['bounded'] = f'over {budget} bytes: only status, counts and the first findings are kept'
+        return out
+
+    for keep, findings in ((512, FALLBACK_FINDINGS), (128, FALLBACK_FINDINGS), (64, 0)):
+        small = {k: bounded[k] for k in PROTECTED if k in bounded and not isinstance(bounded[k], (dict, list))}
+        for key in ('next_step', 'error'):
+            if isinstance(bounded.get(key), str):
+                small[key] = _string(bounded[key], keep * 2)
+        small['report'] = fallback(bounded.get('report'), keep, findings) if 'report' in bounded else None
+        if small['report'] is None:
+            del small['report']
+        if isinstance(bounded.get('compile_diagnostic'), dict):
+            small['compile_diagnostic'] = _bound(bounded['compile_diagnostic'], keep, 10)
+        if _size(small) <= budget:
+            return small
+    return {k: bounded[k] for k in PROTECTED if k in bounded and not isinstance(bounded[k], (dict, list))}
+
+
+# The model's tool output shares the 16,000-byte capture of a sandbox command with its stderr.
+PRINTED_BUDGET = 12_000
+SAVED_BUDGET = 1_000_000
+
+
+def main(argv=None, workspace=Path('/workspace'), stdout=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=['probe', 'synccheck', 'racecheck', 'dump', 'numsim'])
     parser.add_argument('path', nargs='?', default='/workspace/kernel.py')
-    options = parser.parse_args()
+    options = parser.parse_args(argv)
     result = check(options.path, options.mode)
-    artifact = '/workspace/' + options.mode + '-report.json'
-    serialized = json.dumps(result, indent=2)
+    report = result.get('report', {})
+    failed = 'error' in result or (report.get('verdict', 'clean') != 'clean') or report.get('ok') is False
+    # Saved reports keep up to 50 findings and bounded strings; the printed result fits the tool output.
+    result = bound_result(result, SAVED_BUDGET)
+    artifact = str(workspace / (options.mode + '-report.json'))
+    serialized = json.dumps(result, separators=(',', ':'), default=str)
     Path(artifact).write_text(serialized)
-    history = Path('/workspace/harness-reports')
+    history = workspace / 'harness-reports'
     history.mkdir(exist_ok=True)
     archived = history / (options.mode + '-' + result['source_sha256'] + '.json')
     archived.write_text(serialized)
     if 'report' in result and options.mode in ('synccheck', 'racecheck'):
-        result['report'] = {k: result['report'][k] for k in ('verdict', 'findings', 'summary', 'analysis_normalization') if k in result['report']}
-    result['full_report'] = artifact
-    result['archived_report'] = str(archived)
-    print(json.dumps(result, indent=2))
-    report = result.get('report', {})
-    failed = 'error' in result or (report.get('verdict', 'clean') != 'clean') or report.get('ok') is False
-    raise SystemExit(1 if failed else 0)
+        result['report'] = {k: result['report'][k] for k in ('verdict', 'findings', 'findings_total', 'findings_truncated',
+                                                              'summary', 'analysis_normalization') if k in result['report']}
+    printed = bound_result(result, PRINTED_BUDGET - 400)
+    printed['full_report'] = artifact
+    printed['archived_report'] = str(archived)
+    print(json.dumps(printed, separators=(',', ':'), default=str), file=stdout)
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

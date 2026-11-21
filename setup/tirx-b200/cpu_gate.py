@@ -1,9 +1,46 @@
 """Trusted preflight in its own CPU-only container, never the model workspace."""
+from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import re
 import sys
-from harness_check import check
+import tempfile
+from harness_check import bound_result, check
+
+# Output is bounded by construction (harness_check.bound_result): the worker captures at most
+# 1,000,000 bytes of the gate's stdout and 16,000 of its stderr, and more is an infrastructure error.
+CHECK_BUDGET = 96 * 1024
+OUTPUT_BUDGET = 600_000
+STDERR_TAIL = 8192
+
+
+@contextmanager
+def stderr_tail(limit=STDERR_TAIL):
+    """Send the checkers' stderr (Python and native, fd 2) to a file; re-emit only its last bytes."""
+    sys.stderr.flush()
+    saved = os.dup(2)
+    with tempfile.TemporaryFile() as sink:
+        os.dup2(sink.fileno(), 2)
+        try:
+            yield
+        finally:
+            sys.stderr.flush()
+            os.dup2(saved, 2)
+            os.close(saved)
+            size = sink.seek(0, 2)
+            sink.seek(max(0, size - limit))
+            if size > limit:
+                os.write(2, f'[cpu_gate: {size - limit} earlier stderr bytes dropped]\n'.encode())
+            os.write(2, sink.read())
+
+
+def bounded(checks):
+    """Every check fits CHECK_BUDGET (and all of them OUTPUT_BUDGET); verdicts are unchanged."""
+    out = {name: bound_result(item, CHECK_BUDGET) for name, item in checks.items()}
+    if len(json.dumps(out, separators=(',', ':'), default=str)) > OUTPUT_BUDGET:
+        out = {name: bound_result(item, OUTPUT_BUDGET // (4 * len(checks))) for name, item in checks.items()}
+    return out
 
 
 def preflight(path):
@@ -30,7 +67,12 @@ def preflight(path):
     return checks
 
 
+def main(path=Path('/workspace/kernel.py'), stdin=sys.stdin, stdout=sys.stdout):
+    path.write_text(stdin.read())
+    with stderr_tail():
+        checks = preflight(path)
+    print(json.dumps(bounded(checks), separators=(',', ':'), default=str), file=stdout)
+
+
 if __name__ == '__main__':
-    path = Path('/workspace/kernel.py')
-    path.write_text(sys.stdin.read())
-    print(json.dumps(preflight(path), indent=2))
+    main()
