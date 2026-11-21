@@ -21,8 +21,10 @@ judge request, so it leaves no evaluation files and adds nothing above. reused_r
 those reused requests (episode.json: tirx_performance_score.rechecks_reused_from); they are not
 in judge_calls.
 
-A run of several steps (run_async_pithtrain.sh) holds one group per step: --group G selects the
-episodes of train/group-G-episode-*. Without it every episode under train/ counts as one group.
+A run of several steps (run_async_pithtrain.sh) holds one or two groups per step: --group G selects
+the episodes of train/group-G-episode-*. Without it every episode under train/ counts as one group.
+sandbox_nodes counts the sandboxes (tool, CPU gate, judge build) each node ran, from the
+placement.json that environment.make_environment writes when sandboxes spread over nodes.
 
 usage: rollout_timeline.py <run output dir containing train/> [--group G] [--start EPOCH] [--json out.json]
 """
@@ -197,6 +199,19 @@ def concurrency_profile(intervals, start, end):
     return {k: round(v, 1) for k, v in sorted(seconds.items())}
 
 
+def sandbox_nodes(directories):
+    """How many sandboxes of these episodes ran on each node (placement.json), by node."""
+    counts = {}
+    for directory in directories:
+        for path in directory.rglob('placement.json'):
+            try:
+                node = json.loads(path.read_text())['node']
+            except (OSError, ValueError, KeyError):
+                continue
+            counts[node] = counts.get(node, 0) + 1
+    return dict(sorted(counts.items()))
+
+
 def groups(run):
     """The group indices under <run>/train, in increasing order."""
     names = (p.name.split('-') for p in (Path(run) / 'train').glob('group-*-episode-*'))
@@ -207,13 +222,14 @@ def group_timeline(run, group=None, start=None):
     """The group summary and per-episode rows of one group (all of train/ when group is None)."""
     run = Path(run)
     pattern = 'group-*-episode-*' if group is None else f'group-{group}-episode-*'
-    episodes, generations = [], []
+    episodes, generations, directories = [], [], []
     for directory in sorted((run / 'train').glob(pattern), key=lambda p: int(p.name.rsplit('-', 1)[1])):
         if not (directory / 'manifest.json').exists():
             continue
         summary, events = analyze_episode(directory)
         episodes.append(summary)
         generations += events
+        directories.append(directory)
     if not episodes:
         raise ValueError(f'No episodes under {run / "train" / pattern}')
     start = start if start is not None else min(e['start'] for e in episodes)
@@ -232,6 +248,7 @@ def group_timeline(run, group=None, start=None):
                             if k in ('episode',) + keys},
         'judge_calls': sum(e['judge_calls'] for e in episodes),
         'reused_rechecks': sum(e['reused_rechecks'] for e in episodes),
+        'sandbox_nodes': sandbox_nodes(directories),
         'start': start, 'end': end,
         'sum': {k: round(sum(e[k] for e in episodes), 1) for k in keys},
         'median_episode': {k: round(statistics.median(e[k] for e in episodes), 1) for k in keys},

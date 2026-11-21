@@ -6,9 +6,18 @@
 #           trainer, pp1 x cp8), waits for node 1, and runs the driver (run_one_step_pithtrain.sh);
 #   node 1: one container that joins the head as a Ray worker exposing its eight GPUs (the SGLang
 #           engines, run_one_step_pithtrain.sh) once the head's Ray port answers, and leaves when
-#           it stops answering. No marker file: nothing here needs storage both nodes share.
+#           it stops answering. No marker file: Ray's readiness is the only handshake.
 # The actor placement group (eight bundles, created first, PACK) can only fit on node 0, and the
-# rollout group then takes node 1's eight GPUs. Sandbox steps run on node 0 (executor node).
+# rollout group then takes node 1's eight GPUs.
+# Sandbox steps (4 CPUs, 16 GB each) run beside the GPU step: TIRX_SANDBOX_SLOTS="<node 0>,<node 1>"
+# is how many each node takes (default 24,0: node 0 only). Per node the allocation leaves 96 CPUs
+# and 412 GB next to the GPU step's 32 CPUs and 1,200 GB, so 24 sandboxes; on node 1 SGLang's host
+# memory and CPUs are inside the GPU step's share. With node 1 slots, node 1 localizes the task
+# rootfs too before it joins Ray (so the head starts the driver only once it is ready), and node 0
+# lists both nodes in the run's executor.json (environment.make_environment then puts each sandbox
+# on the node with the most free slots). Node 1's workers keep their state under the shared
+# runtime directory (sandbox-state/<job>.<step>, mountpoints and small files only, removed at the
+# end), since the controller on node 0 creates it; node 0's stay in its /tmp.
 # Each node writes only to its own /tmp (node_local_output.sh) and copies its results to the shared
 # workspace at exit; the checkpoint stays on node 0. Launch with srun --kill-on-bad-exit=1, so a
 # failed head also ends the worker.
@@ -49,9 +58,22 @@ head_host=$(scontrol show hostnames "$SLURM_STEP_NODELIST" | head -1)
 head_ip=$(getent ahostsv4 "$head_host" | awk 'NR==1{print $1}')
 port=$((6400 + SLURM_STEP_ID % 500))
 export TIRX_RAY_ADDRESS="$head_ip:$port"
+IFS=, read -r slots0 slots1 <<< "${TIRX_SANDBOX_SLOTS:-24,0}"
+[[ $slots0 =~ ^[1-9][0-9]*$ && $slots1 =~ ^[0-9]+$ ]] || {
+  echo "TIRX_SANDBOX_SLOTS must be <node 0 slots >= 1>,<node 1 slots>" >&2; exit 2; }
+export TIRX_SANDBOX_SLOTS="$slots0,$slots1"
+export TIRX_SANDBOX_WORKER_HOST=$(scontrol show hostnames "$SLURM_STEP_NODELIST" | sed -n 2p)
+export TIRX_SANDBOX_SHARED_STATE="$TIRX_RL_RUNTIME/sandbox-state/$SLURM_JOB_ID.$SLURM_STEP_ID"
 
 if [[ $node != 0 ]]; then
   exec > "$TIRX_RL_OUTPUT/worker-node$node.log" 2>&1
+  if (( slots1 > 0 )); then
+    # This node's own verified extraction of the validated image, at the path node 0's executor
+    # names; a failure ends this task and, through --kill-on-bad-exit, the step.
+    uv run --no-project --python /usr/bin/python3 python setup/tirx-b200/rl/localize_rootfs.py \
+      workspace/runtime/tirx-enroot/validated/executor.json
+    mkdir -p "$TIRX_SANDBOX_SHARED_STATE"
+  fi
   # Node 0 verifies, localizes the task image and probes the judge before it starts Ray. Bounded,
   # in case it dies without srun ending this task.
   deadline=$((SECONDS + ${TIRX_RAY_HEAD_WAIT_SECONDS:-7200}))
@@ -106,17 +128,35 @@ runtime['state_directory'] = str(Path(os.environ['TIRX_RL_OUTPUT']) / 'workers')
 # Sandboxes read a verified node-local extraction of the same image, not the shared one.
 import sys
 sys.path.insert(0, 'setup/tirx-b200/rl')
-from localize_rootfs import localize
-print('Node-local task rootfs:', localize(runtime), flush=True)
+from localize_rootfs import cpu_model, localize
+print('Node-local task rootfs:', localize(runtime), cpu_model(), flush=True)
+# Where sandbox steps go (environment.make_environment): node 0, and node 1 when it has slots.
+slots = [int(n) for n in os.environ['TIRX_SANDBOX_SLOTS'].split(',')]
+nodes = [{'node': socket.gethostname(), 'slots': slots[0], 'state_directory': runtime['state_directory']}]
+if slots[1]:
+    shared = Path(os.environ['TIRX_SANDBOX_SHARED_STATE'])
+    try:
+        shared.mkdir(parents=True, exist_ok=True)
+        nodes.append({'node': os.environ['TIRX_SANDBOX_WORKER_HOST'], 'slots': slots[1],
+                      'state_directory': str(shared), 'shared_state': True})
+    except OSError as error:
+        print(f'WARNING: no sandboxes on node 1, its state directory {shared} is not writable: {error!r}',
+              flush=True)
+runtime['placement'] = {'nodes': nodes}
+print('Sandbox placement:', json.dumps(nodes), flush=True)
 Path(os.environ['TIRX_ENROOT_CONFIG']).write_text(json.dumps(runtime, indent=2))
 print('Verified checkpoint, PithTrain replay gate, step-0 DCP and eight idle GPUs:', devices, flush=True)
 PY
 echo "Ray head $TIRX_RAY_ADDRESS"
+status=0
 bash setup/tirx-b200/rl/with_kcoral_tunnel.sh \
 bash -c '
   uv run --no-project --python "$PWD/workspace/runtime/controller-venv/bin/python" \
     python setup/tirx-b200/rl/probe_remote_cuda.py "$TIRX_RL_OUTPUT/judge-liveness" &&
   bash setup/tirx-b200/rl/megatron_env.sh bash setup/tirx-b200/rl/pithtrain_ray_node.sh \
     head "$0" "$1" "$2" "$TIRX_RAY_TEMP"
-' "$VENV" "$head_ip" "$port"
+' "$VENV" "$head_ip" "$port" || status=$?
+# Node 1's sandbox state directories (each sandbox removes its own; this catches the rest).
+if (( slots1 > 0 )); then rm -rf -- "$TIRX_SANDBOX_SHARED_STATE" || true; fi
+(( status == 0 )) || exit "$status"
 cat "$TIRX_RL_OUTPUT/driver-result.json"

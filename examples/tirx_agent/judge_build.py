@@ -15,7 +15,7 @@ import subprocess
 import tarfile
 import tempfile
 
-from .environment import SandboxInfrastructureError
+from .environment import SandboxInfrastructureError, make_environment
 
 ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
 BUILD_TIMEOUT = {False: 120, True: 875}  # the judge's wall budget for one worker run
@@ -23,9 +23,9 @@ BUILD_TIMEOUT = {False: 120, True: 875}  # the judge's wall budget for one worke
 
 async def build_judge_artifacts(runtime, image, task, files, entry, *, large_compile=False, log_dir=None):
     if runtime['backend'] == 'enroot':
-        from .enroot_environment import EnrootEnvironment
-        async with EnrootEnvironment(image, task=task, runtime=runtime, log_dir=log_dir, memory='16g',
-                                     workspace_size='2g', command_timeout=900) as env:
+        # make_environment places the build on a node of the run's sandbox placement, if any.
+        async with make_environment(image, task=task, runtime=runtime, log_dir=log_dir, memory='16g',
+                                    workspace_size='2g', command_timeout=900) as env:
             return await env.judge_prepare(files, entry, large_compile=large_compile)
     if runtime['backend'] == 'docker':
         return await asyncio.to_thread(docker_prepare, image, files, entry, large_compile)

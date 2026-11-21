@@ -11,11 +11,19 @@ shared one: the marker equals the task image and every file of /opt/task-provena
 recorded SHA-256, as promote_enroot_runtime.py checks at promotion. It sets each task's rootfs to
 the local path and records the shared one as shared_rootfs. Call it inside a Slurm step on the node
 that will host the sandbox steps (task['node']).
+
+The extraction's path depends only on the user, the allocation and the image digest, so every node
+of a step that localizes the same validated executor gets the same path. As a script
+(`localize_rootfs.py <executor.json>`) it localizes on this node, for the second node of the
+PithTrain layout when sandboxes spread over both (cluster_one_step_pithtrain.sh), and prints the
+path, the node and its CPU model (the image's prebuilt NumSim cache is keyed to the build node's).
 """
 import hashlib
 import json
 from pathlib import Path
+import socket
 import subprocess
+import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
@@ -46,3 +54,15 @@ def localize(runtime):
         task['shared_rootfs'] = task['rootfs']
         task['rootfs'] = local
     return local
+
+
+def cpu_model():
+    for line in Path('/proc/cpuinfo').read_text().splitlines():
+        if line.startswith('model name'):
+            return line.split(':', 1)[1].strip()
+    return None
+
+
+if __name__ == '__main__':
+    runtime = json.loads(Path(sys.argv[1]).read_text())
+    print(json.dumps({'node': socket.gethostname(), 'rootfs': localize(runtime), 'cpu_model': cpu_model()}), flush=True)
