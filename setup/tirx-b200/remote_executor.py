@@ -7,7 +7,8 @@ GPU lease. Two runs then measure them in one fresh sandbox that has the GPU:
 ``prepare_measure`` (declared ``cpu_only``, so without the lease) verifies the
 uploads, starts the sandbox and lets ``measure_launcher.py`` import the runtime;
 ``measure_prepared`` (under the lease) tells it to go and collects the report.
-``measure_isolated`` is the same measure as a single GPU run.
+``measure_isolated`` is the same measure as a single GPU run, and what
+``measure_prepared`` runs if the launcher is gone before go.
 """
 
 import time as _time
@@ -29,9 +30,10 @@ UPLOADS = 'prepared'
 ISOLATION = 'fresh bubblewrap: unshared PID/network/user/mount; readonly runtime and sources'
 # Split measure: seconds from launch to the launcher's ready line (startup and imports only;
 # the measure keeps its own budget from go), and how long the launcher waits for go before it
-# exits by itself. A request that still waits for the lease then has outlived the client.
+# exits by itself (it only sleeps in select). kcoral does not bound the lease wait between the
+# runs, so this is far above any seen; a launcher gone before go falls back to a single run.
 READY_TIMEOUT = 120
-GO_TIMEOUT = 900
+GO_TIMEOUT = 7200
 
 
 def _check(files, entry):
@@ -479,15 +481,23 @@ def measure_prepared(prepared):
     Writes ``go``; the measure has its own CPU-and-wall budget (120 s, or 875 s for a large
     compile) from that moment, so no wait for the lease counts against it. Then reaps the
     sandbox and returns the envelope measure_isolated returns, with prepare/measure marks.
-    wall_seconds is the sandbox's own time: launch to ready plus go to exit.
+    wall_seconds is the sandbox's own time: launch to ready plus go to exit. A launcher that
+    exited after ready (no go within GO_TIMEOUT, or killed) cannot measure: the measure then
+    runs as measure_isolated under this lease, and marks['fallback'] records the launcher's exit.
     """
     import subprocess
     started = _time.monotonic()
+    fallback = None
     try:
-        if prepared.result is None:
-            if prepared.closed or prepared.proc.poll() is not None:
-                raise RuntimeError('The measure launcher exited before go: '
-                                   + _text(prepared.stderr)[-2000:])
+        if prepared.result is None and (prepared.closed or prepared.proc.poll() is not None):
+            out = err = b''
+            if not prepared.closed:
+                out, err = prepared.proc.communicate()
+            fallback = {'reason':'The measure launcher exited before go',
+                        'launcher_exit_code':prepared.proc.returncode,
+                        'launcher_stdout':_text(prepared.stdout + out)[-2000:],
+                        'launcher_stderr':_text(prepared.stderr + err)[-2000:]}
+        elif prepared.result is None:
             go = _time.monotonic()
             try:
                 out, err = prepared.proc.communicate(b'go\n', timeout=_budget(prepared.large_compile))
@@ -504,6 +514,11 @@ def measure_prepared(prepared):
             prepared.marks['go'] = go
     finally:
         prepared.close()
+    if fallback is not None:
+        envelope = measure_isolated(prepared.files, prepared.entry, {'artifact_sha256':prepared.digests,
+                                                                     'large_compile':prepared.large_compile})
+        envelope['marks'] = {**prepared.marks, 'fallback':fallback, 'measure':[started, _time.monotonic()]}
+        return envelope
     device_uuid = _device_uuid()
     return _measure_envelope(prepared.files, prepared.digests, prepared.result, device_uuid,
                              {**prepared.marks, 'measure':[started, _time.monotonic()]})
