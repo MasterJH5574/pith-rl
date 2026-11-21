@@ -175,17 +175,38 @@ def test_guard_admits_lone_extreme_token_without_masking(tmp_path, monkeypatch):
     assert all(int(m.sum()) == 5000 for m in data['loss_masks'])
 
 
+def test_guard_records_per_episode_excess_as_a_warning(tmp_path, monkeypatch):
+    """The step-9 case: one episode above the per-episode caps while the batch is within budget.
+    The update goes ahead and the episode is named in per_episode_warnings."""
+    import json
+    import examples.tirx_agent.one_step as one_step
+
+    reduced = _fake_megatron(monkeypatch, tmp_path)
+    data = _group(extreme_episodes=())
+    data['log_probs'][3][:100] += math.log(.7)    # 2% of one episode outside [0.8, 1.2]
+    data['log_probs'][5][:] += math.log(1.0202)   # mean |r-1| 0.0202 in another
+    one_step.guard_frozen_batch(_correction_args(), 0, data)
+    assert reduced == [0]
+    verdict = json.loads((tmp_path / 'fresh-replay-rank-3.json').read_text())['batch_alignment']
+    assert verdict['status'] == 'within_budget' and verdict['failures'] == []
+    assert verdict['policy']['version'] == one_step.ALIGNMENT_POLICY_VERSION == 'alignment-batch-gate-v2'
+    assert verdict['per_episode_warnings'] == ['episode 3: outside_fraction 0.0200',
+                                               'episode 5: mean_absolute_ratio_error 0.0202']
+
+
 def test_guard_withholds_when_misalignment_is_broad(tmp_path, monkeypatch):
     import json
     import examples.tirx_agent.one_step as one_step
 
     _fake_megatron(monkeypatch, tmp_path)
     data = _group(extreme_episodes=())
-    data['log_probs'][3][:100] += math.log(.7)  # 2% of one episode outside [0.8, 1.2]
+    for e in (3, 4, 5):
+        data['log_probs'][e][:200] += math.log(.7)  # 600 of 100,000 outside [0.8, 1.2]
     with pytest.raises(ValueError, match='optimizer withheld'):
         one_step.guard_frozen_batch(_correction_args(), 0, data)
-    report = json.loads((tmp_path / 'fresh-replay-rank-3.json').read_text())
-    assert any('episode 3: outside_fraction' in f for f in report['batch_alignment']['failures'])
+    verdict = json.loads((tmp_path / 'fresh-replay-rank-3.json').read_text())['batch_alignment']
+    assert verdict['failures'] == ['group outside_fraction 0.00600']
+    assert len(verdict['per_episode_warnings']) == 3
 
 
 def test_guard_withholds_when_extremes_are_not_rare(tmp_path, monkeypatch):
@@ -246,8 +267,17 @@ def test_slime_mis_config_masks_truncates_and_vetoes():
 
 
 def _policy_json():
+    from examples.tirx_agent.one_step import ALIGNMENT_POLICY, ALIGNMENT_POLICY_VERSION
+    return {**ALIGNMENT_POLICY, 'version': ALIGNMENT_POLICY_VERSION}
+
+
+def test_gates_accept_a_v1_verdict_without_a_version():
+    """Group replays written before the batch-only gate carry the same thresholds and no version:
+    v1 was stricter, so they still admit."""
     from examples.tirx_agent.one_step import ALIGNMENT_POLICY
-    return dict(ALIGNMENT_POLICY)
+    from examples.tirx_agent.probability_alignment import validate_pithtrain_broad_report
+    report = _pithtrain_report(batch_alignment={'policy': dict(ALIGNMENT_POLICY), 'status': 'within_budget'})
+    validate_pithtrain_broad_report(report, 'ckpt', {'pp': 1, 'cp': 8}, TP8)
 
 
 def _legacy_verdict(status='within_budget'):

@@ -33,7 +33,8 @@ def _check_recipe(report, recipe):
 def _check_batch_alignment(report):
     """The batch verdict (one_step.batch_alignment_decision) admits. Reports written before the
     rename hold it under 'trial', with 'version' and 'guard_masks' in its policy; those keys are
-    ignored, so a verdict with the same thresholds is accepted."""
+    ignored, so a verdict with the same thresholds is accepted. The thresholds are unchanged since
+    v1, which also gated on the per-episode ones: a v1 verdict that admitted admits under v2."""
     from examples.tirx_agent.one_step import ALIGNMENT_POLICY
 
     verdict = report.get('batch_alignment') or report.get('trial') or {}
