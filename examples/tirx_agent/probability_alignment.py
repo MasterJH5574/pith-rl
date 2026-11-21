@@ -33,12 +33,15 @@ def _check_recipe(report, recipe):
 def _check_batch_alignment(report):
     """The batch verdict (one_step.batch_alignment_decision) admits. Reports written before the
     rename hold it under 'trial', with 'version' and 'guard_masks' in its policy; those keys are
-    ignored, so a verdict with the same thresholds is accepted."""
-    from examples.tirx_agent.one_step import ALIGNMENT_POLICY
+    ignored, so a verdict with the same thresholds is accepted. So is one under the stricter v1
+    thresholds (one_step.EARLIER_ALIGNMENT_POLICIES), such as a group replay recorded before the
+    per-episode cap was raised."""
+    from examples.tirx_agent.one_step import ALIGNMENT_POLICY, EARLIER_ALIGNMENT_POLICIES
 
     verdict = report.get('batch_alignment') or report.get('trial') or {}
     thresholds = {k: v for k, v in verdict.get('policy', {}).items() if k not in ('version', 'guard_masks')}
-    if thresholds != ALIGNMENT_POLICY or verdict.get('status') != 'within_budget':
+    if (thresholds not in (ALIGNMENT_POLICY, *EARLIER_ALIGNMENT_POLICIES)
+            or verdict.get('status') != 'within_budget'):
         raise ValueError('The replay did not pass the batch alignment check')
 
 

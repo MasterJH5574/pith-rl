@@ -246,8 +246,46 @@ def test_slime_mis_config_masks_truncates_and_vetoes():
 
 
 def _policy_json():
+    from examples.tirx_agent.one_step import ALIGNMENT_POLICY, ALIGNMENT_POLICY_VERSION
+    return {**ALIGNMENT_POLICY, 'version': ALIGNMENT_POLICY_VERSION}
+
+
+def test_guard_admits_an_episode_in_the_observed_tail_and_withholds_above_the_cap(tmp_path, monkeypatch):
+    """The step-9 episode (mean |r-1| 0.0202) admits under the 0.025 cap; 0.026 withholds."""
+    import json
+    import examples.tirx_agent.one_step as one_step
+
+    reduced = _fake_megatron(monkeypatch, tmp_path)
+    data = _group(extreme_episodes=())
+    data['log_probs'][5][:] += math.log(1.0202)
+    one_step.guard_frozen_batch(_correction_args(), 0, data)
+    assert reduced == [0]
+    verdict = json.loads((tmp_path / 'fresh-replay-rank-3.json').read_text())['batch_alignment']
+    assert verdict['status'] == 'within_budget'
+    assert verdict['policy']['mean_absolute_ratio_error_max'] == .025
+    assert verdict['policy']['version'] == 'alignment-episode-cap-025-v2'
+    (tmp_path / 'fresh-replay-rank-3.json').unlink()
+    data = _group(extreme_episodes=())
+    data['log_probs'][5][:] += math.log(1.026)
+    with pytest.raises(ValueError, match='optimizer withheld'):
+        one_step.guard_frozen_batch(_correction_args(), 0, data)
+    verdict = json.loads((tmp_path / 'fresh-replay-rank-3.json').read_text())['batch_alignment']
+    assert verdict['failures'] == ['episode 5: mean_absolute_ratio_error 0.0260']
+
+
+def test_gates_accept_a_v1_verdict_under_the_stricter_cap():
+    """Group replays recorded before the cap was raised carry v1's 0.02 and no version: admitted.
+    A verdict under a looser cap than the current one is not."""
     from examples.tirx_agent.one_step import ALIGNMENT_POLICY
-    return dict(ALIGNMENT_POLICY)
+    from examples.tirx_agent.probability_alignment import validate_pithtrain_broad_report
+    layout = {'pp': 1, 'cp': 8}
+    v1 = {**ALIGNMENT_POLICY, 'mean_absolute_ratio_error_max': .02}
+    validate_pithtrain_broad_report(_pithtrain_report(batch_alignment={'policy': v1, 'status': 'within_budget'}),
+                                    'ckpt', layout, TP8)
+    looser = {**ALIGNMENT_POLICY, 'mean_absolute_ratio_error_max': .03}
+    with pytest.raises(ValueError, match='batch alignment'):
+        validate_pithtrain_broad_report(_pithtrain_report(batch_alignment={'policy': looser, 'status': 'within_budget'}),
+                                        'ckpt', layout, TP8)
 
 
 def _legacy_verdict(status='within_budget'):

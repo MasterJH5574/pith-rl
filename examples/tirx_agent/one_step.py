@@ -170,13 +170,25 @@ def frozen_batch_report(data, episodes=20):
 # sequence veto below 1e-4), as verl, miles and IcePop do. The guard keeps only this batch-level
 # health check, which fails closed: these frameworks log it, we withhold the update. It never masks
 # tokens and never voids a group for rare extreme tokens; the correction handles those in the loss.
+#
+# The per-episode mean |r-1| cap is 0.025 (0.02 in v1). Over 180 episodes of the async run it had
+# median 0.0175, p90 0.0188 and max 0.0202, and on-policy step 1 had max 0.0183: a 20-episode batch
+# puts its largest episode just above 0.02. v1 stopped step 9 on one episode at 0.0202 while the
+# batch had outside fraction 0.0041 and extreme fraction 4.7e-5. 0.025 leaves room over that tail
+# and still withholds an episode clearly worse than its siblings.
 ALIGNMENT_POLICY = {
-    "mean_absolute_ratio_error_max": 0.02,          # per episode
+    "mean_absolute_ratio_error_max": 0.025,         # per episode
     "outside_20_percent_fraction_max": 0.01,        # per episode
     "group_outside_20_percent_fraction_max": 0.005, # whole group
     "extreme_band": [0.5, 2.0],
     "group_extreme_fraction_max": 1e-3,             # whole group, outside extreme_band
 }
+ALIGNMENT_POLICY_VERSION = 'alignment-episode-cap-025-v2'
+# Earlier thresholds, each at least as strict as ALIGNMENT_POLICY in every entry: a verdict that
+# admitted under them admits now (probability_alignment._check_batch_alignment).
+EARLIER_ALIGNMENT_POLICIES = (
+    {**ALIGNMENT_POLICY, "mean_absolute_ratio_error_max": 0.02},  # v1
+)
 ROLLOUT_CORRECTION_ARGS = {
     "use_tis": True,
     "custom_tis_function_path": "examples.train_infer_mismatch_helper.mis.compute_mis_weights_with_cp",
@@ -225,7 +237,7 @@ def batch_alignment_decision(data):
         failures.append(f'group outside_fraction {group_outside:.5f}')
     if group_extreme > policy["group_extreme_fraction_max"]:
         failures.append(f'group extreme_fraction {group_extreme:.6f}')
-    return {'policy': {**policy, 'extreme_band': list(policy['extreme_band'])},
+    return {'policy': {**policy, 'extreme_band': list(policy['extreme_band']), 'version': ALIGNMENT_POLICY_VERSION},
             'status': 'within_budget' if not failures else 'outside_budget', 'failures': failures,
             'actions': actions, 'group_outside_20_percent_fraction': group_outside,
             'group_extreme_fraction': group_extreme, 'extreme_tokens': extreme_tokens,
