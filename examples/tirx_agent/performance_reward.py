@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from statistics import median, pstdev, mean
 
-VERSION = 'b200-log1p-median3-v5-cpu-budget'
+VERSION = 'b200-log1p-median3-v6-launch-shape'
 DEVICE = 'aff76307-71d5-37df-fd90-83fe611b5e73'
 # One common reference per task so variations in the Torch/Python reference
 # timing cannot reverse two candidates' relative order. Calibration provenance:
@@ -43,9 +43,13 @@ INFRA_RETRY_LIMIT = 2
 # cpu_check_budget_exceeded: the trusted CPU analysis timed out twice, in fresh sandboxes, on
 # the same bytes (checked_evaluator). A single timeout stays cpu_check_timeout, which is unknown.
 # cpu_check_memory_exceeded: the same, for a gate that ran out of memory twice.
+# unsupported_launch_shape: the gate's checkers cannot analyse the kernel's launch shape (a block
+# that is not one-dimensional or not whole warps; checked_evaluator.launch_shape_gap). The task
+# prompt states this constraint (workflow.LAUNCH_NOTICE), so such a kernel is not eligible. Any
+# other checker_unsupported coverage gap stays unknown.
 INVALID = {'source_contract', 'trace_error', 'compile_error', 'correctness',
            'gpu_runtime_error', 'checker_findings', 'numerical_mismatch', 'cpu_check_budget_exceeded',
-           'cpu_check_memory_exceeded'}
+           'cpu_check_memory_exceeded', 'unsupported_launch_shape'}
 
 def failure_credit(report):
     """None = unknown; withholding is different from a demonstrated failure."""

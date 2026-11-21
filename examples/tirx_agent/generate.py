@@ -14,7 +14,7 @@ from .compaction import Checkpoint
 from .core import run_episode
 from .environment import make_environment, sandbox_runtime
 from .training import UngradedEpisode, export_episode
-from .workflow import OBJECTIVE, PHASE_NOTICE
+from .workflow import LAUNCH_NOTICE, OBJECTIVE, PHASE_NOTICE
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 TASK_IDS = {'gemm': 'gemm_bf16_b200_open_nt_128_stable_harness_v9',
@@ -80,7 +80,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     task = sample.metadata['task']
     if sample.metadata['task_id'] != TASK_IDS[task]:
         raise ValueError('Dataset task and evaluator identity disagree')
-    expected_prompt = task_prompt(128, config['acquisition_turns'], context, task) + PHASE_NOTICE
+    expected_prompt = task_prompt(128, config['acquisition_turns'], context, task) + LAUNCH_NOTICE + PHASE_NOTICE
     if sample.prompt != expected_prompt:
         raise ValueError('Dataset prompt differs from the pinned kernel task')
     identity = sample.rollout_id if sample.rollout_id is not None else sample.index

@@ -213,6 +213,67 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    self.assertEqual(failure_credit(report),-1.)
    self.assertEqual(failure_credit({'failure_kind':'cpu_check_timeout'}),None)
 
+ async def test_unsupported_launch_shape_is_not_eligible_and_says_how_to_fix_it(self):
+  import hashlib, json, subprocess, tempfile
+  from unittest.mock import AsyncMock
+  from .checked_evaluator import CheckedEvaluator
+  from .performance_reward import failure_credit
+  source='candidate source'; sha=hashlib.sha256(source.encode()).hexdigest()
+  def native(message):  # the checkers' native-frontend coverage gap, as the gate returns it
+   return {'verdict':'incomplete','findings':[{'status':'incomplete','kind':'analysis_incomplete',
+           'message':'analysis incomplete','details':{'reason':'native_frontend_unsupported','message':message}}]}
+  def gate(synccheck, racecheck):
+   checks={}
+   for name,report in (('synccheck',synccheck),('racecheck',racecheck)):
+    checks[name]={'source_sha256':sha,'tool':name,'stage':name,'report':report,
+                  'failure_kind':None if report['verdict']=='clean' else 'checker_unsupported',
+                  'next_step':'CPU analysis is incomplete.',
+                  'compile_diagnostic':{'source_sha256':sha,'status':'passed','failure_kind':None}}
+   return checks
+  block_y=native('NumSim CTAs are one-dimensional, but block.y is 16')
+  one_thread=native('CTA thread extent 1 is not a whole number of warps')
+  other=native('unsupported operation tirx.foo')
+  cases=[(gate(block_y,block_y),'unsupported_launch_shape','block.y is 16'),
+         (gate(one_thread,one_thread),'unsupported_launch_shape','extent 1 is not a whole number of warps'),
+         (gate(one_thread,{'verdict':'clean'}),'unsupported_launch_shape','whole number of warps'),
+         (gate(other,other),'checker_unsupported',None),
+         (gate(block_y,other),'checker_unsupported',None)]
+  # The exception path of harness_check: the message is the check's error.
+  raised=gate(block_y,block_y)
+  for item in raised.values():
+   del item['report']; item['error']='NumSim CTAs are one-dimensional, but block.z is 2'
+  cases.append((raised,'unsupported_launch_shape','block.z is 2'))
+  for checks,kind,message in cases:
+   with self.subTest(kind=kind,message=message), tempfile.TemporaryDirectory() as root:
+    e=CheckedEvaluator(Path(root),'test-image','http://unused')
+    e.gpu=AsyncMock()
+    with patch('examples.tirx_agent.checked_evaluator.subprocess.run',
+               return_value=subprocess.CompletedProcess([],0,json.dumps(checks),'')):
+     report=await e(source,{})
+    e.gpu.assert_not_called()
+    self.assertEqual(report['failure_kind'],kind)
+    self.assertIsNone(report['numerically_correct'])
+    if message:
+     self.assertIn(message,report['error'])
+     self.assertIn('multiple of 32',report['next_step'])
+     self.assertIn('Restructure the launch',report['next_step'])
+     self.assertEqual(failure_credit(report),-1.)
+    else:
+     self.assertIsNone(failure_credit(report))
+
+ def test_rl_prompt_states_the_launch_constraint(self):
+  import json
+  from .workflow import LAUNCH_NOTICE, PHASE_NOTICE
+  BASE=Path(__file__).resolve().parents[2]/'setup/tirx-b200'
+  self.assertIn('multiple of 32',LAUNCH_NOTICE)
+  self.assertIn('not eligible',LAUNCH_NOTICE)
+  for name in ('gemm','attention','tasks'):
+   for line in (BASE/'rl'/f'{name}.jsonl').read_text().splitlines():
+    self.assertTrue(json.loads(line)['prompt'].endswith(LAUNCH_NOTICE+PHASE_NOTICE))
+  # The pre-RL prompt files are unchanged.
+  for name in ('gemm-bf16-nt.txt','attention-causal-window.txt'):
+   self.assertNotIn('Launch constraint',(BASE/'prompts'/name).read_text())
+
  async def test_cpu_gate_out_of_memory_twice_fails_the_candidate(self):
   import subprocess, tempfile
   from unittest.mock import AsyncMock

@@ -42,6 +42,34 @@ def split_gate_timing(stderr):
     return ''.join(line for index, line in enumerate(lines) if index not in taken), marks
 
 
+# The checkers' native frontend models one-dimensional CTAs of whole warps (tirx-harness
+# frontend-rs analyze/topology.rs). A kernel launched otherwise is outside what the trusted gate can
+# verify, a property of the candidate stated in the task prompt (workflow.LAUNCH_NOTICE).
+LAUNCH_SHAPE_GAPS = (re.compile(r'NumSim CTAs are one-dimensional, but block\.[yz] is \d+'),
+                     re.compile(r'CTA thread extent \d+ is not a whole number of warps'))
+LAUNCH_SHAPE_FEEDBACK = ('The trusted safety checker supports only one-dimensional thread blocks whose size is a '
+                         'multiple of 32 threads (whole warps); block.y and block.z must be 1. This launch is '
+                         'outside it, so the kernel cannot be verified and is not eligible; GPU evaluation was '
+                         'not run. Restructure the launch and run evaluate again.')
+
+
+def launch_shape_gap(item):
+    """The checker message when one CPU check is checker_unsupported only because of the launch shape."""
+    if item.get('failure_kind') != 'checker_unsupported':
+        return None
+    report = item.get('report') or {}
+    texts = [item.get('error') or '']
+    for finding in report.get('findings') or []:
+        if isinstance(finding, dict):
+            texts += [finding.get('message') or '', (finding.get('details') or {}).get('message') or '']
+    for text in texts:
+        for pattern in LAUNCH_SHAPE_GAPS:
+            match = pattern.search(str(text))
+            if match:
+                return match[0]
+    return None
+
+
 def _out_of_memory(result):
     return 'MemoryError' in (result.stderr or '')[-2500:]
 
@@ -139,12 +167,20 @@ class CheckedEvaluator:
                 blocked = [item for item in checks.values()
                            if item.get('report', {}).get('verdict') != 'clean']
                 failed = next((item for item in blocked if item.get('failure_kind') in INVALID), blocked[0])
-                report = {'correct': False, 'eligible': False,
-                          'numerically_correct': None,
-                          'failure_kind': failed.get('failure_kind') or 'cpu_checks',
-                          'stage': failed.get('stage', failed['tool']),
-                          'next_step': failed.get('next_step', 'Inspect CPU findings; GPU evaluation was not run.'),
-                          'cpu_checks': checks}
+                gaps = [launch_shape_gap(item) for item in blocked]
+                if failed.get('failure_kind') not in INVALID and all(gaps):
+                    # Every non-clean check stopped only at the launch shape: not eligible, not unknown.
+                    report = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                              'failure_kind': 'unsupported_launch_shape', 'stage': 'cpu_analysis',
+                              'error': f'Unsupported launch shape: {gaps[0]}',
+                              'next_step': LAUNCH_SHAPE_FEEDBACK, 'cpu_checks': checks}
+                else:
+                    report = {'correct': False, 'eligible': False,
+                              'numerically_correct': None,
+                              'failure_kind': failed.get('failure_kind') or 'cpu_checks',
+                              'stage': failed.get('stage', failed['tool']),
+                              'next_step': failed.get('next_step', 'Inspect CPU findings; GPU evaluation was not run.'),
+                              'cpu_checks': checks}
         report['sha256'] = source_hash
         if cpu_timeouts:
             report['cpu_check_timeouts'] = cpu_timeouts
