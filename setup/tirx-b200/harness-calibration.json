@@ -34,6 +34,34 @@
         "cupti",
         "cupti"
       ]
+    },
+    "gemm_bf16_b200_open_nt_128_stable_harness_v9": {
+      "reference_ms": 0.03984,
+      "worker": "b200_worker.py",
+      "worker_sha256": "0f752d011671f1c8ce97e4350f8af484992bae541d064b27f44491939ed3b773",
+      "reference_sha256": "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "attention_bf16_b200_causal_window_128_64_17_stable_harness_v6": {
+      "reference_ms": 0.1039995,
+      "worker": "attention_worker.py",
+      "worker_sha256": "8d53a72de536de79baa507ef48e38f7f1e222436243f0ac5b46008a134dbbe7d",
+      "reference_sha256": "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
   }
 }

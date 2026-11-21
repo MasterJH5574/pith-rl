@@ -9,11 +9,15 @@ import tempfile
 
 from .environment import SandboxInfrastructureError
 
-# The judge's prepare step compiles for sm_100a without a GPU. The CUDA runtime library must load
-# but is never called there, so the rootfs's NVIDIA stub stands in for the driver. Only these two
-# libraries are on the loader path; NVRTC and its builtins resolve exactly as in the judge.
+# CUDA libraries on a sandbox's private read-only loader path (LD_LIBRARY_PATH); the worker links
+# them from the rootfs. libcuda.so.1 is NVIDIA's stub driver, never cuda/compat's real one, and no
+# GPU device exists. Tool commands get the runtime, NVRTC and nvJitLink. The judge's prepare step
+# compiles for sm_100a and only needs libcuda and libcudart to load; with only those two, NVRTC
+# and its builtins resolve exactly as in the judge, which byte-identical builds confirm.
 JUDGE_LOADER = {'libcuda.so.1': '/usr/local/cuda-13.2/lib64/stubs/libcuda.so',
                 'libcudart.so.13': '/usr/local/cuda-13.2/lib64/libcudart.so.13'}
+TOOL_LOADER = JUDGE_LOADER | {'libnvrtc.so.13': '/usr/local/cuda-13.2/lib64/libnvrtc.so.13',
+                              'libnvJitLink.so.13': '/usr/local/cuda-13.2/lib64/libnvJitLink.so.13'}
 
 
 def size_bytes(value):
@@ -66,7 +70,8 @@ class EnrootEnvironment:
                self.runtime['python'], str(worker), '--enroot', self.runtime.get('enroot', '/usr/bin/enroot'),
                '--rootfs', self.prepared['rootfs'], '--state', str(self.state),
                '--memory', str(self.memory), '--workspace-size', str(self.workspace_size),
-               '--timeout', str(self.timeout), '--task', self.task, '--cpus', str(self.cpus)]
+               '--timeout', str(self.timeout), '--task', self.task, '--cpus', str(self.cpus),
+               '--loader', json.dumps(TOOL_LOADER)]
         if self.prepared.get('node'):
             cmd.insert(cmd.index('unshare'), '--nodelist=' + self.prepared['node'])
         # Reserve distinct CPUs: overlapping workers otherwise compete with each

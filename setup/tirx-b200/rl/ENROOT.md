@@ -106,6 +106,12 @@ remounts and CPU-affinity expansion. Aggregate memory is enforced by Slurm;
 CPU affinity is inherited and cannot be widened. Network access to the B200
 judge belongs to the controller, outside this sandbox.
 
+Tool commands run under `/bin/bash -c`. A private read-only loader directory,
+`/run/tirx-loader` on `LD_LIBRARY_PATH`, holds NVIDIA's stub `libcuda.so.1`
+(`lib64/stubs/libcuda.so`, never `cuda/compat`'s real driver) and the toolkit's
+`libcudart.so.13`, `libnvrtc.so.13` and `libnvJitLink.so.13`; the worker
+rejects any other library or target.
+
 The judge's build step (`judge_prepare` RPC) runs the trusted B200 worker's
 `prepare` step for each evaluation in a separate fresh worker and a fresh
 sandbox laid out as the judge's: read-only `/opt/trusted`, writable `/work`,
