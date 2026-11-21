@@ -6,6 +6,59 @@
 
 
 
+## Two rollout groups in flight (`ruihang/two-groups`) — November 20
+
+**Status:** built and tested locally (torch-free tests, plus the torch tests on CPU), never run on the cluster. The branch is `codex/tirx-rl-integration` 5365f311 plus this work. It changes none of the three executor files, so the live `validated/executor.json` (image v3) still matches.
+
+**What changes with `--groups-in-flight 2`** (default 1 keeps the run above unchanged):
+- **slime's knobs only.** The fully-async worker keeps `sglang_server_concurrency × engines / 20` groups in flight and stops admitting while as many finished groups wait. Main sizes that pool to one step's batch, so G = 2 means `--sglang-server-concurrency 40`, `--rollout-batch-size 2` and `--global-batch-size 40`. Each optimizer step trains on both groups, one step per rollout as before. Keeping 2 in flight while a step trains on one would make the lag grow, since the pool stays full while steps take one group each.
+- **Staleness:** slime has no limit of its own; the pool size sets it. With 2 groups, a group usually starts while the previous step's pair trains, so it trains one policy behind. If the other slot finishes two groups first (it laps this one), it trains two behind. Each step's verdict now checks `max_staleness ≤ G` (`async_steps.staleness_bound`) and that the step trained exactly G groups; either problem fails the step.
+- **Guard:** the alignment guard needs all 20 × G episodes. Its group-level thresholds apply to the whole 40-episode batch.
+- **`BoundedGroupDataSource`** admits `--num-rollout × --rollout-batch-size` groups: 6 for 3 steps. With `gemm.jsonl`, that is the GEMM row six times; `tasks.jsonl` gives one GEMM and one attention group per step.
+- **Per-step outputs:**
+  - `steps/rollout-<r>/driver-result.json` has `groups: [2r, 2r+1]`, `timelines` (one entry per group, with `sandbox_nodes`), `staleness_bound` and `problems`.
+  - `rollout-timeline.json` is `{groups: [{group, episodes}, …]}`.
+  - Checkpoints are unchanged: one per save, the earlier one deleted.
+- **Sandboxes on both nodes:** `TIRX_SANDBOX_SLOTS` defaults to `24,24` with two groups (`24,0`, node 0 only, with one).
+  - Node 1 localizes and verifies the same image into the same `/tmp` path before it joins Ray. The head starts the driver only after node 1 joins, so a failed localization ends the step.
+  - Node 0 writes `placement.nodes` into the run's `executor.json`.
+  - `environment.make_environment` sends every sandbox to the node with the most free slots: tool sandboxes, CPU gates and the local judge builds (`judge_build.py` now goes through it). Long-lived tool sandboxes alternate between the nodes, and short ones fill whichever has room. Each sandbox writes `placement.json` in its log directory.
+  - Node 1's workers keep their state (mountpoints and small files) under `workspace/runtime/sandbox-state/<job>.<step>/`, because the controller on node 0 creates it. This was the layout before 4cd6580e. If that directory is not writable (quota), the sandbox goes to node 0. Node 0 deletes the directory at the end.
+- **Per-node budget:** each node keeps 96 CPUs and 412 GB next to the GPU step's 32 CPUs and 1,200 GB, so 24 sandboxes (4 CPUs, 16 GB). On node 1, SGLang's host memory and CPUs come from the GPU step's share. 48 slots carry 40 tool sandboxes and up to 8 short ones, the same ratio as one group on node 0 (20 + 4).
+- **SGLang, TP8 Qwen3.8-27B:**
+  - Full-attention KV is 16 layers × 1 KV head per rank (4 heads replicated over TP8) × 256 × K/V × bf16 = 16 KiB per token per GPU. 40 × 32k tokens is 20 GiB per GPU.
+  - The linear-attention state is about 18 MiB per request per GPU, about 0.75 GiB for 40 requests.
+  - At `--sglang-mem-fraction-static 0.8` an H200 has about 100 GB for these pools after weights, at least 4× the need. Decode batches of 40 slow each request somewhat.
+  - Check the engine log's `max_total_num_tokens` (≥ 1.31M) and the running-request limit (≥ 40).
+- **What limits throughput:** the judge. A group makes about 70–115 kcoral calls, so two groups make 140–230 per step, through the same 6-slot FIFO on one shared B200. Under the old 3-slot cap we measured about 50 calls/h, dominated by other tenants' queue. Sandboxes come next: the short gates and builds wait in srun once both nodes are full. SGLang has the most headroom.
+- **srun time:** 480 + 240 × (N − 1) minutes, × 1.5 for two groups: 24 h for 3 steps. If the allocation ends sooner, Slurm ends the step at the allocation's end.
+
+**Before launching:** as in the runbook below:
+1. Let 3280666's current step finish.
+2. Record the old checkpoint on 086, then delete it.
+3. Sync this branch's pushed head to `~/pith-rl/tirx-rl-pithtrain`, only while nothing runs from it.
+4. Check that both nodes have the same CPU model: node 0 prints it in `console.log` next to the rootfs path, node 1 in `worker-node1.log`. The prebuilt NumSim cache is keyed to the CPU model; a different model builds cold, which is correct but slower.
+
+**3-step trial on 3280666** (node 0 = fs-mbz-gpu-086, node 1 = fs-mbz-gpu-266):
+
+```bash
+python3 setup/tirx-b200/rl/defer_cpu_validation.py --array 3006977 --expected-allocation 3280666 \
+  --verified-holder-step 3006977_94.0 --mode async-pithtrain --steps 3 --groups-in-flight 2 \
+  --nodes fs-mbz-gpu-086,fs-mbz-gpu-266 \
+  --pithtrain-load /mnt/weka/shrd/ci/haok/pith-rl/tirx-rl-integration/workspace/pithtrain-checkpoints/qwen38-27b-step0 \
+  --context-result /mnt/weka/shrd/ci/haok/pith-rl/tirx-rl-integration/workspace/pithtrain-contexts/3185709.122/group-alignment.json
+```
+
+It submits `TIRX_ASYNC_STEPS=3 TIRX_GROUPS_IN_FLIGHT=2 env -u SLURM_OVERLAP srun --jobid=3280666 … --nodes=2 --nodelist=fs-mbz-gpu-086,fs-mbz-gpu-266 … --time=1440:00 … cluster_async_pithtrain.sh <context result> <step-0 load>`. Add `--sandbox-slots 24,16` (for example) to leave node 1 more room.
+
+**Afterwards, check:**
+- `driver-result.json`: `passed`, 3 updates, `weight_version: "4"`.
+- Each step: `groups` has two entries, `problems: []` and `max_staleness ≤ 2`.
+- `timelines[*].sandbox_nodes` shows both nodes.
+- `console.log` has `Sandbox placement:` with both nodes. `workspace/runtime/sandbox-state/` is empty afterwards.
+- The engine log shows up to 40 running requests.
+- Judge queue times (`kcoral_queue`, `judge_lock` in the timelines) compared with the one-group run, to confirm the judge is the limit.
+
 ## Asynchronous multi-step PithTrain run (`ruihang/tirx-pithtrain-async`) — November 20
 
 **Status:** built and tested locally (torch-free tests only), never run on GPUs. The branch is the deployed base 0e9ddea7 (`ruihang/bounded-gate-output`), plus the length buckets (cherry-pick of 25bc07aa), plus this launcher. It changes none of the three executor files, so the live `validated/executor.json` still matches.

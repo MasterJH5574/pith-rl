@@ -4,7 +4,8 @@ from slime.data.data_source import RolloutDataSource
 
 class BoundedGroupDataSource(RolloutDataSource):
     """slime's dataset cursor (--prompt-data, epochs, --rollout-shuffle), admitting exactly
-    --num-rollout groups of twenty siblings, one per optimizer step.
+    --num-rollout x --rollout-batch-size groups of twenty siblings: --rollout-batch-size (1 or 2,
+    async_steps.MAX_GROUPS_IN_FLIGHT) groups per optimizer step.
 
     The fully-async worker asks for the next group as soon as one is in flight; past the authorized
     count it gets none, so no episode starts that no step would train on. The source is read-only,
@@ -13,8 +14,11 @@ class BoundedGroupDataSource(RolloutDataSource):
     """
 
     def __init__(self, args):
-        if args.num_rollout < 1 or (args.rollout_batch_size, args.n_samples_per_prompt) != (1, 20):
-            raise ValueError('TIRx training admits groups of twenty siblings of one prompt per rollout')
+        from .async_steps import MAX_GROUPS_IN_FLIGHT
+        if (args.num_rollout < 1 or args.n_samples_per_prompt != 20
+                or not 1 <= args.rollout_batch_size <= MAX_GROUPS_IN_FLIGHT):
+            raise ValueError('TIRx training admits groups of twenty siblings of one prompt, '
+                             f'1 to {MAX_GROUPS_IN_FLIGHT} groups per rollout')
         super().__init__(args)
         if self.dataset is None or not len(self.dataset):
             raise ValueError('TIRx training requires task prompts')
@@ -27,7 +31,7 @@ class BoundedGroupDataSource(RolloutDataSource):
     def get_samples(self, num_samples):
         if num_samples < 0:
             raise ValueError('Cannot request a negative number of prompt groups')
-        remaining = self.args.num_rollout - self.sample_group_index
+        remaining = self.args.num_rollout * self.args.rollout_batch_size - self.sample_group_index
         if not num_samples or remaining <= 0:
             return []
         return super().get_samples(min(num_samples, remaining))
@@ -118,8 +122,8 @@ async def probe_updated_policy(args, sample, sampling_params, evaluation=False):
         path.write_text(json.dumps(record, indent=2))
 
 
-def frozen_batch_report(data):
-    """Check all sampled actions in the fresh group, excluding observations."""
+def frozen_batch_report(data, episodes=20):
+    """Check all sampled actions in the fresh batch (`episodes` siblings), excluding observations."""
     import torch
     from examples.tirx_agent.probability_alignment import POLICY, alignment_report
 
@@ -127,8 +131,8 @@ def frozen_batch_report(data):
         raise ValueError('The fresh group must be replayed before the optimizer step')
     # The Megatron actor delivers plain Python lists here; tests may pass tensors.
     ids = [int(i) for i in data['rollout_ids']]
-    if len(set(ids)) != 20 or len(data['num_microbatches']) != 1:
-        raise ValueError('Require twenty original episodes and exactly one optimizer step')
+    if len(set(ids)) != episodes or len(data['num_microbatches']) != 1:
+        raise ValueError(f'Require {episodes} original episodes and exactly one optimizer step')
     reports = []
     episodes = {}
     for rid, trainer, rollout, mask in zip(ids, data['log_probs'], data['rollout_log_probs'], data['loss_masks'], strict=True):
@@ -228,9 +232,9 @@ def batch_alignment_decision(data):
             'episodes': summary}
 
 
-def admit_batch(data):
+def admit_batch(data, episodes=20):
     """The strict per-context report stays recorded as a diagnostic; the batch verdict admits."""
-    report = frozen_batch_report(data)
+    report = frozen_batch_report(data, episodes)
     report['strict_budget_failed'] = report['failed']
     report['batch_alignment'] = batch_alignment_decision(data)
     report['failed'] = report['batch_alignment']['status'] != 'within_budget'
@@ -337,8 +341,10 @@ def guard_frozen_batch_pithtrain(args, rollout_id, data):
     data holds this data-parallel rank's share of the twenty siblings, with log_probs the
     trainer's no-grad replay of them. The shares are gathered over the training ranks, every rank
     checks the whole group, and the update is withheld everywhere unless all twenty pass. The
-    asynchronous run applies the same check to every rollout's group, written under
-    steps/rollout-<id>/ (async_steps.step_output).
+    asynchronous run applies the same check to every rollout's batch, written under
+    steps/rollout-<id>/ (async_steps.step_output): with two groups in flight that batch is both
+    groups, 40 episodes, and the group-level thresholds of ALIGNMENT_POLICY apply to the whole
+    batch, the step's health check.
     """
     import json
     import os
@@ -351,6 +357,7 @@ def guard_frozen_batch_pithtrain(args, rollout_id, data):
     if distributed.pp_size != 1:
         raise ValueError('The PithTrain guard expects PP=1')
     require_rollout_correction(args)
+    groups = getattr(args, 'rollout_batch_size', 1)
     keys = ('rollout_ids', 'log_probs', 'rollout_log_probs', 'loss_masks')
     local = {key: [torch.as_tensor(x).detach().cpu() if key != 'rollout_ids' else int(x) for x in data[key]]
              for key in keys}
@@ -362,14 +369,14 @@ def guard_frozen_batch_pithtrain(args, rollout_id, data):
     merged = {key: [x for share in shares for x in share[key]] for key in keys}
     merged['num_microbatches'] = data['num_microbatches']
     try:
-        report = admit_batch(merged)
+        report = admit_batch(merged, 20 * groups)
     except Exception as error:
         report = {'contexts': [], 'outside': 1, 'failed': True, 'error': repr(error)}
     device = 'cuda' if dist.get_backend() == 'nccl' else 'cpu'
     bad = torch.tensor(int(report['failed']), device=device, dtype=torch.int64)
     dist.all_reduce(bad)  # every rank reaches this, so a defect on one cannot strand the others
     report.update(status='passed' if bad.item() == 0 else 'failed', rollout_id=rollout_id,
-        scope='fresh twenty-sibling batch before its update (PithTrain replay)')
+        scope=f'fresh batch of {groups} twenty-sibling group(s) before its update (PithTrain replay)')
     directory = step_output(os.environ['TIRX_RL_OUTPUT'], args.num_rollout, rollout_id)
     directory.mkdir(parents=True, exist_ok=True)
     (directory / f'fresh-replay-rank-{dist.get_rank()}.json').write_text(json.dumps(report, indent=2))
