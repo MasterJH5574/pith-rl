@@ -4,17 +4,132 @@ import math
 import unittest
 from unittest.mock import AsyncMock
 from .performance_reward import (CALIBRATION,DEVICE,VERSION,final_evaluation,
-                                  group_advantages,score_rechecks)
+                                  group_advantages,recheck_record,score_rechecks)
 TASK=next(iter(CALIBRATION))
 SOURCE='example'
 SHA=sha256(SOURCE.encode()).hexdigest()
 
-def reports(times):
+def reports(times,source=SOURCE):
     _,worker,version,oracle=CALIBRATION[TASK]
     return [dict(task_id=TASK,correct=True,eligible=True,numerically_correct=True,
-                 sha256=SHA,device_uuid=DEVICE,trusted_source_hashes={worker:version},
+                 sha256=sha256(source.encode()).hexdigest(),device_uuid=DEVICE,trusted_source_hashes={worker:version},
                  reference_sha256=oracle,service_instance_id='i',service_request_id=str(i),
                  baseline_ms=.04,latency_ms=t) for i,t in enumerate(times)]
+
+async def no_infer(ids, budget):
+    return {'meta_info':{'output_token_logprobs':[(-.1,120,None)],'finish_reason':{'type':'stop'}}}
+
+class RecheckReuseTests(unittest.IsolatedAsyncioTestCase):
+    """A final incumbent with the same bytes as an earlier complete triple reuses it."""
+    async def triple(self, times=(.002,.00201,.00202), source=SOURCE):
+        evaluate=AsyncMock(side_effect=reports(times,source))
+        report=await final_evaluation(evaluate,source,{'task_id':TASK})
+        self.assertEqual(evaluate.await_count,3)
+        return recheck_record(TASK,sha256(source.encode()).hexdigest(),report,
+                              {'phase':'acquisition','termination':'first_correct','candidate_id':1})
+
+    async def test_identical_bytes_reuse_the_triple_and_its_score(self):
+        earlier=await self.triple()
+        evaluate=AsyncMock()
+        r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK},[earlier])
+        self.assertEqual(evaluate.await_count,0)
+        original=earlier['report']['performance_score']
+        score=dict(r['performance_score'])
+        self.assertEqual(score.pop('rechecks_reused_from'),
+                         {'phase':'acquisition','termination':'first_correct','candidate_id':1,
+                          'requests':original['requests']})
+        self.assertEqual(score,original)
+        self.assertEqual({k:v for k,v in r.items() if k!='performance_score'},
+                         {k:v for k,v in earlier['report'].items() if k!='performance_score'})
+
+    async def test_different_bytes_send_three_new_requests(self):
+        earlier=await self.triple()
+        other='other example'
+        evaluate=AsyncMock(side_effect=reports([.003,.00301,.00302],other))
+        r=await final_evaluation(evaluate,other,{'task_id':TASK},[earlier])
+        self.assertEqual(evaluate.await_count,3)
+        self.assertNotIn('rechecks_reused_from',r['performance_score'])
+        self.assertEqual(r['performance_score']['median_latency_ms'],.00301)
+
+    async def test_incomplete_failed_unknown_or_foreign_triples_are_not_reused(self):
+        def damaged(record,**fields):
+            record=recheck_record(record['task_id'],record['sha256'],record['report'],record['origin'])
+            record['report']['performance_score'].update(fields)
+            return record
+        good=await self.triple()
+        score=good['report']['performance_score']
+        kill={'correct':False,'eligible':False,'numerically_correct':None,'failure_kind':'gpu_worker_cpu_limit'}
+        unknown=await final_evaluation(AsyncMock(return_value=kill),SOURCE,{'task_id':TASK})
+        failed=await final_evaluation(AsyncMock(return_value={'correct':False,'eligible':False,
+                                                              'failure_kind':'correctness'}),SOURCE,{'task_id':TASK})
+        cases={'two requests':damaged(good,requests=score['requests'][:2]),
+               'two latencies':damaged(good,latencies_ms=score['latencies_ms'][:2]),
+               'repeated request':damaged(good,requests=[score['requests'][0]]*3),
+               'altered reward':damaged(good,reward=score['reward']+.1),
+               'old version':damaged(good,version='b200-log1p-median3-v2'),
+               'unknown':recheck_record(TASK,SHA,unknown,good['origin']),
+               'failed':recheck_record(TASK,SHA,failed,good['origin']),
+               'other calibration':{**good,'calibration':'0'*64},
+               'other task':{**good,'task_id':'attention'}}
+        for name,record in cases.items():
+            with self.subTest(name):
+                evaluate=AsyncMock(side_effect=reports([.002,.00201,.00202]))
+                r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK},[record])
+                self.assertEqual(evaluate.await_count,3)
+                self.assertNotIn('rechecks_reused_from',r['performance_score'])
+
+    async def acquire(self):
+        from .core import run_episode
+        from .test_core import Sample, Tokenizer, Environment
+        sample, env = Sample(), Environment()
+        sample.metadata['task_id'] = TASK
+        env.source = SOURCE
+        evaluate=AsyncMock(side_effect=[reports([.002])[0],*reports([.002,.00201,.00202])])
+        await run_episode(None,sample,Tokenizer(),no_infer,env,evaluate,max_turns=1,stop_on_correct=True,
+                          evaluate_final_candidate=True,action_parser=lambda text: ('evaluate',{}))
+        self.assertEqual((evaluate.await_count,sample.metadata['tirx_termination']),(4,'first_correct'))
+        return sample, env
+
+    async def optimize(self, sample, env, evaluate, action):
+        from .core import run_episode
+        from .test_core import Tokenizer
+        await run_episode(None,sample,Tokenizer(),no_infer,env,evaluate,max_turns=1,evaluate_final_candidate=True,
+                          action_parser=lambda text: (action,{}),
+                          continuation_observation={'phase':'optimization','instruction':'Optimize'})
+
+    async def test_unchanged_incumbent_after_optimization_sends_no_request(self):
+        sample, env = await self.acquire()
+        first=dict(sample.metadata['tirx_performance_score'])
+        evaluate=AsyncMock()
+        await self.optimize(sample,env,evaluate,'finish')
+        self.assertEqual(evaluate.await_count,0)
+        score=dict(sample.metadata['tirx_performance_score'])
+        self.assertEqual(score.pop('rechecks_reused_from'),{'phase':'acquisition','termination':'first_correct',
+                         'candidate_id':1,'requests':first['requests']})
+        self.assertEqual(score,first)
+        self.assertEqual(sample.reward,first['reward'])
+        self.assertEqual(sample.metadata['tirx_report']['performance_score'],sample.metadata['tirx_performance_score'])
+        self.assertEqual(len(sample.metadata['tirx_rechecks']),1)
+
+    async def test_new_incumbent_after_optimization_is_rechecked(self):
+        sample, env = await self.acquire()
+        env.source='faster example'
+        evaluate=AsyncMock(side_effect=[reports([.001],env.source)[0],*reports([.001,.00101,.00102],env.source)])
+        await self.optimize(sample,env,evaluate,'evaluate')
+        self.assertEqual(evaluate.await_count,4)
+        score=sample.metadata['tirx_performance_score']
+        self.assertNotIn('rechecks_reused_from',score)
+        self.assertEqual(score['median_latency_ms'],.00101)
+        self.assertEqual([r['origin']['phase'] for r in sample.metadata['tirx_rechecks']],['acquisition','optimization'])
+
+    async def test_incomplete_acquisition_triple_is_rechecked(self):
+        sample, env = await self.acquire()
+        sample.metadata['tirx_rechecks'][0]['report']['performance_score']['requests'].pop()
+        evaluate=AsyncMock(side_effect=reports([.002,.00201,.00203]))
+        await self.optimize(sample,env,evaluate,'finish')
+        self.assertEqual(evaluate.await_count,3)
+        self.assertNotIn('rechecks_reused_from',sample.metadata['tirx_performance_score'])
+        self.assertEqual(sample.metadata['tirx_performance_score']['latencies_ms'],[.002,.00201,.00203])
 
 class RewardTests(unittest.IsolatedAsyncioTestCase):
     def test_stable_reward_requires_stable_worker_and_preserves_historical_pin(self):

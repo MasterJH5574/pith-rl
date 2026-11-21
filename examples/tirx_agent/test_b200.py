@@ -356,7 +356,7 @@ class GpuFaultFeedbackTests(unittest.TestCase):
  def test_remote_executor_reports_sandbox_cpu_split(self):
   source=(Path(__file__).resolve().parents[2]/'setup/tirx-b200/remote_executor.py').read_text()
   self.assertIn("resource.getrusage(resource.RUSAGE_CHILDREN)", source)
-  self.assertIn("'worker_cpu_seconds':{'user'", source)
+  self.assertIn("'worker_cpu_seconds':cpu", source)
 
  def test_known_memory_fault_is_feedback_but_unknown_abort_still_raises(self):
   import hashlib, tempfile
@@ -603,6 +603,126 @@ class KcoralQueueTests(unittest.TestCase):
   self.assertEqual((record['status_code'],record['request_id']),(503,'req-7'))
   self.assertGreaterEqual(record['busy_at'],record['client_timing']['slot_acquired'])
   self.assertIn('health_checked',record['client_timing'])
+
+# A kcoral-like supervisor: a child subreaper that forks the worker ("runner"), lets it
+# launch one sandbox the way remote_executor does, then lists the children it adopted.
+SUPERVISOR = r"""
+import ctypes, json, os, subprocess, sys, time, types
+executor = types.ModuleType('remote_executor')
+exec(open(sys.argv[1]).read(), executor.__dict__)
+command, reap = json.loads(sys.argv[2]), sys.argv[3] == '1'
+assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0
+done_r, done_w = os.pipe()
+runner = os.fork()
+if runner == 0:
+    os.close(done_r)
+    if reap:
+        with executor._ReapedSandboxTree():
+            proc = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    else:
+        proc = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    flag = ctypes.c_int(-1)
+    ctypes.CDLL(None).prctl(37, ctypes.byref(flag), 0, 0, 0)
+    report = {'exit_code': proc.returncode, 'stdout': proc.stdout, 'stderr': proc.stderr[-500:],
+              'runner_children': sorted(executor._children()), 'subreaper_after': flag.value}
+    os.write(done_w, json.dumps(report).encode())
+    os.close(done_w)
+    time.sleep(1.5)  # stay alive, as a kcoral worker does, while the supervisor checks
+    os._exit(0)
+os.close(done_w)
+report = json.loads(os.read(done_r, 1 << 20))
+time.sleep(0.5)  # long enough for any orphan of the sandbox to be adopted by us
+report['adopted'] = sorted(executor._children() - {runner})
+print(json.dumps(report))
+os.waitpid(runner, 0)
+"""
+
+# Like bwrap --unshare-pid: the launcher returns while its forked "init" still lives.
+FAKE_BWRAP = ['import os, time', 'if os.fork() == 0:', '    time.sleep(0.3)', '    os._exit(0)', 'print("ran")']
+
+# remote_executor's own launch helper, run in a fresh process (it becomes a subreaper).
+MEASURE = r"""
+import json, sys, types
+executor = types.ModuleType('remote_executor')
+exec(open(sys.argv[1]).read(), executor.__dict__)
+proc, elapsed, cpu = executor._run_reaped(json.loads(sys.argv[2]), {}, 60)
+print(json.dumps({'exit_code': proc.returncode, 'stdout': proc.stdout, 'elapsed': elapsed, 'cpu': cpu,
+                  'children': sorted(executor._children())}))
+"""
+BURN = 'import time\nend = time.process_time() + 0.6\nwhile time.process_time() < end: pass\n'
+BURNING_BWRAP = ['import os, time', 'if os.fork() == 0:', '    os.close(1); os.close(2)',
+                 '    end = time.process_time() + 0.6',
+                 '    while time.process_time() < end: pass', '    os._exit(0)', 'print("ran")']
+
+class SandboxReapingTests(unittest.TestCase):
+ """A judge request must leave no child for kcoral's supervisor, or kcoral retires the worker."""
+ def supervise(self,command,reap):
+  import json,subprocess,sys
+  out=subprocess.run([sys.executable,'-c',SUPERVISOR,str(BASE/'remote_executor.py'),json.dumps(command),'1' if reap else '0'],
+                     capture_output=True,text=True,timeout=60)
+  self.assertEqual(out.returncode,0,out.stderr)
+  return json.loads(out.stdout)
+
+ def fake(self):
+  import sys
+  return [sys.executable,'-c','\n'.join(FAKE_BWRAP)]
+
+ def test_launcher_orphan_reaches_the_supervisor_without_reaping(self):
+  # The failure kcoral saw: the launcher's surviving child is adopted by the supervisor.
+  report=self.supervise(self.fake(),reap=False)
+  self.assertEqual(report['stdout'],'ran\n')
+  self.assertEqual(len(report['adopted']),1)
+
+ def test_reaped_launch_leaves_no_child_anywhere(self):
+  report=self.supervise(self.fake(),reap=True)
+  self.assertEqual((report['exit_code'],report['stdout']),(0,'ran\n'))
+  self.assertEqual((report['runner_children'],report['adopted']),([],[]))
+  self.assertEqual(report['subreaper_after'],0)
+
+ def test_real_bwrap_namespace_init_is_reaped(self):
+  import shutil,subprocess
+  bwrap=shutil.which('bwrap')
+  if bwrap is None: self.skipTest('bwrap is not installed')
+  # The PID/user-namespace flags of kcoral's Sandbox.command that create the namespace init.
+  command=[bwrap,'--unshare-all','--unshare-user','--die-with-parent','--new-session','--cap-drop','ALL',
+           '--disable-userns','--ro-bind','/','/','--proc','/proc','--dev','/dev','--','/bin/echo','ran']
+  if subprocess.run(command,capture_output=True).returncode:
+   self.skipTest('unprivileged bwrap namespaces are unavailable here')
+  leaked=self.supervise(command,reap=False)
+  self.assertEqual(len(leaked['adopted']),1)
+  report=self.supervise(command,reap=True)
+  self.assertEqual((report['exit_code'],report['stdout']),(0,'ran\n'))
+  self.assertEqual((report['runner_children'],report['adopted']),([],[]))
+
+ def measure(self,command):
+  import json,subprocess,sys
+  out=subprocess.run([sys.executable,'-c',MEASURE,str(BASE/'remote_executor.py'),json.dumps(command)],
+                     capture_output=True,text=True,timeout=60)
+  self.assertEqual(out.returncode,0,out.stderr)
+  return json.loads(out.stdout)
+
+ def test_sandbox_cpu_includes_the_reaped_namespace_init(self):
+  # The launcher returns at once; its surviving "init" burns the CPU, as the program under
+  # bwrap's init does. Its time counts only once it is reaped; the wall time ends at the launcher.
+  import sys
+  report=self.measure([sys.executable,'-c','\n'.join(BURNING_BWRAP)])
+  self.assertEqual((report['exit_code'],report['stdout']),(0,'ran\n'))
+  self.assertGreaterEqual(report['cpu']['user']+report['cpu']['system'],0.5)
+  self.assertLess(report['elapsed'],0.5)
+  self.assertEqual(report['children'],[])
+
+ def test_real_bwrap_sandbox_cpu_is_reported(self):
+  import shutil,subprocess,sys
+  bwrap=shutil.which('bwrap')
+  if bwrap is None: self.skipTest('bwrap is not installed')
+  prefix=[bwrap,'--unshare-all','--unshare-user','--die-with-parent','--new-session','--cap-drop','ALL',
+          '--disable-userns','--ro-bind','/','/','--proc','/proc','--dev','/dev','--']
+  if subprocess.run(prefix+['/bin/true'],capture_output=True).returncode:
+   self.skipTest('unprivileged bwrap namespaces are unavailable here')
+  report=self.measure(prefix+[sys.executable,'-c',BURN+'print("ran")'])
+  self.assertEqual((report['exit_code'],report['stdout']),(0,'ran\n'))
+  self.assertGreaterEqual(report['cpu']['user']+report['cpu']['system'],0.5)
+  self.assertEqual(report['children'],[])
 
 class LocalBuildJudgeTests(unittest.TestCase):
  """Our build runs the worker's prepare step; the judge program only measures."""

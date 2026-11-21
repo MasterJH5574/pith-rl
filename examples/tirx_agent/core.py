@@ -8,7 +8,7 @@ import re
 import time
 from copy import deepcopy
 
-from .performance_reward import CALIBRATION, VERSION, final_evaluation, no_incumbent_score
+from .performance_reward import CALIBRATION, VERSION, final_evaluation, no_incumbent_score, recheck_record
 
 
 INSTRUCTIONS = """Develop a TIRx kernel for the task below.
@@ -196,6 +196,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             sample.metadata.pop(key,None)
         sample.metadata["tirx_trace"] = []
         sample.metadata["tirx_events"] = []
+        sample.metadata["tirx_rechecks"] = []
         sample.metadata.pop("tirx_report", None)
         sample.metadata.pop("tirx_termination", None)
         sample.metadata.pop("tirx_best", None)
@@ -282,8 +283,16 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             return finish(reason, status, -1.0)
         # Recheck the immutable source, never the possibly modified workspace.
         # A flaky winner fails conservatively; no silent fallback/retry lottery.
-        report = deepcopy(await final_evaluation(evaluate, best["source"], task_metadata))
+        # The same bytes already rechecked earlier in this episode (the acquisition incumbent
+        # kept through optimization) reuse that complete triple instead of three new requests.
+        earlier = sample.metadata.setdefault("tirx_rechecks", [])
+        report = deepcopy(await final_evaluation(evaluate, best["source"], task_metadata, earlier))
         reward = compute_reward(report)
+        if "performance_score" in report and "rechecks_reused_from" not in report["performance_score"]:
+            phase = ("acquisition" if continuation_observation is None
+                     else continuation_observation.get("phase", "continuation"))
+            earlier.append(recheck_record(task_metadata.get("task_id"), best["sha256"], report,
+                                          {"phase": phase, "termination": reason, "candidate_id": best["id"]}))
         sample.metadata["tirx_best"] = deepcopy(best)
         sample.metadata["tirx_report"] = report
         if "performance_score" in report:
