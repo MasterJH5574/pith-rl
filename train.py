@@ -105,6 +105,12 @@ def main(args, restore_plan):
     with Cleanup() as cleanup:
         init_tracking(args)
         startup = None
+        lease = None
+        if getattr(args, "commit_checkpoints", False):
+            from slime.data.checkpoint import RootLease
+
+            # One attempt per checkpoint root for this attempt's lifetime.
+            lease = RootLease.acquire(args.save)
         try:
             # Create or reattach rollout resources, then run this training attempt.
             startup = create_rollout_manager(args, restore_plan=restore_plan)
@@ -125,6 +131,8 @@ def main(args, restore_plan):
         finally:
             # Finish this driver's tracking on success, startup failure, or interruption.
             cleanup.run("finish driver tracking", finish_tracking, args)
+            if lease is not None:
+                cleanup.run("release checkpoint lease", lease.release)
 
 
 if __name__ == "__main__":
