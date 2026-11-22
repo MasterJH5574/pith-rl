@@ -763,6 +763,16 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
                     "otherwise will be set to 0, meaning training from start."
                 ),
             )
+            parser.add_argument(
+                "--save-without-drain",
+                action="store_true",
+                default=False,
+                help=(
+                    "Fully-async rollout: checkpoint the rollout state without waiting for groups in "
+                    "flight. Every admitted group not yet trained on is saved as unconsumed prompts, "
+                    "and a restore regenerates it."
+                ),
+            )
 
             # batch sizes
             parser.add_argument(
@@ -1948,6 +1958,12 @@ def slime_validate_args(args):
         # If OPD is not enabled, opd_teacher_load should not be set
         if args.opd_teacher_load is not None:
             raise ValueError("--opd-teacher-load is set but --use-opd is not enabled. Please add --use-opd flag.")
+
+    if getattr(args, "save_without_drain", False) and (
+        args.rollout_function_path != "slime.rollout.fully_async_rollout.generate_rollout_fully_async"
+        or args.rollout_data_transport == "straw"
+    ):
+        raise ValueError("--save-without-drain applies to the local fully-async rollout worker (not straw)")
 
     # Resolve the logical checkpoint directory before the model loader's
     # HuggingFace/finetune fallback can replace --load or disable optimizer load.
