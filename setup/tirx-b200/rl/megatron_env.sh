@@ -54,6 +54,12 @@ if [[ ${TIRX_CONTAINER_ENGINE:-apptainer} == enroot ]]; then
   if [[ -n ${TIRX_RUN_LOCAL:-} ]]; then
     mounts+=(--mount "$TIRX_RUN_LOCAL:$TIRX_RUN_LOCAL:none:bind,rw,x-create=dir")
   fi
+  # The asynchronous run's durable checkpoint root (run_async_pithtrain.sh), written by the trainer
+  # ranks, the rollout manager and the driver, wherever Ray placed them.
+  if [[ -n ${TIRX_CHECKPOINT_ROOT:-} ]]; then
+    mkdir -p "$TIRX_CHECKPOINT_ROOT"
+    mounts+=(--mount "$TIRX_CHECKPOINT_ROOT:$TIRX_CHECKPOINT_ROOT:none:bind,rw,x-create=dir")
+  fi
   if [[ ${TIRX_TRAINING_SLURM:-0} == 1 ]]; then
     # Enroot's shadow hook replaces passwd/group in the shared extraction.
     # A file bind can disappear from a live container when a later launch
@@ -111,7 +117,8 @@ if [[ ${TIRX_CONTAINER_ENGINE:-apptainer} == enroot ]]; then
       TIRX_SGLANG_PYTHON TIRX_PITHTRAIN_REPLAY_OUTPUT \
       TIRX_DIAGNOSTIC_COMPACTION_TRIGGER TIRX_DIAGNOSTIC_TOKEN_BUDGET TIRX_DIAGNOSTIC_MAX_TURNS \
       TIRX_PITHTRAIN_LOAD TIRX_RAY_ADDRESS TIRX_RAY_NUM_GPUS TIRX_RAY_TEMP TIRX_REPLAY_CP \
-      TIRX_RUN_SCRIPT TIRX_ASYNC_STEPS TIRX_GROUPS_IN_FLIGHT TIRX_SAVE_EVERY TIRX_PROMPT_DATA; do
+      TIRX_RUN_SCRIPT TIRX_ASYNC_STEPS TIRX_GROUPS_IN_FLIGHT TIRX_SAVE_EVERY TIRX_PROMPT_DATA \
+      TIRX_CHECKPOINT_ROOT TIRX_RESUME; do
     if [[ -v $name ]]; then environment+=(--env "$name=${!name}"); fi
   done
   if [[ -v TIRX_RUNTIME_PROBE_OUTPUT ]]; then
@@ -139,4 +146,5 @@ exec apptainer exec --nv --cleanenv \
   --env "HF_HUB_OFFLINE=1,TRANSFORMERS_OFFLINE=1,OMP_NUM_THREADS=4" \
   --env "MASTER_ADDR=${MASTER_ADDR:-127.0.0.1},MASTER_PORT=${MASTER_PORT:-29473},RANK=${RANK:-0},WORLD_SIZE=${WORLD_SIZE:-1},LOCAL_RANK=${LOCAL_RANK:-0}" \
   --env "TIRX_MEGATRON_SMOKE_OUTPUT=${TIRX_MEGATRON_SMOKE_OUTPUT:-$RL_REPO/artifacts/tirx-b200/rl-integration-20261112/megatron-smoke}" \
+  ${TIRX_CHECKPOINT_ROOT:+--bind "$TIRX_CHECKPOINT_ROOT:$TIRX_CHECKPOINT_ROOT"} \
   --pwd "$RL_REPO" "$RL_RUNTIME/megatron.sif" "$@"

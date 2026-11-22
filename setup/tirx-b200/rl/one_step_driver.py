@@ -91,6 +91,28 @@ else:
         include_dashboard=False, _temp_dir=ray_dir, runtime_env={'env_vars': env})
 ranks = args.actor_num_nodes * args.actor_num_gpus_per_node
 updates = 0 if startup_only else async_steps or 1
+# A resumed asynchronous run (run_async_pithtrain.sh, TIRX_RESUME=1) continues from the committed
+# step of its checkpoint root: rollouts start .. N - 1 run here, the earlier ones were trained and
+# verified by the attempts before it. The step count stays N in total.
+start = 0
+if async_steps is not None and getattr(args, 'commit_checkpoints', False):
+    from slime.data.checkpoint import committed_resume
+    commit = committed_resume(args)
+    if commit is not None:
+        start = commit['step']
+        if commit['num_rollout'] != async_steps or start >= async_steps:
+            raise RuntimeError(f'Checkpoint of step {start} of {commit["num_rollout"]} cannot resume a '
+                               f'{async_steps}-step run')
+        print(f'Resuming from committed step {start} of {async_steps} (rollout {start - 1} trained, '
+              f'serving version {commit["weight_version"]})', flush=True)
+if async_steps is not None:
+    print(f'Saving every {args.save_interval} update(s) to {args.save}'
+          + (' (committed, latest kept)' if getattr(args, 'commit_checkpoints', False) else ''), flush=True)
+if os.environ.get('TIRX_CHECKPOINT_ROOT'):
+    # Slurm's SIGTERM (preemption, cancel) unwinds the driver, so train.main releases the root's
+    # lease and a relaunch need not wait for it to go stale.
+    import signal
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 step_results = None
 if async_steps is not None:
     # Per-step driver-result.json and rollout timeline, refreshed while the run goes.
@@ -101,7 +123,7 @@ if async_steps is not None:
     def refresh_steps():
         while not stop.wait(300):
             try:
-                summarize(output, async_steps, ranks, groups)
+                summarize(output, async_steps, ranks, groups, start)
             except Exception as error:
                 print('Per-step results not refreshed:', repr(error), flush=True)
 
@@ -120,7 +142,7 @@ try:
         raise RuntimeError(f'Engines do not serve weight version {updates + 1} after {updates} updates')
     if startup_only and (output / 'train').exists():
         raise RuntimeError('Startup check unexpectedly admitted training episodes')
-    for rollout_id in range(updates):
+    for rollout_id in range(start, updates):
         directory = step_output(output, args.num_rollout, rollout_id)
         for rank in range(ranks):
             completion = json.loads((directory / f'optimizer-completed-rank-{rank}.json').read_text())
@@ -129,16 +151,20 @@ try:
     result = {'status': 'passed', 'optimizer_updates_requested': updates,
         'optimizer_updates_completed': updates,
         'probe': probe_name, 'probe_status': probe['status'], 'weight_version': probe.get('weight_version')}
+    if start:
+        result.update(resumed_from_step=start, optimizer_updates_this_attempt=updates - start)
     if async_steps is not None:
-        result['steps'] = [step['status'] for step in summarize(output, async_steps, ranks, groups)]
-        if result['steps'] != ['passed'] * async_steps:
+        result['save_interval'] = args.save_interval
+    if async_steps is not None:
+        result['steps'] = [step['status'] for step in summarize(output, async_steps, ranks, groups, start)]
+        if result['steps'] != ['passed'] * (async_steps - start):
             raise RuntimeError(f'Per-step verdicts are not all passed: {result["steps"]}')
     (output / 'driver-result.json').write_text(json.dumps(result, indent=2))
 finally:
     if step_results is not None:
         stop.set()
         try:
-            summarize(output, async_steps, ranks, groups)
+            summarize(output, async_steps, ranks, groups, start)
         except Exception as error:
             print('Per-step results not written:', repr(error), flush=True)
     ray.shutdown()
