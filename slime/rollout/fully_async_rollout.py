@@ -29,6 +29,7 @@ not count toward ``rollout_batch_size`` and are replaced from the warm queue.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import queue
 import threading
@@ -98,6 +99,15 @@ class AsyncRolloutWorker:
         self.poll_interval = 0.01
         self.worker_thread: threading.Thread | None = None
         self.state = GenerateState(args)
+        # --save-without-drain: a checkpoint does not wait for groups in flight. Every admitted
+        # group keeps an untouched copy of its prompts until training takes it, and the snapshot
+        # saves those copies as unconsumed, so a restore regenerates them under the restored
+        # policy. Nothing untrained is recorded as consumed, and nothing trained is replayed.
+        self.save_in_flight = bool(getattr(args, "save_without_drain", False))
+        self.admitted: dict[int, list[Sample]] = {}
+        # Restored unconsumed prompt groups, admitted before the source is read again.
+        self.pending: list[list[Sample]] = []
+        self.next_gid = 0
 
     # -- public --------------------------------------------------------------
 
@@ -106,7 +116,9 @@ class AsyncRolloutWorker:
             self.worker_thread = threading.Thread(target=self._thread_main, name="fully-async-rollout", daemon=True)
             self.worker_thread.start()
 
-    def pause(self, *, drain=True):
+    def pause(self, *, drain=None):
+        if drain is None:
+            drain = not self.save_in_flight
         with self.condition:
             previous = self.paused
             self.paused = True
@@ -119,18 +131,39 @@ class AsyncRolloutWorker:
     def resume(self):
         with self.condition:
             self.paused = False
+            # A later pause() must wait for the loop to acknowledge it again; a stale
+            # acknowledgement would let a snapshot race an admission still in progress.
+            self.admission_paused = False
 
     def state_dict(self):
-        if not self.admission_paused or self.active:
-            raise RuntimeError("Pause generation before saving worker state")
-        with self.output_queue.mutex:
-            return {"ready": list(self.output_queue.queue)}
+        with self.condition:
+            if not self.admission_paused or (self.active and not self.save_in_flight):
+                raise RuntimeError("Pause generation before saving worker state")
+            if self.save_in_flight:
+                # Groups in flight and finished groups not yet trained on are both saved as
+                # unconsumed prompts (oldest first); the data cursor already counts them.
+                admitted = [self.admitted[gid] for gid in sorted(self.admitted)]
+                return {"ready": [], "pending": copy.deepcopy(self.pending + admitted)}
+            with self.output_queue.mutex:
+                return {"ready": list(self.output_queue.queue)}
+
+    @property
+    def snapshot_lock(self):
+        """Held by the data source while it snapshots its own state with this worker's, so a
+        requeue cannot land between the two (RolloutDataSource.state_dict)."""
+        return self.condition
 
     def load_state_dict(self, state):
         if self.worker_thread is not None:
             raise RuntimeError("Restore worker state before starting generation")
+        if self.save_in_flight and state["ready"]:
+            # Finished groups have no untouched prompt copy, so a later save could not keep them.
+            raise ValueError("--save-without-drain cannot restore finished groups saved by a draining run")
         for result in state["ready"]:
             self.output_queue.put(result)
+            # Restored ready groups keep their gids; new admissions must not reuse them.
+            self.next_gid = max(self.next_gid, result[0] + 1)
+        self.pending.extend(state.get("pending", []))
 
     def close(self):
         self.running = False
@@ -153,6 +186,10 @@ class AsyncRolloutWorker:
                 completed.append(self.output_queue.get_nowait())
             except queue.Empty:
                 break
+        with self.condition:
+            # Taken for training: from here the checkpoint after its update accounts for it.
+            for gid, _ in completed:
+                self.admitted.pop(gid, None)
         return completed
 
     def queue_size(self) -> int:
@@ -173,7 +210,6 @@ class AsyncRolloutWorker:
     async def _loop(self) -> None:
         active_tasks: set[asyncio.Task] = set()
         max_concurrent = self.concurrency
-        gid_counter = 0
 
         while self.running:
             try:
@@ -200,12 +236,17 @@ class AsyncRolloutWorker:
                     and self.running
                     and not self.paused
                 ):
-                    groups = self.data_buffer.get_samples(1)
+                    with self.condition:
+                        restored = [self.pending.pop(0)] if self.pending else None
+                    groups = restored or self.data_buffer.get_samples(1)
                     if not groups:
                         break
                     for group in groups:
-                        gid = gid_counter
-                        gid_counter += 1
+                        gid = self.next_gid
+                        self.next_gid += 1
+                        if self.save_in_flight:
+                            with self.condition:
+                                self.admitted[gid] = copy.deepcopy(group)
                         task = asyncio.create_task(
                             generate_and_rm_group(
                                 self.args,
@@ -255,10 +296,16 @@ class AsyncRolloutWorker:
                 return
             # Aborted group → requeue, don't ship to training.
             if any(getattr(s, "status", None) == Sample.Status.ABORTED for s in result):
-                try:
-                    self.data_buffer.add_samples([result])
-                except Exception:  # noqa: BLE001
-                    logger.exception("fully-async: failed to requeue aborted group")
+                # One step under the snapshot lock: a save sees the group either in the source's
+                # buffer or among the admitted prompts, never in both or neither.
+                with self.condition:
+                    try:
+                        self.data_buffer.add_samples([result])
+                    except Exception:  # noqa: BLE001
+                        logger.exception("fully-async: failed to requeue aborted group")
+                        return
+                    # The source holds it again and saves it with its own state.
+                    self.admitted.pop(gid, None)
                 return
             self.output_queue.put((gid, result))
 
