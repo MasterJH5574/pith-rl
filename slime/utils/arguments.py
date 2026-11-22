@@ -764,6 +764,17 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
                 ),
             )
             parser.add_argument(
+                "--commit-checkpoints",
+                action="store_true",
+                default=False,
+                help=(
+                    "PithTrain backend: after the model and rollout state of a save are written, publish "
+                    "<save>/checkpoint-commit.json naming exactly those files, and only then delete the "
+                    "earlier saves under --save, so one committed checkpoint always exists. A --load root "
+                    "holding a commit resumes from the committed step, never from a newer partial save."
+                ),
+            )
+            parser.add_argument(
                 "--save-without-drain",
                 action="store_true",
                 default=False,
@@ -1964,6 +1975,17 @@ def slime_validate_args(args):
         or args.rollout_data_transport == "straw"
     ):
         raise ValueError("--save-without-drain applies to the local fully-async rollout worker (not straw)")
+    if getattr(args, "commit_checkpoints", False):
+        if args.train_backend != "pithtrain" or not args.save or args.rollout_data_transport == "straw":
+            raise ValueError(
+                "--commit-checkpoints needs the PithTrain backend, --save, and a transport other than "
+                "straw (straw publishes its own joint commits)"
+            )
+        from slime.data.checkpoint import committed_resume
+
+        # Fail before any GPU work: a resume needs a verified commit of this configuration, and
+        # a new run a --save root that holds none.
+        committed_resume(args)
 
     # Resolve the logical checkpoint directory before the model loader's
     # HuggingFace/finetune fallback can replace --load or disable optimizer load.
