@@ -8,5 +8,5 @@
     "Judge: remote_executor.py and measure_launcher.py ENTRIES/ALLOWED must list the generated worker entry and the task's trusted files, and remote_executor._expected_artifacts must expect prepare.json and candidate.so for it",
     "Calibration: measure reference_ms and timing_backends on the B200 judge, then move the harness-calibration.json pending entry into tasks"
   ],
-  "tasks": ["gemm", "attention", "silu_and_mul", "add_rmsnorm"]
+  "tasks": ["gemm", "attention", "silu_and_mul", "add_rmsnorm", "mxfp8_quantize", "nvfp4_quantize"]
 }

@@ -346,5 +346,241 @@ class AddRmsnormTests(OracleContract, unittest.TestCase):
                 self.assert_rejected(mutate(o, change), cases=self.task.oracle['cases'])
 
 
+qf = importlib.import_module('quant_formats')
+
+
+def bf16_values(limit):
+    """Every finite BF16 value with magnitude <= limit, as float64."""
+    values = np.arange(2**16, dtype='uint32').astype('uint16').view(BF16).astype('float64')
+    return values[np.isfinite(values) & (np.abs(values) <= limit)]
+
+
+class QuantFormatTests(unittest.TestCase):
+    """The exact codecs against ml_dtypes and Torch, which implement the OCP formats independently."""
+
+    def test_e4m3_matches_ml_dtypes_and_torch_on_every_bf16_value_and_midpoint(self):
+        import torch
+        finite = qf.E4M3_VALUES
+        midpoints = (finite[1:] + finite[:-1]) / 2
+        values = np.concatenate([bf16_values(448), midpoints, -midpoints, np.nextafter(midpoints, 0),
+                                 np.nextafter(midpoints, 1000)]).astype('float32').astype('float64')
+        codes = qf.e4m3_encode(values)
+        self.assertTrue(np.array_equal(codes, values.astype(ml_dtypes.float8_e4m3fn).view('uint8')))
+        self.assertTrue(np.array_equal(codes, torch.from_numpy(values).to(torch.float8_e4m3fn).view(torch.uint8).numpy()))
+        self.assertTrue(np.array_equal(qf.e4m3_decode(codes), values.astype(ml_dtypes.float8_e4m3fn).astype('float64')))
+
+    def test_e4m3_ties_saturation_and_codes(self):
+        self.assertEqual(qf.e4m3_encode([1.0625, 1.1875, 2.0**-10, 3 * 2.0**-10]).tolist(),
+                         [0x38, 0x3A, 0x00, 0x02])  # ties to the even code
+        self.assertEqual(qf.e4m3_encode([448, 449, 464, 1e30, -1e30, -0.0, -2.0**-12]).tolist(),
+                         [0x7E, 0x7E, 0x7E, 0x7E, 0xFE, 0x80, 0x80])
+        self.assertTrue(np.array_equal(qf.e4m3_encode(qf.E4M3_VALUES), np.arange(127)))
+        for bad in (np.nan, np.inf):
+            with self.assertRaises(ValueError):
+                qf.e4m3_encode([bad])
+        with self.assertRaises(ValueError):
+            qf.e4m3_decode([0x7F])
+
+    def test_e2m1_matches_ml_dtypes_with_ties_and_saturation(self):
+        # float32 values: ml_dtypes before 0.7 (the image pins 0.6.0) converts float64 through
+        # float32, which double-rounds a float64 just beside a midpoint onto the midpoint.
+        grid = qf.E2M1_VALUES.astype('float32')
+        midpoints = (grid[1:] + grid[:-1]) / 2
+        values = np.concatenate([grid, -grid, midpoints, -midpoints, np.nextafter(midpoints, np.float32(0)),
+                                 np.nextafter(midpoints, np.float32(10)), np.linspace(-6, 6, 4097, dtype='float32')])
+        codes = qf.e2m1_encode(values)
+        reference = values.astype(ml_dtypes.float4_e2m1fn).astype('float64')
+        self.assertTrue(np.array_equal(qf.e2m1_decode(codes), reference))
+        self.assertEqual(qf.e2m1_encode([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0, 7.0, 1e9, -1e9, -0.1]).tolist(),
+                         [0, 2, 2, 4, 4, 6, 6, 7, 7, 15, 8])
+
+    def test_e2m1_packing_puts_the_even_element_in_the_low_nibble(self):
+        codes = np.array([[1, 2, 15, 0]], dtype='uint8')
+        packed = qf.pack_e2m1(codes)
+        self.assertEqual(packed.tolist(), [[0x21, 0x0F]])
+        self.assertTrue(np.array_equal(qf.unpack_e2m1(packed), codes))
+
+    def test_ue8m0_ceil_is_the_power_of_two_ceiling(self):
+        rng = np.random.default_rng(0)
+        normal = np.ldexp(rng.uniform(1, 2, 20000), rng.integers(-126, 127, 20000)).astype('float32')
+        expected = np.clip(np.ceil(np.log2(normal.astype('float64'))) + 127, 0, 254)
+        self.assertTrue(np.array_equal(qf.ue8m0_ceil(normal), expected))
+        powers = np.ldexp(1.0, np.arange(-126, 128)).astype('float32')
+        self.assertTrue(np.array_equal(qf.ue8m0_ceil(powers), np.clip(np.arange(-126, 128) + 127, 0, 254)))
+        subnormal = np.array([2.0**-149, 2.0**-127, 2.0**-127 + 2.0**-149, 2.0**-126 - 2.0**-149], dtype='float32')
+        self.assertEqual(qf.ue8m0_ceil(subnormal).tolist(), [0, 0, 1, 1])
+        self.assertEqual(qf.ue8m0_ceil(np.array([0.0, -1.0, 3e38, 2.0**127 * 1.5], dtype='float32')).tolist(), [0, 0, 254, 254])
+        self.assertEqual(qf.ue8m0_decode([127, 0, 254]).tolist(), [1.0, 2.0**-127, 2.0**127])
+
+
+def quant_kernel(oracle, quantize):
+    """A stand-in quantization kernel: Q = quantize(x float32 [T, D], state) as (data, scales)."""
+    def run(state):
+        data, scales = quantize(state['X'].astype('float32'), state)
+        return {**state, 'Q': np.concatenate([np.asarray(data, 'uint8').reshape(-1),
+                                              np.asarray(scales, 'uint8').reshape(-1)])}
+    return run
+
+
+def mxfp8_numpy(x, *, scale_rule='rceil', rounding='rne', ftz=False):
+    """An MXFP8 kernel written from the spec, with switchable mistakes."""
+    T, D = x.shape
+    x = np.where(np.abs(x) < 2.0**-126, 0, x).astype('float32') if ftz else x
+    blocks = x.reshape(T, D // 32, 32).astype('float64')
+    amax = np.abs(blocks).max(axis=-1)
+    product = (amax.astype('float32') * (np.float32(1) / np.float32(448))).astype('float64')
+    if ftz:
+        product = np.where(product < 2.0**-126, 0, product)
+    with np.errstate(divide='ignore'):
+        if scale_rule == 'rceil':
+            exponent = np.ceil(np.log2(product))
+        elif scale_rule == 'ocp_floor':  # OCP MX v1.0: floor(log2 amax) - 8
+            exponent = np.floor(np.log2(amax)) - 8
+        else:  # round to the nearest power of two
+            exponent = np.round(np.log2(product))
+    scales = np.where(product > 0, np.clip(exponent + 127, 0, 254), 0).astype('int64')
+    inv = np.where(scales == 0, 0.0, np.ldexp(1.0, 127 - scales))
+    values = np.clip(blocks * inv[..., None], -448, 448)
+    if rounding == 'trunc':
+        index = np.searchsorted(qf.E4M3_VALUES, np.abs(values), side='right') - 1
+        codes = (np.where(values < 0, 0x80, 0) | index).astype('uint8')
+    else:
+        codes = values.astype(ml_dtypes.float8_e4m3fn).view('uint8')
+    return codes.reshape(T, D), scales.astype('uint8')
+
+
+class Mxfp8Tests(OracleContract, unittest.TestCase):
+    TASK = 'mxfp8_quantize'
+
+    def single_block(self, values):
+        x = np.zeros((self.oracle.T, self.oracle.D), dtype='float32')
+        x[0, :32] = values
+        codes, scales = self.oracle.reference({'X': x.astype(BF16)})['as_is']
+        return codes[0, :32], scales[0, 0], scales[0, 1]
+
+    def test_reference_scale_encoding_is_bit_exact(self):
+        codes, scale, empty = self.single_block(np.ones(32))
+        self.assertEqual((scale, empty), (119, 0))  # ceil(log2(1/448)) = -8; all-zero block: 0
+        self.assertTrue((codes == 0x78).all())  # 1 * 2^8 = 256 = 0x78
+        for k in (-20, 0, 7):
+            codes, scale, _ = self.single_block(np.r_[448.0 * 2.0**k, np.zeros(31)])
+            self.assertEqual((scale, codes[0]), (127 + k, 0x7E))
+        codes, scale, _ = self.single_block(np.r_[-(2.0**10), np.full(31, 2.0**3)])
+        self.assertEqual(scale, 127 + 10 - 8)  # 2^10 / 448 -> 2^2
+        self.assertEqual((codes[0], codes[1]), (0xF8, 0x40))  # -1024 / 4 = -256, 8 / 4 = 2
+
+    def test_ftz_kernels_and_both_readings_are_accepted(self):
+        for ftz in (False, True):
+            with self.subTest(ftz=ftz):
+                _, failure, _ = self.kernel_result(quant_kernel(self.oracle, lambda x, s: mxfp8_numpy(x, ftz=ftz)))
+                self.assertIsNone(failure)
+
+    def test_wrong_scale_rules_rounding_and_layouts_are_rejected(self):
+        o = self.oracle
+        wrong = {
+            'ocp_floor_scale': lambda x, s: mxfp8_numpy(x, scale_rule='ocp_floor'),
+            'nearest_power_scale': lambda x, s: mxfp8_numpy(x, scale_rule='round'),
+            'truncating_e4m3': lambda x, s: mxfp8_numpy(x, rounding='trunc'),
+            'scale_off_by_one': lambda x, s: (lambda c, sc: (c, np.minimum(sc.astype('int64') + 1, 254)))(*mxfp8_numpy(x)),
+            'swizzled_scales': lambda x, s: (lambda c, sc: (c, sc.reshape(o.T // 128, 4, 32, o.SCALES // 4, 4).transpose(0, 3, 2, 1, 4)))(*mxfp8_numpy(x)),
+            'transposed_scales': lambda x, s: (lambda c, sc: (c, sc.T.copy()))(*mxfp8_numpy(x)),
+        }
+        for name, quantize in wrong.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(quant_kernel(o, quantize))
+
+        def regions_swapped(state):
+            data, scales = mxfp8_numpy(state['X'].astype('float32'))
+            return {**state, 'Q': np.concatenate([scales.reshape(-1), data.reshape(-1)])}
+        self.assert_rejected(regions_swapped)
+
+
+def nvfp4_numpy(x, g, *, approximate=False, nibbles='low_first', scale_format='e4m3', saturate=True):
+    """An NVFP4 kernel written from the spec, with switchable mistakes; approximate=True mimics
+    FlashInfer's reciprocal approximations (scale from vmax * rcp(6), ratio off by one ulp)."""
+    T, D = x.shape
+    blocks = x.reshape(T, D // 16, 16).astype('float32')
+    g = np.float32(g)
+    vmax = np.abs(blocks).max(axis=-1)
+    if approximate:
+        s = g * (vmax * (np.float32(1) / np.float32(6)))
+    else:
+        s = g * (vmax / np.float32(6))
+    if scale_format == 'e4m3':
+        scales = np.minimum(s, 448).astype(ml_dtypes.float8_e4m3fn)
+        scale_values, scale_codes = scales.astype('float32'), scales.view('uint8')
+    else:  # a UE8M0 power-of-two scale instead
+        scale_codes = qf.ue8m0_ceil(s)
+        scale_values = qf.ue8m0_decode(scale_codes).astype('float32')
+    with np.errstate(divide='ignore'):
+        ratio = np.where(scale_values > 0, g / scale_values, 0).astype('float32')
+    if approximate:
+        ratio = np.nextafter(ratio, np.float32(np.inf)).astype('float32')
+    values = (blocks * ratio[..., None]).astype('float32')
+    if not saturate:
+        values = np.where(np.abs(values) > 6, 0, values)
+    codes = qf.e2m1_encode(np.clip(values, -6, 6)).reshape(T, D)
+    packed = qf.pack_e2m1(codes)
+    if nibbles == 'high_first':
+        packed = ((packed >> 4) | (packed << 4)).astype('uint8')
+    return packed, scale_codes
+
+
+class Nvfp4Tests(OracleContract, unittest.TestCase):
+    TASK = 'nvfp4_quantize'
+
+    def test_reference_ties_codes_and_packing(self):
+        o = self.oracle
+        inputs = dict(o.cases(0))['rounding_ties']
+        expected = o.reference(inputs)['as_is']
+        self.assertTrue((expected['scales'] == 0x38).all())  # vmax 6, g 1: scale 1.0
+        self.assertEqual(expected['codes'][0, 0].tolist(),
+                         [0, 2, 2, 4, 4, 6, 6, 7, 8, 10, 10, 12, 12, 14, 14, 0])
+        packed = o.pack(expected['codes'], expected['scales'])
+        self.assertEqual(packed[:8].tolist(), [0x20, 0x42, 0x64, 0x76, 0xA8, 0xCA, 0xEC, 0x0E])
+
+    def test_saturation_and_zero_scales(self):
+        o = self.oracle
+        expected = o.reference(dict(o.cases(0))['unit_global_saturation'])['as_is']
+        self.assertTrue((expected['scales'] == 0x7E).any(), 'some scales saturate at 448')
+        self.assertTrue((expected['scales'] == 0).any(), 'some scales underflow to zero')
+        zero = expected['scales'] == 0
+        self.assertTrue((expected['codes'][zero] & 0x7 == 0).all())
+        saturated = expected['scales'] == 0x7E
+        self.assertTrue((expected['codes'][saturated] & 0x7 == 7).any())
+
+    def test_approximate_reciprocal_and_ftz_kernels_are_accepted(self):
+        for approximate in (False, True):
+            with self.subTest(approximate=approximate):
+                kernel = quant_kernel(self.oracle, lambda x, s: nvfp4_numpy(x, s['G'][0], approximate=approximate))
+                _, failure, _ = self.kernel_result(kernel)
+                self.assertIsNone(failure)
+
+        def ftz(x, state):
+            return nvfp4_numpy(np.where(np.abs(x) < 2.0**-126, 0, x), state['G'][0])
+        _, failure, _ = self.kernel_result(quant_kernel(self.oracle, ftz))
+        self.assertIsNone(failure)
+
+    def test_wrong_kernels_are_rejected(self):
+        o = self.oracle
+        wrong = {
+            'high_nibble_first': lambda x, s: nvfp4_numpy(x, s['G'][0], nibbles='high_first'),
+            'ue8m0_scales': lambda x, s: nvfp4_numpy(x, s['G'][0], scale_format='ue8m0'),
+            'global_scale_ignored': lambda x, s: nvfp4_numpy(x, 1.0),
+            'no_saturation': lambda x, s: nvfp4_numpy(x, s['G'][0], saturate=False),
+            'scale_off_by_one': lambda x, s: (lambda p, sc: (p, np.where(sc < 0x7E, sc + 1, sc)))(*nvfp4_numpy(x, s['G'][0])),
+            'swizzled_scales': lambda x, s: (lambda p, sc: (p, sc.reshape(o.T // 128, 4, 32, o.SCALES // 4, 4).transpose(0, 3, 2, 1, 4)))(*nvfp4_numpy(x, s['G'][0])),
+        }
+        for name, quantize in wrong.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(quant_kernel(o, quantize))
+
+    def test_global_scale_must_be_finite_and_positive(self):
+        name, inputs = next(iter(self.oracle.cases(0)))
+        for g in (0.0, -1.0, np.nan, np.inf):
+            with self.subTest(g=g), self.assertRaises(ValueError):
+                self.oracle.reference({**inputs, 'G': np.array([g], dtype='float32')})
+
+
 if __name__ == '__main__':
     unittest.main()
