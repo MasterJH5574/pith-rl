@@ -62,7 +62,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     from .checked_evaluator import CheckedEvaluator
     from .explore_b200 import observation_formatter, task_prompt
     from .inference import TOOLS
-    from .kcoral_evaluator import BUSY_RETRIES, EvaluationInfrastructureError, judge_wait_seconds
+    from .kcoral_evaluator import BUSY_RETRIES, RETRYABLE_JUDGE_ERRORS, EvaluationInfrastructureError, judge_wait_seconds
     from .async_steps import allows_policy_crossing
 
     if any(getattr(args, flag, False) for flag in
@@ -140,13 +140,13 @@ async def generate(args, sample, sampling_params, evaluation=False):
             try:
                 report = await checked(source, metadata)
             except EvaluationInfrastructureError as error:
-                if str(error) != 'kcoral is busy; retry when idle' or time.monotonic() >= deadline:
+                if str(error) not in RETRYABLE_JUDGE_ERRORS or time.monotonic() >= deadline:
                     if retries:
                         print(f'{directory.name}: evaluation failed after {retries} kcoral busy retries, '
                               f'{time.monotonic() - started:.1f}s: {error}', flush=True)
                     raise
                 retries += 1
-                print(f'{directory.name}: kcoral busy (503); retry {retries} after '
+                print(f'{directory.name}: {error}; retry {retries} after '
                       f'{time.monotonic() - started:.1f}s', flush=True)
                 await asyncio.sleep(5)
             else:

@@ -408,6 +408,22 @@ class KcoralAvailabilityTests(unittest.TestCase):
   with self.assertRaises(KCoralError):
    execute_or_busy(Saturated(400),None,600)
 
+ def test_dropped_judge_connection_is_retryable_and_recorded(self):
+  import json,tempfile
+  from kcoral.errors import TransportError
+  from .kcoral_evaluator import EvaluationInfrastructureError,JUDGE_DISCONNECTED,RETRYABLE_JUDGE_ERRORS,execute_or_busy
+  class Dropped:
+   def execute(self,*args,**kwargs): raise TransportError('Server disconnected without sending a response.')
+  with tempfile.TemporaryDirectory() as d:
+   busy=Path(d)/'evaluation-001.busy.json'
+   with self.assertRaises(EvaluationInfrastructureError) as caught:
+    execute_or_busy(Dropped(),None,600,busy_path=busy,timing={'request_written':1.0})
+   self.assertEqual(str(caught.exception),JUDGE_DISCONNECTED)
+   self.assertIn(str(caught.exception),RETRYABLE_JUDGE_ERRORS)
+   self.assertFalse(busy.exists())
+   record=json.loads((Path(d)/'evaluation-001.disconnected.json').read_text())
+   self.assertIn('Server disconnected',record['error'])
+
  def test_request_beyond_the_cap_waits_for_a_free_slot(self):
   import threading,time
   from contextlib import ExitStack

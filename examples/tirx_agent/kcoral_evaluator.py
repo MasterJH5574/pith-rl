@@ -23,7 +23,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from kcoral.client import Client, Program
-from kcoral.errors import KCoralError
+from kcoral.errors import KCoralError, TransportError
 
 from .environment import sandbox_runtime
 from .judge_build import build_judge_artifacts, describe
@@ -40,6 +40,13 @@ KILLED_EXIT_CODES = {-24: 'gpu_worker_cpu_limit', 152: 'gpu_worker_cpu_limit',
 
 class EvaluationInfrastructureError(RuntimeError):
     pass
+
+
+JUDGE_BUSY = 'kcoral is busy; retry when idle'
+JUDGE_DISCONNECTED = 'kcoral connection lost before a response; retry'
+# Conditions where the judge returned no result, so resubmitting the identical request is
+# safe: no verdict or timing was observed, so a retry cannot pick a better outcome.
+RETRYABLE_JUDGE_ERRORS = frozenset({JUDGE_BUSY, JUDGE_DISCONNECTED})
 
 
 WORKER_KILLED = {'gpu_worker_cpu_limit', 'gpu_worker_killed'}
@@ -88,8 +95,19 @@ def execute_or_busy(client, program, timeout_seconds, busy_path=None, timing=Non
         if getattr(error, 'status_code', None) == 503:
             if busy_path is not None:
                 record_busy(busy_path, error, timing)
-            raise EvaluationInfrastructureError('kcoral is busy; retry when idle') from error
+            raise EvaluationInfrastructureError(JUDGE_BUSY) from error
         raise
+    except TransportError as error:
+        # The connection dropped before any response (e.g. the server or the SSH tunnel reset
+        # it). No result reached us, so this is the same no-outcome condition as a 503.
+        if busy_path is not None:
+            path = busy_path.with_suffix('').with_suffix('.disconnected.json')
+            try:
+                path.write_text(json.dumps({'disconnected_at': time.time(), 'error': str(error),
+                                            'client_timing': timing}, indent=2))
+            except OSError:
+                pass  # evidence is best-effort; the retry condition must survive a full quota
+        raise EvaluationInfrastructureError(JUDGE_DISCONNECTED) from error
 
 
 def _try_slot(directory):
