@@ -25,8 +25,9 @@ export TIRX_GROUPS_IN_FLIGHT=$groups
 if [[ -n ${TIRX_CHECKPOINT_ROOT:-} ]]; then
   # The real path, which the containers mount and slime compares --load with --save by; it must
   # lie on the shared Weka storage both nodes see.
+  # A relative root would resolve against whatever directory the wrapper runs from.
   root=$(readlink -m -- "$TIRX_CHECKPOINT_ROOT")
-  [[ $root == /mnt/weka/?* ]] || {
+  [[ $TIRX_CHECKPOINT_ROOT == /* && $root == /mnt/weka/?* ]] || {
     echo "TIRX_CHECKPOINT_ROOT ($TIRX_CHECKPOINT_ROOT -> $root) must be on shared storage under /mnt/weka/" >&2
     exit 2; }
   export TIRX_CHECKPOINT_ROOT=$root
