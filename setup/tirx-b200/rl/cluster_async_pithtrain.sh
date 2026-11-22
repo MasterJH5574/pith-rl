@@ -9,14 +9,30 @@
 # than node 0 holds, so sandboxes spread over both nodes: TIRX_SANDBOX_SLOTS defaults to 24,24
 # (24,0 with one group, node 0 only, as before).
 #
+# A preemptible run keeps its checkpoint off the node: TIRX_CHECKPOINT_ROOT names a durable
+# directory on shared storage (one committed checkpoint, about 300 GB, two while a save commits),
+# and TIRX_RESUME=1 continues from its commit, or starts from the step-0 root if it has none yet.
+#
 # Environment: TIRX_ASYNC_STEPS (required), TIRX_GROUPS_IN_FLIGHT (1 or 2, default 1),
-# TIRX_SANDBOX_SLOTS, TIRX_SAVE_EVERY, TIRX_PROMPT_DATA (run_async_pithtrain.sh).
+# TIRX_SANDBOX_SLOTS, TIRX_SAVE_EVERY, TIRX_PROMPT_DATA, TIRX_CHECKPOINT_ROOT, TIRX_RESUME
+# (run_async_pithtrain.sh).
 # usage: cluster_async_pithtrain.sh <passed PithTrain broad-replay result.json> <step-0 DCP root>
 set -euo pipefail
 [[ ${TIRX_ASYNC_STEPS:-} =~ ^[1-9][0-9]*$ ]] || { echo 'Set TIRX_ASYNC_STEPS to the number of updates' >&2; exit 2; }
 groups=${TIRX_GROUPS_IN_FLIGHT:-1}
 [[ $groups =~ ^[12]$ ]] || { echo "TIRX_GROUPS_IN_FLIGHT ($groups) must be 1 or 2" >&2; exit 2; }
 export TIRX_GROUPS_IN_FLIGHT=$groups
+if [[ -n ${TIRX_CHECKPOINT_ROOT:-} ]]; then
+  # The real path, which the containers mount and slime compares --load with --save by; it must
+  # lie on the shared Weka storage both nodes see.
+  root=$(readlink -m -- "$TIRX_CHECKPOINT_ROOT")
+  [[ $root == /mnt/weka/?* ]] || {
+    echo "TIRX_CHECKPOINT_ROOT ($TIRX_CHECKPOINT_ROOT -> $root) must be on shared storage under /mnt/weka/" >&2
+    exit 2; }
+  export TIRX_CHECKPOINT_ROOT=$root
+fi
+[[ ${TIRX_RESUME:-0} == 0 || ( ${TIRX_RESUME} == 1 && -n ${TIRX_CHECKPOINT_ROOT:-} ) ]] || {
+  echo 'TIRX_RESUME=1 needs TIRX_CHECKPOINT_ROOT' >&2; exit 2; }
 if [[ -z ${TIRX_SANDBOX_SLOTS:-} ]]; then
   if (( groups > 1 )); then export TIRX_SANDBOX_SLOTS=24,24; else export TIRX_SANDBOX_SLOTS=24,0; fi
 fi

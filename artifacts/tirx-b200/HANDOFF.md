@@ -6,6 +6,31 @@
 
 
 
+## Resumable async run (`ruihang/async-resume`) — November 22
+
+**Status:** built and tested locally (CPU only), never run on the cluster. Based on `ruihang/two-groups-on-split` 8de0a49e. It changes none of the three executor files. Why: the lowprio partition preempts the 30-step async run often, and its checkpoints lived in node-local /tmp with no way to resume (the 18:48 UTC preemption after step 6 lost everything). Each save also drained the groups in flight (346 s save, then ~22 min idle).
+
+**What changes:**
+- **Saves never drain** (`--save-without-drain`, always on in `run_async_pithtrain.sh`). The fully-async worker keeps an untouched copy of every admitted group's prompts until training takes the group. A save pauses admission only and records all of those groups, in flight or finished, as unconsumed (`consumers.fully_async.pending`), next to the data cursor. A restore regenerates them first, then reads on from the cursor. Each prompt is trained exactly once across attempts; the trained groups are behind the cursor and not in `pending`.
+- **Durable checkpoint root** (`--checkpoint-root`, `TIRX_CHECKPOINT_ROOT`; slime `--commit-checkpoints`, PithTrain only). The root must resolve under `/mnt/weka/`. With a root, every update saves unless `--save-every` says otherwise. Each save writes `torch-dcp/<step>` (model, optimizer, scheduler, and each rank's CUDA RNG state; the CPU, Python and numpy generators are not saved) and `rollout/global_dataset_state_dict_<rollout>.pt` (fsynced by its writer). When both have returned, the driver fsyncs them and atomically publishes `checkpoint-commit.json`: file sizes, hashes of `.metadata` and the rollout state, the serving weight version, `num_rollout`, slime's initial-configuration fingerprint and the batch shape (rollout and global batch size, samples per prompt, save interval). Only then does it delete the previous step. So there is always one committed checkpoint, and two (~600 GB) for a moment during a commit. The optimizer guard no longer prunes in this mode.
+- **One attempt per root.** The driver holds `<root>/attempt.lease` (created with O_EXCL, not flock, holding job.step@host:pid; mtime refreshed every minute) for the attempt's lifetime. It releases the lease on exit, including Slurm's SIGTERM. Another attempt refuses the root while the heartbeat is under 10 minutes old, then takes over. An attempt that has lost its lease neither commits nor deletes. After a SIGKILL, a relaunch within 10 minutes fails with "held by …": wait, or delete the lease once that job step is confirmed gone.
+- **Resume** (`--resume`, `TIRX_RESUME=1`). With a commit under the root, `--load` becomes the root. The actor loads exactly the committed step, never a newer uncommitted one, and continues the weight version from the commit (the startup sync publishes step + 1). The rollout manager restores the cursor and the pending groups. Without a commit yet, the run starts from `--pithtrain-load`. The driver checks only rollouts from the committed step on, and the run still trains `--steps` updates in total (final probe version N + 1). A new run refuses a root that holds a commit. A resume refuses another configuration, batch shape (e.g. a different `--groups-in-flight` or `--save-every`) or step count. It also refuses a commit of the final step: a preemption after the last save but before the final weight sync and probe cannot be relaunched. Training is complete then, and the committed checkpoint holds the final policy; only the post-update probe is missing. The batch builder has no state outside straw, and MIS has no state across steps.
+
+**Launch (fresh, or after any preemption: the same command):**
+
+```bash
+python3 setup/tirx-b200/rl/defer_cpu_validation.py --array 3006977 --expected-allocation <alloc> \
+  --verified-holder-step <holder> --mode async-pithtrain --steps 30 \
+  --checkpoint-root /mnt/weka/shrd/ci/haok/pith-rl/tirx-rl-integration/workspace/async-checkpoints/<run> --resume \
+  --nodes <node0>,<node1> --pithtrain-load <step-0 root> --context-result <group-alignment.json>
+```
+
+**First cluster check:** `--steps 3` on a fresh root (saving every update). Kill the srun after step 2's `checkpoint-commit.json` appears, then rerun the same command. Expect:
+- `console.log`: `Resuming from committed step 2`;
+- `driver-result.json`: `resumed_from_step: 2`, `weight_version: "4"`;
+- `steps/rollout-2` with `max_staleness` 0, and its group index is the one in flight at the kill;
+- one `torch-dcp/00000003` under the root afterwards, and no `attempt.lease` once the run ends.
+
 ## Two rollout groups in flight (`ruihang/two-groups`) — November 20
 
 **Status:** built and tested locally (torch-free tests, plus the torch tests on CPU), never run on the cluster. The branch is `codex/tirx-rl-integration` 5365f311 plus this work. It changes none of the three executor files, so the live `validated/executor.json` (image v3) still matches.

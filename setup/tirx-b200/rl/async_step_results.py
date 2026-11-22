@@ -11,8 +11,10 @@ episodes already write. For each authorized rollout r, in <run>/steps/rollout-<r
 
 one_step_driver.py refreshes them while the run goes and once more at the end, whatever the outcome.
 A step's groups are found from the episode IDs its guard checked (train/group-<g>-episode-<id>).
+A resumed attempt (--start S, the committed step it continued from) reports rollouts S .. N - 1;
+the earlier ones are in the results of the attempts that trained them.
 
-usage: async_step_results.py <run output dir> --steps N [--groups G] [--ranks 8]
+usage: async_step_results.py <run output dir> --steps N [--start S] [--groups G] [--ranks 8]
 """
 import argparse
 import json
@@ -105,10 +107,11 @@ def step_result(output, rollout_id, ranks, groups_per_step=1):
     return result
 
 
-def summarize(output, steps, ranks, groups_per_step=1):
-    """Write driver-result.json for every step that has started; skip steps already final."""
+def summarize(output, steps, ranks, groups_per_step=1, start=0):
+    """Write driver-result.json for every step from `start` that has started; skip steps already
+    final."""
     results = []
-    for rollout_id in range(steps):
+    for rollout_id in range(start, steps):
         path = Path(output) / 'steps' / f'rollout-{rollout_id}' / 'driver-result.json'
         previous = read_json(path)
         if previous and previous.get('status') in FINAL and 'timelines' in previous:
@@ -126,10 +129,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('run')
     parser.add_argument('--steps', type=int, required=True)
+    parser.add_argument('--start', type=int, default=0, help='first rollout of this attempt (a resume)')
     parser.add_argument('--groups', type=int, default=1, help='groups per step (TIRX_GROUPS_IN_FLIGHT)')
     parser.add_argument('--ranks', type=int, default=8)
     args = parser.parse_args()
-    for result in summarize(args.run, args.steps, args.ranks, args.groups):
+    for result in summarize(args.run, args.steps, args.ranks, args.groups, args.start):
         print(json.dumps({k: result.get(k) for k in (
             'rollout_id', 'status', 'groups', 'policy_versions', 'max_staleness', 'problems', 'optimizer')}))
 

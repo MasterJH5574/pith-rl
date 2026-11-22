@@ -3,7 +3,8 @@
 # node's /tmp: outputs ($TIRX_RL_OUTPUT), its checkpoint and Ray's temp. On exit, publish_results
 # copies everything but the checkpoint and the sandbox state to <results dir> on Weka, retrying
 # every minute for an hour. The checkpoint stays on this node; checkpoint.json records the node,
-# the path and checkpoint.sha256 (a hash of every file), the proof that it was saved.
+# the path and checkpoint.sha256 (a hash of every file), the proof that it was saved. (The async
+# run's TIRX_CHECKPOINT_ROOT puts its checkpoint on shared storage instead; none is left here.)
 TIRX_RESULTS=${1:?Supply the shared results directory}
 export TIRX_RUN_LOCAL="/tmp/tirx-run-$SLURM_JOB_ID.$SLURM_STEP_ID"
 export TIRX_RL_OUTPUT="$TIRX_RUN_LOCAL/output"

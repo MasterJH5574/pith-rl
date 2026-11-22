@@ -39,7 +39,8 @@ def correction_args():
 
 def run_args(num_rollout=1, **fields):
     """The launch arguments the optimizer guard reads."""
-    return SimpleNamespace(num_rollout=num_rollout, save=None, save_interval=None, load=None, **fields)
+    return SimpleNamespace(**{'num_rollout': num_rollout, 'save': None, 'save_interval': None, 'load': None,
+                              **fields})
 
 
 def _stub(name, **attributes):
@@ -231,6 +232,24 @@ def test_optimizer_guard_keeps_one_checkpoint_per_node(tmp_path, monkeypatch, wo
     assert record['pruned_checkpoints'] == (['00000000'] if saves else [])
     assert (save / 'torch-dcp' / '00000000').exists() != saves
     assert (load / 'torch-dcp' / '00000000' / '.metadata').exists()
+
+
+def test_durable_checkpoint_root_keeps_its_commit_until_the_next(tmp_path, monkeypatch, world):
+    """Under --commit-checkpoints the guard deletes nothing: the previous checkpoint is the only
+    committed one until slime commits the next save and deletes it then."""
+    from examples.tirx_agent.one_step import guard_optimizer_step_pithtrain
+    monkeypatch.setenv('TIRX_RL_OUTPUT', str(tmp_path / 'out'))
+    save = tmp_path / 'durable'
+    (save / 'torch-dcp' / '00000001').mkdir(parents=True)
+    args = run_args(num_rollout=4, save=str(save), save_interval=1, load=str(save), commit_checkpoints=True)
+    directory = tmp_path / 'out' / 'steps' / 'rollout-1'
+    directory.mkdir(parents=True)
+    (directory / 'fresh-replay-rank-0.json').write_text(json.dumps({'status': 'passed'}))
+    optimizer = SimpleNamespace(step=lambda: None)
+    guard_optimizer_step_pithtrain(args, 1, 0, torch.tensor(1.), (optimizer,))
+    optimizer.step()
+    record = json.loads((directory / 'optimizer-completed-rank-0.json').read_text())
+    assert record['pruned_checkpoints'] == [] and (save / 'torch-dcp' / '00000001').is_dir()
 
 
 def test_log_prob_objective_scores_responses_without_loss(pithtrain_context, world):

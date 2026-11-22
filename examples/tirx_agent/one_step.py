@@ -399,11 +399,15 @@ def guard_frozen_batch_pithtrain(args, rollout_id, data):
 def prune_checkpoints(args, rollout_id):
     """Before the save that follows this rollout's update, delete the earlier checkpoints under
     --save: a node's /tmp holds one 27B checkpoint (about 300 GB of about 540 GB free), not two.
-    Every step below the coming one is removed, complete or not, but never anything under --load."""
+    Every step below the coming one is removed, complete or not, but never anything under --load.
+    A durable checkpoint root (--commit-checkpoints) keeps its previous checkpoint until the new
+    one is committed; slime deletes it then (slime.data.checkpoint.commit_latest_checkpoint)."""
     import shutil
     from pathlib import Path
     from slime.utils.misc import should_run_periodic_action
 
+    if getattr(args, 'commit_checkpoints', False):
+        return []
     if not args.save or not should_run_periodic_action(rollout_id, args.save_interval, None, args.num_rollout):
         return []
     root = Path(args.save, 'torch-dcp')

@@ -9,6 +9,7 @@ Torch-free tests of the asynchronous multi-step TIRx launch (run_async_pithtrain
   4. rollout_timeline.py selects one group, and async_step_results.py writes each step's verdict
      and timeline from what the guards and episodes write, with one or two groups per step.
   5. The cluster wrapper refuses a launch without a step count or with more than two groups.
+  6. A durable checkpoint root commits every save, and a resume continues from its commit.
 
 Runs with unittest (python -m unittest tests.test_tirx_async_launch) or pytest.
 """
@@ -42,7 +43,7 @@ def load(name):
     return module
 
 
-def launched_arguments(steps=3, save_every=None, groups=None):
+def launched_arguments(steps=3, save_every=None, groups=None, **extra):
     """The driver's argv from run_async_pithtrain.sh, captured by a stand-in python."""
     with tempfile.TemporaryDirectory() as scratch:
         scratch = Path(scratch)
@@ -55,6 +56,7 @@ def launched_arguments(steps=3, save_every=None, groups=None):
             env['TIRX_SAVE_EVERY'] = str(save_every)
         if groups is not None:
             env['TIRX_GROUPS_IN_FLIGHT'] = str(groups)
+        env.update(extra)
         run = subprocess.run(['bash', str(RL / 'run_async_pithtrain.sh')], env=env, capture_output=True, text=True)
         if run.returncode:
             return run, None
@@ -92,6 +94,8 @@ class LaunchScope(unittest.TestCase):
             self.assertEqual(args.save_interval, save_every or steps)
             self.assertEqual(args.save, '/tmp/out/checkpoint')
             self.assertEqual(args.load, '/step0')
+            self.assertFalse(getattr(args, 'commit_checkpoints', False))
+            self.assertTrue(args.save_without_drain)
             self.assertEqual(args.prompt_data, 'setup/tirx-b200/rl/gemm.jsonl')
             self.assertTrue(allows_policy_crossing(args))
             with self.assertRaisesRegex(ValueError, 'num-rollout'):
@@ -118,6 +122,40 @@ class LaunchScope(unittest.TestCase):
             self.assertEqual(run.returncode, 2, groups)
             self.assertIsNone(argv)
 
+    def test_durable_checkpoint_root_and_resume(self):
+        with tempfile.TemporaryDirectory() as root:
+            run, argv = launched_arguments(3, TIRX_CHECKPOINT_ROOT=root)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            args = namespace(argv)
+            require_async_scope(args, 3)
+            self.assertEqual((args.save, args.load, args.commit_checkpoints), (root, '/step0', True))
+            self.assertEqual(args.save_interval, 1)  # a durable root saves every update by default
+            _, argv = launched_arguments(3, 2, TIRX_CHECKPOINT_ROOT=root)
+            self.assertEqual(namespace(argv).save_interval, 2)
+            # Nothing committed yet: a resume starts from the step-0 root.
+            run, argv = launched_arguments(3, 1, TIRX_CHECKPOINT_ROOT=root, TIRX_RESUME='1')
+            self.assertEqual(namespace(argv).load, '/step0')
+            self.assertIn('No checkpoint committed', run.stdout)
+            Path(root, 'checkpoint-commit.json').write_text('{}')
+            run, argv = launched_arguments(3, 1, TIRX_CHECKPOINT_ROOT=root, TIRX_RESUME='1')
+            args = namespace(argv)
+            self.assertEqual((args.save, args.load), (root, root))
+            require_async_scope(args, 3)
+        run, argv = launched_arguments(3, TIRX_RESUME='1')
+        self.assertEqual(run.returncode, 2)
+        self.assertIsNone(argv)
+
+    def test_cluster_wrapper_checks_the_checkpoint_root(self):
+        for extra, message in (({'TIRX_CHECKPOINT_ROOT': '/tmp/ckpt'}, 'shared storage'),
+                               ({'TIRX_CHECKPOINT_ROOT': 'relative'}, 'shared storage'),
+                               ({'TIRX_CHECKPOINT_ROOT': '/mnt/weka/../tmp/c'}, 'shared storage'),
+                               ({'TIRX_RESUME': '1'}, 'TIRX_RESUME')):
+            env = dict(os.environ, TIRX_ASYNC_STEPS='3', **extra)
+            run = subprocess.run(['bash', str(RL / 'cluster_async_pithtrain.sh'), 'r.json', 'step0'],
+                                 env=env, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2, extra)
+            self.assertIn(message, run.stderr)
+
     def test_staleness_bound_is_the_pool(self):
         self.assertEqual([staleness_bound(g) for g in (1, 2)], [1, 2])
 
@@ -126,6 +164,7 @@ class LaunchScope(unittest.TestCase):
         departures = dict(flush_cache_interval=1, sglang_server_concurrency=40, use_rollout_logprobs=True,
                           use_tis=False, colocate=True, offload_train=True, train_env_vars={},
                           save_interval=4, update_weight_transport='disk', eval_interval=1,
+                          save_without_drain=False,
                           data_source_path='examples.tirx_agent.one_step.OneGroupDataSource',
                           rollout_function_path='slime.rollout.sglang_rollout.generate_rollout')
         for name, value in departures.items():
@@ -219,6 +258,19 @@ class DeferredLaunch(unittest.TestCase):
         self.assertEqual(words[:3], ['TIRX_ASYNC_STEPS=1', 'TIRX_GROUPS_IN_FLIGHT=2', 'TIRX_SANDBOX_SLOTS=24,16'])
         self.assertIn('--time=720:00', words)
 
+    def test_resume_command(self):
+        words = shlex.split(self.defer.pithtrain_command('async-pithtrain', '1', 'a,b', 'r', 's', 30, 1, None, 1,
+                                                         None, '/w/async-checkpoints/run1', True))
+        self.assertEqual(words[:4], ['TIRX_ASYNC_STEPS=30', 'TIRX_SAVE_EVERY=1',
+                                     'TIRX_CHECKPOINT_ROOT=/w/async-checkpoints/run1', 'TIRX_RESUME=1'])
+        words = shlex.split(self.defer.pithtrain_command('async-pithtrain', '1', 'a,b', 'r', 's', 30,
+                                                         checkpoint_root='/mnt/weka/c'))
+        self.assertEqual(words[:3], ['TIRX_ASYNC_STEPS=30', 'TIRX_SAVE_EVERY=1', 'TIRX_CHECKPOINT_ROOT=/mnt/weka/c'])
+        plain = self.defer.pithtrain_command('async-pithtrain', '1', 'a,b', 'r', 's', 3)
+        self.assertNotIn('TIRX_SAVE_EVERY', plain)
+        self.assertNotIn('TIRX_CHECKPOINT_ROOT', plain)
+        self.assertNotIn('TIRX_RESUME', plain)
+
     def test_argument_errors(self):
         common = ['--nodes', 'a,b', '--pithtrain-load', 's', '--context-result', 'r', '--expected-allocation', '1']
         for extra in (['--mode', 'async-pithtrain'],
@@ -229,7 +281,14 @@ class DeferredLaunch(unittest.TestCase):
                       ['--mode', 'async-pithtrain', '--steps', '2', '--groups-in-flight', '3'],
                       ['--mode', 'one-step-pithtrain', '--groups-in-flight', '2'],
                       ['--mode', 'async-pithtrain', '--steps', '2', '--sandbox-slots', '0,24'],
-                      ['--mode', 'async-pithtrain', '--steps', '2', '--sandbox-slots', '24']):
+                      ['--mode', 'async-pithtrain', '--steps', '2', '--sandbox-slots', '24'],
+                      ['--mode', 'async-pithtrain', '--steps', '2', '--resume'],
+                      ['--mode', 'async-pithtrain', '--steps', '2', '--checkpoint-root', 'relative'],
+                      ['--mode', 'async-pithtrain', '--steps', '2', '--checkpoint-root', '/tmp/c'],
+                      ['--mode', 'async-pithtrain', '--steps', '2', '--checkpoint-root', '/w/c'],
+                      ['--mode', 'async-pithtrain', '--steps', '2', '--checkpoint-root', '/mnt/weka/../tmp/c'],
+                      ['--mode', 'one-step-pithtrain', '--checkpoint-root', '/w/c'],
+                      ['--mode', 'one-step-pithtrain', '--resume']):
             run = subprocess.run([sys.executable, str(RL / 'defer_cpu_validation.py'), *common, *extra],
                                  capture_output=True, text=True, cwd=REPO)
             self.assertEqual(run.returncode, 2, (extra, run.stderr))
@@ -307,6 +366,14 @@ class StepResults(unittest.TestCase):
         self.assertFalse((self.run / 'steps' / 'rollout-2').exists())
         write(self.run / 'steps' / 'rollout-1' / 'optimizer-completed-rank-1.json', {'status': 'failed'}, 0)
         self.assertEqual([r['status'] for r in async_step_results.summarize(self.run, 3, 2)], ['passed', 'failed'])
+
+    def test_resumed_attempt_reports_its_own_steps(self):
+        # A resume from committed step 1 ran rollouts 1 .. 2 only; rollout 0 is another attempt's.
+        import shutil
+        shutil.rmtree(self.run / 'steps' / 'rollout-0')
+        results = async_step_results.summarize(self.run, 3, 1, start=1)
+        self.assertEqual([(r['rollout_id'], r['status']) for r in results], [(1, 'passed')])
+        self.assertEqual(async_step_results.summarize(self.run, 3, 1), [])
 
 
 class TwoGroupStepResults(unittest.TestCase):
