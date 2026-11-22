@@ -1,0 +1,32 @@
+{
+  "name": "nvfp4_quantize",
+  "status": "cpu_only",
+  "summary": "NVFP4 quantization: BF16 [T, D] and a float32 global scale to packed E2M1 codes and E4M3 per-16 scales in one uint8 buffer.",
+  "entry": "nvfp4_quantize",
+  "parameters": ["X", "G", "Q"],
+  "prompt": "nvfp4-quantize.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "nvfp4_quantize"},
+  "cpu_gate": {
+    "seconds": 600,
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "nvfp4_reference.numsim_case (rounding_ties), assessed by nvfp4_reference.assess"
+  },
+  "oracle": {
+    "module": "nvfp4_reference.py",
+    "cases": ["random_1", "random_0.001", "random_1000", "block_magnitudes", "unit_global_saturation", "rounding_ties", "grid_and_zero_blocks", "inexact_global", "bf16_extremes", "subnormal_inputs"],
+    "tolerance": "E4M3 scale and E2M1 codes exact (+0 == -0) except within 2^-20 relative of a rounding midpoint, codes judged against the block's own scale; as-is or FTZ subnormal reading"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "nvfp4_reference.py"],
+  "default_shape": "t512_d4096",
+  "shapes": {
+    "t512_d4096": {
+      "task_id": "nvfp4_quantize_bf16_b200_512_4096_v1",
+      "prompt_fields": {},
+      "worker": "nvfp4_quantize_worker.py",
+      "reference": "nvfp4_reference.py",
+      "generated_files": {"nvfp4_quantize_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('nvfp4_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}
