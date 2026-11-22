@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "common_trusted_files": ["gpu_timing.py", "factory_contract.py", "exploration_contract.py", "zoo_reference.py"],
+  "generated_trusted_files": {"harness_benchmark_common.py": "upstream/benchmark_common.py"},
+  "tasks": ["gemm", "attention"]
+}

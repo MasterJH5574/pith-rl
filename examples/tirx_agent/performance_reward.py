@@ -31,7 +31,12 @@ CALIBRATION.update({'gemm_bf16_b200_open_nt_128_stable_v7': (0.03903743982315064
 RC0_TIMER_SHA256 = '7f0293ca8ced13f2a43309d0f0417573be3125974fdf01966a298e470fa5c69b'
 HARNESS_CALIBRATION = json.loads((Path(__file__).resolve().parents[2] /
     'setup/tirx-b200/harness-calibration.json').read_text())
+# Only measured entries under 'tasks' score; placeholders for new registry tasks live under
+# 'pending' and are never read here (task_registry.calibration refuses them).
 for task, calibration in HARNESS_CALIBRATION['tasks'].items():
+    if not (isinstance(calibration['reference_ms'], (int, float)) and math.isfinite(calibration['reference_ms'])
+            and calibration['reference_ms'] > 0):
+        raise ValueError(f'{task}: harness calibration needs a measured positive reference_ms')
     CALIBRATION[task] = (calibration['reference_ms'], calibration['worker'],
                          calibration['worker_sha256'], calibration['reference_sha256'])
 
