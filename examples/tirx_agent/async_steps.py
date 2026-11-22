@@ -13,6 +13,10 @@ because a TIRx episode is a long multi-turn agent episode rather than one math r
   guard also checks, instead of --use-rollout-logprobs. slime refuses both at once.
 - --sglang-server-concurrency 20 x G for G groups in flight (TIRX_GROUPS_IN_FLIGHT, 1 or 2).
 
+Checkpoints never wait for the groups in flight (--save-without-drain, which ASYNC=1 does not
+set): a group takes hours, so draining would idle the trainer and hold back the weight update. The
+save records every group not yet trained on as unconsumed prompts; a resume regenerates them.
+
 Groups in flight. slime's AsyncRolloutWorker keeps sglang_server_concurrency x engines /
 n_samples_per_prompt groups in flight, and stops admitting new ones while as many finished groups
 wait in its queue. Main sizes that pool to one step's batch (256 requests over two engines is 64
@@ -76,7 +80,7 @@ def require_async_scope(args, steps, groups=1):
                             global_batch_size=GROUP_SIZE * groups, rollout_function_path=FULLY_ASYNC,
                             eval_function_path=EVAL_FUNCTION, data_source_path=DATA_SOURCE,
                             update_weight_transport='nccl', eval_interval=steps,
-                            use_tis=True, use_rollout_logprobs=False).items():
+                            use_tis=True, use_rollout_logprobs=False, save_without_drain=True).items():
         expect(name, value)
     if getattr(args, 'colocate', False) or getattr(args, 'offload_train', False):
         problems.append('the async trainer must stay resident on GPUs of its own (no --colocate, --no-offload-train)')

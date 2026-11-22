@@ -6,6 +6,7 @@ stops on preemption so it cannot race the other experiment's allocation restart.
 import argparse
 import fcntl
 import json
+import os
 import re
 from pathlib import Path
 import shlex
@@ -55,9 +56,11 @@ def gpu_blocking_steps(step_text, verified_holders, node=None, *, capacity=None,
 
 
 def pithtrain_command(mode, allocation, nodes, context_result, pithtrain_load, steps=None,
-                      save_every=None, prompt_data=None, groups=1, sandbox_slots=None):
+                      save_every=None, prompt_data=None, groups=1, sandbox_slots=None,
+                      checkpoint_root=None, resume=False):
     """The two-node srun of the PithTrain one-step, or of the asynchronous run of `steps` updates
-    with `groups` groups in flight (each step trains on all of them)."""
+    with `groups` groups in flight (each step trains on all of them), checkpointing to the durable
+    `checkpoint_root` and, with `resume`, continuing from its committed checkpoint."""
     if mode == 'async-pithtrain':
         script, name = 'cluster_async_pithtrain.sh', 'tirx-async-pithtrain'
         # The one-step's 8 h covered one group; allow about 4 h more per further step. Two groups
@@ -68,10 +71,16 @@ def pithtrain_command(mode, allocation, nodes, context_result, pithtrain_load, s
             environment += f'TIRX_GROUPS_IN_FLIGHT={groups} '
         if sandbox_slots is not None:
             environment += f'TIRX_SANDBOX_SLOTS={sandbox_slots} '
+        if checkpoint_root is not None and save_every is None:
+            save_every = 1  # run_async_pithtrain.sh's default with a durable root, made explicit
         if save_every is not None:
             environment += f'TIRX_SAVE_EVERY={save_every} '
         if prompt_data is not None:
             environment += f'TIRX_PROMPT_DATA={shlex.quote(prompt_data)} '
+        if checkpoint_root is not None:
+            environment += f'TIRX_CHECKPOINT_ROOT={shlex.quote(checkpoint_root)} '
+        if resume:
+            environment += 'TIRX_RESUME=1 '
     else:
         script, name, minutes, environment = 'cluster_one_step_pithtrain.sh', 'tirx-one-step-pithtrain', 480, ''
     return (
@@ -109,7 +118,8 @@ def main():
     parser.add_argument('--pithtrain-load', help='one-step-pithtrain: the step-0 DCP root (holding torch-dcp/)')
     parser.add_argument('--steps', type=int, help='async-pithtrain: rollout groups and optimizer updates')
     parser.add_argument('--save-every', type=int, help='async-pithtrain: also save after every K-th update '
-                        '(default: only after the last; one checkpoint is kept)')
+                        '(default: every update with --checkpoint-root, else only after the last; one '
+                        'checkpoint is kept)')
     parser.add_argument('--prompt-data', help='async-pithtrain: task rows, relative to the cluster checkout '
                         '(default setup/tirx-b200/rl/gemm.jsonl; tasks.jsonl alternates GEMM and attention)')
     parser.add_argument('--groups-in-flight', type=int, choices=(1, 2),
@@ -117,6 +127,10 @@ def main():
                         'optimizer step (default 1)')
     parser.add_argument('--sandbox-slots', help='async-pithtrain: sandbox steps per node, "<node 0>,<node 1>" '
                         '(default 24,0 with one group, 24,24 with two)')
+    parser.add_argument('--checkpoint-root', help='async-pithtrain: durable checkpoint directory on shared '
+                        'storage (absolute); each save commits there and then deletes the previous one')
+    parser.add_argument('--resume', action='store_true', help='async-pithtrain: continue from the checkpoint '
+                        'committed under --checkpoint-root (or start from --pithtrain-load if none is yet)')
     parser.add_argument('--verified-holder-step', action='append', default=[],
                         help='Exact step ID independently verified to run only the allocation heartbeat')
     args = parser.parse_args()
@@ -140,9 +154,18 @@ def main():
         parser.error('--context-result is required for one-step')
     if pithtrain and (not args.pithtrain_load or not args.nodes or len(args.nodes.split(',')) != 2):
         parser.error(f'{mode} requires --pithtrain-load and --nodes trainer,engines')
-    if ((args.steps, args.save_every, args.prompt_data, args.groups_in_flight, args.sandbox_slots)
-            != (None,) * 5 and mode != 'async-pithtrain'):
-        parser.error('--steps, --save-every, --prompt-data, --groups-in-flight and --sandbox-slots require async-pithtrain')
+    if ((args.steps, args.save_every, args.prompt_data, args.groups_in_flight, args.sandbox_slots,
+         args.checkpoint_root) != (None,) * 6 or args.resume) and mode != 'async-pithtrain':
+        parser.error('--steps, --save-every, --prompt-data, --groups-in-flight, --sandbox-slots, '
+                     '--checkpoint-root and --resume require async-pithtrain')
+    if args.checkpoint_root is not None:
+        # Lexically normalized here; the cluster wrapper resolves symlinks on the cluster and
+        # checks again.
+        args.checkpoint_root = os.path.normpath(args.checkpoint_root)
+        if not args.checkpoint_root.startswith('/mnt/weka/'):
+            parser.error('--checkpoint-root is an absolute directory on shared storage under /mnt/weka/')
+    if args.resume and args.checkpoint_root is None:
+        parser.error('--resume requires --checkpoint-root')
     if args.sandbox_slots is not None and not re.fullmatch(r'[1-9][0-9]*,[0-9]+', args.sandbox_slots):
         parser.error('--sandbox-slots is "<node 0 slots >= 1>,<node 1 slots>"')
     if mode == 'async-pithtrain' and (args.steps is None or args.steps < 1):
@@ -289,7 +312,7 @@ def main():
             if pithtrain:
                 command = pithtrain_command(mode, allocation, args.nodes, args.context_result,
                     args.pithtrain_load, args.steps, args.save_every, args.prompt_data,
-                    args.groups_in_flight or 1, args.sandbox_slots)
+                    args.groups_in_flight or 1, args.sandbox_slots, args.checkpoint_root, args.resume)
             if args.node:
                 command = command.replace('--nodes=1 ', '--nodes=1 --nodelist=' + shlex.quote(args.node) + ' ', 1)
             if args.initial_recovery:
