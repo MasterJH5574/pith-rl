@@ -29,6 +29,7 @@ from pithtrain.modules.optimizer import clip_grad_norm
 from pithtrain.modules.training import offload_training_state, reload_training_state, setup_training
 from pithtrain.pipeline import min_chunks
 
+from slime.data.checkpoint import committed_resume
 from slime.observability import logging_utils
 from slime.observability.logging_utils import init_tracking
 from slime.observability.metric_utils import compute_rollout_step
@@ -145,8 +146,13 @@ class PithTrainRayActor(TrainRayActor):
         self.data_parallel_group = distributed.attn_mesh["dp", "cp"]._flatten().get_group()
 
         # save_model stores rollout_id + 1, so the latest step is the next rollout to run. slime starts
-        # the rollout loop there unless --start-rollout-id is passed.
-        rollout_id = find_checkpoint(Path(args.load)) if args.load is not None else None
+        # the rollout loop there unless --start-rollout-id is passed. Under --commit-checkpoints a
+        # resume loads the committed step, never a newer save that was interrupted before its commit.
+        commit = committed_resume(args)
+        if commit is not None:
+            rollout_id = commit["step"]
+        else:
+            rollout_id = find_checkpoint(Path(args.load)) if args.load is not None else None
         validate_load(args, rollout_id)
         if rollout_id is not None:
             load_checkpoint(Path(args.load), rollout_id)
@@ -167,6 +173,9 @@ class PithTrainRayActor(TrainRayActor):
             args.update_weight_start_version = (
                 args.start_rollout_id if args.start_rollout_id is not None else start_rollout_id
             )
+            if commit is not None and commit["weight_version"] is not None:
+                # As a straw commit does: continue from the version the engines served at the save.
+                args.update_weight_start_version = commit["weight_version"]
         self.weight_updater = UpdateWeightToTensor(args) if args.colocate else UpdateWeightFromDistributed(args)
 
         # The same experiment hooks the Megatron actor offers. A rollout-data postprocess sees the

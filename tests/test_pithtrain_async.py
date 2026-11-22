@@ -389,6 +389,7 @@ class ResumeGuardsTest(unittest.TestCase):
                 self.args = args
 
         from slime.backends.pithtrain_utils.checkpoint_validation import validate_load, validate_start_id
+        from slime.data.checkpoint import committed_resume
 
         runtime = {name: mock.MagicMock() for name in (
             "dist", "distributed", "init_tracking", "TrainProfiler", "setup_logging",
@@ -396,7 +397,8 @@ class ResumeGuardsTest(unittest.TestCase):
             "load_checkpoint", "clear_memory", "training", "precompute_fp8_param_scales",
         )}
         runtime.update(Path=Path, os=SimpleNamespace(environ={"LOCAL_RANK": "0"}),
-                       validate_load=validate_load, validate_start_id=validate_start_id)
+                       validate_load=validate_load, validate_start_id=validate_start_id,
+                       committed_resume=committed_resume)
         # Capture the seed as the real updater constructors do.
         for name in ("UpdateWeightToTensor", "UpdateWeightFromDistributed"):
             runtime[name] = lambda args: SimpleNamespace(weight_version=args.update_weight_start_version)
@@ -444,6 +446,62 @@ class ResumeGuardsTest(unittest.TestCase):
                     self.assertEqual(actor.weight_updater.weight_version, expected)
                     self.assertEqual(actor.args.update_weight_start_version, expected)
                     runtime["load_checkpoint"].assert_called_with(Path("checkpoint"), step)
+
+    def test_commit_selects_the_step_and_serving_version(self):
+        # --commit-checkpoints: the actor loads the committed step even when a newer complete save
+        # sits beside it, and the engines continue from the version the commit recorded.
+        import json
+        import tempfile
+
+        from slime.backends.pithtrain_utils.checkpoint_validation import validate_load, validate_start_id
+        from slime.data.checkpoint import LATEST_COMMIT, _batch_shape, _initial_configuration, committed_resume
+
+        root = Path(__file__).resolve().parents[1]
+        tree = ast.parse((root / "slime/backends/pithtrain_utils/actor.py").read_text())
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "PithTrainRayActor")
+        cls.bases = [ast.Name(id="Base", ctx=ast.Load())]
+        cls.decorator_list = []
+        cls.body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "init"]
+        cls.body[0].decorator_list = []
+
+        class BaseActor:
+            def init(self, args, *unused):
+                self.args = args
+
+        runtime = {name: mock.MagicMock() for name in (
+            "dist", "distributed", "init_tracking", "TrainProfiler", "setup_logging", "setup_torch_runtime",
+            "setup_device_mesh", "setup_training", "min_chunks", "load_checkpoint", "clear_memory", "training",
+            "precompute_fp8_param_scales",
+        )}
+        runtime.update(Base=BaseActor, Path=Path, os=SimpleNamespace(environ={"LOCAL_RANK": "0"}),
+                       validate_load=validate_load, validate_start_id=validate_start_id,
+                       committed_resume=committed_resume, find_checkpoint=lambda path: 5)
+        for name in ("UpdateWeightToTensor", "UpdateWeightFromDistributed"):
+            runtime[name] = lambda args: SimpleNamespace(weight_version=args.update_weight_start_version)
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])), "actor.py", "exec",
+                     flags=__future__.annotations.compiler_flag), runtime)
+
+        with tempfile.TemporaryDirectory() as scratch:
+            save = Path(scratch)
+            args = SimpleNamespace(
+                load=str(save), save=str(save), commit_checkpoints=True, start_rollout_id=None,
+                debug_rollout_only=False, pithtrain=SimpleNamespace(distributed=None),
+                use_rollout_routing_replay=False, colocate=False, offload_train=False,
+                update_weight_start_version=0, hf_checkpoint="/hf", prompt_data="gemm.jsonl",
+            )
+            state = save / "rollout" / "global_dataset_state_dict_2.pt"
+            state.parent.mkdir()
+            state.write_bytes(b"cursor")
+            (save / LATEST_COMMIT).write_text(json.dumps({
+                "version": 1, "rollout_id": 2, "step": 3, "resumable": True, "weight_version": 3,
+                "files": {"rollout/global_dataset_state_dict_2.pt": {"size": 6}},
+                "configuration": _initial_configuration(args), "num_rollout": 30,
+                "batch_shape": _batch_shape(args),
+            }))
+            actor = runtime["PithTrainRayActor"]()
+            self.assertEqual(actor.init(args, "actor"), 3)
+            runtime["load_checkpoint"].assert_called_once_with(save, 3)
+            self.assertEqual(actor.weight_updater.weight_version, 3)  # the startup sync publishes 4
 
     def test_start_and_cursor_guards(self):
         from types import SimpleNamespace

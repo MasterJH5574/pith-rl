@@ -7,6 +7,9 @@ import hashlib
 import json
 import logging
 import os
+import socket
+import threading
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,6 +57,9 @@ def save_checkpoint(args, rollout_id, actor_model, critic_model, rollout_manager
     force_sync = straw_checkpoint or recoverable or args.release_train or rollout_id == args.num_rollout - 1
     if straw_checkpoint and (Path(args.save) / "rollout" / f"committed_{rollout_id}.json").exists():
         raise FileExistsError("Refusing to overwrite a committed straw checkpoint")
+    latest_commit = getattr(args, "commit_checkpoints", False) and actor_trains
+    if latest_commit:
+        prepare_latest_save(args, rollout_id)
     if actor_trains:
         actor_model.save_model(rollout_id, force_sync=force_sync)
     if args.use_critic:
@@ -68,10 +74,48 @@ def save_checkpoint(args, rollout_id, actor_model, critic_model, rollout_manager
         commit_checkpoint(
             args, rollout_id, model_args=model_args, restore_plan=restore_plan, weight_version=weight_version
         )
+    elif latest_commit:
+        try:
+            weight_version = ray.get(rollout_manager.get_weight_version.remote())
+        except Exception:  # the version is a cross-check on resume, not a reason to lose the save
+            logging.getLogger(__name__).exception("Serving weight version unavailable; committing without it")
+            weight_version = None
+        commit_latest_checkpoint(args, rollout_id, weight_version=weight_version)
     if actor_trains and recoverable:
         # Notify recovery last. Any model, rollout, or joint-commit failure above
         # must leave the previous boundary and its replay batches intact.
         ray.get(rollout_manager.checkpoint_committed.remote(rollout_id))
+
+
+def _record_payloads(root, model):
+    """Fsync a saved model directory and describe its files for a commit marker: every size, and
+    the hash of the small metadata files (hashing the weights themselves would take too long)."""
+    payloads = [p for p in model.rglob("*") if p.is_file()]
+    if not payloads:
+        raise ValueError(f"Missing model checkpoint payloads: {model}")
+    files = {}
+    for item in payloads:
+        if item.is_symlink():
+            raise ValueError(f"Checkpoint payload must not be a symlink: {item}")
+        with item.open("rb") as stream:
+            os.fsync(stream.fileno())
+            entry = {"size": os.fstat(stream.fileno()).st_size}
+            if item.name.endswith(".json") or item.name == ".metadata":
+                entry["sha256"] = hashlib.sha256(stream.read()).hexdigest()
+        files[str(item.relative_to(root))] = entry
+    for directory in sorted(
+        {model, model.parent, *(p.parent for p in payloads)}, key=lambda p: len(p.parts), reverse=True
+    ):
+        _fsync_directory(directory)
+    return files
+
+
+def _fsync_directory(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def commit_checkpoint(args, rollout_id, *, model_args, restore_plan=None, weight_version=None):
@@ -98,26 +142,7 @@ def commit_checkpoint(args, rollout_id, *, model_args, restore_plan=None, weight
         )
         if not model.is_relative_to(root):
             raise ValueError("Model checkpoint must be inside --save")
-        payloads = [p for p in model.rglob("*") if p.is_file()]
-        if not payloads:
-            raise ValueError(f"Missing model checkpoint payloads: {model}")
-        for item in payloads:
-            if item.is_symlink():
-                raise ValueError(f"Checkpoint payload must not be a symlink: {item}")
-            with item.open("rb") as stream:
-                os.fsync(stream.fileno())
-                entry = {"size": os.fstat(stream.fileno()).st_size}
-                if item.name.endswith(".json") or item.name == ".metadata":
-                    entry["sha256"] = hashlib.sha256(stream.read()).hexdigest()
-            files[str(item.relative_to(root))] = entry
-        for directory in sorted(
-            {model, model.parent, *(p.parent for p in payloads)}, key=lambda p: len(p.parts), reverse=True
-        ):
-            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+        files.update(_record_payloads(root, model))
     for name in ("queue_state", "builder_state"):
         item = root / "rollout" / f"{name}_{rollout_id}.json"
         if not item.exists():
@@ -154,19 +179,246 @@ def commit_checkpoint(args, rollout_id, *, model_args, restore_plan=None, weight
         write_report(current, value)
 
 
+# The latest-only commit of --commit-checkpoints (PithTrain backend, non-straw transports). It
+# follows commit_checkpoint above: the model and rollout saves return first, every file is fsynced
+# and described (sizes, metadata hashes), and one marker naming them is published atomically. Only
+# then are earlier saves under --save deleted, so a crash at any point leaves one committed
+# checkpoint, and a resume never mistakes a newer partial save for a complete one.
+LATEST_COMMIT = "checkpoint-commit.json"
+
+
+def _pithtrain_step_dir(root, rollout_id):
+    # PithTrainRayActor.save_model stores rollout r as step r + 1 under torch-dcp/.
+    return Path(root) / "torch-dcp" / f"{rollout_id + 1:08d}"
+
+
+def _rollout_state_path(root, rollout_id):
+    return Path(root) / "rollout" / f"global_dataset_state_dict_{rollout_id}.pt"
+
+
+def _write_json_atomic(path, value):
+    temporary = path.with_name(path.name + ".partial")
+    with temporary.open("w") as stream:
+        json.dump(value, stream, indent=2)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, path)
+    _fsync_directory(path.parent)
+
+
+def read_latest_commit(root):
+    """The verified commit under a --commit-checkpoints root, or None when it holds none."""
+    root = Path(root).resolve()
+    path = root / LATEST_COMMIT
+    if not path.is_file():
+        return None
+    value = json.loads(path.read_text())
+    if value.get("version") != 1 or not value.get("resumable") or value["step"] != value["rollout_id"] + 1:
+        raise ValueError(f"Checkpoint commit is incompatible: {path}")
+    _verify_files(root, value)
+    return value
+
+
+def committed_resume(args):
+    """Check a --commit-checkpoints launch and return the commit it resumes from, or None.
+
+    --load naming the --save root resumes from its commit, which must exist; any other --load (an
+    imported step-0 root) starts a new run, which needs a --save root without a commit, so the
+    first save cannot delete another run's checkpoint.
+    """
+    if not getattr(args, "commit_checkpoints", False):
+        return None
+    save = Path(args.save).resolve()
+    if args.load is None or Path(args.load).resolve() != save:
+        if (save / LATEST_COMMIT).exists():
+            raise FileExistsError(f"--save {args.save} holds a committed checkpoint; resume with --load {args.save}")
+        return None
+    value = read_latest_commit(save)
+    if value is None:
+        raise FileNotFoundError(f"--load {args.load} is the checkpoint root but holds no {LATEST_COMMIT}")
+    if value["configuration"] != _initial_configuration(args):
+        raise ValueError("The committed checkpoint belongs to another model or input configuration")
+    if value["batch_shape"] != _batch_shape(args):
+        # A different batch shape would read the saved cursor and unconsumed groups at another
+        # pace: a bounded source then runs out of groups before the last steps.
+        raise ValueError(f"The committed checkpoint has batch shape {value['batch_shape']}, not {_batch_shape(args)}")
+    return value
+
+
+def _batch_shape(args):
+    return {
+        key: getattr(args, key, None)
+        for key in ("rollout_batch_size", "global_batch_size", "n_samples_per_prompt", "save_interval")
+    }
+
+
+# One attempt at a time per root: the attempt that commits also deletes, so a lingering earlier
+# attempt must not delete a newer attempt's steps. A lease file is created with O_EXCL (atomic on
+# shared POSIX filesystems such as Weka, where flock is not relied on) and holds the owner; the
+# holder refreshes its mtime every minute. A lease left by a dead attempt is taken over once its
+# heartbeat is LEASE_STALE_SECONDS old. Every deletion first checks that this attempt still owns it.
+LEASE = "attempt.lease"
+LEASE_STALE_SECONDS = 600
+LEASE_HEARTBEAT_SECONDS = 60
+_held_leases = {}
+
+
+class RootLease:
+    def __init__(self, root, owner):
+        self.root, self.owner = Path(root).resolve(), owner
+        self.path = self.root / LEASE
+        self._stop = threading.Event()
+        self._heartbeat = None
+
+    @classmethod
+    def acquire(cls, root, owner=None):
+        owner = owner or (
+            f"{os.environ.get('SLURM_JOB_ID', '-')}.{os.environ.get('SLURM_STEP_ID', '-')}"
+            f"@{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+        )
+        lease = cls(root, owner)
+        lease.root.mkdir(parents=True, exist_ok=True)
+        for _ in range(3):
+            try:
+                fd = os.open(lease.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            except FileExistsError:
+                try:
+                    age = time.time() - lease.path.stat().st_mtime
+                    holder = lease.path.read_text()
+                except FileNotFoundError:
+                    continue
+                if age < LEASE_STALE_SECONDS:
+                    raise RuntimeError(
+                        f"Checkpoint root {lease.root} is held by {holder} (heartbeat {age:.0f} s ago); "
+                        f"stop that attempt, or wait {LEASE_STALE_SECONDS} s after it died"
+                    ) from None
+                logging.getLogger(__name__).warning("Taking over the stale lease of %s (%.0f s)", holder, age)
+                try:  # only one contender's rename of the stale lease succeeds
+                    os.rename(lease.path, lease.path.with_name(f"{LEASE}.stale-{uuid.uuid4().hex}"))
+                except FileNotFoundError:
+                    pass
+                continue
+            with os.fdopen(fd, "w") as stream:
+                stream.write(owner)
+                stream.flush()
+                os.fsync(stream.fileno())
+            lease.check()
+            lease._heartbeat = threading.Thread(target=lease._beat, name="checkpoint-lease", daemon=True)
+            lease._heartbeat.start()
+            _held_leases[lease.root] = lease
+            return lease
+        raise RuntimeError(f"Could not acquire the lease of checkpoint root {lease.root}")
+
+    def _beat(self):
+        while not self._stop.wait(LEASE_HEARTBEAT_SECONDS):
+            try:
+                if self.owned():
+                    os.utime(self.path)
+            except OSError:
+                logging.getLogger(__name__).exception("Checkpoint lease heartbeat failed")
+
+    def owned(self):
+        try:
+            return self.path.read_text() == self.owner
+        except FileNotFoundError:
+            return False
+
+    def check(self):
+        if not self.owned():
+            raise RuntimeError(f"This attempt no longer holds the lease of checkpoint root {self.root}")
+
+    def release(self):
+        self._stop.set()
+        _held_leases.pop(self.root, None)
+        if self.owned():
+            self.path.unlink()
+
+
+def check_root_lease(root):
+    """Before deleting under a root: fail if this process held its lease and has lost it."""
+    lease = _held_leases.get(Path(root).resolve())
+    if lease is not None:
+        lease.check()
+
+
+def prepare_latest_save(args, rollout_id):
+    """Remove a leftover of this very save from an interrupted attempt; never the commit."""
+    import shutil
+
+    root = Path(args.save).resolve()
+    check_root_lease(root)
+    committed = read_latest_commit(root)
+    if committed is not None and committed["rollout_id"] >= rollout_id:
+        raise FileExistsError(f"Refusing to overwrite the committed checkpoint of rollout {committed['rollout_id']}")
+    target = _pithtrain_step_dir(root, rollout_id)
+    if target.exists():
+        logging.getLogger(__name__).warning("Removing uncommitted checkpoint %s", target)
+        shutil.rmtree(target)
+
+
+def commit_latest_checkpoint(args, rollout_id, *, weight_version=None):
+    """Publish the save of rollout_id as the one committed checkpoint, then delete the rest."""
+    import shutil
+
+    root = Path(args.save).resolve()
+    model = _pithtrain_step_dir(root, rollout_id)
+    if not (model / ".metadata").is_file():
+        raise ValueError(f"Incomplete model checkpoint: {model}")
+    check_root_lease(root)
+    files = _record_payloads(root, model)
+    state = _rollout_state_path(root, rollout_id)
+    if not state.is_file():
+        raise ValueError(f"Missing rollout state checkpoint: {state}")
+    with state.open("rb") as stream:
+        os.fsync(stream.fileno())
+        files[str(state.relative_to(root))] = {
+            "size": os.fstat(stream.fileno()).st_size,
+            "sha256": hashlib.sha256(stream.read()).hexdigest(),
+        }
+    _fsync_directory(state.parent)
+    _write_json_atomic(
+        root / LATEST_COMMIT,
+        {
+            "version": 1,
+            "rollout_id": rollout_id,
+            "step": rollout_id + 1,
+            "files": files,
+            "resumable": True,
+            "weight_version": weight_version,
+            "num_rollout": args.num_rollout,
+            "configuration": _initial_configuration(args),
+            "batch_shape": _batch_shape(args),
+        },
+    )
+    # Only now is the previous commit superseded. Never touch a separate --load root.
+    load = Path(args.load).resolve() if getattr(args, "load", None) else None
+    protected = load if load is not None and load != root else None
+    for step in (root / "torch-dcp").glob("[0-9]" * 8):
+        if step != model and not (protected is not None and step.resolve().is_relative_to(protected)):
+            shutil.rmtree(step)
+    for item in (root / "rollout").glob("global_dataset_state_dict_*.pt"):
+        if item != state:
+            item.unlink()
+
+
 def _read_checkpoint(root, step):
     """Validate the joint commit, never infer completion from the model tracker."""
     path = root / "rollout" / f"committed_{step}.json"
     value = json.loads(path.read_text())
     if value.get("version") != 1 or value["rollout_id"] != step or not value["resumable"]:
         raise ValueError("Checkpoint is incompatible or omitted optimizer/RNG state")
+    _verify_files(root, value)
+    return value
+
+
+def _verify_files(root, value):
+    """Every file a commit names must still be present with its recorded size (and hash)."""
     for name, expected in value["files"].items():
         item = (root / name).resolve()
         if not item.is_relative_to(root) or item.stat().st_size != expected["size"]:
             raise ValueError(f"Checkpoint component missing or changed: {name}")
         if "sha256" in expected and hashlib.sha256(item.read_bytes()).hexdigest() != expected["sha256"]:
             raise ValueError(f"Checkpoint component changed: {name}")
-    return value
 
 
 def _read_empty_checkpoint(root, step):
