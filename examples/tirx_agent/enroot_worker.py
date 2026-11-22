@@ -90,15 +90,39 @@ def cpu_model():
     return ''
 
 
-def cpu_identity():
-    """Generated code uses target-cpu=native, which the harness keys only as the literal 'native'."""
-    flags = ''
+# Flags that report speculative-execution mitigations (MSRs the kernel uses), not instructions a
+# compiler can emit. Nodes of one CPU model differ in these with microcode and kernel versions.
+MITIGATION_FLAGS = frozenset(('arch_capabilities', 'flush_l1d', 'ibpb', 'ibrs', 'ibrs_enhanced',
+                              'intel_stibp', 'md_clear', 'spec_ctrl', 'ssbd', 'stibp'))
+
+
+def cpu_flags():
     for line in Path('/proc/cpuinfo').read_text().splitlines():
         key, _, value = line.partition(':')
         if key.strip() == 'flags':
-            flags = ' '.join(sorted(value.split()))
-            break
-    return hashlib.sha256(f'{cpu_model()}\n{flags}'.encode()).hexdigest()
+            return value.split()
+    return []
+
+
+def _identity(flags):
+    return hashlib.sha256(f'{cpu_model()}\n{" ".join(sorted(flags))}'.encode()).hexdigest()
+
+
+def cpu_identity():
+    """Generated code uses target-cpu=native, which the harness keys only as the literal 'native'."""
+    return _identity(cpu_flags())
+
+
+def compatible_cpu_identities():
+    """This node's identity with any combination of mitigation flags: the same instruction set.
+
+    A manifest records only the hash of its build node's flags, so a node that differs from the
+    build node only in mitigation flags matches one of these.
+    """
+    isa = sorted(set(cpu_flags()) - MITIGATION_FLAGS)
+    mitigations = sorted(MITIGATION_FLAGS)
+    return {_identity(isa + [flag for bit, flag in enumerate(mitigations) if mask >> bit & 1])
+            for mask in range(1 << len(mitigations))}
 
 
 def _seed_path(relative):
@@ -183,7 +207,7 @@ def seed_build_cache(seed, expected_sha256, workspace):
         manifest = json.loads(encoded)
         if manifest.get('format') != 1:
             raise RuntimeError('Unknown prebuilt manifest format')
-        if manifest.get('cpu') != cpu_identity():
+        if manifest.get('cpu') not in compatible_cpu_identities():
             raise RuntimeError(f'Prebuilt for a different CPU ({manifest.get("cpu_model")}, '
                                f'this node: {cpu_model()})')
         build = Path(workspace) / BUILD_CACHE

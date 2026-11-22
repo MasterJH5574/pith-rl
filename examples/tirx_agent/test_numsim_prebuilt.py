@@ -98,7 +98,7 @@ class PrebuiltSeedTests(unittest.TestCase):
         self.assertFalse((self.root / 'escape').exists())
 
     def test_other_cpu_or_used_workspace_fails_closed(self):
-        with patch.object(worker, 'cpu_identity', return_value='other'):
+        with patch.object(worker, 'cpu_flags', return_value=worker.cpu_flags() + ['avx10_2']):
             self.assertCold(worker.seed_build_cache(self.root / 'seed', self.exported['manifest_sha256'],
                                                    self.workspace))
         (self.workspace / '.cache').mkdir()
@@ -132,9 +132,17 @@ class PrebuiltSeedTests(unittest.TestCase):
         manifest = json.loads((self.root / 'seed/manifest.json').read_text())
         self.assertEqual(manifest['cpu_model'], worker.cpu_model())
         self.assertEqual(self.exported['cpu_model'], worker.cpu_model())
-        with patch.object(worker, 'cpu_identity', return_value='other'):
+        with patch.object(worker, 'cpu_flags', return_value=[]):
             seed = worker.seed_build_cache(self.root / 'seed', self.exported['manifest_sha256'], self.workspace)
         self.assertIn('different CPU', seed['reason'])
+
+    def test_mitigation_flags_do_not_change_the_instruction_set(self):
+        flags = worker.cpu_flags()
+        toggled = [f for f in flags if f != 'flush_l1d'] + ([] if 'flush_l1d' in flags else ['flush_l1d'])
+        with patch.object(worker, 'cpu_flags', return_value=toggled + ['md_clear']):
+            self.assertNotEqual(worker.cpu_identity(), self.exported['cpu'])
+            self.assertTrue(worker.seed_build_cache(self.root / 'seed', self.exported['manifest_sha256'],
+                                                    self.workspace)['seeded'])
 
     def test_miss_detection(self):
         seed = worker.seed_build_cache(self.root / 'seed', self.exported['manifest_sha256'], self.workspace)
