@@ -1,0 +1,32 @@
+{
+  "name": "add_rmsnorm",
+  "status": "cpu_only",
+  "summary": "In-place fused residual add + RMSNorm with (1 + w) scaling on a stacked BF16 [2, T, D + pad] buffer.",
+  "entry": "add_rmsnorm",
+  "parameters": ["W", "XR"],
+  "prompt": "add-rmsnorm.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "add_rmsnorm"},
+  "cpu_gate": {
+    "seconds": 600,
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "add_rmsnorm_reference.numsim_case (unit_offset_weight), assessed by add_rmsnorm_reference.assess"
+  },
+  "oracle": {
+    "module": "add_rmsnorm_reference.py",
+    "cases": ["random_1.0", "random_8.0", "unit_offset_weight", "small_rows", "cancelling_rows", "rounding_ties", "dominant_element", "row_scales", "subnormal_inputs"],
+    "tolerance": "residual exactly bf16(fp32(x+r)) or bf16(x+r); output abs error <= 2^-7 |ref| + 2^-126 against float64 from z or bf16(z); padding and W bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "add_rmsnorm_reference.py"],
+  "default_shape": "t256_d4096",
+  "shapes": {
+    "t256_d4096": {
+      "task_id": "gemma_add_rmsnorm_bf16_b200_256_4096_v1",
+      "prompt_fields": {},
+      "worker": "add_rmsnorm_worker.py",
+      "reference": "add_rmsnorm_reference.py",
+      "generated_files": {"add_rmsnorm_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('add_rmsnorm_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

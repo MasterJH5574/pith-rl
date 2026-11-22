@@ -1,7 +1,7 @@
 """Kernel task registry: one JSON file per task under setup/tirx-b200/tasks, plus its oracle module.
 
-``tasks/index.json`` lists the tasks in dataset order and the trusted files every judge request
-carries. Each ``tasks/<name>.json`` has:
+``tasks/index.json`` lists the tasks in dataset order, the trusted files every judge request
+carries and ``cpu_only_pending``, what a CPU-only task still needs. Each ``tasks/<name>.json`` has:
 
 - ``name``, ``status``: ``active`` (runs today) or ``cpu_only`` (oracle, cases and prompt are in
   place; the sandbox image, the judge allowlists and the B200 calibration are not).
@@ -10,8 +10,7 @@ carries. Each ``tasks/<name>.json`` has:
 - ``prompt``: the template under setup/tirx-b200/prompts, formatted with the shape's
   ``prompt_fields`` plus ``max_turns`` and ``max_context``.
 - ``sandbox``: ``image`` (the key into runtime.json ``images`` and the Enroot runtime ``tasks``) and
-  ``tirx_task`` (the TIRX_TASK the CPU-gate image dispatches on); ``pending`` lists what an image or
-  executor change still has to add before the task can run in a sandbox.
+  ``tirx_task`` (the TIRX_TASK the CPU-gate image dispatches on).
 - ``cpu_gate``: ``seconds`` (the published CPU analysis budget), ``checks`` and the NumSim case.
 - ``oracle``: ``module`` (the trusted file holding the CPU oracle and its cases), ``cases`` (case
   names, in order) and ``tolerance`` (the rule the worker reports).
@@ -123,6 +122,7 @@ def _load_task(name):
 def _registry():
     index = json.loads((REGISTRY / 'index.json').read_text())
     _check(index.get('schema') == 1, 'schema')
+    _check(isinstance(index.get('cpu_only_pending'), list), 'cpu_only_pending')
     tasks = {name: _load_task(name) for name in index['tasks']}
     listed = {path.stem for path in REGISTRY.glob('*.json')} - {'index'}
     _check(listed == set(tasks), f'task files {sorted(listed)} differ from index {index["tasks"]}')
@@ -200,7 +200,7 @@ def require_runnable(name, size=None):
     """The shape a real (scored) run uses; refuses CPU-only tasks and uncalibrated shapes."""
     task = get_task(name)
     if task.status != 'active':
-        raise ValueError(f'Task {name} is {task.status}: ' + '; '.join(task.sandbox.get('pending', [])))
+        raise ValueError(f'Task {name} is {task.status}; pending: ' + '; '.join(_registry()[0]['cpu_only_pending']))
     shape = task.shape(size)
     calibration(shape.task_id)
     return shape

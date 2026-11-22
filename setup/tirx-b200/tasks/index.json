@@ -2,5 +2,11 @@
   "schema": 1,
   "common_trusted_files": ["gpu_timing.py", "factory_contract.py", "exploration_contract.py", "zoo_reference.py"],
   "generated_trusted_files": {"harness_benchmark_common.py": "upstream/benchmark_common.py"},
-  "tasks": ["gemm", "attention"]
+  "cpu_only_pending": [
+    "CPU-gate image: harness_check.py dispatches only gemm/attention on TIRX_TASK; it needs the task's entry, parameters and its oracle's numsim_case, with the task's trusted files installed in /opt",
+    "Executor: enroot_worker.py --task and the Enroot runtime's tasks map accept only gemm/attention",
+    "Judge: remote_executor.py and measure_launcher.py ENTRIES/ALLOWED must list the generated worker entry and the task's trusted files, and remote_executor._expected_artifacts must expect prepare.json and candidate.so for it",
+    "Calibration: measure reference_ms and timing_backends on the B200 judge, then move the harness-calibration.json pending entry into tasks"
+  ],
+  "tasks": ["gemm", "attention", "silu_and_mul", "add_rmsnorm"]
 }
