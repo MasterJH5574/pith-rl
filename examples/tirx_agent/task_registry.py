@@ -1,0 +1,206 @@
+"""Kernel task registry: one JSON file per task under setup/tirx-b200/tasks, plus its oracle module.
+
+``tasks/index.json`` lists the tasks in dataset order and the trusted files every judge request
+carries. Each ``tasks/<name>.json`` has:
+
+- ``name``, ``status``: ``active`` (runs today) or ``cpu_only`` (oracle, cases and prompt are in
+  place; the sandbox image, the judge allowlists and the B200 calibration are not).
+- ``entry``, ``parameters``: the kernel export and its buffer names (source contract arguments;
+  the last parameter is the only buffer the contract lets a kernel write).
+- ``prompt``: the template under setup/tirx-b200/prompts, formatted with the shape's
+  ``prompt_fields`` plus ``max_turns`` and ``max_context``.
+- ``sandbox``: ``image`` (the key into runtime.json ``images`` and the Enroot runtime ``tasks``) and
+  ``tirx_task`` (the TIRX_TASK the CPU-gate image dispatches on); ``pending`` lists what an image or
+  executor change still has to add before the task can run in a sandbox.
+- ``cpu_gate``: ``seconds`` (the published CPU analysis budget), ``checks`` and the NumSim case.
+- ``oracle``: ``module`` (the trusted file holding the CPU oracle and its cases), ``cases`` (case
+  names, in order) and ``tolerance`` (the rule the worker reports).
+- ``trusted_files``: the task's files uploaded to the judge besides the common ones.
+- ``shapes``: one entry per supported shape, keyed by a label; ``default_shape`` names the timed
+  one. A shape has its ``task_id``, ``prompt_fields``, ``worker`` (judge entry), ``reference``
+  (the file whose sha256 reports carry as ``reference_sha256``), ``artifacts`` (what the prepare
+  step exports) and optional ``generated_files`` (literal trusted files, such as a worker entry
+  that calls a shared worker with an argument).
+- ``banned_paths``: optional; recorded only. Nothing enforces it yet.
+
+The B200 reference time of a shape is its ``task_id`` entry in harness-calibration.json ``tasks``.
+An entry under ``pending`` is a placeholder: :func:`calibration` refuses it, so a real run
+(:func:`require_runnable`) cannot start on it until it is measured and moved into ``tasks``.
+"""
+from dataclasses import dataclass
+from functools import lru_cache
+import json
+import math
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
+REGISTRY = BASE / 'tasks'
+HARNESS_CALIBRATION = BASE / 'harness-calibration.json'
+STATUSES = ('active', 'cpu_only')
+TASK_FIELDS = {'name', 'status', 'summary', 'entry', 'parameters', 'prompt', 'sandbox', 'cpu_gate',
+               'oracle', 'trusted_files', 'default_shape', 'shapes', 'banned_paths'}
+SHAPE_FIELDS = {'task_id', 'prompt_fields', 'worker', 'reference', 'artifacts', 'generated_files'}
+
+
+class UncalibratedTask(ValueError):
+    """The task has no measured B200 reference time; it cannot be scored in a real run."""
+
+
+@dataclass(frozen=True)
+class Shape:
+    label: str
+    task_id: str
+    prompt_fields: dict
+    worker: str
+    reference: str
+    artifacts: frozenset
+    generated_files: dict
+
+
+@dataclass(frozen=True)
+class Task:
+    name: str
+    status: str
+    summary: str
+    entry: str
+    parameters: tuple
+    prompt: str
+    sandbox: dict
+    cpu_gate: dict
+    oracle: dict
+    trusted_files: tuple
+    default_shape: str
+    shapes: dict
+    banned_paths: tuple
+
+    def shape(self, size=None):
+        """The shape with this label (an int size is accepted), or the default shape."""
+        label = self.default_shape if size is None else str(size)
+        if label not in self.shapes:
+            raise ValueError(f'Task {self.name} has no shape {size!r}; supported: {sorted(self.shapes)}')
+        return self.shapes[label]
+
+
+def _check(condition, message):
+    if not condition:
+        raise ValueError('Invalid task registry: ' + message)
+
+
+def _load_task(name):
+    data = json.loads((REGISTRY / f'{name}.json').read_text())
+    _check(data.get('name') == name, f'{name}.json names {data.get("name")!r}')
+    _check(TASK_FIELDS - {'banned_paths'} <= set(data) <= TASK_FIELDS, f'{name}: fields {sorted(data)}')
+    _check(data['status'] in STATUSES, f'{name}: status {data["status"]!r}')
+    _check(isinstance(data['parameters'], list) and data['parameters']
+           and all(isinstance(p, str) for p in data['parameters']), f'{name}: parameters')
+    _check((BASE / 'prompts' / data['prompt']).is_file(), f'{name}: missing prompt {data["prompt"]}')
+    _check({'image', 'tirx_task'} <= set(data['sandbox']), f'{name}: sandbox needs image and tirx_task')
+    _check(isinstance(data['cpu_gate'].get('seconds'), int) and data['cpu_gate']['seconds'] > 0,
+           f'{name}: cpu_gate.seconds')
+    _check({'module', 'cases', 'tolerance'} <= set(data['oracle']), f'{name}: oracle fields')
+    banned = data.get('banned_paths', [])
+    _check(isinstance(banned, list) and all(isinstance(p, str) for p in banned), f'{name}: banned_paths')
+    shapes = {}
+    for label, shape in data['shapes'].items():
+        _check({'task_id', 'prompt_fields', 'worker', 'reference', 'artifacts'} <= set(shape) <= SHAPE_FIELDS,
+               f'{name}/{label}: fields {sorted(shape)}')
+        generated = dict(shape.get('generated_files', {}))
+        for file in (shape['worker'], shape['reference'], data['oracle']['module']):
+            _check(file in generated or file in data['trusted_files'] or (BASE / file).is_file(),
+                   f'{name}/{label}: missing {file}')
+        _check({'prepare.json', 'candidate.so'} <= set(shape['artifacts']), f'{name}/{label}: artifacts')
+        shapes[label] = Shape(label, shape['task_id'], dict(shape['prompt_fields']), shape['worker'],
+                              shape['reference'], frozenset(shape['artifacts']), generated)
+    _check(data['default_shape'] in shapes, f'{name}: default_shape')
+    for file in data['trusted_files']:
+        _check((BASE / file).is_file(), f'{name}: missing trusted file {file}')
+    return Task(name, data['status'], data['summary'], data['entry'], tuple(data['parameters']),
+                data['prompt'], dict(data['sandbox']), dict(data['cpu_gate']), dict(data['oracle']),
+                tuple(data['trusted_files']), data['default_shape'], shapes, tuple(banned))
+
+
+@lru_cache(maxsize=None)
+def _registry():
+    index = json.loads((REGISTRY / 'index.json').read_text())
+    _check(index.get('schema') == 1, 'schema')
+    tasks = {name: _load_task(name) for name in index['tasks']}
+    listed = {path.stem for path in REGISTRY.glob('*.json')} - {'index'}
+    _check(listed == set(tasks), f'task files {sorted(listed)} differ from index {index["tasks"]}')
+    ids = [shape.task_id for task in tasks.values() for shape in task.shapes.values()]
+    _check(len(ids) == len(set(ids)), 'duplicate task_id')
+    return index, tasks
+
+
+def tasks(status=None):
+    """Registered tasks in index order, optionally only those with this status."""
+    return {name: task for name, task in _registry()[1].items() if status is None or task.status == status}
+
+
+def get_task(name, *, status=None):
+    task = _registry()[1].get(name)
+    if task is None or (status is not None and task.status != status):
+        raise ValueError('Unknown task: ' + str(name))
+    return task
+
+
+def task_ids(status='active'):
+    """{task name: default-shape task_id}; the RL dataset identities."""
+    return {name: task.shape().task_id for name, task in tasks(status).items()}
+
+
+def task_prompt(name, size=None, max_turns=48, max_context=131072, *, status=None):
+    task = get_task(name, status=status)
+    shape = task.shape(size)
+    if max_turns < 1 or max_context < 1:
+        raise ValueError('Use positive budgets')
+    return (BASE / 'prompts' / task.prompt).read_text().format(
+        **shape.prompt_fields, max_turns=max_turns, max_context=max_context)
+
+
+def trusted_files(name, size=None):
+    """The judge's trusted sources for one task shape: task id, worker entry, reference name, files.
+
+    Order: the common files, the task's files, the shape's generated files, then the generated
+    harness files (upstream sources copied under a trusted name).
+    """
+    index, _ = _registry()
+    task = get_task(name)
+    shape = task.shape(size)
+    files = {file: (BASE / file).read_text() for file in [*index['common_trusted_files'], *task.trusted_files]}
+    files.update(shape.generated_files)
+    for file, source in index['generated_trusted_files'].items():
+        files[file] = (BASE / source).read_text()
+    return shape.task_id, shape.worker, shape.reference, files
+
+
+def find_task_id(task_id):
+    """(task, shape) for a registered task_id, or None."""
+    for task in tasks().values():
+        for shape in task.shapes.values():
+            if shape.task_id == task_id:
+                return task, shape
+    return None
+
+
+def calibration(task_id):
+    """The B200 harness calibration entry of a task_id; UncalibratedTask for none or a placeholder."""
+    data = json.loads(HARNESS_CALIBRATION.read_text())
+    entry = data['tasks'].get(task_id)
+    if entry is None:
+        pending = data.get('pending', {}).get(task_id)
+        detail = f": {pending['todo']}" if pending else ''
+        raise UncalibratedTask(f'{task_id} has no measured B200 reference time{detail}')
+    reference = entry.get('reference_ms')
+    if not isinstance(reference, (int, float)) or isinstance(reference, bool) or not math.isfinite(reference) or reference <= 0:
+        raise UncalibratedTask(f'{task_id} has an invalid B200 reference time {reference!r}')
+    return entry
+
+
+def require_runnable(name, size=None):
+    """The shape a real (scored) run uses; refuses CPU-only tasks and uncalibrated shapes."""
+    task = get_task(name)
+    if task.status != 'active':
+        raise ValueError(f'Task {name} is {task.status}: ' + '; '.join(task.sandbox.get('pending', [])))
+    shape = task.shape(size)
+    calibration(shape.task_id)
+    return shape

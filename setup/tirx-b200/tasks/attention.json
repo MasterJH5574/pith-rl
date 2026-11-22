@@ -1,0 +1,31 @@
+{
+  "name": "attention",
+  "status": "active",
+  "summary": "Single-head causal sliding-window attention, BF16 Q, K, V, O of [128, 64], window 17.",
+  "entry": "attention",
+  "parameters": ["Q", "K", "V", "O"],
+  "prompt": "attention-causal-window.txt",
+  "sandbox": {"image": "attention", "tirx_task": "attention"},
+  "cpu_gate": {
+    "seconds": 600,
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "harness_check.py built-in attention case: uniform_window_boundary, attention_reference.assess"
+  },
+  "oracle": {
+    "module": "attention_reference.py",
+    "cases": ["random_0.125", "random_1.0", "random_8.0", "uniform_window_boundary", "zero_values", "constant_values", "asymmetric_positions", "extreme_softmax", "window_expiry"],
+    "tolerance": "atol=rtol=0.01 against BF16-rounded independent oracle"
+  },
+  "trusted_files": ["attention_worker.py", "attention_reference.py"],
+  "default_shape": "128",
+  "shapes": {
+    "128": {
+      "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v6",
+      "prompt_fields": {"size": 128},
+      "worker": "attention_worker.py",
+      "reference": "attention_reference.py",
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

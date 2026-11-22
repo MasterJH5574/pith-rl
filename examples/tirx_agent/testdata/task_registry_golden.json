@@ -1,0 +1,297 @@
+{
+ "calibration": {
+  "attention_bf16_b200_causal_window_128_64_17_rc0_v2": [
+   0.07753599882125854,
+   "attention_worker.py",
+   "ae66a34e6021cb38b7cf9baaf7201b8e0b356362dc4e638228e6ad71bfebb5ee",
+   "f9b22ceb28545d301e3f1757be86cfe89a339ddaf41f6420049957139fce6150"
+  ],
+  "attention_bf16_b200_causal_window_128_64_17_rc2_v3": [
+   0.07753599882125854,
+   "attention_worker.py",
+   "ae66a34e6021cb38b7cf9baaf7201b8e0b356362dc4e638228e6ad71bfebb5ee",
+   "6d77d39119cb62e5ac787c8f4e654ddfb395a9a9f37bf54c0b5f05a39d433b5d"
+  ],
+  "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5": [
+   0.1039995,
+   "attention_worker.py",
+   "0fd1257c86cae03395e22550ea0de0d17877f9055f22c53515652f6d4dd3a4ae",
+   "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17"
+  ],
+  "attention_bf16_b200_causal_window_128_64_17_stable_harness_v6": [
+   0.1039995,
+   "attention_worker.py",
+   "8d53a72de536de79baa507ef48e38f7f1e222436243f0ac5b46008a134dbbe7d",
+   "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17"
+  ],
+  "attention_bf16_b200_causal_window_128_64_17_stable_v4": [
+   0.07753599882125854,
+   "attention_worker.py",
+   "ae66a34e6021cb38b7cf9baaf7201b8e0b356362dc4e638228e6ad71bfebb5ee",
+   "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17"
+  ],
+  "attention_bf16_b200_causal_window_128_64_17_v1": [
+   0.07035040259361267,
+   "attention_worker.py",
+   "51824c784c69ed229be2c075c728db15ecf82df0e64595a3c72996631b77c729",
+   "6a8141ca8bc1554aa803582a881ddbeef322082bd21375a37fae0859d38a4bbb"
+  ],
+  "gemm_bf16_b200_open_nt_128_rc0_v5": [
+   0.03903743982315064,
+   "b200_worker.py",
+   "b8c78ab9028659fdf1c249c140505207558553e44d3c83e8309f3a74f420fc53",
+   "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce"
+  ],
+  "gemm_bf16_b200_open_nt_128_rc2_v6": [
+   0.03903743982315064,
+   "b200_worker.py",
+   "b8c78ab9028659fdf1c249c140505207558553e44d3c83e8309f3a74f420fc53",
+   "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce"
+  ],
+  "gemm_bf16_b200_open_nt_128_stable_harness_v8": [
+   0.03984,
+   "b200_worker.py",
+   "babcbce3ac51cb0676b92b9bac8caeac4148793f7d36621690db2f198eb98989",
+   "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce"
+  ],
+  "gemm_bf16_b200_open_nt_128_stable_harness_v9": [
+   0.03984,
+   "b200_worker.py",
+   "0f752d011671f1c8ce97e4350f8af484992bae541d064b27f44491939ed3b773",
+   "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce"
+  ],
+  "gemm_bf16_b200_open_nt_128_stable_v7": [
+   0.03903743982315064,
+   "b200_worker.py",
+   "b8c78ab9028659fdf1c249c140505207558553e44d3c83e8309f3a74f420fc53",
+   "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce"
+  ],
+  "gemm_bf16_b200_open_nt_128_v4": [
+   0.038950555,
+   "b200_worker.py",
+   "703cfcb2f09c1fc2473214c0b26041591eb03d14caa9dc53c8c70476d3e1f211",
+   "3aa3c1f8bcd34b4635d99982752ae4ffd64e183b1c9d9c3917a93a76445154d3"
+  ]
+ },
+ "calibration_identity": {
+  "attention_bf16_b200_causal_window_128_64_17_rc0_v2": "0005dca11f0f3b018af882813c3f69a9e391d57d98c05c2762f28e6c9bfb0464",
+  "attention_bf16_b200_causal_window_128_64_17_rc2_v3": "e216e0412fe5bd6acf0f13c3173bd7dbf492f5573e0c19a598d9fbb748230ec3",
+  "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5": "ec33cc9b2df979baef8660d5e709a7ecba1dc3ce9a47f1db94538c96ca729598",
+  "attention_bf16_b200_causal_window_128_64_17_stable_harness_v6": "1b3de5721fe777da63dbab4d24b4eb89cd45aa5356b1e3d0f22b2862c6eda669",
+  "attention_bf16_b200_causal_window_128_64_17_stable_v4": "11277ba66ed1e2e9b9790f07663f211afac9c8b0bb5110c216ff253de9352f88",
+  "attention_bf16_b200_causal_window_128_64_17_v1": "dad86e00a17bed963e41c4563587d51db295b41b5345446b8e5a51ce0ce2cdc0",
+  "gemm_bf16_b200_open_nt_128_rc0_v5": "20fb25d88701d838fd0112fc6e099cc3c85f7bcc787b07963115b4c3f54bf664",
+  "gemm_bf16_b200_open_nt_128_rc2_v6": "e8eaeff76915da8d922d5010da97affc936057b1a47a170394f74cee68b74337",
+  "gemm_bf16_b200_open_nt_128_stable_harness_v8": "9cae2c2965fd93d86a82edc3b266b20a810c08de355a599d16de0ae1172c2174",
+  "gemm_bf16_b200_open_nt_128_stable_harness_v9": "9a6292a66b7c67e2b3c928207683191bd9f87e15ce63ed8d6ad53e4dfb9add6e",
+  "gemm_bf16_b200_open_nt_128_stable_v7": "50fe87e3119ad52c871b6c187a3339f522da316440d16b42c6672342c484ab47",
+  "gemm_bf16_b200_open_nt_128_v4": "f831515ef8a0e6e552f2432f7a20512e471db9579a68bab1970b2e1c7990771b"
+ },
+ "committed_jsonl_sha256": {
+  "attention": "fd660bd919859f35d84bd78ed565996b8bab492fa099fda5d36c27b7aad41f74",
+  "gemm": "ab5b55439efc56fbe5f8ebd26503704212719274c1b2a94ee9b3af6379541cde",
+  "tasks": "07516d7ff677a97b835a491cf076a58fe5cc3bd7287f172a29ca2e5fe1c55c16"
+ },
+ "default_image": {
+  "attention": "sha256:9e072008831c440b00b7f3af5495a36e8011fff29158e44059ca60148dff2718",
+  "gemm": "sha256:9e072008831c440b00b7f3af5495a36e8011fff29158e44059ca60148dff2718"
+ },
+ "default_image_enroot": {
+  "attention": "A",
+  "gemm": "G"
+ },
+ "generate_TASK_IDS": {
+  "attention": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v6",
+  "gemm": "gemm_bf16_b200_open_nt_128_stable_harness_v9"
+ },
+ "harness_calibration_tasks": [
+  "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5",
+  "attention_bf16_b200_causal_window_128_64_17_stable_harness_v6",
+  "gemm_bf16_b200_open_nt_128_stable_harness_v8",
+  "gemm_bf16_b200_open_nt_128_stable_harness_v9"
+ ],
+ "kcoral_evaluator": {
+  "attention/1024": "ValueError",
+  "attention/128": {
+   "hashes": {
+    "attention_reference.py": "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17",
+    "attention_worker.py": "8d53a72de536de79baa507ef48e38f7f1e222436243f0ac5b46008a134dbbe7d",
+    "exploration_contract.py": "a0e2a3f665ceb962d788d26a1180d4b74a406af207f6ece55da598048d34615a",
+    "factory_contract.py": "8226178dc55fd971a286bc97b13e9d8f0d5c7772115ef64749720d1041033920",
+    "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
+    "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
+    "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
+   },
+   "reference_name": "attention_reference.py",
+   "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v6",
+   "trusted_dir": [
+    "attention_reference.py",
+    "attention_worker.py",
+    "exploration_contract.py",
+    "factory_contract.py",
+    "gpu_timing.py",
+    "harness_benchmark_common.py",
+    "measure_launcher.py",
+    "remote_executor.py",
+    "sha256.json",
+    "zoo_reference.py"
+   ],
+   "worker": "attention_worker.py"
+  },
+  "gemm/1024": {
+   "hashes": {
+    "b200_worker.py": "0f752d011671f1c8ce97e4350f8af484992bae541d064b27f44491939ed3b773",
+    "exploration_contract.py": "a0e2a3f665ceb962d788d26a1180d4b74a406af207f6ece55da598048d34615a",
+    "factory_contract.py": "8226178dc55fd971a286bc97b13e9d8f0d5c7772115ef64749720d1041033920",
+    "factory_worker.py": "ce6e73b22227254082aade752b6782f192398c40155f016ea1dc530c05e11f0e",
+    "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
+    "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
+    "native_reference.py": "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce",
+    "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
+   },
+   "reference_name": "zoo_reference.py",
+   "task_id": "gemm_bf16_b200_open_nt_1024_stable_harness_v9",
+   "trusted_dir": [
+    "b200_worker.py",
+    "exploration_contract.py",
+    "factory_contract.py",
+    "factory_worker.py",
+    "gpu_timing.py",
+    "harness_benchmark_common.py",
+    "measure_launcher.py",
+    "native_reference.py",
+    "remote_executor.py",
+    "sha256.json",
+    "zoo_reference.py"
+   ],
+   "worker": "factory_worker.py"
+  },
+  "gemm/128": {
+   "hashes": {
+    "b200_worker.py": "0f752d011671f1c8ce97e4350f8af484992bae541d064b27f44491939ed3b773",
+    "exploration_contract.py": "a0e2a3f665ceb962d788d26a1180d4b74a406af207f6ece55da598048d34615a",
+    "factory_contract.py": "8226178dc55fd971a286bc97b13e9d8f0d5c7772115ef64749720d1041033920",
+    "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
+    "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
+    "native_reference.py": "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce",
+    "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
+   },
+   "reference_name": "native_reference.py",
+   "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v9",
+   "trusted_dir": [
+    "b200_worker.py",
+    "exploration_contract.py",
+    "factory_contract.py",
+    "gpu_timing.py",
+    "harness_benchmark_common.py",
+    "measure_launcher.py",
+    "native_reference.py",
+    "remote_executor.py",
+    "sha256.json",
+    "zoo_reference.py"
+   ],
+   "worker": "b200_worker.py"
+  },
+  "gemm/256": "ValueError"
+ },
+ "prepare_data_matches_committed": true,
+ "prepare_data_rows_sha256": [
+  "ab5b55439efc56fbe5f8ebd26503704212719274c1b2a94ee9b3af6379541cde",
+  "fd660bd919859f35d84bd78ed565996b8bab492fa099fda5d36c27b7aad41f74"
+ ],
+ "task_prompt_errors": {
+  "(1024, 48, 1, 'attention')": "ValueError",
+  "(128, 0, 1, 'gemm')": "ValueError",
+  "(128, 1, 0, 'gemm')": "ValueError",
+  "(128, 48, 1, 'conv')": "ValueError",
+  "(256, 48, 1, 'gemm')": "ValueError"
+ },
+ "task_prompt_sha256": {
+  "attention/128/48/131072": "a81738988c5b66210caa6fa0ca166dca5cba65de2bfaa0f544051ee7ad0315f6",
+  "attention/128/48/32768": "2de2d3ee60782ccb1661f29e5c44623e3c67207743d2946305a9cda17705eb12",
+  "attention/128/60/65536": "b35c9c248573b6e87eaf8bd1299c7e879c3ceb2eb28b890a4d36aad5b3e53bd1",
+  "attention/128/7/1000": "4cda62704129054901104f4648a864c7e0fc21ca655c12da6c76e5824bce455f",
+  "default": "d416733bbf089f587dcd5f446690845a48ba4aa7b48c12a6ec714c810c1e7f66",
+  "gemm/1024/48/131072": "d7cdb23a098619a7e246e6f2fe0a4646e979f16083a1e3d413a08e03476b1b21",
+  "gemm/1024/48/32768": "bf04db8f842cdd3e1adb4c9f0874da5c9816a3e7f7938b96b304bbfae3001a97",
+  "gemm/1024/60/65536": "cebede98409e7130d859f891a1f0ec9a649e599d130e0a3af5aed41de173a866",
+  "gemm/1024/7/1000": "7197e428167226fad0e6d394660c29ba2f212fe0d5883f58c2a35d267a092d3b",
+  "gemm/128/48/131072": "d416733bbf089f587dcd5f446690845a48ba4aa7b48c12a6ec714c810c1e7f66",
+  "gemm/128/48/32768": "0834e47dc6365e2e53eafe9e03ce043878505a946e939e11113acb405cac3046",
+  "gemm/128/60/65536": "e527d39050ddc553fd5cd979f9bbcfcc4d5e47f5f9a6591655ab8f8e20bd3ddf",
+  "gemm/128/7/1000": "e4100b92d7b6c01671e6bbb8218b935f40e84e2d66ef15b05254cb2f456ef4d2"
+ },
+ "trusted_files": {
+  "attention/128": {
+   "files": {
+    "attention_reference.py": "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17",
+    "attention_worker.py": "8d53a72de536de79baa507ef48e38f7f1e222436243f0ac5b46008a134dbbe7d",
+    "exploration_contract.py": "a0e2a3f665ceb962d788d26a1180d4b74a406af207f6ece55da598048d34615a",
+    "factory_contract.py": "8226178dc55fd971a286bc97b13e9d8f0d5c7772115ef64749720d1041033920",
+    "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
+    "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
+    "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
+   },
+   "order": [
+    "gpu_timing.py",
+    "factory_contract.py",
+    "exploration_contract.py",
+    "zoo_reference.py",
+    "attention_worker.py",
+    "attention_reference.py",
+    "harness_benchmark_common.py"
+   ],
+   "reference_name": "attention_reference.py",
+   "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v6",
+   "worker": "attention_worker.py"
+  },
+  "gemm/1024": {
+   "files": {
+    "b200_worker.py": "0f752d011671f1c8ce97e4350f8af484992bae541d064b27f44491939ed3b773",
+    "exploration_contract.py": "a0e2a3f665ceb962d788d26a1180d4b74a406af207f6ece55da598048d34615a",
+    "factory_contract.py": "8226178dc55fd971a286bc97b13e9d8f0d5c7772115ef64749720d1041033920",
+    "factory_worker.py": "ce6e73b22227254082aade752b6782f192398c40155f016ea1dc530c05e11f0e",
+    "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
+    "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
+    "native_reference.py": "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce",
+    "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
+   },
+   "order": [
+    "gpu_timing.py",
+    "factory_contract.py",
+    "exploration_contract.py",
+    "zoo_reference.py",
+    "b200_worker.py",
+    "native_reference.py",
+    "factory_worker.py",
+    "harness_benchmark_common.py"
+   ],
+   "reference_name": "zoo_reference.py",
+   "task_id": "gemm_bf16_b200_open_nt_1024_stable_harness_v9",
+   "worker": "factory_worker.py"
+  },
+  "gemm/128": {
+   "files": {
+    "b200_worker.py": "0f752d011671f1c8ce97e4350f8af484992bae541d064b27f44491939ed3b773",
+    "exploration_contract.py": "a0e2a3f665ceb962d788d26a1180d4b74a406af207f6ece55da598048d34615a",
+    "factory_contract.py": "8226178dc55fd971a286bc97b13e9d8f0d5c7772115ef64749720d1041033920",
+    "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
+    "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
+    "native_reference.py": "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce",
+    "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
+   },
+   "order": [
+    "gpu_timing.py",
+    "factory_contract.py",
+    "exploration_contract.py",
+    "zoo_reference.py",
+    "b200_worker.py",
+    "native_reference.py",
+    "harness_benchmark_common.py"
+   ],
+   "reference_name": "native_reference.py",
+   "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v9",
+   "worker": "b200_worker.py"
+  }
+ }
+}

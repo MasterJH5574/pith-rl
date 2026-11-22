@@ -40,7 +40,8 @@ import subprocess
 
 sources = [*Path('setup/tirx-b200').glob('*.py'),
            *Path('setup/tirx-b200/upstream').glob('*'),
-           Path('setup/tirx-b200/harness-calibration.json'),
+           Path('setup/tirx-b200/harness-calibration.json'), *Path('setup/tirx-b200/tasks').glob('*.json'),
+           *Path('setup/tirx-b200/prompts').glob('*.txt'),
            *Path('examples/tirx_agent').glob('*.py'), *Path('setup/tirx-b200/rl').glob('*.py'),
            *Path('setup/tirx-b200/rl').glob('*.sh'), *Path('slime/backends/megatron_utils').rglob('*.py'),
            *Path('slime_plugins/models').glob('*.py'), Path('slime/utils/data.py')]
