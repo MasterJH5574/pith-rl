@@ -1,6 +1,8 @@
 import abc
+import contextlib
 import copy
 import logging
+import os
 from pathlib import Path
 
 import torch
@@ -141,16 +143,22 @@ class RolloutDataSource(DataSource):
         try:
             for consumer in self.consumers.values():
                 paused.append((consumer, consumer.pause()))
-            state = {
-                name: copy.deepcopy(getattr(self, name))
-                for name in ("sample_offset", "epoch_id", "sample_group_index", "sample_index", "metadata")
-            }
-            if hasattr(self, "buffer"):
-                state["buffer"] = copy.deepcopy(self.buffer)
-            state["consumers"] = {
-                **self._restored_consumers,
-                **{name: consumer.state_dict() for name, consumer in self.consumers.items()},
-            }
+            with contextlib.ExitStack() as locks:
+                # A worker that does not drain may still requeue an aborted group into the buffer;
+                # take the cursor, the buffer and its own state as one snapshot.
+                for consumer in self.consumers.values():
+                    if (lock := getattr(consumer, "snapshot_lock", None)) is not None:
+                        locks.enter_context(lock)
+                state = {
+                    name: copy.deepcopy(getattr(self, name))
+                    for name in ("sample_offset", "epoch_id", "sample_group_index", "sample_index", "metadata")
+                }
+                if hasattr(self, "buffer"):
+                    state["buffer"] = copy.deepcopy(self.buffer)
+                state["consumers"] = {
+                    **self._restored_consumers,
+                    **{name: consumer.state_dict() for name, consumer in self.consumers.items()},
+                }
             return state
         finally:
             for consumer, was_paused in paused:
@@ -170,7 +178,12 @@ class RolloutDataSource(DataSource):
     def save(self, rollout_id):
         path = Path(self.args.save) / "rollout" / f"global_dataset_state_dict_{rollout_id}.pt"
         path.parent.mkdir(parents=True, exist_ok=True)
-        torch.save(self.state_dict(), path)
+        state = self.state_dict()
+        with path.open("wb") as stream:
+            torch.save(state, stream)
+            # Durable from this (the writer's) node before the driver may commit it.
+            stream.flush()
+            os.fsync(stream.fileno())
 
     def load(self, rollout_id=None):
         if self.args.load is None:

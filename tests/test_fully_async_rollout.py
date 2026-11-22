@@ -19,6 +19,7 @@ Three behaviours are pinned here:
 from __future__ import annotations
 
 import asyncio
+import copy
 import sys
 import threading
 import time
@@ -358,6 +359,231 @@ def test_pithtrain_continuous_resume_loads_ready_data(tmp_path):
     assert source.sample_index == 8  # Prefetched cursor is allowed ahead of learner.
     saved = source._restored_consumers["fully_async"]["ready"][0][1][0]
     assert saved.index == 7 and saved.prompt == "p7"
+
+
+class _CursorSource:
+    """A read-only prompt cursor, as RolloutDataSource: get_samples advances it, state is the offset."""
+
+    def __init__(self, total, cursor=0):
+        self.total, self.cursor = total, cursor
+
+    def get_samples(self, n):
+        assert n == 1
+        if self.cursor >= self.total:
+            return []
+        self.cursor += 1
+        return [[Sample(index=self.cursor - 1, prompt=f"p{self.cursor - 1}")]]
+
+    def add_samples(self, groups):
+        raise RuntimeError("read-only")
+
+
+def _gated_generate(released, started=None):
+    """Generation that edits its samples in place, as the real one does, and finishes only once
+    the test releases its prompt. `started` records the admission order."""
+
+    async def generate(args, group, sampling_params, evaluation):
+        if started is not None:
+            started.append(group[0].index)
+        for sample in group:
+            sample.response = "generated"
+            sample.status = Sample.Status.COMPLETED
+        while group[0].index not in released:
+            await asyncio.sleep(0.005)
+        return group
+
+    return generate
+
+
+def _wait(condition, timeout=5):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.005)
+
+
+def _non_draining_worker(monkeypatch, source, concurrency=3):
+    monkeypatch.setattr(fa, "GenerateState", _FakeGenerateState)
+    args = SimpleNamespace(rollout_batch_size=1, n_samples_per_prompt=1, save_without_drain=True)
+    return fa.AsyncRolloutWorker(args, source, concurrency=concurrency)
+
+
+@pytest.mark.unit
+def test_save_without_drain_does_not_wait_and_keeps_untrained_prompts(monkeypatch):
+    """A save under --save-without-drain returns while a group is still in flight. Every group not
+    yet taken for training, in flight or finished, is saved as its original prompts; a trained one
+    is not. The live run keeps the in-flight group."""
+    released = set()
+    monkeypatch.setattr(fa, "generate_and_rm_group", _gated_generate(released))
+    source = _CursorSource(total=6)
+    worker = _non_draining_worker(monkeypatch, source)
+    worker.start()
+    try:
+        _wait(lambda: source.cursor == 3)
+        released.update({0, 1})
+        _wait(lambda: worker.queue_size() == 2)
+        trained = worker.get_completed_groups(limit=1)
+        assert [group[0].index for _, group in trained] == [0]
+
+        begin = time.monotonic()
+        assert worker.pause() is False  # no drain by default under the flag
+        cursor = source.cursor
+        state = worker.state_dict()
+        worker.resume()
+        assert time.monotonic() - begin < 2 and 2 not in released
+
+        assert state["ready"] == []
+        assert [group[0].index for group in state["pending"]] == [1, 2]
+        # Untouched prompts, not the generation in progress or done.
+        assert all(sample.response == "" for group in state["pending"] for sample in group)
+        assert cursor == 3
+
+        # The live run still trains group 2 once it finishes.
+        released.add(2)
+        _wait(lambda: worker.queue_size() == 2)
+        assert [group[0].index for _, group in worker.get_completed_groups(limit=2)] == [1, 2]
+    finally:
+        released.update(range(6))
+        worker.close()
+
+
+@pytest.mark.unit
+def test_restore_regenerates_unconsumed_prompts_once_before_reading_on(monkeypatch):
+    """Restoring that snapshot with its cursor trains every prompt exactly once overall: the
+    groups trained before the save, then the saved ones, then the source from its cursor."""
+    released, started = set(range(8)), []
+    monkeypatch.setattr(fa, "generate_and_rm_group", _gated_generate(released, started))
+    pending = [[Sample(index=i, prompt=f"p{i}")] for i in (1, 2)]
+    source = _CursorSource(total=6, cursor=3)
+    worker = _non_draining_worker(monkeypatch, source)
+    worker.load_state_dict({"ready": [], "pending": pending})
+    worker.start()
+    try:
+        produced = []
+        deadline = time.monotonic() + 5
+        while len(produced) < 5:
+            assert time.monotonic() < deadline
+            produced += [group[0].index for _, group in worker.get_completed_groups()]
+            time.sleep(0.005)
+        time.sleep(0.05)
+        assert worker.get_completed_groups() == []
+    finally:
+        worker.close()
+    assert sorted(produced) == [1, 2, 3, 4, 5]  # with the trained group 0: each prompt once
+    assert started == [1, 2, 3, 4, 5]  # the saved prompts first, then the source from its cursor
+
+
+@pytest.mark.unit
+def test_default_save_still_drains(monkeypatch):
+    """Without the flag a save waits for the groups in flight, as before."""
+    released = set()
+    monkeypatch.setattr(fa, "generate_and_rm_group", _gated_generate(released))
+    worker = _make_worker(monkeypatch, data_buffer=_CursorSource(total=1), concurrency=1)
+    worker.start()
+    try:
+        _wait(lambda: worker.data_buffer.cursor == 1)
+        saver = threading.Thread(target=worker.pause, daemon=True)
+        saver.start()
+        saver.join(timeout=0.3)
+        assert saver.is_alive()  # waiting on the group in flight
+        released.add(0)
+        saver.join(timeout=5)
+        assert not saver.is_alive()
+        assert [group[0].index for _, group in worker.state_dict()["ready"]] == [0]
+        assert "pending" not in worker.state_dict()
+    finally:
+        released.add(0)
+        worker.close()
+
+
+@pytest.mark.unit
+def test_resume_requires_a_fresh_pause_acknowledgement(monkeypatch):
+    """After resume() a pause() must wait for the loop again, not return on the old acknowledgement,
+    or a snapshot could race an admission still under way."""
+    worker = _make_worker(monkeypatch)
+    worker.admission_paused = True
+    worker.resume()
+    assert worker.admission_paused is False
+
+
+@pytest.mark.unit
+def test_aborted_requeue_is_atomic_with_the_snapshot(monkeypatch):
+    """A requeue of an aborted group moves it from the admitted prompts to the source's buffer in
+    one step under the snapshot lock, so a save sees it exactly once."""
+    buffered = []
+    source = SimpleNamespace(add_samples=buffered.extend)
+    worker = _non_draining_worker(monkeypatch, source)
+    group = [Sample(index=7, prompt="p7")]
+    worker.admitted[3] = copy.deepcopy(group)
+    group[0].status = Sample.Status.ABORTED
+    done = SimpleNamespace(result=lambda: group)
+    callback = threading.Thread(target=worker._make_done_cb(3), args=(done,), daemon=True)
+    with worker.snapshot_lock:
+        callback.start()
+        callback.join(timeout=0.2)
+        assert callback.is_alive()  # held off while the source and worker are snapshotted
+        assert (buffered, list(worker.admitted)) == ([], [3])
+    callback.join(timeout=5)
+    assert (buffered, worker.admitted) == ([group], {})
+
+
+@pytest.mark.unit
+def test_non_draining_restore_refuses_finished_groups(monkeypatch):
+    """Finished groups from a draining save have no prompt copy a later save could keep."""
+    worker = _non_draining_worker(monkeypatch, _CursorSource(total=1))
+    with pytest.raises(ValueError, match="finished groups"):
+        worker.load_state_dict({"ready": [(0, _make_group(0))]})
+    worker.load_state_dict({"ready": [], "pending": [_make_group(1)]})
+    assert [group[0].index for group in worker.pending] == [1]
+
+
+def test_rollout_manager_save_without_drain_round_trip(monkeypatch, tmp_path):
+    """RolloutManager.save under the flag: the data source's file holds the cursor and the
+    unconsumed prompts, and a new source and worker restored from it continue from both."""
+    import torch
+
+    from slime.data.data_source import RolloutDataSource
+    from slime.ray.rollout import RolloutManager
+
+    released = set()
+    monkeypatch.setattr(fa, "generate_and_rm_group", _gated_generate(released))
+    monkeypatch.setattr(fa, "GenerateState", _FakeGenerateState)
+    monkeypatch.setattr(fa, "get_rollout_num_engines", lambda args: 1)
+
+    def make_args():
+        return SimpleNamespace(
+            prompt_data=None, n_samples_per_prompt=1, rollout_shuffle=False, save=str(tmp_path),
+            load=str(tmp_path), save_without_drain=True, sglang_server_concurrency=2,
+            rollout_data_transport="object-store", train_backend="pithtrain", loss_type="policy_loss",
+            rollout_function_path="slime.rollout.fully_async_rollout.generate_rollout_fully_async",
+            data_source_path="examples.tirx_agent.one_step.BoundedGroupDataSource",
+        )
+
+    source = RolloutDataSource(make_args())
+    worker = fa._get_worker(source.args, source)
+    manager = SimpleNamespace(data_source=source, batch_builder=SimpleNamespace(save=lambda rollout_id: None))
+    try:
+        _wait(lambda: source.sample_group_index == 2)
+        begin = time.monotonic()
+        RolloutManager.__ray_actor_class__.save(manager, 4)
+        assert time.monotonic() - begin < 2  # the two groups are still in flight
+        assert worker.paused is False  # admission resumed after the save
+    finally:
+        released.update(range(10))
+        source.close()
+    state = torch.load(tmp_path / "rollout/global_dataset_state_dict_4.pt", weights_only=False)
+    assert state["sample_group_index"] == 2
+    assert [group[0].group_index for group in state["consumers"]["fully_async"]["pending"]] == [0, 1]
+
+    restored = RolloutDataSource(make_args())
+    restored.load(4)
+    replacement = fa._get_worker(restored.args, restored)
+    try:
+        _wait(lambda: replacement.queue_size() >= 2)
+        first = [group[0].group_index for _, group in replacement.get_completed_groups(limit=2)]
+    finally:
+        restored.close()
+    assert sorted(first) == [0, 1] and restored.sample_group_index >= 2
 
 
 if __name__ == "__main__":
