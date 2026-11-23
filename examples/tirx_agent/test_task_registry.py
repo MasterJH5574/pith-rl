@@ -55,9 +55,10 @@ def snapshot():
     out['harness_calibration_tasks'] = sorted(performance_reward.HARNESS_CALIBRATION['tasks'])
     rows = list(prepare_data().rows(json.loads((ROOT / 'setup/tirx-b200/rl/config.json').read_text())).values())
     out['prepare_data_rows_sha256'] = [digest(r) for r in rows]
-    committed = {n: (ROOT / f'setup/tirx-b200/rl/{n}.jsonl').read_text() for n in ('gemm', 'attention', 'tasks')}
+    active = list(task_registry.tasks('active'))
+    committed = {n: (ROOT / f'setup/tirx-b200/rl/{n}.jsonl').read_text() for n in (*active, 'tasks')}
     out['committed_jsonl_sha256'] = {n: digest(v) for n, v in committed.items()}
-    out['prepare_data_matches_committed'] = rows == [committed['gemm'], committed['attention']] and ''.join(rows) == committed['tasks']
+    out['prepare_data_matches_committed'] = rows == [committed[n] for n in active] and ''.join(rows) == committed['tasks']
     evaluators = {}
     for task, size in (('gemm', 128), ('gemm', 1024), ('attention', 128), ('attention', 1024), ('gemm', 256)):
         with tempfile.TemporaryDirectory() as directory:
@@ -237,7 +238,8 @@ class RegistryRefusalTests(unittest.TestCase):
     def test_every_task_file_is_indexed_and_task_ids_are_unique(self):
         index = json.loads((task_registry.REGISTRY / 'index.json').read_text())
         self.assertEqual(list(task_registry.tasks()), index['tasks'])
-        self.assertEqual(list(task_registry.tasks('active')), list(LEGACY))
+        self.assertEqual(list(task_registry.tasks('active')),
+                         [*LEGACY, 'silu_and_mul', 'add_rmsnorm', 'mxfp8_quantize'])
         ids = [s.task_id for t in task_registry.tasks().values() for s in t.shapes.values()]
         self.assertEqual(len(ids), len(set(ids)))
         for task in task_registry.tasks().values():

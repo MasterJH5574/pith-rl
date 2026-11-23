@@ -7,7 +7,10 @@ oracle, judge worker and guide in this checkout. A run refuses it until the step
 Steps 1–3 are CPU only, step 4 uses the judge once, step 5 uses it for nine requests per task.
 Status (November 23): steps 1–3 are done for all four tasks. Image v5 is live; the controls pass
 `validate_tirx_runtime.py` (3612866.31, CPU gate and judge prepare) and every oracle case through
-NumSim; their warm gate times are 16–23 s, so each budget is 600 s. Steps 4 and 5 remain.
+NumSim; their warm gate times are 16–23 s, so each budget is 600 s. Step 4 (3612866.90): MXFP8
+passed; NVFP4 failed 3 cases (FlashInfer gives zero-scale blocks ±6 codes and flushes a subnormal
+vmax/6), pending the user's decision on the oracle. Step 5 calibrated silu_and_mul, add_rmsnorm
+and mxfp8_quantize (3612866.126/.230/.279, control median); those three are active.
 
 ## 1. Image v5 and promotion (CPU)
 

@@ -1,6 +1,6 @@
 {
   "name": "add_rmsnorm",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "In-place fused residual add + RMSNorm with (1 + w) scaling on a stacked BF16 [2, T, D + pad] buffer.",
   "entry": "add_rmsnorm",
   "parameters": ["W", "XR"],

@@ -90,24 +90,51 @@
         "cupti",
         "cupti"
       ]
+    },
+    "silu_and_mul_bf16_b200_256_8192_v1": {
+      "reference_ms": 0.004928500000000001,
+      "worker": "silu_and_mul_worker.py",
+      "worker_sha256": "74fc3755dfe55c6a15410fc0e276f279b03e617572ade608f337a0328c3c48ed",
+      "reference_sha256": "bf0b279dbd6ed3cf7f86e0e86b26561c7d835fbddd1885d06692a36c40acf6a6",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemma_add_rmsnorm_bf16_b200_256_4096_v1": {
+      "reference_ms": 0.003808,
+      "worker": "add_rmsnorm_worker.py",
+      "worker_sha256": "df3106725df22cd044bacd404da8b55c1776857b8fc8afbacf67da64ded1c684",
+      "reference_sha256": "697bffaf3b2bef4dd462505781b8b9625c86d449c78033331dfdac94eb547d8b",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "mxfp8_quantize_bf16_b200_512_4096_v1": {
+      "reference_ms": 0.0035685,
+      "worker": "mxfp8_quantize_worker.py",
+      "worker_sha256": "c0f57e362e9ab65191acc2b50a27bac6d840a0116b82db58afc94254e6a632d4",
+      "reference_sha256": "4eda89b050e680c972b4c735dcaa43e1abd3b874cc1815a09f987e68af88b6b2",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
   },
   "pending": {
-    "silu_and_mul_bf16_b200_256_8192_v1": {
-      "worker": "silu_and_mul_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
-    },
-    "gemma_add_rmsnorm_bf16_b200_256_4096_v1": {
-      "worker": "add_rmsnorm_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
-    },
-    "mxfp8_quantize_bf16_b200_512_4096_v1": {
-      "worker": "mxfp8_quantize_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
-    },
     "nvfp4_quantize_bf16_b200_512_4096_v1": {
       "worker": "nvfp4_quantize_worker.py",
       "reference_ms": null,
