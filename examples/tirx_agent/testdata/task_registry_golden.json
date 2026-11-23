@@ -107,8 +107,8 @@
   "tasks": "37546bbab65ae4731458ed23fa33884015ae41517c966a58e7482aed29faf976"
  },
  "default_image": {
-  "attention": "sha256:9e072008831c440b00b7f3af5495a36e8011fff29158e44059ca60148dff2718",
-  "gemm": "sha256:9e072008831c440b00b7f3af5495a36e8011fff29158e44059ca60148dff2718"
+  "attention": "sha256:f88de8880414c05f7b89d60bcb695e6b5ac6f480f84116161f66c75cd769db65",
+  "gemm": "sha256:f88de8880414c05f7b89d60bcb695e6b5ac6f480f84116161f66c75cd769db65"
  },
  "default_image_enroot": {
   "attention": "A",

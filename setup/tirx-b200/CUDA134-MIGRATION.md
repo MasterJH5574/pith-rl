@@ -131,8 +131,40 @@ Evidence is under the cluster copy `~/pith-rl/sandbox-image-v5/workspace/runtime
 
 So the NVRTC 13.4 `sm_100a` cubins load, pass and are CUPTI-timed on the 13.2 driver through minor-version
 compatibility, with the judge's CUDA 13.4 user-space stack included. No driver upgrade is needed for this boundary.
-Not run yet: `validate_numsim_prebuilt.sh` here and on fs-mbz-gpu-272, the additions smoke,
-`validate_local_rootfs.sh`/scheduling, byte identity against a judge-side build (`compare_judge_build.py`), and calibration.
+That candidate was built without the task registry and is superseded by the one below.
+
+**v5 with the task registry: build, calibration and activation on 2026-11-23** (same allocation and store,
+cluster copy `~/pith-rl/sandbox-image-v5` at `0ad45fc6` plus the v10/v7 task IDs, i.e. the image inputs of `07bed335`).
+- Candidate (step 1728, from base `5acbd4b5f56f`): `candidates/v5-f88de8880414`,
+  `f88de8880414c05f7b89d60bcb695e6b5ac6f480f84116161f66c75cd769db65`, 9,367,392,256 bytes. NumSim prebuild 606 MB,
+  908 entries, Xeon Platinum 8468, manifest `e9b69169…`. The build's tree diff failed only on the 18 registry paths,
+  which `compare_image_trees.py` did not know (`diff-first-classifier/`). With the registry-aware classifier, the
+  diff of fresh base and candidate extractions passed (step 1739; 13 apt packages added, nothing unexpected).
+- Weka copy (no overwrite, checksum before and after the rename): `workspace/runtime/tirx-enroot/tirx-f88de888….sqsh`
+  in the shared runtime, next to v3/v4.
+- `validate_sandbox_candidate.sh`: the nine controls (step 1734) and the promotion into `<C>/executor`; then the additions
+  smoke (a sandbox per carried task: GEMM, attention and the four registry tasks, each with its guide), `validate_local_rootfs.sh`
+  and the scheduling check without activation (step 1784). All passed.
+- `validate_numsim_prebuilt.sh --concurrency 4`: passed on fs-mbz-gpu-109 (step 1752) and on fs-mbz-gpu-272 (step 1753,
+  from the Weka image), where the cache seeded and hit: prebuilt gate median 12.5 s / 11.8 s, cold 184.1 s / 167.7 s.
+- `compare_judge_build.py` (step 1756): **builds differ.** `prepare.json` is identical; `candidate.so`/`reference.so`
+  are not. A CPU-only probe of the judge (`judge-build-identity/judge-nvrtc-probe.json`) shows the service on the
+  nvidia-cuda-nvrtc 13.4.59 wheel, but the host's only toolkit is `/usr/local/cuda-13.2` (`/usr/local/cuda` on
+  `LD_LIBRARY_PATH`), so the judge-side build does not reproduce ours. Production sends our build to `measure`, so this
+  affects only the judge-side-build rollback path (rule 2 below). Not fixed: it needs the kcoral side's toolkit or loader path.
+- Calibration (steps 1754/1755, candidate executor, nine requests each, `cupti` ×6, every triple within 5%):
+  GEMM v10 candidate 7.44–7.60 µs, reference 39.81–39.97 µs, `reference_ms` 0.0398395; attention v7 candidate
+  27.90–28.70 µs, Torch baseline 109.4–267.5 µs (median 114.05), `reference_ms` 0.1140475; wrong attention rejected.
+  `reference_ms` is the median baseline of the nine requests.
+- Activation (from the RL deploy `~/pith-rl/tirx-rl-pithtrain` at `07bed335`, step 1873, `validate_worker_scheduling.sh`
+  with `TIRX_ACTIVATE_CANDIDATE=1`): unit tests, isolation, concurrency, the nine controls, promotion, and the judge
+  round trip (GEMM v10 7.36–7.46 µs, reward 1.855; attention v7 28.26 µs, reward 1.617; wrong attention rejected).
+  The live runtime became `stable010-enroot-f88de8880414`, `sandbox_cpus` 4. The previous v4 files are in
+  `workspace/worker-scheduling/3488876.1873/previous-*.json`.
+- Re-promotion from Weka (`repromote_from_weka.sh`, step 1907, from the shared extraction
+  `validated-rootfs/validated-f88de8880414`): the gate passed again (GEMM v10 7.50–7.55 µs, reward 1.840; attention v7
+  27.81–28.16 µs, reward 1.629; wrong attention rejected), and the verification found only the placement changed. The live
+  executor names the Weka image and shared extraction. The rollback commands are in the handoff.
 
 ## Validation
 
@@ -156,6 +188,6 @@ Not run yet: `validate_numsim_prebuilt.sh` here and on fs-mbz-gpu-272, the addit
 
 ## Rollback
 
-- Sandbox: v5 is only a candidate until activation. The live `validated/executor.json` (cec8f62a1684), its rootfs and squashfs are untouched. Activation keeps copies in `workspace/worker-scheduling/<job>.<step>/`. To roll back after activation, restore that `executor.json`/`task-runtime.json`/`config.json` and the integration branch.
+- Sandbox: v5 (f88de8880414) is live since 2026-11-23. v4 (2e683ac2d97e) keeps its Weka squashfs and shared extraction. To roll back, restore v4's `executor.json`/`task-runtime.json`/`config.json` (kept in `validated-backups/`, see the handoff) and the deploy's files from `deploy-backups/pre-v5-07bed335/`: the v4 executor pins the old executor files' hashes.
 - Judge: the kcoral-side agent keeps the old venv, untouched, and switches the service back to it. Then the `/health` versions read 2.14.0+cu132 again.
 - Do not delete the v3 image, the 13.2 judge venv, or the v9/v6 calibration entries until v5 has passed a full one-step run.

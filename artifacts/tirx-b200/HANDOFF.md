@@ -6,6 +6,15 @@
 
 
 
+## Sandbox image v5 (CUDA 13.4) is live — November 23
+
+**Status:** `stable010-enroot-f88de8880414` is the live executor since 18:42Z, re-promoted from Weka (step 3488876.1907), so any node or allocation can run it. The RL deploy `~/pith-rl/tirx-rl-pithtrain` runs `ruihang/sandbox-image-v5` `07bed335` (`.source-commit`). Its pre-v5 files are in `~/pith-rl/deploy-backups/pre-v5-07bed335/` (`files.tar`, `replaced-files.txt`, `added-files.txt`). Details and every check are in [CUDA134-MIGRATION.md](../../setup/tirx-b200/CUDA134-MIGRATION.md).
+- Image `f88de8880414c05f…` (with the task registry) at `workspace/runtime/tirx-enroot/tirx-f88de888….sqsh`, shared extraction `validated-rootfs/validated-f88de8880414`.
+- New cohort: GEMM `…_stable_harness_v10` (`reference_ms` 0.0398395) and attention `…_stable_harness_v7` (0.1140475). Never normalize a group that mixes them with v9/v6 or earlier.
+- Not passed: `compare_judge_build.py`. The judge's own build differs from ours because the kcoral host still has only `/usr/local/cuda-13.2`. Production sends our build to `measure`, so only the judge-side-build fallback is affected. Fixing it needs the kcoral side.
+- The registry tasks still need steps 2–5 of [REGISTRY_TASKS.md](../../setup/tirx-b200/rl/REGISTRY_TASKS.md). The image carries them.
+- Roll back to v5 on /tmp (not useful): `repromote_from_weka.sh --rollback …/validated-backups/repromote-3488876.1907`. Roll back to v4: `bash setup/tirx-b200/rl/repromote_from_weka.sh --rollback /mnt/weka/shrd/ci/haok/pith-rl/tirx-rl-integration/workspace/runtime/tirx-enroot/validated-backups/v4-before-v5-3488876.1873`, then restore the deploy's files with `tar -xf ~/pith-rl/deploy-backups/pre-v5-07bed335/files.tar -C ~/pith-rl/tirx-rl-pithtrain`, remove the files in `added-files.txt` if needed, and write `9a1c5d91` back to `.source-commit`. The v4 executor pins the old executor files.
+
 ## Task registry and four CPU-only tasks (`ruihang/task-registry`) — November 23
 
 **Status:** built and tested locally (CPU only), never run on the cluster or the judge.
