@@ -22,7 +22,7 @@
   "default_shape": "128",
   "shapes": {
     "128": {
-      "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v6",
+      "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v7",
       "prompt_fields": {"size": 128},
       "worker": "attention_worker.py",
       "reference": "attention_reference.py",
