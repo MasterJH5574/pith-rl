@@ -1,6 +1,6 @@
 {
   "name": "add_rmsnorm",
-  "status": "active",
+  "status": "cpu_only",
   "summary": "In-place fused residual add + RMSNorm with (1 + w) scaling on a stacked BF16 [2, T, D + pad] buffer.",
   "entry": "add_rmsnorm",
   "parameters": ["W", "XR"],
@@ -8,8 +8,8 @@
   "sandbox": {"image": "gemm", "tirx_task": "add_rmsnorm", "docs": "ADD_RMSNORM.md"},
   "cpu_gate": {
     "seconds": 600,
-    "reference_seconds": 23.0,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/registry-controls/workspace/cpu-gate-budget/3612866.16-add_rmsnorm",
+    "reference_seconds": null,
+    "reference_evidence": null,
     "checks": ["synccheck", "racecheck"],
     "numsim": "add_rmsnorm_reference.numsim_case (unit_offset_weight), assessed by add_rmsnorm_reference.assess"
   },
@@ -19,10 +19,10 @@
     "tolerance": "residual exactly bf16(fp32(x+r)) or bf16(x+r); output abs error <= 2^-7 |ref| + 2^-126 against float64 from z or bf16(z); padding and W bit-identical"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "add_rmsnorm_reference.py"],
-  "default_shape": "t256_d4096",
+  "default_shape": "t1536_d4096",
   "shapes": {
-    "t256_d4096": {
-      "task_id": "gemma_add_rmsnorm_bf16_b200_256_4096_v1",
+    "t1536_d4096": {
+      "task_id": "gemma_add_rmsnorm_bf16_b200_1536_4096_v2",
       "prompt_fields": {},
       "worker": "add_rmsnorm_worker.py",
       "reference": "add_rmsnorm_reference.py",

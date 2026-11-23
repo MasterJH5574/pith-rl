@@ -6,7 +6,7 @@ Adapted from the public FlashInfer port in tirx_kernels 0.1.3,
 one CTA per row, 16-byte vector loads of x, residual and weight, z = x + r in FP32, residual
 written as bf16(z), a butterfly warp sum of z*z, per-warp partials through shared memory and
 bar.sync, rstd = rsqrt.approx.ftz(sum * (1/H) + eps), output bf16(z * rstd * (w + 1)).
-Changes for the task contract (W [4096], XR [2,256,4160] in place, entry add_rmsnorm(W, XR)):
+Changes for the task contract (W [4096], XR [2,1536,4160] in place, entry add_rmsnorm(W, XR)):
 - x and residual are the two halves of XR, addressed as XR[0, t, c] and XR[1, t, c]; the 64
   padding columns of each row are never touched;
 - one row per CTA with 256 threads, two 8-element vectors per thread (columns 8*tid and
@@ -16,7 +16,7 @@ Changes for the task contract (W [4096], XR [2,256,4160] in place, entry add_rms
 """
 import tirx_kernels.tirx_lite as txl
 
-ROWS = 256
+ROWS = 1536
 D = 4096
 THREADS = 256
 WARPS = 8

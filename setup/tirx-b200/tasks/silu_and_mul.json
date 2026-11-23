@@ -1,6 +1,6 @@
 {
   "name": "silu_and_mul",
-  "status": "active",
+  "status": "cpu_only",
   "summary": "SiLU-and-multiply: BF16 X [T, 2D] (gate, then up) to Y [T, D] = silu(gate) * up.",
   "entry": "silu_and_mul",
   "parameters": ["X", "Y"],
@@ -8,8 +8,8 @@
   "sandbox": {"image": "gemm", "tirx_task": "silu_and_mul", "docs": "SILU_AND_MUL.md"},
   "cpu_gate": {
     "seconds": 600,
-    "reference_seconds": 18.3,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/registry-controls/workspace/cpu-gate-budget/3612866.12-silu_and_mul",
+    "reference_seconds": null,
+    "reference_evidence": null,
     "checks": ["synccheck", "racecheck"],
     "numsim": "silu_mul_reference.numsim_case (distinct_halves), assessed by silu_mul_reference.assess"
   },
@@ -19,10 +19,10 @@
     "tolerance": "abs(Y - float64 silu(a)*b) <= 2 BF16 ULP + 2^-126, subnormal inputs read as-is or as zero"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "silu_mul_reference.py"],
-  "default_shape": "t256_d8192",
+  "default_shape": "t1536_d8192",
   "shapes": {
-    "t256_d8192": {
-      "task_id": "silu_and_mul_bf16_b200_256_8192_v1",
+    "t1536_d8192": {
+      "task_id": "silu_and_mul_bf16_b200_1536_8192_v2",
       "prompt_fields": {},
       "worker": "silu_and_mul_worker.py",
       "reference": "silu_mul_reference.py",

@@ -123,12 +123,9 @@
   "silu_and_mul_bf16_b200_256_8192_v1": "8c463799b5082a85e7a7f7424975e4c070e69a299c86755a92ca317301bfb1a6"
  },
  "committed_jsonl_sha256": {
-  "add_rmsnorm": "729ed48039601ec64bb9132dc38f2265a01882811eb7106b9f689d365157af12",
   "attention": "eb701e2e0e8d5da40ec1ccec9b519e62c445544300671568ea30a4637fca16f8",
   "gemm": "3798ecf667ce40e984ee9a6bd7feeda03864b6c7df37f0c37c07289eda817c04",
-  "mxfp8_quantize": "4a500e59e1625ea0cb6076ce4d349da903931a53b0cd252ccdbca26e29c881ab",
-  "silu_and_mul": "cb124eadf0cfb61e29edd3f8dcb956c2116f44de7ab5b898da3b1f059ae738a4",
-  "tasks": "db5f6a8f6c8b1f3a9e31dca5a23daea3f267e7bc4ba84a1235f7c20e709563df"
+  "tasks": "37546bbab65ae4731458ed23fa33884015ae41517c966a58e7482aed29faf976"
  },
  "default_image": {
   "attention": "sha256:f88de8880414c05f7b89d60bcb695e6b5ac6f480f84116161f66c75cd769db65",
@@ -139,11 +136,8 @@
   "gemm": "G"
  },
  "generate_TASK_IDS": {
-  "add_rmsnorm": "gemma_add_rmsnorm_bf16_b200_256_4096_v1",
   "attention": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v7",
-  "gemm": "gemm_bf16_b200_open_nt_128_stable_harness_v10",
-  "mxfp8_quantize": "mxfp8_quantize_bf16_b200_512_4096_v1",
-  "silu_and_mul": "silu_and_mul_bf16_b200_256_8192_v1"
+  "gemm": "gemm_bf16_b200_open_nt_128_stable_harness_v10"
  },
  "harness_calibration_tasks": [
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5",
@@ -243,10 +237,7 @@
  "prepare_data_matches_committed": true,
  "prepare_data_rows_sha256": [
   "3798ecf667ce40e984ee9a6bd7feeda03864b6c7df37f0c37c07289eda817c04",
-  "eb701e2e0e8d5da40ec1ccec9b519e62c445544300671568ea30a4637fca16f8",
-  "cb124eadf0cfb61e29edd3f8dcb956c2116f44de7ab5b898da3b1f059ae738a4",
-  "729ed48039601ec64bb9132dc38f2265a01882811eb7106b9f689d365157af12",
-  "4a500e59e1625ea0cb6076ce4d349da903931a53b0cd252ccdbca26e29c881ab"
+  "eb701e2e0e8d5da40ec1ccec9b519e62c445544300671568ea30a4637fca16f8"
  ],
  "task_prompt_errors": {
   "(1024, 48, 1, 'attention')": "ValueError",

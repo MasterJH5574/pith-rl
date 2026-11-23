@@ -1,8 +1,8 @@
 Implement MXFP8 quantization on B200 (sm_100a).
-X is a contiguous BF16 [512,4096] input. Write one contiguous uint8 output Q of
-shape [2162688] holding two regions: bytes 0..2097151 are the FP8 E4M3 (e4m3fn)
-codes of X in row-major [512,4096] order, and bytes 2097152..2162687 are the
-UE8M0 scales in row-major [512,128] order (linear, not swizzled): scale j of
+X is a contiguous BF16 [2048,4096] input. Write one contiguous uint8 output Q of
+shape [8650752] holding two regions: bytes 0..8388607 are the FP8 E4M3 (e4m3fn)
+codes of X in row-major [2048,4096] order, and bytes 8388608..8650751 are the
+UE8M0 scales in row-major [2048,128] order (linear, not swizzled): scale j of
 row t covers X[t,32j:32j+32]. For each block of 32 values, in FP32:
   amax  = max |x|
   scale = UE8M0 code of 2^ceil(log2(amax * fp32(1/448))), clamped to [0,254],

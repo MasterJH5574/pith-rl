@@ -23,9 +23,9 @@ import numpy as np
 from oracle_common import BF16, MIN_NORMAL, finite, flush, same_bits
 from quant_formats import e4m3_encode, ue8m0_ceil
 
-T, D, BLOCK = 512, 4096, 32
+T, D, BLOCK = 2048, 4096, 32
 SCALES = D // BLOCK
-TASK_ID = 'mxfp8_quantize_bf16_b200_512_4096_v1'
+TASK_ID = 'mxfp8_quantize_bf16_b200_2048_4096_v2'
 ENTRY = 'mxfp8_quantize'
 BUFFERS = (('X', (T, D), 'bfloat16', 'input'), ('Q', (T * D + T * SCALES,), 'uint8', 'output'))
 SHAPE = {'T': T, 'D': D, 'block': BLOCK, 'scale_layout': 'linear row-major [T, D/32] after the data'}

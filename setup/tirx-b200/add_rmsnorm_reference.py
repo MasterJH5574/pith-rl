@@ -20,10 +20,10 @@ import numpy as np
 
 from oracle_common import BF16, MIN_NORMAL, bf16_rne, finite, flush, same_bits, to_bf16
 
-T, D, PAD = 256, 4096, 64
+T, D, PAD = 1536, 4096, 64
 S = D + PAD
 EPS = 1e-6
-TASK_ID = 'gemma_add_rmsnorm_bf16_b200_256_4096_v1'
+TASK_ID = 'gemma_add_rmsnorm_bf16_b200_1536_4096_v2'
 ENTRY = 'add_rmsnorm'
 BUFFERS = (('W', (D,), 'bfloat16', 'input'), ('XR', (2, T, S), 'bfloat16', 'inout'))
 SHAPE = {'T': T, 'D': D, 'row_stride': S, 'eps': EPS}

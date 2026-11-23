@@ -2,8 +2,8 @@
 
 Write `/workspace/kernel.py` exporting `mxfp8_quantize(X, Q)` as a native
 Function or TIRx-lite Kernel, including supported native factory construction.
-X is contiguous BF16 [512,4096]. Q is one contiguous uint8 buffer: the FP8 E4M3
-codes of X in row-major order, then the UE8M0 scales in row-major [512,128]
+X is contiguous BF16 [2048,4096]. Q is one contiguous uint8 buffer: the FP8 E4M3
+codes of X in row-major order, then the UE8M0 scales in row-major [2048,128]
 order (linear, not swizzled), one per block of 32 values of a row.
 Your task prompt states the exact semantics and the accepted error.
 Preserve inputs and write every output element. No instruction family, speedup or

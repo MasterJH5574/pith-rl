@@ -11,8 +11,8 @@ import numpy as np
 
 from oracle_common import BF16, MIN_NORMAL, bf16_nan, bf16_ulp, finite, flush, same_bits
 
-T, D = 256, 8192
-TASK_ID = 'silu_and_mul_bf16_b200_256_8192_v1'
+T, D = 1536, 8192
+TASK_ID = 'silu_and_mul_bf16_b200_1536_8192_v2'
 ENTRY = 'silu_and_mul'
 BUFFERS = (('X', (T, 2 * D), 'bfloat16', 'input'), ('Y', (T, D), 'bfloat16', 'output'))
 SHAPE = {'T': T, 'D': D}

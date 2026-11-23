@@ -1,6 +1,6 @@
 {
   "name": "mxfp8_quantize",
-  "status": "active",
+  "status": "cpu_only",
   "summary": "MXFP8 quantization: BF16 [T, D] to E4M3 codes and UE8M0 per-32 scales in one uint8 buffer.",
   "entry": "mxfp8_quantize",
   "parameters": ["X", "Q"],
@@ -8,8 +8,8 @@
   "sandbox": {"image": "gemm", "tirx_task": "mxfp8_quantize", "docs": "MXFP8_QUANTIZE.md"},
   "cpu_gate": {
     "seconds": 600,
-    "reference_seconds": 17.1,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/registry-controls/workspace/cpu-gate-budget/3612866.20-mxfp8_quantize",
+    "reference_seconds": null,
+    "reference_evidence": null,
     "checks": ["synccheck", "racecheck"],
     "numsim": "mxfp8_reference.numsim_case (block_magnitudes), assessed by mxfp8_reference.assess"
   },
@@ -19,10 +19,10 @@
     "tolerance": "bit-exact E4M3 codes (+0 == -0) and UE8M0 scales, per block under as-is or FTZ subnormal reading"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "mxfp8_reference.py"],
-  "default_shape": "t512_d4096",
+  "default_shape": "t2048_d4096",
   "shapes": {
-    "t512_d4096": {
-      "task_id": "mxfp8_quantize_bf16_b200_512_4096_v1",
+    "t2048_d4096": {
+      "task_id": "mxfp8_quantize_bf16_b200_2048_4096_v2",
       "prompt_fields": {},
       "worker": "mxfp8_quantize_worker.py",
       "reference": "mxfp8_reference.py",
