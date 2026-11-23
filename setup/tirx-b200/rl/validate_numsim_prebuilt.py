@@ -31,6 +31,7 @@ REPO = HERE.parents[2]
 sys.path[:0] = [str(REPO), str(REPO / 'setup/tirx-b200'), str(HERE)]
 from examples.tirx_agent.checked_evaluator import CheckedEvaluator  # noqa: E402
 from examples.tirx_agent.enroot_environment import EnrootEnvironment  # noqa: E402
+from examples.tirx_agent.task_registry import controls as task_controls  # noqa: E402
 from test_rc0 import SOURCE  # noqa: E402
 
 TIMING_KEY = re.compile(r'(^|_)(time|times|timing|seconds|elapsed|duration|durations|wall|ms)($|_)')
@@ -38,8 +39,7 @@ TIMING_KEY = re.compile(r'(^|_)(time|times|timing|seconds|elapsed|duration|durat
 
 def kernels(extra):
     controls = {
-        'gemm-reference': ((HERE / 'controls/gemm.py').read_text(), 'gemm', 'clean'),
-        'attention-reference': ((HERE / 'controls/attention.py').read_text(), 'attention', 'clean'),
+        **{f'{task}-reference': (path.read_text(), task, 'clean') for task, path in task_controls().items()},
         'safe-shared': (SOURCE, 'gemm', 'clean'),
         'race': (SOURCE.replace('    T.cuda.cta_sync()\n', ''), 'gemm', 'blocked'),
         'barrier': (SOURCE.replace('    T.cuda.cta_sync()', '    if t == 0:\n        T.cuda.cta_sync()'), 'gemm', 'blocked'),

@@ -5,7 +5,7 @@
   "entry": "nvfp4_quantize",
   "parameters": ["X", "G", "Q"],
   "prompt": "nvfp4-quantize.txt",
-  "sandbox": {"image": "gemm", "tirx_task": "nvfp4_quantize"},
+  "sandbox": {"image": "gemm", "tirx_task": "nvfp4_quantize", "docs": "NVFP4_QUANTIZE.md"},
   "cpu_gate": {
     "seconds": 600,
     "reference_seconds": null,

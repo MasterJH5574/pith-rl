@@ -5,7 +5,7 @@
   "entry": "mxfp8_quantize",
   "parameters": ["X", "Q"],
   "prompt": "mxfp8-quantize.txt",
-  "sandbox": {"image": "gemm", "tirx_task": "mxfp8_quantize"},
+  "sandbox": {"image": "gemm", "tirx_task": "mxfp8_quantize", "docs": "MXFP8_QUANTIZE.md"},
   "cpu_gate": {
     "seconds": 600,
     "reference_seconds": null,

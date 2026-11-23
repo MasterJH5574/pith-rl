@@ -13,6 +13,7 @@ from examples.tirx_agent.checked_evaluator import CheckedEvaluator
 from examples.tirx_agent.environment import sandbox_runtime
 from examples.tirx_agent.kcoral_evaluator import EvaluationInfrastructureError
 from examples.tirx_agent.performance_reward import score_rechecks
+from examples.tirx_agent.task_registry import controls, get_task
 
 
 async def main():
@@ -34,9 +35,11 @@ async def main():
                     raise
                 await asyncio.sleep(30)
 
+    evaluators = {}
     try:
-        for task in ('gemm', 'attention'):
-            source = (Path(__file__).parent / 'controls' / (task + '.py')).read_text()
+        # The reference kernel of every active (calibrated) task; a CPU-only task cannot be scored.
+        for task in [name for name in controls() if get_task(name).status == 'active']:
+            source = controls()[task].read_text()
             directory = output / task
             directory.mkdir()
             evaluator = CheckedEvaluator(directory, runtime['tasks'][task]['source_image'],
@@ -48,7 +51,9 @@ async def main():
             results['controls'][task] = {'passed': True, 'score': score, 'reports': reports}
             (output / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
             print(task, 'CPU safety, GPU correctness and three-timing reward passed', flush=True)
+            evaluators[task] = evaluator
         # Preserve the legal interface and memory accesses; deliberately write zero.
+        evaluator, source = evaluators['attention'], controls()['attention'].read_text()
         wrong = source.replace('txl.assign(acc[0],acc[0]/total[0])',
                                'txl.assign(acc[0],txl.float32(0))')
         if wrong == source:
