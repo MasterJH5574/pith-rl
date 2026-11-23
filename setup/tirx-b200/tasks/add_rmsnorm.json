@@ -8,6 +8,8 @@
   "sandbox": {"image": "gemm", "tirx_task": "add_rmsnorm"},
   "cpu_gate": {
     "seconds": 600,
+    "reference_seconds": null,
+    "reference_evidence": null,
     "checks": ["synccheck", "racecheck"],
     "numsim": "add_rmsnorm_reference.numsim_case (unit_offset_weight), assessed by add_rmsnorm_reference.assess"
   },

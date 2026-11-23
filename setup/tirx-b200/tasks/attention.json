@@ -8,6 +8,8 @@
   "sandbox": {"image": "attention", "tirx_task": "attention"},
   "cpu_gate": {
     "seconds": 600,
+    "reference_seconds": null,
+    "reference_evidence": null,
     "checks": ["synccheck", "racecheck"],
     "numsim": "harness_check.py built-in attention case: uniform_window_boundary, attention_reference.assess"
   },

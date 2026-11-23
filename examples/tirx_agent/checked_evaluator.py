@@ -9,11 +9,12 @@ import time
 from .kcoral_evaluator import KcoralEvaluator
 from .performance_reward import INVALID
 from .environment import SandboxInfrastructureError, make_environment, sandbox_runtime
-from .task_registry import get_task
+from .task_registry import CPU_GATE_MIN_SECONDS, get_task
 
-# The published CPU analysis budget of the existing tasks; each task's own is its registry
-# cpu_gate.seconds (setup/tirx-b200/tasks).
-CPU_GATE_SECONDS = 600
+# The CPU analysis budget of a task whose reference gate time is not measured yet (GEMM and
+# attention today). Each task's budget is its registry cpu_gate.seconds: clamp(4 x the reference
+# kernel's warm-cache gate time, 600, 1800) once measured (rl/measure_cpu_gate_budget.py).
+CPU_GATE_SECONDS = CPU_GATE_MIN_SECONDS
 # Stderr marks the Enroot worker's gate command prints (enroot_worker.GATE_COMMAND).
 GATE_TIMING_LINE = re.compile(r'tirx-gate-timing (registry_copy_start|registry_copy_done|python_start|python_done) '
                               r'(\d+(?:\.\d+)?)')

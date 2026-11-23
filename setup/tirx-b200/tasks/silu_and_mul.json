@@ -8,6 +8,8 @@
   "sandbox": {"image": "gemm", "tirx_task": "silu_and_mul"},
   "cpu_gate": {
     "seconds": 600,
+    "reference_seconds": null,
+    "reference_evidence": null,
     "checks": ["synccheck", "racecheck"],
     "numsim": "silu_mul_reference.numsim_case (distinct_halves), assessed by silu_mul_reference.assess"
   },

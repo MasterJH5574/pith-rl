@@ -8,6 +8,8 @@
   "sandbox": {"image": "gemm", "tirx_task": "nvfp4_quantize"},
   "cpu_gate": {
     "seconds": 600,
+    "reference_seconds": null,
+    "reference_evidence": null,
     "checks": ["synccheck", "racecheck"],
     "numsim": "nvfp4_reference.numsim_case (rounding_ties), assessed by nvfp4_reference.assess"
   },
