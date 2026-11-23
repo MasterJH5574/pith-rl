@@ -428,7 +428,10 @@ class KcoralEvaluator:
         # Wall-clock (epoch) client timestamps; the slot wait is otherwise invisible in traces.
         timing = {'request_written': time.time(), 'busy_retries': BUSY_RETRIES.get()}
         with kcoral_slot(timing=timing), Client(self.url, headers=KCORAL_HEADERS) as client:
-            health = check_judge(client)
+            try:
+                health = check_judge(client)
+            except TransportError as error:  # e.g. the server is restarting
+                raise EvaluationInfrastructureError(JUDGE_DISCONNECTED) from error
             timing['health_checked'] = time.time()
             result=execute_or_busy(client,p,timeout_seconds=895 if large_compile else 600,
                                    busy_path=stem.with_suffix('.busy.json'),timing=timing)
