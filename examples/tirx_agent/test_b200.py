@@ -468,6 +468,21 @@ class KcoralAvailabilityTests(unittest.TestCase):
      evaluate(evaluator,'source',Path(directory)/'evaluation-2')
    client.execute.assert_not_called()
 
+ def test_restarting_judge_is_retryable_before_submission(self):
+  import tempfile
+  from unittest.mock import MagicMock
+  from kcoral.errors import TransportError
+  from . import kcoral_evaluator as module
+  with tempfile.TemporaryDirectory() as directory:
+   evaluator=make_evaluator(directory);client=MagicMock()
+   client.health.side_effect=TransportError('[Errno 111] Connection refused')
+   with patch.object(module,'Client') as cls:
+    cls.return_value.__enter__.return_value=client
+    with self.assertRaises(module.EvaluationInfrastructureError) as caught:
+     evaluate(evaluator,'source',Path(directory)/'evaluation')
+   self.assertIn(str(caught.exception),module.RETRYABLE_JUDGE_ERRORS)
+   client.execute.assert_not_called()
+
  def test_busy_retry_window_must_be_positive(self):
   from . import kcoral_evaluator as module
   with patch.dict(module.os.environ,{'PITH_TIRX_JUDGE_WAIT_SECONDS':'3600'}):
