@@ -391,6 +391,12 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     observation["hint"] = (
                         "Submission not accepted. Fix the reported errors and evaluate again. "
                         "The episode continues while turn/context budget remains.")
+            elif "\0" in parameters["command"]:
+                # A NUL byte can't be passed in a process argument, so the command never reaches
+                # bash. That's the model's error, not the sandbox's: report it like a failed command.
+                observation = {"exit_code": 2, "timed_out": False, "truncated": False,
+                               "output": "Command rejected: it contains a NUL byte (\\0), "
+                                         "which cannot appear in a shell command. Nothing ran."}
             else:
                 observation = await environment.run(parameters["command"])
                 try:

@@ -81,6 +81,14 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(env.commands, ['write'])  # A partial action was never executed.
         self.assertTrue(all(x == 0 for x in sample.loss_mask[len(original_tokens) - (len(sample.tokens) - sample.response_length):-17]))
 
+    async def test_command_with_nul_byte_is_a_tool_error_not_a_crash(self):
+        sample, env, _, requests = await self.episode([
+            '{"name":"run_command","arguments":{"command":"printf \'a\\u0000b\'"}}',
+            '{"name":"run_command","arguments":{"command":"write"}}',
+        ], max_turns=2)
+        self.assertEqual(env.commands, ['write'])  # The NUL command never reached the sandbox.
+        self.assertIn('NUL byte', bytes(requests[1]).decode())
+
     async def test_continuation_rejects_changed_prompt(self):
         sample, env, _, _ = await self.episode([
             '{"name":"run_command","arguments":{"command":"write"}}',
