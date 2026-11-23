@@ -17,17 +17,21 @@ tvm_ffi 0.1.16, cutlass 4.7.0, flashinfer 0.6.18.dev20260909.
 
 ## The installation you are moving (from your report of 2026-11-21)
 
-Your first pass stopped at Step 0 because the driver reported CUDA 13.2. The host admin has since
-upgraded the driver, so run this again from Step 0. Keep everything below the same in the new
-environment, except the CUDA-stack versions in Step 1:
+Your second pass stopped at Step 0 because the driver still reports CUDA 13.2 (595.58.03). This
+third pass changes the plan: **no driver upgrade.** Build the CUDA 13.4 environment on the current
+driver, test it on the GPU **before** switching (Step 1b), and switch only if that test passes.
+CUDA 13.x minor-version compatibility lets 13.4 user-space libraries (torch cu134's bundled
+runtime, NVRTC 13.4) run on a 13.2 driver. CUPTI is the open question, and Step 1b answers it.
+Keep everything below the same in the new environment, except the CUDA-stack versions in Step 1:
 
 - Service: Docker container `kcoral-local`, started with `--gpus "device=GPU-aff76307-71d5-37df-fd90-83fe611b5e73"`
   and `-p 127.0.0.1:8901:8000`.
 - Server command inside it: `/home/benchsrv/projects/kcoral/.venv/bin/kcoral server --host 0.0.0.0 --gpus 0 --sandbox none --max-requests-per-worker 64 --lease-policy fair`.
-- kcoral code: the checkout deployed on 2026-11-23, `ruihang/fair-lease-policy` at `81fe207` from
-  MasterJH5574/kcoral. That's PR #149 on top of the merged cancellation PR #148. If you've since
-  moved to a merged upstream main that contains both, keep that instead. Don't change kcoral code as
-  part of this upgrade.
+- kcoral code: `ruihang/fair-lease-policy` at `81fe207` from MasterJH5574/kcoral, which is PR #149
+  on top of the merged cancellation PR #148. The user restarted the server on it on 2026-11-23,
+  after your last report found `33532ab` checked out. Confirm `81fe207` is what's checked out and
+  installed. If you've since moved to a merged upstream main that contains both, keep that
+  instead. Don't change kcoral code as part of this upgrade.
 - Old environment: `/home/benchsrv/projects/kcoral/.venv` (Python 3.12). Build the new one beside
   it, e.g. `/home/benchsrv/projects/kcoral/.venv-cuda134`, the same way the old one was built.
   Use the tirx-harness lock in Step 1 as the source of truth for versions.
@@ -35,7 +39,7 @@ environment, except the CUDA-stack versions in Step 1:
   interpreter needs Docker access you don't have, stop after Step 1. Report the exact commands the
   switch needs, and the user will run them or get them run.
 
-## Step 0: check the driver first, and stop if it is too old
+## Step 0: record the driver (don't stop on 13.2)
 
 ```bash
 nvidia-smi
@@ -52,9 +56,8 @@ python -c "from cuda.bindings import driver as d; print(d.cuInit(0), d.cuDriverG
 
 This prints e.g. `(<CUresult.CUDA_SUCCESS: 0>, 13040)` for 13.4.
 
-- **If the CUDA Version is below 13.4 (cuDriverGetVersion < 13040), stop here.** Change nothing,
-  keep the service running as it is, and report the numbers. Upgrading the driver is a host-admin
-  decision that the user makes. CUPTI 13.4 (the judge's timer) needs a 13.4 driver.
+- Record the numbers and continue, even at 13020 (13.2). Don't install `cuda-compat`, and don't
+  point anything at `/usr/local/cuda-13.4`: the judge's CUDA libraries come from pip wheels.
 - Do not upgrade, reinstall or reload the NVIDIA driver or kernel modules yourself.
 
 ## Step 1: build a new environment beside the old one
@@ -109,11 +112,24 @@ These must **not** change:
 The tirx-harness package version may read differently from the old one. That is fine. The judge
 only measures, and the RL side's NumSim patch affects only its own sandbox.
 
+## Step 1b: test the new environment before switching
+
+With the old service still serving, run the whole Step 3 script below with the **new**
+environment's python. Run it pinned to the judge GPU (`CUDA_VISIBLE_DEVICES=GPU-aff76307-…`), at a
+moment when `/health` shows no request running or waiting. It takes seconds. Skip only its final
+`curl /health` line, which belongs to Step 3.
+
+- **If every required check passes**, including CUPTI returning times with no warning and no
+  fallback to CUDA events, continue to Step 2.
+- **If anything fails, stop here.** Don't switch, keep the new environment, and report the full
+  output and the exact error, especially from CUPTI (`bench_gpu_time_with_cupti`), torch or the
+  NVRTC cubin load. That output decides whether a driver upgrade is really required.
+
 ## Step 2: switch the service
 
 1. Wait until the judge is idle: no request is running and no GPU lease is held. Don't kill
-   requests in flight. The RL side has no runs going until it hears back from you, so only other
-   tenants constrain when you switch.
+   requests in flight. The RL side tolerates a judge restart (its client retries), so only
+   other tenants constrain when you switch.
 2. Stop the service with its existing procedure, then start it the same way but with the new
    environment's interpreter. Same port, same flags, same environment variables.
 3. Write down the exact commands so that the rollback is the same switch in reverse.
@@ -141,7 +157,7 @@ import triton.language as tl
 def add(a, b, n, B: tl.constexpr):
     i = tl.program_id(0) * B + tl.arange(0, B); k = i < n
     tl.store(b + i, tl.load(a + i, mask=k) + 1, mask=k)
-y = torch.empty_like(x); add[(x.numel() + 1023) // 1024](x, y, x.numel(), B=1024)
+y = torch.empty_like(x); add[((x.numel() + 1023) // 1024,)](x, y, x.numel(), B=1024)
 assert torch.equal(y, x + 1)
 # CUPTI timing through flashinfer (the judge's timer backend)
 from flashinfer.testing import bench_gpu_time_with_cupti
@@ -163,7 +179,7 @@ PY
 curl -s http://127.0.0.1:8901/health
 ```
 
-Pass criteria: every assertion holds, the CUDA versions are 13.4, CUPTI returns times, and
+Pass criteria: every assertion holds, torch, NVRTC and CUPTI report 13.4 (the driver may still report 13020), CUPTI returns times, and
 `/health` reports `status: ok`, `target.arch: sm_100a`, `tvm_tirx 0.1.0`, `tvm_ffi 0.1.16`, plus the new
 torch and CUDA. If `deep_gemm`, `flash_kda` or `fla` fails to import, report it, but don't treat
 it as a blocker on its own: the RL GEMM/attention tasks don't use them.
@@ -179,7 +195,7 @@ Confirm that `/health` shows torch 2.14.0+cu132 again. Keep the new environment 
 
 1. The `nvidia-smi` header line (driver version, CUDA Version), GPU name and UUID, and the
    `cuDriverGetVersion()` value.
-2. Whether you stopped at Step 0, and why.
+2. The full Step 1b output, and whether you stopped there and why.
 3. The path of the old environment (kept) and the new environment, plus the service start command for each.
 4. The full output of the Step 3 script and of `curl /health`.
 5. `uv pip freeze` of the new environment, attached or pasted.
