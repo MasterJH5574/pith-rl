@@ -8,8 +8,8 @@
   "sandbox": {"image": "gemm", "tirx_task": "silu_and_mul", "docs": "SILU_AND_MUL.md"},
   "cpu_gate": {
     "seconds": 600,
-    "reference_seconds": null,
-    "reference_evidence": null,
+    "reference_seconds": 18.3,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/registry-controls/workspace/cpu-gate-budget/3612866.12-silu_and_mul",
     "checks": ["synccheck", "racecheck"],
     "numsim": "silu_mul_reference.numsim_case (distinct_halves), assessed by silu_mul_reference.assess"
   },
