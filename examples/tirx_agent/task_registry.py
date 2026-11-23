@@ -11,8 +11,9 @@ carries and ``cpu_only_pending``, what a CPU-only task still needs. Each ``tasks
   ``prompt_fields`` plus ``max_turns`` and ``max_context``.
 - ``sandbox``: ``image`` (the key into runtime.json ``images``: which pinned image the task's
   sandboxes run), ``tirx_task`` (the TIRX_TASK the image's checks dispatch on; the task's name) and
-  ``docs`` (its guide under setup/tirx-b200/docs, installed in /opt/tirx-docs; the task's sandboxes
-  see it as /opt/tirx-docs/EXPLORATION.md). The Enroot executor lists every task by name.
+  ``docs`` (its guide under setup/tirx-b200/docs, mounted at /opt/tirx-docs/<docs>; the task's
+  sandboxes also see it as /opt/tirx-docs/EXPLORATION.md). The Enroot executor lists every task by
+  name and pins its mounted files (:func:`task_mounts`, :func:`task_file_pins`).
 - ``cpu_gate``: ``seconds`` (the published CPU analysis budget), ``reference_seconds`` (the measured
   gate time of the task's reference kernel with a warm NumSim cache, or null), ``reference_evidence``
   (where that measurement is recorded), ``checks`` and the NumSim case. ``seconds`` is
@@ -33,6 +34,7 @@ An entry under ``pending`` is a placeholder: :func:`calibration` refuses it, so 
 """
 from dataclasses import dataclass
 from functools import lru_cache
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -246,33 +248,35 @@ def controls():
             if (BASE / 'rl/controls' / f'{name}.py').is_file()}
 
 
-# What a sandbox reads from its image's copy of a task (rl/install_task_registry.py): the rest of a
-# task file (the CPU-gate budget, calibration-facing shapes, the summary) may change without a rebuild.
-IMAGE_FIELDS = ('name', 'entry', 'parameters', 'sandbox', 'trusted_files')
+# Task specifications reach a sandbox when it starts, not through the image. The Enroot worker
+# bind-mounts each registry task's files read-only, from a private copy of this checkout's files,
+# at the paths harness_check.py and the tools read (shadowing any copy an older image carries).
+# It first checks every file against the executor's pin (executor.json task_files, which
+# promote_enroot_runtime.py writes from the validated checkout) and refuses to start on a mismatch.
+# Changing a task therefore means re-validating and re-promoting the executor, not a new image.
+# GEMM and attention keep their files in the image.
+def task_mounts(name):
+    """{sandbox path: checkout file} of a task's specification: its task file, its trusted files
+    (the oracle module and its helpers) and its guide. Empty for GEMM and attention."""
+    if name in LEGACY_TASKS:
+        return {}
+    task = get_task(name)
+    mounts = {f'/opt/tirx-tasks/{name}.json': REGISTRY / f'{name}.json'}
+    for file in task.trusted_files:
+        _check('/' not in file, f'{name}: trusted file {file} is not a top-level file')
+        mounts[f'/opt/{file}'] = BASE / file
+    docs = task.sandbox['docs']
+    _check('/' not in docs, f'{name}: guide {docs} is not a top-level file')
+    mounts[f'/opt/tirx-docs/{docs}'] = BASE / 'docs' / docs
+    return mounts
 
 
-def carried_tasks(rootfs):
-    """The tasks a sandbox image root can run: GEMM and attention, and each registry task whose
-    installed copy (/opt/tirx-tasks) agrees with this checkout in IMAGE_FIELDS, the oracle module,
-    and the bytes of its trusted files and guide. A disagreeing copy is an error, a missing one is
-    not carried."""
-    rootfs = Path(rootfs)
-    carried = []
-    for name, task in tasks().items():
-        if name in LEGACY_TASKS:
-            carried.append(name)
-            continue
-        installed = rootfs / 'opt/tirx-tasks' / f'{name}.json'
-        if not installed.is_file():
-            continue
-        image = json.loads(installed.read_text())
-        repo = json.loads((REGISTRY / f'{name}.json').read_text())
-        if ({k: image.get(k) for k in IMAGE_FIELDS} != {k: repo[k] for k in IMAGE_FIELDS}
-                or image.get('oracle', {}).get('module') != repo['oracle']['module']):
-            raise ValueError(f'The image copy of task {name} differs from the registry; rebuild the image')
-        for relative, source in [*((f'opt/{f}', BASE / f) for f in task.trusted_files),
-                                 (f"opt/tirx-docs/{task.sandbox['docs']}", BASE / 'docs' / task.sandbox['docs'])]:
-            if not (rootfs / relative).is_file() or (rootfs / relative).read_bytes() != source.read_bytes():
-                raise ValueError(f'The image /{relative} of task {name} differs from this checkout; rebuild the image')
-        carried.append(name)
-    return carried
+def task_file_pins(names=None):
+    """{task: {sandbox path: {'source': path under setup/tirx-b200, 'sha256': digest}}} for these
+    tasks (default: every task): what an executor pins and its worker verifies before mounting."""
+    pins = {}
+    for name in (tasks() if names is None else names):
+        pins[name] = {destination: {'source': source.relative_to(BASE).as_posix(),
+                                    'sha256': hashlib.sha256(source.read_bytes()).hexdigest()}
+                      for destination, source in task_mounts(name).items()}
+    return pins

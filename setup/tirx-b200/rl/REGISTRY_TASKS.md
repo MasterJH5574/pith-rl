@@ -12,25 +12,30 @@ passed; NVFP4 failed 3 cases (FlashInfer gives zero-scale blocks ±6 codes and f
 vmax/6), pending the user's decision on the oracle. Step 5 calibrated silu_and_mul, add_rmsnorm
 and mxfp8_quantize (3612866.126/.230/.279, control median); those three are active.
 
-## 1. Image v5 and promotion (CPU)
+## 1. Task specifications and promotion (CPU)
 
-Build v5 from a checkout that has both this branch and `ruihang/sandbox-image-v5`
-(`CUDA134-MIGRATION.md` has the build order). Files copied into the image from `setup/tirx-b200`
-(mounted at `/input`), so any change to them needs a rebuild:
+A task's specification is not part of the sandbox image. When a sandbox starts, the Enroot worker
+bind-mounts these files of the task read-only from this checkout's `setup/tirx-b200`
+(`task_registry.task_mounts`):
 
-- `harness_check.py` → `/opt/harness_check.py` (sandbox-additions `trusted_files`, step 2b);
-  `cpu_gate.py` is unchanged but installed the same way;
-- `rl/install_task_registry.py` (step 2c) installs `tasks/<task>.json` → `/opt/tirx-tasks/`, and for
-  each registry task its trusted files (`task_worker.py`, `oracle_common.py`, `quant_formats.py`,
-  `silu_mul_reference.py`, `add_rmsnorm_reference.py`, `mxfp8_reference.py`, `nvfp4_reference.py`)
-  → `/opt/`, and its guide `docs/<TASK>.md` → `/opt/tirx-docs/`. All are pinned in
-  `/opt/task-provenance.json`.
+- `tasks/<task>.json` → `/opt/tirx-tasks/<task>.json`;
+- its `trusted_files` (`task_worker.py`, `oracle_common.py`, `quant_formats.py`, its
+  `*_reference.py` oracle) → `/opt/<file>`;
+- its guide `docs/<TASK>.md` → `/opt/tirx-docs/<TASK>.md` and `/opt/tirx-docs/EXPLORATION.md`.
 
-`enroot_worker.py` and `enroot_environment.py` changed, so `execution_sha256` changes and the
-executor must be re-promoted (v5 needs that anyway). Promotion (`promote_enroot_runtime.py`) lists
-every task the image carries in `executor.json` (`task_registry.carried_tasks`: the image copy must
-match this checkout, except budget fields), and `smoke_sandbox_additions.py` starts a sandbox per
-task and checks that its guide is mounted as `EXPLORATION.md`.
+These are the paths `harness_check.py` and the tools already read, so they are unchanged; the
+mounts shadow the copies image v5 still carries. The files decide correctness, so the executor pins
+them: `validate_tirx_runtime.py` records `task_registry.task_file_pins()` in its results (and checks
+that each control's sandbox sees exactly those bytes), and `promote_enroot_runtime.py` refuses a
+checkout that no longer matches them and writes them to `executor.json` `task_files`. The worker
+(`enroot_worker.task_specification`) reads each pinned file without following links, refuses to
+start the sandbox if any differs from its sha256, and mounts a private in-memory copy, so a later
+change in the checkout cannot reach a running sandbox. A registry task with no pins is refused.
+
+So a task change (shape, oracle, guide, budget) needs re-validation and re-promotion of the
+executor, not a new image. The trusted gate and tool files (`harness_check.py`, `cpu_gate.py`, the
+contracts) stay in the image (sandbox-additions `trusted_files`, pinned by `/opt/task-provenance.json`);
+a pin cannot replace them. GEMM and attention keep their image files.
 
 The judge needs nothing: `remote_executor.py` and `measure_launcher.py` are uploaded with every
 request and already accept the registry entries and files.
