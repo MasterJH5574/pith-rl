@@ -169,6 +169,9 @@ provenance. It also drops the base's prebuilt NumSim cache, whose dependency
 keys depend on the harness, so the prebuild step rebuilds it.
 `compare_image_trees.py` accepts only the recorded harness bytes, and
 `promote_enroot_runtime.py` expects the revision's harness commit.
+Sandbox image v5 (CUDA 13.4) does not layer. Its base build compiles the
+harness at `release.json` `harness_commit`, and `check_numsim_frontend.py`
+checks the installed NumSim frontend. See `../CUDA134-MIGRATION.md`.
 
 ## Verified here
 
