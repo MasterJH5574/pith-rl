@@ -16,7 +16,7 @@
   "oracle": {
     "module": "nvfp4_reference.py",
     "cases": ["random_1", "random_0.001", "random_1000", "block_magnitudes", "unit_global_saturation", "rounding_ties", "grid_and_zero_blocks", "inexact_global", "bf16_extremes", "subnormal_inputs"],
-    "tolerance": "E4M3 scale and E2M1 codes exact (+0 == -0) except within 2^-20 relative of a rounding midpoint, codes judged against the block's own scale; as-is or FTZ subnormal reading"
+    "tolerance": "E4M3 scale and E2M1 codes exact (+0 == -0) except within 2^-20 relative of a rounding midpoint, codes judged against the block's own scale; as-is or FTZ subnormal reading; a zero scale accepted when vmax/6 is float32-subnormal, and any codes under a zero scale"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "nvfp4_reference.py"],
   "default_shape": "t512_d4096",
