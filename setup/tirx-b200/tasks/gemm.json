@@ -22,14 +22,14 @@
   "default_shape": "128",
   "shapes": {
     "128": {
-      "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v9",
+      "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v10",
       "prompt_fields": {"size": 128},
       "worker": "b200_worker.py",
       "reference": "native_reference.py",
       "artifacts": ["prepare.json", "reference.so", "candidate.so"]
     },
     "1024": {
-      "task_id": "gemm_bf16_b200_open_nt_1024_stable_harness_v9",
+      "task_id": "gemm_bf16_b200_open_nt_1024_stable_harness_v10",
       "prompt_fields": {"size": 1024},
       "worker": "factory_worker.py",
       "reference": "zoo_reference.py",

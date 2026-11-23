@@ -38,7 +38,7 @@ def prepare(*, size=128):
     source = Path("/opt/trusted/kernel.py").read_text()
     reference_path = '/opt/trusted/zoo_reference.py' if size == 1024 else REFERENCE
     reference_source = Path(reference_path).read_text()
-    task_id = f'gemm_bf16_b200_open_nt_{size}_stable_harness_v9'
+    task_id = f'gemm_bf16_b200_open_nt_{size}_stable_harness_v10'
     # The measure step fills the GPU's identity fields (None here; no device is visible).
     identity = {"task_id": task_id, "sha256": hashlib.sha256(source.encode()).hexdigest(),
                 "reference_sha256": hashlib.sha256(reference_source.encode()).hexdigest(),
