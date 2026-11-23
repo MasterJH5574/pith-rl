@@ -15,6 +15,26 @@ to move together.
 The judge currently reports: torch 2.14.0+cu132, CUDA 13.2, triton 3.8.0, tvm_tirx 0.1.0,
 tvm_ffi 0.1.16, cutlass 4.7.0, flashinfer 0.6.18.dev20260909.
 
+## The installation you are moving (from your report of 2026-11-21)
+
+Your first pass stopped at Step 0 because the driver reported CUDA 13.2. The host admin has since
+upgraded the driver, so run this again from Step 0. Keep everything below the same in the new
+environment, except the CUDA-stack versions in Step 1:
+
+- Service: Docker container `kcoral-local`, started with `--gpus "device=GPU-aff76307-71d5-37df-fd90-83fe611b5e73"`
+  and `-p 127.0.0.1:8901:8000`.
+- Server command inside it: `/home/benchsrv/projects/kcoral/.venv/bin/kcoral server --host 0.0.0.0 --gpus 0 --sandbox none --max-requests-per-worker 64 --lease-policy fair`.
+- kcoral code: the checkout deployed on 2026-11-23, `ruihang/fair-lease-policy` at `81fe207` from
+  MasterJH5574/kcoral. That's PR #149 on top of the merged cancellation PR #148. If you've since
+  moved to a merged upstream main that contains both, keep that instead. Don't change kcoral code as
+  part of this upgrade.
+- Old environment: `/home/benchsrv/projects/kcoral/.venv` (Python 3.12). Build the new one beside
+  it, e.g. `/home/benchsrv/projects/kcoral/.venv-cuda134`, the same way the old one was built.
+  Use the tirx-harness lock in Step 1 as the source of truth for versions.
+- Your account couldn't reach the Docker socket last time. If restarting `kcoral-local` with the new
+  interpreter needs Docker access you don't have, stop after Step 1. Report the exact commands the
+  switch needs, and the user will run them or get them run.
+
 ## Step 0: check the driver first, and stop if it is too old
 
 ```bash
@@ -84,7 +104,7 @@ These must **not** change:
 | deep-gemm | 2.6.1+559d79f (still the cu132 wheel upstream pins) |
 | flash-kda | 0.0.1+7afb9f4 |
 | torch-c-dlpack-ext | 0.1.5 |
-| kcoral | 0.1.2 |
+| kcoral | the deployed checkout (see above) |
 
 The tirx-harness package version may read differently from the old one. That is fine. The judge
 only measures, and the RL side's NumSim patch affects only its own sandbox.
@@ -92,7 +112,8 @@ only measures, and the RL side's NumSim patch affects only its own sandbox.
 ## Step 2: switch the service
 
 1. Wait until the judge is idle: no request is running and no GPU lease is held. Don't kill
-   requests in flight.
+   requests in flight. The RL side has no runs going until it hears back from you, so only other
+   tenants constrain when you switch.
 2. Stop the service with its existing procedure, then start it the same way but with the new
    environment's interpreter. Same port, same flags, same environment variables.
 3. Write down the exact commands so that the rollback is the same switch in reverse.
