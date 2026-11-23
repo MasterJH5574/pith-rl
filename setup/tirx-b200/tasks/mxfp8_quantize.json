@@ -1,6 +1,6 @@
 {
   "name": "mxfp8_quantize",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "MXFP8 quantization: BF16 [T, D] to E4M3 codes and UE8M0 per-32 scales in one uint8 buffer.",
   "entry": "mxfp8_quantize",
   "parameters": ["X", "Q"],

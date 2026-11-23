@@ -37,8 +37,10 @@ def run_torch(oracle):
 
 
 class OracleContract:
-    """Checks every registry oracle module must pass; subclasses set TASK."""
+    """Checks every registry oracle module must pass; subclasses set TASK (and ACTIVE once the
+    task is calibrated on the B200 and activated)."""
     TASK = None
+    ACTIVE = False
 
     @classmethod
     def setUpClass(cls):
@@ -66,7 +68,7 @@ class OracleContract:
 
     def test_registry_entry_matches_the_oracle_module(self):
         oracle, task, shape = self.oracle, self.task, self.shape
-        self.assertEqual(task.status, 'cpu_only')
+        self.assertEqual(task.status, 'active' if self.ACTIVE else 'cpu_only')
         self.assertEqual(oracle.TASK_ID, shape.task_id)
         self.assertEqual(oracle.ENTRY, task.entry)
         self.assertEqual(worker.parameter_names(oracle), task.parameters)
@@ -102,6 +104,11 @@ class OracleContract:
         self.assertTrue({m for m in imported if (BASE / f'{m}.py').exists()} <= local)
 
     def test_real_runs_are_refused_until_calibrated(self):
+        if self.ACTIVE:
+            self.assertEqual(task_registry.require_runnable(self.TASK).task_id, self.shape.task_id)
+            self.assertGreater(task_registry.calibration(self.shape.task_id)['reference_ms'], 0)
+            self.assertEqual(task_registry.task_ids()[self.TASK], self.shape.task_id)
+            return
         with self.assertRaisesRegex(ValueError, 'cpu_only'):
             task_registry.require_runnable(self.TASK)
         with self.assertRaisesRegex(task_registry.UncalibratedTask, 'TODO\\(B200\\)'):
@@ -162,6 +169,7 @@ def mutate(oracle, change):
 
 class SiluAndMulTests(OracleContract, unittest.TestCase):
     TASK = 'silu_and_mul'
+    ACTIVE = True
 
     def kernel(self, function):
         D = self.oracle.D
@@ -218,6 +226,7 @@ class SiluAndMulTests(OracleContract, unittest.TestCase):
 
 class AddRmsnormTests(OracleContract, unittest.TestCase):
     TASK = 'add_rmsnorm'
+    ACTIVE = True
 
     def kernel(self, update):
         """A stand-in kernel computing new (x, residual) rows from float32 x, residual and w."""
@@ -451,6 +460,7 @@ def mxfp8_numpy(x, *, scale_rule='rceil', rounding='rne', ftz=False):
 
 class Mxfp8Tests(OracleContract, unittest.TestCase):
     TASK = 'mxfp8_quantize'
+    ACTIVE = True
 
     def single_block(self, values):
         x = np.zeros((self.oracle.T, self.oracle.D), dtype='float32')
