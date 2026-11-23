@@ -8,7 +8,7 @@ import socket
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from examples.tirx_agent.task_registry import carried_tasks, controls, get_task  # noqa: E402
+from examples.tirx_agent.task_registry import controls, get_task, task_file_pins, tasks as registry_tasks  # noqa: E402
 
 
 def main():
@@ -53,9 +53,13 @@ def main():
         assert all(report[mode]['report']['verdict'] == 'clean' for mode in ('synccheck', 'racecheck'))
         # The evaluator's own build of each control (the judge's prepare step) exported its libraries.
         assert 'candidate.so' in results['controls'][task]['reports']['judge_prepare']['artifact_sha256']
-    # Every task the image carries (GEMM, attention and the registry tasks it installed, which must
-    # match this checkout) runs on this rootfs; the executor lists each by name.
-    tasks = carried_tasks(root)
+    # Every registry task runs on this rootfs: GEMM and attention from the image's own files, the
+    # others from their specification files, mounted at sandbox start and pinned here. The pins must
+    # be the ones the controls were validated with, and this checkout must still match them.
+    tasks = list(registry_tasks())
+    pins = task_file_pins(tasks)
+    if results.get('task_files') != pins:
+        raise RuntimeError('Task specification files changed since validation; re-run validate_tirx_runtime.py')
     images = list(dict.fromkeys(get_task(task).sandbox['image'] for task in tasks))
     image = Path(args.image).resolve(strict=True)
     with image.open('rb') as stream:
@@ -75,7 +79,7 @@ def main():
                 'tasks': {task: {'rootfs': str(root), 'source_image': identity,
                                  'node': None} for task in tasks},
                 'cpu_validation': str(Path(args.results).resolve()), 'image_path': str(image),
-                'execution_sha256': results['execution_sha256']}
+                'execution_sha256': results['execution_sha256'], 'task_files': pins}
     original = Path(__file__).with_name('config.json')
     config = json.loads(original.read_text()) | {'runtime_id': runtime_id}
     for name, value in [('task-runtime.json', task_runtime), ('executor.json', executor), ('config.json', config)]:

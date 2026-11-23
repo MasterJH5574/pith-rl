@@ -36,6 +36,9 @@ class EnrootEnvironment:
             raise SandboxInfrastructureError('Enroot task runtime has not passed promotion checks')
         if task not in runtime['tasks']:
             raise SandboxInfrastructureError(f'The Enroot task runtime does not carry task {task}')
+        if task not in ('gemm', 'attention') and not runtime.get('task_files', {}).get(task):
+            raise SandboxInfrastructureError(f'The Enroot task runtime does not pin the files of task {task}; '
+                                             're-validate and re-promote it')
         prepared = runtime['tasks'][task]
         if prepared['source_image'] != image:
             raise SandboxInfrastructureError('Enroot rootfs and pinned task image disagree')
@@ -79,7 +82,9 @@ class EnrootEnvironment:
                '--rootfs', self.prepared['rootfs'], '--state', str(self.state),
                '--memory', str(self.memory), '--workspace-size', str(self.workspace_size),
                '--timeout', str(self.timeout), '--task', self.task, '--cpus', str(self.cpus),
-               '--loader', json.dumps(TOOL_LOADER)]
+               '--loader', json.dumps(TOOL_LOADER),
+               # The executor's pins of this task's specification files; the worker checks and mounts them.
+               '--task-files', json.dumps(self.runtime.get('task_files', {}).get(self.task, {}))]
         # The worker seeds every workspace with the image's prebuilt NumSim cache; a validation
         # runtime may set numsim_prebuilt: false to compare against cold builds.
         if self.runtime.get('numsim_prebuilt', True) is False:

@@ -187,81 +187,104 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                     tool.registry_task()
 
 
-class ImageRegistryTests(unittest.TestCase):
-    """install_task_registry.py, the Enroot worker's task check and promotion's carried tasks."""
+class TaskMountTests(unittest.TestCase):
+    """Task specifications mounted at sandbox start: the registry's mount set and pins, the Enroot
+    worker's check of every pinned file, and the executor checks around them."""
 
-    def install(self, root):
-        installer = load(BASE / 'rl/install_task_registry.py', 'install_task_registry_under_test')
-        (root / 'opt/tirx-docs').mkdir(parents=True)
-        for legacy in ('EXPLORATION.md', 'ATTENTION.md'):
-            (root / 'opt/tirx-docs' / legacy).write_text('installed by install_tirx_runtime.sh')
-        (root / 'opt/task-provenance.json').write_text('{"/opt/existing.py": "0"}')
-        return installer, installer.install(BASE, root)
+    def worker(self):
+        return load(Path(__file__).with_name('enroot_worker.py'), 'enroot_worker_under_test')
 
-    def test_installed_image_carries_every_task_and_pins_its_files(self):
+    def test_mounts_cover_each_task_file_oracle_and_guide(self):
+        self.assertEqual(task_registry.task_mounts('gemm'), {})
+        self.assertEqual(task_registry.task_mounts('attention'), {})
+        for task in REGISTRY_TASKS:
+            spec = task_registry.get_task(task)
+            mounts = task_registry.task_mounts(task)
+            expected = {f'/opt/tirx-tasks/{task}.json', f"/opt/tirx-docs/{spec.sandbox['docs']}",
+                        *(f'/opt/{f}' for f in spec.trusted_files)}
+            self.assertEqual(set(mounts), expected)
+            self.assertIn(f"/opt/{spec.oracle['module']}", mounts)
+            pins = task_registry.task_file_pins([task])[task]
+            for destination, source in mounts.items():
+                self.assertEqual(pins[destination], {'source': source.relative_to(BASE).as_posix(),
+                                                     'sha256': hashlib.sha256(source.read_bytes()).hexdigest()})
+
+    def test_worker_mounts_exactly_the_pinned_bytes(self):
+        worker = self.worker()
+        self.assertEqual(worker.task_specification('gemm', {}), ({}, None))
+        self.assertEqual(worker.task_specification('attention', {}), ({}, '/opt/tirx-docs/ATTENTION.md'))
+        for task in REGISTRY_TASKS:
+            pins = task_registry.task_file_pins([task])[task]
+            files, guide = worker.task_specification(task, pins, root=BASE)
+            self.assertEqual(guide, '/opt/tirx-docs/' + task_registry.get_task(task).sandbox['docs'])
+            self.assertEqual(files, {path: (BASE / pin['source']).read_bytes() for path, pin in pins.items()})
+
+    def copy_specification(self, directory, task):
+        root = Path(directory) / 'checkout'
+        pins = task_registry.task_file_pins([task])[task]
+        for pin in pins.values():
+            (root / pin['source']).parent.mkdir(parents=True, exist_ok=True)
+            (root / pin['source']).write_bytes((BASE / pin['source']).read_bytes())
+        return root, pins
+
+    def test_worker_refuses_a_tampered_file(self):
+        worker = self.worker()
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            installer, installed = self.install(root)
-            provenance = json.loads((root / 'opt/task-provenance.json').read_text())
-            self.assertEqual(provenance['/opt/existing.py'], '0')
-            for path, digest in installed.items():
-                self.assertEqual(provenance[path], digest)
-                self.assertEqual(hashlib.sha256((root / path.lstrip('/')).read_bytes()).hexdigest(), digest)
-            self.assertNotIn('/opt/b200_worker.py', installed)  # GEMM/attention files stay as they were
-            self.assertEqual(task_registry.carried_tasks(root), list(task_registry.tasks()))
-            self.assertEqual(installer.install(BASE, root), installed)  # idempotent
+            root, pins = self.copy_specification(directory, 'nvfp4_quantize')
+            worker.task_specification('nvfp4_quantize', pins, root=root)
+            for source in ('nvfp4_reference.py', 'tasks/nvfp4_quantize.json', 'docs/NVFP4_QUANTIZE.md'):
+                original = (root / source).read_bytes()
+                (root / source).write_bytes(original + b'\n')
+                with self.subTest(source=source), self.assertRaisesRegex(RuntimeError, 'does not match'):
+                    worker.task_specification('nvfp4_quantize', pins, root=root)
+                (root / source).write_bytes(original)
+            # A symbolic link in place of a pinned file is refused even when its target matches.
+            (root / 'oracle_common.py').rename(root / 'real.py')
+            (root / 'oracle_common.py').symlink_to(root / 'real.py')
+            with self.assertRaises((RuntimeError, OSError)):
+                worker.task_specification('nvfp4_quantize', pins, root=root)
 
-    def test_carried_tasks_refuse_a_stale_image_copy(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            self.install(root)
-            (root / 'opt/tirx-tasks/mxfp8_quantize.json').unlink()
-            carried = task_registry.carried_tasks(root)
-            self.assertNotIn('mxfp8_quantize', carried)
-            self.assertIn('nvfp4_quantize', carried)
-            (root / 'opt/nvfp4_reference.py').write_text('# changed')
-            with self.assertRaisesRegex(ValueError, 'nvfp4_quantize'):
-                task_registry.carried_tasks(root)
-            # A budget change alone does not need a rebuild.
-            spec = json.loads((root / 'opt/tirx-tasks/silu_and_mul.json').read_text())
-            spec['cpu_gate']['seconds'] = 1200
-            (root / 'opt/tirx-tasks/silu_and_mul.json').write_text(json.dumps(spec))
-            (root / 'opt/nvfp4_reference.py').write_bytes((BASE / 'nvfp4_reference.py').read_bytes())
-            self.assertIn('silu_and_mul', task_registry.carried_tasks(root))
-            spec['entry'] = 'other'
-            (root / 'opt/tirx-tasks/silu_and_mul.json').write_text(json.dumps(spec))
-            with self.assertRaisesRegex(ValueError, 'silu_and_mul'):
-                task_registry.carried_tasks(root)
+    def test_worker_refuses_missing_or_invalid_pins(self):
+        worker = self.worker()
+        pins = task_registry.task_file_pins(['silu_and_mul'])['silu_and_mul']
+        with self.assertRaisesRegex(RuntimeError, 'pins no specification'):
+            worker.task_specification('silu_and_mul', {}, root=BASE)
+        without_task_file = {k: v for k, v in pins.items() if not k.startswith('/opt/tirx-tasks/')}
+        with self.assertRaisesRegex(RuntimeError, 'does not pin'):
+            worker.task_specification('silu_and_mul', without_task_file, root=BASE)
+        without_guide = {k: v for k, v in pins.items() if not k.startswith('/opt/tirx-docs/')}
+        with self.assertRaisesRegex(RuntimeError, 'no pinned guide'):
+            worker.task_specification('silu_and_mul', without_guide, root=BASE)
+        oracle = pins['/opt/silu_mul_reference.py']
+        for destination in ('/opt/harness_check.py', '/opt/cpu_gate.py', '/etc/passwd', '/opt/../etc/x.py',
+                            '/opt/tirx-docs/EXPLORATION.md', '/opt/tirx-tasks/gemm.json', '/opt/sub/x.py'):
+            with self.subTest(destination=destination), self.assertRaisesRegex(RuntimeError, 'invalid sandbox path'):
+                worker.task_specification('silu_and_mul', {**pins, destination: oracle}, root=BASE)
+        for source in ('../setup/tirx-b200/silu_mul_reference.py', '/etc/passwd', './silu_mul_reference.py'):
+            with self.subTest(source=source), self.assertRaisesRegex(RuntimeError, 'Invalid pinned source'):
+                worker.task_specification('silu_and_mul', {**pins, '/opt/silu_mul_reference.py':
+                                                           {**oracle, 'source': source}}, root=BASE)
+        for bad in ('../x', 'Gemm', '', 'conv-2'):
+            with self.subTest(task=bad), self.assertRaises(RuntimeError):
+                worker.task_specification(bad, pins, root=BASE)
 
-    def test_installer_refuses_to_replace_other_files(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / 'opt').mkdir()
-            (root / 'opt/oracle_common.py').write_text('# someone else')
-            with self.assertRaisesRegex(RuntimeError, 'oracle_common'):
-                self.install(root)
-
-    def test_worker_accepts_only_tasks_the_image_carries_and_mounts_their_guide(self):
-        worker = load(Path(__file__).with_name('enroot_worker.py'), 'enroot_worker_under_test')
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            self.assertIsNone(worker.task_guide(root, 'gemm'))
-            self.assertEqual(worker.task_guide(root, 'attention'), 'ATTENTION.md')
-            with self.assertRaisesRegex(RuntimeError, 'does not carry'):
-                worker.task_guide(root, 'silu_and_mul')
-            self.install(root)
-            for task in REGISTRY_TASKS:
-                self.assertEqual(worker.task_guide(root, task), task_registry.get_task(task).sandbox['docs'])
-            for bad in ('../x', 'Gemm', '', 'conv'):
-                with self.subTest(task=bad), self.assertRaises(RuntimeError):
-                    worker.task_guide(root, bad)
-
-    def test_enroot_environment_refuses_a_task_the_executor_lacks(self):
+    def test_enroot_environment_refuses_a_task_the_executor_lacks_or_does_not_pin(self):
         from .enroot_environment import EnrootEnvironment
         from .environment import SandboxInfrastructureError
         runtime = {'validated': True, 'runtime_id': 'x', 'tasks': {'gemm': {'source_image': 'img', 'rootfs': '/r'}}}
         with self.assertRaisesRegex(SandboxInfrastructureError, 'silu_and_mul'):
             EnrootEnvironment('img', task='silu_and_mul', runtime=runtime)
+        runtime['tasks']['silu_and_mul'] = {'source_image': 'img', 'rootfs': '/r'}
+        with self.assertRaisesRegex(SandboxInfrastructureError, 'does not pin'):
+            EnrootEnvironment('img', task='silu_and_mul', runtime=runtime)
+        runtime['task_files'] = task_registry.task_file_pins(['silu_and_mul'])
+        EnrootEnvironment('img', task='silu_and_mul', runtime=runtime)
+        EnrootEnvironment('img', task='gemm', runtime=runtime)
+
+    def test_the_image_build_no_longer_installs_task_files(self):
+        self.assertFalse((BASE / 'rl/install_task_registry.py').exists())
+        self.assertNotIn('install_task_registry', (BASE / 'rl/install_sandbox_additions.sh').read_text())
+        self.assertFalse(hasattr(task_registry, 'carried_tasks'))
 
     def test_every_registry_task_has_a_guide_naming_its_export(self):
         for task in REGISTRY_TASKS:

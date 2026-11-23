@@ -75,34 +75,93 @@ GATE_COMMAND = (
     't python_start && { python /opt/cpu_gate.py; s=$?; t python_done; exit $s; }')
 
 
-# Tasks a sandbox may run: GEMM and attention (which predate the registry), or a task installed in
-# the image (rl/install_task_registry.py writes /opt/tirx-tasks/<task>.json and its guide).
-IMAGE_TASKS = Path('opt/tirx-tasks')
+# Tasks a sandbox may run: GEMM and attention, whose files are in the image, or a registry task whose
+# specification the executor pins (executor.json task_files: task_registry.task_file_pins). Its
+# files never come from the image: the worker reads each from this checkout's setup/tirx-b200,
+# checks it against its pin, and bind-mounts a private copy read-only at its sandbox path, which
+# shadows any copy an older image carries. A file that does not match its pin stops the sandbox
+# from starting. The trusted gate and tool files (harness_check.py, cpu_gate.py, the contracts)
+# stay in the image, pinned by its task provenance; a pin may not replace them.
+SPEC_ROOT = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 GUIDE = '/opt/tirx-docs/EXPLORATION.md'
+SPEC_FILE_LIMIT = 4 * 1024**2
+IMAGE_TOOL_FILES = {'harness_check.py', 'cpu_gate.py', 'factory_contract.py', 'exploration_contract.py',
+                    'checker_compat.py', 'tirx-exec.py'}
 
 
-def task_guide(rootfs, task):
-    """The guide a task's sandbox sees as GUIDE: None (the image's own) or a file in /opt/tirx-docs.
+def _spec_destination(task, destination):
+    """Whether a pinned sandbox path is one a task specification may occupy."""
+    if not isinstance(destination, str):
+        return False
+    parts = destination.split('/')
+    name = parts[-1]
+    if not name or name.startswith('.') or not name.replace('_', '').replace('-', '').replace('.', '').isalnum():
+        return False
+    return (destination == f'/opt/tirx-tasks/{task}.json'
+            or (len(parts) == 3 and parts[:2] == ['', 'opt'] and name.endswith('.py')
+                and name not in IMAGE_TOOL_FILES)
+            or (len(parts) == 4 and parts[:3] == ['', 'opt', 'tirx-docs'] and name.endswith('.md')
+                and destination != GUIDE))
 
-    Refuses a task the image does not carry.
+
+def _read_spec_file(root, source):
+    """The bytes of one regular file under root, refusing absolute paths, '..' and symbolic links."""
+    if not isinstance(source, str) or source.startswith('/') or not source:
+        raise RuntimeError(f'Invalid pinned source {source!r}')
+    parts = source.split('/')
+    if any(part in ('', '.', '..') for part in parts):
+        raise RuntimeError(f'Invalid pinned source {source!r}')
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in parts[:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+    finally:
+        os.close(directory)
+    with os.fdopen(fd, 'rb') as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > SPEC_FILE_LIMIT:
+            raise RuntimeError(f'Pinned source {source} is not a bounded regular file')
+        return handle.read()
+
+
+def task_specification(task, pins, root=SPEC_ROOT):
+    """(files {sandbox path: verified bytes}, the guide's sandbox path or None) for a task's sandboxes.
+
+    GEMM uses the image's guide and attention the image's ATTENTION.md. A registry task needs pins
+    for its task file and guide; every pinned file must match its sha256, or this raises and the
+    sandbox never starts.
     """
     if task == 'gemm':
-        return None
+        return {}, None
     if task == 'attention':
-        return 'ATTENTION.md'
+        return {}, '/opt/tirx-docs/ATTENTION.md'
     if not task.replace('_', '').isalnum() or not task[:1].isalpha() or task != task.lower():
         raise RuntimeError(f'Invalid task name: {task!r}')
-    path = Path(rootfs) / IMAGE_TASKS / f'{task}.json'
-    if not path.is_file():
-        raise RuntimeError(f'The image does not carry task {task} ({path} is missing)')
-    spec = json.loads(path.read_text())
+    if not isinstance(pins, dict) or not pins:
+        raise RuntimeError(f'The executor pins no specification files for task {task}; re-validate and re-promote it')
+    files = {}
+    for destination, pin in pins.items():
+        if not _spec_destination(task, destination) or not isinstance(pin, dict):
+            raise RuntimeError(f'Task {task} pins an invalid sandbox path {destination!r}')
+        data = _read_spec_file(root, pin.get('source'))
+        if hashlib.sha256(data).hexdigest() != pin.get('sha256'):
+            raise RuntimeError(f"Task file {pin.get('source')} does not match the executor's pin for {destination}; "
+                               're-validate and re-promote the executor')
+        files[destination] = data
+    spec_path = f'/opt/tirx-tasks/{task}.json'
+    if spec_path not in files:
+        raise RuntimeError(f'The executor does not pin {spec_path}')
+    spec = json.loads(files[spec_path])
     sandbox = spec.get('sandbox', {})
     if spec.get('name') != task or sandbox.get('tirx_task') != task:
-        raise RuntimeError(f'{path} does not describe task {task}')
-    docs = sandbox.get('docs')
-    if not isinstance(docs, str) or '/' in docs or not (Path(rootfs) / 'opt/tirx-docs' / docs).is_file():
-        raise RuntimeError(f'Task {task} has no guide in the image: {docs!r}')
-    return None if docs == Path(GUIDE).name else docs
+        raise RuntimeError(f'{spec_path} does not describe task {task}')
+    guide = f"/opt/tirx-docs/{sandbox.get('docs')}"
+    if not isinstance(sandbox.get('docs'), str) or guide not in files:
+        raise RuntimeError(f'Task {task} has no pinned guide: {sandbox.get("docs")!r}')
+    return files, guide
 
 
 def sandbox_environment(task, cpus):
@@ -511,7 +570,9 @@ def main():
     parser.add_argument('--workspace-size', type=int, required=True)
     parser.add_argument('--cpus', type=int, default=2)
     parser.add_argument('--timeout', type=int, default=600)
-    parser.add_argument('--task', default='gemm', help='gemm, attention or a task installed in the image')
+    parser.add_argument('--task', default='gemm', help='gemm, attention or a registry task')
+    parser.add_argument('--task-files', default='{}',
+                        help="JSON {sandbox path: {source, sha256}}: the executor's pins of the task's files")
     parser.add_argument('--loader', required=True, help='JSON {library name: path in the rootfs}')
     # Validation only: leave the image's prebuilt NumSim cache unused (a cold build, as before).
     parser.add_argument('--cold-numsim', action='store_true')
@@ -523,7 +584,8 @@ def main():
     if rootfs == Path('/') or not (rootfs / 'usr/bin/prlimit').exists():
         raise RuntimeError('An explicit prepared root filesystem with prlimit is required')
     state = Path(args.state).resolve(strict=True)
-    guide = task_guide(rootfs, args.task)
+    # Refuse a task whose pinned specification does not match before anything starts.
+    spec_files, guide = task_specification(args.task, json.loads(args.task_files))
     loader = check_loader(json.loads(args.loader), rootfs, TOOL_LOADER_NAMES)
     # mount is trusted setup, before reading any candidate request. This mount
     # exists only in the worker's private mount namespace.
@@ -532,6 +594,17 @@ def main():
     workspace.mkdir()
     subprocess.run(['mount', '-t', 'tmpfs', '-o', f'size={args.workspace_size},mode=1777,nosuid,nodev',
                     'tmpfs', str(workspace)], check=True)
+    # The verified specification, in private memory: what the sandbox mounts can no longer change.
+    specs = state / 'specs'
+    specs.mkdir()
+    subprocess.run(['mount', '-t', 'tmpfs', '-o', 'size=16m,mode=0755,nosuid,nodev,noexec', 'tmpfs', str(specs)],
+                   check=True)
+    spec_mounts = []
+    for number, (destination, data) in enumerate(sorted(spec_files.items())):
+        copy = specs / f'{number:02d}-{destination.rsplit("/", 1)[1]}'
+        copy.write_bytes(data)
+        copy.chmod(0o444)
+        spec_mounts.append((copy, destination))
     os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:args.cpus])
     # Trusted setup in the empty tmpfs, before any candidate request.
     seed = ({'seeded': False, 'reason': 'disabled (--cold-numsim)', 'seconds': 0} if args.cold_numsim
@@ -571,10 +644,14 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
         '--mount', f'{entry}:/opt/tirx-exec.py:none:bind,ro,nosuid,nodev,x-create=file', rootfs.name,
         '/usr/bin/env', '-i', *sandbox_environment(args.task, args.cpus),
         '/usr/bin/python3', '/opt/tirx-exec.py', str(args.memory), str(args.workspace_size), str(args.timeout)]
+    position = base.index(rootfs.name)
+    mounts = []
+    for copy, destination in spec_mounts:
+        mounts += ['--mount', f'{copy}:{destination}:none:bind,ro,nosuid,nodev,x-create=file']
     if guide is not None:
-        position = base.index(rootfs.name)
-        base[position:position] = ['--mount',
-            f'{rootfs}/opt/tirx-docs/{guide}:{GUIDE}:none:bind,ro,nosuid,nodev']
+        source = dict((d, c) for c, d in spec_mounts).get(guide, f'{rootfs}{guide}')
+        mounts += ['--mount', f'{source}:{GUIDE}:none:bind,ro,nosuid,nodev']
+    base[position:position] = mounts
     startup = execute(base + ['/bin/true'], timeout=15, limit=16000, env=environment)
     if startup['exit_code'] or startup['timed_out']:
         raise RuntimeError(f'Enroot startup failed: {startup}')
@@ -630,6 +707,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
             print(json.dumps(result), flush=True)
     finally:
         subprocess.run(['umount', str(workspace)], check=True)
+        subprocess.run(['umount', str(specs)], check=True)
 
 
 if __name__ == '__main__':

@@ -62,9 +62,9 @@ while read -r path; do
   install -m 644 "/input/$(basename "$path")" "$path"
 done < <(field "'\n'.join(d.get('trusted_files', {}))")
 
-# 2c. The task registry (tasks/*.json), and each registry task's oracle files and guide, which the
-#     CPU gate, the model's checks and the Enroot worker read; pinned in task provenance.
-/opt/venv/bin/python /input/rl/install_task_registry.py
+# 2c. No task registry: a registry task's specification (task file, oracle modules, guide) is
+#     mounted into each sandbox at start from the checkout and pinned by the executor
+#     (task_registry.task_mounts, enroot_worker.task_specification), never installed here.
 
 # 3. Reference documents, provenance and the additions record.
 HOME=$scratch /opt/venv/bin/python /input/rl/install_sandbox_references.py "$spec" "$scratch/added.txt"
