@@ -23,7 +23,10 @@ Accepted, per block: the scale byte equals the oracle's, or is the adjacent code
 g * vmax / 6 lies within 2^-20 (relative) of the midpoint between the two; each E2M1 code, taken
 against the block's own accepted scale S, equals e2m1(x * (g / S)) or, when x * g / S lies within
 2^-20 of an E2M1 midpoint, the other neighbour; +0 and -0 are equivalent. Subnormal x may be
-flushed (FTZ); a block is accepted under either reading. Finite inputs and a finite positive g
+flushed (FTZ); a block is accepted under either reading. Two FlashInfer/TensorRT-LLM conventions are
+accepted too: a zero scale byte when vmax / 6 is float32-subnormal (the FTZ reading of that
+intermediate, as the MXFP8 oracle allows for its product), and any codes in a block whose scale byte
+is zero, since every code then decodes to zero. Finite inputs and a finite positive g
 only, and the cases keep g / S finite in float32 (a block whose vmax is subnormal would overflow it).
 """
 import numpy as np
@@ -43,7 +46,8 @@ SHAPE = {'T': T, 'D': D, 'block': BLOCK, 'packing': 'even element in the low nib
          'scale_layout': 'linear row-major [T, D/16] E4M3 after the data'}
 SLACK = 2.0**-20
 TOLERANCE = ('E4M3 scale and E2M1 codes exact (+0 == -0) except within 2^-20 relative of a rounding '
-             'midpoint, codes judged against the block\'s own scale; as-is or FTZ subnormal reading')
+             'midpoint, codes judged against the block\'s own scale; as-is or FTZ subnormal reading; '
+             'a zero scale accepted when vmax/6 is float32-subnormal, and any codes under a zero scale')
 
 
 def _global(inputs):
@@ -73,7 +77,8 @@ def _scales(blocks, g):
     vmax = np.abs(blocks).max(axis=-1)
     s = g * (vmax / np.float32(6))  # float32 operations
     exact = float(g) * vmax.astype('float64') / 6
-    return e4m3_encode(s.astype('float32')), exact
+    sixth_subnormal = np.abs(vmax / np.float32(6)) < np.float32(2.0**-126)
+    return e4m3_encode(s.astype('float32')), exact, sixth_subnormal
 
 
 def reference(inputs):
@@ -83,11 +88,12 @@ def reference(inputs):
     expected = {'g': g}
     for label, ftz in (('as_is', False), ('ftz', True)):
         blocks = _blocks(x, ftz)
-        scales, exact = _scales(blocks, g)
+        scales, exact, sixth_subnormal = _scales(blocks, g)
         codes, finite_ratio = _codes(blocks, g, E4M3_VALUES[scales])
         if not finite_ratio.all():
             raise ValueError('g / S overflows float32; the task cases keep it finite')
-        expected[label] = {'blocks': blocks, 'scales': scales, 'exact_scale': exact, 'codes': codes}
+        expected[label] = {'blocks': blocks, 'scales': scales, 'exact_scale': exact, 'codes': codes,
+                           'sixth_subnormal': sixth_subnormal}
     return expected
 
 
@@ -138,8 +144,11 @@ def assess(before, after, expected):
     for label in ('as_is', 'ftz'):
         reference = expected[label]
         scale_ok = _scale_accepted(scales, reference['scales'], reference['exact_scale'])
+        zero_scale = scales == 0
+        scale_ok |= zero_scale & reference['sixth_subnormal']  # vmax / 6 flushed to zero
         scale_values = E4M3_VALUES[np.where(scales < 0x7F, scales, 0)]
         codes_ok = _codes_accepted(codes, reference['blocks'], g, scale_values).all(axis=-1)
+        codes_ok |= zero_scale  # every code decodes to zero under a zero scale
         ok |= scale_ok & codes_ok
     reference = expected['as_is']
     canonical = lambda c: np.where(c == 0x8, 0, c)

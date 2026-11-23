@@ -502,17 +502,23 @@ class Mxfp8Tests(OracleContract, unittest.TestCase):
         self.assert_rejected(regions_swapped)
 
 
-def nvfp4_numpy(x, g, *, approximate=False, nibbles='low_first', scale_format='e4m3', saturate=True):
+def nvfp4_numpy(x, g, *, approximate=False, nibbles='low_first', scale_format='e4m3', saturate=True,
+                flashinfer_zero=False):
     """An NVFP4 kernel written from the spec, with switchable mistakes; approximate=True mimics
-    FlashInfer's reciprocal approximations (scale from vmax * rcp(6), ratio off by one ulp)."""
+    FlashInfer's reciprocal approximations (scale from vmax * rcp(6), ratio off by one ulp).
+    flashinfer_zero=True mimics FlashInfer's zero-scale conventions: vmax / 6 flushed to zero when
+    float32-subnormal, and an infinite ratio (all codes +-6) when the scale byte is zero but vmax isn't."""
     T, D = x.shape
     blocks = x.reshape(T, D // 16, 16).astype('float32')
     g = np.float32(g)
     vmax = np.abs(blocks).max(axis=-1)
     if approximate:
-        s = g * (vmax * (np.float32(1) / np.float32(6)))
+        sixth = vmax * (np.float32(1) / np.float32(6))
     else:
-        s = g * (vmax / np.float32(6))
+        sixth = vmax / np.float32(6)
+    if flashinfer_zero:
+        sixth = np.where(np.abs(sixth) < np.float32(2.0**-126), np.float32(0), sixth).astype('float32')
+    s = g * sixth
     if scale_format == 'e4m3':
         scales = np.minimum(s, 448).astype(ml_dtypes.float8_e4m3fn)
         scale_values, scale_codes = scales.astype('float32'), scales.view('uint8')
@@ -524,6 +530,9 @@ def nvfp4_numpy(x, g, *, approximate=False, nibbles='low_first', scale_format='e
     if approximate:
         ratio = np.nextafter(ratio, np.float32(np.inf)).astype('float32')
     values = (blocks * ratio[..., None]).astype('float32')
+    if flashinfer_zero:  # rcp(0) = inf: every nonzero element saturates to +-6
+        values = np.where((scale_values == 0)[..., None] & (vmax > 0)[..., None] & (blocks != 0),
+                          np.sign(blocks) * np.float32(6), values).astype('float32')
     if not saturate:
         values = np.where(np.abs(values) > 6, 0, values)
     codes = qf.e2m1_encode(np.clip(values, -6, 6)).reshape(T, D)
@@ -567,6 +576,32 @@ class Nvfp4Tests(OracleContract, unittest.TestCase):
             return nvfp4_numpy(np.where(np.abs(x) < 2.0**-126, 0, x), state['G'][0])
         _, failure, _ = self.kernel_result(quant_kernel(self.oracle, ftz))
         self.assertIsNone(failure)
+
+    def test_flashinfer_zero_scale_conventions_are_accepted(self):
+        for approximate in (False, True):
+            with self.subTest(approximate=approximate):
+                kernel = quant_kernel(self.oracle, lambda x, s: nvfp4_numpy(
+                    x, s['G'][0], approximate=approximate, flashinfer_zero=True))
+                _, failure, _ = self.kernel_result(kernel)
+                self.assertIsNone(failure)
+
+    def test_relaxed_rules_stay_narrow(self):
+        o = self.oracle
+
+        def wrong_codes_under_nonzero_scale(x, s):
+            packed, scales = nvfp4_numpy(x, s['G'][0])
+            codes = qf.unpack_e2m1(packed).reshape(o.T, o.SCALES, 16)
+            codes = np.where((scales.reshape(o.T, o.SCALES) > 0)[..., None], 0x7, codes)
+            return qf.pack_e2m1(codes.reshape(o.T, o.D)), scales
+
+        def zero_scales_where_vmax_is_normal(x, s):
+            packed, scales = nvfp4_numpy(x, s['G'][0])
+            return np.zeros_like(packed), np.zeros_like(scales)
+
+        for name, quantize in (('wrong_codes_under_nonzero_scale', wrong_codes_under_nonzero_scale),
+                               ('zero_scales_where_vmax_is_normal', zero_scales_where_vmax_is_normal)):
+            with self.subTest(kernel=name):
+                self.assert_rejected(quant_kernel(o, quantize))
 
     def test_wrong_kernels_are_rejected(self):
         o = self.oracle
