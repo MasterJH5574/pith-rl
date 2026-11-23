@@ -150,7 +150,7 @@ class CpuGateBudgetTests(unittest.TestCase):
         good = json.loads((task_registry.REGISTRY / 'silu_and_mul.json').read_text())
         cases = {'unmeasured_raised': {'seconds': 900},
                  'measured_wrong': {'reference_seconds': 300.0, 'reference_evidence': 'x', 'seconds': 600},
-                 'measured_no_evidence': {'reference_seconds': 300.0, 'seconds': 1200},
+                 'measured_no_evidence': {'reference_seconds': 300.0, 'reference_evidence': None, 'seconds': 1200},
                  'measured_invalid': {'reference_seconds': -1, 'reference_evidence': 'x', 'seconds': 600}}
         for name, change in cases.items():
             data = {**good, 'cpu_gate': {**good['cpu_gate'], **change}}

@@ -4,8 +4,10 @@ A registry task (`setup/tirx-b200/tasks/<task>.json`, status `cpu_only`) has its
 oracle, judge worker and guide in this checkout. A run refuses it until the steps below are done
 (`task_registry.require_runnable`). GEMM and attention need none of this.
 
-Nothing here has run yet. Steps 1–3 are CPU only, step 4 uses the judge once, step 5 uses it for
-nine requests per task.
+Steps 1–3 are CPU only, step 4 uses the judge once, step 5 uses it for nine requests per task.
+Status (November 23): steps 1–3 are done for all four tasks. Image v5 is live; the controls pass
+`validate_tirx_runtime.py` (3612866.31, CPU gate and judge prepare) and every oracle case through
+NumSim; their warm gate times are 16–23 s, so each budget is 600 s. Steps 4 and 5 remain.
 
 ## 1. Image v5 and promotion (CPU)
 
