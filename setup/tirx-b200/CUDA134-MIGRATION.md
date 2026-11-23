@@ -41,7 +41,7 @@ they are. Rebuild or promote v4 only from an integration checkout, whose
 | Judge | triton / cupti-python / flash-linear-attention | 3.8.0 / 13.2.0 / 0.5.2 | **3.9.0 / 13.4.0 / 0.6.0** |
 | Judge | nvrtc / cuda-runtime / cupti / cuda-bindings | 13.2.x | **13.4.59 / 13.4.49 / 13.4.58 / 13.4.1** |
 | Judge | tvm-tirx, tvm-ffi, tirx-kernels, cutlass-dsl, flashinfer 0.6.18.dev20260909, deep-gemm 2.6.1+559d79f (cu132 wheel), flash-kda, kcoral 0.1.2 | as before | unchanged |
-| Judge | driver | supports 13.2 | must report CUDA ≥ 13.4 in `nvidia-smi` |
+| Judge | driver | 595.58.03 (CUDA 13.2) | not required to change: the 13.4 environment on the 13.2 driver passed the v5 round trip (below) |
 
 ## Files that encode the 13.2 stack
 
@@ -75,7 +75,8 @@ Left as they are. These are historical or Docker-backend files, and the Enroot r
    rollout node, because the NumSim cache is tied to the CPU. With `67631aa1`, the cache also seeds on
    nodes of the same model whose CPU flags differ only in mitigation flags. Check this on a second node
    (below).
-3. **Judge**: send `kcoral-cuda134-prompt.md`. Wait for the driver report and the post-upgrade check.
+3. **Judge**: send `kcoral-cuda134-prompt.md`. Wait for the post-upgrade check. The driver does not need upgrading:
+   on 2026-11-23 v5 passed a round trip against the 13.4 environment on the 13.2 driver (below).
 4. **Validate** (with the executor revalidation), then **calibrate** under new task IDs, then
    **promote** (below). Do not activate until the calibration has passed. The executor files
    (`enroot_environment.py`, `enroot_worker.py`) changed, so promotion records a new
@@ -96,6 +97,43 @@ without the NumSim patch). Everything is node-local under `/tmp/pith-rl-sandbox-
 This rehearsal candidate cannot be promoted, because its harness is not the release harness.
 Rebuild steps 1–2 with the final commit.
 
+**v5 build and judge round trip on 2026-11-23** (3006977_99 = 3488876, fs-mbz-gpu-109, branch
+`63364e40`, harness `d7478e60`). Node-local store `/tmp/pith-rl-sandbox-v5-4688-3488876/` on 109.
+Evidence is under the cluster copy `~/pith-rl/sandbox-image-v5/workspace/runtime/`.
+- Base (step 1.1576, `TIRX_BASE_FRESH=1`): `tirx-base-5acbd4b5f56f.sqsh`, `5acbd4b5f56fa921…`, 9.16 GB.
+  `check_numsim_frontend.py` printed `_tvm_rust_ext.abi3.so sha256:97e3252f… identity 0.2.4:tvm-tirx-0.1.0 accepts a 10x10 CTA`.
+  `base-build.json`: `harness_commit` `d7478e60d216310efb4567c6c1a5859e8dbc6fdd`, nvcc V13.4.59, nvrtc 13.4.59.
+- Candidate (step 1.1588): `candidates/v5-6ccd15014235`, `6ccd15014235631c…`, 9.37 GB. The diff passed (13 apt packages
+  added, 15 driver files removed, nothing unexpected). NumSim prebuild: 606 MB, 908 entries, Xeon Platinum 8468.
+- All nine CPU controls pass (`validate_tirx_runtime.py`, step 1.1684). The candidate executor was written to
+  `candidates/v5-6ccd15014235/executor/` (`stable010-enroot-6ccd15014235`, node 109, `sandbox_cpus` 4). The validated
+  executor was neither read nor changed.
+- 16×16-thread RL GEMM (the `test_native_cta_shapes.py` kernel as an inline `kernel.py`): synccheck and racecheck are `clean`.
+- The judge libraries (`judge_prepare` on the controls) each hold one embedded CUDA ELF image for `sm_100a`, with no fatbin
+  wrapper, no PTX text (`.version`/`.target`/`.entry` absent) and no `DT_NEEDED` entries, so no cudart link. GEMM
+  `candidate.so` `2315d1a5…`, `reference.so` `d50ba490…`, attention `candidate.so` `5aef5145…`. The judge measured these exact bytes.
+- Judge round trip: `run_remote_validation.sh` with `TIRX_ENROOT_CONFIG` set to the candidate executor (step 1.1714,
+  `remote-validation-3488876-1714`). The judge had restarted into its 13.4 environment at 17:44:04Z. `/health` before
+  (17:46:54Z), after (17:57:53Z) and in every request's `.service.json`: instance `85c33836…`, torch 2.15.0+cu134,
+  CUDA 13.4, triton 3.9.0. The kcoral side reports driver 595.58.03 (CUDA 13.2). An earlier attempt (step 1.1709) hit that
+  restart (`RemoteDisconnected` at the tunnel health check) and sent no requests. Results:
+
+  | Task | Requests | Candidate µs | Baseline µs | Timers | Reward |
+  |---|---|---|---|---|---|
+  | GEMM v9 | 3 correct, eligible | 7.520, 7.440, 7.504 | 39.856, 39.840, 39.904 | `cupti` ×6 each | 1.842 |
+  | attention v6 | 3 correct, eligible | 28.320, 28.064, 28.640 | 142.7, 141.8, 158.0 | `cupti` ×6 each | 1.542 |
+  | wrong attention | rejected, `correctness` | | | | |
+
+  For comparison, v4 on the 13.2 environment (2026-11-21, `remote-validation-3387917-447`/`-475`): GEMM candidate
+  7.02–7.12 µs and baseline 39.81–39.89 µs; attention candidate 27.90–28.45 µs and baseline 116.6–236.9 µs. The GEMM
+  reference (our NVRTC build) is unchanged. The GEMM candidate is about 5% slower. That run changed both the NVRTC and the
+  judge environment, so the two causes are not separated. Recalibration under new task IDs is still required.
+
+So the NVRTC 13.4 `sm_100a` cubins load, pass and are CUPTI-timed on the 13.2 driver through minor-version
+compatibility, with the judge's CUDA 13.4 user-space stack included. No driver upgrade is needed for this boundary.
+Not run yet: `validate_numsim_prebuilt.sh` here and on fs-mbz-gpu-272, the additions smoke,
+`validate_local_rootfs.sh`/scheduling, byte identity against a judge-side build (`compare_judge_build.py`), and calibration.
+
 ## Validation
 
 - Unit tests: `python -m unittest examples.tirx_agent.test_b200`.
@@ -109,7 +147,7 @@ Rebuild steps 1–2 with the final commit.
 
 ## Compatibility rules (sandbox ↔ judge)
 
-1. **Driver ≥ 13.4 on the judge** (`nvidia-smi` "CUDA Version" ≥ 13.4). Cubins from NVRTC 13.4 usually load on any 13.x driver through minor-version compatibility. CUPTI 13.4, any PTX JIT, and torch cu134's full feature set need a 13.4 driver. With an older driver, stop: upgrading the driver is a host-admin decision.
+1. **The judge's driver may stay at 13.2** (595.58.03). The libraries cross the boundary as `sm_100a` cubins with no PTX and no cudart link, and they load on any 13.x driver through minor-version compatibility. On 2026-11-23 the judge's 13.4 environment (torch cu134, CUPTI 13.4) on this driver loaded, checked and CUPTI-timed v5's GEMM and attention (above). A library with PTX would need a driver ≥ 13.4 for the JIT, and so might a torch cu134 feature outside this path. If one is ever needed, upgrading the driver is a host-admin decision.
 2. **The same NVRTC on both sides** (13.4.59). The local build must be byte-identical to what the judge's own build would produce. The rollback path (a judge-side build) uses the judge's NVRTC.
 3. **The same tvm-tirx 0.1.0 / tvm-ffi 0.1.16** on both sides. Libraries are tvm-ffi modules, `measure` checks `compiler_version`, and the client checks the `/health` `tvm_tirx`/`tvm_ffi`.
 4. **Nothing torch-ABI-dependent crosses the boundary**. Candidate libraries do not link torch. Anything the judge loads that does (flashinfer JIT, deep-gemm, flash-kda, torch-c-dlpack-ext) must match the **judge's** torch. That is the judge's own lock: deep-gemm and flash-kda are cu132/torch-2.13–2.14 builds that upstream kept. If they fail to import, it matters only for references that use them. The GEMM/attention tasks time through flashinfer's CUPTI helper.
