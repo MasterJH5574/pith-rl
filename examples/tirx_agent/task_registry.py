@@ -11,7 +11,10 @@ carries and ``cpu_only_pending``, what a CPU-only task still needs. Each ``tasks
   ``prompt_fields`` plus ``max_turns`` and ``max_context``.
 - ``sandbox``: ``image`` (the key into runtime.json ``images`` and the Enroot runtime ``tasks``) and
   ``tirx_task`` (the TIRX_TASK the CPU-gate image dispatches on).
-- ``cpu_gate``: ``seconds`` (the published CPU analysis budget), ``checks`` and the NumSim case.
+- ``cpu_gate``: ``seconds`` (the published CPU analysis budget), ``reference_seconds`` (the measured
+  gate time of the task's reference kernel with a warm NumSim cache, or null), ``reference_evidence``
+  (where that measurement is recorded), ``checks`` and the NumSim case. ``seconds`` is
+  :func:`cpu_gate_budget` of ``reference_seconds``, or ``CPU_GATE_MIN_SECONDS`` while unmeasured.
 - ``oracle``: ``module`` (the trusted file holding the CPU oracle and its cases), ``cases`` (case
   names, in order) and ``tolerance`` (the rule the worker reports).
 - ``trusted_files``: the task's files uploaded to the judge besides the common ones.
@@ -36,9 +39,25 @@ BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 REGISTRY = BASE / 'tasks'
 HARNESS_CALIBRATION = BASE / 'harness-calibration.json'
 STATUSES = ('active', 'cpu_only')
+# The tasks whose CPU-gate, executor and judge handling predate the registry (hard-coded paths in
+# harness_check.py, enroot_worker.py and the image); every other task is driven by its registry file.
+LEGACY_TASKS = ('gemm', 'attention')
+# CPU-gate budget: the time limit on the trusted CPU analysis of one candidate. Each task's is
+# clamp(CPU_GATE_FACTOR x its reference kernel's measured gate time, MIN, MAX) seconds.
+CPU_GATE_MIN_SECONDS = 600
+CPU_GATE_MAX_SECONDS = 1800
+CPU_GATE_FACTOR = 4
 TASK_FIELDS = {'name', 'status', 'summary', 'entry', 'parameters', 'prompt', 'sandbox', 'cpu_gate',
                'oracle', 'trusted_files', 'default_shape', 'shapes', 'banned_paths'}
 SHAPE_FIELDS = {'task_id', 'prompt_fields', 'worker', 'reference', 'artifacts', 'generated_files'}
+
+
+def cpu_gate_budget(reference_seconds):
+    """The CPU-gate budget (whole seconds) for a reference kernel's measured warm-cache gate time."""
+    if (not isinstance(reference_seconds, (int, float)) or isinstance(reference_seconds, bool)
+            or not math.isfinite(reference_seconds) or reference_seconds <= 0):
+        raise ValueError(f'Invalid reference gate time {reference_seconds!r}')
+    return min(max(math.ceil(CPU_GATE_FACTOR * reference_seconds), CPU_GATE_MIN_SECONDS), CPU_GATE_MAX_SECONDS)
 
 
 class UncalibratedTask(ValueError):
@@ -94,8 +113,18 @@ def _load_task(name):
            and all(isinstance(p, str) for p in data['parameters']), f'{name}: parameters')
     _check((BASE / 'prompts' / data['prompt']).is_file(), f'{name}: missing prompt {data["prompt"]}')
     _check({'image', 'tirx_task'} <= set(data['sandbox']), f'{name}: sandbox needs image and tirx_task')
-    _check(isinstance(data['cpu_gate'].get('seconds'), int) and data['cpu_gate']['seconds'] > 0,
-           f'{name}: cpu_gate.seconds')
+    gate = data['cpu_gate']
+    _check({'seconds', 'reference_seconds', 'reference_evidence', 'checks', 'numsim'} == set(gate), f'{name}: cpu_gate fields')
+    if gate['reference_seconds'] is None:
+        _check(gate['seconds'] == CPU_GATE_MIN_SECONDS and gate['reference_evidence'] is None,
+               f'{name}: an unmeasured task keeps the {CPU_GATE_MIN_SECONDS} s CPU-gate budget')
+    else:
+        try:
+            budget = cpu_gate_budget(gate['reference_seconds'])
+        except ValueError as error:
+            raise ValueError(f'Invalid task registry: {name}: {error}') from None
+        _check(gate['seconds'] == budget and isinstance(gate['reference_evidence'], str) and gate['reference_evidence'],
+               f'{name}: cpu_gate.seconds must be {budget} (from reference_seconds) with its reference_evidence')
     _check({'module', 'cases', 'tolerance'} <= set(data['oracle']), f'{name}: oracle fields')
     banned = data.get('banned_paths', [])
     _check(isinstance(banned, list) and all(isinstance(p, str) for p in banned), f'{name}: banned_paths')
