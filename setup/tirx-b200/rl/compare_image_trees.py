@@ -7,6 +7,8 @@ packages, the pinned references, the removed paths, and the package-database and
 files an install necessarily rewrites. Anything else is unexpected and fails the comparison.
 A revision that replaces the harness (install_sandbox_harness.py) may also change exactly the files
 its record lists, with the recorded bytes, and the prebuilt NumSim cache it rebuilds.
+The task registry (install_task_registry.py) may add exactly the files its plan lists for this
+checkout, with this checkout's bytes, and the /opt/tirx-tasks directory.
 usage: compare_image_trees.py BASE_ROOT CANDIDATE_ROOT OUTPUT_DIR
 """
 from concurrent.futures import ProcessPoolExecutor
@@ -16,6 +18,9 @@ import os
 from pathlib import Path
 import stat
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from install_task_registry import plan as registry_plan  # noqa: E402
 
 # Rewritten by any dpkg/apt transaction, ldconfig trigger or update-alternatives call.
 BOOKKEEPING = ('var/lib/dpkg/', 'var/log/', 'var/cache/debconf/', 'etc/ld.so.cache', 'var/cache/ldconfig/',
@@ -123,6 +128,10 @@ def main():
     # Trusted harness files replaced from the checkout: only these paths, only with the recorded bytes.
     trusted = {p.lstrip('/'): e['sha256'] for p, e in record.get('trusted_files', {}).items()}
 
+    # Task registry files from this checkout's setup/tirx-b200: only these paths, only these bytes.
+    registry = {relative: hashlib.sha256(source.read_bytes()).hexdigest()
+                for relative, source in registry_plan(Path(__file__).resolve().parents[1]).items()}
+
     old, new = scan(base), scan(candidate)
     under = lambda path, roots: any(path == r or path.startswith(r.rstrip('/') + '/') for r in roots)
 
@@ -133,6 +142,11 @@ def main():
             return 'references'
         if change == 'modified' and path in trusted and new[path][0] == 'f' and new[path][2].endswith(':' + trusted[path]):
             return 'trusted-gate'
+        if (change != 'removed' and path in registry and new[path][0] == 'f'
+                and new[path][2].endswith(':' + registry[path])):
+            return 'task-registry'
+        if change == 'added' and path == 'opt/tirx-tasks' and new[path][0] == 'd':
+            return 'task-registry'
         if change in prebuilt_changes and under(path, prebuilt):
             return 'numsim-prebuild'
         if (change != 'removed' and path in harness_files and new[path][0] == 'f'
