@@ -22,11 +22,16 @@ import subprocess
 import sys
 import time
 
-# The judge's trusted entry points and the files they may read: remote_executor.py's lists.
-JUDGE_ENTRIES = {'b200_worker.py', 'factory_worker.py', 'attention_worker.py'}
+# The judge's trusted entry points and the files they may read: remote_executor.py's lists,
+# including the registry tasks' (REGISTRY_ENTRIES, REGISTRY_FILES there).
+REGISTRY_ENTRIES = {'silu_and_mul_worker.py', 'add_rmsnorm_worker.py', 'mxfp8_quantize_worker.py',
+                    'nvfp4_quantize_worker.py'}
+JUDGE_ENTRIES = {'b200_worker.py', 'factory_worker.py', 'attention_worker.py'} | REGISTRY_ENTRIES
 JUDGE_FILES = {'b200_worker.py', 'native_reference.py', 'harness_benchmark_common.py', 'kernel.py',
                'gpu_timing.py', 'factory_worker.py', 'factory_contract.py', 'zoo_reference.py',
-               'exploration_contract.py', 'attention_worker.py', 'attention_reference.py'}
+               'exploration_contract.py', 'attention_worker.py', 'attention_reference.py',
+               'task_worker.py', 'oracle_common.py', 'quant_formats.py', 'silu_mul_reference.py',
+               'add_rmsnorm_reference.py', 'mxfp8_reference.py', 'nvfp4_reference.py'} | REGISTRY_ENTRIES
 # What a prepare step exports for the judge's measure step (remote_executor.ARTIFACTS).
 JUDGE_ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
 JUDGE_ARTIFACT_LIMIT = 64 * 1024**2
@@ -68,6 +73,36 @@ GATE_COMMAND = (
     f't() {{ echo "{GATE_TIMING} $1 $(date +%s.%N)" >&2; }}; t registry_copy_start; '
     'mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && t registry_copy_done && '
     't python_start && { python /opt/cpu_gate.py; s=$?; t python_done; exit $s; }')
+
+
+# Tasks a sandbox may run: GEMM and attention (which predate the registry), or a task installed in
+# the image (rl/install_task_registry.py writes /opt/tirx-tasks/<task>.json and its guide).
+IMAGE_TASKS = Path('opt/tirx-tasks')
+GUIDE = '/opt/tirx-docs/EXPLORATION.md'
+
+
+def task_guide(rootfs, task):
+    """The guide a task's sandbox sees as GUIDE: None (the image's own) or a file in /opt/tirx-docs.
+
+    Refuses a task the image does not carry.
+    """
+    if task == 'gemm':
+        return None
+    if task == 'attention':
+        return 'ATTENTION.md'
+    if not task.replace('_', '').isalnum() or not task[:1].isalpha() or task != task.lower():
+        raise RuntimeError(f'Invalid task name: {task!r}')
+    path = Path(rootfs) / IMAGE_TASKS / f'{task}.json'
+    if not path.is_file():
+        raise RuntimeError(f'The image does not carry task {task} ({path} is missing)')
+    spec = json.loads(path.read_text())
+    sandbox = spec.get('sandbox', {})
+    if spec.get('name') != task or sandbox.get('tirx_task') != task:
+        raise RuntimeError(f'{path} does not describe task {task}')
+    docs = sandbox.get('docs')
+    if not isinstance(docs, str) or '/' in docs or not (Path(rootfs) / 'opt/tirx-docs' / docs).is_file():
+        raise RuntimeError(f'Task {task} has no guide in the image: {docs!r}')
+    return None if docs == Path(GUIDE).name else docs
 
 
 def sandbox_environment(task, cpus):
@@ -476,7 +511,7 @@ def main():
     parser.add_argument('--workspace-size', type=int, required=True)
     parser.add_argument('--cpus', type=int, default=2)
     parser.add_argument('--timeout', type=int, default=600)
-    parser.add_argument('--task', choices=('gemm', 'attention'), default='gemm')
+    parser.add_argument('--task', default='gemm', help='gemm, attention or a task installed in the image')
     parser.add_argument('--loader', required=True, help='JSON {library name: path in the rootfs}')
     # Validation only: leave the image's prebuilt NumSim cache unused (a cold build, as before).
     parser.add_argument('--cold-numsim', action='store_true')
@@ -488,6 +523,7 @@ def main():
     if rootfs == Path('/') or not (rootfs / 'usr/bin/prlimit').exists():
         raise RuntimeError('An explicit prepared root filesystem with prlimit is required')
     state = Path(args.state).resolve(strict=True)
+    guide = task_guide(rootfs, args.task)
     loader = check_loader(json.loads(args.loader), rootfs, TOOL_LOADER_NAMES)
     # mount is trusted setup, before reading any candidate request. This mount
     # exists only in the worker's private mount namespace.
@@ -535,10 +571,10 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
         '--mount', f'{entry}:/opt/tirx-exec.py:none:bind,ro,nosuid,nodev,x-create=file', rootfs.name,
         '/usr/bin/env', '-i', *sandbox_environment(args.task, args.cpus),
         '/usr/bin/python3', '/opt/tirx-exec.py', str(args.memory), str(args.workspace_size), str(args.timeout)]
-    if args.task == 'attention':
+    if guide is not None:
         position = base.index(rootfs.name)
         base[position:position] = ['--mount',
-            f'{rootfs}/opt/tirx-docs/ATTENTION.md:/opt/tirx-docs/EXPLORATION.md:none:bind,ro,nosuid,nodev']
+            f'{rootfs}/opt/tirx-docs/{guide}:{GUIDE}:none:bind,ro,nosuid,nodev']
     startup = execute(base + ['/bin/true'], timeout=15, limit=16000, env=environment)
     if startup['exit_code'] or startup['timed_out']:
         raise RuntimeError(f'Enroot startup failed: {startup}')

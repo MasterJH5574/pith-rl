@@ -1,0 +1,586 @@
+"""CPU oracles of the registry's new tasks: cases, tolerances, Torch agreement and wrong kernels.
+
+Each "kernel" here is a NumPy/Torch stand-in run through task_worker.check_cases, the same case
+loop the judge's measure step runs around the real candidate.
+"""
+import importlib
+from pathlib import Path
+import sys
+import unittest
+
+import ml_dtypes
+import numpy as np
+
+from . import task_registry
+
+BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
+sys.path.insert(0, str(BASE))
+worker = importlib.import_module('task_worker')
+BF16 = ml_dtypes.bfloat16
+NEW_TASKS = {}
+
+
+def oracle_for(task_name):
+    task = task_registry.get_task(task_name)
+    return task, importlib.import_module(task.oracle['module'].removesuffix('.py'))
+
+
+def run_torch(oracle):
+    """A correct stand-in kernel: the oracle's Torch implementation on CPU."""
+    dtypes = {name: dtype for name, _, dtype, _ in oracle.BUFFERS}
+
+    def run(state):
+        tensors = [worker.to_torch(state[name], 'cpu') for name in worker.parameter_names(oracle)]
+        return {**state, **{name: worker.from_torch(value, dtypes[name])
+                            for name, value in oracle.torch_reference(*tensors).items()}}
+    return run
+
+
+class OracleContract:
+    """Checks every registry oracle module must pass; subclasses set TASK."""
+    TASK = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.task, cls.oracle = oracle_for(cls.TASK)
+        cls.shape = cls.task.shape()
+
+    def kernel_result(self, run, seed=0):
+        return worker.check_cases(self.oracle, seed, run, 'cpu')
+
+    def assert_rejected(self, run, cases=None, seed=0):
+        """`run` fails some case (or each of `cases`, checked one at a time)."""
+        for name, inputs in self.oracle.cases(seed):
+            if cases is not None and name not in cases:
+                continue
+            expected = self.oracle.reference(inputs)
+            state = worker.initial_state(self.oracle, inputs, expected)
+            check = self.oracle.assess(state, run({k: v.copy() for k, v in state.items()}), expected)
+            if cases is None and not check['ok']:
+                return
+            if cases is not None:
+                with self.subTest(case=name):
+                    self.assertFalse(check['ok'], check)
+        if cases is None:
+            self.fail('No case rejected the wrong kernel')
+
+    def test_registry_entry_matches_the_oracle_module(self):
+        oracle, task, shape = self.oracle, self.task, self.shape
+        self.assertEqual(task.status, 'cpu_only')
+        self.assertEqual(oracle.TASK_ID, shape.task_id)
+        self.assertEqual(oracle.ENTRY, task.entry)
+        self.assertEqual(worker.parameter_names(oracle), task.parameters)
+        self.assertEqual([name for name, _ in oracle.cases(0)], task.oracle['cases'])
+        self.assertEqual(oracle.TOLERANCE, task.oracle['tolerance'])
+        self.assertEqual(shape.reference, task.oracle['module'])
+        self.assertEqual(shape.generated_files, {shape.worker: (
+            "import json\nfrom task_worker import main\nprint(json.dumps(main('"
+            + task.oracle['module'].removesuffix('.py') + "')))\n")})
+        self.assertTrue({'task_worker.py', 'oracle_common.py', task.oracle['module']} <= set(task.trusted_files))
+        for _, buffer_shape, dtype, role in oracle.BUFFERS:
+            self.assertIn(dtype, worker.DTYPES)
+            self.assertIn(role, ('input', 'output', 'inout'))
+        self.assertEqual(oracle.BUFFERS[-1][3] in ('output', 'inout'), True)
+        self.assertTrue(all(role == 'input' for *_, role in oracle.BUFFERS[:-1]),
+                        'the source contract lets a kernel write only its last parameter')
+
+    def test_prompt_states_the_shapes_and_the_entry(self):
+        prompt = task_registry.task_prompt(self.TASK, None, 48, 32768)
+        self.assertIn(f'exporting {self.oracle.ENTRY}({",".join(self.task.parameters)})', prompt)
+        for _, buffer_shape, _, _ in self.oracle.BUFFERS:
+            self.assertIn('[' + ','.join(map(str, buffer_shape)) + ']', prompt)
+        self.assertIn('Budget: 48 turns, 32768 total context tokens.', prompt)
+
+    def test_trusted_files_and_entry_are_complete(self):
+        task_id, entry, reference, files = task_registry.trusted_files(self.TASK)
+        self.assertEqual((task_id, entry, reference), (self.shape.task_id, self.shape.worker, self.shape.reference))
+        for module in ('task_worker', 'oracle_common', self.task.oracle['module'].removesuffix('.py')):
+            self.assertIn(module + '.py', files)
+        imported = {line.split()[1] for source in files.values() for line in source.splitlines()
+                    if line.startswith('from ') and not line.startswith('from .')}
+        local = {name.removesuffix('.py') for name in files}
+        self.assertTrue({m for m in imported if (BASE / f'{m}.py').exists()} <= local)
+
+    def test_real_runs_are_refused_until_calibrated(self):
+        with self.assertRaisesRegex(ValueError, 'cpu_only'):
+            task_registry.require_runnable(self.TASK)
+        with self.assertRaisesRegex(task_registry.UncalibratedTask, 'TODO\\(B200\\)'):
+            task_registry.calibration(self.shape.task_id)
+        self.assertNotIn(self.TASK, task_registry.task_ids())
+
+    def test_cases_are_deterministic_finite_and_well_formed(self):
+        first, again, other = (list(self.oracle.cases(s)) for s in (7, 7, 8))
+        self.assertEqual([n for n, _ in first], [n for n, _ in other])
+        differs = False
+        for (name, a), (_, b), (_, c) in zip(first, again, other):
+            for buffer, value in a.items():
+                self.assertTrue(np.array_equal(value.view(np.uint8), b[buffer].view(np.uint8)))
+                differs |= not np.array_equal(value.view(np.uint8), c[buffer].view(np.uint8))
+        self.assertTrue(differs, 'the seed must change the random cases')
+        specs = {name: (shape, dtype) for name, shape, dtype, role in self.oracle.BUFFERS if role != 'output'}
+        for name, inputs in first:
+            self.assertEqual(set(inputs), set(specs))
+            for buffer, (shape, dtype) in specs.items():
+                self.assertEqual((tuple(inputs[buffer].shape), str(inputs[buffer].dtype)), (tuple(shape), dtype))
+
+    def test_torch_and_cpu_oracles_agree_on_every_case(self):
+        for seed in (0, 1):
+            with self.subTest(seed=seed):
+                reports, failure, _ = self.kernel_result(run_torch(self.oracle), seed)
+                self.assertIsNone(failure)
+                self.assertEqual(len(reports), len(self.task.oracle['cases']))
+
+    def test_untouched_outputs_never_pass(self):
+        self.assert_rejected(lambda state: state, cases=self.task.oracle['cases'])
+
+    def test_numsim_case_is_one_of_the_cases(self):
+        name, inputs = self.oracle.numsim_case()
+        self.assertIn(name, self.task.oracle['cases'])
+        reference = dict(self.oracle.cases(0))[name]
+        for buffer, value in inputs.items():
+            self.assertTrue(np.array_equal(value.view(np.uint8), reference[buffer].view(np.uint8)))
+
+    def test_non_finite_inputs_are_outside_the_contract(self):
+        name, inputs = next(iter(self.oracle.cases(0)))
+        for bad in (np.nan, np.inf, -np.inf):
+            broken = {k: v.copy() for k, v in inputs.items()}
+            buffer = next(n for n, _, d, r in self.oracle.BUFFERS if r != 'output' and d == 'bfloat16')
+            broken[buffer].reshape(-1)[0] = bad
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                self.oracle.reference(broken)
+
+
+def mutate(oracle, change):
+    """A wrong kernel: the Torch result, then `change(state, result)` applied to it."""
+    correct = run_torch(oracle)
+
+    def run(state):
+        before = {k: v.copy() for k, v in state.items()}
+        return change(before, correct(state))
+    return run
+
+
+class SiluAndMulTests(OracleContract, unittest.TestCase):
+    TASK = 'silu_and_mul'
+
+    def kernel(self, function):
+        D = self.oracle.D
+
+        def run(state):
+            x = state['X'].astype('float32')
+            return {**state, 'Y': function(x[:, :D], x[:, D:]).astype('float32').astype(BF16)}
+        return run
+
+    def test_reference_values(self):
+        o = self.oracle
+        x = np.zeros((o.T, 2 * o.D), dtype='float32')
+        x[0, 0], x[0, o.D] = 1.0, 3.0
+        x[1, 1], x[1, o.D + 1] = -2.0, 0.5
+        expected = o.reference({'X': x.astype(BF16)})['Y']
+        self.assertAlmostEqual(expected[0, 0], 3 / (1 + np.exp(-1.0)), places=12)
+        self.assertAlmostEqual(expected[1, 1], -1 / (1 + np.exp(2.0)), places=12)
+        self.assertEqual(expected[2, 5], 0.0)
+
+    def test_flush_to_zero_and_double_rounding_are_accepted(self):
+        def ftz(a, b):
+            a, b = (np.where(np.abs(v) < 2.0**-126, 0, v) for v in (a, b))
+            silu = (a / (1 + np.exp(-a))).astype(BF16).astype('float32')  # vLLM rounds silu first
+            return silu * b
+        _, failure, _ = self.kernel_result(self.kernel(ftz))
+        self.assertIsNone(failure)
+
+    def test_wrong_kernels_are_rejected(self):
+        D = self.oracle.D
+        sigmoid = lambda a: 1 / (1 + np.exp(-a))
+        wrong = {
+            'swapped_halves': lambda a, b: b * sigmoid(b) * a,
+            'sigmoid_only': lambda a, b: sigmoid(a) * b,
+            'tanh_gelu': lambda a, b: 0.5 * a * (1 + np.tanh(0.7978845608 * (a + 0.044715 * a**3))) * b,
+            'bf16_gate_product': lambda a, b: (a * sigmoid(a)).astype(BF16).astype('float32') * b.astype(BF16).astype('float32') * (1 + 2.0**-6),
+        }
+        for name, function in wrong.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(self.kernel(function))
+
+        def last_row_missing(before, after):
+            after['Y'][-1] = before['Y'][-1]
+            return after
+
+        def input_clobbered(before, after):
+            after['X'] = after['X'].copy()
+            after['X'][0, 0] = np.array(123.0, dtype=BF16)
+            return after
+        for name, change in (('last_row_missing', last_row_missing), ('input_clobbered', input_clobbered)):
+            with self.subTest(kernel=name):
+                self.assert_rejected(mutate(self.oracle, change))
+        del D
+
+
+class AddRmsnormTests(OracleContract, unittest.TestCase):
+    TASK = 'add_rmsnorm'
+
+    def kernel(self, update):
+        """A stand-in kernel computing new (x, residual) rows from float32 x, residual and w."""
+        o = self.oracle
+
+        def run(state):
+            xr = state['XR'].copy()
+            x, r = xr[0, :, :o.D].astype('float32'), xr[1, :, :o.D].astype('float32')
+            new_x, new_r = update(x, r, state['W'].astype('float32'), xr)
+            xr[0, :, :o.D] = np.asarray(new_x, dtype='float32').astype(BF16)
+            xr[1, :, :o.D] = np.asarray(new_r, dtype='float32').astype(BF16)
+            return {**state, 'XR': xr}
+        return run
+
+    @staticmethod
+    def normalize(z, w, eps=1e-6):
+        return z / np.sqrt(np.mean(z * z, axis=-1, keepdims=True) + eps) * (1 + w)
+
+    def test_reference_semantics_on_known_rows(self):
+        o = self.oracle
+        cases = dict(o.cases(0))
+        expected = o.reference(cases['cancelling_rows'])
+        self.assertTrue((expected['output'][0] == 0).all() and (np.asarray(expected['residual'][0], 'float64') == 0).all())
+        residual = np.asarray(o.reference(cases['rounding_ties'])['residual'][0], dtype='float64')
+        self.assertTrue((residual[:, 0::2] == 1.0).all())  # 1 + 2^-8: tie to even
+        self.assertTrue((residual[:, 1::2] == 1 + 2.0**-6).all())  # 1 + 3 * 2^-8: tie to even, up
+        unit = cases['unit_offset_weight']
+        out = o.reference(unit)['output'][0]
+        self.assertTrue((out[:, ::3] == 0).all(), 'w = -1 must zero the column exactly')
+        padding = unit['XR'][:, :, o.D:]
+        self.assertTrue(np.isnan(padding[:, :, 0].astype('float32')).all())
+
+    def test_vllm_style_and_flushed_kernels_are_accepted(self):
+        def stored_residual(x, r, w, xr):
+            z = x + r
+            stored = z.astype(BF16).astype('float32')
+            rms = np.sqrt(np.mean(z * z, axis=-1, keepdims=True) + 1e-6)
+            return stored / rms * (1 + w), z
+        _, failure, _ = self.kernel_result(self.kernel(stored_residual))
+        self.assertIsNone(failure)
+
+        def flushed(x, r, w, xr):
+            x, r, w = (np.where(np.abs(v) < 2.0**-126, 0, v).astype('float32') for v in (x, r, w))
+            z = x + r
+            return self.normalize(z, w), z
+        _, failure, _ = self.kernel_result(self.kernel(flushed))
+        self.assertIsNone(failure)
+
+    def test_in_place_aliasing_bugs_are_rejected(self):
+        D = self.oracle.D
+        half = D // 2
+
+        def residual_from_updated_x(x, r, w, xr):
+            z = x + r
+            new_x = self.normalize(z, w).astype(BF16).astype('float32')
+            return new_x, new_x + r  # residual computed after x was overwritten
+
+        def re_added_residual(x, r, w, xr):
+            z = x + r
+            stored = z.astype(BF16).astype('float32')
+            return self.normalize(x + stored, w), z  # reads the updated residual and adds x again
+
+        def stale_half_row(x, r, w, xr):
+            # Two CTAs per row: the second half's residual was already updated when the
+            # first CTA read it for the row's sum of squares.
+            z = x + r
+            seen = z.copy()
+            seen[:, half:] = x[:, half:] + z[:, half:].astype(BF16).astype('float32')
+            rms = np.sqrt(np.mean(seen * seen, axis=-1, keepdims=True) + 1e-6)
+            return z / rms * (1 + w), z
+
+        def applied_twice(x, r, w, xr):
+            z = x + r
+            x1 = self.normalize(z, w).astype(BF16).astype('float32')
+            r1 = z.astype(BF16).astype('float32')
+            z2 = x1 + r1
+            return self.normalize(z2, w), z2
+
+        for name, update in (('residual_from_updated_x', residual_from_updated_x),
+                             ('re_added_residual', re_added_residual),
+                             ('stale_half_row', stale_half_row), ('applied_twice', applied_twice)):
+            with self.subTest(kernel=name):
+                self.assert_rejected(self.kernel(update))
+
+    def test_formula_errors_are_rejected(self):
+        wrong = {
+            'w_not_one_plus_w': lambda x, r, w, xr: (self.normalize(x + r, w - 1), x + r),
+            'eps_outside_root': lambda x, r, w, xr: ((x + r) / (np.sqrt(np.mean((x + r)**2, axis=-1, keepdims=True)) + 1e-6) * (1 + w), x + r),
+            'eps_1e-5': lambda x, r, w, xr: (self.normalize(x + r, w, 1e-5), x + r),
+            'normalize_x_not_sum': lambda x, r, w, xr: (self.normalize(x, w), x + r),
+            'residual_unchanged': lambda x, r, w, xr: (self.normalize(x + r, w), r),
+        }
+        for name, update in wrong.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(self.kernel(update))
+
+        o = self.oracle
+
+        def mean_over_padding(x, r, w, xr):
+            full = xr.astype('float32')
+            z_full = full[0] + full[1]
+            rms = np.sqrt(np.mean(z_full * z_full, axis=-1, keepdims=True) + 1e-6)
+            return (x + r) / rms * (1 + w), x + r
+        self.assert_rejected(self.kernel(mean_over_padding))
+
+    def test_untouched_memory_must_be_preserved(self):
+        o = self.oracle
+
+        def padding_zeroed(before, after):
+            after['XR'] = after['XR'].copy()
+            after['XR'][:, :, o.D:] = np.array(0, dtype=BF16)
+            return after
+
+        def one_padding_element(before, after):
+            after['XR'] = after['XR'].copy()
+            after['XR'][1, -1, -1] = np.array(1.0, dtype=BF16)
+            return after
+
+        def weight_written(before, after):
+            after['W'] = after['W'].copy()
+            after['W'][0] = np.array(0.5, dtype=BF16)
+            return after
+        for name, change in (('padding_zeroed', padding_zeroed), ('one_padding_element', one_padding_element),
+                             ('weight_written', weight_written)):
+            with self.subTest(kernel=name):
+                self.assert_rejected(mutate(o, change), cases=self.task.oracle['cases'])
+
+
+qf = importlib.import_module('quant_formats')
+
+
+def bf16_values(limit):
+    """Every finite BF16 value with magnitude <= limit, as float64."""
+    values = np.arange(2**16, dtype='uint32').astype('uint16').view(BF16).astype('float64')
+    return values[np.isfinite(values) & (np.abs(values) <= limit)]
+
+
+class QuantFormatTests(unittest.TestCase):
+    """The exact codecs against ml_dtypes and Torch, which implement the OCP formats independently."""
+
+    def test_e4m3_matches_ml_dtypes_and_torch_on_every_bf16_value_and_midpoint(self):
+        import torch
+        finite = qf.E4M3_VALUES
+        midpoints = (finite[1:] + finite[:-1]) / 2
+        values = np.concatenate([bf16_values(448), midpoints, -midpoints, np.nextafter(midpoints, 0),
+                                 np.nextafter(midpoints, 1000)]).astype('float32').astype('float64')
+        codes = qf.e4m3_encode(values)
+        self.assertTrue(np.array_equal(codes, values.astype(ml_dtypes.float8_e4m3fn).view('uint8')))
+        self.assertTrue(np.array_equal(codes, torch.from_numpy(values).to(torch.float8_e4m3fn).view(torch.uint8).numpy()))
+        self.assertTrue(np.array_equal(qf.e4m3_decode(codes), values.astype(ml_dtypes.float8_e4m3fn).astype('float64')))
+
+    def test_e4m3_ties_saturation_and_codes(self):
+        self.assertEqual(qf.e4m3_encode([1.0625, 1.1875, 2.0**-10, 3 * 2.0**-10]).tolist(),
+                         [0x38, 0x3A, 0x00, 0x02])  # ties to the even code
+        self.assertEqual(qf.e4m3_encode([448, 449, 464, 1e30, -1e30, -0.0, -2.0**-12]).tolist(),
+                         [0x7E, 0x7E, 0x7E, 0x7E, 0xFE, 0x80, 0x80])
+        self.assertTrue(np.array_equal(qf.e4m3_encode(qf.E4M3_VALUES), np.arange(127)))
+        for bad in (np.nan, np.inf):
+            with self.assertRaises(ValueError):
+                qf.e4m3_encode([bad])
+        with self.assertRaises(ValueError):
+            qf.e4m3_decode([0x7F])
+
+    def test_e2m1_matches_ml_dtypes_with_ties_and_saturation(self):
+        # float32 values: ml_dtypes before 0.7 (the image pins 0.6.0) converts float64 through
+        # float32, which double-rounds a float64 just beside a midpoint onto the midpoint.
+        grid = qf.E2M1_VALUES.astype('float32')
+        midpoints = (grid[1:] + grid[:-1]) / 2
+        values = np.concatenate([grid, -grid, midpoints, -midpoints, np.nextafter(midpoints, np.float32(0)),
+                                 np.nextafter(midpoints, np.float32(10)), np.linspace(-6, 6, 4097, dtype='float32')])
+        codes = qf.e2m1_encode(values)
+        reference = values.astype(ml_dtypes.float4_e2m1fn).astype('float64')
+        self.assertTrue(np.array_equal(qf.e2m1_decode(codes), reference))
+        self.assertEqual(qf.e2m1_encode([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0, 7.0, 1e9, -1e9, -0.1]).tolist(),
+                         [0, 2, 2, 4, 4, 6, 6, 7, 7, 15, 8])
+
+    def test_e2m1_packing_puts_the_even_element_in_the_low_nibble(self):
+        codes = np.array([[1, 2, 15, 0]], dtype='uint8')
+        packed = qf.pack_e2m1(codes)
+        self.assertEqual(packed.tolist(), [[0x21, 0x0F]])
+        self.assertTrue(np.array_equal(qf.unpack_e2m1(packed), codes))
+
+    def test_ue8m0_ceil_is_the_power_of_two_ceiling(self):
+        rng = np.random.default_rng(0)
+        normal = np.ldexp(rng.uniform(1, 2, 20000), rng.integers(-126, 127, 20000)).astype('float32')
+        expected = np.clip(np.ceil(np.log2(normal.astype('float64'))) + 127, 0, 254)
+        self.assertTrue(np.array_equal(qf.ue8m0_ceil(normal), expected))
+        powers = np.ldexp(1.0, np.arange(-126, 128)).astype('float32')
+        self.assertTrue(np.array_equal(qf.ue8m0_ceil(powers), np.clip(np.arange(-126, 128) + 127, 0, 254)))
+        subnormal = np.array([2.0**-149, 2.0**-127, 2.0**-127 + 2.0**-149, 2.0**-126 - 2.0**-149], dtype='float32')
+        self.assertEqual(qf.ue8m0_ceil(subnormal).tolist(), [0, 0, 1, 1])
+        self.assertEqual(qf.ue8m0_ceil(np.array([0.0, -1.0, 3e38, 2.0**127 * 1.5], dtype='float32')).tolist(), [0, 0, 254, 254])
+        self.assertEqual(qf.ue8m0_decode([127, 0, 254]).tolist(), [1.0, 2.0**-127, 2.0**127])
+
+
+def quant_kernel(oracle, quantize):
+    """A stand-in quantization kernel: Q = quantize(x float32 [T, D], state) as (data, scales)."""
+    def run(state):
+        data, scales = quantize(state['X'].astype('float32'), state)
+        return {**state, 'Q': np.concatenate([np.asarray(data, 'uint8').reshape(-1),
+                                              np.asarray(scales, 'uint8').reshape(-1)])}
+    return run
+
+
+def mxfp8_numpy(x, *, scale_rule='rceil', rounding='rne', ftz=False):
+    """An MXFP8 kernel written from the spec, with switchable mistakes."""
+    T, D = x.shape
+    x = np.where(np.abs(x) < 2.0**-126, 0, x).astype('float32') if ftz else x
+    blocks = x.reshape(T, D // 32, 32).astype('float64')
+    amax = np.abs(blocks).max(axis=-1)
+    product = (amax.astype('float32') * (np.float32(1) / np.float32(448))).astype('float64')
+    if ftz:
+        product = np.where(product < 2.0**-126, 0, product)
+    with np.errstate(divide='ignore'):
+        if scale_rule == 'rceil':
+            exponent = np.ceil(np.log2(product))
+        elif scale_rule == 'ocp_floor':  # OCP MX v1.0: floor(log2 amax) - 8
+            exponent = np.floor(np.log2(amax)) - 8
+        else:  # round to the nearest power of two
+            exponent = np.round(np.log2(product))
+    scales = np.where(product > 0, np.clip(exponent + 127, 0, 254), 0).astype('int64')
+    inv = np.where(scales == 0, 0.0, np.ldexp(1.0, 127 - scales))
+    values = np.clip(blocks * inv[..., None], -448, 448)
+    if rounding == 'trunc':
+        index = np.searchsorted(qf.E4M3_VALUES, np.abs(values), side='right') - 1
+        codes = (np.where(values < 0, 0x80, 0) | index).astype('uint8')
+    else:
+        codes = values.astype(ml_dtypes.float8_e4m3fn).view('uint8')
+    return codes.reshape(T, D), scales.astype('uint8')
+
+
+class Mxfp8Tests(OracleContract, unittest.TestCase):
+    TASK = 'mxfp8_quantize'
+
+    def single_block(self, values):
+        x = np.zeros((self.oracle.T, self.oracle.D), dtype='float32')
+        x[0, :32] = values
+        codes, scales = self.oracle.reference({'X': x.astype(BF16)})['as_is']
+        return codes[0, :32], scales[0, 0], scales[0, 1]
+
+    def test_reference_scale_encoding_is_bit_exact(self):
+        codes, scale, empty = self.single_block(np.ones(32))
+        self.assertEqual((scale, empty), (119, 0))  # ceil(log2(1/448)) = -8; all-zero block: 0
+        self.assertTrue((codes == 0x78).all())  # 1 * 2^8 = 256 = 0x78
+        for k in (-20, 0, 7):
+            codes, scale, _ = self.single_block(np.r_[448.0 * 2.0**k, np.zeros(31)])
+            self.assertEqual((scale, codes[0]), (127 + k, 0x7E))
+        codes, scale, _ = self.single_block(np.r_[-(2.0**10), np.full(31, 2.0**3)])
+        self.assertEqual(scale, 127 + 10 - 8)  # 2^10 / 448 -> 2^2
+        self.assertEqual((codes[0], codes[1]), (0xF8, 0x40))  # -1024 / 4 = -256, 8 / 4 = 2
+
+    def test_ftz_kernels_and_both_readings_are_accepted(self):
+        for ftz in (False, True):
+            with self.subTest(ftz=ftz):
+                _, failure, _ = self.kernel_result(quant_kernel(self.oracle, lambda x, s: mxfp8_numpy(x, ftz=ftz)))
+                self.assertIsNone(failure)
+
+    def test_wrong_scale_rules_rounding_and_layouts_are_rejected(self):
+        o = self.oracle
+        wrong = {
+            'ocp_floor_scale': lambda x, s: mxfp8_numpy(x, scale_rule='ocp_floor'),
+            'nearest_power_scale': lambda x, s: mxfp8_numpy(x, scale_rule='round'),
+            'truncating_e4m3': lambda x, s: mxfp8_numpy(x, rounding='trunc'),
+            'scale_off_by_one': lambda x, s: (lambda c, sc: (c, np.minimum(sc.astype('int64') + 1, 254)))(*mxfp8_numpy(x)),
+            'swizzled_scales': lambda x, s: (lambda c, sc: (c, sc.reshape(o.T // 128, 4, 32, o.SCALES // 4, 4).transpose(0, 3, 2, 1, 4)))(*mxfp8_numpy(x)),
+            'transposed_scales': lambda x, s: (lambda c, sc: (c, sc.T.copy()))(*mxfp8_numpy(x)),
+        }
+        for name, quantize in wrong.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(quant_kernel(o, quantize))
+
+        def regions_swapped(state):
+            data, scales = mxfp8_numpy(state['X'].astype('float32'))
+            return {**state, 'Q': np.concatenate([scales.reshape(-1), data.reshape(-1)])}
+        self.assert_rejected(regions_swapped)
+
+
+def nvfp4_numpy(x, g, *, approximate=False, nibbles='low_first', scale_format='e4m3', saturate=True):
+    """An NVFP4 kernel written from the spec, with switchable mistakes; approximate=True mimics
+    FlashInfer's reciprocal approximations (scale from vmax * rcp(6), ratio off by one ulp)."""
+    T, D = x.shape
+    blocks = x.reshape(T, D // 16, 16).astype('float32')
+    g = np.float32(g)
+    vmax = np.abs(blocks).max(axis=-1)
+    if approximate:
+        s = g * (vmax * (np.float32(1) / np.float32(6)))
+    else:
+        s = g * (vmax / np.float32(6))
+    if scale_format == 'e4m3':
+        scales = np.minimum(s, 448).astype(ml_dtypes.float8_e4m3fn)
+        scale_values, scale_codes = scales.astype('float32'), scales.view('uint8')
+    else:  # a UE8M0 power-of-two scale instead
+        scale_codes = qf.ue8m0_ceil(s)
+        scale_values = qf.ue8m0_decode(scale_codes).astype('float32')
+    with np.errstate(divide='ignore'):
+        ratio = np.where(scale_values > 0, g / scale_values, 0).astype('float32')
+    if approximate:
+        ratio = np.nextafter(ratio, np.float32(np.inf)).astype('float32')
+    values = (blocks * ratio[..., None]).astype('float32')
+    if not saturate:
+        values = np.where(np.abs(values) > 6, 0, values)
+    codes = qf.e2m1_encode(np.clip(values, -6, 6)).reshape(T, D)
+    packed = qf.pack_e2m1(codes)
+    if nibbles == 'high_first':
+        packed = ((packed >> 4) | (packed << 4)).astype('uint8')
+    return packed, scale_codes
+
+
+class Nvfp4Tests(OracleContract, unittest.TestCase):
+    TASK = 'nvfp4_quantize'
+
+    def test_reference_ties_codes_and_packing(self):
+        o = self.oracle
+        inputs = dict(o.cases(0))['rounding_ties']
+        expected = o.reference(inputs)['as_is']
+        self.assertTrue((expected['scales'] == 0x38).all())  # vmax 6, g 1: scale 1.0
+        self.assertEqual(expected['codes'][0, 0].tolist(),
+                         [0, 2, 2, 4, 4, 6, 6, 7, 8, 10, 10, 12, 12, 14, 14, 0])
+        packed = o.pack(expected['codes'], expected['scales'])
+        self.assertEqual(packed[:8].tolist(), [0x20, 0x42, 0x64, 0x76, 0xA8, 0xCA, 0xEC, 0x0E])
+
+    def test_saturation_and_zero_scales(self):
+        o = self.oracle
+        expected = o.reference(dict(o.cases(0))['unit_global_saturation'])['as_is']
+        self.assertTrue((expected['scales'] == 0x7E).any(), 'some scales saturate at 448')
+        self.assertTrue((expected['scales'] == 0).any(), 'some scales underflow to zero')
+        zero = expected['scales'] == 0
+        self.assertTrue((expected['codes'][zero] & 0x7 == 0).all())
+        saturated = expected['scales'] == 0x7E
+        self.assertTrue((expected['codes'][saturated] & 0x7 == 7).any())
+
+    def test_approximate_reciprocal_and_ftz_kernels_are_accepted(self):
+        for approximate in (False, True):
+            with self.subTest(approximate=approximate):
+                kernel = quant_kernel(self.oracle, lambda x, s: nvfp4_numpy(x, s['G'][0], approximate=approximate))
+                _, failure, _ = self.kernel_result(kernel)
+                self.assertIsNone(failure)
+
+        def ftz(x, state):
+            return nvfp4_numpy(np.where(np.abs(x) < 2.0**-126, 0, x), state['G'][0])
+        _, failure, _ = self.kernel_result(quant_kernel(self.oracle, ftz))
+        self.assertIsNone(failure)
+
+    def test_wrong_kernels_are_rejected(self):
+        o = self.oracle
+        wrong = {
+            'high_nibble_first': lambda x, s: nvfp4_numpy(x, s['G'][0], nibbles='high_first'),
+            'ue8m0_scales': lambda x, s: nvfp4_numpy(x, s['G'][0], scale_format='ue8m0'),
+            'global_scale_ignored': lambda x, s: nvfp4_numpy(x, 1.0),
+            'no_saturation': lambda x, s: nvfp4_numpy(x, s['G'][0], saturate=False),
+            'scale_off_by_one': lambda x, s: (lambda p, sc: (p, np.where(sc < 0x7E, sc + 1, sc)))(*nvfp4_numpy(x, s['G'][0])),
+            'swizzled_scales': lambda x, s: (lambda p, sc: (p, sc.reshape(o.T // 128, 4, 32, o.SCALES // 4, 4).transpose(0, 3, 2, 1, 4)))(*nvfp4_numpy(x, s['G'][0])),
+        }
+        for name, quantize in wrong.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(quant_kernel(o, quantize))
+
+    def test_global_scale_must_be_finite_and_positive(self):
+        name, inputs = next(iter(self.oracle.cases(0)))
+        for g in (0.0, -1.0, np.nan, np.inf):
+            with self.subTest(g=g), self.assertRaises(ValueError):
+                self.oracle.reference({**inputs, 'G': np.array([g], dtype='float32')})
+
+
+if __name__ == '__main__':
+    unittest.main()

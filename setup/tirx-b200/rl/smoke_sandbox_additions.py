@@ -12,6 +12,7 @@ import sys
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 from examples.tirx_agent.enroot_environment import EnrootEnvironment
+from examples.tirx_agent.task_registry import get_task
 
 WIKI = '/opt/tirx-docs/tirx-wiki/references'
 
@@ -61,11 +62,14 @@ async def main():
     record = json.loads((rootfs / 'opt/sandbox-additions.json').read_text())
     executor['state_directory'] = str(output / 'workers')
     results, passed = {}, True
-    for task in ('gemm', 'attention'):
+    # Every task the executor carries starts; each sees its own guide as EXPLORATION.md.
+    for task in executor['tasks']:
+        guide = get_task(task).sandbox['docs']
+        task_checks = [('startup', 'true'), ('guide', f'cmp /opt/tirx-docs/EXPLORATION.md /opt/tirx-docs/{guide}')]
         async with EnrootEnvironment(executor['tasks'][task]['source_image'], task=task, runtime=executor,
                                      log_dir=output / task, memory='8g', workspace_size='2g',
                                      command_timeout=300) as env:
-            for name, command in (checks(record, spec) if task == 'gemm' else [('startup', 'true')]):
+            for name, command in (checks(record, spec) if task == 'gemm' else task_checks):
                 result = await env.run(command)
                 ok = result['exit_code'] == 0 and not result['timed_out']
                 passed &= ok

@@ -27,6 +27,8 @@ from kcoral.errors import KCoralError, TransportError
 
 from .environment import sandbox_runtime
 from .judge_build import build_judge_artifacts, describe
+from . import task_registry
+from .task_registry import get_task
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 BUILD_ISOLATION = ('fresh sandbox on our CPUs as the judge lays it out: UID 65534, no GPU device or '
@@ -250,43 +252,26 @@ def check_judge(client):
 
 def default_image(runtime, task):
     """The pinned task image for this sandbox backend."""
+    image = get_task(task).sandbox['image']
     if runtime['backend'] == 'enroot':
-        return runtime['tasks'][task]['source_image']
-    return json.loads((BASE / 'runtime.json').read_text())['images'][task]
+        return runtime['tasks'][image]['source_image']
+    return json.loads((BASE / 'runtime.json').read_text())['images'][image]
 
 
-def trusted_files(task, size=128):
+def trusted_files(task, size=None):
     """The judge's trusted sources for one task: task id, worker entry, reference name, files."""
-    names = ['gpu_timing.py', 'factory_contract.py', 'exploration_contract.py', 'zoo_reference.py']
-    if task == 'gemm':
-        task_id = f'gemm_bf16_b200_open_nt_{size}_stable_harness_v9'
-        worker = 'b200_worker.py' if size == 128 else 'factory_worker.py'
-        reference_name = 'native_reference.py' if size == 128 else 'zoo_reference.py'
-        names += ['b200_worker.py', 'native_reference.py']
-    elif task == 'attention':
-        task_id = 'attention_bf16_b200_causal_window_128_64_17_stable_harness_v6'
-        worker = 'attention_worker.py'
-        reference_name = 'attention_reference.py'
-        names += ['attention_worker.py', 'attention_reference.py']
-    else:
-        raise ValueError('Unknown task: ' + task)
-    files = {name: (BASE/name).read_text() for name in names}
-    if task == 'gemm' and size == 1024:
-        files['factory_worker.py'] = ('import json\nfrom b200_worker import main\n'
-                                      'print(json.dumps(main(size=1024)))\n')
-    files['harness_benchmark_common.py'] = (BASE/'upstream/benchmark_common.py').read_text()
-    return task_id, worker, reference_name, files
+    return task_registry.trusted_files(task, size)
 
 
 class KcoralEvaluator:
-    def __init__(self, output_dir, *, url='http://127.0.0.1:8901', expected_device_uuid='aff76307-71d5-37df-fd90-83fe611b5e73', size=128, task='gemm',
+    def __init__(self, output_dir, *, url='http://127.0.0.1:8901', expected_device_uuid='aff76307-71d5-37df-fd90-83fe611b5e73', size=None, task='gemm',
                  execution_runtime=None, image=None):
         self.directory = Path(output_dir)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.url = url
         self.expected_device_uuid = expected_device_uuid
-        if size not in (128, 1024) or (task == 'attention' and size != 128):
-            raise ValueError('GEMM supports size 128 or 1024; attention has fixed sequence length 128')
+        # The task's shape: its judge entry, reference and exported artifacts (task_registry).
+        self.shape = get_task(task).shape(size)
         self.count = 0
         self.lock = asyncio.Lock()
         self.wrapper = (BASE/'remote_executor.py').read_text()
@@ -348,7 +333,7 @@ class KcoralEvaluator:
         stem.with_suffix('.build.json').write_text(json.dumps(describe(build), indent=2, default=str))
         if build['timed_out']:
             raise EvaluationInfrastructureError('Trusted build exceeded its wall-clock budget')
-        expected = {'prepare.json', 'candidate.so'} | ({'reference.so'} if self.worker != 'attention_worker.py' else set())
+        expected = set(self.shape.artifacts)
         build['ready'] = False
         if build['exit_code'] == 0:
             try:

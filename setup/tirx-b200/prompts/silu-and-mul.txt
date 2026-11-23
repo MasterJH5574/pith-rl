@@ -1,0 +1,24 @@
+Implement SiLU-and-multiply on B200 (sm_100a).
+X is a contiguous BF16 [256,16384] input: each row holds the gate a = X[t,0:8192]
+followed by the up projection b = X[t,8192:16384]. Write the contiguous BF16
+[256,8192] output Y[t,d] = silu(a[t,d]) * b[t,d], where silu(a) = a/(1+exp(-a)).
+Compute in FP32 and cast the output to BF16. Preserve X and write every Y element.
+The independent evaluator accepts an error of at most two BF16 ULP (plus 2^-126)
+against a float64 reference; subnormal inputs may be flushed to zero. Choose
+instructions freely; no speedup is required.
+
+Write /workspace/kernel.py exporting silu_and_mul(X,Y) as a native Function
+or TIRx-lite Kernel, including a supported native factory result.
+Start by reading /opt/tirx-docs/EXPLORATION.md. Search the installed TIRx
+knowledge base, public kernels and PTX docs for actual APIs. Copying and
+adapting public code is encouraged; there is no designated starter or example.
+Use focused runnable probes and edits. CPU Torch, apply_patch and the standard
+TIRx harness tools are available. Do not install packages or fake modules.
+Run Synccheck and Racecheck, inspect their findings, and repair failures.
+Use NumSim and generated PTX inspection when useful. Use evaluate for independent
+GPU correctness/timing feedback. Failed submissions are repair feedback while
+budget remains. Stop at the first correct eligible kernel; the controller
+performs a fresh recheck. One native tool call per turn.
+
+Budget: {max_turns} turns, {max_context} total context tokens.
+The workspace starts without a kernel or task-specific solution.

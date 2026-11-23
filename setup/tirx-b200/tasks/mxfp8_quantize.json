@@ -1,0 +1,34 @@
+{
+  "name": "mxfp8_quantize",
+  "status": "cpu_only",
+  "summary": "MXFP8 quantization: BF16 [T, D] to E4M3 codes and UE8M0 per-32 scales in one uint8 buffer.",
+  "entry": "mxfp8_quantize",
+  "parameters": ["X", "Q"],
+  "prompt": "mxfp8-quantize.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "mxfp8_quantize", "docs": "MXFP8_QUANTIZE.md"},
+  "cpu_gate": {
+    "seconds": 600,
+    "reference_seconds": null,
+    "reference_evidence": null,
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "mxfp8_reference.numsim_case (block_magnitudes), assessed by mxfp8_reference.assess"
+  },
+  "oracle": {
+    "module": "mxfp8_reference.py",
+    "cases": ["random_1", "random_0.001", "random_1000", "block_magnitudes", "amax_at_e4m3_max", "amax_power_of_two_negative", "rounding_ties", "sparse_blocks", "bf16_extremes", "tiny_and_subnormal"],
+    "tolerance": "bit-exact E4M3 codes (+0 == -0) and UE8M0 scales, per block under as-is or FTZ subnormal reading"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "mxfp8_reference.py"],
+  "default_shape": "t512_d4096",
+  "shapes": {
+    "t512_d4096": {
+      "task_id": "mxfp8_quantize_bf16_b200_512_4096_v1",
+      "prompt_fields": {},
+      "worker": "mxfp8_quantize_worker.py",
+      "reference": "mxfp8_reference.py",
+      "generated_files": {"mxfp8_quantize_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('mxfp8_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

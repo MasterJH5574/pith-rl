@@ -9,8 +9,12 @@ import time
 from .kcoral_evaluator import KcoralEvaluator
 from .performance_reward import INVALID
 from .environment import SandboxInfrastructureError, make_environment, sandbox_runtime
+from .task_registry import CPU_GATE_MIN_SECONDS, get_task
 
-CPU_GATE_SECONDS = 600
+# The CPU analysis budget of a task whose reference gate time is not measured yet (GEMM and
+# attention today). Each task's budget is its registry cpu_gate.seconds: clamp(4 x the reference
+# kernel's warm-cache gate time, 600, 1800) once measured (rl/measure_cpu_gate_budget.py).
+CPU_GATE_SECONDS = CPU_GATE_MIN_SECONDS
 # Stderr marks the Enroot worker's gate command prints (enroot_worker.GATE_COMMAND).
 GATE_TIMING_LINE = re.compile(r'tirx-gate-timing (registry_copy_start|registry_copy_done|python_start|python_done) '
                               r'(\d+(?:\.\d+)?)')
@@ -48,12 +52,13 @@ def _out_of_memory(result):
 
 class CheckedEvaluator:
     """Recheck immutable bytes in a separate CPU sandbox before the GPU worker."""
-    def __init__(self, directory, image, url, *, size=128, task='gemm', execution_runtime=None):
+    def __init__(self, directory, image, url, *, size=None, task='gemm', execution_runtime=None):
         self.directory = directory
         self.image = image
         self.count = 0
         self.cpu_cache = {}
         self.task = task
+        self.cpu_gate_seconds = get_task(task).cpu_gate['seconds']
         self.execution_runtime = execution_runtime if execution_runtime is not None else sandbox_runtime()
         # The judge's prepare step runs in this backend's sandbox from the same pinned image.
         self.gpu = KcoralEvaluator(directory / 'gpu', url=url, size=size, task=task,
@@ -90,7 +95,7 @@ class CheckedEvaluator:
                 report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                           'failure_kind': 'cpu_check_budget_exceeded', 'stage': 'cpu_analysis',
                           'exit_code': 124, 'cpu_check_timeouts': cpu_timeouts, 'sha256': source_hash,
-                          'error': f'CPU safety analysis exceeded its {CPU_GATE_SECONDS} s budget twice '
+                          'error': f'CPU safety analysis exceeded its {self.cpu_gate_seconds} s budget twice '
                                    'on these exact bytes; GPU numerical evaluation was not run.',
                           'next_step': 'The analysis cost grows with the size of the emitted program; large '
                                        'literal loop expansions (such as Python loops in the kernel body) can '
@@ -160,13 +165,13 @@ class CheckedEvaluator:
                 '-e', 'NVIDIA_VISIBLE_DEVICES=void', '-e', 'CUDA_VISIBLE_DEVICES=',
                 '--tmpfs', '/workspace:rw,exec,size=2g,mode=1777',
                 '--tmpfs', '/tmp:rw,exec,size=2g,mode=1777', '--entrypoint', '/bin/sh',
-                self.image, '-c', f'mkdir /workspace/cargo; cp -r /opt/cargo/registry /workspace/cargo/; timeout -k 2 {CPU_GATE_SECONDS} python /opt/cpu_gate.py']
+                self.image, '-c', f'mkdir /workspace/cargo; cp -r /opt/cargo/registry /workspace/cargo/; timeout -k 2 {self.cpu_gate_seconds} python /opt/cpu_gate.py']
         try:
             try:
                 if self.execution_runtime['backend'] == 'enroot':
                     env = make_environment(self.image, task=self.task, runtime=self.execution_runtime,
                             log_dir=stem.with_suffix('.sandbox'), memory='16g', workspace_size='2g',
-                            command_timeout=CPU_GATE_SECONDS)
+                            command_timeout=self.cpu_gate_seconds)
                     async with env:
                         checked = await env.request('cpu_gate', source=source)
                     timing['exit_done'] = time.time()
@@ -182,7 +187,7 @@ class CheckedEvaluator:
                     raw_stderr = checked['stderr']
                 else:
                     result = await asyncio.to_thread(subprocess.run, argv, input=source, text=True,
-                                                     capture_output=True, timeout=CPU_GATE_SECONDS + 20)
+                                                     capture_output=True, timeout=self.cpu_gate_seconds + 20)
                     raw_stderr = result.stderr
             except subprocess.TimeoutExpired:
                 result = subprocess.CompletedProcess(argv, 124, '', 'CPU analysis timed out')

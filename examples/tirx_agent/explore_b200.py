@@ -18,6 +18,7 @@ from .checked_evaluator import CheckedEvaluator
 from .alignment import verify_alignment
 from .compaction import Checkpoint
 from .milestones import summarize
+from . import task_registry
 
 IMAGES = json.loads((BASE / 'runtime.json').read_text())['images']
 DEFAULT_IMAGE = IMAGES['gemm']
@@ -26,13 +27,8 @@ DEFAULT_PROFILE = str(BASE / 'profiles/provider-neutral-coding.json')
 
 
 def task_prompt(size=128, max_turns=48, max_context=131072, task='gemm'):
-    if task not in ('gemm', 'attention') or (task == 'attention' and size != 128):
-        raise ValueError('Unknown task or unsupported attention size (must be 128)')
-    if size not in (128, 1024) or max_turns < 1 or max_context < 1:
-        raise ValueError('Use a supported GEMM size and positive budgets')
-    filename = 'attention-causal-window.txt' if task == 'attention' else 'gemm-bf16-nt.txt'
-    return (BASE / 'prompts' / filename).read_text().format(
-        size=size, max_turns=max_turns, max_context=max_context)
+    """The prompt of an active registry task shape (task_registry)."""
+    return task_registry.task_prompt(task, size, max_turns, max_context, status='active')
 
 
 def observation_formatter(tokenizer, thinking):
@@ -132,15 +128,15 @@ async def main(options):
             shutil.copy2(path, destination / path.name)
     shutil.copy2(BASE / 'runtime.json', implementation / 'setup/runtime.json')
     size = options.size
-    task_id = ('attention_bf16_b200_causal_window_128_64_17_stable_harness_v6' if options.task == 'attention'
-               else f'gemm_bf16_b200_open_nt_{size}_stable_harness_v9')
+    spec = task_registry.get_task(options.task, status='active')
+    task_id = spec.shape(size).task_id
     task = task_prompt(size, options.max_turns, options.max_context, options.task)
     (directory / 'prompt.txt').write_text(task)
     sample = Sample(prompt=task, metadata={'task_id': task_id, 'condition': 'no-starter'})
     result = {'success': False}
     started = time.monotonic()
     try:
-        image = json.loads(subprocess.check_output(['docker', 'image', 'inspect', options.image or (ATTENTION_IMAGE if options.task == 'attention' else DEFAULT_IMAGE)]))[0]
+        image = json.loads(subprocess.check_output(['docker', 'image', 'inspect', options.image or IMAGES[spec.sandbox['image']]]))[0]
         (directory / 'image.json').write_text(json.dumps(image, indent=2))
         inference = TransformersInference(directory / 'inference', device='cuda:0', seed=options.seed,
             model=options.model, revision=options.revision, max_new_tokens=options.max_new_tokens,
@@ -243,7 +239,7 @@ def argument_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True)
     parser.add_argument('--model', required=True)
-    parser.add_argument('--task', choices=['gemm', 'attention'], default='gemm')
+    parser.add_argument('--task', choices=list(task_registry.tasks('active')), default='gemm')
     parser.add_argument('--size', type=int, choices=[128, 1024], default=128,
                         help='Square GEMM size; attention has fixed sequence length 128')
     parser.add_argument('--instructions-json', default=DEFAULT_PROFILE,

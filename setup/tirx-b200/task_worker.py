@@ -1,0 +1,218 @@
+"""Trusted evaluation of a registry oracle task in two sandboxed steps. NOT YET RUN ON A B200.
+
+A task's judge entry is a generated one-line file (its registry shape's ``generated_files``) that
+calls ``main('<oracle module>')``. ``prepare`` checks the source contract and compiles without a
+GPU; ``measure`` tests and times on it. The oracle module supplies everything task-specific:
+
+- ``TASK_ID``, ``ENTRY``, ``SHAPE`` (reported), ``TOLERANCE`` (reported).
+- ``BUFFERS``: ``(name, shape, dtype, role)`` in parameter order, ``role`` one of ``input``
+  (must be bit-identical afterwards), ``output`` (prefilled by ``initial_outputs``) or ``inout``
+  (given by the case and checked by ``assess``). A kernel parameter may be declared with the
+  buffer's shape or flattened to one dimension.
+- ``cases(seed)``: ``(name, {buffer: array})`` for every input and inout buffer, finite values.
+- ``reference(inputs)``: the expected values ``assess`` takes.
+- ``initial_outputs(inputs, expected)``: the prefill of each output buffer, chosen so a skipped
+  write cannot leave a valid value.
+- ``assess(before, after, expected)``: ``{'ok': bool, ...}`` over every buffer after the kernel.
+- ``torch_reference(*tensors)``: given every buffer in BUFFERS order, the new values of the
+  output/inout buffers from Torch (without writing its arguments): a second implementation
+  cross-checked on every case, and the timing baseline.
+- ``numsim_case()``: the CPU-gate NumSim probe case.
+
+The pieces that need no GPU (buffer checks, Torch conversion, the case loop) are plain functions
+so CPU tests run them with a stand-in kernel.
+"""
+import hashlib
+import importlib
+import json
+import math
+import os
+from pathlib import Path
+import secrets
+import sys
+
+import numpy as np
+
+TRUSTED = Path('/opt/trusted')
+# Written by the prepare step; mounted read-only for the measure step.
+ARTIFACTS = Path('/work/artifacts')
+PREPARED = Path('/opt/artifacts')
+DTYPES = ('bfloat16', 'float32', 'uint8')
+
+
+class KernelExecutionError(Exception):
+    """The candidate failed while running; its message is candidate feedback."""
+
+
+def parameter_names(oracle):
+    return tuple(name for name, *_ in oracle.BUFFERS)
+
+
+def accepted_shapes(shape):
+    return [list(shape), [math.prod(shape)]]
+
+
+def check_parameters(oracle, params):
+    """The candidate's declared buffers against BUFFERS; returns each parameter's rank."""
+    if len(params) != len(oracle.BUFFERS):
+        raise ValueError(f'{oracle.ENTRY} requires {len(oracle.BUFFERS)} buffers {parameter_names(oracle)}')
+    ranks = []
+    for param, (name, shape, dtype, _) in zip(params, oracle.BUFFERS, strict=True):
+        declared = [int(v) for v in param.shape]
+        if str(param.dtype) != dtype or declared not in accepted_shapes(shape):
+            raise ValueError(f'{name} must be {dtype} of shape {list(shape)} or [{math.prod(shape)}]')
+        ranks.append(len(declared))
+    return ranks
+
+
+def initial_state(oracle, inputs, expected):
+    """Every buffer's contents before the kernel runs, in BUFFERS order and dtype."""
+    state = {**inputs, **oracle.initial_outputs(inputs, expected)}
+    for name, shape, dtype, role in oracle.BUFFERS:
+        array = state.get(name)
+        if array is None or tuple(array.shape) != tuple(shape) or str(array.dtype) != dtype:
+            raise RuntimeError(f'Trusted case is missing or malformed for buffer {name}')
+    if set(state) != set(parameter_names(oracle)):
+        raise RuntimeError('Trusted case has buffers outside BUFFERS')
+    return {name: np.ascontiguousarray(state[name]) for name in parameter_names(oracle)}
+
+
+def to_torch(array, device):
+    import torch
+    if str(array.dtype) == 'bfloat16':
+        return torch.from_numpy(array.view(np.int16).copy()).view(torch.bfloat16).to(device)
+    return torch.from_numpy(array.copy()).to(device)
+
+
+def from_torch(tensor, dtype):
+    import torch
+    if dtype == 'bfloat16':
+        import ml_dtypes
+        return tensor.detach().view(torch.int16).cpu().numpy().view(ml_dtypes.bfloat16)
+    return tensor.detach().cpu().numpy().astype(dtype)
+
+
+def check_cases(oracle, seed, run, device):
+    """Run every case through `run(state) -> state after`, cross-checking Torch first.
+
+    Returns (reports, failure, last torch tensors); failure is None or the failing case's report.
+    A Torch/CPU oracle disagreement is a trusted-harness fault, never a candidate verdict.
+    """
+    reports, tensors = [], None
+    dtypes = {name: dtype for name, _, dtype, _ in oracle.BUFFERS}
+    for name, inputs in oracle.cases(seed):
+        expected = oracle.reference(inputs)
+        state = initial_state(oracle, inputs, expected)
+        tensors = [to_torch(state[buffer], device) for buffer in parameter_names(oracle)]
+        baseline = {**state, **{buffer: from_torch(value, dtypes[buffer])
+                                for buffer, value in oracle.torch_reference(*tensors).items()}}
+        check = oracle.assess(state, baseline, expected)
+        if not check['ok']:
+            raise RuntimeError(f'Trusted Torch/CPU oracle disagreement in {name}: {check}')
+        after = run({buffer: array.copy() for buffer, array in state.items()})
+        check = {**oracle.assess(state, after, expected), 'case': name}
+        reports.append(check)
+        if not check['ok']:
+            return reports, check, tensors
+    return reports, None, tensors
+
+
+def identity(oracle, oracle_name, source):
+    from gpu_timing import TIMER_ID
+    import tvm_tirx as tvm
+    return {'task_id': oracle.TASK_ID, 'sha256': hashlib.sha256(source).hexdigest(),
+            'reference_sha256': hashlib.sha256((TRUSTED / f'{oracle_name}.py').read_bytes()).hexdigest(),
+            'compiled': False, 'numerically_correct': None, 'correct': False, 'eligible': False,
+            'instruction_policy': 'unrestricted', 'timer_id': TIMER_ID, 'compiler_version': tvm.__version__,
+            'shape': oracle.SHAPE, 'buffers': [[n, list(s), d, r] for n, s, d, r in oracle.BUFFERS],
+            'arch': 'sm_100a', 'baseline': 'Torch reference; correctness independently checked on CPU'}
+
+
+def prepare(oracle_name):
+    """CPU sandbox without a GPU: source contract, compile for sm_100a, export the library."""
+    import tvm_tirx as tvm
+    import tvm_tirx.tirx
+    from factory_contract import load_kernel, validate
+    if os.getuid() != 65534:
+        raise RuntimeError('Expected isolated unprivileged worker')
+    oracle = importlib.import_module(oracle_name)
+    source = (TRUSTED / 'kernel.py').read_bytes()
+    report = identity(oracle, oracle_name, source)
+    try:
+        validate(source.decode(), entry=oracle.ENTRY, parameters=parameter_names(oracle))
+    except (ValueError, SyntaxError) as exc:
+        return {**report, 'failure_kind': 'source_contract', 'error': str(exc)[-2500:]}
+    try:
+        fn = load_kernel(str(TRUSTED / 'kernel.py'), entry=oracle.ENTRY, parameters=parameter_names(oracle))
+        ranks = check_parameters(oracle, fn.params)
+        target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_100a'})
+        executable = tvm.compile(tvm.IRModule({'main': fn}), target=target)
+    except Exception as exc:
+        return {**report, 'failure_kind': 'compile_error', 'error': str(exc)[-2500:]}
+    cuda = '\n'.join(m.inspect_source() for m in executable.mod.imports if m.kind == 'cuda')
+    report.update(compiled=True, generated_code={'candidate_cuda': cuda})
+    ARTIFACTS.mkdir()
+    executable.export_library(str(ARTIFACTS / 'candidate.so'))
+    (ARTIFACTS / 'prepare.json').write_text(json.dumps({'identity': report,
+        'target': json.loads(json.dumps(target.export(), default=str)), 'candidate_parameter_ranks': ranks}))
+    return {'prepared': True}
+
+
+def measure(oracle_name):
+    """GPU sandbox: load the prepared library, test every case and time it against Torch."""
+    import tvm_ffi
+    import tvm_tirx as tvm
+    import tvm_tirx.tirx
+    from tvm_tirx.codegen import Executable
+    from gpu_timing import samples_ms, TIMER_ID, BACKENDS
+    if os.getuid() != 65534:
+        raise RuntimeError('Expected isolated unprivileged worker')
+    oracle = importlib.import_module(oracle_name)
+    prepared = json.loads((PREPARED / 'prepare.json').read_text())
+    report = prepared['identity']
+    if (report['compiler_version'] != tvm.__version__ or report['timer_id'] != TIMER_ID
+            or report['sha256'] != hashlib.sha256((TRUSTED / 'kernel.py').read_bytes()).hexdigest()):
+        raise RuntimeError('Prepared artifacts do not match this evaluation')
+    target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_100a'})
+    if json.loads(json.dumps(target.export(), default=str)) != prepared['target']:
+        raise RuntimeError('Compile target differs between the prepare and measure sandboxes')
+    dev = tvm.cuda(0)
+    executable = Executable(tvm_ffi.load_module(str(PREPARED / 'candidate.so')))
+    arrays = [tvm.runtime.empty(shape, dtype, dev) for _, shape, dtype, _ in oracle.BUFFERS]
+    args = [a._create_view((math.prod(spec[1]),)) if rank == 1 and len(spec[1]) != 1 else a
+            for a, rank, spec in zip(arrays, prepared['candidate_parameter_ranks'], oracle.BUFFERS, strict=True)]
+    seed = secrets.randbits(32)
+
+    def run(state):
+        try:
+            for array, name in zip(arrays, parameter_names(oracle), strict=True):
+                array.copyfrom(state[name])
+            executable(*args)
+            dev.sync()
+            return {name: array.numpy() for array, name in zip(arrays, parameter_names(oracle), strict=True)}
+        except Exception as exc:
+            raise KernelExecutionError(str(exc)) from exc
+
+    try:
+        reports, failure, tensors = check_cases(oracle, seed, run, 'cuda')
+    except KernelExecutionError as exc:
+        return {**report, 'numerically_correct': False, 'failure_kind': 'execution',
+                'error': str(exc)[-2500:], 'input_seed': seed}
+    if failure is not None:
+        return {**report, 'numerically_correct': False, 'failure_kind': 'correctness', 'case': failure['case'],
+                'error': str(failure), 'correctness_cases': reports, 'input_seed': seed}
+    measured = samples_ms(executable, args, number=50)
+    timing = samples_ms(oracle.torch_reference, tensors, number=50)
+    return {**report, 'numerically_correct': True, 'correct': True, 'eligible': True, 'failure_kind': None,
+            'correctness_cases': reports, 'input_seed': seed, 'tolerance': oracle.TOLERANCE,
+            'latency_ms': float(np.median(measured)), 'baseline_ms': float(np.median(timing)),
+            'timing_backends': list(BACKENDS), 'candidate_samples_ms': measured, 'baseline_samples_ms': timing}
+
+
+def main(oracle_name, step=None):
+    step = step or sys.argv[1]
+    if step == 'prepare':
+        return prepare(oracle_name)
+    if step == 'measure':
+        return measure(oracle_name)
+    raise ValueError('Unknown evaluation step')
