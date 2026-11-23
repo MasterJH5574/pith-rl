@@ -2,7 +2,7 @@
 
 Write `/workspace/kernel.py` exporting `add_rmsnorm(W, XR)` as a native
 Function or TIRx-lite Kernel, including supported native factory construction.
-W is BF16 [4096]; XR is contiguous BF16 [2,256,4160] holding x = XR[0,:,0:4096]
+W is BF16 [4096]; XR is contiguous BF16 [2,1536,4160] holding x = XR[0,:,0:4096]
 and residual = XR[1,:,0:4096]; columns 4096..4159 are padding to leave untouched.
 Per row, in FP32: z = x + residual, residual = bf16(z),
 x = bf16(z * rsqrt(mean(z*z) + 1e-6) * (1 + W)), both in place in XR.

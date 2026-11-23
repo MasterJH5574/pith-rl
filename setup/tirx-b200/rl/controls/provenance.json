@@ -10,17 +10,17 @@
     "purpose": "Operator-only CPU validation; never copied into the rollout runtime or workspace."
   },
   "silu_and_mul": {
-    "sha256": "954620127c46e71daf79d0f662d2d0d872fcecf37bdb2a8f298257cc05a6f885",
+    "sha256": "125b29296a6cf0378a3161488e96895a81c9ae94b81082bbd496ca710c60d239",
     "source": "tirx_kernels 0.1.3 ported/flashinfer/activation/act_and_mul.py (act=silu, bfloat16), adapted to the task contract",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   },
   "add_rmsnorm": {
-    "sha256": "5833b7f8bfaab78918c33217e44a8ef6f0544d8473ff1c55c54103984ba7276e",
+    "sha256": "0f8c1923f991e06530aa15df62219e57f15b17b6d1f792ddabdd27da0a8b2132",
     "source": "tirx_kernels 0.1.3 ported/flashinfer/norm/fused_add_rmsnorm.py (gemma_fused_add_rmsnorm, bfloat16, H=4096), adapted to the task contract",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   },
   "mxfp8_quantize": {
-    "sha256": "665d133766d46c010f34ed11318ef6bf8d1ed0d620b44d3d79dcda8a90b2be49",
+    "sha256": "7da9d6364bb691a1e2bdd2e119bccf6569940ae3b8120b46fb33f3b14e3532d8",
     "source": "tirx_kernels 0.1.3 ported/flashinfer/quantization/mxfp8_quantize.py (linear, bfloat16, 2 threads per block) and utils/fp_quant_tirx_lite.py, adapted to the task contract",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   },

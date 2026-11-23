@@ -1,5 +1,5 @@
 Implement an in-place fused residual add and RMSNorm with (1+w) scaling on
-B200 (sm_100a). W is a BF16 [4096] weight. XR is a contiguous BF16 [2,256,4160]
+B200 (sm_100a). W is a BF16 [4096] weight. XR is a contiguous BF16 [2,1536,4160]
 buffer holding two tensors: x = XR[0,:,0:4096] and residual = XR[1,:,0:4096].
 Columns 4096..4159 of every row are padding that belongs to neither tensor: it
 holds arbitrary bits and must be left untouched. For each row t, in FP32:

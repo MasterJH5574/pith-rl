@@ -2,9 +2,9 @@
 
 Write `/workspace/kernel.py` exporting `silu_and_mul(X, Y)` as a native
 Function or TIRx-lite Kernel, including supported native factory construction.
-X is contiguous BF16 [256,16384]: each row holds the gate a = X[t,0:8192]
+X is contiguous BF16 [1536,16384]: each row holds the gate a = X[t,0:8192]
 followed by the up projection b = X[t,8192:16384]. Write contiguous BF16
-[256,8192] Y[t,d] = silu(a[t,d]) * b[t,d] with silu(a) = a/(1+exp(-a)),
+[1536,8192] Y[t,d] = silu(a[t,d]) * b[t,d] with silu(a) = a/(1+exp(-a)),
 computing in FP32.
 Your task prompt states the exact semantics and the accepted error.
 Preserve inputs and write every output element. No instruction family, speedup or

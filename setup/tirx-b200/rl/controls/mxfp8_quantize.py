@@ -8,15 +8,15 @@ Adapted from the public FlashInfer port in tirx_kernels 0.1.3,
 two threads per 32-element block, 16 elements each (two 16-byte loads), bf16x2 abs-max tree, one
 butterfly shuffle, scale = UE8M0 ceil of amax * (1/448), codes cvt.rn.satfinite.e4m3x2 of x * 2^(127 - scale),
 8-byte code stores and one scale byte per block from the even thread.
-Changes for the task contract (X [512,4096] -> Q [2162688] uint8, entry mxfp8_quantize(X, Q)):
+Changes for the task contract (X [2048,4096] -> Q [8650752] uint8, entry mxfp8_quantize(X, Q)):
 - codes and the linear scales share one buffer: codes at Q[t*4096 + c], scales at
-  Q[512*4096 + t*128 + j];
+  Q[2048*4096 + t*128 + j];
 - one CTA per row with 256 threads instead of the grid-stride loop over flat scale blocks;
 - PDL is off, as in the source's test configuration.
 """
 import tirx_kernels.tirx_lite as txl
 
-ROWS = 512
+ROWS = 2048
 D = 4096
 SCALES = 128
 ELEMENTS = 16
