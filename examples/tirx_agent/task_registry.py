@@ -9,8 +9,10 @@ carries and ``cpu_only_pending``, what a CPU-only task still needs. Each ``tasks
   the last parameter is the only buffer the contract lets a kernel write).
 - ``prompt``: the template under setup/tirx-b200/prompts, formatted with the shape's
   ``prompt_fields`` plus ``max_turns`` and ``max_context``.
-- ``sandbox``: ``image`` (the key into runtime.json ``images`` and the Enroot runtime ``tasks``) and
-  ``tirx_task`` (the TIRX_TASK the CPU-gate image dispatches on).
+- ``sandbox``: ``image`` (the key into runtime.json ``images``: which pinned image the task's
+  sandboxes run), ``tirx_task`` (the TIRX_TASK the image's checks dispatch on; the task's name) and
+  ``docs`` (its guide under setup/tirx-b200/docs, installed in /opt/tirx-docs; the task's sandboxes
+  see it as /opt/tirx-docs/EXPLORATION.md). The Enroot executor lists every task by name.
 - ``cpu_gate``: ``seconds`` (the published CPU analysis budget), ``reference_seconds`` (the measured
   gate time of the task's reference kernel with a warm NumSim cache, or null), ``reference_evidence``
   (where that measurement is recorded), ``checks`` and the NumSim case. ``seconds`` is
@@ -112,7 +114,9 @@ def _load_task(name):
     _check(isinstance(data['parameters'], list) and data['parameters']
            and all(isinstance(p, str) for p in data['parameters']), f'{name}: parameters')
     _check((BASE / 'prompts' / data['prompt']).is_file(), f'{name}: missing prompt {data["prompt"]}')
-    _check({'image', 'tirx_task'} <= set(data['sandbox']), f'{name}: sandbox needs image and tirx_task')
+    _check(set(data['sandbox']) == {'image', 'tirx_task', 'docs'}, f'{name}: sandbox needs image, tirx_task and docs')
+    _check(data['sandbox']['tirx_task'] == name, f'{name}: sandbox.tirx_task must be the task name')
+    _check((BASE / 'docs' / data['sandbox']['docs']).is_file(), f'{name}: missing docs/{data["sandbox"]["docs"]}')
     gate = data['cpu_gate']
     _check({'seconds', 'reference_seconds', 'reference_evidence', 'checks', 'numsim'} == set(gate), f'{name}: cpu_gate fields')
     if gate['reference_seconds'] is None:
@@ -233,3 +237,42 @@ def require_runnable(name, size=None):
     shape = task.shape(size)
     calibration(shape.task_id)
     return shape
+
+
+def controls():
+    """{task: its operator-only reference kernel (setup/tirx-b200/rl/controls/<task>.py)} for tasks
+    that have one; promotion validates each through the CPU gate and the judge's prepare step."""
+    return {name: BASE / 'rl/controls' / f'{name}.py' for name in tasks()
+            if (BASE / 'rl/controls' / f'{name}.py').is_file()}
+
+
+# What a sandbox reads from its image's copy of a task (rl/install_task_registry.py): the rest of a
+# task file (the CPU-gate budget, calibration-facing shapes, the summary) may change without a rebuild.
+IMAGE_FIELDS = ('name', 'entry', 'parameters', 'sandbox', 'trusted_files')
+
+
+def carried_tasks(rootfs):
+    """The tasks a sandbox image root can run: GEMM and attention, and each registry task whose
+    installed copy (/opt/tirx-tasks) agrees with this checkout in IMAGE_FIELDS, the oracle module,
+    and the bytes of its trusted files and guide. A disagreeing copy is an error, a missing one is
+    not carried."""
+    rootfs = Path(rootfs)
+    carried = []
+    for name, task in tasks().items():
+        if name in LEGACY_TASKS:
+            carried.append(name)
+            continue
+        installed = rootfs / 'opt/tirx-tasks' / f'{name}.json'
+        if not installed.is_file():
+            continue
+        image = json.loads(installed.read_text())
+        repo = json.loads((REGISTRY / f'{name}.json').read_text())
+        if ({k: image.get(k) for k in IMAGE_FIELDS} != {k: repo[k] for k in IMAGE_FIELDS}
+                or image.get('oracle', {}).get('module') != repo['oracle']['module']):
+            raise ValueError(f'The image copy of task {name} differs from the registry; rebuild the image')
+        for relative, source in [*((f'opt/{f}', BASE / f) for f in task.trusted_files),
+                                 (f"opt/tirx-docs/{task.sandbox['docs']}", BASE / 'docs' / task.sandbox['docs'])]:
+            if not (rootfs / relative).is_file() or (rootfs / relative).read_bytes() != source.read_bytes():
+                raise ValueError(f'The image /{relative} of task {name} differs from this checkout; rebuild the image')
+        carried.append(name)
+    return carried

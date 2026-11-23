@@ -5,7 +5,7 @@
   "entry": "add_rmsnorm",
   "parameters": ["W", "XR"],
   "prompt": "add-rmsnorm.txt",
-  "sandbox": {"image": "gemm", "tirx_task": "add_rmsnorm"},
+  "sandbox": {"image": "gemm", "tirx_task": "add_rmsnorm", "docs": "ADD_RMSNORM.md"},
   "cpu_gate": {
     "seconds": 600,
     "reference_seconds": null,

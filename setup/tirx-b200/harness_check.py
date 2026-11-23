@@ -11,6 +11,11 @@ import traceback
 from factory_contract import load_kernel, validate
 from checker_compat import CheckerUnsupportedError, normalize_for_checks, checked_loop_form
 
+# Registry tasks (setup/tirx-b200/tasks, installed by rl/install_task_registry.py): every TIRX_TASK
+# other than gemm and attention, whose paths below predate the registry and are unchanged.
+TASKS = Path('/opt/tirx-tasks')
+LEGACY_TASKS = ('gemm', 'attention')
+
 
 
 def diagnostic(result):
@@ -55,6 +60,111 @@ def diagnostic(result):
             'next_step': hints.get(kind, 'This CPU result is not full GPU correctness; use evaluate on the actual task candidate.')}
 
 
+def registry_task():
+    """The installed registry entry of this sandbox's TIRX_TASK, or None for GEMM and attention."""
+    task = os.environ.get('TIRX_TASK', '')
+    if task in ('', *LEGACY_TASKS):
+        return None
+    if not re.fullmatch(r'[a-z][a-z0-9_]*', task):
+        raise RuntimeError(f'Invalid TIRX_TASK {task!r}')
+    spec = json.loads((TASKS / f'{task}.json').read_text())
+    if spec.get('name') != task:
+        raise RuntimeError(f'{TASKS / task}.json does not describe {task}')
+    return spec
+
+
+def storage_dtype(dtype):
+    """The NumPy dtype that backs a kernel buffer in NumSim (BF16 travels as its uint16 bits)."""
+    return 'uint16' if str(dtype) == 'bfloat16' else str(dtype)
+
+
+def registry_numsim(spec, func, normalized, inputs):
+    """Run the task oracle's numsim_case() and assess the kernel's outputs with the oracle.
+
+    Buffers are filled as the GPU worker fills them (task_worker.initial_state). Only output and
+    inout buffers are read back; inputs are taken as unchanged (the GPU evaluation checks them).
+    """
+    import importlib
+    import numpy as np
+    from tirx_harness.numsim import Engine, transpile
+    from task_worker import initial_state
+    oracle = importlib.import_module(spec['oracle']['module'].removesuffix('.py'))
+    case, values = oracle.numsim_case()
+    expected = oracle.reference(values)
+    before = initial_state(oracle, values, expected)
+    names = [str(p.name) for p in func.params]
+    buffers = [(name, role) for name, _, _, role in oracle.BUFFERS]
+    for name, (buffer, _) in zip(names, buffers, strict=True):
+        array = before[buffer]
+        host = array.view('uint16') if str(array.dtype) == 'bfloat16' else array
+        inputs[name] = np.ascontiguousarray(host).reshape(inputs[name].shape)
+    written = [name for name, (_, role) in zip(names, buffers) if role != 'input']
+    result = Engine().run(transpile(normalized), inputs, outputs=written)
+    after = dict(before)
+    for name, (buffer, role) in zip(names, buffers):
+        if role != 'input':
+            out = np.ascontiguousarray(np.asarray(result.outputs[name]))
+            after[buffer] = out.view(before[buffer].dtype).reshape(before[buffer].shape)
+    return {**oracle.assess(before, after, expected), 'case': case}
+
+
+def check_registry_task(path, mode, spec):
+    """The same checks for a registry task: its entry and buffers, and its oracle's NumSim case."""
+    source = Path(path).read_text()
+    identity = {'source_sha256': hashlib.sha256(source.encode()).hexdigest(), 'tool': mode}
+    entry, parameters = spec['entry'], tuple(spec['parameters'])
+    stage = 'source_contract'
+    try:
+        validate(source, entry=entry, parameters=parameters)
+        stage = 'trace_error'
+        func = load_kernel(path, entry=entry, parameters=parameters)
+        import numpy as np
+        import tirx_harness
+        inputs = {str(param.name): np.zeros(tuple(int(x) for x in param.shape), dtype=storage_dtype(param.dtype))
+                  for param in func.params}
+        if mode in ('synccheck', 'racecheck', 'numsim'):
+            stage = 'checker_execution'
+            analysis_func, refolded = checked_loop_form(path, source, func, entry=entry, parameters=parameters)
+            normalized, normalization = normalize_for_checks(analysis_func)
+            normalization['verified_refolded_loops'] = refolded
+        if mode in ('synccheck', 'racecheck'):
+            report = getattr(tirx_harness, mode)(normalized, inputs).to_dict()
+            report['analysis_normalization'] = normalization
+        elif mode == 'numsim':
+            report = {**registry_numsim(spec, func, normalized, inputs), 'analysis_normalization': normalization}
+        else:
+            stage = 'compile_error'
+            report = dump_report(func)
+        result = {**identity, 'report': report}
+        return {**diagnostic(result), **result}
+    except Exception as exc:
+        return failure(identity, stage, exc)
+
+
+def dump_report(func):
+    import tvm_tirx as tvm
+    import tvm_tirx.tirx
+    from tirx_harness.dump_kernel import dump_module
+    target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_100a'})
+    executable = tvm.compile(tvm.IRModule({'main': func}), target=target)
+    dump = dump_module(executable, ptx=True, sass=False, arch='sm_100a')
+    for name in ('cuda', 'ptx'):
+        Path('/workspace/kernel.' + name).write_text(str(getattr(dump, name)))
+    return {'ok': dump.ok, 'errors': dump.errors,
+            'cuda': '/workspace/kernel.cuda', 'ptx': '/workspace/kernel.ptx',
+            'has_tcgen05_mma': 'tcgen05.mma' in str(dump.ptx)}
+
+
+def failure(identity, stage, exc):
+    result = {**identity, 'stage': stage, 'failure_kind': 'checker_unsupported' if isinstance(exc, CheckerUnsupportedError) else stage,
+              'error': str(exc)[-4000:], 'traceback': traceback.format_exc()[-5000:]}
+    # Native NumSim exposes unsupported semantics as a typed exception.
+    from tirx_harness.numsim import UnsupportedTIRxError
+    if isinstance(exc, UnsupportedTIRxError):
+        result['failure_kind'] = 'checker_unsupported'
+    return {**result, **diagnostic(result)}
+
+
 def check(path, mode):
     if mode == 'probe':
         steps = {}
@@ -67,6 +177,9 @@ def check(path, mode):
                 'source_sha256': result['source_sha256'], 'tool': mode,
                 'report': {'ok': all(x['status'] == 'passed' for x in steps.values()),
                            'steps': steps, 'scope': 'CPU compile/checker/numerical probe; no GPU evaluation'}}
+    spec = registry_task()
+    if spec is not None:
+        return check_registry_task(path, mode, spec)
     source = Path(path).read_text()
     identity = {'source_sha256': hashlib.sha256(source.encode()).hexdigest(), 'tool': mode}
     stage = 'source_contract'
@@ -130,27 +243,11 @@ def check(path, mode):
                           'max_abs_error': float(np.nanmax(np.abs(actual - expected)))}
         else:
             stage = 'compile_error'
-            import tvm_tirx as tvm
-            import tvm_tirx.tirx
-            from tirx_harness.dump_kernel import dump_module
-            target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_100a'})
-            executable = tvm.compile(tvm.IRModule({'main': func}), target=target)
-            dump = dump_module(executable, ptx=True, sass=False, arch='sm_100a')
-            for name in ('cuda', 'ptx'):
-                Path('/workspace/kernel.' + name).write_text(str(getattr(dump, name)))
-            report = {'ok': dump.ok, 'errors': dump.errors,
-                      'cuda': '/workspace/kernel.cuda', 'ptx': '/workspace/kernel.ptx',
-                      'has_tcgen05_mma': 'tcgen05.mma' in str(dump.ptx)}
+            report = dump_report(func)
         result = {**identity, 'report': report}
         return {**diagnostic(result), **result}
     except Exception as exc:
-        result = {**identity, 'stage': stage, 'failure_kind': 'checker_unsupported' if isinstance(exc, CheckerUnsupportedError) else stage,
-                  'error': str(exc)[-4000:], 'traceback': traceback.format_exc()[-5000:]}
-        # Native NumSim exposes unsupported semantics as a typed exception.
-        from tirx_harness.numsim import UnsupportedTIRxError
-        if isinstance(exc, UnsupportedTIRxError):
-            result['failure_kind'] = 'checker_unsupported'
-        return {**result, **diagnostic(result)}
+        return failure(identity, stage, exc)
 
 
 # A kernel whose threads all write every output can make the checkers return hundreds of thousands

@@ -5,7 +5,7 @@
   "entry": "silu_and_mul",
   "parameters": ["X", "Y"],
   "prompt": "silu-and-mul.txt",
-  "sandbox": {"image": "gemm", "tirx_task": "silu_and_mul"},
+  "sandbox": {"image": "gemm", "tirx_task": "silu_and_mul", "docs": "SILU_AND_MUL.md"},
   "cpu_gate": {
     "seconds": 600,
     "reference_seconds": null,

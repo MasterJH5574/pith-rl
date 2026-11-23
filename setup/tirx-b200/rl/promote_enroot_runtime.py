@@ -7,6 +7,9 @@ from pathlib import Path
 import socket
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from examples.tirx_agent.task_registry import carried_tasks, controls, get_task  # noqa: E402
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -19,8 +22,9 @@ def main():
         raise RuntimeError('Image verification belongs in a CPU Slurm step')
     root = Path(args.rootfs).resolve(strict=True)
     results = json.loads(Path(args.results).read_text())
+    # The checker controls, and the reference kernel of every task that has one.
     expected = {'safe-shared', 'race', 'barrier', 'bounds', 'bad-api', 'source-contract',
-                'wrong-numerics', 'gemm', 'attention'}
+                'wrong-numerics', *controls()}
     if not results.get('passed') or set(results['controls']) != expected:
         raise RuntimeError('All CPU controls must pass before promotion')
     if results['rootfs'] != str(root):
@@ -42,11 +46,15 @@ def main():
     for path, digest in provenance.items():
         if hashlib.sha256((root / path.lstrip('/')).read_bytes()).hexdigest() != digest:
             raise RuntimeError(f'Task provenance mismatch: {path}')
-    for task in ('gemm', 'attention'):
+    for task in controls():
         report = results['controls'][task]['reports']['cpu_gate']
         assert all(report[mode]['report']['verdict'] == 'clean' for mode in ('synccheck', 'racecheck'))
         # The evaluator's own build of each control (the judge's prepare step) exported its libraries.
         assert 'candidate.so' in results['controls'][task]['reports']['judge_prepare']['artifact_sha256']
+    # Every task the image carries (GEMM, attention and the registry tasks it installed, which must
+    # match this checkout) runs on this rootfs; the executor lists each by name.
+    tasks = carried_tasks(root)
+    images = list(dict.fromkeys(get_task(task).sandbox['image'] for task in tasks))
     image = Path(args.image).resolve(strict=True)
     with image.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -56,14 +64,14 @@ def main():
     runtime_id = 'stable010-enroot-' + digest[:12]
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    task_runtime = {'runtime_id': runtime_id, 'images': {task: identity for task in ('gemm','attention')},
+    task_runtime = {'runtime_id': runtime_id, 'images': {image: identity for image in images},
                     'image_format': 'enroot-squashfs', 'compiler': '0.1.0', 'ffi': '0.1.16',
                     'harness_commit': commit, 'image_path': str(image), 'versions': versions,
                     'note': 'Reconstructed CPU runtime; original Docker cohorts remain unchanged.'}
     executor = {'runtime_id': runtime_id, 'validated': True, 'enroot': '/usr/bin/enroot',
                 'python': sys.executable, 'state_directory': str(output / 'sandboxes'),
                 'tasks': {task: {'rootfs': str(root), 'source_image': identity,
-                                 'node': None} for task in ('gemm','attention')},
+                                 'node': None} for task in tasks},
                 'cpu_validation': str(Path(args.results).resolve()), 'image_path': str(image),
                 'execution_sha256': results['execution_sha256']}
     original = Path(__file__).with_name('config.json')
