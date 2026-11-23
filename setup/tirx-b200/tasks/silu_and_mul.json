@@ -1,0 +1,34 @@
+{
+  "name": "silu_and_mul",
+  "status": "cpu_only",
+  "summary": "SiLU-and-multiply: BF16 X [T, 2D] (gate, then up) to Y [T, D] = silu(gate) * up.",
+  "entry": "silu_and_mul",
+  "parameters": ["X", "Y"],
+  "prompt": "silu-and-mul.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "silu_and_mul", "docs": "SILU_AND_MUL.md"},
+  "cpu_gate": {
+    "seconds": 600,
+    "reference_seconds": null,
+    "reference_evidence": null,
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "silu_mul_reference.numsim_case (distinct_halves), assessed by silu_mul_reference.assess"
+  },
+  "oracle": {
+    "module": "silu_mul_reference.py",
+    "cases": ["random_0.125", "random_1.0", "random_8.0", "distinct_halves", "saturated_gate", "zero_gate", "large_products", "subnormal", "row_magnitudes"],
+    "tolerance": "abs(Y - float64 silu(a)*b) <= 2 BF16 ULP + 2^-126, subnormal inputs read as-is or as zero"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "silu_mul_reference.py"],
+  "default_shape": "t256_d8192",
+  "shapes": {
+    "t256_d8192": {
+      "task_id": "silu_and_mul_bf16_b200_256_8192_v1",
+      "prompt_fields": {},
+      "worker": "silu_and_mul_worker.py",
+      "reference": "silu_mul_reference.py",
+      "generated_files": {"silu_and_mul_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('silu_mul_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

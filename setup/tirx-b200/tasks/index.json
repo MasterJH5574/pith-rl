@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "common_trusted_files": ["gpu_timing.py", "factory_contract.py", "exploration_contract.py", "zoo_reference.py"],
+  "generated_trusted_files": {"harness_benchmark_common.py": "upstream/benchmark_common.py"},
+  "cpu_only_pending": [
+    "Image: build and promote a sandbox image (v5) with this checkout: install_sandbox_additions.sh installs the registry (rl/install_task_registry.py) and the registry-aware harness_check.py; promotion then lists the task in the executor",
+    "Control: a correct, clean reference kernel in rl/controls/<task>.py, passing the CPU gate and the judge's prepare step (validate_tirx_runtime.py)",
+    "CPU-gate budget: rl/measure_cpu_gate_budget.sh on the control; record reference_seconds, reference_evidence and seconds",
+    "Calibration: rl/calibrate_registry_task.sh on the B200 judge (docs: rl/REGISTRY_TASKS.md); move the harness-calibration.json pending entry into tasks, then set status active"
+  ],
+  "tasks": ["gemm", "attention", "silu_and_mul", "add_rmsnorm", "mxfp8_quantize", "nvfp4_quantize"]
+}

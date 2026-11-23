@@ -1,0 +1,35 @@
+Implement NVFP4 quantization on B200 (sm_100a).
+X is a contiguous BF16 [512,4096] input and G a float32 [1] global scale g > 0.
+Write one contiguous uint8 output Q of shape [1179648] holding two regions:
+bytes 0..1048575 are FP4 E2M1 codes in row-major [512,2048] bytes, two values
+per byte with X[t,2j] in the low nibble and X[t,2j+1] in the high nibble; bytes
+1048576..1179647 are FP8 E4M3 block scales in row-major [512,256] order (linear,
+not swizzled): scale j of row t covers X[t,16j:16j+16]. For each block of 16
+values, with FP32 round-to-nearest-even arithmetic:
+  vmax = max |x|
+  sf   = e4m3 round-to-nearest-even, saturating at 448, of g * (vmax / 6)
+  S    = the FP32 value of sf
+  q    = 0 if S == 0 else e2m1 round-to-nearest-even, saturating at 6,
+         of x * (g / S)
+E2M1 codes are sign<<3 | index of |value| in (0,0.5,1,1.5,2,3,4,6).
+The independent evaluator compares scales and codes exactly, except that a
+value within 2^-20 (relative) of a rounding midpoint may round either way, codes
+are judged against each block's own scale, +0 and -0 are equivalent, and
+subnormal inputs may be flushed to zero. Preserve X and G and write every byte
+of Q. Choose instructions freely; no speedup is required.
+
+Write /workspace/kernel.py exporting nvfp4_quantize(X,G,Q) as a native Function
+or TIRx-lite Kernel, including a supported native factory result.
+Start by reading /opt/tirx-docs/EXPLORATION.md. Search the installed TIRx
+knowledge base, public kernels and PTX docs for actual APIs. Copying and
+adapting public code is encouraged; there is no designated starter or example.
+Use focused runnable probes and edits. CPU Torch, apply_patch and the standard
+TIRx harness tools are available. Do not install packages or fake modules.
+Run Synccheck and Racecheck, inspect their findings, and repair failures.
+Use NumSim and generated PTX inspection when useful. Use evaluate for independent
+GPU correctness/timing feedback. Failed submissions are repair feedback while
+budget remains. Stop at the first correct eligible kernel; the controller
+performs a fresh recheck. One native tool call per turn.
+
+Budget: {max_turns} turns, {max_context} total context tokens.
+The workspace starts without a kernel or task-specific solution.

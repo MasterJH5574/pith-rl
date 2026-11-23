@@ -16,14 +16,23 @@ import time as _time
 # When kcoral imported this module (under the GPU lease); with the measure marks it splits the
 # request's lease hold. All on this worker's monotonic clock.
 LOADED = _time.monotonic()
-ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'attention_worker.py'}
+# The registry tasks' judge entries (setup/tirx-b200/tasks: each shape's worker) and their trusted
+# files. This file is uploaded with every request and imports nothing of ours, so the lists are
+# spelled out; test_registry_sandbox.py requires them to match the registry.
+REGISTRY_ENTRIES = {'silu_and_mul_worker.py', 'add_rmsnorm_worker.py', 'mxfp8_quantize_worker.py',
+                    'nvfp4_quantize_worker.py'}
+REGISTRY_FILES = {'task_worker.py', 'oracle_common.py', 'quant_formats.py', 'silu_mul_reference.py',
+                  'add_rmsnorm_reference.py', 'mxfp8_reference.py', 'nvfp4_reference.py'}
+ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'attention_worker.py'} | REGISTRY_ENTRIES
 # Runs an entry's measure step in the split measure; never an entry itself.
 LAUNCHER = 'measure_launcher.py'
 ALLOWED = {'probe_worker.py', 'b200_worker.py', 'native_reference.py',
            'harness_benchmark_common.py', 'kernel.py', 'gpu_timing.py', 'factory_worker.py', 'factory_contract.py', 'zoo_reference.py', 'exploration_contract.py', 'attention_worker.py', 'attention_reference.py',
-           LAUNCHER}
+           LAUNCHER} | REGISTRY_ENTRIES | REGISTRY_FILES
 # What a prepare step may hand to its measure step; anything else stays in its sandbox.
 ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
+# Entries whose prepare step exports no reference library (the reference is computed in the measure).
+NO_REFERENCE_LIBRARY = {'attention_worker.py'} | REGISTRY_ENTRIES
 # Where the client uploads them, relative to the request workspace.
 UPLOADS = 'prepared'
 
@@ -232,7 +241,7 @@ def _read_regular(path):
 
 
 def _expected_artifacts(entry):
-    return set(ARTIFACTS) - ({'reference.so'} if entry == 'attention_worker.py' else set())
+    return set(ARTIFACTS) - ({'reference.so'} if entry in NO_REFERENCE_LIBRARY else set())
 
 
 def prepare_isolated(files, entry, large_compile=False):

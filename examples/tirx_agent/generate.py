@@ -13,12 +13,13 @@ import time
 from .compaction import Checkpoint
 from .core import run_episode
 from .environment import make_environment, sandbox_runtime
+from .task_registry import get_task, require_runnable, task_ids, task_prompt
 from .training import UngradedEpisode, export_episode
 from .workflow import OBJECTIVE, PHASE_NOTICE
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
-TASK_IDS = {'gemm': 'gemm_bf16_b200_open_nt_128_stable_harness_v9',
-            'attention': 'attention_bf16_b200_causal_window_128_64_17_stable_harness_v6'}
+# The RL dataset identities: each active registry task's default (timed) shape.
+TASK_IDS = task_ids()
 
 
 def save(path, value):
@@ -60,7 +61,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     from slime.rollout.sglang_rollout import GenerateState
     from slime.utils.http_utils import post
     from .checked_evaluator import CheckedEvaluator
-    from .explore_b200 import observation_formatter, task_prompt
+    from .explore_b200 import observation_formatter
     from .inference import TOOLS
     from .kcoral_evaluator import BUSY_RETRIES, RETRYABLE_JUDGE_ERRORS, EvaluationInfrastructureError, judge_wait_seconds
     from .async_steps import allows_policy_crossing
@@ -78,9 +79,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
     if not context or context != config['context_tokens']:
         raise ValueError('Trainer/rollout context must match the pinned configuration')
     task = sample.metadata['task']
-    if sample.metadata['task_id'] != TASK_IDS[task]:
+    if sample.metadata['task_id'] != require_runnable(task).task_id:
         raise ValueError('Dataset task and evaluator identity disagree')
-    expected_prompt = task_prompt(128, config['acquisition_turns'], context, task) + PHASE_NOTICE
+    expected_prompt = task_prompt(task, None, config['acquisition_turns'], context) + PHASE_NOTICE
     if sample.prompt != expected_prompt:
         raise ValueError('Dataset prompt differs from the pinned kernel task')
     identity = sample.rollout_id if sample.rollout_id is not None else sample.index
@@ -95,7 +96,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     instructions = json.loads((BASE / 'profiles/provider-neutral-coding.json').read_text())['content']
     if not isinstance(instructions, str):
         instructions = '\n'.join(item['text'] for item in instructions)
-    image = runtime['images'][task]
+    image = runtime['images'][get_task(task).sandbox['image']]
     execution_runtime = sandbox_runtime()
     if runtime.get('image_format') == 'enroot-squashfs' and execution_runtime['backend'] != 'enroot':
         raise ValueError('The selected task runtime requires the Enroot execution backend')

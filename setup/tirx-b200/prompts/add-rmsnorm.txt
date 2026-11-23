@@ -1,0 +1,30 @@
+Implement an in-place fused residual add and RMSNorm with (1+w) scaling on
+B200 (sm_100a). W is a BF16 [4096] weight. XR is a contiguous BF16 [2,256,4160]
+buffer holding two tensors: x = XR[0,:,0:4096] and residual = XR[1,:,0:4096].
+Columns 4096..4159 of every row are padding that belongs to neither tensor: it
+holds arbitrary bits and must be left untouched. For each row t, in FP32:
+  z = x[t] + residual[t]
+  residual[t] = bf16(z)
+  x[t] = bf16(z * rsqrt(mean(z*z) + 1e-6) * (1 + W))
+with the mean over the 4096 columns. Both updates happen in place in XR; read
+x and residual before overwriting them. Preserve W and the padding.
+The independent evaluator requires the residual to equal the BF16 rounding of
+the FP32 sum, and x to be within 2^-7 relative (plus 2^-126) of a float64
+reference computed from z or from bf16(z); subnormal inputs may be flushed to
+zero. Choose instructions freely; no speedup is required.
+
+Write /workspace/kernel.py exporting add_rmsnorm(W,XR) as a native Function
+or TIRx-lite Kernel, including a supported native factory result.
+Start by reading /opt/tirx-docs/EXPLORATION.md. Search the installed TIRx
+knowledge base, public kernels and PTX docs for actual APIs. Copying and
+adapting public code is encouraged; there is no designated starter or example.
+Use focused runnable probes and edits. CPU Torch, apply_patch and the standard
+TIRx harness tools are available. Do not install packages or fake modules.
+Run Synccheck and Racecheck, inspect their findings, and repair failures.
+Use NumSim and generated PTX inspection when useful. Use evaluate for independent
+GPU correctness/timing feedback. Failed submissions are repair feedback while
+budget remains. Stop at the first correct eligible kernel; the controller
+performs a fresh recheck. One native tool call per turn.
+
+Budget: {max_turns} turns, {max_context} total context tokens.
+The workspace starts without a kernel or task-specific solution.

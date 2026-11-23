@@ -1,0 +1,41 @@
+{
+  "name": "gemm",
+  "status": "active",
+  "summary": "BF16 C = A @ B.T with row-major A (M,K), B (N,K), C (M,N) and FP32 accumulation.",
+  "entry": "gemm",
+  "parameters": ["A", "B", "C"],
+  "prompt": "gemm-bf16-nt.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "gemm", "docs": "EXPLORATION.md"},
+  "cpu_gate": {
+    "seconds": 600,
+    "reference_seconds": null,
+    "reference_evidence": null,
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "harness_check.py built-in GEMM case: asymmetric_permutation, exact"
+  },
+  "oracle": {
+    "module": "b200_worker.py",
+    "cases": ["random_0", "random_1", "random_2", "identity_right", "identity_left", "zeros", "ones", "permutation", "cancellation"],
+    "tolerance": "abs(out - FP32(A_bf16 @ B_bf16.T)) <= 0.5 BF16 ULP + 2 gamma_K sum(abs(products)) + 1e-7; exact on identity/zeros/ones/permutation"
+  },
+  "trusted_files": ["b200_worker.py", "native_reference.py"],
+  "default_shape": "128",
+  "shapes": {
+    "128": {
+      "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v9",
+      "prompt_fields": {"size": 128},
+      "worker": "b200_worker.py",
+      "reference": "native_reference.py",
+      "artifacts": ["prepare.json", "reference.so", "candidate.so"]
+    },
+    "1024": {
+      "task_id": "gemm_bf16_b200_open_nt_1024_stable_harness_v9",
+      "prompt_fields": {"size": 1024},
+      "worker": "factory_worker.py",
+      "reference": "zoo_reference.py",
+      "generated_files": {"factory_worker.py": "import json\nfrom b200_worker import main\nprint(json.dumps(main(size=1024)))\n"},
+      "artifacts": ["prepare.json", "reference.so", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

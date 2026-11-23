@@ -6,6 +6,23 @@
 
 
 
+## Task registry and four CPU-only tasks (`ruihang/task-registry`) — November 23
+
+**Status:** built and tested locally (CPU only), never run on the cluster or the judge.
+- The registry (`setup/tirx-b200/tasks`, `examples/tirx_agent/task_registry.py`) drives GEMM and attention unchanged. `test_task_registry.py` pins their prompts, task IDs, trusted files, judge identity and calibration.
+- New tasks, status `cpu_only`: SiLU-and-mul, fused add+RMSNorm, MXFP8 quantize and NVFP4 quantize. Each has a CPU oracle, a judge worker and a guide. A run refuses them until they are calibrated.
+- CPU-gate budget per task: clamp(4 × the reference kernel's warm-cache gate time, 600, 1800) s. Measure it with `rl/measure_cpu_gate_budget.sh`. Unmeasured tasks keep 600 s.
+- The image, executor, promotion and judge tables accept registry tasks. This needs image v5, because `harness_check.py` and `rl/install_task_registry.py` change the image, and `enroot_worker.py`/`enroot_environment.py` change `execution_sha256`.
+
+**Remaining:** the cluster/judge steps are in [REGISTRY_TASKS.md](../../setup/tirx-b200/rl/REGISTRY_TASKS.md):
+1. v5 build and promotion;
+2. a control kernel per task;
+3. the budget measurement;
+4. the FlashInfer cross-check of the MXFP8/NVFP4 oracles;
+5. calibration.
+
+**Open decision:** a new task's `reference_ms` is the control's median latency or the Torch baseline's.
+
 ## Resumable async run (`ruihang/async-resume`) — November 22
 
 **Status:** built and tested locally (CPU only), never run on the cluster. Based on `ruihang/two-groups-on-split` 8de0a49e. It changes none of the three executor files. Why: the lowprio partition preempts the 30-step async run often, and its checkpoints lived in node-local /tmp with no way to resume (the 18:48 UTC preemption after step 6 lost everything). Each save also drained the groups in flight (346 s save, then ~22 min idle).

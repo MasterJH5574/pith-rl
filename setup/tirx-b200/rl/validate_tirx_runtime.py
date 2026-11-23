@@ -17,6 +17,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / 'setup/tirx-b200'))
 from examples.tirx_agent.enroot_environment import EnrootEnvironment
 from examples.tirx_agent.kcoral_evaluator import trusted_files
+from examples.tirx_agent.task_registry import carried_tasks, controls, get_task
 from test_rc0 import SOURCE
 
 
@@ -34,7 +35,7 @@ async def main():
         'sandbox_cpus': int(os.environ.get('TIRX_VALIDATION_SANDBOX_CPUS', '4')),
         'python': sys.executable, 'state_directory': str(output / 'workers'),
         'tasks': {task: {'rootfs': str(rootfs), 'source_image': 'validation-only',
-                         'node': socket.gethostname()} for task in ('gemm','attention')}}
+                         'node': socket.gethostname()} for task in carried_tasks(rootfs)}}
     results = {'host': socket.gethostname(), 'allocation': os.environ['SLURM_JOB_ID'], 'rootfs': str(rootfs),
                'sandbox_cpus': runtime['sandbox_cpus'],
                'execution_sha256': {name: hashlib.sha256((REPO / 'examples/tirx_agent' / name).read_bytes()).hexdigest()
@@ -66,7 +67,7 @@ async def main():
                 observed = report['status'] if expected[mode] == 'passed' else report['failure_kind']
                 if observed != expected[mode]:
                     raise RuntimeError(f'{name}/{mode}: expected {expected[mode]}, got {report}')
-            if name in ('gemm', 'attention'):
+            if name in controls():
                 gate = await env.request('cpu_gate', source=source)
                 if gate['exit_code'] or gate['timed_out'] or gate['truncated']:
                     raise RuntimeError(f'{name}: CPU gate RPC failed: {gate}')
@@ -78,7 +79,7 @@ async def main():
                 # The judge's prepare step on this control, as the evaluator runs it before a request.
                 _, entry, _, files = trusted_files(task)
                 built = await env.judge_prepare({**files, 'kernel.py': source}, entry)
-                expected = {'prepare.json', 'candidate.so'} | ({'reference.so'} if task == 'gemm' else set())
+                expected = set(get_task(task).shape().artifacts)
                 if (built['exit_code'] or built['timed_out'] or json.loads(built['stdout']) != {'prepared': True}
                         or set(built['artifacts']) != expected):
                     raise RuntimeError(f"{name}: judge build failed: {built['exit_code']} {built['stderr'][-2000:]}")
@@ -102,9 +103,8 @@ async def main():
                     modes=('synccheck',), expected={'synccheck': 'source_contract'})
         await check('wrong-numerics', SOURCE,
                     modes=('numsim',), expected={'numsim': 'numerical_mismatch'})
-        for task in ('gemm', 'attention'):
-            source = (Path(__file__).parent / 'controls' / (task + '.py')).read_text()
-            await check(task, source, task, modes=('synccheck', 'racecheck', 'dump'))
+        for task, control in controls().items():
+            await check(task, control.read_text(), task, modes=('synccheck', 'racecheck', 'dump'))
         results['passed'] = True
     except BaseException as error:
         results['error'] = str(error)

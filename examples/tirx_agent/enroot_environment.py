@@ -34,6 +34,8 @@ class EnrootEnvironment:
                  workspace_size='4g', command_timeout=600):
         if not runtime.get('validated') or not runtime.get('runtime_id'):
             raise SandboxInfrastructureError('Enroot task runtime has not passed promotion checks')
+        if task not in runtime['tasks']:
+            raise SandboxInfrastructureError(f'The Enroot task runtime does not carry task {task}')
         prepared = runtime['tasks'][task]
         if prepared['source_image'] != image:
             raise SandboxInfrastructureError('Enroot rootfs and pinned task image disagree')
