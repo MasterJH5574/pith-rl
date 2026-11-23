@@ -8,8 +8,8 @@
   "sandbox": {"image": "gemm", "tirx_task": "mxfp8_quantize", "docs": "MXFP8_QUANTIZE.md"},
   "cpu_gate": {
     "seconds": 600,
-    "reference_seconds": null,
-    "reference_evidence": null,
+    "reference_seconds": 17.1,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/registry-controls/workspace/cpu-gate-budget/3612866.20-mxfp8_quantize",
     "checks": ["synccheck", "racecheck"],
     "numsim": "mxfp8_reference.numsim_case (block_magnitudes), assessed by mxfp8_reference.assess"
   },

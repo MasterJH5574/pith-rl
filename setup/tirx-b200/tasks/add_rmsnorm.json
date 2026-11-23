@@ -8,8 +8,8 @@
   "sandbox": {"image": "gemm", "tirx_task": "add_rmsnorm", "docs": "ADD_RMSNORM.md"},
   "cpu_gate": {
     "seconds": 600,
-    "reference_seconds": null,
-    "reference_evidence": null,
+    "reference_seconds": 23.0,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/registry-controls/workspace/cpu-gate-budget/3612866.16-add_rmsnorm",
     "checks": ["synccheck", "racecheck"],
     "numsim": "add_rmsnorm_reference.numsim_case (unit_offset_weight), assessed by add_rmsnorm_reference.assess"
   },
