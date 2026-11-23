@@ -3,6 +3,8 @@
 # Pins come from release.json: the CUDA devel image (its toolkit is copied in), the Ubuntu base
 # squashfs, the apt snapshot and the Python versions. Parameters:
 #   TIRX_HARNESS_COMMIT  full tirx-harness commit to build (default: release.json harness_commit)
+#   TIRX_HARNESS_FORK    repository to fetch that commit from when mlc-ai/tirx-harness lacks it
+#                        (default: release.json harness_fork)
 #   TIRX_IMAGE_STORE     directory for the CUDA source image, harness clone, enroot data and the
 #                        result (default workspace/runtime/tirx-enroot; use node-local /tmp)
 #   TIRX_BASE_FRESH=1    discard a previous build container in the store and start from Ubuntu
@@ -22,6 +24,7 @@ ubuntu_sha256=$(pin "d['ubuntu']['sha256']")
 apt_snapshot=$(pin "d['ubuntu']['apt_snapshot']")
 harness_commit=${TIRX_HARNESS_COMMIT:-$(pin "d['harness_commit']")}
 [[ $harness_commit =~ ^[0-9a-f]{40}$ ]] || { echo 'Set TIRX_HARNESS_COMMIT to a full tirx-harness commit' >&2; exit 1; }
+harness_fork=${TIRX_HARNESS_FORK:-$(pin "d.get('harness_fork')")}
 store=${TIRX_IMAGE_STORE:-$REPO/workspace/runtime/tirx-enroot}
 cuda_tag=cuda${cuda_version//./}
 export ENROOT_DATA_PATH="$store/enroot-data"
@@ -57,9 +60,20 @@ harness="$store/tirx-harness"
 if [[ ! -d "$harness/.git" ]]; then
   git clone --filter=blob:none https://github.com/mlc-ai/tirx-harness.git "$harness"
 fi
+has_commit() { git -C "$harness" cat-file -e "$harness_commit^{commit}" 2>/dev/null; }
 git -C "$harness" fetch --tags origin
-git -C "$harness" cat-file -e "$harness_commit^{commit}" 2>/dev/null || git -C "$harness" fetch origin "$harness_commit"
-git -C "$harness" checkout --detach "$harness_commit"
+has_commit || git -C "$harness" fetch origin "$harness_commit" 2>/dev/null || true
+if ! has_commit && [[ -n $harness_fork ]]; then
+  # A pinned commit not yet upstream (the rebased NumSim patch) comes from release.json's fork with
+  # the blobs it adds; the ones it shares stay lazily fetched from origin. The SHA is checked below.
+  git -C "$harness" remote get-url fork >/dev/null 2>&1 || git -C "$harness" remote add fork "$harness_fork"
+  git -C "$harness" remote set-url fork "$harness_fork"
+  git -C "$harness" config remote.fork.promisor true
+  git -C "$harness" fetch fork "$harness_commit"
+fi
+has_commit || { echo "tirx-harness $harness_commit is on neither origin nor ${harness_fork:-a fork}" >&2; exit 1; }
+git -C "$harness" checkout --force --detach "$harness_commit"
+git -C "$harness" clean -ffdx
 [[ $(git -C "$harness" rev-parse HEAD) == "$harness_commit" ]]
 
 # Read-only copy of the pinned Ubuntu squashfs, verified.

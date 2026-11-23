@@ -41,11 +41,19 @@ if [[ ! -e /opt/harness-installed ]] || ! cmp -s /opt/harness-commit.txt <(git -
   mkdir -p /opt/wheels
   cp -a /harness-source /opt/harness-source
   git config --global --add safe.directory /opt/harness-source
+  # Build only from the pinned commit's tracked files: no prebuilt frontend or Cargo target can ride
+  # along (setup.py compiles tools/frontend-rs with cargo in a fresh directory).
+  if [[ -n $(git -C /opt/harness-source status --porcelain --ignored) ]]; then
+    echo 'The harness checkout has local or untracked files' >&2; exit 1
+  fi
   SETUPTOOLS_SCM_PRETEND_VERSION=0.1.3 uv build --wheel --out-dir /opt/wheels /opt/harness-source
   uv pip install --python /opt/venv/bin/python --reinstall-package tirx-harness --no-deps /opt/wheels/tirx_harness-*.whl
   git -C /opt/harness-source rev-parse HEAD > /opt/harness-commit.txt
   touch /opt/harness-installed
 fi
+# The frontend's identity string did not change with the NumSim CTA-shapes patch, so check that the
+# installed one is the wheel's and behaves as the patched source (accepts a 10x10 CTA).
+python /input/rl/check_numsim_frontend.py /opt/wheels/tirx_harness-*.whl
 mkdir -p /opt/tirx-docs /workspace
 chmod 1777 /workspace
 tirx-harness skills install --dest /opt/tirx-docs --no-fetch --force
