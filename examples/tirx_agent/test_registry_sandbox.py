@@ -273,3 +273,96 @@ class ImageRegistryTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FakeFlashInfer:
+    """FlashInfer's quantize API on CPU tensors, answering with the oracle's own exact result."""
+    __version__ = 'fake'
+
+    def __init__(self, swap_nibbles=False):
+        self.swap_nibbles = swap_nibbles
+
+    @staticmethod
+    def _inputs(x):
+        import ml_dtypes
+        return np.ascontiguousarray(x.view(__import__('torch').int16).numpy()).view(ml_dtypes.bfloat16)
+
+    def mxfp8_quantize(self, x, is_sf_swizzled_layout=True):
+        import torch
+        import mxfp8_reference as oracle
+        q = oracle.pack(*oracle.reference({'X': self._inputs(x)})['as_is'])
+        return (torch.from_numpy(q[:oracle.T * oracle.D].reshape(oracle.T, oracle.D)),
+                torch.from_numpy(q[oracle.T * oracle.D:].copy()))
+
+    def fp4_quantize(self, x, g, sf_vec_size=16, sf_use_ue8m0=False, is_sf_swizzled_layout=True):
+        import torch
+        import nvfp4_reference as oracle
+        exact = oracle.reference({'X': self._inputs(x), 'G': g.numpy()})['as_is']
+        q = oracle.pack(exact['codes'], exact['scales'])
+        data = q[:oracle.DATA]
+        if self.swap_nibbles:
+            data = ((data & 0x0F) << 4) | (data >> 4)
+        return (torch.from_numpy(data.astype(np.uint8).reshape(oracle.T, oracle.D // 2)),
+                torch.from_numpy(q[oracle.DATA:].reshape(oracle.T, oracle.SCALES).copy()))
+
+
+class ClusterScriptTests(unittest.TestCase):
+    """The judge-side FlashInfer cross-check and the calibration entry, without a GPU or judge."""
+
+    def setUp(self):
+        sys.path.insert(0, str(BASE))
+        self.addCleanup(sys.path.remove, str(BASE))
+        self.crosscheck = load(BASE / 'quant_crosscheck.py', 'quant_crosscheck_under_test')
+        self.files = {}
+        for task in ('mxfp8_quantize', 'nvfp4_quantize'):
+            for name in task_registry.get_task(task).trusted_files:
+                self.files[name] = (BASE / name).read_text()
+
+    def test_crosscheck_packs_flashinfer_output_into_the_task_buffer(self):
+        with mock.patch.object(self.crosscheck, 'TASKS', {'nvfp4_quantize': self.crosscheck.TASKS['nvfp4_quantize']}):
+            result = self.crosscheck.crosscheck(self.files, seeds=(0,), device='cpu', flashinfer=FakeFlashInfer())
+        rows = result['tasks']['nvfp4_quantize']['cases']
+        self.assertTrue(result['passed'], rows)
+        self.assertTrue(all(r['exact'] and r['differing_bytes'] == 0 for r in rows))
+        with mock.patch.object(self.crosscheck, 'TASKS', {'nvfp4_quantize': self.crosscheck.TASKS['nvfp4_quantize']}):
+            swapped = self.crosscheck.crosscheck(self.files, seeds=(0,), device='cpu',
+                                                 flashinfer=FakeFlashInfer(swap_nibbles=True))
+        self.assertFalse(swapped['passed'])
+        self.assertTrue(any(r.get('ok_with_swapped_nibbles') for r in swapped['tasks']['nvfp4_quantize']['cases']))
+
+    def test_crosscheck_mxfp8_and_api_errors_are_reported(self):
+        with mock.patch.object(self.crosscheck, 'TASKS', {'mxfp8_quantize': self.crosscheck.TASKS['mxfp8_quantize']}):
+            result = self.crosscheck.crosscheck(self.files, seeds=(0,), device='cpu', flashinfer=FakeFlashInfer())
+            self.assertTrue(result['passed'], result)
+            broken = types.SimpleNamespace(__version__='x', mxfp8_quantize=lambda x, **kw: (x, x))
+            failed = self.crosscheck.crosscheck(self.files, seeds=(0,), device='cpu', flashinfer=broken)
+        self.assertFalse(failed['passed'])
+        self.assertIn('expected', failed['tasks']['mxfp8_quantize']['cases'][0]['error'])
+
+    def test_calibration_entry_and_report_checks(self):
+        calibrate = load(BASE / 'rl/calibrate_registry_task.py', 'calibrate_registry_task_under_test')
+        task_id, worker, reference, files = trusted_files('silu_and_mul')
+        from .performance_reward import HARNESS_CALIBRATION
+        good = {'correct': True, 'eligible': True, 'numerically_correct': True, 'task_id': task_id,
+                'timer_id': HARNESS_CALIBRATION['timer_id'], 'reference_sha256': calibrate.digest(files[reference]),
+                'trusted_source_hashes': {**HARNESS_CALIBRATION['timing_sha256'], worker: calibrate.digest(files[worker])},
+                'timing_backends': ['cupti'] * 6, 'latency_ms': 0.02, 'baseline_ms': 0.05}
+        self.assertIsNone(calibrate.check_report(good, task_id, files, worker, reference))
+        for change in ({'correct': False}, {'timer_id': 'other'}, {'reference_sha256': 'x'},
+                       {'trusted_source_hashes': {**good['trusted_source_hashes'], 'gpu_timing.py': 'x'}}):
+            with self.subTest(change=change):
+                self.assertIsNotNone(calibrate.check_report({**good, **change}, task_id, files, worker, reference))
+        reports = [{**good, 'latency_ms': t, 'baseline_ms': 2 * t} for t in (0.03, 0.01, 0.02)]
+        control = calibrate.entry(reports, worker, files, reference, 'control')
+        self.assertEqual((control['reference_ms'], control['worker']), (0.02, 'silu_and_mul_worker.py'))
+        self.assertEqual(calibrate.entry(reports, worker, files, reference, 'baseline')['reference_ms'], 0.04)
+        with self.assertRaises(RuntimeError):
+            calibrate.entry([*reports[:2], {**good, 'timing_backends': ['cuda_event']}], worker, files, reference, 'control')
+
+    def test_crosscheck_program_uploads_the_module_and_oracles(self):
+        driver = load(BASE / 'rl/crosscheck_quant_oracles.py', 'crosscheck_quant_oracles_under_test')
+        files = driver.oracle_files()
+        self.assertEqual(set(files), {'task_worker.py', 'oracle_common.py', 'quant_formats.py',
+                                      'mxfp8_reference.py', 'nvfp4_reference.py'})
+        instructions = json.dumps(driver.program(files).instructions)
+        self.assertIn('crosscheck', instructions)
