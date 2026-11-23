@@ -7,9 +7,9 @@
   "prompt": "silu-and-mul.txt",
   "sandbox": {"image": "gemm", "tirx_task": "silu_and_mul", "docs": "SILU_AND_MUL.md"},
   "cpu_gate": {
-    "seconds": 600,
-    "reference_seconds": null,
-    "reference_evidence": null,
+    "seconds": 649,
+    "reference_seconds": 162.2,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/registry-controls-v2/workspace/cpu-gate-budget/3612866.1275-silu_and_mul",
     "checks": ["synccheck", "racecheck"],
     "numsim": "silu_mul_reference.numsim_case (distinct_halves), assessed by silu_mul_reference.assess"
   },

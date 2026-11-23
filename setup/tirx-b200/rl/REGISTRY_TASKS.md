@@ -10,7 +10,9 @@ launch overhead, so silu_and_mul, add_rmsnorm and mxfp8_quantize moved to larger
 (1536×8192, 1536×4096, 2048×4096), chosen so the judge's per-request oracle work stays near
 25 s of its 90 s CPU budget. They are `cpu_only` again until the v2 IDs are calibrated; the v1
 entries stay in harness-calibration.json as history. NVFP4 keeps 512×4096 (its oracle is
-already about that cost there).
+already about that cost there). Their v2 warm gate times (3612866.1275/.1279/.1283, with the
+specifications mounted) are 162.2, 51.1 and 74.4 s, so silu_and_mul's budget is 649 s and the
+others stay at 600 s.
 
 ## 1. Task specifications and promotion (CPU)
 
