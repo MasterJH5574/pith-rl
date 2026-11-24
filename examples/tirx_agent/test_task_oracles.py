@@ -169,6 +169,7 @@ def mutate(oracle, change):
 
 class SiluAndMulTests(OracleContract, unittest.TestCase):
     TASK = 'silu_and_mul'
+    ACTIVE = True
 
     def kernel(self, function):
         D = self.oracle.D
@@ -225,6 +226,7 @@ class SiluAndMulTests(OracleContract, unittest.TestCase):
 
 class AddRmsnormTests(OracleContract, unittest.TestCase):
     TASK = 'add_rmsnorm'
+    ACTIVE = True
 
     def kernel(self, update):
         """A stand-in kernel computing new (x, residual) rows from float32 x, residual and w."""
@@ -458,6 +460,7 @@ def mxfp8_numpy(x, *, scale_rule='rceil', rounding='rne', ftz=False):
 
 class Mxfp8Tests(OracleContract, unittest.TestCase):
     TASK = 'mxfp8_quantize'
+    ACTIVE = True
 
     def single_block(self, values):
         x = np.zeros((self.oracle.T, self.oracle.D), dtype='float32')
@@ -544,6 +547,7 @@ def nvfp4_numpy(x, g, *, approximate=False, nibbles='low_first', scale_format='e
 
 class Nvfp4Tests(OracleContract, unittest.TestCase):
     TASK = 'nvfp4_quantize'
+    ACTIVE = True
 
     def test_reference_ties_codes_and_packing(self):
         o = self.oracle

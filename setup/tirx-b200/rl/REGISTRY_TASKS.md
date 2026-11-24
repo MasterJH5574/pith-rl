@@ -12,7 +12,8 @@ launch overhead, so silu_and_mul, add_rmsnorm and mxfp8_quantize moved to larger
 entries stay in harness-calibration.json as history. NVFP4 keeps 512×4096 (its oracle is
 already about that cost there). Their v2 warm gate times (3612866.1275/.1279/.1283, with the
 specifications mounted) are 162.2, 51.1 and 74.4 s, so silu_and_mul's budget is 649 s and the
-others stay at 600 s.
+others stay at 600 s. Step 4 (3612866.1860) passed with the relaxed NVFP4 oracle, and step 5
+(3612866.1884/.1912/.1933/.1956, control median) calibrated all four; all four are active.
 
 ## 1. Task specifications and promotion (CPU)
 

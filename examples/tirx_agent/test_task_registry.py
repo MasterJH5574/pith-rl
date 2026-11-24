@@ -238,7 +238,8 @@ class RegistryRefusalTests(unittest.TestCase):
     def test_every_task_file_is_indexed_and_task_ids_are_unique(self):
         index = json.loads((task_registry.REGISTRY / 'index.json').read_text())
         self.assertEqual(list(task_registry.tasks()), index['tasks'])
-        self.assertEqual(list(task_registry.tasks('active')), list(LEGACY))
+        self.assertEqual(list(task_registry.tasks('active')),
+                         [*LEGACY, 'silu_and_mul', 'add_rmsnorm', 'mxfp8_quantize', 'nvfp4_quantize'])
         ids = [s.task_id for t in task_registry.tasks().values() for s in t.shapes.values()]
         self.assertEqual(len(ids), len(set(ids)))
         for task in task_registry.tasks().values():

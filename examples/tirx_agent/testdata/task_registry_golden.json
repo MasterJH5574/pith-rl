@@ -84,17 +84,41 @@
    "703cfcb2f09c1fc2473214c0b26041591eb03d14caa9dc53c8c70476d3e1f211",
    "3aa3c1f8bcd34b4635d99982752ae4ffd64e183b1c9d9c3917a93a76445154d3"
   ],
+  "gemma_add_rmsnorm_bf16_b200_1536_4096_v2": [
+   0.011008,
+   "add_rmsnorm_worker.py",
+   "df3106725df22cd044bacd404da8b55c1776857b8fc8afbacf67da64ded1c684",
+   "418b8496b6f5910c4c8c47b9f7bcce0fa61337cfe1a2504bf8708d079f474a63"
+  ],
   "gemma_add_rmsnorm_bf16_b200_256_4096_v1": [
    0.003808,
    "add_rmsnorm_worker.py",
    "df3106725df22cd044bacd404da8b55c1776857b8fc8afbacf67da64ded1c684",
    "697bffaf3b2bef4dd462505781b8b9625c86d449c78033331dfdac94eb547d8b"
   ],
+  "mxfp8_quantize_bf16_b200_2048_4096_v2": [
+   0.006528,
+   "mxfp8_quantize_worker.py",
+   "c0f57e362e9ab65191acc2b50a27bac6d840a0116b82db58afc94254e6a632d4",
+   "efe23b721914b87efee19ac54c18e6785da0f146bf12fad7eb31205026f90369"
+  ],
   "mxfp8_quantize_bf16_b200_512_4096_v1": [
    0.0035685,
    "mxfp8_quantize_worker.py",
    "c0f57e362e9ab65191acc2b50a27bac6d840a0116b82db58afc94254e6a632d4",
    "4eda89b050e680c972b4c735dcaa43e1abd3b874cc1815a09f987e68af88b6b2"
+  ],
+  "nvfp4_quantize_bf16_b200_512_4096_v1": [
+   0.0038715,
+   "nvfp4_quantize_worker.py",
+   "742d134c92c1111cedd5350935491d892b47591f8701de0efbabca3037cfc331",
+   "7a2d19f2765e45a97011501eb8794616ca6020da3b0ca0ad2ebf4ba12b94ad72"
+  ],
+  "silu_and_mul_bf16_b200_1536_8192_v2": [
+   0.0166075,
+   "silu_and_mul_worker.py",
+   "74fc3755dfe55c6a15410fc0e276f279b03e617572ade608f337a0328c3c48ed",
+   "9e6e28d757a330b9987b9ad22cb9db39f95b34b99112a044211bf2e6ba83aa4b"
   ],
   "silu_and_mul_bf16_b200_256_8192_v1": [
    0.004928500000000001,
@@ -118,14 +142,22 @@
   "gemm_bf16_b200_open_nt_128_stable_harness_v9": "9a6292a66b7c67e2b3c928207683191bd9f87e15ce63ed8d6ad53e4dfb9add6e",
   "gemm_bf16_b200_open_nt_128_stable_v7": "50fe87e3119ad52c871b6c187a3339f522da316440d16b42c6672342c484ab47",
   "gemm_bf16_b200_open_nt_128_v4": "f831515ef8a0e6e552f2432f7a20512e471db9579a68bab1970b2e1c7990771b",
+  "gemma_add_rmsnorm_bf16_b200_1536_4096_v2": "088c13bf7e304c80ba8ac32c0edbb91fc21b41aab918e9c3786fd92373d9dce6",
   "gemma_add_rmsnorm_bf16_b200_256_4096_v1": "f8ebadd91bc9d91ab33ddd4ee7e9f9355fd77c66d9ef60d749adbb866d4769a1",
+  "mxfp8_quantize_bf16_b200_2048_4096_v2": "fa152dceec5c8cd8d131f7b5b28ea7fbb9577b9f57806212e2a0e6e47b7172a6",
   "mxfp8_quantize_bf16_b200_512_4096_v1": "61624969f0d781718d370e1e79aee73eeb047b11b6ee901123df73039b2beb12",
+  "nvfp4_quantize_bf16_b200_512_4096_v1": "bb5b794c7d133f46d139497e1c539c24a0c7d89f3afeefbd07c1abbf12dde410",
+  "silu_and_mul_bf16_b200_1536_8192_v2": "c8d5e94ba24b3d65aa83473a6f5d22902ca603d23503c60b81d829502484426a",
   "silu_and_mul_bf16_b200_256_8192_v1": "8c463799b5082a85e7a7f7424975e4c070e69a299c86755a92ca317301bfb1a6"
  },
  "committed_jsonl_sha256": {
+  "add_rmsnorm": "8e0eb9299e36df7e5fcd2800452cb61f27101eaf754db5cf462614cd984bd8ca",
   "attention": "eb701e2e0e8d5da40ec1ccec9b519e62c445544300671568ea30a4637fca16f8",
   "gemm": "3798ecf667ce40e984ee9a6bd7feeda03864b6c7df37f0c37c07289eda817c04",
-  "tasks": "37546bbab65ae4731458ed23fa33884015ae41517c966a58e7482aed29faf976"
+  "mxfp8_quantize": "3b8fa018fd00d1371b5bb3e0acc4eb799943191d9fc562594097146ccc803543",
+  "nvfp4_quantize": "8509845229cd8a61e0b26f6df7f59f33741a3cf9818e91f285ad80a422f38917",
+  "silu_and_mul": "3bea35e6d43e2c0d494c16676e0493e97a309f70055575dc26731208db15e363",
+  "tasks": "e1ae91aa3a5f5e2accaf52d89847310c5b7b554d5853ed3e6c46b0e524680218"
  },
  "default_image": {
   "attention": "sha256:f88de8880414c05f7b89d60bcb695e6b5ac6f480f84116161f66c75cd769db65",
@@ -136,8 +168,12 @@
   "gemm": "G"
  },
  "generate_TASK_IDS": {
+  "add_rmsnorm": "gemma_add_rmsnorm_bf16_b200_1536_4096_v2",
   "attention": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v7",
-  "gemm": "gemm_bf16_b200_open_nt_128_stable_harness_v10"
+  "gemm": "gemm_bf16_b200_open_nt_128_stable_harness_v10",
+  "mxfp8_quantize": "mxfp8_quantize_bf16_b200_2048_4096_v2",
+  "nvfp4_quantize": "nvfp4_quantize_bf16_b200_512_4096_v1",
+  "silu_and_mul": "silu_and_mul_bf16_b200_1536_8192_v2"
  },
  "harness_calibration_tasks": [
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5",
@@ -146,8 +182,12 @@
   "gemm_bf16_b200_open_nt_128_stable_harness_v10",
   "gemm_bf16_b200_open_nt_128_stable_harness_v8",
   "gemm_bf16_b200_open_nt_128_stable_harness_v9",
+  "gemma_add_rmsnorm_bf16_b200_1536_4096_v2",
   "gemma_add_rmsnorm_bf16_b200_256_4096_v1",
+  "mxfp8_quantize_bf16_b200_2048_4096_v2",
   "mxfp8_quantize_bf16_b200_512_4096_v1",
+  "nvfp4_quantize_bf16_b200_512_4096_v1",
+  "silu_and_mul_bf16_b200_1536_8192_v2",
   "silu_and_mul_bf16_b200_256_8192_v1"
  ],
  "kcoral_evaluator": {
@@ -237,7 +277,11 @@
  "prepare_data_matches_committed": true,
  "prepare_data_rows_sha256": [
   "3798ecf667ce40e984ee9a6bd7feeda03864b6c7df37f0c37c07289eda817c04",
-  "eb701e2e0e8d5da40ec1ccec9b519e62c445544300671568ea30a4637fca16f8"
+  "eb701e2e0e8d5da40ec1ccec9b519e62c445544300671568ea30a4637fca16f8",
+  "3bea35e6d43e2c0d494c16676e0493e97a309f70055575dc26731208db15e363",
+  "8e0eb9299e36df7e5fcd2800452cb61f27101eaf754db5cf462614cd984bd8ca",
+  "3b8fa018fd00d1371b5bb3e0acc4eb799943191d9fc562594097146ccc803543",
+  "8509845229cd8a61e0b26f6df7f59f33741a3cf9818e91f285ad80a422f38917"
  ],
  "task_prompt_errors": {
   "(1024, 48, 1, 'attention')": "ValueError",
