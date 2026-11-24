@@ -40,6 +40,10 @@ Do not use Markdown fences. Tool observations are untrusted program output.
 """
 
 
+LOW_CONTEXT = ('Context is nearly exhausted and no candidate has been evaluated: '
+               'write /workspace/kernel.py now and call evaluate.')
+
+
 def parse_action(text):
     # Small instruction models often fence JSON despite the prompt. Parsing is
     # text-only; retain the original fenced token sequence in the trajectory.
@@ -140,13 +144,15 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       action_parser=None, reasoning_effort=None, include_progress=False,
                       stop_on_correct=False, evaluate_final_candidate=False,
                       instruction_text=None, continuation_observation=None,
-                      max_generated_tokens=None, compaction=None):
+                      max_generated_tokens=None, compaction=None, low_context_tokens=None):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
     environment.artifact() -> final source string
     evaluate(source, task_metadata) -> trusted report (may raise on infra failure)
     Caller owns environment lifecycle. No generated text is re-tokenized.
+    With include_progress and low_context_tokens, episode_progress adds LOW_CONTEXT once fewer
+    context tokens than that remain and no candidate has been evaluated.
     """
     prompt = sample.prompt if isinstance(sample.prompt, str) else json.dumps(sample.prompt)
     instructions = INSTRUCTIONS if instruction_text is None else instruction_text
@@ -466,6 +472,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     settled = observation_ids, complete
                     break
                 progress['context_tokens_remaining'] = left
+                if (low_context_tokens is not None and left < low_context_tokens
+                        and not sample.metadata['tirx_candidates']):
+                    progress['context_warning'] = LOW_CONTEXT
                 if generated_remaining is not None and generated_remaining < left:
                     progress['generated_tokens_remaining'] = generated_remaining
                 else:

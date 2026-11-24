@@ -198,7 +198,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
     phase_options = dict(max_context=context, max_observation_tokens=4096,
         format_observation=observation_formatter(tokenizer, True), tools=TOOLS,
         enable_thinking=True, include_progress=True, evaluate_final_candidate=True,
-        instruction_text=instructions, compaction=checkpoint)
+        instruction_text=instructions, compaction=checkpoint,
+        low_context_tokens=config['low_context_tokens'])
     try:
         async with make_environment(image, task=task, runtime=execution_runtime,
                                      log_dir=directory / 'commands', memory='16g',
