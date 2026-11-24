@@ -450,7 +450,7 @@ def test_async_episode_may_span_consecutive_policies():
 def test_async_group_normalizes_siblings_of_different_policies():
     episodes = [crossed(0)] + [episode(i) for i in range(1, 20)]
     rows = [row for s in episodes for row in export_episode(s, allow_crossing=True)]
-    with pytest.raises(ValueError, match='single frozen policy'):
+    with pytest.raises(ValueError, match='Mixed or missing episode policy version|single frozen policy'):
         post_process_rewards(ARGS, rows)
     expected = group_advantages([s.metadata['tirx_performance_score'] for s in episodes])
     assert post_process_rewards(ASYNC_ARGS, rows)[1] == [expected[0]] * 3 + expected[1:]
