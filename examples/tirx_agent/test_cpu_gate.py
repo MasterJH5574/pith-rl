@@ -338,6 +338,13 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(report['correct'] and gates == 2)
         gpu.assert_awaited_once()
 
+    async def test_kill_before_the_wall_clock_budget_is_still_the_budget(self):
+        # The 2026-11-24 six-task step-1 silu candidate: RLIMIT_CPU counts every thread, so the
+        # checker was killed at 629 s of wall time on its 649 s budget (97%).
+        report, gates, gpu, _ = await self.evaluate(killed_gate(checks_seconds=582.), killed_gate(checks_seconds=582.))
+        self.assertEqual((report['failure_kind'], gates), ('cpu_check_budget_exceeded', 2))
+        gpu.assert_not_called()
+
     def test_budget_kill_needs_a_kill_signal_and_the_elapsed_budget(self):
         from .checked_evaluator import budget_kill
         marks = {'python_start': 0., 'python_done': 599.76, 'request_sent': 0., 'result_received': 600.06}
