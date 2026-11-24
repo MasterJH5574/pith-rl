@@ -1,6 +1,6 @@
 {
   "name": "silu_and_mul",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "SiLU-and-multiply: BF16 X [T, 2D] (gate, then up) to Y [T, D] = silu(gate) * up.",
   "entry": "silu_and_mul",
   "parameters": ["X", "Y"],

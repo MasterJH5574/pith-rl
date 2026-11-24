@@ -1,6 +1,6 @@
 {
   "name": "nvfp4_quantize",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "NVFP4 quantization: BF16 [T, D] and a float32 global scale to packed E2M1 codes and E4M3 per-16 scales in one uint8 buffer.",
   "entry": "nvfp4_quantize",
   "parameters": ["X", "G", "Q"],
