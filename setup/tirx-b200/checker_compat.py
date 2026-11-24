@@ -55,12 +55,21 @@ def normalize_for_checks(func):
     return normalized, {'native_rc0':True,'vectorized_loops_scalarized':len(loops),'gpu_ir_unchanged':True}
 
 
+# A literal loop nest is rolled for the checkers only when its unrolled form is this large, and
+# never beyond the upper bound (tests lower the threshold to check parity on small kernels).
+ROLL_MIN_ITERATIONS = 4096
+ROLL_MAX_ITERATIONS = 16384
+
+
 def checked_loop_form(path, source, original, *, entry, parameters):
     """Avoid enormous Rust checker functions from literal Python range loops.
 
     A compact traced loop is a proposal, not trusted evidence. Fully expand it
     with TVM; it must match the *unmodified original* PrimFunc structurally.
-    Integer constant folding on the expansion handles e.g. 2*k after unrolling.
+    Integer constant folding on the expansion handles e.g. 2*k after unrolling;
+    simplifying both sides alike also inlines let-bound launch values such as
+    thread_id. Module-level helper functions may be called from the loops: only
+    the entry's own loops are rolled, and the expansion must still match.
     No match => check the original as before. Never return this IR to GPU codegen.
     """
     import ast
@@ -71,8 +80,9 @@ def checked_loop_form(path, source, original, *, entry, parameters):
     from factory_contract import load_kernel
 
     tree = ast.parse(source)
-    functions = [n for n in tree.body if isinstance(n, ast.FunctionDef)]
-    if len(functions) != 1 or functions[0].name != entry:
+    functions = [n for n in tree.body
+                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == entry]
+    if len(functions) != 1 or not isinstance(functions[0], ast.FunctionDef):
         return original, 0
     fn = functions[0]
     if not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'txl.kernel' for d in fn.decorator_list):
@@ -93,11 +103,11 @@ def checked_loop_form(path, source, original, *, entry, parameters):
             loops += 1
             product *= it.args[0].value
             largest = max(largest, product)
-        if product > 16384 or isinstance(node, (ast.If, ast.IfExp, ast.With, ast.Break, ast.Continue, ast.While)):
+        if product > ROLL_MAX_ITERATIONS or isinstance(node, (ast.If, ast.IfExp, ast.With, ast.Break, ast.Continue, ast.While)):
             return False
         return all(inspect(child, product) for child in ast.iter_child_nodes(node))
 
-    if not inspect(fn, 1) or largest < 4096:
+    if not inspect(fn, 1) or largest < ROLL_MIN_ITERATIONS:
         return original, 0
 
     class Roll(ast.NodeTransformer):
@@ -109,12 +119,15 @@ def checked_loop_form(path, source, original, *, entry, parameters):
 
     with tempfile.TemporaryDirectory() as directory:
         candidate = Path(directory) / 'checker_loop_proposal.py'
-        candidate.write_text(ast.unparse(ast.fix_missing_locations(Roll().visit(tree))))
+        Roll().visit(fn)
+        candidate.write_text(ast.unparse(ast.fix_missing_locations(tree)))
         try:
             compact = load_kernel(candidate, entry=entry, parameters=parameters)
             expanded = tvm.tirx.transform.UnrollLoop()(tvm.IRModule({'main': compact}))
-            if structural_equal(original, expanded['main']) or structural_equal(
-                    original, tvm.tirx.transform.StmtSimplify()(expanded)['main']):
+            simplify = tvm.tirx.transform.StmtSimplify()
+            simplified = simplify(expanded)['main']
+            if (structural_equal(original, expanded['main']) or structural_equal(original, simplified)
+                    or structural_equal(simplify(tvm.IRModule({'main': original}))['main'], simplified)):
                 return compact, loops
         except Exception:
             # Optional optimization could not be proven; no verdict inferred.
