@@ -48,6 +48,27 @@ def observation_formatter(tokenizer, thinking):
     return lambda observation: prefix + json.dumps(observation) + suffix
 
 
+def assistant_turn_end(tokenizer, thinking):
+    """The text the chat template puts between an assistant tool call and the observation_formatter
+    prefix: on Qwen the <|im_end|> the model samples to end its turn. A turn cut at the per-turn
+    token cap never sampled it, so the controller inserts it before the observation."""
+    marker = 'OBSERVATION_SENTINEL_564957'
+    messages = [{'role': 'user', 'content': 'probe'},
+                {'role': 'assistant', 'content': '', 'tool_calls': [
+                    {'type': 'function', 'function': {'name': 'evaluate', 'arguments': {}}}]},
+                {'role': 'tool', 'content': marker}]
+    rendered = tokenizer.apply_chat_template(messages, tools=TOOLS, enable_thinking=thinking,
+                                             tokenize=False, add_generation_prompt=True)
+    start = rendered.rfind('<|im_start|>user\n')
+    call = rendered.rfind('</tool_call>', 0, start)
+    if start < 0 or call < 0:
+        raise ValueError('Unsupported native tool call template')
+    end = rendered[call + len('</tool_call>'):start]
+    if not end.endswith('\n') or not end[:-1] or '\n' in end[:-1]:
+        raise ValueError('Unexpected assistant message end: ' + repr(end))
+    return end[:-1]
+
+
 class HarmonyProtocol:
     """Preserve native sampled headers and address observations to their tool."""
     def __init__(self, tokenizer):
