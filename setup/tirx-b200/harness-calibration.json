@@ -188,6 +188,20 @@
         "cupti",
         "cupti"
       ]
+    },
+    "silu_and_mul_bf16_b200_768_8192_v3": {
+      "reference_ms": 0.009728500000000001,
+      "worker": "silu_and_mul_worker.py",
+      "worker_sha256": "74fc3755dfe55c6a15410fc0e276f279b03e617572ade608f337a0328c3c48ed",
+      "reference_sha256": "2744d35d5938af0a79d0641f08a18152f8cb163f5c1cf70d8999a2be83c30da4",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
   },
   "pending": {}
