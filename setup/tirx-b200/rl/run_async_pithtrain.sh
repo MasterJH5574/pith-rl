@@ -82,6 +82,7 @@ exec python setup/tirx-b200/rl/one_step_driver.py \
   "${async_args[@]}" \
   --custom-generate-function-path examples.tirx_agent.generate.generate \
   --custom-reward-post-process-path examples.tirx_agent.training.post_process_rewards \
+  --custom-rollout-log-function-path examples.tirx_agent.training.log_credit_metrics \
   --data-source-path examples.tirx_agent.one_step.BoundedGroupDataSource \
   --prompt-data "$prompt_data" --input-key prompt --metadata-key metadata \
   --num-rollout "$steps" --rollout-batch-size "$groups" --n-samples-per-prompt 20 --global-batch-size $((20 * groups)) \
