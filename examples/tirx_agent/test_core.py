@@ -376,6 +376,30 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         response = result.tokens[-result.response_length:]
         self.assertEqual([t for t, m in zip(response, result.loss_mask) if m], generated)
 
+    async def test_progress_reports_context_left_after_the_observation(self):
+        result, _, _, requests = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write kernel"}}',
+            '{"name":"run_command","arguments":{"command":"write again"}}',
+            '{"name":"submit","arguments":{}}',
+        ], include_progress=True, max_turns=5, max_context=3000, max_generated_tokens=100000)
+        for event, request in zip(result.metadata['tirx_events'], requests[1:]):
+            progress = event['observation']['episode_progress']
+            self.assertEqual(progress['context_tokens_remaining'], 3000 - len(request))
+            self.assertNotIn('generated_tokens_remaining', progress)  # Not the binding budget.
+        result, _, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write kernel"}}',
+        ], include_progress=True, max_turns=1, max_context=3000, max_generated_tokens=100)
+        progress = result.metadata['tirx_events'][0]['observation']['episode_progress']
+        self.assertEqual(progress['generated_tokens_remaining'], 100 - len(
+            '{"name":"run_command","arguments":{"command":"write kernel"}}'))
+
+    def test_optimization_notice_reports_context_left_after_itself(self):
+        from .generate import optimization_notice
+        length = lambda notice: len(json.dumps(notice))
+        notice = optimization_notice({'correct': True}, 20000, length)
+        self.assertEqual(notice['budget']['context_tokens_remaining'], 20000 - length(notice))
+        self.assertNotIn('additional_generated_tokens', json.dumps(notice))
+
     async def test_invalid_action_recovers(self):
         result, _, _, _ = await self.episode([
             "bad JSON",
