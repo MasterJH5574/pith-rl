@@ -325,6 +325,33 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([t for t, mask in zip(response, result.loss_mask) if mask], generated)
         self.assertEqual(result.metadata['tirx_token_costs']['generated_tokens'], len(generated))
 
+    async def test_turn_cap_ends_a_turn_without_running_it(self):
+        sample, env, tokenizer = Sample(), Environment(), Tokenizer()
+        texts = ['thinking ' * 20 + '{"name":"run_command","arguments":{"command":"never"}}',
+                 '{"name":"run_command","arguments":{"command":"write"}}',
+                 '{"name":"submit","arguments":{}}']
+        requests, generated = [], []
+        async def infer(ids, remaining):
+            requests.append((ids, remaining))
+            text = texts.pop(0)
+            tokens = tokenizer.encode(text)[:remaining]
+            generated.extend(tokens)
+            return {'meta_info': {'output_token_logprobs': [[-0.1, t, None] for t in tokens],
+                                  'finish_reason': {'type': 'length' if len(tokens) < len(text) else 'stop'}}}
+        async def evaluate(source, metadata):
+            return {'correct': True, 'baseline_ms': 2., 'latency_ms': 1.}
+        result = await run_episode(None, sample, tokenizer, infer, env, evaluate, max_context=10000,
+                                   max_turns=3, max_turn_tokens=64, turn_closer='<END>')
+        self.assertEqual(result.metadata['tirx_termination'], 'submitted')
+        self.assertEqual(env.commands, ['write'])
+        self.assertEqual(requests[0][1], 64)
+        self.assertTrue(result.metadata['tirx_events'][0]['turn_cut'])
+        observation = tokenizer.decode(requests[1][0][len(requests[0][0]) + 64:])
+        self.assertTrue(observation.startswith('<END>\n[tool observation]'))
+        self.assertIn('64-token generation limit', observation)
+        response = result.tokens[-result.response_length:]
+        self.assertEqual([t for t, m in zip(response, result.loss_mask) if m], generated)
+
     async def episode(self, actions, *, report=None, environment=None, **kwargs):
         sample, env, tokenizer = Sample(), environment or Environment(), Tokenizer()
         generated = []

@@ -144,7 +144,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       action_parser=None, reasoning_effort=None, include_progress=False,
                       stop_on_correct=False, evaluate_final_candidate=False,
                       instruction_text=None, continuation_observation=None,
-                      max_generated_tokens=None, compaction=None, low_context_tokens=None):
+                      max_generated_tokens=None, compaction=None, low_context_tokens=None,
+                      max_turn_tokens=None, turn_closer=''):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -153,6 +154,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     Caller owns environment lifecycle. No generated text is re-tokenized.
     With include_progress and low_context_tokens, episode_progress adds LOW_CONTEXT once fewer
     context tokens than that remain and no candidate has been evaluated.
+    max_turn_tokens ends a turn that samples that many tokens without finishing: nothing runs,
+    and the observation, prefixed with turn_closer (the template's end of an assistant message,
+    which the model did not sample), says so.
     """
     prompt = sample.prompt if isinstance(sample.prompt, str) else json.dumps(sample.prompt)
     instructions = INSTRUCTIONS if instruction_text is None else instruction_text
@@ -186,6 +190,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         raise ValueError("Need a positive turn budget and context space beyond the initial prompt.")
     if max_generated_tokens is not None and max_generated_tokens < 1:
         raise ValueError('Generated-token budget must be positive')
+    if max_turn_tokens is not None and max_turn_tokens < 1:
+        raise ValueError('Per-turn token cap must be positive')
     if continuation_observation is None:
         sample.tokens = list(rendered)
         sample.response = ""
@@ -340,9 +346,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
 
     for turn in range(max_turns):
         # A generation cap is a transport chunk, not a completed model turn.
-        # Continue the exact token prefix without inserting a tool observation.
+        # Continue the exact token prefix without inserting a tool observation,
+        # up to max_turn_tokens for the whole turn.
         turn_start = len(sample.tokens)
         turn_ids = []
+        cut = False
         while True:
             budget = max_context - len(sample.tokens)
             if budget <= 0:
@@ -352,6 +360,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 if generated_remaining <= 0:
                     return await finalize('generated_token_limit', sample.Status.TRUNCATED)
                 budget = min(budget, generated_remaining)
+            if max_turn_tokens is not None:
+                if len(turn_ids) >= max_turn_tokens:
+                    cut = True
+                    break
+                budget = min(budget, max_turn_tokens - len(turn_ids))
             output = await infer(list(sample.tokens), budget)
             meta = output["meta_info"]
             pairs = meta.get("output_token_logprobs")
@@ -376,10 +389,17 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         event = {"assistant_text": text, "response_end": sample.response_length, "costs": costs()}
         sample.metadata["tirx_events"].append(event)
         try:
+            if cut:
+                event['turn_cut'] = True
+                raise ValueError(f'The turn reached the {max_turn_tokens}-token generation limit '
+                                 'before a complete tool call; nothing was run.')
             name, parameters = (action_parser or parse_action)(text)
         except (ValueError, TypeError) as exc:
             hint = ("Use exactly one supplied native function: run_command(command), evaluate(), or submit(). Do not return a code listing or multiple calls."
                     if tools else "Return exactly one JSON action.")
+            if cut:
+                hint = 'Keep reasoning short: decide the next single step and call one tool.'
+
             observation = {"error": str(exc), "hint": hint}
         else:
             event['action'] = {'name': name, 'arguments': parameters}
@@ -423,9 +443,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             suffix = (format_observation(observation) if format_observation else
                       "\n[tool observation]\n" + json.dumps(observation) + "\n[next assistant JSON action]\n")
             observation_ids = tokenizer.encode(suffix, add_special_tokens=False)
+            closer = tokenizer.encode(turn_closer, add_special_tokens=False) if cut and turn_closer else []
             # The subprocess byte cap limits transport; this cap limits model context.
             if len(observation_ids) <= max_observation_tokens:
-                return observation_ids, True
+                return closer + observation_ids, True
             notice = "Observation truncated: narrow your search or read a smaller line range."
             if format_observation:
                 # Truncate content before wrapping it, preserving chat boundaries.
@@ -449,7 +470,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 if len(marker) >= max_observation_tokens:
                     raise ValueError("Observation cap too small for this tokenizer.")
                 observation_ids = observation_ids[:max_observation_tokens - len(marker)] + marker
-            return observation_ids, False
+            return closer + observation_ids, False
 
         settled = None
         if include_progress:

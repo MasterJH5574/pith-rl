@@ -97,7 +97,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     from slime.rollout.sglang_rollout import GenerateState
     from slime.utils.http_utils import post
     from .checked_evaluator import CheckedEvaluator
-    from .explore_b200 import observation_formatter
+    from .explore_b200 import assistant_turn_end, observation_formatter
     from .inference import TOOLS
     from .kcoral_evaluator import BUSY_RETRIES, RETRYABLE_JUDGE_ERRORS, EvaluationInfrastructureError, judge_wait_seconds
     from .async_steps import allows_policy_crossing
@@ -149,7 +149,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     async def infer(ids, remaining):
         nonlocal generation
         generation += 1
-        params = {**sampling_params, 'max_new_tokens':min(8192, remaining), 'top_k':-1}
+        params = {**sampling_params, 'max_new_tokens':min(config['turn_generation_tokens'], remaining), 'top_k':-1}
         headers = ({'X-SMG-Routing-Key':sample.session_id} if sample.session_id
                    and getattr(args, 'router_policy', None) == 'consistent_hashing' else None)
         request = {'input_ids':ids, 'sampling_params':params, 'return_logprob':True}
@@ -199,7 +199,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         format_observation=observation_formatter(tokenizer, True), tools=TOOLS,
         enable_thinking=True, include_progress=True, evaluate_final_candidate=True,
         instruction_text=instructions, compaction=checkpoint,
-        low_context_tokens=config['low_context_tokens'])
+        low_context_tokens=config['low_context_tokens'],
+        max_turn_tokens=config['turn_generation_tokens'], turn_closer=assistant_turn_end(tokenizer, True))
     try:
         async with make_environment(image, task=task, runtime=execution_runtime,
                                      log_dir=directory / 'commands', memory='16g',
