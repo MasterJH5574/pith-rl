@@ -2,10 +2,10 @@
 
 Adapted from the public FlashInfer port in tirx_kernels 0.1.3,
   tirx_kernels/ported/flashinfer/activation/act_and_mul.py (act='silu', dtype='bfloat16',
-  num_tokens=1536, d=8192):
+  num_tokens=768, d=8192):
 one CTA per token, d/8 = 1024 threads, one 16-byte vector of the gate and one of the up half per
 thread, bf16x2 packing of the result.
-Changes for the task contract (X [1536,16384] -> Y [1536,8192], entry silu_and_mul(X, Y)):
+Changes for the task contract (X [768,16384] -> Y [768,8192], entry silu_and_mul(X, Y)):
 - the shape is fixed, so the grid-stride while loop runs exactly once and is removed, as are the
   dead scalar remainder loop and the PDL griddepcontrol pair;
 - BF16 is widened by shifting its bits into the high half of an FP32 word (exact);
@@ -14,7 +14,7 @@ Changes for the task contract (X [1536,16384] -> Y [1536,8192], entry silu_and_m
 """
 import tirx_kernels.tirx_lite as txl
 
-ROWS = 1536
+ROWS = 768
 D = 8192
 VEC = 8
 NEG_LOG2E = -1.4426950408889634
