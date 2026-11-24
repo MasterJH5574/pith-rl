@@ -365,6 +365,10 @@ def _attach_rollout_manager(startup):
         restore_plan, reused = resume.restore_plan, resume.reused
         args = startup.args = resume.apply(args)
         logger.info("%s serving session %s", "Reusing" if reused else "Created", name)
+        from .serving import trainer_startup_overlaps_engines
+
+        if not reused and trainer_startup_overlaps_engines(args):
+            logger.info("Startup: the trainers start while the rollout engines initialize")
     num_rollout_per_epoch = None
     if args.num_rollout is None:
         num_rollout_per_epoch = ray.get(manager.get_num_rollout_per_epoch.remote())

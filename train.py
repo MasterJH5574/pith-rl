@@ -1,4 +1,5 @@
 import logging
+import time
 
 import ray
 
@@ -9,11 +10,22 @@ from slime.utils.arguments import parse_args
 from slime.utils.cleanup import Cleanup
 from slime.utils.misc import should_run_periodic_action
 
+logger = logging.getLogger(__name__)
+
 
 def train(args, pgs, rollout_manager, num_rollout_per_epoch, restore_plan):
     release_train = args.release_train
 
+    # On GPUs of their own (serving.trainer_startup_overlaps_engines) the trainers start while the
+    # rollout engines are still initializing; otherwise the engines were ready before this point.
+    start = time.monotonic()
+    logger.info("Startup: creating the training actors")
     actor_model, critic_model = create_training_models(args, pgs, rollout_manager)
+    logger.info("Startup: training actors ready in %.1fs", time.monotonic() - start)
+    # Join: the weight sync below connects to the engines.
+    start = time.monotonic()
+    ray.get(rollout_manager.wait_engines_ready.remote())
+    logger.info("Startup: rollout engines joined after %.1fs more", time.monotonic() - start)
 
     if args.offload_rollout and not release_train:
         ray.get(rollout_manager.onload_weights.remote())
