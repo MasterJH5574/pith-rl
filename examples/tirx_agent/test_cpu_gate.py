@@ -321,6 +321,23 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('cpu_check_timeouts', report)
         gpu.assert_not_called()
 
+    async def test_checker_crashing_twice_is_ungraded(self):
+        # The 2026-11-24 six-task step-1 candidate: NumSim aborted (exit 134) after 244 s.
+        from .performance_reward import failure_credit
+        from .training import EXCLUDABLE_FAILURES
+        report, gates, gpu, _ = await self.evaluate(killed_gate(exit_code=134, checks_seconds=244.),
+                                                    killed_gate(exit_code=134, checks_seconds=240.))
+        self.assertEqual((report['failure_kind'], report['exit_codes'], gates), ('cpu_check_crashed', [134, 134], 2))
+        self.assertIsNone(failure_credit(report))
+        self.assertIn(report['failure_kind'], EXCLUDABLE_FAILURES)
+        gpu.assert_not_called()
+
+    async def test_checker_crash_then_passing_reaches_the_gpu(self):
+        report, gates, gpu, _ = await self.evaluate(killed_gate(exit_code=139, checks_seconds=10.),
+                                                    killed_gate(clean=True))
+        self.assertTrue(report['correct'] and gates == 2)
+        gpu.assert_awaited_once()
+
     def test_budget_kill_needs_a_kill_signal_and_the_elapsed_budget(self):
         from .checked_evaluator import budget_kill
         marks = {'python_start': 0., 'python_done': 599.76, 'request_sent': 0., 'result_received': 600.06}
