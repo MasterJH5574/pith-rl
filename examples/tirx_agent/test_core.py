@@ -393,6 +393,18 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(progress['generated_tokens_remaining'], 100 - len(
             '{"name":"run_command","arguments":{"command":"write kernel"}}'))
 
+    async def test_low_context_nudge_until_a_candidate_is_evaluated(self):
+        actions = ['{"name":"run_command","arguments":{"command":"%s"}}' % ('x' * 400)] * 3 + [
+            '{"name":"evaluate","arguments":{}}', '{"name":"run_command","arguments":{"command":"y"}}']
+        result, _, _, requests = await self.episode(actions, include_progress=True, max_turns=5,
+            max_context=8000, low_context_tokens=4500, report={"correct": False})
+        progress = [e['observation']['episode_progress'] for e in result.metadata['tirx_events']]
+        warned = ['context_warning' in p for p in progress]
+        self.assertEqual(warned, [False, False, True, False, False])
+        self.assertLess(progress[2]["context_tokens_remaining"], 4500)
+        self.assertEqual(progress[2]["context_tokens_remaining"], 8000 - len(requests[3]))
+        self.assertIn('write /workspace/kernel.py now and call evaluate', bytes(requests[3]).decode())
+
     def test_optimization_notice_reports_context_left_after_itself(self):
         from .generate import optimization_notice
         length = lambda notice: len(json.dumps(notice))

@@ -6,5 +6,6 @@
   "acquisition_tokens": 65536,
   "optimization_turns": 64,
   "optimization_tokens": 32768,
-  "compaction": true
+  "compaction": true,
+  "low_context_tokens": 4096
 }
