@@ -7,9 +7,9 @@
   "prompt": "silu-and-mul.txt",
   "sandbox": {"image": "gemm", "tirx_task": "silu_and_mul", "docs": "SILU_AND_MUL.md"},
   "cpu_gate": {
-    "seconds": 649,
-    "reference_seconds": 162.2,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/registry-controls-v2/workspace/cpu-gate-budget/3612866.1275-silu_and_mul",
+    "seconds": 600,
+    "reference_seconds": 65.1,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/silu-v3/workspace/cpu-gate-budget/3612866.3547-silu_and_mul",
     "checks": ["synccheck", "racecheck"],
     "numsim": "silu_mul_reference.numsim_case (distinct_halves), assessed by silu_mul_reference.assess"
   },
@@ -19,10 +19,10 @@
     "tolerance": "abs(Y - float64 silu(a)*b) <= 2 BF16 ULP + 2^-126, subnormal inputs read as-is or as zero"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "silu_mul_reference.py"],
-  "default_shape": "t1536_d8192",
+  "default_shape": "t768_d8192",
   "shapes": {
-    "t1536_d8192": {
-      "task_id": "silu_and_mul_bf16_b200_1536_8192_v2",
+    "t768_d8192": {
+      "task_id": "silu_and_mul_bf16_b200_768_8192_v3",
       "prompt_fields": {},
       "worker": "silu_and_mul_worker.py",
       "reference": "silu_mul_reference.py",
