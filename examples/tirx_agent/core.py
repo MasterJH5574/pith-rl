@@ -44,6 +44,42 @@ LOW_CONTEXT = ('Context is nearly exhausted and no candidate has been evaluated:
                'write /workspace/kernel.py now and call evaluate.')
 
 
+# Evaluate-report fields that record provenance and infrastructure, not the candidate's result.
+# The stored report keeps them; the model's copy (model_report) leaves them out.
+PROVENANCE_FIELDS = frozenset({
+    'reference_sha256', 'sandbox_uid', 'service_request_id', 'service_instance_id', 'device_uuid',
+    'isolation', 'trusted_source_hashes', 'timing_backends', 'baseline_samples_ms',
+    'candidate_samples_ms', 'worker_cpu_seconds', 'worker_steps', 'worker_marks',
+    'service_lease_ms', 'worker_kill_retries', 'cpu_checks_reused_from', 'cpu_check_timeouts'})
+
+
+def model_report(report):
+    """The evaluate report as the model sees it: without provenance fields, with passed
+    correctness cases and clean CPU checks summarized. Failures keep all their detail."""
+    shown = {k: v for k, v in report.items() if k not in PROVENANCE_FIELDS}
+    cases = report.get('correctness_cases')
+    if report.get('numerically_correct') is True and isinstance(cases, list):
+        shown['correctness_cases'] = f'all {len(cases)} passed'
+    checks = report.get('cpu_checks')
+    if (isinstance(checks, dict) and checks and all(isinstance(c, dict) and
+            (c.get('report') or {}).get('verdict') == 'clean' for c in checks.values())):
+        shown['cpu_checks'] = {name: 'clean' for name in checks}
+    return shown
+
+
+def limit_lines(output, max_lines):
+    """Command output cut to max_lines: its head and its last lines, with a note on the rest."""
+    lines = output.splitlines(keepends=True)
+    if len(lines) <= max_lines:
+        return output
+    tail = min(20, max_lines // 4)
+    head = max_lines - tail
+    note = (f'[... output lines {head + 1}-{len(lines) - tail} of {len(lines)} not shown. Read a '
+            f'narrower range, for example sed -n \'{head + 1},{head + max_lines}p\' FILE, or search '
+            'with rg -n.]\n')
+    return ''.join(lines[:head]) + ('' if lines[head - 1].endswith('\n') else '\n') + note + ''.join(lines[len(lines) - tail:])
+
+
 def parse_action(text):
     # Small instruction models often fence JSON despite the prompt. Parsing is
     # text-only; retain the original fenced token sequence in the trajectory.
@@ -145,7 +181,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       stop_on_correct=False, evaluate_final_candidate=False,
                       instruction_text=None, continuation_observation=None,
                       max_generated_tokens=None, compaction=None, low_context_tokens=None,
-                      max_turn_tokens=None, turn_closer=''):
+                      max_turn_tokens=None, turn_closer='', concise_reports=False,
+                      max_output_lines=None):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -157,6 +194,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     max_turn_tokens ends a turn that samples that many tokens without finishing: nothing runs,
     and the observation, prefixed with turn_closer (the template's end of an assistant message,
     which the model did not sample), says so.
+    concise_reports shows the model model_report of each evaluation; max_output_lines limits the
+    command output it sees (limit_lines). Candidates and command logs keep the full records.
     """
     prompt = sample.prompt if isinstance(sample.prompt, str) else json.dumps(sample.prompt)
     instructions = INSTRUCTIONS if instruction_text is None else instruction_text
@@ -408,6 +447,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 return await finalize('model_finished_without_submit', sample.Status.COMPLETED)
             if name in ("evaluate", "submit"):
                 observation = await checkpoint()
+                if concise_reports and isinstance(observation.get('report'), dict):
+                    observation = {**observation, 'report': model_report(observation['report'])}
                 if stop_on_correct and best is not None:
                     event["observation"] = observation
                     return await finalize("first_correct", sample.Status.COMPLETED)
@@ -428,6 +469,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                                          "which cannot appear in a shell command. Nothing ran."}
             else:
                 observation = await environment.run(parameters["command"])
+                if max_output_lines is not None and isinstance(observation.get('output'), str):
+                    observation = {**observation, 'output': limit_lines(observation['output'], max_output_lines)}
                 try:
                     source = await environment.artifact()
                 except FileNotFoundError:
