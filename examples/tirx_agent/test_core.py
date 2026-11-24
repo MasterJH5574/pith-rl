@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 
 from .compaction import TRUNCATED, Checkpoint
-from .core import bounded_process, compute_reward, parse_action, run_episode
+from .core import bounded_process, compute_reward, limit_lines, model_report, parse_action, run_episode
 
 
 class Tokenizer:
@@ -351,6 +351,64 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('64-token generation limit', observation)
         response = result.tokens[-result.response_length:]
         self.assertEqual([t for t, m in zip(response, result.loss_mask) if m], generated)
+
+    def test_model_report_keeps_results_and_failure_detail(self):
+        cases = [{'case': 'random_0', 'max_abs_fp32_error': 0.1, 'max_tolerance': 0.2}] * 9
+        clean = {'synccheck': {'status': 'passed', 'report': {'verdict': 'clean', 'findings': []}},
+                 'racecheck': {'status': 'passed', 'report': {'verdict': 'clean', 'findings': []}}}
+        report = {'task_id': 't', 'sha256': 'abc', 'correct': True, 'eligible': True,
+                  'numerically_correct': True, 'failure_kind': None, 'baseline_ms': 0.04,
+                  'latency_ms': 0.0075, 'correctness_cases': cases, 'cpu_checks': clean,
+                  'trusted_source_hashes': {'kernel.py': 'abc'}, 'worker_marks': {'go': 1.},
+                  'service_request_id': 'r', 'candidate_samples_ms': [0.0075] * 3}
+        shown = model_report(report)
+        self.assertEqual(shown, {'task_id': 't', 'sha256': 'abc', 'correct': True, 'eligible': True,
+                                 'numerically_correct': True, 'failure_kind': None, 'baseline_ms': 0.04,
+                                 'latency_ms': 0.0075, 'correctness_cases': 'all 9 passed',
+                                 'cpu_checks': {'synccheck': 'clean', 'racecheck': 'clean'}})
+        self.assertIn('worker_marks', report)  # The stored report is unchanged.
+        racy = {**clean, 'racecheck': {'status': 'failed', 'report': {'verdict': 'race', 'findings': ['w/w']}}}
+        failed = {**report, 'correct': False, 'numerically_correct': False, 'cpu_checks': racy,
+                  'error': 'mismatch at (3, 4)', 'next_step': 'Inspect the epilogue.'}
+        shown = model_report(failed)
+        self.assertEqual(shown['correctness_cases'], cases)
+        self.assertEqual(shown['cpu_checks'], racy)
+        self.assertEqual((shown['error'], shown['next_step']), ('mismatch at (3, 4)', 'Inspect the epilogue.'))
+        for original in (report, failed):
+            self.assertEqual(compute_reward(model_report(original)), compute_reward(original))
+
+    def test_limit_lines_keeps_head_and_tail(self):
+        output = ''.join(f'line {n}\n' for n in range(1, 301))
+        shown = limit_lines(output, 120)
+        lines = shown.splitlines()
+        self.assertEqual(len(lines), 121)
+        self.assertEqual(lines[:100], [f'line {n}' for n in range(1, 101)])
+        self.assertEqual(lines[-20:], [f'line {n}' for n in range(281, 301)])
+        self.assertIn('output lines 101-280 of 300 not shown', lines[100])
+        self.assertIn("sed -n '101,220p'", lines[100])
+        self.assertEqual(limit_lines(output, 300), output)
+        self.assertEqual(limit_lines('a\nb\nc', 1).splitlines()[0], 'a')
+        self.assertEqual(len(limit_lines('a\nb\nc', 1).splitlines()), 2)
+
+    async def test_concise_observations_keep_full_records(self):
+        class LongEnvironment(Environment):
+            async def run(self, command):
+                await super().run(command)
+                return {'exit_code': 0, 'output': ''.join(f'{n}\n' for n in range(500))}
+        full = {'correct': True, 'eligible': True, 'numerically_correct': True, 'baseline_ms': 2.,
+                'latency_ms': 1., 'worker_marks': {'go': 1.}, 'correctness_cases': [{}, {}]}
+        result, env, _, requests = await self.episode([
+            '{"name":"run_command","arguments":{"command":"cat big"}}',
+            '{"name":"evaluate","arguments":{}}',
+            '{"name":"run_command","arguments":{"command":"cat big"}}',
+        ], environment=LongEnvironment(), report=full, max_turns=3, concise_reports=True,
+           max_output_lines=120)
+        seen = bytes(requests[2]).decode()
+        self.assertNotIn('worker_marks', seen)
+        self.assertIn('all 2 passed', seen)
+        self.assertIn('not shown', bytes(requests[1]).decode())
+        self.assertEqual(result.metadata['tirx_candidates'][0]['report'], full)
+        self.assertEqual(result.reward, 2)
 
     async def episode(self, actions, *, report=None, environment=None, **kwargs):
         sample, env, tokenizer = Sample(), environment or Environment(), Tokenizer()

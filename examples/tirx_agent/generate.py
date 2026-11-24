@@ -6,14 +6,13 @@ episode the CPU gate alone left ungraded (training.exclusion_causes) is excluded
 from training instead, and the run goes on.
 """
 import asyncio
-from copy import deepcopy
 import json
 import os
 from pathlib import Path
 import time
 
 from .compaction import Checkpoint
-from .core import run_episode
+from .core import model_report, run_episode
 from .environment import make_environment, sandbox_runtime
 from .task_registry import get_task, require_runnable, task_ids, task_prompt
 from .training import UngradedEpisode, excluded_episode, exclusion_causes, export_episode
@@ -200,7 +199,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         enable_thinking=True, include_progress=True, evaluate_final_candidate=True,
         instruction_text=instructions, compaction=checkpoint,
         low_context_tokens=config['low_context_tokens'],
-        max_turn_tokens=config['turn_generation_tokens'], turn_closer=assistant_turn_end(tokenizer, True))
+        max_turn_tokens=config['turn_generation_tokens'], turn_closer=assistant_turn_end(tokenizer, True),
+        concise_reports=True, max_output_lines=config['observation_lines'])
     try:
         async with make_environment(image, task=task, runtime=execution_runtime,
                                      log_dir=directory / 'commands', memory='16g',
@@ -217,9 +217,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 raise UngradedEpisode(f'Acquisition needs evaluator adjudication: {reason}; trace: {directory}')
             if sample.metadata['tirx_termination'] == 'first_correct':
                 await env.snapshot(directory / 'workspace-first.tar')
-                report = deepcopy(sample.metadata['tirx_report'])
-                for field in ('correctness_cases', 'trusted_source_hashes', 'cpu_checks', 'isolation'):
-                    report.pop(field, None)
+                report = model_report(sample.metadata['tirx_report'])
                 initial = optimization_notice(report, context - len(sample.tokens),
                     lambda notice: len(tokenizer.encode(phase_options['format_observation'](notice),
                                                         add_special_tokens=False)))
