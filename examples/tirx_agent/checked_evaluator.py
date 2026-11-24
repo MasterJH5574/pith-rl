@@ -51,9 +51,11 @@ def split_gate_timing(stderr):
 # budget (enroot_entry.py, soft = hard), so the kernel kills the checker with SIGKILL (SIGXCPU if
 # the soft signal lands first); the gate's shell reports 128 + the signal and prints "Killed".
 BUDGET_KILL_EXITS = {128 + 9, 128 + 24, -9, -24}
-# A kill counts as the budget only when the checks ran for (nearly) the whole budget: the same
-# signal earlier means something else killed them (e.g. the memory limit) and stays an execution error.
-BUDGET_KILL_FRACTION = .98
+# A kill counts as the budget only when the checks ran for most of the budget: the same signal
+# earlier means something else killed them (e.g. the memory limit) and stays an execution error.
+# RLIMIT_CPU counts every thread's CPU time, so a multithreaded checker reaches it before the wall
+# clock does (the 2026-11-24 silu candidate was killed at 629 s of wall time on a 649 s budget).
+BUDGET_KILL_FRACTION = .9
 
 
 # The shell's 128 + SIGABRT / SIGSEGV: the checker process crashed (not a budget kill).
