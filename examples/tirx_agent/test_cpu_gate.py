@@ -293,11 +293,15 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                 timing = json.loads((Path(directory) / 'preflight-001.timing.json').read_text())
             return report, made.call_count, evaluator.gpu, timing
 
-    async def test_killed_twice_at_the_budget_is_a_demonstrated_overrun(self):
+    async def test_killed_twice_at_the_budget_is_an_ungraded_overrun(self):
+        # The step-9 candidate: the overrun is the checker's cost, so it is not graded (-1 before).
         from .performance_reward import failure_credit
+        from .training import EXCLUDABLE_FAILURES
         report, gates, gpu, timing = await self.evaluate(killed_gate(), killed_gate())
         self.assertEqual((report['failure_kind'], gates), ('cpu_check_budget_exceeded', 2))
-        self.assertEqual(failure_credit(report), -1.)
+        self.assertIsNone(failure_credit(report))
+        self.assertIn(report['failure_kind'], EXCLUDABLE_FAILURES)
+        self.assertIn('device loop', report['next_step'])
         kills = [t['budget_kill'] for t in report['cpu_check_timeouts']]
         self.assertEqual([(k['exit_code'], k['elapsed_seconds'], k['elapsed_from']) for k in kills],
                          [(137, 599.76, 'python_start')] * 2)
