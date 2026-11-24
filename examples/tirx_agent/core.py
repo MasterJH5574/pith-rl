@@ -357,9 +357,12 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         sample.response = tokenizer.decode(sample.tokens[-sample.response_length:]) if sample.response_length else ""
         return sample
 
-    if compaction and compaction.available and continuation_observation is not None:
+    if (compaction and compaction.available and continuation_observation is not None
+            and (not compaction.attempted or len(sample.tokens) >= compaction.fraction * max_context)):
         # The archived first-correct sample stopped immediately after evaluate.
         # Its matching tool result/objective has just been appended above.
+        # The optimization phase starts from a summary unless acquisition already compacted
+        # and the window is below the trigger: the episode's last compaction is kept for later.
         # Locate the turns of the current context; an earlier compaction started it after
         # prior_generated tokens, and its prefix is everything before the response.
         segment = len(sample.metadata.get('tirx_closed_segments', []))
