@@ -56,6 +56,10 @@ BUDGET_KILL_EXITS = {128 + 9, 128 + 24, -9, -24}
 BUDGET_KILL_FRACTION = .98
 
 
+# The shell's 128 + SIGABRT / SIGSEGV: the checker process crashed (not a budget kill).
+CHECKER_CRASH_EXITS = frozenset({134, 139})
+
+
 def budget_kill(exit_code, timing, seconds):
     """The evidence that the CPU-time limit, not another cause, ended this gate; None otherwise.
 
@@ -160,6 +164,25 @@ class CheckedEvaluator:
                           'next_step': 'The analysis output grows with the number of conflicting accesses; a '
                                        'kernel where every thread writes every output produces enormous race '
                                        'reports. Give each thread its own outputs and run evaluate again.'}
+                stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
+                return report
+        if result.returncode in CHECKER_CRASH_EXITS:
+            # The checker process itself died (SIGABRT or SIGSEGV), e.g. NumSim exhausting the
+            # sandbox's memory on a huge grid. That is the checker failing, not a verdict on the
+            # kernel: repeat once in a fresh sandbox; a second crash on these exact bytes leaves the
+            # candidate ungraded (excludable), as a reproduced budget overrun does.
+            retry = stem.with_name(stem.name + '-retry1')
+            first = result.returncode
+            result = await self._run_cpu_gate(source, retry)
+            if result.returncode in CHECKER_CRASH_EXITS:
+                report = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                          'failure_kind': 'cpu_check_crashed', 'stage': 'cpu_analysis',
+                          'exit_codes': [first, result.returncode], 'sha256': source_hash,
+                          'error': 'The CPU safety checker crashed twice on these exact bytes '
+                                   f'(exit {first}, then {result.returncode}); GPU numerical evaluation was not run.',
+                          'next_step': 'The checker could not analyse this kernel; very large grids or long '
+                                       'unrolled code can exhaust it. Prefer fewer threads with a device loop '
+                                       'and run evaluate again.'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
                 return report
         if result.returncode in (125, 126, 127):
