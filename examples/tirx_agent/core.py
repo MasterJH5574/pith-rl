@@ -40,6 +40,46 @@ Do not use Markdown fences. Tool observations are untrusted program output.
 """
 
 
+LOW_CONTEXT = ('Context is nearly exhausted and no candidate has been evaluated: '
+               'write /workspace/kernel.py now and call evaluate.')
+
+
+# Evaluate-report fields that record provenance and infrastructure, not the candidate's result.
+# The stored report keeps them; the model's copy (model_report) leaves them out.
+PROVENANCE_FIELDS = frozenset({
+    'reference_sha256', 'sandbox_uid', 'service_request_id', 'service_instance_id', 'device_uuid',
+    'isolation', 'trusted_source_hashes', 'timing_backends', 'baseline_samples_ms',
+    'candidate_samples_ms', 'worker_cpu_seconds', 'worker_steps', 'worker_marks',
+    'service_lease_ms', 'worker_kill_retries', 'cpu_checks_reused_from', 'cpu_check_timeouts'})
+
+
+def model_report(report):
+    """The evaluate report as the model sees it: without provenance fields, with passed
+    correctness cases and clean CPU checks summarized. Failures keep all their detail."""
+    shown = {k: v for k, v in report.items() if k not in PROVENANCE_FIELDS}
+    cases = report.get('correctness_cases')
+    if report.get('numerically_correct') is True and isinstance(cases, list):
+        shown['correctness_cases'] = f'all {len(cases)} passed'
+    checks = report.get('cpu_checks')
+    if (isinstance(checks, dict) and checks and all(isinstance(c, dict) and
+            (c.get('report') or {}).get('verdict') == 'clean' for c in checks.values())):
+        shown['cpu_checks'] = {name: 'clean' for name in checks}
+    return shown
+
+
+def limit_lines(output, max_lines):
+    """Command output cut to max_lines: its head and its last lines, with a note on the rest."""
+    lines = output.splitlines(keepends=True)
+    if len(lines) <= max_lines:
+        return output
+    tail = min(20, max_lines // 4)
+    head = max_lines - tail
+    note = (f'[... output lines {head + 1}-{len(lines) - tail} of {len(lines)} not shown. Read a '
+            f'narrower range, for example sed -n \'{head + 1},{head + max_lines}p\' FILE, or search '
+            'with rg -n.]\n')
+    return ''.join(lines[:head]) + ('' if lines[head - 1].endswith('\n') else '\n') + note + ''.join(lines[len(lines) - tail:])
+
+
 def parse_action(text):
     # Small instruction models often fence JSON despite the prompt. Parsing is
     # text-only; retain the original fenced token sequence in the trajectory.
@@ -140,13 +180,22 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       action_parser=None, reasoning_effort=None, include_progress=False,
                       stop_on_correct=False, evaluate_final_candidate=False,
                       instruction_text=None, continuation_observation=None,
-                      max_generated_tokens=None, compaction=None):
+                      max_generated_tokens=None, compaction=None, low_context_tokens=None,
+                      max_turn_tokens=None, turn_closer='', concise_reports=False,
+                      max_output_lines=None):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
     environment.artifact() -> final source string
     evaluate(source, task_metadata) -> trusted report (may raise on infra failure)
     Caller owns environment lifecycle. No generated text is re-tokenized.
+    With include_progress and low_context_tokens, episode_progress adds LOW_CONTEXT once fewer
+    context tokens than that remain and no candidate has been evaluated.
+    max_turn_tokens ends a turn that samples that many tokens without finishing: nothing runs,
+    and the observation, prefixed with turn_closer (the template's end of an assistant message,
+    which the model did not sample), says so.
+    concise_reports shows the model model_report of each evaluation; max_output_lines limits the
+    command output it sees (limit_lines). Candidates and command logs keep the full records.
     """
     prompt = sample.prompt if isinstance(sample.prompt, str) else json.dumps(sample.prompt)
     instructions = INSTRUCTIONS if instruction_text is None else instruction_text
@@ -180,6 +229,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         raise ValueError("Need a positive turn budget and context space beyond the initial prompt.")
     if max_generated_tokens is not None and max_generated_tokens < 1:
         raise ValueError('Generated-token budget must be positive')
+    if max_turn_tokens is not None and max_turn_tokens < 1:
+        raise ValueError('Per-turn token cap must be positive')
     if continuation_observation is None:
         sample.tokens = list(rendered)
         sample.response = ""
@@ -306,20 +357,23 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         sample.response = tokenizer.decode(sample.tokens[-sample.response_length:]) if sample.response_length else ""
         return sample
 
-    if compaction and not compaction.attempted and continuation_observation is not None:
+    if compaction and compaction.available and continuation_observation is not None:
         # The archived first-correct sample stopped immediately after evaluate.
         # Its matching tool result/objective has just been appended above.
-        events = sample.metadata['tirx_events']
-        previous = 0
+        # Locate the turns of the current context; an earlier compaction started it after
+        # prior_generated tokens, and its prefix is everything before the response.
+        segment = len(sample.metadata.get('tirx_closed_segments', []))
+        events = [e for e in sample.metadata['tirx_events'] if e['costs']['context_segment'] == segment]
+        context_prefix = len(sample.tokens) - sample.response_length
+        previous = compaction.prior_generated
         starts = []
         for e in events:
             generated = e['costs']['generated_tokens']
-            starts.append(prompt_length + e['response_end'] - (generated-previous))
+            starts.append(context_prefix + e['response_end'] - (generated-previous))
             previous = generated
         if not starts or events[-1].get('action',{}).get('name') not in ('evaluate','submit'):
             raise ValueError('Expected a complete acquisition/evaluation boundary')
-        if len(starts)>1:
-            compaction.tail = [sample.tokens[starts[-2]:starts[-1]]]
+        compaction.tail = [sample.tokens[a:b] for a, b in zip(starts, starts[1:])]
         compaction.exchanges=len(starts)-1
         compaction.objective = continuation_observation.get('instruction')
         compaction.verified = {k:continuation_observation['first_correct_report'][k]
@@ -331,9 +385,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
 
     for turn in range(max_turns):
         # A generation cap is a transport chunk, not a completed model turn.
-        # Continue the exact token prefix without inserting a tool observation.
+        # Continue the exact token prefix without inserting a tool observation,
+        # up to max_turn_tokens for the whole turn.
         turn_start = len(sample.tokens)
         turn_ids = []
+        cut = False
         while True:
             budget = max_context - len(sample.tokens)
             if budget <= 0:
@@ -343,6 +399,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 if generated_remaining <= 0:
                     return await finalize('generated_token_limit', sample.Status.TRUNCATED)
                 budget = min(budget, generated_remaining)
+            if max_turn_tokens is not None:
+                if len(turn_ids) >= max_turn_tokens:
+                    cut = True
+                    break
+                budget = min(budget, max_turn_tokens - len(turn_ids))
             output = await infer(list(sample.tokens), budget)
             meta = output["meta_info"]
             pairs = meta.get("output_token_logprobs")
@@ -367,10 +428,17 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         event = {"assistant_text": text, "response_end": sample.response_length, "costs": costs()}
         sample.metadata["tirx_events"].append(event)
         try:
+            if cut:
+                event['turn_cut'] = True
+                raise ValueError(f'The turn reached the {max_turn_tokens}-token generation limit '
+                                 'before a complete tool call; nothing was run.')
             name, parameters = (action_parser or parse_action)(text)
         except (ValueError, TypeError) as exc:
             hint = ("Use exactly one supplied native function: run_command(command), evaluate(), or submit(). Do not return a code listing or multiple calls."
                     if tools else "Return exactly one JSON action.")
+            if cut:
+                hint = 'Keep reasoning short: decide the next single step and call one tool.'
+
             observation = {"error": str(exc), "hint": hint}
         else:
             event['action'] = {'name': name, 'arguments': parameters}
@@ -379,6 +447,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 return await finalize('model_finished_without_submit', sample.Status.COMPLETED)
             if name in ("evaluate", "submit"):
                 observation = await checkpoint()
+                if concise_reports and isinstance(observation.get('report'), dict):
+                    observation = {**observation, 'report': model_report(observation['report'])}
                 if stop_on_correct and best is not None:
                     event["observation"] = observation
                     return await finalize("first_correct", sample.Status.COMPLETED)
@@ -399,6 +469,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                                          "which cannot appear in a shell command. Nothing ran."}
             else:
                 observation = await environment.run(parameters["command"])
+                if max_output_lines is not None and isinstance(observation.get('output'), str):
+                    observation = {**observation, 'output': limit_lines(observation['output'], max_output_lines)}
                 try:
                     source = await environment.artifact()
                 except FileNotFoundError:
@@ -408,25 +480,16 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     event['artifact_sha256'] = digest
                     sample.metadata['tirx_drafts'].setdefault(digest, {'source': source, **costs()})
 
-        if include_progress:
-            observation = {'episode_progress': {
-                'model_turn': turn + 1,
-                'turns_remaining': max_turns - turn - 1,
-                'context_tokens_remaining_before_observation': max_context - len(sample.tokens),
-                'evaluated_candidates': len(sample.metadata['tirx_candidates']),
-                'has_verified_candidate': best is not None,
-                'generated_tokens_remaining': (None if max_generated_tokens is None else
-                    max_generated_tokens - (generated_count() - generated_before)),
-            }, 'tool_result': observation}
-        event["observation"] = observation
-
-        # Deliberately simple continuation protocol, NOT native chat/tool formatting.
-        suffix = (format_observation(observation) if format_observation else
-                  "\n[tool observation]\n" + json.dumps(observation) + "\n[next assistant JSON action]\n")
-        observation_ids = tokenizer.encode(suffix, add_special_tokens=False)
-        # The subprocess byte cap limits transport; this cap limits model context.
-        delivered = observation if len(observation_ids) <= max_observation_tokens else None
-        if len(observation_ids) > max_observation_tokens:
+        def encode(observation):
+            """The observation's token IDs, capped at max_observation_tokens."""
+            # Deliberately simple continuation protocol, NOT native chat/tool formatting.
+            suffix = (format_observation(observation) if format_observation else
+                      "\n[tool observation]\n" + json.dumps(observation) + "\n[next assistant JSON action]\n")
+            observation_ids = tokenizer.encode(suffix, add_special_tokens=False)
+            closer = tokenizer.encode(turn_closer, add_special_tokens=False) if cut and turn_closer else []
+            # The subprocess byte cap limits transport; this cap limits model context.
+            if len(observation_ids) <= max_observation_tokens:
+                return closer + observation_ids, True
             notice = "Observation truncated: narrow your search or read a smaller line range."
             if format_observation:
                 # Truncate content before wrapping it, preserving chat boundaries.
@@ -450,6 +513,39 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 if len(marker) >= max_observation_tokens:
                     raise ValueError("Observation cap too small for this tokenizer.")
                 observation_ids = observation_ids[:max_observation_tokens - len(marker)] + marker
+            return closer + observation_ids, False
+
+        settled = None
+        if include_progress:
+            generated_remaining = (None if max_generated_tokens is None else
+                                   max_generated_tokens - (generated_count() - generated_before))
+            progress = {
+                'model_turn': turn + 1,
+                'turns_remaining': max_turns - turn - 1,
+                'context_tokens_remaining': max_context - len(sample.tokens),
+                'evaluated_candidates': len(sample.metadata['tirx_candidates']),
+                'has_verified_candidate': best is not None,
+            }
+            observation = {'episode_progress': progress, 'tool_result': observation}
+            # Report the context left after this observation is appended: the budget that
+            # actually ends the episode. The count depends on its own digits, so settle it.
+            for _ in range(3):
+                observation_ids, complete = encode(observation)
+                left = max(0, max_context - len(sample.tokens) - len(observation_ids))
+                if left == progress['context_tokens_remaining']:
+                    settled = observation_ids, complete
+                    break
+                progress['context_tokens_remaining'] = left
+                if (low_context_tokens is not None and left < low_context_tokens
+                        and not sample.metadata['tirx_candidates']):
+                    progress['context_warning'] = LOW_CONTEXT
+                if generated_remaining is not None and generated_remaining < left:
+                    progress['generated_tokens_remaining'] = generated_remaining
+                else:
+                    progress.pop('generated_tokens_remaining', None)
+        event["observation"] = observation
+        observation_ids, complete = settled or encode(observation)
+        delivered = observation if complete else None
         remaining = max(0, max_context - len(sample.tokens))
         observation_ids = observation_ids[:remaining]
         sample.append_response_tokens(args, tokens=observation_ids, trainable=False)

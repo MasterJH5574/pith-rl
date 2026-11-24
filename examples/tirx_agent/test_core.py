@@ -6,7 +6,8 @@ import sys
 import unittest
 from types import SimpleNamespace
 
-from .core import bounded_process, compute_reward, parse_action, run_episode
+from .compaction import TRUNCATED, Checkpoint
+from .core import bounded_process, compute_reward, limit_lines, model_report, parse_action, run_episode
 
 
 class Tokenizer:
@@ -19,6 +20,22 @@ class Tokenizer:
 
     def apply_chat_template(self, messages, **_):
         return self.encode(json.dumps(messages))
+
+
+class QwenTokenizer(Tokenizer):
+    """One character per token with Qwen's chat headers, for compaction boundaries."""
+    def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=False, **_):
+        text = ''.join(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>\n" for m in messages)
+        text += '<|im_start|>assistant\n' if add_generation_prompt else ''
+        return self.encode(text) if tokenize else text
+
+
+def qwen_observation(observation):
+    return '\n<|im_start|>user\n<tool_response>' + json.dumps(observation) + '</tool_response><|im_end|>\n<|im_start|>assistant\n'
+
+
+def tool_call(name, **arguments):
+    return '<tool_call>' + json.dumps({'name': name, 'arguments': arguments}) + '</tool_call><|im_end|>'
 
 
 class Sample:
@@ -308,6 +325,91 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([t for t, mask in zip(response, result.loss_mask) if mask], generated)
         self.assertEqual(result.metadata['tirx_token_costs']['generated_tokens'], len(generated))
 
+    async def test_turn_cap_ends_a_turn_without_running_it(self):
+        sample, env, tokenizer = Sample(), Environment(), Tokenizer()
+        texts = ['thinking ' * 20 + '{"name":"run_command","arguments":{"command":"never"}}',
+                 '{"name":"run_command","arguments":{"command":"write"}}',
+                 '{"name":"submit","arguments":{}}']
+        requests, generated = [], []
+        async def infer(ids, remaining):
+            requests.append((ids, remaining))
+            text = texts.pop(0)
+            tokens = tokenizer.encode(text)[:remaining]
+            generated.extend(tokens)
+            return {'meta_info': {'output_token_logprobs': [[-0.1, t, None] for t in tokens],
+                                  'finish_reason': {'type': 'length' if len(tokens) < len(text) else 'stop'}}}
+        async def evaluate(source, metadata):
+            return {'correct': True, 'baseline_ms': 2., 'latency_ms': 1.}
+        result = await run_episode(None, sample, tokenizer, infer, env, evaluate, max_context=10000,
+                                   max_turns=3, max_turn_tokens=64, turn_closer='<END>')
+        self.assertEqual(result.metadata['tirx_termination'], 'submitted')
+        self.assertEqual(env.commands, ['write'])
+        self.assertEqual(requests[0][1], 64)
+        self.assertTrue(result.metadata['tirx_events'][0]['turn_cut'])
+        observation = tokenizer.decode(requests[1][0][len(requests[0][0]) + 64:])
+        self.assertTrue(observation.startswith('<END>\n[tool observation]'))
+        self.assertIn('64-token generation limit', observation)
+        response = result.tokens[-result.response_length:]
+        self.assertEqual([t for t, m in zip(response, result.loss_mask) if m], generated)
+
+    def test_model_report_keeps_results_and_failure_detail(self):
+        cases = [{'case': 'random_0', 'max_abs_fp32_error': 0.1, 'max_tolerance': 0.2}] * 9
+        clean = {'synccheck': {'status': 'passed', 'report': {'verdict': 'clean', 'findings': []}},
+                 'racecheck': {'status': 'passed', 'report': {'verdict': 'clean', 'findings': []}}}
+        report = {'task_id': 't', 'sha256': 'abc', 'correct': True, 'eligible': True,
+                  'numerically_correct': True, 'failure_kind': None, 'baseline_ms': 0.04,
+                  'latency_ms': 0.0075, 'correctness_cases': cases, 'cpu_checks': clean,
+                  'trusted_source_hashes': {'kernel.py': 'abc'}, 'worker_marks': {'go': 1.},
+                  'service_request_id': 'r', 'candidate_samples_ms': [0.0075] * 3}
+        shown = model_report(report)
+        self.assertEqual(shown, {'task_id': 't', 'sha256': 'abc', 'correct': True, 'eligible': True,
+                                 'numerically_correct': True, 'failure_kind': None, 'baseline_ms': 0.04,
+                                 'latency_ms': 0.0075, 'correctness_cases': 'all 9 passed',
+                                 'cpu_checks': {'synccheck': 'clean', 'racecheck': 'clean'}})
+        self.assertIn('worker_marks', report)  # The stored report is unchanged.
+        racy = {**clean, 'racecheck': {'status': 'failed', 'report': {'verdict': 'race', 'findings': ['w/w']}}}
+        failed = {**report, 'correct': False, 'numerically_correct': False, 'cpu_checks': racy,
+                  'error': 'mismatch at (3, 4)', 'next_step': 'Inspect the epilogue.'}
+        shown = model_report(failed)
+        self.assertEqual(shown['correctness_cases'], cases)
+        self.assertEqual(shown['cpu_checks'], racy)
+        self.assertEqual((shown['error'], shown['next_step']), ('mismatch at (3, 4)', 'Inspect the epilogue.'))
+        for original in (report, failed):
+            self.assertEqual(compute_reward(model_report(original)), compute_reward(original))
+
+    def test_limit_lines_keeps_head_and_tail(self):
+        output = ''.join(f'line {n}\n' for n in range(1, 301))
+        shown = limit_lines(output, 120)
+        lines = shown.splitlines()
+        self.assertEqual(len(lines), 121)
+        self.assertEqual(lines[:100], [f'line {n}' for n in range(1, 101)])
+        self.assertEqual(lines[-20:], [f'line {n}' for n in range(281, 301)])
+        self.assertIn('output lines 101-280 of 300 not shown', lines[100])
+        self.assertIn("sed -n '101,220p'", lines[100])
+        self.assertEqual(limit_lines(output, 300), output)
+        self.assertEqual(limit_lines('a\nb\nc', 1).splitlines()[0], 'a')
+        self.assertEqual(len(limit_lines('a\nb\nc', 1).splitlines()), 2)
+
+    async def test_concise_observations_keep_full_records(self):
+        class LongEnvironment(Environment):
+            async def run(self, command):
+                await super().run(command)
+                return {'exit_code': 0, 'output': ''.join(f'{n}\n' for n in range(500))}
+        full = {'correct': True, 'eligible': True, 'numerically_correct': True, 'baseline_ms': 2.,
+                'latency_ms': 1., 'worker_marks': {'go': 1.}, 'correctness_cases': [{}, {}]}
+        result, env, _, requests = await self.episode([
+            '{"name":"run_command","arguments":{"command":"cat big"}}',
+            '{"name":"evaluate","arguments":{}}',
+            '{"name":"run_command","arguments":{"command":"cat big"}}',
+        ], environment=LongEnvironment(), report=full, max_turns=3, concise_reports=True,
+           max_output_lines=120)
+        seen = bytes(requests[2]).decode()
+        self.assertNotIn('worker_marks', seen)
+        self.assertIn('all 2 passed', seen)
+        self.assertIn('not shown', bytes(requests[1]).decode())
+        self.assertEqual(result.metadata['tirx_candidates'][0]['report'], full)
+        self.assertEqual(result.reward, 2)
+
     async def episode(self, actions, *, report=None, environment=None, **kwargs):
         sample, env, tokenizer = Sample(), environment or Environment(), Tokenizer()
         generated = []
@@ -358,6 +460,42 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('episode_progress', bytes(requests[1]).decode())
         response = result.tokens[-result.response_length:]
         self.assertEqual([t for t, m in zip(response, result.loss_mask) if m], generated)
+
+    async def test_progress_reports_context_left_after_the_observation(self):
+        result, _, _, requests = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write kernel"}}',
+            '{"name":"run_command","arguments":{"command":"write again"}}',
+            '{"name":"submit","arguments":{}}',
+        ], include_progress=True, max_turns=5, max_context=3000, max_generated_tokens=100000)
+        for event, request in zip(result.metadata['tirx_events'], requests[1:]):
+            progress = event['observation']['episode_progress']
+            self.assertEqual(progress['context_tokens_remaining'], 3000 - len(request))
+            self.assertNotIn('generated_tokens_remaining', progress)  # Not the binding budget.
+        result, _, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write kernel"}}',
+        ], include_progress=True, max_turns=1, max_context=3000, max_generated_tokens=100)
+        progress = result.metadata['tirx_events'][0]['observation']['episode_progress']
+        self.assertEqual(progress['generated_tokens_remaining'], 100 - len(
+            '{"name":"run_command","arguments":{"command":"write kernel"}}'))
+
+    async def test_low_context_nudge_until_a_candidate_is_evaluated(self):
+        actions = ['{"name":"run_command","arguments":{"command":"%s"}}' % ('x' * 400)] * 3 + [
+            '{"name":"evaluate","arguments":{}}', '{"name":"run_command","arguments":{"command":"y"}}']
+        result, _, _, requests = await self.episode(actions, include_progress=True, max_turns=5,
+            max_context=8000, low_context_tokens=4500, report={"correct": False})
+        progress = [e['observation']['episode_progress'] for e in result.metadata['tirx_events']]
+        warned = ['context_warning' in p for p in progress]
+        self.assertEqual(warned, [False, False, True, False, False])
+        self.assertLess(progress[2]["context_tokens_remaining"], 4500)
+        self.assertEqual(progress[2]["context_tokens_remaining"], 8000 - len(requests[3]))
+        self.assertIn('write /workspace/kernel.py now and call evaluate', bytes(requests[3]).decode())
+
+    def test_optimization_notice_reports_context_left_after_itself(self):
+        from .generate import optimization_notice
+        length = lambda notice: len(json.dumps(notice))
+        notice = optimization_notice({'correct': True}, 20000, length)
+        self.assertEqual(notice['budget']['context_tokens_remaining'], 20000 - length(notice))
+        self.assertNotIn('additional_generated_tokens', json.dumps(notice))
 
     async def test_invalid_action_recovers(self):
         result, _, _, _ = await self.episode([
@@ -540,6 +678,115 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                 parse_action(text)
         with self.assertRaises(ValueError):
             compute_reward({"correct": True, "baseline_ms": 1, "latency_ms": 0})
+
+
+class CompactionTests(unittest.IsolatedAsyncioTestCase):
+    """Compaction on a Qwen-shaped template: segments keep every sampled token exactly."""
+    SUMMARY = 'Write a factual continuation checkpoint'
+
+    def setUp(self):
+        self.tokenizer = QwenTokenizer()
+        self.generated = []      # every sampled token, in sampling order
+        self.summaries = []      # (prefix, cap) of each summary request
+
+    def infer_from(self, actions, summaries):
+        async def infer(ids, remaining):
+            text = self.tokenizer.decode(ids)
+            if text.startswith('<|im_start|>system\n' + self.SUMMARY):
+                self.summaries.append((text, remaining))
+                body, reason = summaries.pop(0)
+                body = body[:remaining]
+            else:
+                body, reason = actions.pop(0), 'stop'
+            tokens = self.tokenizer.encode(body)[:remaining]
+            self.generated.extend(tokens)
+            return {'meta_info': {'output_token_logprobs': [[-0.5, t, None] for t in tokens],
+                                  'finish_reason': {'type': reason}, 'weight_version': '1'}}
+        return infer
+
+    async def run_phase(self, sample, actions, summaries, checkpoint, **kwargs):
+        async def evaluate(source, metadata):
+            return {'correct': True, 'eligible': True, 'baseline_ms': 2., 'latency_ms': 1.,
+                    'task_id': 'smoke', 'sha256': 'abc'}
+        options = dict(max_context=5000, max_observation_tokens=1024, format_observation=qwen_observation,
+                       tools=[{'type': 'function', 'function': {'name': 'run_command'}}],
+                       instruction_text='Use tools.', compaction=checkpoint, max_generated_tokens=100000)
+        return await run_episode(SimpleNamespace(), sample, self.tokenizer, self.infer_from(actions, summaries),
+                                 Environment(), evaluate, **{**options, **kwargs})
+
+    def assert_exact(self, sample):
+        contexts = sample.metadata.get('tirx_closed_segments', []) + [
+            {'tokens': sample.tokens, 'response_length': sample.response_length,
+             'loss_mask': sample.loss_mask, 'rollout_log_probs': sample.rollout_log_probs}]
+        trained = []
+        for context in contexts:
+            response = context['tokens'][len(context['tokens']) - context['response_length']:]
+            self.assertEqual(len(context['loss_mask']), context['response_length'])
+            trained += [t for t, m in zip(response, context['loss_mask']) if m]
+        self.assertEqual(trained, self.generated)
+        self.assertEqual(sample.metadata['tirx_token_costs']['generated_tokens'], len(self.generated))
+
+    def command(self, n):
+        return tool_call('run_command', command='step %d ' % n + 'x' * 300)
+
+    async def test_cut_summary_is_kept_and_compaction_runs_twice(self):
+        sample = Sample()
+        first = '1. Objective\n- write the kernel\n2. Next action\n- evaluate it and then some'
+        result = await self.run_phase(sample, [self.command(n) for n in range(12)],
+            [(first, 'length'), ('Second checkpoint.\n- carries the first note', 'stop')],
+            Checkpoint(.5, summary_tokens=60, tail_tokens=0), max_turns=12)
+        summaries = [s for s in result.metadata['tirx_closed_segments'] if s['kind'] == 'summary']
+        self.assertEqual(len(summaries), 2)
+        self.assertTrue(all(s['landed'] for s in summaries))
+        self.assertTrue(summaries[0]['truncated'])
+        self.assertEqual(summaries[0]['note'], first[:60].rsplit('\n', 1)[0] + '\n' + TRUNCATED)
+        self.assertEqual(self.summaries[0][1], 60)
+        # The second request sees the first note: it summarizes the resumed context.
+        self.assertIn(TRUNCATED, self.summaries[1][0])
+        self.assertIn('step 11', self.tokenizer.decode(result.tokens))
+        self.assert_exact(result)
+
+    async def test_summary_without_a_complete_line_is_not_used(self):
+        sample = Sample()
+        result = await self.run_phase(sample, [self.command(n) for n in range(6)],
+            [('x' * 100, 'length')], Checkpoint(.5, summary_tokens=60, max_compactions=1), max_turns=6)
+        summary = result.metadata['tirx_closed_segments'][1]
+        self.assertFalse(summary['landed'])
+        self.assert_exact(result)
+
+    async def test_resume_keeps_last_exchange_and_earlier_ones_within_tail_budget(self):
+        for budget, kept in ((0, 1), (1100, 2)):
+            with self.subTest(tail_tokens=budget):
+                self.setUp()
+                result = await self.run_phase(Sample(), [self.command(n) for n in range(5)],
+                    [('Checkpoint.', 'stop')], Checkpoint(.5, max_compactions=1, tail_tokens=budget), max_turns=5)
+                summary = result.metadata['tirx_closed_segments'][1]
+                self.assertEqual(summary['tail_exchanges'], kept)
+                self.assert_exact(result)
+
+    async def test_forced_optimization_compaction_after_acquisition_compaction(self):
+        sample = Sample()
+        checkpoint = Checkpoint(.5, tail_tokens=0)
+        actions = [self.command(n) for n in range(5)] + [tool_call('evaluate')]
+        await self.run_phase(sample, actions, [('Acquisition checkpoint.', 'stop')], checkpoint,
+                             max_turns=10, stop_on_correct=True)
+        self.assertEqual(sample.metadata['tirx_termination'], 'first_correct')
+        self.assertEqual(checkpoint.attempts, 1)
+        notice = {'phase': 'optimization', 'instruction': 'Optimize.',
+                  'first_correct_report': {'task_id': 'smoke', 'sha256': 'abc', 'latency_ms': 1.}}
+        result = await self.run_phase(sample, [self.command(9)], [('Optimization checkpoint.', 'stop')],
+                                      checkpoint, max_turns=1, continuation_observation=notice)
+        self.assertEqual(checkpoint.attempts, 2)
+        summaries = [s for s in result.metadata['tirx_closed_segments'] if s['kind'] == 'summary']
+        self.assertTrue(summaries[1]['landed'])
+        resumed = result.metadata['tirx_closed_segments'][-1]
+        # The resumed optimization context ends with the evaluate exchange and the notice.
+        prompt = self.tokenizer.decode(result.tokens[:len(result.tokens) - result.response_length])
+        self.assertIn('Optimization checkpoint.', prompt)
+        self.assertTrue(prompt.endswith(qwen_observation(notice)))
+        self.assertIn(tool_call('evaluate'), prompt)
+        self.assertNotIn('step 4', prompt)
+        self.assert_exact(result)
 
 
 if __name__ == "__main__":
