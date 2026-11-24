@@ -19,7 +19,8 @@ class UngradedEpisode(RuntimeError):
 # one of these is not graded: it does not count against an episode that verified another kernel,
 # and an episode without one is excluded. Other unknown outcomes (the GPU worker killed,
 # checker_execution, cpu_check_execution) and judge, sandbox or inference errors still stop the run.
-EXCLUDABLE_FAILURES = frozenset({'cpu_check_timeout', 'cpu_check_budget_exceeded', 'checker_unsupported'})
+EXCLUDABLE_FAILURES = frozenset({'cpu_check_timeout', 'cpu_check_budget_exceeded', 'cpu_check_crashed',
+                                 'checker_unsupported'})
 
 # A group trains when at most this many of its twenty siblings are excluded, and normalizes over
 # the graded ones. With more, the whole group is withheld: every sibling leaves the loss
