@@ -6,7 +6,74 @@ from .performance_reward import VERSION, group_advantages
 
 
 class UngradedEpisode(RuntimeError):
-    """Withhold the group instead of training on an unknown reward or resampling it."""
+    """An episode without a verified grade. It stops the run unless the CPU gate alone left it
+    ungraded (exclusion_causes); generate.py then excludes it from training (excluded_episode)."""
+
+
+# The CPU-gate outcomes that leave a candidate without a verdict on its own bytes: an analysis
+# that timed out (cpu_check_timeout, wall clock or the CPU-time limit at the budget:
+# checked_evaluator.budget_kill) or that NumSim could not complete (checker_unsupported, a
+# coverage gap or a kernel beyond its simulation bound). Two timeouts on the same bytes are
+# cpu_check_budget_exceeded, a graded failure (-1). Other unknown outcomes (the GPU worker killed,
+# checker_execution, cpu_check_execution) and judge, sandbox or inference errors still stop the run.
+EXCLUDABLE_FAILURES = frozenset({'cpu_check_timeout', 'checker_unsupported'})
+
+# A group trains when at most this many of its twenty siblings are excluded, and normalizes over
+# the graded ones. With more, the whole group is withheld: every sibling leaves the loss
+# (post_process_rewards). A step whose groups are all withheld skips its optimizer update
+# (one_step.guard_optimizer_step_pithtrain); the run goes on either way.
+MAX_UNGRADED_PER_GROUP = 2
+
+
+def exclusion_causes(sample):
+    """The candidates that left a training episode ungraded, when the CPU gate alone did (every
+    one has a failure kind in EXCLUDABLE_FAILURES); None otherwise, and the episode stops the run.
+
+    Only an episode without a verified kernel qualifies (no_incumbent_score's 'ungraded'). An
+    inference abort sets no score; a recheck of a verified winner that lost its verdict is a
+    GPU-side outcome, since the winner's CPU checks are cached. Neither is excluded."""
+    from .performance_reward import failure_credit
+
+    meta = sample.metadata
+    score = meta.get('tirx_performance_score') or {}
+    if (meta.get('tirx_termination') == 'inference_abort' or 'reward' not in score
+            or score['reward'] is not None or score.get('failure_kind') != 'ungraded'):
+        return None
+    unknown = [{'candidate_id': c.get('id'), 'sha256': c.get('sha256'),
+                'failure_kind': c['report'].get('failure_kind')}
+               for c in meta.get('tirx_candidates', []) if failure_credit(c['report']) is None]
+    if not unknown or any(c['failure_kind'] not in EXCLUDABLE_FAILURES for c in unknown):
+        return None
+    return unknown
+
+
+def excluded_episode(sample, reason, causes):
+    """slime's placeholder for a sample that takes no part in the loss (Sample.remove_sample, as
+    examples/coding_agent_rl does for an aborted instance): one masked token, reward 0, status FAILED.
+    FAILED, not ABORTED: the fully-async worker requeues a group with an ABORTED sample, which would
+    resample it. post_process_rewards leaves the episode out of its group's normalization; slime's
+    own GRPO path would not (--rollout-sample-filter-path: remove_sample does not affect it)."""
+    from slime.utils.types import Sample
+
+    episode_id = sample.rollout_id if sample.rollout_id is not None else sample.index
+    if episode_id is None or sample.group_index is None:
+        raise ValueError('Training requires explicit episode and sibling-group identities')
+    if not causes:
+        raise ValueError('An excluded episode needs the CPU-gate outcomes that left it ungraded')
+    record = {'reason': reason,
+              'failure_kind': (sample.metadata.get('tirx_performance_score') or {}).get('failure_kind'),
+              'failure_kinds': sorted({c['failure_kind'] for c in causes}), 'candidates': causes}
+    sample.metadata['tirx_excluded'] = record
+    placeholder = Sample(group_index=sample.group_index, index=sample.index, rollout_id=episode_id,
+                         prompt=sample.prompt, tokens=[0, 0], response_length=1, loss_mask=[0],
+                         rollout_log_probs=[0.], weight_versions=list(sample.weight_versions or []),
+                         reward=0., status=Sample.Status.FAILED, remove_sample=True, metadata={
+                             'task_id':sample.metadata.get('task_id'), 'tirx_episode_id':episode_id,
+                             'tirx_segment':0, 'tirx_context_kind':'excluded', 'tirx_excluded':record,
+                             'tirx_policy_versions':list(sample.metadata.get('tirx_policy_versions', [])),
+                             'tirx_trace_directory':sample.metadata.get('tirx_trace_directory')})
+    placeholder._validate_response_metadata_lengths()
+    return placeholder
 
 
 def export_episode(sample, allow_crossing=False):
@@ -63,7 +130,13 @@ def export_episode(sample, allow_crossing=False):
 
 
 def post_process_rewards(args, samples):
-    """Return raw rewards and one group-relative advantage per context segment."""
+    """Return raw rewards and one group-relative advantage per context segment.
+
+    Each group (sibling set, group_index) normalizes on its own, also when a step trains several.
+    An excluded episode (excluded_episode) gets advantage 0 and leaves its group's normalization,
+    which runs over the graded siblings. A group with more than MAX_UNGRADED_PER_GROUP excluded is
+    withheld: advantage 0 for all twenty, and each of its samples is marked remove_sample, so
+    slime's batch builder masks it out of the loss after this hook. The step's other groups train."""
     if args.n_samples_per_prompt != 20:
         raise ValueError('The pinned normalization recipe requires twenty sibling episodes')
     if args.normalize_advantages:
@@ -72,10 +145,19 @@ def post_process_rewards(args, samples):
     # Siblings of an asynchronous group may differ in the policies they ran under (a weight sync
     # paused them in place); slime's TIS/MIS correction in the loss accounts for each token's.
     crossing = allows_policy_crossing(args)
-    groups = {}
+    groups, excluded = {}, {}
     segments = set()
     for sample in samples:
         meta = sample.metadata
+        # A sibling of a group withheld by an earlier call (tirx_withheld) is graded, not excluded.
+        if (sample.remove_sample and 'tirx_withheld' not in meta) or 'tirx_excluded' in meta:
+            if not (sample.remove_sample and 'tirx_excluded' in meta and not any(sample.loss_mask)
+                    and sample.rollout_id == meta['tirx_episode_id']):
+                raise ValueError('An excluded episode must be a masked remove_sample placeholder')
+            if sample.rollout_id in excluded.setdefault(sample.group_index, set()):
+                raise ValueError('Duplicate excluded episode')
+            excluded[sample.group_index].add(sample.rollout_id)
+            continue
         key = (sample.group_index, sample.rollout_id)
         segment_key = (*key, meta['tirx_segment'])
         if segment_key in segments:
@@ -96,13 +178,29 @@ def post_process_rewards(args, samples):
         if sample.rollout_id in episodes and episodes[sample.rollout_id] != record:
             raise ValueError('Segments disagree on their episode score or policy')
         episodes[sample.rollout_id] = record
-    advantages = {}
-    for group_id, episodes in groups.items():
-        if len({v for _,v in episodes.values()}) != 1 and not crossing:
+    advantages, withheld = {}, set()
+    for group_id in sorted(groups.keys() | excluded.keys()):
+        episodes, dropped = groups.get(group_id, {}), excluded.get(group_id, set())
+        if dropped & episodes.keys():
+            raise ValueError('An episode is both graded and excluded')
+        if len(episodes) + len(dropped) != 20:
+            raise ValueError('Expected 20 siblings, graded or excluded')
+        if len({v for _,v in episodes.values()}) > 1 and not crossing:
             raise ValueError('The initial smoke group must use a single frozen policy')
+        advantages.update({(group_id,i):0. for i in dropped})
+        if len(dropped) > MAX_UNGRADED_PER_GROUP:
+            withheld.add(group_id)
+            advantages.update({(group_id,i):0. for i in episodes})
+            print(f'Group {group_id} withheld from training: {len(dropped)} excluded siblings, above '
+                  f'{MAX_UNGRADED_PER_GROUP}: {sorted(dropped)}', flush=True)
+            continue
         ids = list(episodes)
-        values = group_advantages([episodes[i][0] for i in ids])
+        values = group_advantages([episodes[i][0] for i in ids], excluded=len(dropped))
         if values is None:
             raise UngradedEpisode('Normalization withheld for an incomplete group')
         advantages.update({(group_id,i):value for i,value in zip(ids,values,strict=True)})
+    for sample in samples:
+        if sample.group_index in withheld and 'tirx_excluded' not in sample.metadata:
+            sample.metadata['tirx_withheld'] = f'{len(excluded[sample.group_index])} excluded siblings'
+            sample.remove_sample = True  # BatchBuilder.convert zeroes its loss mask after this hook
     return [s.reward for s in samples], [advantages[(s.group_index,s.rollout_id)] for s in samples]

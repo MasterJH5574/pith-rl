@@ -375,6 +375,19 @@ class StepResults(unittest.TestCase):
         self.assertEqual([(r['rollout_id'], r['status']) for r in results], [(1, 'passed')])
         self.assertEqual(async_step_results.summarize(self.run, 3, 1), [])
 
+    def test_step_result_records_excluded_episodes(self):
+        directory = self.run / 'steps' / 'rollout-0'
+        replay = json.loads((directory / 'fresh-replay-rank-0.json').read_text())
+        replay.update(episodes=[{'episode': 0}], excluded_episodes=[1])
+        write(directory / 'fresh-replay-rank-0.json', replay, 0)
+        excluded = {'reason': 'Acquisition needs evaluator adjudication: ungraded', 'failure_kind': 'ungraded',
+                    'failure_kinds': ['cpu_check_timeout']}
+        write(self.run / 'train' / 'group-0-episode-1' / 'excluded.json', excluded, 0)
+        result = async_step_results.step_result(self.run, 0, 2)
+        self.assertEqual((result['status'], result['episodes'], result['groups']), ('passed', 2, [0]))
+        self.assertEqual(result['excluded_episodes'], [{'episode': 1, 'group': 0, **excluded}])
+        self.assertEqual((result['excluded_count'], result['withheld_groups'], result['withheld']), (1, [], False))
+
 
 class TwoGroupStepResults(unittest.TestCase):
     """Two groups per step: step 0 trains groups 0 and 1, step 1 groups 2 and 3."""
@@ -426,6 +439,42 @@ class TwoGroupStepResults(unittest.TestCase):
         result = async_step_results.step_result(self.run, 3, 1, 2)
         self.assertEqual((result['max_staleness'], result['status']), (3, 'failed'))
         self.assertIn('above the bound 2', result['problems'][0])
+
+    def exclude(self, rollout_id, masked, excluded):
+        """The guard lists `masked` episodes; those in `excluded` carry an excluded.json."""
+        directory = self.run / 'steps' / f'rollout-{rollout_id}'
+        replay = json.loads((directory / 'fresh-replay-rank-0.json').read_text())
+        replay['episodes'] = [e for e in replay['episodes'] if e['episode'] not in masked]
+        replay['excluded_episodes'] = sorted(masked)
+        write(directory / 'fresh-replay-rank-0.json', replay, 0)
+        for group, episode in excluded:
+            write(self.run / 'train' / f'group-{group}-episode-{episode}' / 'excluded.json',
+                  {'reason': 'ungraded', 'failure_kind': 'ungraded', 'failure_kinds': ['checker_unsupported']}, 0)
+        return directory
+
+    def test_excluded_episode_in_each_group_in_flight(self):
+        self.exclude(0, {1, 21}, [(0, 1), (1, 21)])
+        result = async_step_results.summarize(self.run, 2, 1, 2)[0]
+        self.assertEqual((result['status'], result['groups'], result['episodes']), ('passed', [0, 1], 4))
+        self.assertEqual([(e['episode'], e['group']) for e in result['excluded_episodes']], [(1, 0), (21, 1)])
+        self.assertEqual((result['excluded_count'], result['withheld_groups']), (2, []))
+
+    def test_withheld_group_and_withheld_step(self):
+        # Rollout 0: group 0 withheld (episode 1 excluded, its sibling 0 masked with it); group 1 trains.
+        self.exclude(0, {0, 1}, [(0, 1)])
+        result = async_step_results.step_result(self.run, 0, 1, 2)
+        self.assertEqual((result['status'], result['groups'], result['withheld_groups']), ('passed', [0, 1], [0]))
+        self.assertEqual(result['excluded_count'], 1)
+        # Rollout 1: both groups withheld; the step passes with its update skipped on every rank.
+        directory = self.exclude(1, {40, 41, 60, 61}, [(2, 40), (3, 61)])
+        replay = json.loads((directory / 'fresh-replay-rank-0.json').read_text())
+        write(directory / 'fresh-replay-rank-0.json', {**replay, 'withheld': True}, 0)
+        result = async_step_results.step_result(self.run, 1, 1, 2)
+        self.assertEqual((result['status'], result['problems']), ('failed', ["optimizer ['completed'] on a step expected skipped"]))
+        write(directory / 'optimizer-completed-rank-0.json', {'status': 'skipped', 'grad_norm': 0.}, 0)
+        result = async_step_results.step_result(self.run, 1, 1, 2)
+        self.assertEqual((result['status'], result['withheld'], result['withheld_groups']), ('passed', True, [2, 3]))
+        self.assertEqual(result['optimizer']['skipped_ranks'], 1)
 
 
 if __name__ == '__main__':
