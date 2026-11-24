@@ -345,6 +345,26 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((report['failure_kind'], gates), ('cpu_check_budget_exceeded', 2))
         gpu.assert_not_called()
 
+    async def test_checker_out_of_memory_twice_is_ungraded(self):
+        # The 2026-11-24 six-task attention candidate: rustc building the generated program ran
+        # out of the sandbox's memory, and the gate reported checker_execution with exit 0.
+        def oom_gate():
+            gate = killed_gate(clean=True)
+            clean_request = gate.request
+
+            async def request(method, **kwargs):
+                checked = await clean_request(method, **kwargs)
+                checks = json.loads(checked['stdout'])
+                checks['synccheck'] = {**checks['synccheck'], 'report': {}, 'failure_kind': 'checker_execution',
+                                       'error': 'Generated Rust build failed: memory allocation of 92280 bytes failed'}
+                return {**checked, 'stdout': json.dumps(checks).encode()}
+            gate.request = request
+            return gate
+        report, gates, gpu, _ = await self.evaluate(oom_gate(), oom_gate())
+        self.assertEqual((report['failure_kind'], report['exit_codes'], gates),
+                         ('cpu_check_crashed', ['checker_out_of_memory'] * 2, 2))
+        gpu.assert_not_called()
+
     def test_budget_kill_needs_a_kill_signal_and_the_elapsed_budget(self):
         from .checked_evaluator import budget_kill
         marks = {'python_start': 0., 'python_done': 599.76, 'request_sent': 0., 'result_received': 600.06}

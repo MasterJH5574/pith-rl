@@ -88,6 +88,28 @@ def _out_of_memory(result):
     return 'MemoryError' in (result.stderr or '')[-2500:]
 
 
+# How the checker reports running out of the sandbox's memory inside a check: Rust's allocator
+# abort (e.g. rustc building the generated program) or Python's MemoryError.
+CHECKER_OOM = re.compile(r'memory allocation of \d+ bytes failed|MemoryError|Cannot allocate memory')
+
+
+def _checker_crash(result):
+    """The checker itself died on these bytes, or a check ran out of the sandbox's memory and
+    reported checker_execution; None otherwise."""
+    if result.returncode in CHECKER_CRASH_EXITS:
+        return result.returncode
+    if result.returncode:
+        return None
+    try:
+        checks = json.loads(result.stdout)
+    except ValueError:
+        return None
+    if any(isinstance(item, dict) and item.get('failure_kind') == 'checker_execution'
+           and CHECKER_OOM.search(str(item.get('error', ''))) for item in checks.values()):
+        return 'checker_out_of_memory'
+    return None
+
+
 class CheckedEvaluator:
     """Recheck immutable bytes in a separate CPU sandbox before the GPU worker."""
     def __init__(self, directory, image, url, *, size=None, task='gemm', execution_runtime=None):
@@ -168,20 +190,21 @@ class CheckedEvaluator:
                                        'reports. Give each thread its own outputs and run evaluate again.'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
                 return report
-        if result.returncode in CHECKER_CRASH_EXITS:
+        if first := _checker_crash(result):
             # The checker process itself died (SIGABRT or SIGSEGV), e.g. NumSim exhausting the
-            # sandbox's memory on a huge grid. That is the checker failing, not a verdict on the
-            # kernel: repeat once in a fresh sandbox; a second crash on these exact bytes leaves the
-            # candidate ungraded (excludable), as a reproduced budget overrun does.
+            # sandbox's memory on a huge grid, or a check ran out of that memory (e.g. rustc
+            # building the generated program of a long unrolled kernel). That is the checker
+            # failing, not a verdict on the kernel: repeat once in a fresh sandbox; a second crash
+            # on these exact bytes leaves the candidate ungraded (excludable), as a reproduced
+            # budget overrun does.
             retry = stem.with_name(stem.name + '-retry1')
-            first = result.returncode
             result = await self._run_cpu_gate(source, retry)
-            if result.returncode in CHECKER_CRASH_EXITS:
+            if second := _checker_crash(result):
                 report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                           'failure_kind': 'cpu_check_crashed', 'stage': 'cpu_analysis',
-                          'exit_codes': [first, result.returncode], 'sha256': source_hash,
+                          'exit_codes': [first, second], 'sha256': source_hash,
                           'error': 'The CPU safety checker crashed twice on these exact bytes '
-                                   f'(exit {first}, then {result.returncode}); GPU numerical evaluation was not run.',
+                                   f'({first}, then {second}); GPU numerical evaluation was not run.',
                           'next_step': 'The checker could not analyse this kernel; very large grids or long '
                                        'unrolled code can exhaust it. Prefer fewer threads with a device loop '
                                        'and run evaluate again.'}
