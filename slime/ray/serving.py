@@ -8,6 +8,7 @@ handles; health checks and recovery mutate only this owner's topology.
 import copy
 import logging
 import multiprocessing
+import time
 from dataclasses import dataclass
 
 import ray
@@ -16,6 +17,28 @@ from slime.ray.training_recovery import retained_rollout_configuration
 from slime.ray.utils import Lock
 from slime.utils.cleanup import Cleanup
 from slime.utils.health_monitor import RolloutHealthMonitor
+
+logger = logging.getLogger(__name__)
+
+
+def trainer_startup_overlaps_engines(args):
+    """Whether the trainers start while the rollout engines initialize.
+
+    Only when they share no GPUs and nothing before the first weight sync needs live engines: the
+    engines on GPUs of their own, nothing offloaded, no snapshot of the initial engine weights
+    (--check-weight-update-equal), and serving owned here rather than external. The colocated and
+    offload paths keep starting the trainers after the engines are ready.
+    """
+    return not (
+        args.colocate
+        or args.offload_rollout
+        or args.offload_train
+        or args.debug_train_only
+        or args.debug_rollout_only
+        or args.rollout_external
+        or args.check_weight_update_equal
+        or getattr(args, "sequential_trainer_startup", False)
+    )
 
 
 @dataclass
@@ -54,6 +77,9 @@ class ServingCluster:
         self.attachments = 0
         self._health_monitors = []
         self._ci_fault_injection_pending = args.ci_test
+        # Engine initialization not yet waited for; wait_engines_ready joins it.
+        self._pending_engine_init = []
+        self._engine_init_failed = False
         existing_children = {process.pid for process in multiprocessing.active_children()}
         try:
             # Constructor failure must release partial topology too. A detached
@@ -67,7 +93,17 @@ class ServingCluster:
                 self.router_processes = [
                     process for process in multiprocessing.active_children() if process.pid not in existing_children
                 ]
-            ray.get(handles)
+            if handles and trainer_startup_overlaps_engines(args):
+                # The trainers have GPUs of their own and need no engine until the first weight
+                # sync, so the driver starts them now and joins the engines there.
+                self._pending_engine_init = list(handles)
+                self._engine_init_started = time.monotonic()
+                logger.info(
+                    "Rollout engines launched (%d to initialize); trainer startup proceeds without waiting",
+                    len(handles),
+                )
+            else:
+                ray.get(handles)
             self.lock = Lock.options(num_cpus=0, num_gpus=0).remote()
         except BaseException:
             try:
@@ -75,6 +111,29 @@ class ServingCluster:
             except Exception:
                 logging.getLogger(__name__).exception("Failed to dispose partial serving deployment")
             raise
+
+    def wait_engines_ready(self):
+        """Join the engine initialization the constructor did not wait for; a no-op afterwards.
+
+        A failed engine fails this call, and the deployment is disposed: an attempt must not
+        continue, or a successor attach, with engines that never started.
+        """
+        handles, self._pending_engine_init = getattr(self, "_pending_engine_init", []), []
+        if not handles:
+            return
+        try:
+            ray.get(handles)
+        except BaseException:
+            self._engine_init_failed = True
+            logger.exception("Rollout engine initialization failed; disposing the serving deployment")
+            try:
+                self.dispose()
+            except Exception:
+                logger.exception("Failed to dispose the serving deployment after engine failure")
+            raise
+        logger.info(
+            "Rollout engines ready, %.1fs after launch", time.monotonic() - self._engine_init_started
+        )
 
     def get_queue_controller(self):
         """Create only when the built-in source or batch builder needs a queue."""
@@ -103,6 +162,8 @@ class ServingCluster:
         )
 
     def validate_attachment(self, args):
+        if getattr(self, "_engine_init_failed", False):
+            raise RuntimeError("Serving session's engines failed to initialize; start a new session")
         configuration = retained_rollout_configuration(args)
         changed = [
             name

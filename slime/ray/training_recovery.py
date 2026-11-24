@@ -76,6 +76,8 @@ def retained_rollout_configuration(args):
         "num_epoch",
         "eval_interval",
         "update_weight_start_version",
+        "sequential_trainer_startup",
+        "pithtrain_meta_init",
         "tensor_model_parallel_size",
         "tensor_parallel_num_weight_shards",
         "gtp_weight_remat_size",

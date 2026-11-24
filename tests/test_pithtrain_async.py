@@ -503,6 +503,80 @@ class ResumeGuardsTest(unittest.TestCase):
             runtime["load_checkpoint"].assert_called_once_with(save, 3)
             self.assertEqual(actor.weight_updater.weight_version, 3)  # the startup sync publishes 4
 
+    def test_meta_init_only_with_a_strict_load(self):
+        # With a checkpoint under --load the actor tells PithTrain before it builds the model, so the
+        # build skips the init the load overwrites, and loads strictly. Without one, or with
+        # --no-pithtrain-meta-init, the calls are the ones PithTrain has always taken.
+        from slime.backends.pithtrain_utils.checkpoint_validation import validate_load, validate_start_id
+        from slime.data.checkpoint import committed_resume
+
+        root = Path(__file__).resolve().parents[1]
+        tree = ast.parse((root / "slime/backends/pithtrain_utils/actor.py").read_text())
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "PithTrainRayActor")
+        cls.bases = [ast.Name(id="Base", ctx=ast.Load())]
+        cls.decorator_list = []
+        cls.body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "init"]
+        cls.body[0].decorator_list = []
+
+        class BaseActor:
+            def init(self, args, *unused):
+                self.args = args
+
+        def run(load, step, meta_init, pending_after_load=False):
+            calls = []
+            training = SimpleNamespace(fp8=False, weights_pending_load=False)
+
+            def setup_training(cfg, **kwargs):
+                calls.append(("setup_training", kwargs))
+                training.weights_pending_load = kwargs.get("weights_from_checkpoint", False)
+
+            def load_checkpoint(path, step, **kwargs):
+                calls.append(("load_checkpoint", path, step, kwargs))
+                training.weights_pending_load = pending_after_load
+
+            def find_checkpoint(path):
+                # Known before the model is built.
+                self.assertEqual(calls, [])
+                return step
+
+            runtime = {name: mock.MagicMock() for name in (
+                "dist", "distributed", "init_tracking", "TrainProfiler", "setup_logging", "setup_torch_runtime",
+                "setup_device_mesh", "min_chunks", "clear_memory", "precompute_fp8_param_scales", "logger",
+            )}
+            runtime.update(Base=BaseActor, Path=Path, os=SimpleNamespace(environ={"LOCAL_RANK": "0"}),
+                           validate_load=validate_load, validate_start_id=validate_start_id,
+                           committed_resume=committed_resume, find_checkpoint=find_checkpoint,
+                           setup_training=setup_training, load_checkpoint=load_checkpoint, training=training)
+            for name in ("UpdateWeightToTensor", "UpdateWeightFromDistributed"):
+                runtime[name] = lambda args: SimpleNamespace(weight_version=args.update_weight_start_version)
+            exec(compile(ast.fix_missing_locations(ast.Module(body=[copy.deepcopy(cls)], type_ignores=[])),
+                         "actor.py", "exec", flags=__future__.annotations.compiler_flag), runtime)
+            args = SimpleNamespace(
+                load=load, start_rollout_id=None, debug_rollout_only=False, pithtrain_meta_init=meta_init,
+                pithtrain=SimpleNamespace(distributed=None), use_rollout_routing_replay=False,
+                colocate=False, offload_train=False, update_weight_start_version=0,
+            )
+            runtime["PithTrainRayActor"]().init(args, "actor")
+            return calls
+
+        self.assertEqual(run("checkpoint", 0, True), [
+            ("setup_training", {"weights_from_checkpoint": True}),
+            ("load_checkpoint", Path("checkpoint"), 0, {"strict": True}),
+        ])
+        for load, step, meta_init in (("checkpoint", 4, False), (None, None, True), (None, None, False)):
+            expected = [("setup_training", {})]
+            if step is not None:
+                expected.append(("load_checkpoint", Path(load), step, {}))
+            self.assertEqual(run(load, step, meta_init), expected)
+        with self.assertRaisesRegex(RuntimeError, "uninitialized"):
+            run("checkpoint", 0, True, pending_after_load=True)
+        # The flag defaults on, and the PithTrain parser keeps a way out.
+        from slime.backends.pithtrain_utils.arguments import _add_pithtrain_arguments
+
+        parser = _add_pithtrain_arguments(argparse.ArgumentParser())
+        self.assertTrue(parser.parse_args(["--pithtrain-config", "c"]).pithtrain_meta_init)
+        self.assertFalse(parser.parse_args(["--pithtrain-config", "c", "--no-pithtrain-meta-init"]).pithtrain_meta_init)
+
     def test_start_and_cursor_guards(self):
         from types import SimpleNamespace
         from slime.backends.pithtrain_utils.checkpoint_validation import (
