@@ -216,6 +216,11 @@ class RolloutManager:
         self.training_weight_version = weight_version
         return resume
 
+    def wait_engines_ready(self):
+        """Join engines that initialize while the trainers start (serving.wait_engines_ready)."""
+        if self.serving is not None:
+            ray.get(self.serving.wait_engines_ready.remote())
+
     def register_training_actors(self, role, actors, configuration):
         if self.serving is not None:
             ray.get(self.serving.register_trainers.remote(role, actors))

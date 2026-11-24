@@ -75,6 +75,16 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
                 ),
             )
             parser.add_argument(
+                "--sequential-trainer-startup",
+                action="store_true",
+                default=False,
+                help=(
+                    "Start the training actors only after the rollout engines are ready. By default, when "
+                    "the engines have GPUs of their own and nothing is offloaded, the trainers start while "
+                    "the engines initialize and the driver joins both before the first weight sync."
+                ),
+            )
+            parser.add_argument(
                 "--offload",
                 action="store_true",
                 default=False,
