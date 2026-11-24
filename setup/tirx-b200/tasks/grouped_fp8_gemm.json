@@ -1,6 +1,6 @@
 {
   "name": "grouped_fp8_gemm",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "M-grouped FP8 GEMM, contiguous layout (DeepGEMM style): E4M3 A [M, K] with 1x128 power-of-two scales times each row's group weight B[g] [N, K] with 128x128 scales, BF16 out.",
   "entry": "grouped_fp8_gemm",
   "parameters": ["A", "SFA", "B", "SFB", "M_INDICES", "D"],

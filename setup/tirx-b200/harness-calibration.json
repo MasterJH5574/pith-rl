@@ -216,13 +216,21 @@
         "cupti",
         "cupti"
       ]
+    },
+    "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v1": {
+      "reference_ms": 0.025856,
+      "worker": "grouped_fp8_gemm_worker.py",
+      "worker_sha256": "8f79650b1011d5e51af8bdd1623fcf778b78a745b2e00ac06db0b30047b278fb",
+      "reference_sha256": "5e0e962371f6eb38e5235a80e88e99152d31974d34075f3943570e5334355d9f",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
   },
-  "pending": {
-    "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v1": {
-      "worker": "grouped_fp8_gemm_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
-    }
-  }
+  "pending": {}
 }
