@@ -211,6 +211,41 @@ def test_async_guards_audit_every_rollout_in_its_own_directory(tmp_path, monkeyp
         guard_optimizer_step_pithtrain(args, 3, 0, torch.tensor(1.), (optimizer,))
 
 
+def two_groups(masked=()):
+    """One step's batch with two groups in flight; `masked` episodes have no actions."""
+    data = dict(rollout_ids=list(range(40)), num_microbatches=[40],
+                log_probs=[torch.tensor([-.2, -100.]) for _ in range(40)],
+                rollout_log_probs=[torch.tensor([-.2, 0.]) for _ in range(40)],
+                loss_masks=[torch.tensor([1, 0]) for _ in range(40)])
+    for e in masked:
+        data['loss_masks'][e] = torch.tensor([0, 0])
+    return data
+
+
+def test_withheld_step_skips_its_update_and_the_run_goes_on(tmp_path, monkeypatch, pithtrain_context, world):
+    """Two groups in flight. Rollout 0 trains with one excluded episode per group; rollout 1 has
+    both groups withheld (every episode masked): its replay passes as withheld, the optimizer's own
+    step is not called and the completion says 'skipped'. Rollout 2 trains as usual."""
+    from examples.tirx_agent.one_step import guard_frozen_batch_pithtrain, guard_optimizer_step_pithtrain
+    monkeypatch.setenv('TIRX_RL_OUTPUT', str(tmp_path))
+    args = SimpleNamespace(**{**vars(correction_args()), **vars(run_args(num_rollout=3)), 'rollout_batch_size': 2})
+    calls = []
+    optimizer = SimpleNamespace(step=lambda: calls.append(True))
+    batches = [two_groups(masked=(4, 33)), two_groups(masked=range(40)), two_groups()]
+    for rollout_id, data in enumerate(batches):
+        guard_frozen_batch_pithtrain(args, rollout_id, data)
+        guard_optimizer_step_pithtrain(args, rollout_id, 0, torch.tensor(0. if rollout_id == 1 else 1.), (optimizer,))
+        optimizer.step()
+    steps = [tmp_path / 'steps' / f'rollout-{r}' for r in range(3)]
+    replays = [json.loads((s / 'fresh-replay-rank-0.json').read_text()) for s in steps]
+    assert [r['status'] for r in replays] == ['passed'] * 3
+    assert [r['withheld'] for r in replays] == [False, True, False]
+    assert replays[0]['excluded_episodes'] == [4, 33] and replays[1]['excluded_episodes'] == list(range(40))
+    completions = [json.loads((s / 'optimizer-completed-rank-0.json').read_text()) for s in steps]
+    assert [c['status'] for c in completions] == ['completed', 'skipped', 'completed']
+    assert len(calls) == 2
+
+
 @pytest.mark.parametrize('rollout_id,saves', [(1, True), (0, False)])
 def test_optimizer_guard_keeps_one_checkpoint_per_node(tmp_path, monkeypatch, world, rollout_id, saves):
     """Before a save (every 2nd update here, and the last), rank 0 deletes the earlier checkpoints

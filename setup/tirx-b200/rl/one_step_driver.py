@@ -142,21 +142,32 @@ try:
         raise RuntimeError(f'Engines do not serve weight version {updates + 1} after {updates} updates')
     if startup_only and (output / 'train').exists():
         raise RuntimeError('Startup check unexpectedly admitted training episodes')
+    skipped = []
     for rollout_id in range(start, updates):
         directory = step_output(output, args.num_rollout, rollout_id)
+        # A step whose groups were all withheld (too many ungraded siblings) skips its update on
+        # every rank (one_step.guard_optimizer_step_pithtrain); its fresh replay says so.
+        withheld = async_steps is not None and json.loads(
+            (directory / 'fresh-replay-rank-0.json').read_text()).get('withheld', False)
         for rank in range(ranks):
             completion = json.loads((directory / f'optimizer-completed-rank-{rank}.json').read_text())
-            if completion['status'] != 'completed':
+            if completion['status'] != ('skipped' if withheld else 'completed'):
                 raise RuntimeError(f'Optimizer completion is unverified on rank {rank} of rollout {rollout_id}')
+        if withheld:
+            skipped.append(rollout_id)
     result = {'status': 'passed', 'optimizer_updates_requested': updates,
-        'optimizer_updates_completed': updates,
+        'optimizer_updates_completed': updates - len(skipped), 'optimizer_updates_skipped': skipped,
         'probe': probe_name, 'probe_status': probe['status'], 'weight_version': probe.get('weight_version')}
     if start:
         result.update(resumed_from_step=start, optimizer_updates_this_attempt=updates - start)
     if async_steps is not None:
         result['save_interval'] = args.save_interval
     if async_steps is not None:
-        result['steps'] = [step['status'] for step in summarize(output, async_steps, ranks, groups, start)]
+        steps = summarize(output, async_steps, ranks, groups, start)
+        result['steps'] = [step['status'] for step in steps]
+        # How often an ungraded episode was excluded, per step, and which groups were withheld.
+        result['excluded_episodes_per_step'] = [step.get('excluded_count', 0) for step in steps]
+        result['withheld_groups'] = sorted(g for step in steps for g in step.get('withheld_groups', []))
         if result['steps'] != ['passed'] * (async_steps - start):
             raise RuntimeError(f'Per-step verdicts are not all passed: {result["steps"]}')
     (output / 'driver-result.json').write_text(json.dumps(result, indent=2))

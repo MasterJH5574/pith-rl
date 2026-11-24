@@ -1,7 +1,9 @@
 """Kernel workflow behind Slime's custom-generation hook.
 
 The framework owns scheduling, synchronization and training. An infrastructure
-interruption retains evidence and raises; it does not replace a sibling.
+interruption retains evidence and raises; it does not replace a sibling. An
+episode the CPU gate alone left ungraded (training.exclusion_causes) is excluded
+from training instead, and the run goes on.
 """
 import asyncio
 from copy import deepcopy
@@ -14,7 +16,7 @@ from .compaction import Checkpoint
 from .core import run_episode
 from .environment import make_environment, sandbox_runtime
 from .task_registry import get_task, require_runnable, task_ids, task_prompt
-from .training import UngradedEpisode, export_episode
+from .training import UngradedEpisode, excluded_episode, exclusion_causes, export_episode
 from .workflow import OBJECTIVE, PHASE_NOTICE
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
@@ -55,6 +57,23 @@ def policy_versions(meta, allow_crossing=False):
         if not all(str(v).isdigit() for v in versions) or [int(v) for v in versions] != sorted(map(int, versions)):
             raise ValueError(f'Policy versions of a paused generation are not in order: {versions}')
     return set(versions)
+
+
+def exclude_ungraded(sample, error, directory, evaluation=False):
+    """The training placeholder for an episode the CPU gate alone left ungraded, with excluded.json
+    in its trace; None when the UngradedEpisode must stop the run instead: an evaluation rollout, an
+    inference abort, or any unknown outcome other than the CPU gate's (training.exclusion_causes).
+    Infrastructure errors (EvaluationInfrastructureError, SandboxInfrastructureError) are not
+    UngradedEpisode and never reach here. The excluded episode is not trained on and not resampled;
+    post_process_rewards withholds its group if too many siblings end the same way."""
+    causes = None if evaluation else exclusion_causes(sample)
+    if causes is None:
+        return None
+    placeholder = excluded_episode(sample, str(error), causes)
+    save(directory / 'excluded.json', placeholder.metadata['tirx_excluded'])
+    print(f'{directory.name}: excluded from training '
+          f'({", ".join(placeholder.metadata["tirx_excluded"]["failure_kinds"])}): {error}', flush=True)
+    return placeholder
 
 
 async def generate(args, sample, sampling_params, evaluation=False):
@@ -199,5 +218,10 @@ async def generate(args, sample, sampling_params, evaluation=False):
                         max_generated_tokens=config['optimization_tokens'],
                         continuation_observation=initial, **phase_options)
         return export_episode(sample, allow_crossing=crossing)
+    except UngradedEpisode as error:
+        placeholder = exclude_ungraded(sample, error, directory, evaluation)
+        if placeholder is None:
+            raise
+        return [placeholder]
     finally:
         save(directory / 'episode.json', sample.to_dict())

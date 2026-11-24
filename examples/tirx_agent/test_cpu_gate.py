@@ -246,5 +246,89 @@ class OverflowDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                     await evaluator('source', {})
 
 
+def killed_gate(exit_code=137, checks_seconds=599.76, clean=False):
+    """An Enroot gate as the 2026-11-24 step-9 episode's: RLIMIT_CPU (enroot_entry.py) killed the
+    checker at its budget; the shell exited 128 + SIGKILL and printed "Killed"; the worker's own
+    wall-clock limit did not fire (timed_out False). clean: a gate that passed instead."""
+    start = 1_700_000_000.0
+    marks = (f'tirx-gate-timing registry_copy_start {start - 0.2}\ntirx-gate-timing registry_copy_done {start - 0.1}\n'
+             f'tirx-gate-timing python_start {start}\n')
+
+    class Gate:
+        ready = {}
+
+        def __init__(self):
+            self.timing = {'request_sent': start - 0.3, 'result_received': start + checks_seconds + 0.01}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def request(self, method, **kwargs):
+            if clean:
+                sha = hashlib.sha256(kwargs['source'].encode()).hexdigest()
+                checks = {n: {'source_sha256': sha, 'tool': n, 'report': {'verdict': 'clean'}}
+                          for n in ('synccheck', 'racecheck')}
+                return {'exit_code': 0, 'timed_out': False, 'truncated': False,
+                        'stdout': json.dumps(checks).encode(),
+                        'stderr': marks + f'tirx-gate-timing python_done {start + 300}\n'}
+            return {'exit_code': exit_code, 'timed_out': False, 'truncated': False, 'stdout': b'',
+                    'stderr': marks + f'Killed\ntirx-gate-timing python_done {start + checks_seconds}\n'}
+    return Gate()
+
+
+class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
+    """The CPU-time limit ending the checks at the budget is a timeout, not an execution error."""
+
+    async def evaluate(self, *gates):
+        from .checked_evaluator import CheckedEvaluator
+        with tempfile.TemporaryDirectory() as directory:
+            evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused', execution_runtime={'backend': 'enroot'})
+            self.assertEqual(evaluator.cpu_gate_seconds, 600)
+            evaluator.gpu = AsyncMock(return_value={'correct': True, 'eligible': True})
+            with patch('examples.tirx_agent.checked_evaluator.make_environment', side_effect=list(gates)) as made:
+                report = await evaluator('source', {})
+                timing = json.loads((Path(directory) / 'preflight-001.timing.json').read_text())
+            return report, made.call_count, evaluator.gpu, timing
+
+    async def test_killed_twice_at_the_budget_is_a_demonstrated_overrun(self):
+        from .performance_reward import failure_credit
+        report, gates, gpu, timing = await self.evaluate(killed_gate(), killed_gate())
+        self.assertEqual((report['failure_kind'], gates), ('cpu_check_budget_exceeded', 2))
+        self.assertEqual(failure_credit(report), -1.)
+        kills = [t['budget_kill'] for t in report['cpu_check_timeouts']]
+        self.assertEqual([(k['exit_code'], k['elapsed_seconds'], k['elapsed_from']) for k in kills],
+                         [(137, 599.76, 'python_start')] * 2)
+        self.assertEqual(timing['budget_kill']['budget_seconds'], 600)
+        gpu.assert_not_called()
+
+    async def test_killed_once_then_passing_reaches_the_gpu(self):
+        report, gates, gpu, _ = await self.evaluate(killed_gate(exit_code=152), killed_gate(clean=True))
+        self.assertTrue(report['correct'] and gates == 2)
+        self.assertEqual(report['cpu_check_timeouts'][0]['budget_kill']['exit_code'], 152)
+        gpu.assert_awaited_once()
+
+    async def test_early_kill_stays_an_execution_error(self):
+        # The same signal long before the budget (e.g. the memory limit) is not the budget.
+        report, gates, gpu, _ = await self.evaluate(killed_gate(checks_seconds=30.))
+        self.assertEqual((report['failure_kind'], report['exit_code'], gates), ('cpu_check_execution', 137, 1))
+        self.assertNotIn('cpu_check_timeouts', report)
+        gpu.assert_not_called()
+
+    def test_budget_kill_needs_a_kill_signal_and_the_elapsed_budget(self):
+        from .checked_evaluator import budget_kill
+        marks = {'python_start': 0., 'python_done': 599.76, 'request_sent': 0., 'result_received': 600.06}
+        self.assertEqual(budget_kill(137, marks, 600)['elapsed_seconds'], 599.76)
+        self.assertEqual(budget_kill(-9, marks, 600)['exit_code'], -9)
+        self.assertIsNone(budget_kill(1, marks, 600))  # a checker crash
+        self.assertIsNone(budget_kill(137, {**marks, 'python_done': 400.}, 600))
+        # Without the checks' marks, the whole request's wall time decides.
+        self.assertEqual(budget_kill(137, {'request_sent': 0., 'result_received': 600.06}, 600)['elapsed_from'],
+                         'request_sent')
+        self.assertIsNone(budget_kill(137, {}, 600))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -46,6 +46,37 @@ def split_gate_timing(stderr):
     return ''.join(line for index, line in enumerate(lines) if index not in taken), marks
 
 
+# Exit statuses of a gate the CPU-time limit ended. The Enroot sandbox sets RLIMIT_CPU to the gate's
+# budget (enroot_entry.py, soft = hard), so the kernel kills the checker with SIGKILL (SIGXCPU if
+# the soft signal lands first); the gate's shell reports 128 + the signal and prints "Killed".
+BUDGET_KILL_EXITS = {128 + 9, 128 + 24, -9, -24}
+# A kill counts as the budget only when the checks ran for (nearly) the whole budget: the same
+# signal earlier means something else killed them (e.g. the memory limit) and stays an execution error.
+BUDGET_KILL_FRACTION = .98
+
+
+def budget_kill(exit_code, timing, seconds):
+    """The evidence that the CPU-time limit, not another cause, ended this gate; None otherwise.
+
+    timing holds the gate's wall-clock marks (epoch seconds): python_start/python_done around the
+    checks, else request_sent/result_received around the whole request."""
+    if exit_code not in BUDGET_KILL_EXITS:
+        return None
+    for start, end in (('python_start', 'python_done'), ('request_sent', 'result_received')):
+        if isinstance(timing.get(start), (int, float)) and isinstance(timing.get(end), (int, float)):
+            elapsed = timing[end] - timing[start]
+            if elapsed >= BUDGET_KILL_FRACTION * seconds:
+                return {'exit_code': exit_code, 'elapsed_seconds': round(elapsed, 3),
+                        'elapsed_from': start, 'budget_seconds': seconds}
+            return None
+    return None
+
+
+def _killed(result):
+    kill = getattr(result, 'budget_kill', None)
+    return {'budget_kill': kill} if kill else {}
+
+
 def _out_of_memory(result):
     return 'MemoryError' in (result.stderr or '')[-2500:]
 
@@ -87,11 +118,11 @@ class CheckedEvaluator:
             # A timeout under contention is not evidence about the bytes. Repeat the identical
             # check once in a fresh sandbox; a second timeout means these bytes exceed the
             # published CPU analysis budget, a deterministic property of the candidate.
-            cpu_timeouts.append({'attempt': stem.name, 'exit_code': 124})
+            cpu_timeouts.append({'attempt': stem.name, 'exit_code': 124, **_killed(result)})
             retry = stem.with_name(stem.name + '-retry1')
             result = await self._run_cpu_gate(source, retry)
             if result.returncode == 124:
-                cpu_timeouts.append({'attempt': retry.name, 'exit_code': 124})
+                cpu_timeouts.append({'attempt': retry.name, 'exit_code': 124, **_killed(result)})
                 report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                           'failure_kind': 'cpu_check_budget_exceeded', 'stage': 'cpu_analysis',
                           'exit_code': 124, 'cpu_check_timeouts': cpu_timeouts, 'sha256': source_hash,
@@ -182,8 +213,17 @@ class CheckedEvaluator:
                             f"stderr {checked.get('stderr_bytes', '?')} bytes (limit {checked.get('stderr_limit', '?')})")
                     stderr, marks = split_gate_timing(checked['stderr'])
                     timing.update(marks)
-                    result = subprocess.CompletedProcess([], 124 if checked['timed_out'] else checked['exit_code'],
+                    code = 124 if checked['timed_out'] else checked['exit_code']
+                    marks = getattr(env, 'timing', None)
+                    killed = budget_kill(code, {**(marks if isinstance(marks, dict) else {}), **timing},
+                                         self.cpu_gate_seconds)
+                    # The CPU-time limit ending the checks at the budget is a timeout, like the
+                    # wall-clock one: exit 124, retried once, twice is cpu_check_budget_exceeded.
+                    result = subprocess.CompletedProcess([], 124 if killed else code,
                         checked['stdout'].decode(errors='replace'), stderr)
+                    if killed:
+                        result.budget_kill = killed
+                        timing['budget_kill'] = killed
                     raw_stderr = checked['stderr']
                 else:
                     result = await asyncio.to_thread(subprocess.run, argv, input=source, text=True,
