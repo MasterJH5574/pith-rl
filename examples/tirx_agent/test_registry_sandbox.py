@@ -268,6 +268,66 @@ class TaskMountTests(unittest.TestCase):
             with self.subTest(task=bad), self.assertRaises(RuntimeError):
                 worker.task_specification(bad, pins, root=BASE)
 
+    def test_worker_mounts_exactly_the_pinned_gate_files(self):
+        worker = self.worker()
+        self.assertEqual(worker.GATE_FILES, task_registry.GATE_FILES)
+        pins = task_registry.gate_file_pins()
+        self.assertEqual(set(pins), {'/opt/cpu_gate.py', '/opt/checker_compat.py', '/opt/harness_check.py'})
+        self.assertEqual(worker.gate_files(pins, root=BASE),
+                         {path: (BASE / pin['source']).read_bytes() for path, pin in pins.items()})
+        # An executor promoted before gate pins keeps the image's copies.
+        self.assertEqual(worker.gate_files({}, root=BASE), {})
+
+    def test_worker_refuses_tampered_or_incomplete_gate_pins(self):
+        worker = self.worker()
+        pins = task_registry.gate_file_pins()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for pin in pins.values():
+                (root / pin['source']).write_bytes((BASE / pin['source']).read_bytes())
+            worker.gate_files(pins, root=root)
+            for pin in pins.values():
+                original = (root / pin['source']).read_bytes()
+                (root / pin['source']).write_bytes(original + b'\n')
+                with self.subTest(source=pin['source']), self.assertRaisesRegex(RuntimeError, 'does not match'):
+                    worker.gate_files(pins, root=root)
+                (root / pin['source']).write_bytes(original)
+            (root / 'cpu_gate.py').rename(root / 'real.py')
+            (root / 'cpu_gate.py').symlink_to(root / 'real.py')
+            with self.assertRaises((RuntimeError, OSError)):
+                worker.gate_files(pins, root=root)
+        missing = {k: v for k, v in pins.items() if k != '/opt/checker_compat.py'}
+        extra = {**pins, '/opt/factory_contract.py': {'source': 'factory_contract.py', 'sha256': '0' * 64}}
+        for bad in (missing, extra, None, []):
+            with self.subTest(pins=bad), self.assertRaisesRegex(RuntimeError, 'exactly the gate files'):
+                worker.gate_files(bad, root=BASE)
+        moved = {**pins, '/opt/cpu_gate.py': {**pins['/opt/cpu_gate.py'], 'source': 'checker_compat.py'}}
+        with self.assertRaisesRegex(RuntimeError, 'must come from'):
+            worker.gate_files(moved, root=BASE)
+        # A task pin still may not stand in for a gate file.
+        task_pins = task_registry.task_file_pins(['silu_and_mul'])['silu_and_mul']
+        with self.assertRaisesRegex(RuntimeError, 'invalid sandbox path'):
+            worker.task_specification('silu_and_mul', {**task_pins, '/opt/checker_compat.py':
+                                                       pins['/opt/checker_compat.py']}, root=BASE)
+
+    def test_enroot_environment_passes_the_gate_pins(self):
+        from .enroot_environment import EnrootEnvironment
+        runtime = {'validated': True, 'runtime_id': 'x', 'tasks': {'gemm': {'source_image': 'img', 'rootfs': '/r'}},
+                   'python': sys.executable, 'gate_files': task_registry.gate_file_pins()}
+        captured = {}
+
+        async def spawn(*cmd, **kwargs):
+            captured['cmd'] = cmd
+            raise RuntimeError('stop before launching')
+        import asyncio
+        with tempfile.TemporaryDirectory() as directory:
+            env = EnrootEnvironment('img', task='gemm', runtime={**runtime, 'state_directory': directory})
+            with mock.patch.dict(os.environ, {'SLURM_JOB_ID': '1'}), \
+                    mock.patch('asyncio.create_subprocess_exec', spawn), self.assertRaises(RuntimeError):
+                asyncio.run(env.__aenter__())
+        cmd = list(captured['cmd'])
+        self.assertEqual(json.loads(cmd[cmd.index('--gate-files') + 1]), runtime['gate_files'])
+
     def test_enroot_environment_refuses_a_task_the_executor_lacks_or_does_not_pin(self):
         from .enroot_environment import EnrootEnvironment
         from .environment import SandboxInfrastructureError

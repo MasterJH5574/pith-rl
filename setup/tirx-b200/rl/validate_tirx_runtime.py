@@ -17,7 +17,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / 'setup/tirx-b200'))
 from examples.tirx_agent.enroot_environment import EnrootEnvironment
 from examples.tirx_agent.kcoral_evaluator import trusted_files
-from examples.tirx_agent.task_registry import controls, get_task, task_file_pins, tasks as registry_tasks
+from examples.tirx_agent.task_registry import controls, gate_file_pins, get_task, task_file_pins, tasks as registry_tasks
 from test_rc0 import SOURCE
 
 
@@ -33,17 +33,18 @@ async def main():
     # after all controls and the separate documentation/provenance gate pass. The registry tasks'
     # specification files are this checkout's, pinned as promotion will pin them.
     pins = task_file_pins()
+    gate_pins = gate_file_pins()
     runtime = {'runtime_id': 'tirx-enroot-validation-only', 'validated': True,
         'sandbox_cpus': int(os.environ.get('TIRX_VALIDATION_SANDBOX_CPUS', '4')),
         'python': sys.executable, 'state_directory': str(output / 'workers'),
         'tasks': {task: {'rootfs': str(rootfs), 'source_image': 'validation-only',
                          'node': socket.gethostname()} for task in registry_tasks()},
-        'task_files': pins}
+        'task_files': pins, 'gate_files': gate_pins}
     results = {'host': socket.gethostname(), 'allocation': os.environ['SLURM_JOB_ID'], 'rootfs': str(rootfs),
                'sandbox_cpus': runtime['sandbox_cpus'],
                'execution_sha256': {name: hashlib.sha256((REPO / 'examples/tirx_agent' / name).read_bytes()).hexdigest()
                     for name in ('enroot_entry.py', 'enroot_worker.py', 'enroot_environment.py')},
-               'task_files': pins, 'controls': {}, 'passed': False}
+               'task_files': pins, 'gate_files': gate_pins, 'controls': {}, 'passed': False}
 
     async def check(name, source, task='gemm', modes=('synccheck', 'racecheck'), expected=None):
         directory = output / name
@@ -70,6 +71,13 @@ async def main():
                 observed = report['status'] if expected[mode] == 'passed' else report['failure_kind']
                 if observed != expected[mode]:
                     raise RuntimeError(f'{name}/{mode}: expected {expected[mode]}, got {report}')
+            # Every sandbox runs this checkout's pinned gate files, not the image's copies.
+            listed = ' '.join(shlex.quote(path) for path in sorted(gate_pins))
+            seen = await env.run(f'sha256sum {listed}')
+            digests = {line.split()[1]: line.split()[0] for line in seen['output'].splitlines() if line.strip()}
+            if seen['exit_code'] or digests != {path: pin['sha256'] for path, pin in gate_pins.items()}:
+                raise RuntimeError(f'{name}: the sandbox does not see the pinned gate files: {seen}')
+            reports['mounted_gate_files'] = digests
             if pins.get(task):
                 # The sandbox sees this checkout's pinned specification, not the image's copy.
                 listed = ' '.join(shlex.quote(path) for path in sorted(pins[task]))
