@@ -39,6 +39,17 @@ def _add_pithtrain_arguments(parser: argparse.ArgumentParser) -> argparse.Argume
             "gradients are clipped and before any optimizer steps; it may refuse the step by raising."
         ),
     )
+    group.add_argument(
+        "--pithtrain-meta-init",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "When --load holds a checkpoint, build the model with its parameters on the meta device, shard "
+            "it and allocate it on the GPU uninitialized, skipping the CPU build and the random init that "
+            "the strict checkpoint load overwrites (PithTrain setup_training(weights_from_checkpoint=True)). "
+            "--no-pithtrain-meta-init keeps the full CPU build and init_weights."
+        ),
+    )
     return parser
 
 
