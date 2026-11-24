@@ -105,7 +105,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
            ('partial_rollout', 'group_rm', 'use_rollout_routing_replay', 'use_score_centering')):
         raise ValueError('Initial TIRx integration does not support partial rollout, group RM, R3 or score centering')
     validate_sampling(sampling_params)
+    started = time.monotonic()
     config = json.loads(Path(os.environ['TIRX_RL_CONFIG']).read_text())
+    # Past episode_seconds of wall time from here, the episode ends before its next turn as the turn
+    # limit ends it ('wall_clock'): the final evaluation grades it; it is never excluded.
+    deadline = started + config['episode_seconds']
     config['judge_url'] = os.environ.get('TIRX_KCORAL_URL', config['judge_url'])
     runtime = json.loads(Path(os.environ.get('TIRX_TASK_RUNTIME', BASE / 'runtime.json')).read_text())
     if runtime['runtime_id'] != config['runtime_id']:
@@ -200,7 +204,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
         instruction_text=instructions, compaction=checkpoint,
         low_context_tokens=config['low_context_tokens'],
         max_turn_tokens=config['turn_generation_tokens'], turn_closer=assistant_turn_end(tokenizer, True),
-        concise_reports=True, max_output_lines=config['observation_lines'])
+        concise_reports=True, max_output_lines=config['observation_lines'], deadline=deadline)
     try:
         async with make_environment(image, task=task, runtime=execution_runtime,
                                      log_dir=directory / 'commands', memory='16g',

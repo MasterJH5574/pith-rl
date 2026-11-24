@@ -182,7 +182,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       instruction_text=None, continuation_observation=None,
                       max_generated_tokens=None, compaction=None, low_context_tokens=None,
                       max_turn_tokens=None, turn_closer='', concise_reports=False,
-                      max_output_lines=None):
+                      max_output_lines=None, deadline=None):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -196,6 +196,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     which the model did not sample), says so.
     concise_reports shows the model model_report of each evaluation; max_output_lines limits the
     command output it sees (limit_lines). Candidates and command logs keep the full records.
+    deadline (a time.monotonic() value) ends the episode as the turn limit does, termination
+    'wall_clock': checked before each turn, so the turn in flight (bounded by the sandbox command
+    timeout and the evaluator) completes, and the final evaluation grades the best candidate.
     """
     prompt = sample.prompt if isinstance(sample.prompt, str) else json.dumps(sample.prompt)
     instructions = INSTRUCTIONS if instruction_text is None else instruction_text
@@ -284,6 +287,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     started = time.monotonic()
     generated_before = sum(sample.loss_mask) + (compaction.prior_generated if compaction else 0)
 
+    def expired():
+        return deadline is not None and time.monotonic() >= deadline
+
     def generated_count():
         return sum(sample.loss_mask) + (compaction.prior_generated if compaction else 0)
 
@@ -357,7 +363,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         sample.response = tokenizer.decode(sample.tokens[-sample.response_length:]) if sample.response_length else ""
         return sample
 
-    if (compaction and compaction.available and continuation_observation is not None
+    if (compaction and compaction.available and continuation_observation is not None and not expired()
             and (not compaction.attempted or len(sample.tokens) >= compaction.fraction * max_context)):
         # The archived first-correct sample stopped immediately after evaluate.
         # Its matching tool result/objective has just been appended above.
@@ -387,6 +393,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             template_args,max_context,max_generated_tokens,force=True)
 
     for turn in range(max_turns):
+        if expired():
+            return await finalize('wall_clock', sample.Status.TRUNCATED)
         # A generation cap is a transport chunk, not a completed model turn.
         # Continue the exact token prefix without inserting a tool observation,
         # up to max_turn_tokens for the whole turn.
@@ -554,7 +562,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         sample.append_response_tokens(args, tokens=observation_ids, trainable=False)
         if len(observation_ids) >= remaining:
             return await finalize("context_limit", sample.Status.TRUNCATED)
-        if compaction and 'action' in event and turn + 1 < max_turns:
+        if compaction and 'action' in event and turn + 1 < max_turns and not expired():
             await compaction.after_exchange(sample, turn_start, infer, tokenizer,
                 [{'role':'system','content':instructions},{'role':'user','content':prompt}],
                 template_args, max_context, max_generated_tokens-(generated_count()-generated_before), delivered)

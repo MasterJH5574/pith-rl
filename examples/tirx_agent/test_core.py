@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sys
+import time
 import unittest
 from types import SimpleNamespace
 
@@ -509,6 +510,45 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         result, _, _, _ = await self.episode(["bad JSON"], max_turns=1)
         self.assertEqual(result.status, "truncated")
         self.assertEqual(result.reward, -1)
+
+    async def test_wall_clock_deadline_ends_the_episode_like_the_turn_limit(self):
+        class SlowEnvironment(Environment):
+            async def run(self, command):
+                await asyncio.sleep(.2)
+                return await super().run(command)
+        actions = ['{"name":"run_command","arguments":{"command":"write"}}',
+                   '{"name":"submit","arguments":{}}']
+        for evaluated in (True, False):
+            with self.subTest(evaluate_final_candidate=evaluated):
+                result, env, _, requests = await self.episode(list(actions), environment=SlowEnvironment(),
+                    deadline=time.monotonic() + .1, evaluate_final_candidate=evaluated)
+                # The command in flight completes; no turn starts after the deadline.
+                self.assertEqual((env.commands, len(requests)), (['write'], 1))
+                self.assertEqual((result.metadata['tirx_termination'], result.status), ('wall_clock', 'truncated'))
+                # The final evaluation grades the saved kernel; without a candidate, the usual -1.
+                self.assertEqual(result.reward, 2. if evaluated else -1)
+
+    async def test_wall_clock_deadline_keeps_the_first_correct_kernel_in_optimization(self):
+        sample, env, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write"}}',
+            '{"name":"evaluate","arguments":{}}',
+        ], max_turns=2, stop_on_correct=True)
+        self.assertEqual(sample.metadata['tirx_termination'], 'first_correct')
+        best = sample.metadata['tirx_best']
+        async def infer(ids, remaining):
+            raise AssertionError('No turn starts after the deadline')
+        evaluations = []
+        async def evaluate(source, metadata):
+            evaluations.append(source)
+            return {'correct': True, 'baseline_ms': 2., 'latency_ms': 1.}
+        await run_episode(None, sample, Tokenizer(), infer, env, evaluate, max_context=16384,
+            evaluate_final_candidate=True, deadline=time.monotonic() - 1,
+            continuation_observation={'instruction': 'Optimize further', 'report': {'correct': True}})
+        self.assertEqual((sample.metadata['tirx_termination'], sample.status), ('wall_clock', 'truncated'))
+        self.assertEqual(sample.metadata['tirx_best']['sha256'], best['sha256'])
+        self.assertEqual(sample.reward, 2.)
+        # The unchanged workspace kernel is not judged again; only the winner's final recheck runs.
+        self.assertTrue(all(source == best['source'] for source in evaluations))
 
     async def test_context_limit(self):
         with self.assertRaises(ValueError):

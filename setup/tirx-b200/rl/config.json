@@ -9,5 +9,6 @@
   "compaction": true,
   "low_context_tokens": 4096,
   "turn_generation_tokens": 6144,
-  "observation_lines": 120
+  "observation_lines": 120,
+  "episode_seconds": 2700
 }

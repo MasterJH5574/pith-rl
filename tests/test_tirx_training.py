@@ -930,3 +930,48 @@ def test_cpu_adam_checkpoint_initialization_preserves_weights_and_first_update(f
     _initialize_cpu_adam_checkpoint_state(hybrid)
     assert adam.state[param]['step'].item() == 1
     assert torch.equal(adam.state[param]['exp_avg'], moment)
+
+
+@pytest.mark.parametrize('phase', ['acquisition', 'optimization'])
+def test_wall_clock_deadline_is_trained_like_the_turn_limit(phase):
+    """An episode past its wall-clock deadline is graded and exported, never excluded; in the
+    optimization phase it keeps the first-correct kernel without a new compaction or turn."""
+    import time
+    from examples.tirx_agent.compaction import Checkpoint
+
+    async def run():
+        tok, env, cp = Tokenizer(), Environment(), Checkpoint(.01)
+        s = Sample(group_index=0, index=0, rollout_id=0, prompt='Write a kernel',
+                   metadata={'task_id':'smoke', 'tirx_policy_versions':['v0']})
+        calls = iter(['{"name":"run_command","arguments":{"command":"write"}}',
+                      '{"name":"evaluate","arguments":{}}'])
+        async def infer(ids, remaining):
+            output = tok.encode(next(calls))
+            return {'meta_info':{'output_token_logprobs':[[-.1, i, None] for i in output],
+                    'finish_reason':{'type':'stop'}, 'weight_version':'v0'}}
+        async def evaluate(source, metadata):
+            return {'correct':True, 'eligible':True, 'latency_ms':1., 'baseline_ms':2.}
+        options = dict(max_context=20000, max_generated_tokens=5000, compaction=cp,
+                       evaluate_final_candidate=True)
+        if phase == 'acquisition':
+            await run_episode(SimpleNamespace(), s, tok, infer, env, evaluate, stop_on_correct=True,
+                              deadline=time.monotonic() - 1, **options)
+            assert s.response_length == 0 and s.reward == -1
+        else:
+            await run_episode(SimpleNamespace(), s, tok, infer, env, evaluate, stop_on_correct=True, **options)
+            assert s.metadata['tirx_termination'] == 'first_correct'
+            attempts, generated = cp.attempts, sum(s.loss_mask)
+            await run_episode(SimpleNamespace(), s, tok, infer, env, evaluate, deadline=time.monotonic() - 1,
+                continuation_observation={'instruction':'Optimize', 'first_correct_report':{'correct':True}},
+                **options)
+            assert (cp.attempts, sum(s.loss_mask)) == (attempts, generated)
+            assert s.metadata['tirx_best']['id'] == 1 and s.reward == 2.
+        assert s.metadata['tirx_termination'] == 'wall_clock' and s.status == Sample.Status.TRUNCATED
+        return s
+
+    s = asyncio.run(run())
+    assert exclusion_causes(s) is None
+    if phase == 'optimization':
+        s.metadata['tirx_performance_score'] = episode().metadata['tirx_performance_score']
+        s.reward = s.metadata['tirx_performance_score']['reward']
+        assert sum(sum(row.loss_mask) for row in export_episode(s)) == s.metadata['tirx_token_costs']['generated_tokens']
