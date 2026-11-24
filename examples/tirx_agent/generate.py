@@ -6,14 +6,13 @@ episode the CPU gate alone left ungraded (training.exclusion_causes) is excluded
 from training instead, and the run goes on.
 """
 import asyncio
-from copy import deepcopy
 import json
 import os
 from pathlib import Path
 import time
 
 from .compaction import Checkpoint
-from .core import run_episode
+from .core import model_report, run_episode
 from .environment import make_environment, sandbox_runtime
 from .task_registry import get_task, require_runnable, task_ids, task_prompt
 from .training import UngradedEpisode, excluded_episode, exclusion_causes, export_episode
@@ -76,11 +75,28 @@ def exclude_ungraded(sample, error, directory, evaluation=False):
     return placeholder
 
 
+def optimization_notice(report, context_left, length):
+    """The observation that starts the optimization phase. Its budget is the context left in the
+    window after the notice itself (`length(notice)` tokens): that, not the phase's generated-token
+    allowance, is what ends an episode."""
+    budget = {'context_tokens_remaining': context_left,
+              'meaning': 'Tokens left in the context window after this notice, shared by reasoning, '
+                         'tool calls and tool output; the episode ends when it reaches 0. Summarizing '
+                         'earlier conversation may free some. episode_progress reports it after every tool call.'}
+    notice = {'phase':'optimization', 'instruction':OBJECTIVE, 'first_correct_report':report, 'budget':budget}
+    for _ in range(3):
+        left = max(0, context_left - length(notice))
+        if left == budget['context_tokens_remaining']:
+            break
+        budget['context_tokens_remaining'] = left
+    return notice
+
+
 async def generate(args, sample, sampling_params, evaluation=False):
     from slime.rollout.sglang_rollout import GenerateState
     from slime.utils.http_utils import post
     from .checked_evaluator import CheckedEvaluator
-    from .explore_b200 import observation_formatter
+    from .explore_b200 import assistant_turn_end, observation_formatter
     from .inference import TOOLS
     from .kcoral_evaluator import BUSY_RETRIES, RETRYABLE_JUDGE_ERRORS, EvaluationInfrastructureError, judge_wait_seconds
     from .async_steps import allows_policy_crossing
@@ -132,7 +148,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     async def infer(ids, remaining):
         nonlocal generation
         generation += 1
-        params = {**sampling_params, 'max_new_tokens':min(8192, remaining), 'top_k':-1}
+        params = {**sampling_params, 'max_new_tokens':min(config['turn_generation_tokens'], remaining), 'top_k':-1}
         headers = ({'X-SMG-Routing-Key':sample.session_id} if sample.session_id
                    and getattr(args, 'router_policy', None) == 'consistent_hashing' else None)
         request = {'input_ids':ids, 'sampling_params':params, 'return_logprob':True}
@@ -181,7 +197,10 @@ async def generate(args, sample, sampling_params, evaluation=False):
     phase_options = dict(max_context=context, max_observation_tokens=4096,
         format_observation=observation_formatter(tokenizer, True), tools=TOOLS,
         enable_thinking=True, include_progress=True, evaluate_final_candidate=True,
-        instruction_text=instructions, compaction=checkpoint)
+        instruction_text=instructions, compaction=checkpoint,
+        low_context_tokens=config['low_context_tokens'],
+        max_turn_tokens=config['turn_generation_tokens'], turn_closer=assistant_turn_end(tokenizer, True),
+        concise_reports=True, max_output_lines=config['observation_lines'])
     try:
         async with make_environment(image, task=task, runtime=execution_runtime,
                                      log_dir=directory / 'commands', memory='16g',
@@ -198,12 +217,10 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 raise UngradedEpisode(f'Acquisition needs evaluator adjudication: {reason}; trace: {directory}')
             if sample.metadata['tirx_termination'] == 'first_correct':
                 await env.snapshot(directory / 'workspace-first.tar')
-                report = deepcopy(sample.metadata['tirx_report'])
-                for field in ('correctness_cases', 'trusted_source_hashes', 'cpu_checks', 'isolation'):
-                    report.pop(field, None)
-                initial = {'phase':'optimization', 'instruction':OBJECTIVE,
-                    'first_correct_report':report,
-                    'budget':{'additional_generated_tokens':config['optimization_tokens']}}
+                report = model_report(sample.metadata['tirx_report'])
+                initial = optimization_notice(report, context - len(sample.tokens),
+                    lambda notice: len(tokenizer.encode(phase_options['format_observation'](notice),
+                                                        add_special_tokens=False)))
                 observation_ids = tokenizer.encode(phase_options['format_observation'](initial), add_special_tokens=False)
                 if len(observation_ids) > 4096:
                     raise ValueError('Optimization notice exceeds the fixed observation cap')
