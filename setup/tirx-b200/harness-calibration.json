@@ -218,5 +218,11 @@
       ]
     }
   },
-  "pending": {}
+  "pending": {
+    "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v1": {
+      "worker": "grouped_fp8_gemm_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
+    }
+  }
 }

@@ -1,4 +1,4 @@
-# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode)
+# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode, grouped FP8 GEMM)
 
 A registry task (`setup/tirx-b200/tasks/<task>.json`, status `cpu_only`) has its prompt, CPU
 oracle, judge worker and guide in this checkout. A run refuses it until the steps below are done
@@ -32,6 +32,11 @@ with every exp/log/rsqrt/reciprocal perturbed by 2^-21 1.1e-6, so 2^-14 (6.1e-5)
 `/mnt/weka/home/hao.kang/pith-rl/task-gdn/workspace/candidate-executor/executor.json`
 (`TIRX_ENROOT_CONFIG`), promoted from this checkout after the budget was recorded.
 
+M-grouped FP8 GEMM (`grouped_fp8_gemm`, November 24, `cpu_only`): 4 groups, M 16384 (DeepGEMM's
+contiguous layout, 128-row blocks), N 512, K 1024, E4M3 with power-of-two 1x128 / 128x128 scales.
+Steps 1–3 are done: its control (a tcgen05 block-scaled port of DeepGEMM's kernel) is clean, its
+warm gate is 109.8 s (3727406.98), so the budget is 600 s. Step 5 remains; step 4 does not apply.
+
 ## 1. Task specifications and promotion (CPU)
 
 A task's specification is not part of the sandbox image. When a sandbox starts, the Enroot worker
@@ -57,8 +62,11 @@ executor, not a new image. The trusted gate and tool files (`harness_check.py`, 
 contracts) stay in the image (sandbox-additions `trusted_files`, pinned by `/opt/task-provenance.json`);
 a pin cannot replace them. GEMM and attention keep their image files.
 
-The judge needs nothing: `remote_executor.py` and `measure_launcher.py` are uploaded with every
-request and already accept the registry entries and files.
+The judge needs no deployment: `remote_executor.py` and `measure_launcher.py` are uploaded with
+every request. A new task's worker entry and oracle file must still be added to their allowlists
+(`REGISTRY_ENTRIES`/`REGISTRY_FILES`, `ENTRIES`) and to `enroot_worker.py`'s copies;
+`test_registry_sandbox.py` checks that they match the registry. The `enroot_worker.py` change is an
+executor change, so it also goes through validation and promotion.
 
 ## 2. A control kernel per task (CPU)
 

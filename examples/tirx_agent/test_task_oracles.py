@@ -801,5 +801,145 @@ class GdnDecodeTests(OracleContract, unittest.TestCase):
         self.assert_rejected(mutate(o, last_state_row_missing))
 
 
+def grouped_gemm_numpy(o, state, *, groups='per_block', flush_fp8_subnormals=False, sfa_first_k_block=False,
+                       sfb_first_n_block=False, drop_last_k_block=False, bf16_partials=False,
+                       truncate_output=False, skip_padding=False, k_block_partials=True):
+    """A grouped FP8 GEMM written from the spec in float32, with switchable mistakes.
+
+    Default: per 128-K block, an FP32 partial product of the decoded codes, scaled by SFA * SFB and
+    summed in FP32 (the SM90 DeepGEMM promotion); k_block_partials=False scales the operands first
+    and runs one FP32 matmul. groups='per_block' reads each block's first row; 'group_zero' uses
+    group 0 everywhere; 'sorted_spans' assumes groups 0..G-1 in order, each padded to 128 rows."""
+    a = qf.e4m3_decode(state['A']).astype('float32')
+    b = qf.e4m3_decode(state['B']).astype('float32')
+    if flush_fp8_subnormals:
+        a = np.where(np.abs(a) < 2.0**-6, 0, a).astype('float32')
+    sfa = state['SFA'][:, :1].repeat(o.KB, axis=1) if sfa_first_k_block else state['SFA']
+    sfb = state['SFB'][:, :1].repeat(o.NB, axis=1) if sfb_first_n_block else state['SFB']
+    first = state['M_INDICES'].reshape(o.MB, o.BLOCK)[:, 0]
+    if groups == 'group_zero':
+        first = np.where(first >= 0, 0, first)
+    elif groups == 'sorted_spans':
+        counts = [int((state['M_INDICES'] == g).sum()) for g in range(o.G)]
+        first = np.full(o.MB, -1)
+        start = 0
+        for g, count in enumerate(counts):
+            blocks = -(-count // o.BLOCK)
+            first[start:start + blocks] = g
+            start += blocks
+    out = np.full((o.M, o.N), np.nan, dtype='float32')
+    k_blocks = o.KB - 1 if drop_last_k_block else o.KB
+    for g in range(o.G):
+        rows = np.repeat(first == g, o.BLOCK)
+        if not rows.any():
+            continue
+        sb = np.repeat(sfb[g], o.BLOCK, axis=0)  # [N, KB]
+        if not k_block_partials:
+            scaled_a = a[rows] * np.repeat(sfa[rows], o.BLOCK, axis=1)
+            scaled_b = b[g] * np.repeat(sb, o.BLOCK, axis=1)
+            out[rows] = scaled_a @ scaled_b.T
+            continue
+        acc = np.zeros((int(rows.sum()), o.N), dtype='float32')
+        for kb in range(k_blocks):
+            k = slice(kb * o.BLOCK, (kb + 1) * o.BLOCK)
+            partial = a[rows, k] @ b[g, :, k].T
+            acc = acc + partial * (sfa[rows, kb][:, None] * sb[:, kb][None, :])
+            if bf16_partials:
+                acc = acc.astype(BF16).astype('float32')
+        out[rows] = acc
+    if not skip_padding:
+        padding = state['M_INDICES'] < 0
+        out[padding] = 0.0
+    if truncate_output:
+        bits = out.view('uint32') & np.uint32(0xFFFF0000)
+        result = (bits >> 16).astype('uint16').view(BF16)
+    else:
+        result = out.astype(BF16)
+    return {**state, 'D': result}
+
+
+class GroupedFp8GemmTests(OracleContract, unittest.TestCase):
+    TASK = 'grouped_fp8_gemm'
+
+    def kernel(self, **options):
+        return lambda state: grouped_gemm_numpy(self.oracle, state, **options)
+
+    def blank(self):
+        o = self.oracle
+        return {'A': np.zeros((o.M, o.K), 'uint8'), 'SFA': np.ones((o.M, o.KB), 'float32'),
+                'B': np.zeros((o.G, o.N, o.K), 'uint8'), 'SFB': np.ones((o.G, o.NB, o.KB), 'float32'),
+                'M_INDICES': np.repeat(np.array([2, 0] + [-1] * (o.MB - 2), 'int32'), o.BLOCK)}
+
+    def test_reference_values(self):
+        o = self.oracle
+        inputs = self.blank()
+        inputs['M_INDICES'][o.BLOCK - 3:o.BLOCK] = -1  # the end of group 2's block is padding
+        inputs['A'][0, 0], inputs['SFA'][0, 0] = 0x40, 8.0  # 2.0 * 8
+        inputs['B'][2, 5, 0], inputs['SFB'][2, 0, 0] = 0x38, 0.5  # 1.0 * 0.5: D[0, 5] = 8
+        inputs['A'][0, 1000], inputs['SFA'][0, 7] = 0x01, 2.0**-3  # E4M3 subnormal 2^-9 * 2^-3
+        inputs['B'][2, 300, 1000], inputs['SFB'][2, 2, 7] = 0xFE, 4.0  # -448 * 4
+        inputs['A'][o.BLOCK + 1, 0] = 0x38  # group 0's weights: B[0] is zero, D stays 0
+        inputs['B'][1, :, :] = 0x38  # group 1 has no rows
+        expected = o.reference(inputs)
+        self.assertEqual(expected['D'][0, 5], 8.0)
+        self.assertEqual(expected['D'][0, 300], 2.0**-12 * -448 * 4)
+        self.assertEqual(expected['sumabs'][0, 300], 2.0**-12 * 448 * 4)
+        self.assertEqual(np.abs(expected['D'][o.BLOCK:]).max(), 0.0)
+        self.assertEqual(expected['rows'].sum(), 2 * o.BLOCK - 3)
+        self.assertEqual(o.check_layout(inputs['M_INDICES'])[:3].tolist(), [2, 0, -1])
+
+    def test_accumulation_orders_and_skipped_padding_are_accepted(self):
+        for options in ({}, {'k_block_partials': False}, {'skip_padding': True}):
+            with self.subTest(**options):
+                _, failure, _ = self.kernel_result(self.kernel(**options))
+                self.assertIsNone(failure)
+
+    def test_wrong_kernels_are_rejected(self):
+        wrong = {
+            'group_zero_weights': ({'groups': 'group_zero'}, None),
+            'sorted_spans_assumed': ({'groups': 'sorted_spans'}, ['unsorted_split_groups']),
+            'flushed_e4m3_subnormals': ({'flush_fp8_subnormals': True}, ['e4m3_subnormal_codes']),
+            'first_k_block_scale_of_a': ({'sfa_first_k_block': True}, ['independent_scales', 'k_block_scales']),
+            'first_n_block_scale_of_b': ({'sfb_first_n_block': True}, ['independent_scales']),
+            'last_k_block_dropped': ({'drop_last_k_block': True}, None),
+            'bf16_accumulator': ({'bf16_partials': True}, ['cancellation']),
+        }
+        for name, (options, cases) in wrong.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(self.kernel(**options), cases=cases)
+
+    def test_layout_and_scale_contract_is_enforced(self):
+        o = self.oracle
+        good = self.blank()
+        broken = {
+            'two_groups_in_a_block': lambda x: x['M_INDICES'].__setitem__(5, 1),
+            'padding_before_group_rows': lambda x: x['M_INDICES'].__setitem__(0, -1),
+            'group_out_of_range': lambda x: x['M_INDICES'].__setitem__(slice(0, o.BLOCK), o.G),
+            'scale_not_a_power_of_two': lambda x: x['SFA'].__setitem__((3, 1), 3.0),
+            'scale_out_of_range': lambda x: x['SFB'].__setitem__((0, 1, 2), 2.0**41),
+            'scale_product_out_of_range': lambda x: (x['SFA'].__setitem__((0, 0), 2.0**40),
+                                                     x['SFB'].__setitem__((1, 0, 0), 2.0**21)),
+            'negative_scale': lambda x: x['SFA'].__setitem__((0, 0), -1.0),
+            'e4m3_nan_code': lambda x: x['A'].__setitem__((0, 0), 0x7F),
+        }
+        o.reference(good)
+        for name, change in broken.items():
+            inputs = {k: v.copy() for k, v in good.items()}
+            change(inputs)
+            with self.subTest(contract=name), self.assertRaises(ValueError):
+                o.reference(inputs)
+
+    def test_non_finite_inputs_are_outside_the_contract(self):
+        # Overrides the shared check, which perturbs a BF16 input: here the float inputs are the
+        # scales and the codes' NaN encodings.
+        inputs = self.blank()
+        for buffer, index, bad in (('SFA', (0, 0), np.nan), ('SFB', (1, 2, 3), np.inf), ('SFA', (5, 1), -np.inf),
+                                   ('A', (7, 9), 0x7F), ('B', (3, 1, 2), 0xFF)):
+            broken = {k: v.copy() for k, v in inputs.items()}
+            broken[buffer][index] = bad
+            with self.subTest(buffer=buffer, value=bad), self.assertRaises(ValueError):
+                self.oracle.reference(broken)
+
+
 if __name__ == '__main__':
     unittest.main()
