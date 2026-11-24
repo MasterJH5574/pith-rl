@@ -84,7 +84,9 @@ class EnrootEnvironment:
                '--timeout', str(self.timeout), '--task', self.task, '--cpus', str(self.cpus),
                '--loader', json.dumps(TOOL_LOADER),
                # The executor's pins of this task's specification files; the worker checks and mounts them.
-               '--task-files', json.dumps(self.runtime.get('task_files', {}).get(self.task, {}))]
+               '--task-files', json.dumps(self.runtime.get('task_files', {}).get(self.task, {})),
+               # The executor's pins of the CPU gate's files (none: the image's copies).
+               '--gate-files', json.dumps(self.runtime.get('gate_files', {}))]
         # The worker seeds every workspace with the image's prebuilt NumSim cache; a validation
         # runtime may set numsim_prebuilt: false to compare against cold builds.
         if self.runtime.get('numsim_prebuilt', True) is False:

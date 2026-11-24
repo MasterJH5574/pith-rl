@@ -80,8 +80,8 @@ GATE_COMMAND = (
 # files never come from the image: the worker reads each from this checkout's setup/tirx-b200,
 # checks it against its pin, and bind-mounts a private copy read-only at its sandbox path, which
 # shadows any copy an older image carries. A file that does not match its pin stops the sandbox
-# from starting. The trusted gate and tool files (harness_check.py, cpu_gate.py, the contracts)
-# stay in the image, pinned by its task provenance; a pin may not replace them.
+# from starting. A task pin may not replace the trusted gate and tool files (harness_check.py,
+# cpu_gate.py, the contracts); the gate files have their own pins (gate_files below).
 SPEC_ROOT = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 GUIDE = '/opt/tirx-docs/EXPLORATION.md'
 SPEC_FILE_LIMIT = 4 * 1024**2
@@ -162,6 +162,34 @@ def task_specification(task, pins, root=SPEC_ROOT):
     if not isinstance(sandbox.get('docs'), str) or guide not in files:
         raise RuntimeError(f'Task {task} has no pinned guide: {sandbox.get("docs")!r}')
     return files, guide
+
+
+# The trusted CPU gate's files (task_registry.GATE_FILES): the executor pins exactly these
+# (executor.json gate_files: task_registry.gate_file_pins), and the worker mounts this checkout's
+# verified copies over the image's, for every task, as it mounts a task specification. An executor
+# promoted before gate pins existed pins none, and its sandboxes keep the image's copies.
+GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py')
+
+
+def gate_files(pins, root=SPEC_ROOT):
+    """{sandbox path: verified bytes} of the pinned gate files; empty when the executor pins none."""
+    if pins == {}:
+        return {}
+    expected = {f'/opt/{name}': name for name in GATE_FILES}
+    if not isinstance(pins, dict) or set(pins) != set(expected):
+        raise RuntimeError(f'The executor must pin exactly the gate files {sorted(expected)}; '
+                           're-validate and re-promote it')
+    files = {}
+    for destination, source in expected.items():
+        pin = pins[destination]
+        if not isinstance(pin, dict) or pin.get('source') != source:
+            raise RuntimeError(f'Gate file {destination} must come from {source}')
+        data = _read_spec_file(root, source)
+        if hashlib.sha256(data).hexdigest() != pin.get('sha256'):
+            raise RuntimeError(f"Gate file {source} does not match the executor's pin; "
+                               're-validate and re-promote the executor')
+        files[destination] = data
+    return files
 
 
 def sandbox_environment(task, cpus):
@@ -573,6 +601,8 @@ def main():
     parser.add_argument('--task', default='gemm', help='gemm, attention or a registry task')
     parser.add_argument('--task-files', default='{}',
                         help="JSON {sandbox path: {source, sha256}}: the executor's pins of the task's files")
+    parser.add_argument('--gate-files', default='{}',
+                        help="JSON {sandbox path: {source, sha256}}: the executor's pins of the gate files")
     parser.add_argument('--loader', required=True, help='JSON {library name: path in the rootfs}')
     # Validation only: leave the image's prebuilt NumSim cache unused (a cold build, as before).
     parser.add_argument('--cold-numsim', action='store_true')
@@ -586,6 +616,7 @@ def main():
     state = Path(args.state).resolve(strict=True)
     # Refuse a task whose pinned specification does not match before anything starts.
     spec_files, guide = task_specification(args.task, json.loads(args.task_files))
+    spec_files = {**spec_files, **gate_files(json.loads(args.gate_files))}
     loader = check_loader(json.loads(args.loader), rootfs, TOOL_LOADER_NAMES)
     # mount is trusted setup, before reading any candidate request. This mount
     # exists only in the worker's private mount namespace.
