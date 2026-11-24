@@ -506,8 +506,12 @@ def test_version_gate():
         with pytest.raises(ValueError): policy_versions(meta)
 
 
-@pytest.mark.parametrize('accept_summary', [True, False])
-def test_actual_compaction_then_phase_continuation_preserves_accounting(accept_summary):
+# Acquisition compacts at its third exchange. The optimization phase starts from a second,
+# forced compaction only when the window is still past the trigger there (a failed summary, or a
+# tiny trigger); otherwise the episode keeps its last compaction for later.
+@pytest.mark.parametrize('accept_summary,trigger,optimization_compacts', [
+    (True, .15, False), (False, .15, True), (True, .01, True), (False, .01, True)])
+def test_actual_compaction_then_phase_continuation_preserves_accounting(accept_summary, trigger, optimization_compacts):
     from examples.tirx_agent.compaction import Checkpoint
 
     class NativeTokenizer(Tokenizer):
@@ -522,20 +526,20 @@ def test_actual_compaction_then_phase_continuation_preserves_accounting(accept_s
             return {'output':'x' * 1000, 'exit_code':0}
 
     async def run():
-        tok, env, cp = NativeTokenizer(), VerboseEnvironment(), Checkpoint(.01)
+        tok, env, cp = NativeTokenizer(), VerboseEnvironment(), Checkpoint(trigger)
         s = Sample(group_index=0, index=0, rollout_id=0, prompt='Write a kernel',
                    metadata={'task_id':'smoke', 'tirx_policy_versions':['v0']})
         calls = iter(['{"name":"run_command","arguments":{"command":"write"}}'] * 3 +
                      ['{"name":"evaluate","arguments":{}}', '{"name":"submit","arguments":{}}'])
-        sampled = 0
+        sampled = []  # (token, log-prob) in sampling order; each log-prob is distinct
         async def infer(ids, remaining):
-            nonlocal sampled
             if 'Write a factual continuation checkpoint' in tok.decode(ids):
                 text = 'Kernel saved; evaluate next.' if accept_summary else '<tool_call>'
             else: text = next(calls)
             output = tok.encode(text)
-            sampled += len(output)
-            return {'meta_info':{'output_token_logprobs':[[-.2,i,None] for i in output],
+            pairs = [[-(len(sampled) + n + 1) / 1e4, i, None] for n, i in enumerate(output)]
+            sampled.extend((i, p) for p, i, _ in pairs)
+            return {'meta_info':{'output_token_logprobs':pairs,
                     'finish_reason':{'type':'stop'}, 'weight_version':'v0'}}
         async def evaluate(source, metadata):
             return {'correct':True, 'eligible':True, 'latency_ms':1., 'baseline_ms':2.}
@@ -545,19 +549,38 @@ def test_actual_compaction_then_phase_continuation_preserves_accounting(accept_s
         options = dict(instruction_text='Use tools.', max_context=20000, max_observation_tokens=2000,
                        max_generated_tokens=5000, compaction=cp, format_observation=format_observation)
         await run_episode(SimpleNamespace(), s, tok, infer, env, evaluate, stop_on_correct=True, **options)
-        assert cp.attempted
+        assert cp.attempts == 1
         assert s.metadata['tirx_closed_segments'][1]['landed'] == accept_summary
-        first_count = sampled
+        first_count = len(sampled)
         await run_episode(SimpleNamespace(), s, tok, infer, env, evaluate,
             continuation_observation={'instruction':'Optimize', 'first_correct_report':{'correct':True}}, **options)
-        assert sampled > first_count
-        assert s.metadata['tirx_token_costs']['generated_tokens'] == sampled
+        assert s.metadata['tirx_termination'] == 'submitted'
+        assert len(sampled) > first_count
+        assert s.metadata['tirx_token_costs']['generated_tokens'] == len(sampled)
+        summaries = [(c['kind'], c.get('landed')) for c in s.metadata['tirx_closed_segments']]
+        expected = [('execution', None), ('summary', accept_summary)]
+        if optimization_compacts:
+            expected += [('execution', None), ('summary', accept_summary)]
+        assert summaries == expected
+        assert cp.attempts == 1 + optimization_compacts
         # Replace only the mock evaluator's synthetic score to test the real export boundary.
         s.metadata['tirx_performance_score'] = episode().metadata['tirx_performance_score']
         s.reward = s.metadata['tirx_performance_score']['reward']
         rows = export_episode(s)
-        assert sum(sum(row.loss_mask) for row in rows) == sampled
-        assert len(rows) == 3
+        # One training sample per context: executions alternate with their summaries, and the
+        # last execution context holds the optimization turns.
+        assert [row.metadata['tirx_context_kind'] for row in rows] == [k for k, _ in expected] + ['execution']
+        assert [row.metadata['tirx_segment'] for row in rows] == list(range(len(rows)))
+        trained = []
+        for row in rows:
+            response = row.tokens[len(row.tokens) - row.response_length:]
+            assert len(row.loss_mask) == len(row.rollout_log_probs) == row.response_length
+            trained += [(t, p) for t, m, p in zip(response, row.loss_mask, row.rollout_log_probs) if m]
+            # A context's prompt is never trained: a summary sample's prompt is the dialogue it
+            # summarizes, and a resumed execution starts from the note and recent exchanges.
+            assert all(p == 0 for p, m in zip(row.rollout_log_probs, row.loss_mask) if not m)
+        # Every sampled token trains exactly once, in order, with its own log-prob.
+        assert trained == sampled
     asyncio.run(run())
 
 

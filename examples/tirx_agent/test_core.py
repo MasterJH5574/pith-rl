@@ -764,30 +764,44 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(summary['tail_exchanges'], kept)
                 self.assert_exact(result)
 
-    async def test_forced_optimization_compaction_after_acquisition_compaction(self):
+    async def optimization_after_acquisition_compaction(self, acquisition_summary):
         sample = Sample()
         checkpoint = Checkpoint(.5, tail_tokens=0)
         actions = [self.command(n) for n in range(5)] + [tool_call('evaluate')]
-        await self.run_phase(sample, actions, [('Acquisition checkpoint.', 'stop')], checkpoint,
+        await self.run_phase(sample, actions, [acquisition_summary], checkpoint,
                              max_turns=10, stop_on_correct=True)
         self.assertEqual(sample.metadata['tirx_termination'], 'first_correct')
         self.assertEqual(checkpoint.attempts, 1)
         notice = {'phase': 'optimization', 'instruction': 'Optimize.',
                   'first_correct_report': {'task_id': 'smoke', 'sha256': 'abc', 'latency_ms': 1.}}
+        window = len(sample.tokens) + len(qwen_observation(notice))
         result = await self.run_phase(sample, [self.command(9)], [('Optimization checkpoint.', 'stop')],
                                       checkpoint, max_turns=1, continuation_observation=notice)
+        self.assert_exact(result)
+        return result, checkpoint, window, notice
+
+    async def test_optimization_keeps_last_compaction_while_window_is_below_trigger(self):
+        result, checkpoint, window, _ = await self.optimization_after_acquisition_compaction(
+            ('Acquisition checkpoint.', 'stop'))
+        self.assertLess(window, .5 * 5000)
+        self.assertEqual(checkpoint.attempts, 1)
+        self.assertEqual([s['kind'] for s in result.metadata['tirx_closed_segments']], ['execution', 'summary'])
+
+    async def test_optimization_compacts_again_when_window_is_past_trigger(self):
+        # The acquisition summary has no complete line, so the window stays full.
+        result, checkpoint, window, notice = await self.optimization_after_acquisition_compaction(
+            ('x' * 100, 'length'))
+        self.assertGreaterEqual(window, .5 * 5000)
         self.assertEqual(checkpoint.attempts, 2)
-        summaries = [s for s in result.metadata['tirx_closed_segments'] if s['kind'] == 'summary']
-        self.assertTrue(summaries[1]['landed'])
-        resumed = result.metadata['tirx_closed_segments'][-1]
+        segments = result.metadata['tirx_closed_segments']
+        self.assertEqual([(s['kind'], s.get('landed')) for s in segments],
+                         [('execution', None), ('summary', False), ('execution', None), ('summary', True)])
         # The resumed optimization context ends with the evaluate exchange and the notice.
         prompt = self.tokenizer.decode(result.tokens[:len(result.tokens) - result.response_length])
         self.assertIn('Optimization checkpoint.', prompt)
         self.assertTrue(prompt.endswith(qwen_observation(notice)))
         self.assertIn(tool_call('evaluate'), prompt)
         self.assertNotIn('step 4', prompt)
-        self.assert_exact(result)
-
 
 if __name__ == "__main__":
     unittest.main()
