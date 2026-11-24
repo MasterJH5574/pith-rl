@@ -14,7 +14,8 @@ from examples.tirx_agent.core import run_episode
 from examples.tirx_agent.generate import policy_versions, validate_sampling
 from examples.tirx_agent.performance_reward import VERSION, CALIBRATION, group_advantages
 from examples.tirx_agent.test_core import Tokenizer, Environment
-from examples.tirx_agent.training import export_episode, post_process_rewards, UngradedEpisode
+from examples.tirx_agent.training import (MAX_UNGRADED_PER_GROUP, excluded_episode, exclusion_causes, export_episode,
+                                          post_process_rewards, UngradedEpisode)
 
 NUM_GPUS = 0
 TASK = 'gemm_bf16_b200_open_nt_128_rc2_v6'
@@ -141,11 +142,244 @@ def test_export_rejects_broken_training_records(damage, match):
 
 def test_incomplete_group_and_second_whitening_are_rejected():
     rows = [row for i in range(19) for row in export_episode(episode(i))]
-    with pytest.raises(ValueError, match='20 complete'): post_process_rewards(ARGS, rows)
+    with pytest.raises(ValueError, match='20 siblings'): post_process_rewards(ARGS, rows)
     with pytest.raises(ValueError, match='whitening'):
         post_process_rewards(SimpleNamespace(n_samples_per_prompt=20, normalize_advantages=True), rows)
     rows.append(deepcopy(rows[0]))
     with pytest.raises(ValueError, match='Duplicate training context'): post_process_rewards(ARGS, rows)
+
+
+def cpu_gate_ungraded(index, kinds=('cpu_check_timeout',), group=0):
+    """An episode with no verified kernel whose unknown candidates are `kinds`, as core.py ends it."""
+    sample = episode(index)
+    sample.group_index = group
+    sample.status = Sample.Status.ABORTED
+    sample.reward = None
+    sample.metadata['task_id'] = TASK
+    sample.metadata['tirx_termination'] = 'max_turns'
+    sample.metadata['tirx_candidates'] = [
+        {'id': 1, 'sha256': 'a', 'report': {'correct': False, 'failure_kind': 'compile_error'}},
+        *({'id': 2 + n, 'sha256': f'b{n}', 'report': {'correct': False, 'eligible': False,
+           'numerically_correct': None, 'failure_kind': kind}} for n, kind in enumerate(kinds))]
+    sample.metadata['tirx_performance_score'] = dict(version=VERSION, task_id=TASK, reward=None,
+                                                     failure_kind='ungraded')
+    return sample
+
+
+def ungraded(index, group=0):
+    """The placeholder generate.py trains on for an episode the CPU gate left ungraded."""
+    sample = cpu_gate_ungraded(index, group=group)
+    return excluded_episode(sample, 'Acquisition needs evaluator adjudication: ungraded',
+                            exclusion_causes(sample))
+
+
+@pytest.mark.parametrize('kinds,excluded', [
+    (('cpu_check_timeout',), True), (('checker_unsupported',), True),
+    (('cpu_check_timeout', 'checker_unsupported'), True),
+    # Not the CPU gate's: the GPU worker killed, the checker engine's or the gate process's own error.
+    (('checker_unsupported', 'gpu_worker_killed'), False), (('gpu_worker_cpu_limit',), False),
+    (('checker_execution',), False), (('cpu_check_execution',), False), (('infrastructure',), False)])
+def test_only_episodes_the_cpu_gate_left_ungraded_are_excludable(kinds, excluded):
+    causes = exclusion_causes(cpu_gate_ungraded(0, kinds))
+    assert (causes is not None) == excluded
+    if excluded:
+        assert [c['failure_kind'] for c in causes] == list(kinds)  # the graded compile error is not a cause
+
+
+def test_graded_aborted_and_rechecked_episodes_are_not_excludable():
+    assert exclusion_causes(episode(0)) is None
+    aborted = cpu_gate_ungraded(0)  # an inference abort, even after a CPU-gate timeout
+    aborted.metadata['tirx_termination'] = 'inference_abort'
+    assert exclusion_causes(aborted) is None
+    del aborted.metadata['tirx_performance_score']
+    aborted.metadata['tirx_termination'] = 'max_turns'
+    assert exclusion_causes(aborted) is None
+    # A verified winner whose recheck lost its verdict on the GPU: final_evaluation's score names the
+    # recheck's kind, not no_incumbent_score's 'ungraded'.
+    rechecked = cpu_gate_ungraded(0)
+    rechecked.metadata['tirx_performance_score']['failure_kind'] = 'gpu_worker_cpu_limit'
+    assert exclusion_causes(rechecked) is None
+    with pytest.raises(ValueError, match='CPU-gate outcomes'):
+        excluded_episode(cpu_gate_ungraded(0), 'ungraded', None)
+
+
+def evaluation_infrastructure_error(monkeypatch):
+    """kcoral_evaluator.EvaluationInfrastructureError; the kcoral client is stubbed when absent."""
+    from types import ModuleType
+    try:
+        import kcoral.client  # noqa: F401
+    except ImportError:
+        errors = ModuleType('kcoral.errors')
+        errors.KCoralError = errors.TransportError = type('KCoralError', (Exception,), {})
+        client = ModuleType('kcoral.client')
+        client.Client = client.Program = object
+        for name, module in (('kcoral', ModuleType('kcoral')), ('kcoral.client', client), ('kcoral.errors', errors)):
+            monkeypatch.setitem(sys.modules, name, module)
+        monkeypatch.delitem(sys.modules, 'examples.tirx_agent.kcoral_evaluator', raising=False)
+    from examples.tirx_agent.kcoral_evaluator import EvaluationInfrastructureError
+    return EvaluationInfrastructureError
+
+
+def test_infrastructure_errors_are_not_ungraded_episodes(monkeypatch):
+    """generate.py catches UngradedEpisode only; these propagate and stop the run."""
+    from examples.tirx_agent.environment import SandboxInfrastructureError
+    EvaluationInfrastructureError = evaluation_infrastructure_error(monkeypatch)
+    for error in (SandboxInfrastructureError, EvaluationInfrastructureError):
+        assert not issubclass(error, UngradedEpisode)
+
+
+@pytest.mark.parametrize('outcome', ['checker_unsupported', 'cpu_check_timeout', 'gpu_worker_killed',
+                                     'judge_error', 'sandbox_error', 'inference_abort'])
+def test_episode_outcome_decides_exclusion_or_stop(tmp_path, monkeypatch, outcome):
+    """Through core.run_episode and generate.exclude_ungraded, as generate() handles an episode."""
+    from examples.tirx_agent.environment import SandboxInfrastructureError
+    from examples.tirx_agent.generate import exclude_ungraded
+    EvaluationInfrastructureError = evaluation_infrastructure_error(monkeypatch)
+
+    async def run():
+        tokenizer, env = Tokenizer(), Environment()
+        sample = Sample(prompt='Write a kernel', group_index=0, index=3, rollout_id=3,
+                        metadata={'task_id': TASK})
+        texts = iter(['{"name":"run_command","arguments":{"command":"write"}}',
+                      '{"name":"evaluate","arguments":{}}', '{"name":"submit","arguments":{}}'])
+
+        calls = 0
+
+        async def infer(ids, budget):
+            nonlocal calls
+            calls += 1
+            tokens = tokenizer.encode(next(texts))
+            # inference_abort: the engine aborts the turn after a CPU-gate timeout was observed.
+            finish = 'abort' if outcome == 'inference_abort' and calls == 3 else 'stop'
+            return {'meta_info': {'output_token_logprobs': [[-.2, i, None] for i in tokens],
+                    'finish_reason': {'type': finish}, 'weight_version': '1'}}
+
+        async def evaluate(source, metadata):
+            if outcome == 'judge_error':
+                raise EvaluationInfrastructureError('kcoral connection lost before a response; retry')
+            if outcome == 'sandbox_error':
+                raise SandboxInfrastructureError('Enroot worker exited')
+            kind = 'cpu_check_timeout' if outcome == 'inference_abort' else outcome
+            return {'correct': False, 'eligible': False, 'numerically_correct': None, 'failure_kind': kind}
+
+        await run_episode(SimpleNamespace(), sample, tokenizer, infer, env, evaluate,
+                          max_turns=3, max_context=16384, stop_on_correct=True)
+        return sample
+
+    if outcome in ('judge_error', 'sandbox_error'):
+        with pytest.raises((EvaluationInfrastructureError, SandboxInfrastructureError)):
+            asyncio.run(run())
+        return
+    sample = asyncio.run(run())
+    assert sample.status == Sample.Status.ABORTED and sample.reward is None
+    placeholder = exclude_ungraded(sample, UngradedEpisode('Acquisition needs evaluator adjudication: ungraded'),
+                                   tmp_path)
+    if outcome in ('checker_unsupported', 'cpu_check_timeout'):
+        assert placeholder.remove_sample and placeholder.rollout_id == 3
+        record = json.loads((tmp_path / 'excluded.json').read_text())
+        assert record['failure_kinds'] == [outcome] and record['failure_kind'] == 'ungraded'
+        # An evaluation rollout is never excluded.
+        assert exclude_ungraded(sample, UngradedEpisode('ungraded'), tmp_path, evaluation=True) is None
+    else:
+        assert placeholder is None and not (tmp_path / 'excluded.json').exists()
+
+
+def test_ungraded_sibling_is_excluded_and_its_group_normalizes_over_the_rest():
+    graded = [episode(i) for i in range(18)]
+    rows = [row for s in graded for row in export_episode(s)] + [ungraded(18), ungraded(19)]
+    placeholder = rows[-1]
+    # slime's remove_sample placeholder; FAILED, since the fully-async worker requeues ABORTED groups.
+    assert placeholder.remove_sample and placeholder.status == Sample.Status.FAILED
+    assert placeholder.loss_mask == [0] and placeholder.rollout_id == 19
+    assert placeholder.metadata['tirx_excluded']['failure_kinds'] == ['cpu_check_timeout']
+    raw, advantages = post_process_rewards(ARGS, rows)
+    expected = group_advantages([s.metadata['tirx_performance_score'] for s in graded], excluded=2)
+    assert advantages == expected + [0., 0.]
+    assert sum(expected) == pytest.approx(0, abs=1e-9)
+    assert raw[-2:] == [0., 0.]
+    _, reverse = post_process_rewards(ARGS, rows[::-1])
+    assert reverse == pytest.approx(advantages[::-1])
+
+
+def sibling(index, group):
+    """A graded episode of `group`; episode IDs are unique across the step's groups."""
+    sample = episode(index % 20)
+    sample.group_index, sample.index, sample.rollout_id = group, index, index
+    return sample
+
+
+def test_two_groups_in_flight_each_normalize_over_their_own_graded_siblings():
+    """groups_per_step = 2: one excluded episode in each group, normalized per group, never across."""
+    first = [sibling(i, 4) for i in range(19)]
+    second = [sibling(i, 5) for i in range(20, 38)]
+    rows = ([row for s in first for row in export_episode(s, allow_crossing=True)] + [ungraded(19, group=4)]
+            + [row for s in second for row in export_episode(s, allow_crossing=True)]
+            + [ungraded(38, group=5), ungraded(39, group=5)])
+    rows = rows[::2] + rows[1::2]  # the two groups interleaved, as a step may collect them
+    _, advantages = post_process_rewards(ASYNC_ARGS, rows)
+    by_episode = {(s.group_index, s.rollout_id): a for s, a in zip(rows, advantages, strict=True)}
+    expected_first = group_advantages([s.metadata['tirx_performance_score'] for s in first], excluded=1)
+    expected_second = group_advantages([s.metadata['tirx_performance_score'] for s in second], excluded=2)
+    assert [by_episode[(4, i)] for i in range(19)] == expected_first
+    assert [by_episode[(5, i)] for i in range(20, 38)] == expected_second
+    assert by_episode[(4, 19)] == by_episode[(5, 38)] == by_episode[(5, 39)] == 0.
+    for expected in (expected_first, expected_second):
+        assert sum(expected) == pytest.approx(0, abs=1e-9)
+    assert not any(s.remove_sample for s in rows if 'tirx_excluded' not in s.metadata)
+
+
+def convert(rows, args=ARGS):
+    from slime.data.batch_builder import BatchBuilder
+    rows = [Sample.from_dict(json.loads(json.dumps(row.to_dict()))) for row in rows]
+    args = SimpleNamespace(**vars(args),
+        custom_reward_post_process_path='examples.tirx_agent.training.post_process_rewards',
+        custom_convert_samples_to_train_data_path=None)
+    return BatchBuilder(args).convert(rows)
+
+
+def test_excluded_episode_has_no_loss_after_framework_conversion():
+    data = convert([row for i in range(19) for row in export_episode(episode(i))] + [ungraded(19)])
+    assert data['loss_masks'][-1] == [0] and data['rollout_mask_sums'][-1] == 0
+    assert data['rewards'][-1] == 0. and data['rollout_ids'][-1] == 19
+    assert data['rewards'][:19] == group_advantages(
+        [episode(i).metadata['tirx_performance_score'] for i in range(19)], excluded=1)
+
+
+def test_group_above_the_limit_is_withheld_and_the_other_group_still_trains():
+    assert MAX_UNGRADED_PER_GROUP == 2
+    withheld = [sibling(i, 0) for i in range(17)]
+    trained = [sibling(i, 1) for i in range(20, 40)]
+    rows = ([row for s in withheld for row in export_episode(s)] + [ungraded(i) for i in (17, 18, 19)]
+            + [row for s in trained for row in export_episode(s)])
+    data = convert(rows)
+    # Group 0: three excluded, above the limit; all twenty siblings leave the loss with advantage 0.
+    assert all(not any(m) for m in data['loss_masks'][:20]) and data['rewards'][:20] == [0.] * 20
+    # Group 1 trains as if group 0 were not there.
+    assert data['rewards'][20:] == group_advantages([s.metadata['tirx_performance_score'] for s in trained])
+    assert all(any(m) for m in data['loss_masks'][20:])
+    # slime's remove_sample marks the withheld siblings, and a second call still reads them as
+    # graded episodes, not as malformed placeholders.
+    rows = [row for s in withheld for row in export_episode(s)] + [ungraded(i) for i in (17, 18, 19)]
+    assert post_process_rewards(ARGS, rows)[1] == [0.] * 20
+    assert all(row.remove_sample for row in rows)
+    assert all('tirx_withheld' in row.metadata for row in rows[:17])
+    assert post_process_rewards(ARGS, rows)[1] == [0.] * 20
+
+
+def test_missing_sibling_is_not_an_excluded_one():
+    rows = [row for i in range(18) for row in export_episode(episode(i))] + [ungraded(18)]
+    with pytest.raises(ValueError, match='20 siblings'):
+        post_process_rewards(ARGS, rows)
+
+
+@pytest.mark.parametrize('damage', ['unmasked', 'not_removed', 'graded_twice'])
+def test_excluded_placeholder_must_be_masked_and_alone(damage):
+    rows = [row for i in range(19) for row in export_episode(episode(i))] + [ungraded(19)]
+    if damage == 'unmasked': rows[-1].loss_mask = [1]
+    if damage == 'not_removed': rows[-1].remove_sample = False
+    if damage == 'graded_twice': rows[-1].rollout_id = rows[-1].metadata['tirx_episode_id'] = 0
+    with pytest.raises(ValueError, match='placeholder|both graded and excluded'):
+        post_process_rewards(ARGS, rows)
 
 
 @pytest.mark.parametrize('mutation', ['unknown','policy','score'])
@@ -385,6 +619,56 @@ def test_fresh_batch_of_two_groups_needs_all_forty_episodes():
     assert not admit_batch(data, 40)['failed']
     with pytest.raises(ValueError, match='Require 20 original'):
         admit_batch(data)
+
+
+def forty_episodes():
+    import torch
+    return dict(rollout_ids=list(range(40)), num_microbatches=[40],
+        log_probs=[torch.tensor([-.2, -100.]) for _ in range(40)],
+        rollout_log_probs=[torch.tensor([-.2, 0.]) for _ in range(40)],
+        loss_masks=[torch.tensor([1, 0]) for _ in range(40)])
+
+
+def test_fresh_batch_guard_skips_episodes_without_actions():
+    """Two groups in flight: one excluded placeholder in each group (episodes 5 and 30)."""
+    import torch
+    from examples.tirx_agent.one_step import admit_batch
+    data = forty_episodes()
+    for e in (5, 30):  # placeholders: one masked token, a replayed log-prob far from the rollout's
+        data['log_probs'][e], data['rollout_log_probs'][e] = torch.tensor([-30.]), torch.tensor([0.])
+        data['loss_masks'][e] = torch.tensor([0])
+    report = admit_batch(data, 40)
+    assert not report['failed'] and not report['withheld'] and report['excluded_episodes'] == [5, 30]
+    assert report['batch_alignment']['actions'] == 38
+    assert report['batch_alignment']['group_extreme_fraction'] == 0
+    assert {c['episode'] for c in report['contexts']} == set(range(40)) - {5, 30}
+    # The batch thresholds are fractions over the action tokens that train, with or without them.
+    data['log_probs'][7] = torch.tensor([-10., -100.])
+    assert admit_batch(data, 40)['failed']
+
+
+def test_fresh_batch_guard_admits_a_withheld_group_and_passes_an_all_withheld_batch():
+    import torch
+    from examples.tirx_agent.one_step import admit_batch
+    data = forty_episodes()
+    for e in range(20):  # group 0 withheld: every sibling masked by slime (remove_sample)
+        data['loss_masks'][e] = torch.tensor([0, 0])
+    report = admit_batch(data, 40)
+    assert not report['failed'] and not report['withheld'] and report['excluded_episodes'] == list(range(20))
+    assert report['batch_alignment']['actions'] == 20
+    for e in range(20, 40):
+        data['loss_masks'][e] = torch.tensor([0, 0])
+    report = admit_batch(data, 40)
+    assert not report['failed'] and report['withheld'] and report['batch_alignment']['status'] == 'no_actions'
+    assert report['batch_alignment']['actions'] == 0 and report['excluded_episodes'] == list(range(40))
+    # An empty context inside an episode that still has actions remains a defect.
+    data = forty_episodes()
+    data['rollout_ids'].append(3)
+    data['num_microbatches'] = [41]
+    for key, value in (('log_probs', [-.2, -.2]), ('rollout_log_probs', [-.2, -.2]), ('loss_masks', [0, 0])):
+        data[key].append(torch.tensor(value))
+    with pytest.raises(ValueError, match='Empty action mask'):
+        admit_batch(data, 40)
 
 
 def test_fresh_batch_replay_guard_masks_observations_and_checks_all_episodes():

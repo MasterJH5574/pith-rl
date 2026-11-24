@@ -4,7 +4,11 @@ episodes already write. For each authorized rollout r, in <run>/steps/rollout-<r
   driver-result.json     the step's verdict: the alignment guard on its batch, the optimizer update
                          on every trainer rank, the groups it trained on (--groups per step, the
                          groups in flight) and how many policies behind the trainer their tokens
-                         were sampled, against async_steps.staleness_bound
+                         were sampled, against async_steps.staleness_bound; and the ungraded
+                         episodes excluded from training (excluded_episodes, excluded_count,
+                         reasons from their excluded.json), the groups withheld for too many of
+                         them (withheld_groups), and whether the whole step was (withheld: its
+                         update skipped on every rank)
   rollout-timeline.json  rollout_timeline.py's wall-time breakdown of each of those groups: the
                          one-group layout ({group, episodes}) for one group per step, else
                          {groups: [{group, episodes}, ...]}
@@ -61,10 +65,21 @@ def step_result(output, rollout_id, ranks, groups_per_step=1):
     result['batch_alignment'] = {k: alignment.get(k) for k in (
         'status', 'actions', 'group_outside_20_percent_fraction', 'group_extreme_fraction',
         'extreme_tokens', 'failures', 'per_episode_warnings')}
-    episodes = sorted({int(e['episode']) for e in replay.get('episodes', [])})
+    # The guard lists every episode without actions: an ungraded one excluded from training
+    # (training.excluded_episode, with excluded.json in its trace), or a sibling of a group
+    # withheld for more than MAX_UNGRADED_PER_GROUP of those (training.post_process_rewards).
+    masked = sorted(int(e) for e in replay.get('excluded_episodes', []))
+    episodes = sorted({int(e['episode']) for e in replay.get('episodes', [])} | set(masked))
     traces = {e: sorted((output / 'train').glob(f'group-*-episode-{e}')) for e in episodes}
     groups = sorted({int(p.name.split('-')[1]) for paths in traces.values() for p in paths})
     result.update(episodes=len(episodes), groups=groups)
+    excluded = [{'episode': e, 'group': int(p.name.split('-')[1]), **record}
+                for e in masked for p in traces[e] if (record := read_json(p / 'excluded.json')) is not None]
+    result['excluded_episodes'] = excluded
+    result['excluded_count'] = len(excluded)
+    result['withheld_groups'] = sorted({int(p.name.split('-')[1]) for e in masked for p in traces[e]
+                                        if not (p / 'excluded.json').exists()})
+    result['withheld'] = bool(replay.get('withheld'))
     # The trainer holds version r + 1 when it trains rollout r (the initial sync is version 1).
     versions = sorted({v for paths in traces.values() for p in paths for v in episode_versions(p)})
     result['policy_versions'] = versions
@@ -74,7 +89,10 @@ def step_result(output, rollout_id, ranks, groups_per_step=1):
     result['groups_expected'] = groups_per_step
     completions = [read_json(directory / f'optimizer-completed-rank-{rank}.json') for rank in range(ranks)]
     states = [c.get('status') if c else None for c in completions]
-    result['optimizer'] = {'completed_ranks': states.count('completed'), 'ranks': ranks,
+    # A withheld step (every group withheld) skips its update on every rank ('skipped').
+    finished = 'skipped' if result['withheld'] else 'completed'
+    result['optimizer'] = {'completed_ranks': states.count('completed'), 'skipped_ranks': states.count('skipped'),
+                           'ranks': ranks,
                            'grad_norm': (completions[0] or {}).get('grad_norm'),
                            'pruned_checkpoints': (completions[0] or {}).get('pruned_checkpoints')}
     problems = []
@@ -82,10 +100,12 @@ def step_result(output, rollout_id, ranks, groups_per_step=1):
         problems.append(f'trained on groups {groups}, expected {groups_per_step} per step')
     if result['max_staleness'] is not None and result['max_staleness'] > result['staleness_bound']:
         problems.append(f"staleness {result['max_staleness']} above the bound {result['staleness_bound']}")
+    if any(s not in (None, 'failed', finished) for s in states):
+        problems.append(f'optimizer {sorted({s for s in states if s})} on a step expected {finished}')
     result['problems'] = problems
     if replay.get('status') == 'failed' or 'failed' in states or problems:
         result['status'] = 'failed'
-    elif replay.get('status') == 'passed' and states.count('completed') == ranks:
+    elif replay.get('status') == 'passed' and states.count(finished) == ranks:
         result['status'] = 'passed'
     else:
         result['status'] = 'incomplete'
@@ -135,7 +155,8 @@ def main():
     args = parser.parse_args()
     for result in summarize(args.run, args.steps, args.ranks, args.groups, args.start):
         print(json.dumps({k: result.get(k) for k in (
-            'rollout_id', 'status', 'groups', 'policy_versions', 'max_staleness', 'problems', 'optimizer')}))
+            'rollout_id', 'status', 'groups', 'policy_versions', 'max_staleness', 'excluded_count',
+            'withheld_groups', 'problems', 'optimizer')}))
 
 
 if __name__ == '__main__':
