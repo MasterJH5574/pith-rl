@@ -14,6 +14,8 @@ import subprocess
 import time
 
 REPO = Path(__file__).resolve().parents[3]
+# How often the launcher checks the allocation and its free GPUs while it waits.
+POLL_SECONDS = 30
 
 
 def remote(command, **kwargs):
@@ -197,17 +199,17 @@ def main():
                 query = remote(f"squeue -h -j {args.array} -t RUNNING -o '%A'",
                                capture_output=True, text=True, timeout=45)
             except subprocess.TimeoutExpired:
-                time.sleep(180)
+                time.sleep(POLL_SECONDS)
                 continue
             jobs = query.stdout.split()
             if query.returncode:
-                time.sleep(180)
+                time.sleep(POLL_SECONDS)
                 continue
             if args.expected_allocation and args.expected_allocation not in jobs:
                 state('ALLOCATION_REVALIDATION_REQUIRED', expected_allocation=args.expected_allocation, running_allocations=jobs)
                 return
             if not jobs:
-                time.sleep(180)
+                time.sleep(POLL_SECONDS)
                 continue
             allocation = args.expected_allocation or jobs[0]
             if not allocation.isdigit():
@@ -220,7 +222,7 @@ def main():
                     state('WAITING_FOR_ENVIRONMENT', allocation=allocation,
                           preflight=args.judge_preflight_status,
                           launch_log=str(REPO / 'workspace/judge-readiness-retry.log'))
-                    time.sleep(180)
+                    time.sleep(POLL_SECONDS)
                     continue
                 if readiness.stdout.strip() != 'exit_code=0':
                     state('FAILED', allocation=allocation,
@@ -233,10 +235,10 @@ def main():
                     steps = remote('scontrol show step ' + allocation + ' -o',
                                    capture_output=True, text=True, timeout=45)
                 except subprocess.TimeoutExpired:
-                    time.sleep(180)
+                    time.sleep(POLL_SECONDS)
                     continue
                 if steps.returncode:
-                    time.sleep(180)
+                    time.sleep(POLL_SECONDS)
                     continue
                 node_lists = {}
                 if args.node or args.nodes:
@@ -270,7 +272,7 @@ def main():
                         node_lists=node_lists)
                 if blockers:
                     state('WAITING_FOR_GPU_STEPS', allocation=allocation, blocking_steps=blockers)
-                    time.sleep(180)
+                    time.sleep(POLL_SECONDS)
                     continue
             attempts += 1
             log = QUEUE / f'attempt-{run_id}-{attempts:03d}-{allocation}.log'
@@ -336,7 +338,7 @@ def main():
                     state('INTERRUPTED', allocation=allocation, launch_log=str(log))
                     return
                 state('WAITING_AFTER_PREEMPTION', allocation=allocation, launch_log=str(log))
-                time.sleep(180)
+                time.sleep(POLL_SECONDS)
                 continue
             state('FAILED', allocation=allocation, exit_code=result.returncode,
                   launch_log=str(log), error=detail)

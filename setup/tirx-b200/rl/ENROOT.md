@@ -258,7 +258,7 @@ at 05:08 UTC. Its initial confirmed state was `WAITING_FOR_ARRAY`, array 3006977
 with no Slurm step ID yet. Inspect Toothless
 `workspace/validation-queue/status.json` for its current state and
 `launcher.pid` for the process ID before starting any duplicate launcher.
-`defer_cpu_validation.py` checks availability every 180 seconds, launches
+`defer_cpu_validation.py` checks availability every 30 seconds, launches
 `queued_cpu_validation.sh` in a running array element, and retries explicit
 preemption failures. It stops after success or a non-preemption failure.
 No GPU work is queued. This request covers controller/training CPU contracts
