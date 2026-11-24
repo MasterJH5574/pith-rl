@@ -631,6 +631,7 @@ class Nvfp4Tests(OracleContract, unittest.TestCase):
 
 class GdnDecodeTests(OracleContract, unittest.TestCase):
     TASK = 'gdn_decode'
+    ACTIVE = True
 
     def kernel(self, rng=None, *, l2norm=True, eps_inside=True, scale=True, decay=True, exp_a_log=True,
                softplus='exact', beta=True, u_from_decayed=True, output_from_updated=True, transpose=False,
