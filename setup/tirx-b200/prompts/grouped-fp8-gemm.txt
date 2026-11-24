@@ -1,0 +1,34 @@
+Implement an M-grouped FP8 GEMM, contiguous layout (DeepGEMM style), on B200 (sm_100a).
+Inputs (contiguous, row-major): A uint8 [16384,1024], the FP8 E4M3 (e4m3fn) codes of
+the activations; SFA float32 [16384,8], the scale of A[r,128j:128j+128]; B uint8
+[4,512,1024], the E4M3 codes of the 4 groups' weights (K contiguous); SFB float32
+[4,4,8], the scale of B[g,128i:128i+128,128j:128j+128]; M_INDICES int32 [16384],
+the group of each row of A, or -1 for a padding row. Write BF16 D [16384,512]:
+  D[r,n] = bf16( sum_k e4m3(A[r,k])*SFA[r,k/128] * e4m3(B[g,n,k])*SFB[g,n/128,k/128] ),
+  g = M_INDICES[r]
+Every scale is a power of two 2^e, |e| <= 40 (its float32 exponent field is the
+UE8M0 code e+127), and SFA*SFB lies in [2^-60,2^60]. E4M3 codes are never NaN.
+Layout: each 128-row block of A holds rows of at most one group, starting at the
+block's first row, followed only by -1 padding rows; a block whose first row is
+-1 is all padding. Groups may be empty, appear in any order and span several
+blocks. Rows marked -1 are not checked. Accumulate in FP32 (any order).
+The independent evaluator accepts |D - ref| <= 0.5 BF16 ULP(|ref|+E) + E, with
+E = 2 gamma_K sum_k|products| (gamma_K = K u/(1-K u), u = 2^-24, K = 1024),
+against a float64 reference. Preserve the inputs and write every checked row of D.
+Choose instructions freely; no speedup is required.
+
+Write /workspace/kernel.py exporting grouped_fp8_gemm(A,SFA,B,SFB,M_INDICES,D) as a
+native Function or TIRx-lite Kernel, including a supported native factory result.
+Start by reading /opt/tirx-docs/EXPLORATION.md. Search the installed TIRx
+knowledge base, public kernels and PTX docs for actual APIs. Copying and
+adapting public code is encouraged; there is no designated starter or example.
+Use focused runnable probes and edits. CPU Torch, apply_patch and the standard
+TIRx harness tools are available. Do not install packages or fake modules.
+Run Synccheck and Racecheck, inspect their findings, and repair failures.
+Use NumSim and generated PTX inspection when useful. Use evaluate for independent
+GPU correctness/timing feedback. Failed submissions are repair feedback while
+budget remains. Stop at the first correct eligible kernel; the controller
+performs a fresh recheck. One native tool call per turn.
+
+Budget: {max_turns} turns, {max_context} total context tokens.
+The workspace starts without a kernel or task-specific solution.
