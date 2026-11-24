@@ -169,7 +169,8 @@ class CpuGateBudgetTests(unittest.TestCase):
 
     def test_command_timeout_is_twice_the_reference_clamped_to_180_and_600(self):
         expected = {'gemm': 600, 'attention': 600, 'silu_and_mul': 180, 'add_rmsnorm': 180,
-                    'mxfp8_quantize': 180, 'nvfp4_quantize': 180, 'gdn_decode': 209}
+                    'mxfp8_quantize': 180, 'nvfp4_quantize': 180, 'gdn_decode': 209,
+                    'grouped_fp8_gemm': 220}
         self.assertEqual({name: task_registry.command_timeout(name) for name in task_registry.tasks()}, expected)
         task = task_registry.get_task('silu_and_mul')
         for reference, seconds in ((None, 600), (16.1, 180), (90, 180), (90.1, 181), (250.2, 501), (300, 600), (900, 600)):
@@ -249,7 +250,7 @@ class RegistryRefusalTests(unittest.TestCase):
         index = json.loads((task_registry.REGISTRY / 'index.json').read_text())
         self.assertEqual(list(task_registry.tasks()), index['tasks'])
         self.assertEqual(list(task_registry.tasks('active')),
-                         [*LEGACY, 'silu_and_mul', 'add_rmsnorm', 'mxfp8_quantize', 'nvfp4_quantize', 'gdn_decode'])
+                         [*LEGACY, 'silu_and_mul', 'add_rmsnorm', 'mxfp8_quantize', 'nvfp4_quantize', 'gdn_decode', 'grouped_fp8_gemm'])
         ids = [s.task_id for t in task_registry.tasks().values() for s in t.shapes.values()]
         self.assertEqual(len(ids), len(set(ids)))
         for task in task_registry.tasks().values():

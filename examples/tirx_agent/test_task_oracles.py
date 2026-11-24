@@ -860,6 +860,7 @@ def grouped_gemm_numpy(o, state, *, groups='per_block', flush_fp8_subnormals=Fal
 
 class GroupedFp8GemmTests(OracleContract, unittest.TestCase):
     TASK = 'grouped_fp8_gemm'
+    ACTIVE = True
 
     def kernel(self, **options):
         return lambda state: grouped_gemm_numpy(self.oracle, state, **options)
