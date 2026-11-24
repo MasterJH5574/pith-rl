@@ -1,0 +1,34 @@
+{
+  "name": "grouped_fp8_gemm",
+  "status": "cpu_only",
+  "summary": "M-grouped FP8 GEMM, contiguous layout (DeepGEMM style): E4M3 A [M, K] with 1x128 power-of-two scales times each row's group weight B[g] [N, K] with 128x128 scales, BF16 out.",
+  "entry": "grouped_fp8_gemm",
+  "parameters": ["A", "SFA", "B", "SFB", "M_INDICES", "D"],
+  "prompt": "grouped-fp8-gemm.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "grouped_fp8_gemm", "docs": "GROUPED_FP8_GEMM.md"},
+  "cpu_gate": {
+    "seconds": 600,
+    "reference_seconds": 109.8,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/task-groupgemm/workspace/cpu-gate-budget/3727406.98-grouped_fp8_gemm",
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "grouped_fp8_gemm_reference.numsim_case (random_groups), assessed by grouped_fp8_gemm_reference.assess"
+  },
+  "oracle": {
+    "module": "grouped_fp8_gemm_reference.py",
+    "cases": ["random_groups", "empty_and_tiny_groups", "unsorted_split_groups", "single_last_group", "independent_scales", "k_block_scales", "saturated_operands", "e4m3_subnormal_codes", "cancellation"],
+    "tolerance": "abs(D - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_K sum|products| (u = 2^-24, K = 1024), on rows whose M_INDICES is not -1"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "grouped_fp8_gemm_reference.py"],
+  "default_shape": "g4_m16384_n512_k1024",
+  "shapes": {
+    "g4_m16384_n512_k1024": {
+      "task_id": "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v1",
+      "prompt_fields": {},
+      "worker": "grouped_fp8_gemm_worker.py",
+      "reference": "grouped_fp8_gemm_reference.py",
+      "generated_files": {"grouped_fp8_gemm_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('grouped_fp8_gemm_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

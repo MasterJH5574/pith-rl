@@ -37,7 +37,7 @@ TRUSTED = Path('/opt/trusted')
 # Written by the prepare step; mounted read-only for the measure step.
 ARTIFACTS = Path('/work/artifacts')
 PREPARED = Path('/opt/artifacts')
-DTYPES = ('bfloat16', 'float32', 'uint8')
+DTYPES = ('bfloat16', 'float32', 'uint8', 'int32')
 
 
 class KernelExecutionError(Exception):
