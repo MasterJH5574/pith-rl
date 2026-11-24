@@ -93,15 +93,19 @@ def score_rechecks(task, digest, reports):
             'timing_range_ms':[lo,hi], 'timing_spread_relative':(hi-lo)/t,
             'requests':[list(x) for x in sorted(requests)]}
 
-def group_advantages(outcomes):
+def group_advantages(outcomes, excluded=0):
     """One matched task/policy/budget group, supplied by caller; None withholds group.
+
+    excluded: siblings left out as ungraded (training.excluded_episode). The outcomes are the other
+    20 - excluded, and the group normalizes over them alone.
 
     Canonicalize identical sources first. At the declared 5% resolution, group
     nearby speeds using total bin width (no transitive chain of near-neighbors).
     This can separate borderline pairs in mixed groups, but never produces a
     reward gradient in an all-equivalent group. Raw latency remains available.
     """
-    if len(outcomes)!=20: raise ValueError('Expected 20 complete siblings')
+    if excluded<0 or len(outcomes)+excluded!=20 or len(outcomes)<2:
+        raise ValueError('Expected 20 siblings, graded or excluded')
     if len({(r['task_id'],r['version']) for r in outcomes})!=1 or outcomes[0]['version']!=VERSION:
         raise ValueError('Mixed task or reward version')
     if any(r['reward'] is None for r in outcomes):return None
