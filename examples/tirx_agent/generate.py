@@ -76,6 +76,23 @@ def exclude_ungraded(sample, error, directory, evaluation=False):
     return placeholder
 
 
+def optimization_notice(report, context_left, length):
+    """The observation that starts the optimization phase. Its budget is the context left in the
+    window after the notice itself (`length(notice)` tokens): that, not the phase's generated-token
+    allowance, is what ends an episode."""
+    budget = {'context_tokens_remaining': context_left,
+              'meaning': 'Tokens left in the context window after this notice, shared by reasoning, '
+                         'tool calls and tool output; the episode ends when it reaches 0. Summarizing '
+                         'earlier conversation may free some. episode_progress reports it after every tool call.'}
+    notice = {'phase':'optimization', 'instruction':OBJECTIVE, 'first_correct_report':report, 'budget':budget}
+    for _ in range(3):
+        left = max(0, context_left - length(notice))
+        if left == budget['context_tokens_remaining']:
+            break
+        budget['context_tokens_remaining'] = left
+    return notice
+
+
 async def generate(args, sample, sampling_params, evaluation=False):
     from slime.rollout.sglang_rollout import GenerateState
     from slime.utils.http_utils import post
@@ -201,9 +218,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 report = deepcopy(sample.metadata['tirx_report'])
                 for field in ('correctness_cases', 'trusted_source_hashes', 'cpu_checks', 'isolation'):
                     report.pop(field, None)
-                initial = {'phase':'optimization', 'instruction':OBJECTIVE,
-                    'first_correct_report':report,
-                    'budget':{'additional_generated_tokens':config['optimization_tokens']}}
+                initial = optimization_notice(report, context - len(sample.tokens),
+                    lambda notice: len(tokenizer.encode(phase_options['format_observation'](notice),
+                                                        add_special_tokens=False)))
                 observation_ids = tokenizer.encode(phase_options['format_observation'](initial), add_special_tokens=False)
                 if len(observation_ids) > 4096:
                     raise ValueError('Optimization notice exceeds the fixed observation cap')

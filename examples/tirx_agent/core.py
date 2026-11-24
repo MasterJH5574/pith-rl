@@ -411,25 +411,15 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     event['artifact_sha256'] = digest
                     sample.metadata['tirx_drafts'].setdefault(digest, {'source': source, **costs()})
 
-        if include_progress:
-            observation = {'episode_progress': {
-                'model_turn': turn + 1,
-                'turns_remaining': max_turns - turn - 1,
-                'context_tokens_remaining_before_observation': max_context - len(sample.tokens),
-                'evaluated_candidates': len(sample.metadata['tirx_candidates']),
-                'has_verified_candidate': best is not None,
-                'generated_tokens_remaining': (None if max_generated_tokens is None else
-                    max_generated_tokens - (generated_count() - generated_before)),
-            }, 'tool_result': observation}
-        event["observation"] = observation
-
-        # Deliberately simple continuation protocol, NOT native chat/tool formatting.
-        suffix = (format_observation(observation) if format_observation else
-                  "\n[tool observation]\n" + json.dumps(observation) + "\n[next assistant JSON action]\n")
-        observation_ids = tokenizer.encode(suffix, add_special_tokens=False)
-        # The subprocess byte cap limits transport; this cap limits model context.
-        delivered = observation if len(observation_ids) <= max_observation_tokens else None
-        if len(observation_ids) > max_observation_tokens:
+        def encode(observation):
+            """The observation's token IDs, capped at max_observation_tokens."""
+            # Deliberately simple continuation protocol, NOT native chat/tool formatting.
+            suffix = (format_observation(observation) if format_observation else
+                      "\n[tool observation]\n" + json.dumps(observation) + "\n[next assistant JSON action]\n")
+            observation_ids = tokenizer.encode(suffix, add_special_tokens=False)
+            # The subprocess byte cap limits transport; this cap limits model context.
+            if len(observation_ids) <= max_observation_tokens:
+                return observation_ids, True
             notice = "Observation truncated: narrow your search or read a smaller line range."
             if format_observation:
                 # Truncate content before wrapping it, preserving chat boundaries.
@@ -453,6 +443,36 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 if len(marker) >= max_observation_tokens:
                     raise ValueError("Observation cap too small for this tokenizer.")
                 observation_ids = observation_ids[:max_observation_tokens - len(marker)] + marker
+            return observation_ids, False
+
+        settled = None
+        if include_progress:
+            generated_remaining = (None if max_generated_tokens is None else
+                                   max_generated_tokens - (generated_count() - generated_before))
+            progress = {
+                'model_turn': turn + 1,
+                'turns_remaining': max_turns - turn - 1,
+                'context_tokens_remaining': max_context - len(sample.tokens),
+                'evaluated_candidates': len(sample.metadata['tirx_candidates']),
+                'has_verified_candidate': best is not None,
+            }
+            observation = {'episode_progress': progress, 'tool_result': observation}
+            # Report the context left after this observation is appended: the budget that
+            # actually ends the episode. The count depends on its own digits, so settle it.
+            for _ in range(3):
+                observation_ids, complete = encode(observation)
+                left = max(0, max_context - len(sample.tokens) - len(observation_ids))
+                if left == progress['context_tokens_remaining']:
+                    settled = observation_ids, complete
+                    break
+                progress['context_tokens_remaining'] = left
+                if generated_remaining is not None and generated_remaining < left:
+                    progress['generated_tokens_remaining'] = generated_remaining
+                else:
+                    progress.pop('generated_tokens_remaining', None)
+        event["observation"] = observation
+        observation_ids, complete = settled or encode(observation)
+        delivered = observation if complete else None
         remaining = max(0, max_context - len(sample.tokens))
         observation_ids = observation_ids[:remaining]
         sample.append_response_tokens(args, tokens=observation_ids, trainable=False)
