@@ -186,6 +186,31 @@ def test_only_episodes_the_cpu_gate_left_ungraded_are_excludable(kinds, excluded
         assert [c['failure_kind'] for c in causes] == list(kinds)  # the graded compile error is not a cause
 
 
+def test_any_checker_failure_the_gate_reports_is_excludable():
+    # Kinds the allow-list never named still come from the checker failing on the candidate's bytes.
+    sample = cpu_gate_ungraded(0, ('checker_execution', 'cpu_check_execution', 'not_seen_yet'))
+    for candidate in sample.metadata['tirx_candidates'][1:]:
+        candidate['report'].update(evaluated_by='cpu_gate', stage='checker_execution',
+                                   error='Generated Rust build failed: memory allocation of 92280 bytes failed')
+    causes = exclusion_causes(sample)
+    assert [c['failure_kind'] for c in causes] == ['checker_execution', 'cpu_check_execution', 'not_seen_yet']
+    assert all('memory allocation' in c['error'] for c in causes)
+    # The same unknown kind from the GPU evaluation is not the checker's and stops the run.
+    sample.metadata['tirx_candidates'][1]['report']['evaluated_by'] = 'gpu'
+    assert exclusion_causes(sample) is None
+
+
+def test_consecutive_mostly_excluded_steps_stop_the_run():
+    from examples.tirx_agent import training
+    training._excluded_streak[0] = 0
+    training.note_step_exclusions(11, 20)
+    training.note_step_exclusions(10, 20)  # at half: the streak resets
+    training.note_step_exclusions(11, 20)
+    with pytest.raises(training.SystemicCheckerFailure):
+        training.note_step_exclusions(40, 40)
+    training._excluded_streak[0] = 0
+
+
 def test_graded_aborted_and_rechecked_episodes_are_not_excludable():
     assert exclusion_causes(episode(0)) is None
     aborted = cpu_gate_ungraded(0)  # an inference abort, even after a CPU-gate timeout

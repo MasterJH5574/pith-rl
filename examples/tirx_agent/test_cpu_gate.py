@@ -365,6 +365,17 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                          ('cpu_check_crashed', ['checker_out_of_memory'] * 2, 2))
         gpu.assert_not_called()
 
+    async def test_reports_name_whether_the_gate_or_the_gpu_ended_them(self):
+        # Any way the checker fails on a candidate is excluded in training (training.checker_failure),
+        # so the gate's own reports carry their source; a GPU report does not count.
+        from .training import checker_failure
+        report, gates, _, _ = await self.evaluate(killed_gate(checks_seconds=30.))
+        self.assertEqual((report['failure_kind'], report['evaluated_by'], gates), ('cpu_check_execution', 'cpu_gate', 1))
+        self.assertTrue(checker_failure(report))
+        report, _, gpu, _ = await self.evaluate(killed_gate(clean=True))
+        self.assertEqual(report['evaluated_by'], 'gpu')
+        self.assertFalse(checker_failure({**report, 'failure_kind': 'gpu_worker_killed'}))
+
     def test_budget_kill_needs_a_kill_signal_and_the_elapsed_budget(self):
         from .checked_evaluator import budget_kill
         marks = {'python_start': 0., 'python_done': 599.76, 'request_sent': 0., 'result_received': 600.06}
