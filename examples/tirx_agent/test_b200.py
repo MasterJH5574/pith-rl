@@ -202,19 +202,19 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    evaluator.gpu = AsyncMock()
    with patch('examples.tirx_agent.checked_evaluator.subprocess.run',side_effect=subprocess.TimeoutExpired('docker',620)) as cpu:
     report = await evaluator('source',{})
-   # Two timeouts on the same bytes in fresh sandboxes: a reproduced budget overrun.
-   self.assertEqual(cpu.call_count,2)
+   # One timeout is a budget overrun; the gate does not run the same bytes again.
+   self.assertEqual(cpu.call_count,1)
    self.assertEqual(report['failure_kind'],'cpu_check_budget_exceeded')
-   self.assertEqual([t['attempt'] for t in report['cpu_check_timeouts']],['preflight-001','preflight-001-retry1'])
+   self.assertEqual([t['attempt'] for t in report['cpu_check_timeouts']],['preflight-001'])
    self.assertIsNone(report['numerically_correct'])
-   self.assertTrue((Path(root)/'preflight-001-retry1.stderr').exists())
+   self.assertFalse((Path(root)/'preflight-001-retry1.stderr').exists())
    evaluator.gpu.assert_not_called()
    # The overrun is the checker's cost, not a verdict on the kernel: not graded, like one timeout.
    from .performance_reward import failure_credit
    self.assertIsNone(failure_credit(report))
    self.assertEqual(failure_credit({'failure_kind':'cpu_check_timeout'}),None)
    self.assertIn('device loop', report['next_step'])
-   # The same bytes again: the recorded overrun, without another 2 x the budget.
+   # The same bytes again: the recorded overrun, without another full budget.
    with patch('examples.tirx_agent.checked_evaluator.subprocess.run') as cpu:
     again = await evaluator('source',{})
    cpu.assert_not_called()
@@ -255,7 +255,7 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    self.assertTrue(report['correct'])
    e.gpu.assert_awaited_once()
 
- async def test_single_cpu_timeout_is_rechecked_then_graded_normally(self):
+ async def test_single_cpu_timeout_is_final(self):
   import hashlib, json, subprocess, tempfile
   from unittest.mock import AsyncMock
   from .checked_evaluator import CheckedEvaluator
@@ -268,10 +268,10 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
               side_effect=[subprocess.TimeoutExpired('docker',620),
                            subprocess.CompletedProcess([],0,json.dumps(checks),'')]) as cpu:
     report = await e(src,{})
-   self.assertEqual(cpu.call_count,2)
-   self.assertTrue(report['correct'])
+   self.assertEqual(cpu.call_count,1)
+   self.assertEqual(report['failure_kind'],'cpu_check_budget_exceeded')
    self.assertEqual([t['attempt'] for t in report['cpu_check_timeouts']],['preflight-001'])
-   e.gpu.assert_called_once()
+   e.gpu.assert_not_called()
 
 class GpuFaultFeedbackTests(unittest.TestCase):
  def test_worker_version_drift_is_rejected_even_if_health_is_current(self):

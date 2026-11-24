@@ -12,7 +12,7 @@ class UngradedEpisode(RuntimeError):
 
 # The CPU-gate outcomes that leave a candidate without a verdict on its own bytes: an analysis
 # that timed out (cpu_check_timeout, wall clock or the CPU-time limit at the budget:
-# checked_evaluator.budget_kill; twice on the same bytes, cpu_check_budget_exceeded, which is the
+# checked_evaluator.budget_kill; on the gate's first run, cpu_check_budget_exceeded, which is the
 # checker's own cost, not a verdict: performance_reward.INVALID) or that NumSim could not complete
 # (checker_unsupported, a coverage gap or a kernel beyond its simulation bound). A candidate with
 # one of these is not graded: it does not count against an episode that verified another kernel,
