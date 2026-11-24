@@ -14,7 +14,7 @@ import time
 from .compaction import Checkpoint
 from .core import model_report, run_episode
 from .environment import make_environment, sandbox_runtime
-from .task_registry import get_task, require_runnable, task_ids, task_prompt
+from .task_registry import command_timeout, get_task, require_runnable, task_ids, task_prompt
 from .training import UngradedEpisode, excluded_episode, exclusion_causes, export_episode
 from .workflow import OBJECTIVE, PHASE_NOTICE
 
@@ -204,7 +204,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     try:
         async with make_environment(image, task=task, runtime=execution_runtime,
                                      log_dir=directory / 'commands', memory='16g',
-                                     workspace_size='4g', command_timeout=600) as env:
+                                     workspace_size='4g', command_timeout=command_timeout(task)) as env:
             bootstrap = await env.run('mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && test -x /usr/local/bin/apply_patch && test ! -e /workspace/kernel.py')
             if bootstrap['exit_code'] or bootstrap['timed_out']:
                 raise RuntimeError('Empty-workspace bootstrap failed: ' + str(bootstrap))
