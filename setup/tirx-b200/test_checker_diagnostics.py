@@ -125,6 +125,107 @@ def gemm(A: txl.Tensor((128,128),'bfloat16'), B: txl.Tensor((128,128),'bfloat16'
         report=tirx_harness.racecheck(compact,inputs).to_dict()
         self.assertTrue(any(x['kind']=='data_race' for x in report['findings']),report['verdict'])
 
+    # The shape of a model kernel that ran the CPU gate past its 600 s budget: helper functions,
+    # three literal Python range loops and a let-bound thread_id. Unrolled at trace time, it gave
+    # NumSim 8192 straight-line iterations.
+    HELPER_GEMM = """import tirx_kernels.tirx_lite as txl
+
+
+def _load_bf16_f32(ptr):
+    word = txl.local_scalar("uint16")
+    txl.ptx.ld.global_.nc.b16(word, ptr)
+    return txl.reinterpret(txl.cast(word, "uint32") << txl.uint32(16), ty="float32")
+
+
+def _store_bf16(ptr, value):
+    word = txl.local_scalar("uint16")
+    txl.ptx.cvt.rn.bf16.f32(word, value)
+    txl.ptx.st.global_.b16(ptr, word)
+
+
+@txl.kernel()
+def gemm(
+    A: txl.Tensor((128, 128), "bfloat16"),
+    B: txl.Tensor((128, 128), "bfloat16"),
+    C: txl.Tensor((128, 128), "bfloat16"),
+):
+    txl.device_entry(launch=txl.cuda.LaunchConfig(grid=1, block=256))
+    tid = txl.thread_id()
+    x = txl.cast(tid % txl.uint32(32), "int64")
+    y = txl.cast(tid // txl.uint32(32), "int64")
+    for s in range(S):
+        r = x + txl.int64(32 * s)
+        for t in range(T):
+            c = y * txl.int64(16) + txl.int64(t)
+            acc = txl.local_scalar("float32", init=txl.float32(0.0))
+            for k in range(K):
+                a = _load_bf16_f32(A.ptr_to([r, txl.int64(k)]))
+                b = _load_bf16_f32(B.ptr_to([c, txl.int64(k)]))
+                txl.ptx["fma.rn.f32"](acc, a, b, acc)
+            _store_bf16(C.ptr_to([r, c]), acc)
+"""
+
+    def helper_gemm(self, s, t, k, race=False):
+        source = self.HELPER_GEMM.replace('range(S)', f'range({s})').replace(
+            'range(T)', f'range({t})').replace('range(K)', f'range({k})')
+        if race:
+            # Every warp's threads store to the same column: a cross-warp write race.
+            source = source.replace('C.ptr_to([r, c])', 'C.ptr_to([r, txl.int64(0)])')
+        return source
+
+    def rolled(self, source):
+        from checker_compat import checked_loop_form
+        f = self.load(source)
+        compact, count = checked_loop_form(self.path, source, f, entry='gemm', parameters=('A', 'B', 'C'))
+        return f, compact, count
+
+    def verdicts(self, func):
+        import tirx_harness
+        inputs = {str(p.name): np.zeros((128, 128), dtype='uint16') for p in func.params}
+        return {mode: getattr(tirx_harness, mode)(func, inputs).to_dict() for mode in ('synccheck', 'racecheck')}
+
+    def test_refolding_covers_helpers_and_let_bound_thread_id(self):
+        # 4 x 16 x 64 = 4096 unrolled iterations: rolled into the three loops, checked quickly and clean.
+        _, compact, count = self.rolled(self.helper_gemm(4, 16, 64))
+        self.assertEqual(count, 3)
+        self.assertEqual({mode: r['verdict'] for mode, r in self.verdicts(compact).items()},
+                         {'synccheck': 'clean', 'racecheck': 'clean'})
+
+    def test_refolded_verdicts_match_unrolled(self):
+        # Small enough to check unrolled too; only the size threshold is lowered.
+        with patch('checker_compat.ROLL_MIN_ITERATIONS', 1):
+            for race in (False, True):
+                with self.subTest(race=race):
+                    original, compact, count = self.rolled(self.helper_gemm(2, 2, 4, race=race))
+                    self.assertEqual(count, 3)
+                    unrolled, refolded = self.verdicts(original), self.verdicts(compact)
+                    self.assertEqual({m: r['verdict'] for m, r in refolded.items()},
+                                     {m: r['verdict'] for m, r in unrolled.items()})
+                    self.assertEqual(refolded['racecheck']['verdict'], 'error' if race else 'clean')
+                    for report in (unrolled, refolded):
+                        self.assertEqual(any(x['kind'] == 'data_race' for x in report['racecheck']['findings']),
+                                         race)
+
+    def test_unproven_refolding_falls_back_to_the_original(self):
+        with patch('checker_compat.ROLL_MIN_ITERATIONS', 1):
+            source = self.helper_gemm(2, 2, 4)
+            # The rolled proposal traces to a different kernel: the expansion proof fails.
+            f = self.load(source)
+            with patch('factory_contract.load_kernel', return_value=self.load(SOURCE)):
+                from checker_compat import checked_loop_form
+                original, count = checked_loop_form(self.path, source, f, entry='gemm', parameters=('A', 'B', 'C'))
+            self.assertEqual(count, 0)
+            self.assertTrue(original.same_as(f))
+            # A loop variable used as a Python value cannot be traced symbolically: no proposal.
+            indexed = source.replace('txl.int64(32 * s)', 'txl.int64((0, 64)[s])')
+            f, original, count = self.rolled(indexed)
+            self.assertEqual(count, 0)
+            self.assertTrue(original.same_as(f))
+            # A second definition of the entry name is not rolled.
+            twice = source + '\n\ngemm = gemm\n\n\ndef gemm():\n    pass\n'
+            from checker_compat import checked_loop_form
+            self.assertEqual(checked_loop_form(self.path, twice, f, entry='gemm', parameters=('A', 'B', 'C'))[1], 0)
+
     def test_status_distinguishes_missing_coverage(self):
         for verdict, kind in (('incomplete','checker_unsupported'),('review','checker_findings'),('clean',None)):
             self.assertEqual(diagnostic({'tool':'racecheck','report':{'verdict':verdict}})['failure_kind'], kind)
