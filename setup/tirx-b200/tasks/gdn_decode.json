@@ -1,0 +1,34 @@
+{
+  "name": "gdn_decode",
+  "status": "cpu_only",
+  "summary": "Single-token gated delta net decode: L2-normalized BF16 q, k, v [N, H, 128], gates from a, b, A_log, dt_bias, FP32 state [N, H, 128, 128] updated in place with the output in a spare column.",
+  "entry": "gdn_decode",
+  "parameters": ["Q", "K", "V", "A", "B", "A_LOG", "DT_BIAS", "S"],
+  "prompt": "gdn-decode.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "gdn_decode", "docs": "GDN_DECODE.md"},
+  "cpu_gate": {
+    "seconds": 600,
+    "reference_seconds": 104.1,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/task-gdn/workspace/cpu-gate-budget/3727406.51-gdn_decode",
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "gdn_decode_reference.numsim_case (random), assessed by gdn_decode_reference.assess"
+  },
+  "oracle": {
+    "module": "gdn_decode_reference.py",
+    "cases": ["random", "random_scaled", "decay_extremes", "beta_extremes", "no_decay_full_write", "small_qk", "qk_scales", "state_row_scales"],
+    "tolerance": "state and output abs error <= 2^-14 x the forward error bound of the update (term magnitudes; decay term x (1 + |ln g|), flushable below 2^-126) + 2^-126 against float64; padding and inputs bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "gdn_decode_reference.py"],
+  "default_shape": "n32_h16_d128",
+  "shapes": {
+    "n32_h16_d128": {
+      "task_id": "gdn_decode_fp32_b200_32_16_128_v1",
+      "prompt_fields": {},
+      "worker": "gdn_decode_worker.py",
+      "reference": "gdn_decode_reference.py",
+      "generated_files": {"gdn_decode_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('gdn_decode_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}
