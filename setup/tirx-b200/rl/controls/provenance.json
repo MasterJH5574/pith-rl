@@ -10,7 +10,7 @@
     "purpose": "Operator-only CPU validation; never copied into the rollout runtime or workspace."
   },
   "silu_and_mul": {
-    "sha256": "125b29296a6cf0378a3161488e96895a81c9ae94b81082bbd496ca710c60d239",
+    "sha256": "391969fb66de0f6c3c52b92b1bd0960e37c1bd45f1ec5f7721c769229de00155",
     "source": "tirx_kernels 0.1.3 ported/flashinfer/activation/act_and_mul.py (act=silu, bfloat16), adapted to the task contract",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   },
