@@ -1,4 +1,4 @@
-# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4)
+# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode)
 
 A registry task (`setup/tirx-b200/tasks/<task>.json`, status `cpu_only`) has its prompt, CPU
 oracle, judge worker and guide in this checkout. A run refuses it until the steps below are done
@@ -14,6 +14,23 @@ already about that cost there). Their v2 warm gate times (3612866.1275/.1279/.12
 specifications mounted) are 162.2, 51.1 and 74.4 s, so silu_and_mul's budget is 649 s and the
 others stay at 600 s. Step 4 (3612866.1860) passed with the relaxed NVFP4 oracle, and step 5
 (3612866.1884/.1912/.1933/.1956, control median) calibrated all four; all four are active.
+
+GDN decode (`gdn_decode`, `gdn_decode_fp32_b200_32_16_128_v1`, November 24) is `cpu_only` with
+steps 1–3 done; only step 5 remains (step 4 is for the quantization tasks). Shape: 32 sequences ×
+16 heads, q/k/v dimension 128, FP32 state [32,16,128,132] updated in place (column 128 holds the
+output, columns 129..131 padding canaries), chosen without reference to any model's configuration.
+The state moves 32 MiB in and 32 MiB out per call, about 1.8× the bytes of silu_and_mul v3 (9.7 µs),
+so the reference should sit well above launch overhead, while the control's warm CPU gate
+(3727406.51: 104.1, 104.4 and 104.1 s) keeps the budget at the 600 s floor. The judge's oracle work
+is about 9 s per request (8 cases, measured with Torch on the CPU standing in for the GPU), under
+the 25 s target. A batch of 64 would roughly double both (a budget near 830 s), so 32 was kept.
+Tolerance: 2^-14 × a forward error bound built from the term magnitudes of the update; measured against that bound (seeds 0–2, every case),
+Torch float32 reaches 1.9e-7 of it, butterfly and sequential float32 reductions 5.0e-7 and the same
+with every exp/log/rsqrt/reciprocal perturbed by 2^-21 1.1e-6, so 2^-14 (6.1e-5) leaves at least
+55× margin; the control under NumSim uses 0.8% of the allowed state error. Calibrate with
+`calibrate_registry_task.sh gdn_decode` and the candidate executor
+`/mnt/weka/home/hao.kang/pith-rl/task-gdn/workspace/candidate-executor/executor.json`
+(`TIRX_ENROOT_CONFIG`), promoted from this checkout after the budget was recorded.
 
 ## 1. Task specifications and promotion (CPU)
 

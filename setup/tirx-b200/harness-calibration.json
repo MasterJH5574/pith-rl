@@ -204,5 +204,11 @@
       ]
     }
   },
-  "pending": {}
+  "pending": {
+    "gdn_decode_fp32_b200_32_16_128_v1": {
+      "worker": "gdn_decode_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
+    }
+  }
 }
