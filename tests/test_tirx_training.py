@@ -174,7 +174,7 @@ def ungraded(index, group=0):
 
 
 @pytest.mark.parametrize('kinds,excluded', [
-    (('cpu_check_timeout',), True), (('checker_unsupported',), True),
+    (('cpu_check_timeout',), True), (('checker_unsupported',), True), (('cpu_check_budget_exceeded',), True),
     (('cpu_check_timeout', 'checker_unsupported'), True),
     # Not the CPU gate's: the GPU worker killed, the checker engine's or the gate process's own error.
     (('checker_unsupported', 'gpu_worker_killed'), False), (('gpu_worker_cpu_limit',), False),
@@ -228,7 +228,7 @@ def test_infrastructure_errors_are_not_ungraded_episodes(monkeypatch):
         assert not issubclass(error, UngradedEpisode)
 
 
-@pytest.mark.parametrize('outcome', ['checker_unsupported', 'cpu_check_timeout', 'gpu_worker_killed',
+@pytest.mark.parametrize('outcome', ['checker_unsupported', 'cpu_check_timeout', 'cpu_check_budget_exceeded', 'gpu_worker_killed',
                                      'judge_error', 'sandbox_error', 'inference_abort'])
 def test_episode_outcome_decides_exclusion_or_stop(tmp_path, monkeypatch, outcome):
     """Through core.run_episode and generate.exclude_ungraded, as generate() handles an episode."""
@@ -274,7 +274,7 @@ def test_episode_outcome_decides_exclusion_or_stop(tmp_path, monkeypatch, outcom
     assert sample.status == Sample.Status.ABORTED and sample.reward is None
     placeholder = exclude_ungraded(sample, UngradedEpisode('Acquisition needs evaluator adjudication: ungraded'),
                                    tmp_path)
-    if outcome in ('checker_unsupported', 'cpu_check_timeout'):
+    if outcome in ('checker_unsupported', 'cpu_check_timeout', 'cpu_check_budget_exceeded'):
         assert placeholder.remove_sample and placeholder.rollout_id == 3
         record = json.loads((tmp_path / 'excluded.json').read_text())
         assert record['failure_kinds'] == [outcome] and record['failure_kind'] == 'ungraded'
@@ -282,6 +282,37 @@ def test_episode_outcome_decides_exclusion_or_stop(tmp_path, monkeypatch, outcom
         assert exclude_ungraded(sample, UngradedEpisode('ungraded'), tmp_path, evaluation=True) is None
     else:
         assert placeholder is None and not (tmp_path / 'excluded.json').exists()
+
+
+def test_overrun_candidate_does_not_count_against_a_verified_kernel():
+    """A candidate over the CPU budget twice is not graded; a later verified kernel grades the episode."""
+    async def run():
+        tokenizer, env = Tokenizer(), Environment()
+        sample = Sample(prompt='Write a kernel', group_index=0, index=3, rollout_id=3,
+                        metadata={'task_id': 'smoke'})
+        texts = iter(['{"name":"run_command","arguments":{"command":"write"}}',
+                      '{"name":"evaluate","arguments":{}}', '{"name":"evaluate","arguments":{}}'])
+        reports = iter([{'correct': False, 'eligible': False, 'numerically_correct': None,
+                         'failure_kind': 'cpu_check_budget_exceeded'},
+                        {'correct': True, 'eligible': True, 'latency_ms': 1., 'baseline_ms': 2.}])
+
+        async def infer(ids, budget):
+            tokens = tokenizer.encode(next(texts))
+            return {'meta_info': {'output_token_logprobs': [[-.2, i, None] for i in tokens],
+                    'finish_reason': {'type': 'stop'}, 'weight_version': '1'}}
+
+        async def evaluate(source, metadata):
+            return next(reports, {'correct': True, 'eligible': True, 'latency_ms': 1., 'baseline_ms': 2.})
+
+        await run_episode(SimpleNamespace(), sample, tokenizer, infer, env, evaluate,
+                          max_turns=3, max_context=16384, stop_on_correct=True)
+        return sample
+
+    sample = asyncio.run(run())
+    kinds = [c['report'].get('failure_kind') for c in sample.metadata['tirx_candidates']]
+    assert kinds[0] == 'cpu_check_budget_exceeded' and sample.metadata['tirx_best']['id'] == 2
+    assert sample.status != Sample.Status.ABORTED and sample.reward is not None and sample.reward > 0
+    assert exclusion_causes(sample) is None
 
 
 def test_ungraded_sibling_is_excluded_and_its_group_normalizes_over_the_rest():

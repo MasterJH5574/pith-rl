@@ -45,12 +45,15 @@ for task, calibration in HARNESS_CALIBRATION['tasks'].items():
 INFRA_RETRY = {'gpu_worker_cpu_limit', 'gpu_worker_killed'}
 INFRA_RETRY_LIMIT = 2
 
-# cpu_check_budget_exceeded: the trusted CPU analysis timed out twice, in fresh sandboxes, on
-# the same bytes (checked_evaluator). A single timeout stays cpu_check_timeout, which is unknown.
-# cpu_check_memory_exceeded: the same, for a gate that ran out of memory twice.
+# cpu_check_memory_exceeded: the trusted CPU analysis ran out of memory twice, in fresh
+# sandboxes, on the same bytes (checked_evaluator).
+# Not here: cpu_check_budget_exceeded, the analysis over its time budget twice on the same bytes.
+# That time is the checker's own cost (trace-time unrolled loops the re-roll misses, then NumSim's
+# frontend emit and rustc, super-linear in program size; the simulation itself takes seconds), not
+# evidence against the kernel, so it is unknown like a single cpu_check_timeout: the candidate is
+# not graded (training.EXCLUDABLE_FAILURES), until the checker no longer pays that cost.
 INVALID = {'source_contract', 'trace_error', 'compile_error', 'correctness',
-           'gpu_runtime_error', 'checker_findings', 'numerical_mismatch', 'cpu_check_budget_exceeded',
-           'cpu_check_memory_exceeded'}
+           'gpu_runtime_error', 'checker_findings', 'numerical_mismatch', 'cpu_check_memory_exceeded'}
 
 def failure_credit(report):
     """None = unknown; withholding is different from a demonstrated failure."""
