@@ -271,6 +271,18 @@ def task_mounts(name):
     return mounts
 
 
+# The trusted CPU gate's own files reach every sandbox the same way: mounted read-only at their
+# image paths from this checkout, pinned by the executor (executor.json gate_files), so a gate fix
+# needs re-validation and re-promotion, not a new image. enroot_worker.GATE_FILES holds a copy.
+GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py')
+
+
+def gate_file_pins():
+    """{sandbox path: {'source': path under setup/tirx-b200, 'sha256': digest}} of the gate files."""
+    return {f'/opt/{name}': {'source': name, 'sha256': hashlib.sha256((BASE / name).read_bytes()).hexdigest()}
+            for name in GATE_FILES}
+
+
 def task_file_pins(names=None):
     """{task: {sandbox path: {'source': path under setup/tirx-b200, 'sha256': digest}}} for these
     tasks (default: every task): what an executor pins and its worker verifies before mounting."""
