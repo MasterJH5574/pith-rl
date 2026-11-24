@@ -17,10 +17,28 @@ class UngradedEpisode(RuntimeError):
 # checker's own cost, not a verdict: performance_reward.INVALID) or that NumSim could not complete
 # (checker_unsupported, a coverage gap or a kernel beyond its simulation bound). A candidate with
 # one of these is not graded: it does not count against an episode that verified another kernel,
-# and an episode without one is excluded. Other unknown outcomes (the GPU worker killed,
-# checker_execution, cpu_check_execution) and judge, sandbox or inference errors still stop the run.
+# and an episode without one is excluded. Any other way the gate's checker fails on a candidate
+# (checker_failure: checker_execution, cpu_check_execution, ones not seen yet) is excluded the same
+# way; GPU-side unknown outcomes (the GPU worker killed) and judge, sandbox or inference errors
+# still stop the run.
 EXCLUDABLE_FAILURES = frozenset({'cpu_check_timeout', 'cpu_check_budget_exceeded', 'cpu_check_crashed',
                                  'checker_unsupported'})
+
+
+def checker_failure(report):
+    """Whether the CPU gate alone left this candidate without a verdict: the checker failed on its
+    bytes, whatever the way (timeout, crash, out of memory, an execution error, an unsupported
+    construct, or one not seen yet). checked_evaluator marks every report the gate ended
+    evaluated_by 'cpu_gate'; a report without the mark counts only with a kind in
+    EXCLUDABLE_FAILURES. A GPU-side unknown outcome is not a checker failure."""
+    return report.get('evaluated_by') == 'cpu_gate' or report.get('failure_kind') in EXCLUDABLE_FAILURES
+
+
+def checker_error(report):
+    """The tail of the checker's own error message for an excluded candidate's record."""
+    errors = [report.get('error')] + [item.get('error') for item in (report.get('cpu_checks') or {}).values()
+                                      if isinstance(item, dict)]
+    return next((str(error)[-500:] for error in errors if error), None)
 
 # A group trains when at most this many of its twenty siblings are excluded, and normalizes over
 # the graded ones. With more, the whole group is withheld: every sibling leaves the loss
@@ -28,10 +46,40 @@ EXCLUDABLE_FAILURES = frozenset({'cpu_check_timeout', 'cpu_check_budget_exceeded
 # (one_step.guard_optimizer_step_pithtrain); the run goes on either way.
 MAX_UNGRADED_PER_GROUP = 2
 
+# A checker that fails on most candidates is broken itself (an image or harness fault), not judging
+# hard kernels: excluding them all would train on nothing without anyone noticing. A step whose
+# excluded episodes exceed this fraction counts toward the streak; this many in a row stop the run.
+MAX_EXCLUDED_FRACTION = .5
+MAX_EXCLUDED_STEPS = 2
+_excluded_streak = [0]
+
+
+class SystemicCheckerFailure(RuntimeError):
+    """Most episodes of consecutive steps were excluded for checker failures."""
+
+
+def note_step_exclusions(excluded, episodes, causes=None):
+    """Log one step's exclusions by cause and track its excluded share; raise SystemicCheckerFailure
+    on MAX_EXCLUDED_STEPS mostly excluded steps in a row. A step at or under the fraction resets
+    the streak."""
+    if excluded:
+        print(f'Step exclusions: {excluded} of {episodes} episodes, by cause {dict(sorted((causes or {}).items()))}',
+              flush=True)
+    if episodes and excluded / episodes > MAX_EXCLUDED_FRACTION:
+        _excluded_streak[0] += 1
+        print(f'{excluded} of {episodes} episodes excluded for checker failures '
+              f'({_excluded_streak[0]} such step(s) in a row)', flush=True)
+        if _excluded_streak[0] >= MAX_EXCLUDED_STEPS:
+            raise SystemicCheckerFailure(
+                f'{_excluded_streak[0]} steps in a row excluded more than {MAX_EXCLUDED_FRACTION:.0%} of '
+                'their episodes for checker failures; the checker itself is likely broken')
+    else:
+        _excluded_streak[0] = 0
+
 
 def exclusion_causes(sample):
     """The candidates that left a training episode ungraded, when the CPU gate alone did (every
-    one has a failure kind in EXCLUDABLE_FAILURES); None otherwise, and the episode stops the run.
+    one is a checker_failure); None otherwise, and the episode stops the run.
 
     Only an episode without a verified kernel qualifies (no_incumbent_score's 'ungraded'). An
     inference abort sets no score; a recheck of a verified winner that lost its verdict is a
@@ -43,12 +91,18 @@ def exclusion_causes(sample):
     if (meta.get('tirx_termination') == 'inference_abort' or 'reward' not in score
             or score['reward'] is not None or score.get('failure_kind') != 'ungraded'):
         return None
-    unknown = [{'candidate_id': c.get('id'), 'sha256': c.get('sha256'),
-                'failure_kind': c['report'].get('failure_kind')}
-               for c in meta.get('tirx_candidates', []) if failure_credit(c['report']) is None]
-    if not unknown or any(c['failure_kind'] not in EXCLUDABLE_FAILURES for c in unknown):
+    unknown = [c for c in meta.get('tirx_candidates', []) if failure_credit(c['report']) is None]
+    if not unknown or not all(checker_failure(c['report']) for c in unknown):
         return None
-    return unknown
+    causes = []
+    for c in unknown:
+        cause = {'candidate_id': c.get('id'), 'sha256': c.get('sha256'),
+                 'failure_kind': c['report'].get('failure_kind')}
+        if c['report'].get('evaluated_by') == 'cpu_gate':
+            cause.update(stage=c['report'].get('stage'), exit_code=c['report'].get('exit_code'),
+                         error=checker_error(c['report']))
+        causes.append(cause)
+    return causes
 
 
 def excluded_episode(sample, reason, causes):
@@ -66,7 +120,7 @@ def excluded_episode(sample, reason, causes):
         raise ValueError('An excluded episode needs the CPU-gate outcomes that left it ungraded')
     record = {'reason': reason,
               'failure_kind': (sample.metadata.get('tirx_performance_score') or {}).get('failure_kind'),
-              'failure_kinds': sorted({c['failure_kind'] for c in causes}), 'candidates': causes}
+              'failure_kinds': sorted({str(c['failure_kind']) for c in causes}), 'candidates': causes}
     sample.metadata['tirx_excluded'] = record
     placeholder = Sample(group_index=sample.group_index, index=sample.index, rollout_id=episode_id,
                          prompt=sample.prompt, tokens=[0, 0], response_length=1, loss_mask=[0],
@@ -258,6 +312,13 @@ def post_process_rewards(args, samples):
         pool = sorted(k for k in optimization if k[0] == group_id)
         values = optimization_advantages([(k[1], optimization[k]) for k in pool])
         advantages.update(zip(pool, values, strict=True))
+    causes = {}
+    for sample in samples:
+        for kind in (sample.metadata.get('tirx_excluded') or {}).get('failure_kinds', ()):
+            if sample.remove_sample and 'tirx_withheld' not in sample.metadata:
+                causes[kind] = causes.get(kind, 0) + 1
+    note_step_exclusions(sum(map(len, excluded.values())),
+                         sum(map(len, excluded.values())) + sum(map(len, groups.values())), causes)
     for sample in samples:
         if sample.group_index in withheld and 'tirx_excluded' not in sample.metadata:
             sample.metadata['tirx_withheld'] = f'{len(excluded[sample.group_index])} excluded siblings'

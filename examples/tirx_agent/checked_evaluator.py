@@ -128,10 +128,22 @@ class CheckedEvaluator:
     async def _evaluate_clean(self, source, metadata, checks):
         if any(item.get('report', {}).get('analysis_normalization', {}).get('verified_refolded_loops')
                for item in checks.values()):
-            return await self.gpu(source, metadata, large_compile=True)
-        return await self.gpu(source, metadata)
+            report = await self.gpu(source, metadata, large_compile=True)
+        else:
+            report = await self.gpu(source, metadata)
+        report['evaluated_by'] = 'gpu'
+        return report
 
     async def __call__(self, source, metadata):
+        """The candidate's report. One the CPU gate ended (the GPU was never reached) says so in
+        evaluated_by 'cpu_gate': without a verdict, that is the checker failing on these bytes, which
+        training excludes whatever its kind (training.checker_failure). Infrastructure faults raise
+        instead (SandboxInfrastructureError, EvaluationInfrastructureError)."""
+        report = await self._check(source, metadata)
+        report.setdefault('evaluated_by', 'cpu_gate')
+        return report
+
+    async def _check(self, source, metadata):
         self.count += 1
         stem = self.directory / f'preflight-{self.count:03d}'
         stem.with_suffix('.py').write_text(source)
