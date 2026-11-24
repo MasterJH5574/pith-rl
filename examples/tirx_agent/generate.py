@@ -13,6 +13,7 @@ import time
 
 from .compaction import Checkpoint
 from .core import model_report, run_episode
+from .credit import resolve as resolve_credit
 from .environment import make_environment, sandbox_runtime
 from .task_registry import get_task, require_runnable, task_ids, task_prompt
 from .training import UngradedEpisode, excluded_episode, exclusion_causes, export_episode
@@ -110,6 +111,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
     runtime = json.loads(Path(os.environ.get('TIRX_TASK_RUNTIME', BASE / 'runtime.json')).read_text())
     if runtime['runtime_id'] != config['runtime_id']:
         raise ValueError('Task runtime changed since the RL configuration was pinned')
+    # Credit assignment inside the episode (credit.py); 'episode' unless the config says otherwise.
+    credit = resolve_credit(config.get('credit_mode', 'episode'), config.get('credit_options'))
     context = args.rollout_max_context_len
     if not context or context != config['context_tokens']:
         raise ValueError('Trainer/rollout context must match the pinned configuration')
@@ -234,7 +237,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                         max_turns=config['optimization_turns'], stop_on_correct=False,
                         max_generated_tokens=config['optimization_tokens'],
                         continuation_observation=initial, **phase_options)
-        return export_episode(sample, allow_crossing=crossing)
+        return export_episode(sample, allow_crossing=crossing, credit_mode=credit[0], credit_options=credit[1])
     except UngradedEpisode as error:
         placeholder = exclude_ungraded(sample, error, directory, evaluation)
         if placeholder is None:
