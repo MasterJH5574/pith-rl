@@ -6,6 +6,7 @@ import sys
 import unittest
 from types import SimpleNamespace
 
+from .compaction import TRUNCATED, Checkpoint
 from .core import bounded_process, compute_reward, parse_action, run_episode
 
 
@@ -19,6 +20,22 @@ class Tokenizer:
 
     def apply_chat_template(self, messages, **_):
         return self.encode(json.dumps(messages))
+
+
+class QwenTokenizer(Tokenizer):
+    """One character per token with Qwen's chat headers, for compaction boundaries."""
+    def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=False, **_):
+        text = ''.join(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>\n" for m in messages)
+        text += '<|im_start|>assistant\n' if add_generation_prompt else ''
+        return self.encode(text) if tokenize else text
+
+
+def qwen_observation(observation):
+    return '\n<|im_start|>user\n<tool_response>' + json.dumps(observation) + '</tool_response><|im_end|>\n<|im_start|>assistant\n'
+
+
+def tool_call(name, **arguments):
+    return '<tool_call>' + json.dumps({'name': name, 'arguments': arguments}) + '</tool_call><|im_end|>'
 
 
 class Sample:
@@ -540,6 +557,115 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                 parse_action(text)
         with self.assertRaises(ValueError):
             compute_reward({"correct": True, "baseline_ms": 1, "latency_ms": 0})
+
+
+class CompactionTests(unittest.IsolatedAsyncioTestCase):
+    """Compaction on a Qwen-shaped template: segments keep every sampled token exactly."""
+    SUMMARY = 'Write a factual continuation checkpoint'
+
+    def setUp(self):
+        self.tokenizer = QwenTokenizer()
+        self.generated = []      # every sampled token, in sampling order
+        self.summaries = []      # (prefix, cap) of each summary request
+
+    def infer_from(self, actions, summaries):
+        async def infer(ids, remaining):
+            text = self.tokenizer.decode(ids)
+            if text.startswith('<|im_start|>system\n' + self.SUMMARY):
+                self.summaries.append((text, remaining))
+                body, reason = summaries.pop(0)
+                body = body[:remaining]
+            else:
+                body, reason = actions.pop(0), 'stop'
+            tokens = self.tokenizer.encode(body)[:remaining]
+            self.generated.extend(tokens)
+            return {'meta_info': {'output_token_logprobs': [[-0.5, t, None] for t in tokens],
+                                  'finish_reason': {'type': reason}, 'weight_version': '1'}}
+        return infer
+
+    async def run_phase(self, sample, actions, summaries, checkpoint, **kwargs):
+        async def evaluate(source, metadata):
+            return {'correct': True, 'eligible': True, 'baseline_ms': 2., 'latency_ms': 1.,
+                    'task_id': 'smoke', 'sha256': 'abc'}
+        options = dict(max_context=5000, max_observation_tokens=1024, format_observation=qwen_observation,
+                       tools=[{'type': 'function', 'function': {'name': 'run_command'}}],
+                       instruction_text='Use tools.', compaction=checkpoint, max_generated_tokens=100000)
+        return await run_episode(SimpleNamespace(), sample, self.tokenizer, self.infer_from(actions, summaries),
+                                 Environment(), evaluate, **{**options, **kwargs})
+
+    def assert_exact(self, sample):
+        contexts = sample.metadata.get('tirx_closed_segments', []) + [
+            {'tokens': sample.tokens, 'response_length': sample.response_length,
+             'loss_mask': sample.loss_mask, 'rollout_log_probs': sample.rollout_log_probs}]
+        trained = []
+        for context in contexts:
+            response = context['tokens'][len(context['tokens']) - context['response_length']:]
+            self.assertEqual(len(context['loss_mask']), context['response_length'])
+            trained += [t for t, m in zip(response, context['loss_mask']) if m]
+        self.assertEqual(trained, self.generated)
+        self.assertEqual(sample.metadata['tirx_token_costs']['generated_tokens'], len(self.generated))
+
+    def command(self, n):
+        return tool_call('run_command', command='step %d ' % n + 'x' * 300)
+
+    async def test_cut_summary_is_kept_and_compaction_runs_twice(self):
+        sample = Sample()
+        first = '1. Objective\n- write the kernel\n2. Next action\n- evaluate it and then some'
+        result = await self.run_phase(sample, [self.command(n) for n in range(12)],
+            [(first, 'length'), ('Second checkpoint.\n- carries the first note', 'stop')],
+            Checkpoint(.5, summary_tokens=60, tail_tokens=0), max_turns=12)
+        summaries = [s for s in result.metadata['tirx_closed_segments'] if s['kind'] == 'summary']
+        self.assertEqual(len(summaries), 2)
+        self.assertTrue(all(s['landed'] for s in summaries))
+        self.assertTrue(summaries[0]['truncated'])
+        self.assertEqual(summaries[0]['note'], first[:60].rsplit('\n', 1)[0] + '\n' + TRUNCATED)
+        self.assertEqual(self.summaries[0][1], 60)
+        # The second request sees the first note: it summarizes the resumed context.
+        self.assertIn(TRUNCATED, self.summaries[1][0])
+        self.assertIn('step 11', self.tokenizer.decode(result.tokens))
+        self.assert_exact(result)
+
+    async def test_summary_without_a_complete_line_is_not_used(self):
+        sample = Sample()
+        result = await self.run_phase(sample, [self.command(n) for n in range(6)],
+            [('x' * 100, 'length')], Checkpoint(.5, summary_tokens=60, max_compactions=1), max_turns=6)
+        summary = result.metadata['tirx_closed_segments'][1]
+        self.assertFalse(summary['landed'])
+        self.assert_exact(result)
+
+    async def test_resume_keeps_last_exchange_and_earlier_ones_within_tail_budget(self):
+        for budget, kept in ((0, 1), (1100, 2)):
+            with self.subTest(tail_tokens=budget):
+                self.setUp()
+                result = await self.run_phase(Sample(), [self.command(n) for n in range(5)],
+                    [('Checkpoint.', 'stop')], Checkpoint(.5, max_compactions=1, tail_tokens=budget), max_turns=5)
+                summary = result.metadata['tirx_closed_segments'][1]
+                self.assertEqual(summary['tail_exchanges'], kept)
+                self.assert_exact(result)
+
+    async def test_forced_optimization_compaction_after_acquisition_compaction(self):
+        sample = Sample()
+        checkpoint = Checkpoint(.5, tail_tokens=0)
+        actions = [self.command(n) for n in range(5)] + [tool_call('evaluate')]
+        await self.run_phase(sample, actions, [('Acquisition checkpoint.', 'stop')], checkpoint,
+                             max_turns=10, stop_on_correct=True)
+        self.assertEqual(sample.metadata['tirx_termination'], 'first_correct')
+        self.assertEqual(checkpoint.attempts, 1)
+        notice = {'phase': 'optimization', 'instruction': 'Optimize.',
+                  'first_correct_report': {'task_id': 'smoke', 'sha256': 'abc', 'latency_ms': 1.}}
+        result = await self.run_phase(sample, [self.command(9)], [('Optimization checkpoint.', 'stop')],
+                                      checkpoint, max_turns=1, continuation_observation=notice)
+        self.assertEqual(checkpoint.attempts, 2)
+        summaries = [s for s in result.metadata['tirx_closed_segments'] if s['kind'] == 'summary']
+        self.assertTrue(summaries[1]['landed'])
+        resumed = result.metadata['tirx_closed_segments'][-1]
+        # The resumed optimization context ends with the evaluate exchange and the notice.
+        prompt = self.tokenizer.decode(result.tokens[:len(result.tokens) - result.response_length])
+        self.assertIn('Optimization checkpoint.', prompt)
+        self.assertTrue(prompt.endswith(qwen_observation(notice)))
+        self.assertIn(tool_call('evaluate'), prompt)
+        self.assertNotIn('step 4', prompt)
+        self.assert_exact(result)
 
 
 if __name__ == "__main__":

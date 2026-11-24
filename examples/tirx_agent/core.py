@@ -306,20 +306,23 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         sample.response = tokenizer.decode(sample.tokens[-sample.response_length:]) if sample.response_length else ""
         return sample
 
-    if compaction and not compaction.attempted and continuation_observation is not None:
+    if compaction and compaction.available and continuation_observation is not None:
         # The archived first-correct sample stopped immediately after evaluate.
         # Its matching tool result/objective has just been appended above.
-        events = sample.metadata['tirx_events']
-        previous = 0
+        # Locate the turns of the current context; an earlier compaction started it after
+        # prior_generated tokens, and its prefix is everything before the response.
+        segment = len(sample.metadata.get('tirx_closed_segments', []))
+        events = [e for e in sample.metadata['tirx_events'] if e['costs']['context_segment'] == segment]
+        context_prefix = len(sample.tokens) - sample.response_length
+        previous = compaction.prior_generated
         starts = []
         for e in events:
             generated = e['costs']['generated_tokens']
-            starts.append(prompt_length + e['response_end'] - (generated-previous))
+            starts.append(context_prefix + e['response_end'] - (generated-previous))
             previous = generated
         if not starts or events[-1].get('action',{}).get('name') not in ('evaluate','submit'):
             raise ValueError('Expected a complete acquisition/evaluation boundary')
-        if len(starts)>1:
-            compaction.tail = [sample.tokens[starts[-2]:starts[-1]]]
+        compaction.tail = [sample.tokens[a:b] for a, b in zip(starts, starts[1:])]
         compaction.exchanges=len(starts)-1
         compaction.objective = continuation_observation.get('instruction')
         compaction.verified = {k:continuation_observation['first_correct_report'][k]
