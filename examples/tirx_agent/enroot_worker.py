@@ -42,6 +42,11 @@ JUDGE_ARTIFACT_LIMIT = 64 * 1024**2
 JUDGE_LOADER_NAMES = {'libcuda.so.1', 'libcudart.so.13'}
 TOOL_LOADER_NAMES = JUDGE_LOADER_NAMES | {'libnvrtc.so.13', 'libnvJitLink.so.13'}
 SANDBOX_UID = 65534
+# The address-space limit (RLIMIT_AS, enroot_entry.py) of tool commands and CPU gates. Resident
+# memory is bounded by this worker's Slurm step cgroup (--memory; main refuses to start without
+# one). RLIMIT_AS counts reservations, not use: rustc building a large generated checker failed an
+# allocation at a 16 GiB limit with 12.3 GiB resident, and reserves up to about 4x what it uses.
+SANDBOX_ADDRESS_SPACE = 64 * 1024**3
 # The judge sandbox's private directories and environment (kcoral.support.sandbox).
 JUDGE_PRIVATE = '/work/.kcoral'
 JUDGE_PRIVATE_DIRECTORIES = ('home', 'tmp', 'cache', 'cuda', 'triton', 'extensions', 'shm')
@@ -674,7 +679,8 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
         '--net', '--ipc', '--uts', args.enroot, 'start', '--root', '--rc', str(rc),
         '--mount', f'{entry}:/opt/tirx-exec.py:none:bind,ro,nosuid,nodev,x-create=file', rootfs.name,
         '/usr/bin/env', '-i', *sandbox_environment(args.task, args.cpus),
-        '/usr/bin/python3', '/opt/tirx-exec.py', str(args.memory), str(args.workspace_size), str(args.timeout)]
+        '/usr/bin/python3', '/opt/tirx-exec.py', str(max(args.memory, SANDBOX_ADDRESS_SPACE)),
+        str(args.workspace_size), str(args.timeout)]
     position = base.index(rootfs.name)
     mounts = []
     for copy, destination in spec_mounts:
