@@ -127,7 +127,25 @@ class PithTrainRayActor(TrainRayActor):
         setup_logging(self.cfg)
         setup_torch_runtime()
         setup_device_mesh(self.cfg.distributed, int(os.environ["LOCAL_RANK"]))
-        setup_training(self.cfg)
+
+        # save_model stores rollout_id + 1, so the latest step is the next rollout to run. slime starts
+        # the rollout loop there unless --start-rollout-id is passed. Under --commit-checkpoints a
+        # resume loads the committed step, never a newer save that was interrupted before its commit.
+        # The step is known before the model is built: with a load to follow, meta init skips the
+        # weight initialization the load overwrites, and the load is strict.
+        commit = committed_resume(args)
+        if commit is not None:
+            rollout_id = commit["step"]
+        else:
+            rollout_id = find_checkpoint(Path(args.load)) if args.load is not None else None
+        validate_load(args, rollout_id)
+        meta_init = rollout_id is not None and getattr(args, "pithtrain_meta_init", False)
+        if meta_init:
+            if dist.get_rank() == 0:
+                logger.info(f"PithTrain meta init: step {rollout_id} under {args.load} supplies every weight")
+            setup_training(self.cfg, weights_from_checkpoint=True)
+        else:
+            setup_training(self.cfg)
 
         # DualPipeV places two model chunks on every rank, like interleaved VPP, so the VPP fields
         # carry its micro-batch granularity. build_dp_schedule rounds each rank's micro-batch count
@@ -145,17 +163,14 @@ class PithTrainRayActor(TrainRayActor):
         # The dp x cp group the attention parameters reduce over, and the loss normalizer sums over.
         self.data_parallel_group = distributed.attn_mesh["dp", "cp"]._flatten().get_group()
 
-        # save_model stores rollout_id + 1, so the latest step is the next rollout to run. slime starts
-        # the rollout loop there unless --start-rollout-id is passed. Under --commit-checkpoints a
-        # resume loads the committed step, never a newer save that was interrupted before its commit.
-        commit = committed_resume(args)
-        if commit is not None:
-            rollout_id = commit["step"]
-        else:
-            rollout_id = find_checkpoint(Path(args.load)) if args.load is not None else None
-        validate_load(args, rollout_id)
         if rollout_id is not None:
-            load_checkpoint(Path(args.load), rollout_id)
+            if meta_init:
+                # Strict: a parameter the checkpoint does not fill fails here, not as garbage weights.
+                load_checkpoint(Path(args.load), rollout_id, strict=True)
+                if training.weights_pending_load:
+                    raise RuntimeError("PithTrain meta init: the checkpoint load left the weights uninitialized")
+            else:
+                load_checkpoint(Path(args.load), rollout_id)
             if training.fp8:
                 precompute_fp8_param_scales()
         start_rollout_id = rollout_id or 0
