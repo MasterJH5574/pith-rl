@@ -64,6 +64,23 @@ def cpu_gate_budget(reference_seconds):
     return min(max(math.ceil(CPU_GATE_FACTOR * reference_seconds), CPU_GATE_MIN_SECONDS), CPU_GATE_MAX_SECONDS)
 
 
+# Time limit on one command the model runs in its episode sandbox. The model's own checker runs do
+# the CPU gate's work, so the limit is clamp(COMMAND_FACTOR x the task's reference gate time, MIN,
+# MAX) seconds: enough for a checker run, short enough that a stuck command does not hold the
+# rollout step. A task with no measured reference time (GEMM and attention today) keeps MAX.
+COMMAND_MIN_SECONDS = 180
+COMMAND_MAX_SECONDS = 600
+COMMAND_FACTOR = 2
+
+
+def command_timeout(name):
+    """The sandbox command time limit (whole seconds) of a task's episodes."""
+    reference = get_task(name).cpu_gate['reference_seconds']
+    if reference is None:
+        return COMMAND_MAX_SECONDS
+    return min(max(math.ceil(COMMAND_FACTOR * reference), COMMAND_MIN_SECONDS), COMMAND_MAX_SECONDS)
+
+
 class UncalibratedTask(ValueError):
     """The task has no measured B200 reference time; it cannot be scored in a real run."""
 

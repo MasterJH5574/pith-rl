@@ -167,6 +167,16 @@ class CpuGateBudgetTests(unittest.TestCase):
             with mock.patch.object(task_registry, 'REGISTRY', Path(directory)):
                 self.assertEqual(task_registry._load_task('silu_and_mul').cpu_gate['seconds'], 1200)
 
+    def test_command_timeout_is_twice_the_reference_clamped_to_180_and_600(self):
+        expected = {'gemm': 600, 'attention': 600, 'silu_and_mul': 180, 'add_rmsnorm': 180,
+                    'mxfp8_quantize': 180, 'nvfp4_quantize': 180}
+        self.assertEqual({name: task_registry.command_timeout(name) for name in task_registry.tasks()}, expected)
+        task = task_registry.get_task('silu_and_mul')
+        for reference, seconds in ((None, 600), (16.1, 180), (90, 180), (90.1, 181), (250.2, 501), (300, 600), (900, 600)):
+            changed = task.__class__(**{**task.__dict__, 'cpu_gate': {**task.cpu_gate, 'reference_seconds': reference}})
+            with self.subTest(reference=reference), mock.patch.object(task_registry, 'get_task', return_value=changed):
+                self.assertEqual(task_registry.command_timeout('silu_and_mul'), seconds)
+
     def test_evaluator_uses_the_task_budget(self):
         from .checked_evaluator import CheckedEvaluator
         task = task_registry.get_task('silu_and_mul')
