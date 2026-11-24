@@ -293,26 +293,26 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                 timing = json.loads((Path(directory) / 'preflight-001.timing.json').read_text())
             return report, made.call_count, evaluator.gpu, timing
 
-    async def test_killed_twice_at_the_budget_is_an_ungraded_overrun(self):
+    async def test_killed_at_the_budget_is_an_ungraded_overrun(self):
         # The step-9 candidate: the overrun is the checker's cost, so it is not graded (-1 before).
         from .performance_reward import failure_credit
         from .training import EXCLUDABLE_FAILURES
         report, gates, gpu, timing = await self.evaluate(killed_gate(), killed_gate())
-        self.assertEqual((report['failure_kind'], gates), ('cpu_check_budget_exceeded', 2))
+        self.assertEqual((report['failure_kind'], gates), ('cpu_check_budget_exceeded', 1))
         self.assertIsNone(failure_credit(report))
         self.assertIn(report['failure_kind'], EXCLUDABLE_FAILURES)
         self.assertIn('device loop', report['next_step'])
         kills = [t['budget_kill'] for t in report['cpu_check_timeouts']]
         self.assertEqual([(k['exit_code'], k['elapsed_seconds'], k['elapsed_from']) for k in kills],
-                         [(137, 599.76, 'python_start')] * 2)
+                         [(137, 599.76, 'python_start')])
         self.assertEqual(timing['budget_kill']['budget_seconds'], 600)
         gpu.assert_not_called()
 
-    async def test_killed_once_then_passing_reaches_the_gpu(self):
+    async def test_killed_once_is_final_and_never_reaches_the_gpu(self):
         report, gates, gpu, _ = await self.evaluate(killed_gate(exit_code=152), killed_gate(clean=True))
-        self.assertTrue(report['correct'] and gates == 2)
+        self.assertEqual((report['failure_kind'], gates), ('cpu_check_budget_exceeded', 1))
         self.assertEqual(report['cpu_check_timeouts'][0]['budget_kill']['exit_code'], 152)
-        gpu.assert_awaited_once()
+        gpu.assert_not_called()
 
     async def test_early_kill_stays_an_execution_error(self):
         # The same signal long before the budget (e.g. the memory limit) is not the budget.
@@ -342,7 +342,7 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         # The 2026-11-24 six-task step-1 silu candidate: RLIMIT_CPU counts every thread, so the
         # checker was killed at 629 s of wall time on its 649 s budget (97%).
         report, gates, gpu, _ = await self.evaluate(killed_gate(checks_seconds=582.), killed_gate(checks_seconds=582.))
-        self.assertEqual((report['failure_kind'], gates), ('cpu_check_budget_exceeded', 2))
+        self.assertEqual((report['failure_kind'], gates), ('cpu_check_budget_exceeded', 1))
         gpu.assert_not_called()
 
     async def test_checker_out_of_memory_twice_is_ungraded(self):

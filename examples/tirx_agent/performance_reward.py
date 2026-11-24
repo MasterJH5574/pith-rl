@@ -47,7 +47,7 @@ INFRA_RETRY_LIMIT = 2
 
 # cpu_check_memory_exceeded: the trusted CPU analysis ran out of memory twice, in fresh
 # sandboxes, on the same bytes (checked_evaluator).
-# Not here: cpu_check_budget_exceeded, the analysis over its time budget twice on the same bytes.
+# Not here: cpu_check_budget_exceeded, the analysis over its time budget on these bytes.
 # That time is the checker's own cost (trace-time unrolled loops the re-roll misses, then NumSim's
 # frontend emit and rustc, super-linear in program size; the simulation itself takes seconds), not
 # evidence against the kernel, so it is unknown like a single cpu_check_timeout: the candidate is
