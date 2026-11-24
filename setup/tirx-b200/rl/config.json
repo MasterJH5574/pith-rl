@@ -8,6 +8,6 @@
   "optimization_tokens": 32768,
   "compaction": true,
   "low_context_tokens": 4096,
-  "turn_generation_tokens": 4096,
+  "turn_generation_tokens": 6144,
   "observation_lines": 120
 }
