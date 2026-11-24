@@ -209,9 +209,17 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    self.assertIsNone(report['numerically_correct'])
    self.assertTrue((Path(root)/'preflight-001-retry1.stderr').exists())
    evaluator.gpu.assert_not_called()
+   # The overrun is the checker's cost, not a verdict on the kernel: not graded, like one timeout.
    from .performance_reward import failure_credit
-   self.assertEqual(failure_credit(report),-1.)
+   self.assertIsNone(failure_credit(report))
    self.assertEqual(failure_credit({'failure_kind':'cpu_check_timeout'}),None)
+   self.assertIn('device loop', report['next_step'])
+   # The same bytes again: the recorded overrun, without another 2 x the budget.
+   with patch('examples.tirx_agent.checked_evaluator.subprocess.run') as cpu:
+    again = await evaluator('source',{})
+   cpu.assert_not_called()
+   self.assertEqual((again['failure_kind'], again['cpu_checks_reused_from']), ('cpu_check_budget_exceeded', 'preflight-001'))
+   self.assertTrue((Path(root)/'preflight-002.json').exists())
 
  async def test_cpu_gate_out_of_memory_twice_fails_the_candidate(self):
   import subprocess, tempfile

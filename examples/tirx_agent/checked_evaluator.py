@@ -1,5 +1,6 @@
 """Isolated CPU/GPU evaluation, also usable without a trainer or Slime Sample."""
 import asyncio
+import copy
 import hashlib
 import json
 import re
@@ -88,6 +89,7 @@ class CheckedEvaluator:
         self.image = image
         self.count = 0
         self.cpu_cache = {}
+        self.cpu_overruns = {}  # sha256 -> (cpu_check_budget_exceeded report, its preflight)
         self.task = task
         self.cpu_gate_seconds = get_task(task).cpu_gate['seconds']
         self.execution_runtime = execution_runtime if execution_runtime is not None else sandbox_runtime()
@@ -112,12 +114,21 @@ class CheckedEvaluator:
             report.update(cpu_checks=checks, cpu_checks_reused_from=original)
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
+        if source_hash in self.cpu_overruns:
+            # These bytes already overran the budget twice: answer again without 2 x the budget.
+            report, original = self.cpu_overruns[source_hash]
+            report = {**copy.deepcopy(report), 'cpu_checks_reused_from': original}
+            stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
+            return report
         result = await self._run_cpu_gate(source, stem)
         cpu_timeouts = []
         if result.returncode == 124:
             # A timeout under contention is not evidence about the bytes. Repeat the identical
-            # check once in a fresh sandbox; a second timeout means these bytes exceed the
-            # published CPU analysis budget, a deterministic property of the candidate.
+            # check once in a fresh sandbox: a pass is graded as usual. A second timeout means
+            # these bytes exceed the published CPU analysis budget. That is the checker's cost on
+            # this program, not a verdict on the kernel, so the candidate is not graded
+            # (performance_reward.INVALID leaves cpu_check_budget_exceeded out); the feedback
+            # still points the model at device loops, which the analysis handles cheaply.
             cpu_timeouts.append({'attempt': stem.name, 'exit_code': 124, **_killed(result)})
             retry = stem.with_name(stem.name + '-retry1')
             result = await self._run_cpu_gate(source, retry)
@@ -131,6 +142,7 @@ class CheckedEvaluator:
                           'next_step': 'The analysis cost grows with the size of the emitted program; large '
                                        'literal loop expansions (such as Python loops in the kernel body) can '
                                        'exceed it. Use a documented device loop and run evaluate again.'}
+                self.cpu_overruns[source_hash] = copy.deepcopy(report), stem.name
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
                 return report
         if result.returncode and _out_of_memory(result):

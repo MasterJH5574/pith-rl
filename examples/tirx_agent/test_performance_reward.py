@@ -223,18 +223,21 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unknown_is_not_failure(self):
         for kind,expected in [('checker_unsupported',None),('cpu_check_execution',None),('cpu_check_timeout',None),
-                              ('cpu_check_budget_exceeded',-1.),('correctness',-1.)]:
+                              ('cpu_check_budget_exceeded',None),('cpu_check_memory_exceeded',-1.),
+                              ('correctness',-1.)]:
             r=await final_evaluation(AsyncMock(return_value={'correct':False,'eligible':False,'failure_kind':kind}),
                                      SOURCE,{'task_id':TASK})
             self.assertEqual(r['performance_score']['reward'],expected)
 
-    def test_no_incumbent_episode_with_reproduced_cpu_budget_overrun_is_graded(self):
+    def test_no_incumbent_episode_with_reproduced_cpu_budget_overrun_is_ungraded(self):
+        # Two overruns on the same bytes are the checker's cost, not a verdict: not graded.
         from .performance_reward import no_incumbent_score
         over={'report':{'failure_kind':'cpu_check_budget_exceeded'}}
-        once={'report':{'failure_kind':'cpu_check_timeout'}}
-        self.assertEqual(no_incumbent_score(TASK,[over])['reward'],-1.)
-        self.assertEqual(no_incumbent_score(TASK,[over])['failure_kind'],'no_verified_kernel')
-        self.assertIsNone(no_incumbent_score(TASK,[over,once])['reward'])
+        wrong={'report':{'failure_kind':'correctness'}}
+        self.assertEqual(no_incumbent_score(TASK,[over]),
+                         {'version':VERSION,'task_id':TASK,'reward':None,'failure_kind':'ungraded'})
+        self.assertIsNone(no_incumbent_score(TASK,[wrong,over])['reward'])
+        self.assertEqual(no_incumbent_score(TASK,[wrong])['reward'],-1.)
 
     def test_scoring_rejects_invalid_timing_identity_and_duplicate_request(self):
         for field,value in [('latency_ms',float('nan')),('baseline_ms',0),('sha256','wrong'),

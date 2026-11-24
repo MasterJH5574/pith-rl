@@ -12,11 +12,13 @@ class UngradedEpisode(RuntimeError):
 
 # The CPU-gate outcomes that leave a candidate without a verdict on its own bytes: an analysis
 # that timed out (cpu_check_timeout, wall clock or the CPU-time limit at the budget:
-# checked_evaluator.budget_kill) or that NumSim could not complete (checker_unsupported, a
-# coverage gap or a kernel beyond its simulation bound). Two timeouts on the same bytes are
-# cpu_check_budget_exceeded, a graded failure (-1). Other unknown outcomes (the GPU worker killed,
+# checked_evaluator.budget_kill; twice on the same bytes, cpu_check_budget_exceeded, which is the
+# checker's own cost, not a verdict: performance_reward.INVALID) or that NumSim could not complete
+# (checker_unsupported, a coverage gap or a kernel beyond its simulation bound). A candidate with
+# one of these is not graded: it does not count against an episode that verified another kernel,
+# and an episode without one is excluded. Other unknown outcomes (the GPU worker killed,
 # checker_execution, cpu_check_execution) and judge, sandbox or inference errors still stop the run.
-EXCLUDABLE_FAILURES = frozenset({'cpu_check_timeout', 'checker_unsupported'})
+EXCLUDABLE_FAILURES = frozenset({'cpu_check_timeout', 'cpu_check_budget_exceeded', 'checker_unsupported'})
 
 # A group trains when at most this many of its twenty siblings are excluded, and normalizes over
 # the graded ones. With more, the whole group is withheld: every sibling leaves the loss
