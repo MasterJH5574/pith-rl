@@ -953,6 +953,86 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(prompt.endswith(qwen_observation(notice)))
 
 
+    async def no_action_turn_phase(self, turn, **kwargs):
+        """Three tool exchanges, then `turn` (a ('cut', text) turn that samples until the per-turn cap,
+        or a complete reply without a tool call) that takes the window past the trigger, then submit."""
+        # The next command does not fit in what the long turn leaves of the window.
+        actions = [self.command(n) for n in range(3)] + [turn, tool_call('run_command', command='after ' + 'y' * 1200),
+                                                         tool_call('submit')]
+        summaries = [('Checkpoint after the long turn.', 'stop')]
+
+        async def infer(ids, remaining):
+            text = self.tokenizer.decode(ids)
+            if text.startswith('<|im_start|>system\n' + self.SUMMARY):
+                self.summaries.append((text, remaining))
+                body, reason = summaries.pop(0)
+            elif isinstance(actions[0], tuple):
+                body, reason = actions.pop(0)[1][:remaining], 'length'
+            else:
+                body, reason = actions.pop(0), 'stop'
+            tokens = self.tokenizer.encode(body)[:remaining]
+            self.generated.extend(tokens)
+            return {'meta_info': {'output_token_logprobs': [[-0.5, t, None] for t in tokens],
+                                  'finish_reason': {'type': reason}, 'weight_version': '1'}}
+
+        async def evaluate(source, metadata):
+            return {'correct': True, 'eligible': True, 'baseline_ms': 2., 'latency_ms': 1.,
+                    'task_id': 'smoke', 'sha256': 'abc'}
+        options = dict(max_context=8000, max_observation_tokens=1024, format_observation=qwen_observation,
+                       tools=[{'type': 'function', 'function': {'name': 'run_command'}}],
+                       instruction_text='Use tools.', compaction=Checkpoint(.5, tail_tokens=0),
+                       max_generated_tokens=100000, max_turns=8, turn_closer='<|im_end|>')
+        return await run_episode(SimpleNamespace(), Sample(), self.tokenizer, infer, Environment(), evaluate,
+                                 **{**options, **kwargs})
+
+    async def test_turn_cut_at_the_cap_past_the_trigger_compacts(self):
+        result = await self.no_action_turn_phase(('cut', 'thinking ' * 600), max_turn_tokens=4800)
+        events = result.metadata['tirx_events']
+        self.assertTrue(events[3].get('turn_cut'))
+        self.assertNotIn('action', events[3])
+        segments = result.metadata['tirx_closed_segments']
+        self.assertEqual([s['kind'] for s in segments], ['execution', 'summary'])
+        self.assertTrue(segments[1]['landed'])
+        # The summary runs right after the cut turn: the closed context ends with its observation,
+        # and the summary request saw the cut turn's tokens.
+        closed = self.tokenizer.decode(segments[0]['tokens'])
+        self.assertIn('thinking ' * 50, closed)
+        self.assertTrue(closed.endswith('<|im_start|>assistant\n'))
+        self.assertIn('4800-token generation limit', closed[closed.rindex('thinking'):])
+        self.assertNotIn('after yyy', closed)
+        self.assertIn('thinking ' * 50, self.summaries[0][0])
+        # The resumed context carries the note, not the cut turn, and the episode goes on.
+        resumed = self.tokenizer.decode(result.tokens)
+        self.assertIn('Checkpoint after the long turn.', resumed)
+        self.assertNotIn('thinking', resumed)
+        self.assertEqual(result.metadata['tirx_termination'], 'submitted')
+        self.assert_exact(result)
+
+    async def test_reply_without_a_tool_call_past_the_trigger_compacts(self):
+        reply = 'Plan: ' + 'derive the rounding ' * 240 + '<|im_end|>'
+        result = await self.no_action_turn_phase(reply)
+        events = result.metadata['tirx_events']
+        self.assertNotIn('action', events[3])
+        self.assertFalse(events[3].get('turn_cut', False))
+        segments = result.metadata['tirx_closed_segments']
+        self.assertEqual([(s['kind'], s.get('landed')) for s in segments], [('execution', None), ('summary', True)])
+        self.assertIn('derive the rounding', self.tokenizer.decode(segments[0]['tokens']))
+        self.assertNotIn('after yyy', self.tokenizer.decode(segments[0]['tokens']))
+        self.assertNotIn('derive the rounding', self.tokenizer.decode(result.tokens))
+        self.assertEqual(result.metadata['tirx_termination'], 'submitted')
+        self.assert_exact(result)
+
+    async def test_turn_without_action_below_the_trigger_does_not_compact(self):
+        result = await self.no_action_turn_phase(('cut', 'thinking ' * 600), max_turn_tokens=1400)
+        self.assertTrue(result.metadata['tirx_events'][3].get('turn_cut'))
+        # The window passes the trigger only with the next tool exchange, which compacts as before.
+        segments = result.metadata['tirx_closed_segments']
+        self.assertEqual([s['kind'] for s in segments], ['execution', 'summary'])
+        self.assertIn('after yyy', self.tokenizer.decode(segments[0]['tokens']))
+        self.assertEqual(result.metadata['tirx_termination'], 'submitted')
+        self.assert_exact(result)
+
+
 class CompactionPromptTests(unittest.TestCase):
     def test_config_selects_the_prompt(self):
         self.assertEqual(prompt_version({}), 'v2')
