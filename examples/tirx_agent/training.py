@@ -86,15 +86,23 @@ def exclusion_causes(sample):
     """The candidates that left a training episode ungraded, when the CPU gate alone did (every
     one is a checker_failure); None otherwise, and the episode stops the run.
 
-    Only an episode without a verified kernel qualifies (no_incumbent_score's 'ungraded'). An
-    inference abort sets no score; a recheck of a verified winner that lost its verdict is a
-    GPU-side outcome, since the winner's CPU checks are cached. Neither is excluded."""
+    An episode without a verified kernel qualifies (no_incumbent_score's 'ungraded'), and so does
+    one whose winner's recheck ended in an EXCLUDABLE_FAILURES kind (a judge timeout). An inference
+    abort sets no score; any other recheck of a verified winner that lost its verdict is a GPU-side
+    outcome, since the winner's CPU checks are cached. Neither is excluded."""
     from .performance_reward import failure_credit
 
     meta = sample.metadata
     score = meta.get('tirx_performance_score') or {}
-    if (meta.get('tirx_termination') == 'inference_abort' or 'reward' not in score
-            or score['reward'] is not None or score.get('failure_kind') != 'ungraded'):
+    if meta.get('tirx_termination') == 'inference_abort' or 'reward' not in score or score['reward'] is not None:
+        return None
+    report = meta.get('tirx_report') or {}
+    if score.get('failure_kind') in EXCLUDABLE_FAILURES and report.get('failure_kind') == score['failure_kind']:
+        # The final recheck of the winner reached no verdict for the same reason (a judge
+        # measurement past its limit): the winner is neither confirmed nor refuted.
+        return [{'candidate_id': (meta.get('tirx_best') or {}).get('id'), 'sha256': report.get('sha256'),
+                 'failure_kind': report['failure_kind'], 'stage': 'recheck'}]
+    if score.get('failure_kind') != 'ungraded':
         return None
     unknown = [c for c in meta.get('tirx_candidates', []) if failure_credit(c['report']) is None]
     if not unknown or not all(checker_failure(c['report']) for c in unknown):
