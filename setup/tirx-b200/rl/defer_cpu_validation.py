@@ -59,10 +59,12 @@ def gpu_blocking_steps(step_text, verified_holders, node=None, *, capacity=None,
 
 def pithtrain_command(mode, allocation, nodes, context_result, pithtrain_load, steps=None,
                       save_every=None, prompt_data=None, groups=1, sandbox_slots=None,
-                      checkpoint_root=None, resume=False, rl_config=None):
+                      checkpoint_root=None, resume=False, rl_config=None,
+                      checkout='pith-rl/tirx-rl-pithtrain'):
     """The two-node srun of the PithTrain one-step, or of the asynchronous run of `steps` updates
     with `groups` groups in flight (each step trains on all of them), checkpointing to the durable
-    `checkpoint_root` and, with `resume`, continuing from its committed checkpoint."""
+    `checkpoint_root` and, with `resume`, continuing from its committed checkpoint. `checkout` is the
+    cluster checkout that runs it, relative to the home directory."""
     if mode == 'async-pithtrain':
         script, name = 'cluster_async_pithtrain.sh', 'tirx-async-pithtrain'
         # The one-step's 8 h covered one group; allow about 4 h more per further step. Two groups
@@ -95,7 +97,7 @@ def pithtrain_command(mode, allocation, nodes, context_result, pithtrain_load, s
         # sandbox steps (4 CPUs, 16 GB each), about 24 at once.
         f'--cpus-per-task=32 --cpu-bind=cores --gres=gpu:8 --mem=1200G --time={minutes}:00 '
         f'--job-name=pith-rl/{name} '
-        f'bash pith-rl/tirx-rl-pithtrain/setup/tirx-b200/rl/{script} '
+        f'bash {shlex.quote(checkout)}/setup/tirx-b200/rl/{script} '
         + shlex.quote(context_result) + ' ' + shlex.quote(pithtrain_load))
 
 
@@ -128,6 +130,9 @@ def main():
                         '(default setup/tirx-b200/rl/gemm.jsonl; tasks.jsonl alternates GEMM and attention)')
     parser.add_argument('--rl-config', help='async-pithtrain: absolute path of the RL config '
                         '(default: the validated runtime\'s config.json), e.g. an arm with another credit_mode')
+    parser.add_argument('--checkout', default='pith-rl/tirx-rl-pithtrain',
+                        help='PithTrain modes: the cluster checkout that runs the job, relative to the home '
+                        'directory (default %(default)s), e.g. a separate checkout for an arm with other code')
     parser.add_argument('--groups-in-flight', type=int, choices=(1, 2),
                         help='async-pithtrain: groups the rollout worker keeps in flight, and so groups per '
                         'optimizer step (default 1)')
@@ -164,6 +169,8 @@ def main():
          args.checkpoint_root, args.rl_config) != (None,) * 7 or args.resume) and mode != 'async-pithtrain':
         parser.error('--steps, --save-every, --prompt-data, --groups-in-flight, --sandbox-slots, '
                      '--checkpoint-root, --rl-config and --resume require async-pithtrain')
+    if args.checkout.startswith('/') or '..' in args.checkout.split('/'):
+        parser.error('--checkout is a path under the home directory, without ..')
     if args.rl_config is not None and not args.rl_config.startswith('/'):
         parser.error('--rl-config must be an absolute path on the cluster')
     if args.checkpoint_root is not None:
@@ -321,7 +328,7 @@ def main():
                 command = pithtrain_command(mode, allocation, args.nodes, args.context_result,
                     args.pithtrain_load, args.steps, args.save_every, args.prompt_data,
                     args.groups_in_flight or 1, args.sandbox_slots, args.checkpoint_root, args.resume,
-                    args.rl_config)
+                    args.rl_config, args.checkout)
             if args.node:
                 command = command.replace('--nodes=1 ', '--nodes=1 --nodelist=' + shlex.quote(args.node) + ' ', 1)
             if args.initial_recovery:
