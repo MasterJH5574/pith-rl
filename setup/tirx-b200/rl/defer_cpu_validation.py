@@ -99,8 +99,8 @@ def pithtrain_command(mode, allocation, nodes, context_result, pithtrain_load, s
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--array', type=int, choices=(2394207, 3006977, 3744763), default=3744763,
-                        help='Authorized array: 3744763 (default), 3006977 (PithSim) or 2394207 (bench lane)')
+    parser.add_argument('--array', type=int, required=True,
+                        help='The Slurm job array whose running element hosts the run')
     parser.add_argument('--queue-name', choices=('contexts',),
                         help='Track replay of an existing capture in its original contexts queue')
     parser.add_argument('--expected-allocation', help='Stop if this inspected allocation is replaced')
