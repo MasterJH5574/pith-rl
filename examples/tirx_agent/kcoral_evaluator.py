@@ -368,7 +368,8 @@ class KcoralEvaluator:
                 # system time; such kills are host pressure, not candidate work.
                 'host_pressure_suspected': bool(cpu) and cpu.get('system', 0) > cpu.get('user', 0),
                 'error': 'The isolated evaluation worker exhausted its CPU allowance before reporting a numerical verdict.',
-                'next_step': 'No numerical verdict was reached for this candidate.'}
+                'next_step': 'This is a limit of the evaluation worker, not an error found in the kernel; '
+                             'no numerical verdict was reached and the candidate was not graded.'}
 
     async def _evaluate_once(self, source, stem, large_compile=False):
         files={**self.files,'kernel.py':source}
@@ -443,7 +444,8 @@ class KcoralEvaluator:
                       'service_request_id': result.request_id, 'service_instance_id': health['instance_id'],
                       'error': 'The GPU evaluation did not finish within its time limit; no numerical verdict '
                                'was reached.',
-                      'next_step': 'The kernel did not complete on the GPU within the evaluation limit.'}
+                      'next_step': 'No numerical verdict was reached. A stall of the evaluation service can '
+                                   'cause this as well as the kernel; the candidate was not graded.'}
             stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
             return report
         envelope=result.results['evaluation']

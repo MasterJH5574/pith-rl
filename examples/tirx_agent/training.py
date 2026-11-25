@@ -22,6 +22,7 @@ class UngradedEpisode(RuntimeError):
 # way; GPU-side unknown outcomes (the GPU worker killed) and judge, sandbox or inference errors
 # still stop the run.
 EXCLUDABLE_FAILURES = frozenset({'cpu_check_timeout', 'cpu_check_budget_exceeded', 'cpu_check_crashed',
+                                 'cpu_check_memory_exceeded',
                                  'checker_unsupported',
                                  # The judge's measurement ran past its limit (kcoral_evaluator.judge_timed_out).
                                  'gpu_timeout'})
