@@ -43,8 +43,10 @@ def checker_error(report):
 # A group trains when at most this many of its twenty siblings are excluded, and normalizes over
 # the graded ones. With more, the whole group is withheld: every sibling leaves the loss
 # (post_process_rewards). A step whose groups are all withheld skips its optimizer update
-# (one_step.guard_optimizer_step_pithtrain); the run goes on either way.
-MAX_UNGRADED_PER_GROUP = 2
+# (one_step.guard_optimizer_step_pithtrain); the run goes on either way. Half the group while the
+# task set and checkers are still in development, so exclusions show up in the logs instead of
+# costing whole groups; revisit once exclusions are rare.
+MAX_UNGRADED_PER_GROUP = 10
 
 # A checker that fails on most candidates is broken itself (an image or harness fault), not judging
 # hard kernels: excluding them all would train on nothing without anyone noticing. A step whose

@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pytest
 from slime.utils.types import Sample
 from examples.tirx_agent.core import run_episode
+from examples.tirx_agent import training
 from examples.tirx_agent.generate import policy_versions, validate_sampling
 from examples.tirx_agent.performance_reward import VERSION, CALIBRATION, group_advantages
 from examples.tirx_agent.test_core import Tokenizer, Environment
@@ -402,23 +403,26 @@ def test_excluded_episode_has_no_loss_after_framework_conversion():
 
 
 def test_group_above_the_limit_is_withheld_and_the_other_group_still_trains():
-    assert MAX_UNGRADED_PER_GROUP == 2
-    withheld = [sibling(i, 0) for i in range(17)]
+    assert MAX_UNGRADED_PER_GROUP == 10
+    withheld = [sibling(i, 0) for i in range(9)]
     trained = [sibling(i, 1) for i in range(20, 40)]
-    rows = ([row for s in withheld for row in export_episode(s)] + [ungraded(i) for i in (17, 18, 19)]
+    rows = ([row for s in withheld for row in export_episode(s)] + [ungraded(i) for i in range(9, 20)]
             + [row for s in trained for row in export_episode(s)])
+    training._excluded_streak[0] = 0
     data = convert(rows)
-    # Group 0: three excluded, above the limit; all twenty siblings leave the loss with advantage 0.
+    # Group 0: eleven excluded, above the limit; all twenty siblings leave the loss with advantage 0.
     assert all(not any(m) for m in data['loss_masks'][:20]) and data['rewards'][:20] == [0.] * 20
     # Group 1 trains as if group 0 were not there.
     assert data['rewards'][20:] == group_advantages([s.metadata['tirx_performance_score'] for s in trained])
     assert all(any(m) for m in data['loss_masks'][20:])
     # slime's remove_sample marks the withheld siblings, and a second call still reads them as
     # graded episodes, not as malformed placeholders.
-    rows = [row for s in withheld for row in export_episode(s)] + [ungraded(i) for i in (17, 18, 19)]
+    rows = [row for s in withheld for row in export_episode(s)] + [ungraded(i) for i in range(9, 20)]
+    training._excluded_streak[0] = 0
     assert post_process_rewards(ARGS, rows)[1] == [0.] * 20
     assert all(row.remove_sample for row in rows)
-    assert all('tirx_withheld' in row.metadata for row in rows[:17])
+    assert all('tirx_withheld' in row.metadata for row in rows[:9])
+    training._excluded_streak[0] = 0
     assert post_process_rewards(ARGS, rows)[1] == [0.] * 20
 
 

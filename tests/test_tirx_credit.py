@@ -11,9 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pytest
 from slime.utils.types import Sample
 from examples.tirx_agent.core import run_episode
+from examples.tirx_agent import training
 from examples.tirx_agent.performance_reward import VERSION, CALIBRATION, group_advantages
 from examples.tirx_agent.test_core import Tokenizer, Environment
-from examples.tirx_agent.training import (excluded_episode, exclusion_causes, export_episode,
+from examples.tirx_agent.training import (MAX_UNGRADED_PER_GROUP, excluded_episode, exclusion_causes, export_episode,
                                           log_credit_metrics, post_process_rewards)
 
 NUM_GPUS = 0
@@ -162,8 +163,10 @@ def test_excluded_siblings_leave_both_pools():
 
 
 def test_withheld_group_zeroes_both_phases():
-    group = [credit_episode(i, .01, .005 if i == 0 else .01) for i in range(17)]
-    rows = export(group) + [ungraded(i) for i in (17, 18, 19)]
+    graded = 20 - MAX_UNGRADED_PER_GROUP - 1
+    group = [credit_episode(i, .01, .005 if i == 0 else .01) for i in range(graded)]
+    rows = export(group) + [ungraded(i) for i in range(graded, 20)]
+    training._excluded_streak[0] = 0  # one mostly-excluded step, not a streak
     _, advantages = post_process_rewards(ARGS, rows)
     assert advantages == [0.] * len(rows)
     assert all(row.remove_sample for row in rows)
