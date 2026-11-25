@@ -28,7 +28,7 @@ Python; apply_patch is installed and supports exact-context Add/Update/Delete pa
 Report missing dependencies as environment failures. Keep lookups focused
 and make time to write/test a candidate within the available turn budget.
 
-Native factory submissions are accepted. Native tensor-map host setup is supported. Read the current factory ABI in EXPLORATION.md.
+Native factory submissions are accepted. Read the current factory ABI in EXPLORATION.md.
 
 Budget: {max_turns} turns, {max_context} total context tokens.
 Tool observations include the current model turn and remaining budget.

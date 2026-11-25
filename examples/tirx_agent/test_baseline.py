@@ -19,7 +19,7 @@ class BaselineTests(unittest.TestCase):
     def test_default_prompt_matches_rc0_profile(self):
         # Same neutral prompt, with the split API type named Function.
         self.assertEqual(hashlib.sha256(task_prompt().encode()).hexdigest(),
-                         '226297da836df854fe4e5e6e7610d1cc1e95d9dd38fde37bd8289c13e6b1ca43')
+                         'dff3618760b728c21c0408708c4fd62f7097854b4fb0a631913d847c9fc131ba')
         self.assertEqual(task_prompt(), api.task_prompt())
         self.assertEqual(DEFAULT_IMAGE, api.IMAGE)
 
