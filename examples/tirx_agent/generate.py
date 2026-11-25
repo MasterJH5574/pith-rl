@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import time
 
-from .compaction import Checkpoint
+from .compaction import Checkpoint, prompt_version
 from .core import run_episode, tool_result
 from .credit import resolve as resolve_credit
 from .environment import make_environment, sandbox_runtime
@@ -212,7 +212,10 @@ async def generate(args, sample, sampling_params, evaluation=False):
             finally:
                 BUSY_RETRIES.reset(token)
 
-    checkpoint = Checkpoint() if config['compaction'] else None
+    # "compaction_prompt": "v3" selects the v3 summary request and resume message (compaction.py);
+    # absent or "v2" keeps v2. With "edit_tool" the v3 request may name edit_file as the next action.
+    summary_prompt = prompt_version(config)
+    checkpoint = Checkpoint(prompt=summary_prompt, edit_tool=edit_tool) if config['compaction'] else None
     phase_options = dict(max_context=context, max_observation_tokens=4096,
         format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,
         enable_thinking=True, include_progress=True, evaluate_final_candidate=True,
