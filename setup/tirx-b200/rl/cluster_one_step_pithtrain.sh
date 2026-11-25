@@ -50,6 +50,8 @@ source setup/tirx-b200/rl/node_local_output.sh \
 export TIRX_ENROOT_CONFIG="$TIRX_RL_OUTPUT/executor.json"
 export TIRX_TASK_RUNTIME="$TIRX_RL_RUNTIME/tirx-enroot/validated/task-runtime.json"
 export TIRX_RL_CONFIG=${TIRX_RL_CONFIG:-$TIRX_RL_RUNTIME/tirx-enroot/validated/config.json}
+# The executor the run copies and localizes: the validated one unless an arm names a validated candidate.
+export TIRX_SOURCE_EXECUTOR=${TIRX_SOURCE_EXECUTOR:-$TIRX_RL_RUNTIME/tirx-enroot/validated/executor.json}
 export TIRX_KCORAL_KEY="$PWD/workspace/ssh/kcoral"
 export TIRX_KCORAL_KNOWN_HOSTS="$PWD/workspace/ssh/known_hosts"
 export PITH_TIRX_JUDGE_WAIT_SECONDS=${PITH_TIRX_JUDGE_WAIT_SECONDS:-3600}
@@ -71,7 +73,7 @@ if [[ $node != 0 ]]; then
     # This node's own verified extraction of the validated image, at the path node 0's executor
     # names; a failure ends this task and, through --kill-on-bad-exit, the step.
     uv run --no-project --python /usr/bin/python3 python setup/tirx-b200/rl/localize_rootfs.py \
-      workspace/runtime/tirx-enroot/validated/executor.json
+      "$TIRX_SOURCE_EXECUTOR"
     mkdir -p "$TIRX_SANDBOX_SHARED_STATE"
   fi
   # Node 0 verifies, localizes the task image and probes the judge before it starts Ray. Bounded,
@@ -115,7 +117,7 @@ if len(devices) != 8:
     raise RuntimeError(f'Expected eight assigned GPUs, got {devices}')
 if subprocess.check_output(['nvidia-smi', '--query-compute-apps=gpu_uuid,pid', '--format=csv,noheader'], text=True).strip():
     raise RuntimeError('Assigned GPUs are already in use')
-runtime = json.loads(Path('workspace/runtime/tirx-enroot/validated/executor.json').read_text())
+runtime = json.loads(Path(os.environ['TIRX_SOURCE_EXECUTOR']).read_text())
 for name, expected in runtime['execution_sha256'].items():
     if hashlib.sha256((Path('examples/tirx_agent') / name).read_bytes()).hexdigest() != expected:
         raise RuntimeError('Validated executor changed: ' + name)
