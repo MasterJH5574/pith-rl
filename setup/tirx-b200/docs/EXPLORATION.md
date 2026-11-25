@@ -1,10 +1,9 @@
 # Open-book B200 kernel generation
 
-Write `/workspace/kernel.py`, exporting `gemm` as a native Function or TIRx-lite
-Kernel. Use the dimensions in your task prompt. Inputs/output are BF16,
-accumulation is FP32, and
-C=A@B.T with A[M,K], B[N,K], C[M,N] contiguous row-major. Preserve inputs and
-write all C elements. Target sm_100a; instruction choice is unrestricted. No speedup,
+Write `/workspace/kernel.py`, exporting the entry your task prompt names as a
+native Function or TIRx-lite Kernel. Your task prompt states the operation, its
+shapes, dtypes and layouts, and the accepted error. Preserve inputs and write
+every output element. Target sm_100a; instruction choice is unrestricted. No speedup,
 originality, specific schedule or source edit is required. The workspace starts
 without a kernel; public reference kernels remain available in the knowledge base.
 
@@ -22,21 +21,18 @@ Search the actual source tree before following a module name from a benchmark
 result. `tirx_kernels/bench_suite/baseline.json` is historical performance data;
 its `tirx_kernels.basic.*` names are not importable modules in this checkout.
 
-Copying and adapting public examples is encouraged. There is no originality
-requirement or penalty for reuse. A compatible implementation can be copied
-unchanged. No designated starter is preloaded in the workspace. Record the
-reference path and changes in source comments so reuse is auditable.
+No designated starter is preloaded in the workspace. If you use public source,
+record its path and your changes in source comments.
 
 ## Explore and develop
 
-Choose your implementation approach. You may search the public indexes and
-source for useful references, adapt an existing implementation, or write your
-own. When reusing code, verify its dtype, physical layouts, supported shapes,
-entry interface and dependencies against the actual task. Successful importing
-or tracing at a different shape is not evidence of correctness for this task.
-When source changes are needed, copy the existing file with `cp` and make
-targeted edits with a short Python script. Avoid regenerating hundreds of
-unchanged lines inside a JSON tool argument. In the tooling experiment image,
+Choose your implementation approach. The public indexes and source are
+searchable. When using code from elsewhere, verify its dtype, physical layouts,
+supported shapes, entry interface and dependencies against the actual task.
+Successful importing or tracing at a different shape is not evidence of
+correctness for this task. Make targeted edits to existing files, for example
+with a short Python script, rather than regenerating hundreds of unchanged
+lines inside a JSON tool argument. In the tooling experiment image,
 `apply_patch` accepts *** Begin Patch / *** End Patch with Add, Update and Delete
 File sections. Update hunks start with @@ and require unique exact context;
 ambiguous or missing matches fail before any files change. Paths must stay under
@@ -68,28 +64,27 @@ and allows repairs while the episode budget remains. A speedup is optional.
 
 The authoring boundary accepts the imports `from tvm_tirx.script import tirx as T`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`, or
-`import tirx_kernels.tirx_lite as txl`; one decorated gemm; literal constants;
+`import tirx_kernels.tirx_lite as txl`; one decorated entry; literal constants;
 declarative DSL calls, local buffer operations and undecorated DSL helpers.
 For custom inline kernels, host I/O, arbitrary imports and external/packed calls
-are unsupported. Pinned public factory submissions use the separate ABI below.
+are unsupported. Native factory submissions use the separate ABI below.
 
 ## Submission interface
 
 The evaluator owns input/output allocation, compilation, invocation and timing.
-A submission must export a native Function or TIRx-lite Kernel named `gemm`.
+A submission must export a native Function or TIRx-lite Kernel under the entry
+name and with the parameters your task prompt gives.
 The accepted source forms and imports are defined in `/opt/factory_contract.py`
 and `/opt/exploration_contract.py`. Read these when diagnosing interface errors.
-Some pinned public factory imports and unchanged source copies are recognized
-by that contract. Edited copies must satisfy the general native-factory rules;
-being based on a public reference does not waive those rules.
+Code adapted from a public reference must satisfy the same native rules; being
+based on a public reference does not waive them.
 
-Custom inline `gemm(A,B,C)` kernels remain supported. Custom native factories
-may also export `gemm = make_kernel(...)`: define DSL helpers, trace a nested
+Inline kernels define the entry directly. Native factories may instead export
+`<entry> = native_factory(...)`: define DSL helpers, trace a nested
 `@txl.kernel` or `@T.function`, and return its Function/Kernel. Function pointer
 annotations and `host_prelude` are supported; the only packed host call permitted
 is literal `runtime.cuTensorMapEncodeTiled`. Use the documented DSL imports;
-remove unrelated benchmark/CLI helpers and host-library imports from adapted
-source. The evaluator compiles the returned IR and owns input/output allocation.
+benchmark/CLI helpers and host-library imports are unsupported. The evaluator compiles the returned IR and owns input/output allocation.
 Arbitrary Python callbacks, library monkey-patches and multiple-kernel launch
 bundles are not part of this interface. Validate the requested task with the
 checkers and independent GPU evaluation; errors are feedback to repair, not
@@ -100,14 +95,13 @@ Use `python /opt/harness_check.py synccheck`, `racecheck`, and `dump` on
 
 Unknown operations, incomplete analysis, errors and timeouts do not count as clean.
 Do not change or bypass the checker. Each checker may take several minutes for
-a full clustered launch; save large reports to disk and inspect the summary.
+a large launch; save large reports to disk and inspect the summary.
 
-`numsim` runs an exact asymmetric permutation numerical case using the native CPU
-simulator. It tests layout and complete writes; it is a diagnostic, not the full
+`numsim` runs one numerical case of the task using the native CPU simulator.
+It tests layout and complete writes; it is a diagnostic, not the full
 GPU correctness suite. Failure or unsupported semantics remain visible.
 
-Public factory imports may use aliases, literal dimension constants or keyword
-arguments. Harmless `__all__ = ['gemm']` export metadata is accepted.
+Harmless `__all__` export metadata naming the entry is accepted.
 
 ## Diagnostic probe and failure feedback
 

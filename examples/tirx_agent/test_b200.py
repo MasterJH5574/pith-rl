@@ -53,21 +53,19 @@ def evaluate(evaluator,source,stem,large_compile=False,build=ready_build):
    evaluate.builds=builder.call_count
 
 class B200SourceTests(unittest.TestCase):
- def test_public_factory_copy_and_import_preserve_boundary(self):
+ def test_public_factory_import_and_copy_are_not_submissions(self):
+  import sys
   spec=importlib.util.spec_from_file_location('factory_contract',BASE/'factory_contract.py')
   factory=importlib.util.module_from_spec(spec);spec.loader.exec_module(factory)
-  wrapper="from tirx_kernels.gemm.fp16_bf16_gemm import make_kernel\ngemm = make_kernel('bf16',1024,1024,1024)\n"
-  reference=(BASE/'zoo_reference.py').read_text()
-  self.assertEqual(factory.factory_shape(wrapper),1024)
-  self.assertEqual(factory.factory_shape(wrapper+'__all__ = ["gemm"]\n'),1024)
-  alias = "from tirx_kernels.gemm.fp16_bf16_gemm import make_kernel as build\nSIZE = 1024\ngemm=build(dtype='bf16',M=SIZE,N=SIZE,Kdim=SIZE)\n__all__=['gemm']\n"
-  self.assertEqual(factory.factory_shape(alias),1024)
-  self.assertIsNone(factory.factory_shape(alias.replace('SIZE = 1024','build = 1024')))
-  self.assertIsNone(factory.factory_shape(wrapper+"__all__ = build_exports()\n"))
-  self.assertEqual(factory.factory_shape(reference+"\ngemm=make_kernel('bf16',1024,1024,1024)\n"),1024)
-  self.assertIsNone(factory.factory_shape(wrapper+"open('/tmp/tamper','w')\n"))
-  self.assertIsNone(factory.factory_shape(reference.replace('import torch','import subprocess')+"\ngemm=make_kernel('bf16',1024,1024,1024)\n"))
-  with self.assertRaises(ValueError):factory.factory_shape(wrapper.replace('1024,1024,1024','1024,128,1024'))
+  self.assertFalse(hasattr(factory,'factory_shape'))
+  wrapper="from tirx_kernels.gemm.fp16_bf16_gemm import make_kernel\ngemm = make_kernel('bf16',128,128,128)\n"
+  alias="import tirx_kernels.gemm.fp16_bf16_gemm as public\ngemm = public.make_kernel('bf16',128,128,128)\n"
+  copy=(BASE/'zoo_reference.py').read_text()+"\ngemm=make_kernel('bf16',128,128,128)\n"
+  with patch.dict(sys.modules,{'exploration_contract':exploration}):
+   for source in (wrapper,wrapper+'__all__ = ["gemm"]\n',alias,copy):
+    with self.subTest(source=source[:60]),self.assertRaises(ValueError):factory.validate(source)
+   # The GEMM control is a native kernel under the same contract.
+   factory.validate((BASE/'rl/controls/gemm.py').read_text())
 
  def test_native_factory_accepts_host_encoding_but_rejects_host_escape(self):
   import sys

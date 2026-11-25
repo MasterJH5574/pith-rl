@@ -1,7 +1,7 @@
 {
   "gemm": {
-    "sha256": "b2b200f6477e97ec6bddb33ff29f96cd72b9018269feec5ed455a7a1e64fcd89",
-    "source": "artifacts/tirx-b200/rc2-20261112/checked-gemm/preflight-001.py",
+    "sha256": "a02bd28c82f7df8f431c76580e8eacb65faef71d25c52552a45bfdab83b16f6a",
+    "source": "setup/tirx-b200/native_reference.py (the judge's 128x128x128 timing reference, sha256 8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce), unchanged below an operator docstring; replaces the public-factory import retired with GEMM v11",
     "purpose": "Operator-only CPU validation; never copied into the rollout runtime or workspace."
   },
   "attention": {
