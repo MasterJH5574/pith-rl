@@ -3,7 +3,7 @@ Implement a native B200 kernel for C=A@B.T, contiguous row-major
 A is stored as (M,K), B as (N,K), and C as (M,N), with M=N=K={size}.
 Mathematical reference: (A.astype(float32) @ B.astype(float32).T).astype(bfloat16).
 Preserve A and B; write every C element. Choose the implementation and instructions freely.
-Write /workspace/kernel.py exporting gemm as a native Function or TIRx-lite Kernel, including a supported public factory result. No speedup is required.
+Write /workspace/kernel.py exporting gemm as a native Function or TIRx-lite Kernel, including a supported native factory result. No speedup is required.
 
 Start by reading /opt/tirx-docs/EXPLORATION.md. Use the TIRx harness knowledge
 base to learn the actual installed APIs and B200/PTX instruction semantics.
@@ -28,7 +28,7 @@ Python; apply_patch is installed and supports exact-context Add/Update/Delete pa
 Report missing dependencies as environment failures. Keep lookups focused
 and make time to write/test a candidate within the available turn budget.
 
-Factory submissions and full unchanged public-source copies with an appended gemm export are accepted. Native tensor-map host setup is supported. Read the current factory ABI in EXPLORATION.md.
+Native factory submissions are accepted. Native tensor-map host setup is supported. Read the current factory ABI in EXPLORATION.md.
 
 Budget: {max_turns} turns, {max_context} total context tokens.
 Tool observations include the current model turn and remaining budget.
