@@ -170,9 +170,9 @@ class CheckedEvaluator:
         if result.returncode == 124:
             # The bytes exceed the published CPU analysis budget. That is the checker's cost on
             # this program, not a verdict on the kernel, so the candidate is not graded
-            # (performance_reward.INVALID leaves cpu_check_budget_exceeded out); the feedback
-            # still points the model at device loops, which the analysis handles cheaply. The first
-            # timeout is final: contention no longer explains one, and a second run at the full
+            # (performance_reward.INVALID leaves cpu_check_budget_exceeded out). The feedback states
+            # what happened and gives no design advice: what costs the analysis time is for the
+            # model to find out. The first timeout is final: contention no longer explains one, and a second run at the full
             # budget would hold the episode for that budget again.
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'cpu_check_budget_exceeded', 'stage': 'cpu_analysis',
@@ -180,9 +180,7 @@ class CheckedEvaluator:
                       'cpu_check_timeouts': [{'attempt': stem.name, 'exit_code': 124, **_killed(result)}],
                       'error': f'CPU safety analysis exceeded its {self.cpu_gate_seconds} s budget '
                                'on these exact bytes; GPU numerical evaluation was not run.',
-                      'next_step': 'The analysis cost grows with the size of the emitted program; large '
-                                   'literal loop expansions (such as Python loops in the kernel body) can '
-                                   'exceed it. Use a documented device loop and run evaluate again.'}
+                      'next_step': 'This candidate was not graded.'}
             self.cpu_overruns[source_hash] = copy.deepcopy(report), stem.name
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
@@ -198,9 +196,7 @@ class CheckedEvaluator:
                           'exit_code': result.returncode, 'sha256': source_hash,
                           'error': 'CPU safety analysis ran out of memory twice on these exact bytes; '
                                    'GPU numerical evaluation was not run.',
-                          'next_step': 'The analysis output grows with the number of conflicting accesses; a '
-                                       'kernel where every thread writes every output produces enormous race '
-                                       'reports. Give each thread its own outputs and run evaluate again.'}
+                          'next_step': 'This candidate was rejected.'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
                 return report
         if first := _checker_crash(result):
@@ -218,9 +214,7 @@ class CheckedEvaluator:
                           'exit_codes': [first, second], 'sha256': source_hash,
                           'error': 'The CPU safety checker crashed twice on these exact bytes '
                                    f'({first}, then {second}); GPU numerical evaluation was not run.',
-                          'next_step': 'The checker could not analyse this kernel; very large grids or long '
-                                       'unrolled code can exhaust it. Prefer fewer threads with a device loop '
-                                       'and run evaluate again.'}
+                          'next_step': 'This candidate was not graded.'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
                 return report
         if result.returncode in (125, 126, 127):

@@ -301,7 +301,7 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((report['failure_kind'], gates), ('cpu_check_budget_exceeded', 1))
         self.assertIsNone(failure_credit(report))
         self.assertIn(report['failure_kind'], EXCLUDABLE_FAILURES)
-        self.assertIn('device loop', report['next_step'])
+        self.assertEqual(report['next_step'], 'This candidate was not graded.')
         kills = [t['budget_kill'] for t in report['cpu_check_timeouts']]
         self.assertEqual([(k['exit_code'], k['elapsed_seconds'], k['elapsed_from']) for k in kills],
                          [(137, 599.76, 'python_start')])

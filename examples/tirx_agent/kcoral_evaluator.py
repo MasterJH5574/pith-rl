@@ -368,7 +368,7 @@ class KcoralEvaluator:
                 # system time; such kills are host pressure, not candidate work.
                 'host_pressure_suspected': bool(cpu) and cpu.get('system', 0) > cpu.get('user', 0),
                 'error': 'The isolated evaluation worker exhausted its CPU allowance before reporting a numerical verdict.',
-                'next_step': 'Inspect the size of the emitted program. For large literal loop expansions, try a documented device loop and run evaluate again.'}
+                'next_step': 'No numerical verdict was reached for this candidate.'}
 
     async def _evaluate_once(self, source, stem, large_compile=False):
         files={**self.files,'kernel.py':source}
