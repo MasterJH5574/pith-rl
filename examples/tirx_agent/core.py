@@ -641,6 +641,12 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                                          "which cannot appear in a shell command. Nothing ran."}
             else:
                 observation = await environment.run(parameters["command"])
+                if observation.get("timed_out"):
+                    # The sandbox killed the command at its time limit; say so in words, since a
+                    # bare exit code with partial or empty output reads like a crash.
+                    observation = {**observation, "note": "The command reached the sandbox's per-command "
+                                   "time limit and was stopped; the output shows only what it printed "
+                                   "before then."}
                 if max_output_lines is not None and isinstance(observation.get('output'), str):
                     observation = {**observation, 'output': limit_lines(observation['output'], max_output_lines)}
                 await record_draft(event)
