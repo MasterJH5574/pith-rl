@@ -199,8 +199,8 @@ def explain_contract(source, entry, parameters, message):
                     or isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) for t in n.targets)):
                 continue
             if isinstance(n, (ast.Import, ast.ImportFrom)):
-                return at(n, f'this import is not allowed. The only allowed imports are: {imports}. Copy any '
-                             'helper you need from another module into this file.')
+                return at(n, f'this import is not allowed. The only allowed imports are: {imports}. Helper '
+                             'functions must be defined in this file.')
             return at(n, f'not allowed at module level. Module level may hold only the allowed imports, '
                          f'docstrings, NAME = literal constants, the decorated {entry} and undecorated helper '
                          'functions; host code (dispatch, checks, globals) is not supported.')
