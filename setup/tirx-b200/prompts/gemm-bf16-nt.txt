@@ -7,10 +7,7 @@ Write /workspace/kernel.py exporting gemm as a native Function or TIRx-lite Kern
 
 Start by reading /opt/tirx-docs/EXPLORATION.md. Use the TIRx harness knowledge
 base to learn the actual installed APIs and B200/PTX instruction semantics.
-Search narrowly; do not assume API names from memory. Copying and adapting public
-kernel code is explicitly encouraged; originality is not a requirement. If an
-existing implementation satisfies the task and submission interface, reuse it
-unchanged. Otherwise make the smallest necessary adaptation. No designated
+Search narrowly; do not assume API names from memory. No designated
 starter is placed in the workspace in the no-starter condition.
 
 Choose your implementation approach. If you reuse code, verify its shape, physical
@@ -24,7 +21,7 @@ findings, and repair failures. Run a small CPU numerical probe with the NumSim t
 Dump/inspect generated PTX to check instructions.
 Use evaluate to obtain independent correctness and timing feedback, then submit.
 One native tool call per turn. Write files with shell heredocs (cat > file) or
-Python; apply_patch is installed and supports exact-context Add/Update/Delete patches under /workspace. Prefer cp plus small edits to regenerating unchanged source; inspect changed lines and compile immediately. Do not install packages or fake missing modules.
+Python; apply_patch is installed and supports exact-context Add/Update/Delete patches under /workspace. Prefer small edits to regenerating unchanged source; inspect changed lines and compile immediately. Do not install packages or fake missing modules.
 Report missing dependencies as environment failures. Keep lookups focused
 and make time to write/test a candidate within the available turn budget.
 
