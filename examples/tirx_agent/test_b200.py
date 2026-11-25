@@ -213,7 +213,7 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    from .performance_reward import failure_credit
    self.assertIsNone(failure_credit(report))
    self.assertEqual(failure_credit({'failure_kind':'cpu_check_timeout'}),None)
-   self.assertEqual(report['next_step'], 'This candidate was not graded.')
+   self.assertIn('not an error found in the kernel', report['next_step'])
    # The same bytes again: the recorded overrun, without another full budget.
    with patch('examples.tirx_agent.checked_evaluator.subprocess.run') as cpu:
     again = await evaluator('source',{})
@@ -236,7 +236,7 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    self.assertEqual(report['failure_kind'],'cpu_check_memory_exceeded')
    self.assertIsNone(report['numerically_correct'])
    e.gpu.assert_not_called()
-   self.assertEqual(failure_credit(report),-1.)
+   self.assertIsNone(failure_credit(report))
 
  async def test_single_cpu_gate_out_of_memory_is_rechecked_then_graded_normally(self):
   import hashlib, json, subprocess, tempfile
