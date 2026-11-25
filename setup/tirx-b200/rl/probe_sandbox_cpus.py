@@ -7,7 +7,7 @@ as an episode; only the Slurm step's CPU count and the worker's affinity differ)
   episode sandbox: each harness_check.py stage alone (dump, synccheck, racecheck, numsim), then the
                    full probe twice (warm: same sandbox, shared caches), as the model's tool calls;
   CPU gate:        CheckedEvaluator's cpu_gate request in its own fresh sandbox.
-The default source is the public reference GEMM import that episodes start from. Verdicts must be
+The default source is the GEMM control kernel (controls/gemm.py). Verdicts must be
 identical across CPU counts. Never grades anything; must run inside a step of the allocation.
 """
 import asyncio
@@ -19,8 +19,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from examples.tirx_agent.enroot_environment import EnrootEnvironment
 
-REFERENCE = ("from tirx_kernels.gemm.fp16_bf16_gemm import make_kernel\n"
-             "gemm = make_kernel('bf16', 128, 128, 128)\n")
+REFERENCE = (Path(__file__).resolve().parent / 'controls/gemm.py').read_text()
 
 
 def verdicts(text):
