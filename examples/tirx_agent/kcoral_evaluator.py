@@ -40,6 +40,15 @@ BUILD_CACHE_SIZE = 8
 KILLED_EXIT_CODES = {-24: 'gpu_worker_cpu_limit', 152: 'gpu_worker_cpu_limit',
                      -9: 'gpu_worker_killed', 137: 'gpu_worker_killed'}
 
+def judge_timed_out(error):
+    """Whether the judge's sandboxed measurement ran past the request's time limit. kcoral reports it
+    as an engine error, but it is what a kernel that never finishes on the GPU (e.g. a deadlock)
+    looks like, not a service outage: one candidate's outcome, so it must not stop the run."""
+    kind = error.get('kind') if isinstance(error, dict) else getattr(error, 'kind', None)
+    message = error.get('message') if isinstance(error, dict) else getattr(error, 'message', None)
+    return kind == 'engine' and str(message or '').startswith('TimeoutExpired')
+
+
 class EvaluationInfrastructureError(RuntimeError):
     pass
 
@@ -423,7 +432,20 @@ class KcoralEvaluator:
             timing['execute_returned'] = time.time()
         stem.with_suffix('.service.json').write_text(json.dumps({'health':health,'result':asdict(result),'client_timing':timing},indent=2))
         if result.status!='COMPLETED':
-            raise EvaluationInfrastructureError(str(result.error))
+            if not judge_timed_out(result.error):
+                raise EvaluationInfrastructureError(str(result.error))
+            # No retry: a kernel that hangs would hold a shared judge slot for the whole limit again.
+            # Ungraded (training.EXCLUDABLE_FAILURES): no numerical verdict was reached.
+            report = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                      'failure_kind': 'gpu_timeout', 'stage': 'gpu_execution',
+                      'sha256': hashlib.sha256(source.encode()).hexdigest(), 'task_id': self.task_id,
+                      'reference_sha256': self.hashes[self.reference_name],
+                      'service_request_id': result.request_id, 'service_instance_id': health['instance_id'],
+                      'error': 'The GPU evaluation did not finish within its time limit; no numerical verdict '
+                               'was reached.',
+                      'next_step': 'The kernel did not complete on the GPU within the evaluation limit.'}
+            stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
+            return report
         envelope=result.results['evaluation']
         stem.with_suffix('.stdout').write_text(envelope['stdout'])
         stem.with_suffix('.stderr').write_text(envelope['stderr'])
