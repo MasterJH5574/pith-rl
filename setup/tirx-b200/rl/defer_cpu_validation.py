@@ -59,7 +59,7 @@ def gpu_blocking_steps(step_text, verified_holders, node=None, *, capacity=None,
 
 def pithtrain_command(mode, allocation, nodes, context_result, pithtrain_load, steps=None,
                       save_every=None, prompt_data=None, groups=1, sandbox_slots=None,
-                      checkpoint_root=None, resume=False):
+                      checkpoint_root=None, resume=False, rl_config=None):
     """The two-node srun of the PithTrain one-step, or of the asynchronous run of `steps` updates
     with `groups` groups in flight (each step trains on all of them), checkpointing to the durable
     `checkpoint_root` and, with `resume`, continuing from its committed checkpoint."""
@@ -83,6 +83,8 @@ def pithtrain_command(mode, allocation, nodes, context_result, pithtrain_load, s
             environment += f'TIRX_CHECKPOINT_ROOT={shlex.quote(checkpoint_root)} '
         if resume:
             environment += 'TIRX_RESUME=1 '
+        if rl_config is not None:
+            environment += f'TIRX_RL_CONFIG={shlex.quote(rl_config)} '
     else:
         script, name, minutes, environment = 'cluster_one_step_pithtrain.sh', 'tirx-one-step-pithtrain', 480, ''
     return (
@@ -124,6 +126,8 @@ def main():
                         'checkpoint is kept)')
     parser.add_argument('--prompt-data', help='async-pithtrain: task rows, relative to the cluster checkout '
                         '(default setup/tirx-b200/rl/gemm.jsonl; tasks.jsonl alternates GEMM and attention)')
+    parser.add_argument('--rl-config', help='async-pithtrain: absolute path of the RL config '
+                        '(default: the validated runtime\'s config.json), e.g. an arm with another credit_mode')
     parser.add_argument('--groups-in-flight', type=int, choices=(1, 2),
                         help='async-pithtrain: groups the rollout worker keeps in flight, and so groups per '
                         'optimizer step (default 1)')
@@ -157,9 +161,11 @@ def main():
     if pithtrain and (not args.pithtrain_load or not args.nodes or len(args.nodes.split(',')) != 2):
         parser.error(f'{mode} requires --pithtrain-load and --nodes trainer,engines')
     if ((args.steps, args.save_every, args.prompt_data, args.groups_in_flight, args.sandbox_slots,
-         args.checkpoint_root) != (None,) * 6 or args.resume) and mode != 'async-pithtrain':
+         args.checkpoint_root, args.rl_config) != (None,) * 7 or args.resume) and mode != 'async-pithtrain':
         parser.error('--steps, --save-every, --prompt-data, --groups-in-flight, --sandbox-slots, '
-                     '--checkpoint-root and --resume require async-pithtrain')
+                     '--checkpoint-root, --rl-config and --resume require async-pithtrain')
+    if args.rl_config is not None and not args.rl_config.startswith('/'):
+        parser.error('--rl-config must be an absolute path on the cluster')
     if args.checkpoint_root is not None:
         # Lexically normalized here; the cluster wrapper resolves symlinks on the cluster and
         # checks again.
@@ -314,7 +320,8 @@ def main():
             if pithtrain:
                 command = pithtrain_command(mode, allocation, args.nodes, args.context_result,
                     args.pithtrain_load, args.steps, args.save_every, args.prompt_data,
-                    args.groups_in_flight or 1, args.sandbox_slots, args.checkpoint_root, args.resume)
+                    args.groups_in_flight or 1, args.sandbox_slots, args.checkpoint_root, args.resume,
+                    args.rl_config)
             if args.node:
                 command = command.replace('--nodes=1 ', '--nodes=1 --nodelist=' + shlex.quote(args.node) + ' ', 1)
             if args.initial_recovery:

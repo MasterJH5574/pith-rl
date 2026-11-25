@@ -49,7 +49,7 @@ source setup/tirx-b200/rl/node_local_output.sh \
   "$PWD/${TIRX_RESULTS_ROOT:-workspace/one-step-pithtrain}/$SLURM_JOB_ID.$SLURM_STEP_ID"
 export TIRX_ENROOT_CONFIG="$TIRX_RL_OUTPUT/executor.json"
 export TIRX_TASK_RUNTIME="$TIRX_RL_RUNTIME/tirx-enroot/validated/task-runtime.json"
-export TIRX_RL_CONFIG="$TIRX_RL_RUNTIME/tirx-enroot/validated/config.json"
+export TIRX_RL_CONFIG=${TIRX_RL_CONFIG:-$TIRX_RL_RUNTIME/tirx-enroot/validated/config.json}
 export TIRX_KCORAL_KEY="$PWD/workspace/ssh/kcoral"
 export TIRX_KCORAL_KNOWN_HOSTS="$PWD/workspace/ssh/known_hosts"
 export PITH_TIRX_JUDGE_WAIT_SECONDS=${PITH_TIRX_JUDGE_WAIT_SECONDS:-3600}
