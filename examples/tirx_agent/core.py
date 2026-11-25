@@ -80,7 +80,23 @@ def limit_lines(output, max_lines):
     return ''.join(lines[:head]) + ('' if lines[head - 1].endswith('\n') else '\n') + note + ''.join(lines[len(lines) - tail:])
 
 
-def parse_action(text):
+def native_parameters(body, pattern):
+    """The {key: value} of a native call body made only of parameter blocks, each key once."""
+    parameters, position = {}, 0
+    for match in re.finditer(pattern, body, re.DOTALL):
+        if match.start() != position or match.group(1) in parameters:
+            break
+        parameters[match.group(1)] = match.group(2)
+        position = match.end()
+    else:
+        if body[position:].strip() == '':
+            return parameters
+    raise ValueError('Malformed native tool parameters')
+
+
+def parse_action(text, edit_tool=False):
+    """(name, arguments) of one model turn. edit_tool also accepts edit_file(path, old_string,
+    new_string) (edit_tool.py); without it, that call is rejected as any unknown tool is."""
     # Small instruction models often fence JSON despite the prompt. Parsing is
     # text-only; retain the original fenced token sequence in the trajectory.
     text = text.strip()
@@ -124,6 +140,10 @@ def parse_action(text):
                 text = json.dumps({'name': name, 'arguments': {}})
             else:
                 raise ValueError('Unexpected GLM tool arguments')
+        glm_edit = re.fullmatch(r'edit_file\s*(.*?)', text, re.DOTALL) if edit_tool else None
+        if glm_edit:
+            text = json.dumps({'name': 'edit_file', 'arguments': native_parameters(
+                glm_edit.group(1), r'\s*<arg_key>(\w+)</arg_key>\s*<arg_value>(.*?)</arg_value>')})
         # Qwen3.5/3.8's native template uses XML function/parameter tags.
         # Interpret them without changing the original sampled trajectory.
         function = re.fullmatch(r'<function=(\w+)>\s*(.*?)\s*</function>', text, re.DOTALL)
@@ -136,6 +156,9 @@ def parse_action(text):
                 text = json.dumps({'name': name, 'arguments': {'command': parameter.group(1)}})
             elif name in ('evaluate', 'submit') and not body.strip():
                 text = json.dumps({'name': name, 'arguments': {}})
+            elif name == 'edit_file' and edit_tool:
+                text = json.dumps({'name': name, 'arguments': native_parameters(
+                    body, r'\s*<parameter=(\w+)>\n?(.*?)\n?</parameter>')})
             else:
                 raise ValueError('Unsupported native XML tool call')
     if text.startswith("```json\n") and text.endswith("\n```"):
@@ -150,6 +173,12 @@ def parse_action(text):
         return name, args
     if name in ("evaluate", "submit") and not args:
         return name, args
+    if edit_tool:
+        from .edit_tool import ARGUMENTS
+        if name == "edit_file" and set(args) == ARGUMENTS and all(isinstance(v, str) for v in args.values()):
+            return name, args
+        raise ValueError("Expected run_command(command: str), edit_file(path: str, old_string: str, "
+                         "new_string: str), evaluate(), or submit().")
     raise ValueError("Expected run_command(command: str), evaluate(), or submit().")
 
 
@@ -182,7 +211,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       instruction_text=None, continuation_observation=None,
                       max_generated_tokens=None, compaction=None, low_context_tokens=None,
                       max_turn_tokens=None, turn_closer='', concise_reports=False,
-                      max_output_lines=None, deadline=None):
+                      max_output_lines=None, deadline=None, edit_tool=False):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -199,6 +228,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     deadline (a time.monotonic() value) ends the episode as the turn limit does, termination
     'wall_clock': checked before each turn, so the turn in flight (bounded by the sandbox command
     timeout and the evaluator) completes, and the final evaluation grades the best candidate.
+    edit_tool accepts and runs edit_file calls (edit_tool.py) with the default parser; the caller
+    also lists edit_tool.EDIT_TOOL in tools and adds its instructions.
     """
     prompt = sample.prompt if isinstance(sample.prompt, str) else json.dumps(sample.prompt)
     instructions = INSTRUCTIONS if instruction_text is None else instruction_text
@@ -319,6 +350,16 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             best = {**deepcopy(record), "source": source}
         return {"candidate_id": record["id"], "report": report,
                 "best_candidate_id": best["id"] if best else None}
+
+    async def record_draft(event):
+        """Keep the workspace kernel after a tool that may have changed it."""
+        try:
+            source = await environment.artifact()
+        except FileNotFoundError:
+            return
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        event['artifact_sha256'] = digest
+        sample.metadata['tirx_drafts'].setdefault(digest, {'source': source, **costs()})
 
     async def finalize(reason, status):
         if evaluate_final_candidate:
@@ -443,10 +484,13 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 event['turn_cut'] = True
                 raise ValueError(f'The turn reached the {max_turn_tokens}-token generation limit '
                                  'before a complete tool call; nothing was run.')
-            name, parameters = (action_parser or parse_action)(text)
+            name, parameters = (action_parser(text) if action_parser else parse_action(text, edit_tool))
         except (ValueError, TypeError) as exc:
             hint = ("Use exactly one supplied native function: run_command(command), evaluate(), or submit(). Do not return a code listing or multiple calls."
                     if tools else "Return exactly one JSON action.")
+            if tools and edit_tool:
+                hint = ("Use exactly one supplied native function: run_command(command), edit_file(path, old_string, "
+                        "new_string), evaluate(), or submit(). Do not return a code listing or multiple calls.")
             if cut:
                 hint = 'Keep reasoning short: decide the next single step and call one tool.'
 
@@ -472,6 +516,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     observation["hint"] = (
                         "Submission not accepted. Fix the reported errors and evaluate again. "
                         "The episode continues while turn/context budget remains.")
+            elif name == 'edit_file':
+                from .edit_tool import edit_file
+                observation = await edit_file(environment, parameters)
+                await record_draft(event)
             elif "\0" in parameters["command"]:
                 # A NUL byte can't be passed in a process argument, so the command never reaches
                 # bash. That's the model's error, not the sandbox's: report it like a failed command.
@@ -482,14 +530,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 observation = await environment.run(parameters["command"])
                 if max_output_lines is not None and isinstance(observation.get('output'), str):
                     observation = {**observation, 'output': limit_lines(observation['output'], max_output_lines)}
-                try:
-                    source = await environment.artifact()
-                except FileNotFoundError:
-                    pass
-                else:
-                    digest = hashlib.sha256(source.encode()).hexdigest()
-                    event['artifact_sha256'] = digest
-                    sample.metadata['tirx_drafts'].setdefault(digest, {'source': source, **costs()})
+                await record_draft(event)
 
         def encode(observation):
             """The observation's token IDs, capped at max_observation_tokens."""

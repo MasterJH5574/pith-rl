@@ -99,6 +99,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     from .checked_evaluator import CheckedEvaluator
     from .explore_b200 import assistant_turn_end, observation_formatter
     from .inference import TOOLS
+    from . import edit_tool as edit
     from .kcoral_evaluator import BUSY_RETRIES, RETRYABLE_JUDGE_ERRORS, EvaluationInfrastructureError, judge_wait_seconds
     from .async_steps import allows_policy_crossing
 
@@ -138,6 +139,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
     instructions = json.loads((BASE / 'profiles/provider-neutral-coding.json').read_text())['content']
     if not isinstance(instructions, str):
         instructions = '\n'.join(item['text'] for item in instructions)
+    # "edit_tool": true adds the edit_file tool (edit_tool.py) and its instructions; an A/B arm.
+    edit_tool, tools, instructions = edit.configure(config, TOOLS, instructions)
     image = runtime['images'][get_task(task).sandbox['image']]
     execution_runtime = sandbox_runtime()
     if runtime.get('image_format') == 'enroot-squashfs' and execution_runtime['backend'] != 'enroot':
@@ -202,7 +205,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
 
     checkpoint = Checkpoint() if config['compaction'] else None
     phase_options = dict(max_context=context, max_observation_tokens=4096,
-        format_observation=observation_formatter(tokenizer, True), tools=TOOLS,
+        format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,
         enable_thinking=True, include_progress=True, evaluate_final_candidate=True,
         instruction_text=instructions, compaction=checkpoint,
         low_context_tokens=config['low_context_tokens'],
