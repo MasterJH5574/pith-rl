@@ -18,7 +18,7 @@ async def main():
     runtime['state_directory'] = str(output.resolve() / 'workers')
     for task in runtime['tasks'].values():
         task['node'] = socket.gethostname()
-    source = Path('workspace/one-step/2555920.4/train/group-0-episode-2/evaluations/preflight-001.py').read_text()
+    source = Path('setup/tirx-b200/rl/controls/gemm.py').read_text()  # the native GEMM control, clean under both checkers
     probe = """
 import faulthandler, time, sys
 sys.path.insert(0, '/opt')
