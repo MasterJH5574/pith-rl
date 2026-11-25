@@ -71,7 +71,7 @@ The authoring boundary accepts the imports `from tvm_tirx.script import tirx as 
 `import tirx_kernels.tirx_lite as txl`; one decorated gemm; literal constants;
 declarative DSL calls, local buffer operations and undecorated DSL helpers.
 For custom inline kernels, host I/O, arbitrary imports and external/packed calls
-are unsupported. Pinned public factory submissions use the separate ABI below.
+are unsupported. Native factory submissions use the separate ABI below.
 
 ## Submission interface
 
@@ -79,9 +79,8 @@ The evaluator owns input/output allocation, compilation, invocation and timing.
 A submission must export a native Function or TIRx-lite Kernel named `gemm`.
 The accepted source forms and imports are defined in `/opt/factory_contract.py`
 and `/opt/exploration_contract.py`. Read these when diagnosing interface errors.
-Some pinned public factory imports and unchanged source copies are recognized
-by that contract. Edited copies must satisfy the general native-factory rules;
-being based on a public reference does not waive those rules.
+Code adapted from a public reference must satisfy the general native-factory
+rules; being based on a public reference does not waive those rules.
 
 Custom inline `gemm(A,B,C)` kernels remain supported. Custom native factories
 may also export `gemm = make_kernel(...)`: define DSL helpers, trace a nested
@@ -106,8 +105,7 @@ a full clustered launch; save large reports to disk and inspect the summary.
 simulator. It tests layout and complete writes; it is a diagnostic, not the full
 GPU correctness suite. Failure or unsupported semantics remain visible.
 
-Public factory imports may use aliases, literal dimension constants or keyword
-arguments. Harmless `__all__ = ['gemm']` export metadata is accepted.
+Harmless `__all__ = ['gemm']` export metadata is accepted.
 
 ## Diagnostic probe and failure feedback
 
