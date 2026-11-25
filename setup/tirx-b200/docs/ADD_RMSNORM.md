@@ -24,21 +24,18 @@ Search the actual source tree before following a module name from a benchmark
 result. `tirx_kernels/bench_suite/baseline.json` is historical performance data;
 its `tirx_kernels.basic.*` names are not importable modules in this checkout.
 
-Copying and adapting public examples is encouraged. There is no originality
-requirement or penalty for reuse. A compatible implementation can be copied
-unchanged. No designated starter is preloaded in the workspace. Record the
-reference path and changes in source comments so reuse is auditable.
+No designated starter is preloaded in the workspace. If you use public source,
+record its path and your changes in source comments.
 
 ## Explore and develop
 
-Choose your implementation approach. You may search the public indexes and
-source for useful references, adapt an existing implementation, or write your
-own. When reusing code, verify its dtype, physical layouts, supported shapes,
-entry interface and dependencies against the actual task. Successful importing
-or tracing at a different shape is not evidence of correctness for this task.
-When source changes are needed, copy the existing file with `cp` and make
-targeted edits with a short Python script. Avoid regenerating hundreds of
-unchanged lines inside a JSON tool argument. In the tooling experiment image,
+Choose your implementation approach. The public indexes and source are
+searchable. When using code from elsewhere, verify its dtype, physical layouts,
+supported shapes, entry interface and dependencies against the actual task.
+Successful importing or tracing at a different shape is not evidence of
+correctness for this task. Make targeted edits to existing files, for example
+with a short Python script, rather than regenerating hundreds of unchanged
+lines inside a JSON tool argument. In the tooling experiment image,
 `apply_patch` accepts *** Begin Patch / *** End Patch with Add, Update and Delete
 File sections. Update hunks start with @@ and require unique exact context;
 ambiguous or missing matches fail before any files change. Paths must stay under
@@ -84,8 +81,6 @@ Supported imports are `from tvm_tirx.script import tirx as T`,
 Literal constants and native DSL helpers are supported. The evaluator compiles
 one native kernel; production Python tensor computation and arbitrary host
 callbacks are unsupported. CPU Torch is available for diagnostic prototypes.
-A complete copied reference may need its host benchmark code removed or a native
-factory export added.
 
 Use `python /opt/harness_check.py synccheck`, `racecheck`, `dump`, or `numsim`
 with `/workspace/kernel.py`. NumSim checks one unit-offset-weight case;

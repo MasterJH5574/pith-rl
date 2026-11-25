@@ -10,8 +10,8 @@ instructions freely; no speedup is required.
 Write /workspace/kernel.py exporting silu_and_mul(X,Y) as a native Function
 or TIRx-lite Kernel, including a supported native factory result.
 Start by reading /opt/tirx-docs/EXPLORATION.md. Search the installed TIRx
-knowledge base, public kernels and PTX docs for actual APIs. Copying and
-adapting public code is encouraged; there is no designated starter or example.
+knowledge base, public kernels and PTX docs for actual APIs. There is no
+designated starter or example.
 Use focused runnable probes and edits. CPU Torch, apply_patch and the standard
 TIRx harness tools are available. Do not install packages or fake modules.
 Run Synccheck and Racecheck, inspect their findings, and repair failures.

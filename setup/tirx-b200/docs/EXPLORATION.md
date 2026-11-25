@@ -21,21 +21,18 @@ Search the actual source tree before following a module name from a benchmark
 result. `tirx_kernels/bench_suite/baseline.json` is historical performance data;
 its `tirx_kernels.basic.*` names are not importable modules in this checkout.
 
-Copying and adapting public examples is encouraged. There is no originality
-requirement or penalty for reuse. A compatible implementation can be copied
-unchanged. No designated starter is preloaded in the workspace. Record the
-reference path and changes in source comments so reuse is auditable.
+No designated starter is preloaded in the workspace. If you use public source,
+record its path and your changes in source comments.
 
 ## Explore and develop
 
-Choose your implementation approach. You may search the public indexes and
-source for useful references, adapt an existing implementation, or write your
-own. When reusing code, verify its dtype, physical layouts, supported shapes,
-entry interface and dependencies against the actual task. Successful importing
-or tracing at a different shape is not evidence of correctness for this task.
-When source changes are needed, copy the existing file with `cp` and make
-targeted edits with a short Python script. Avoid regenerating hundreds of
-unchanged lines inside a JSON tool argument. In the tooling experiment image,
+Choose your implementation approach. The public indexes and source are
+searchable. When using code from elsewhere, verify its dtype, physical layouts,
+supported shapes, entry interface and dependencies against the actual task.
+Successful importing or tracing at a different shape is not evidence of
+correctness for this task. Make targeted edits to existing files, for example
+with a short Python script, rather than regenerating hundreds of unchanged
+lines inside a JSON tool argument. In the tooling experiment image,
 `apply_patch` accepts *** Begin Patch / *** End Patch with Add, Update and Delete
 File sections. Update hunks start with @@ and require unique exact context;
 ambiguous or missing matches fail before any files change. Paths must stay under
@@ -87,8 +84,7 @@ Inline kernels define the entry directly. Native factories may instead export
 `@txl.kernel` or `@T.function`, and return its Function/Kernel. Function pointer
 annotations and `host_prelude` are supported; the only packed host call permitted
 is literal `runtime.cuTensorMapEncodeTiled`. Use the documented DSL imports;
-remove unrelated benchmark/CLI helpers and host-library imports from adapted
-source. The evaluator compiles the returned IR and owns input/output allocation.
+benchmark/CLI helpers and host-library imports are unsupported. The evaluator compiles the returned IR and owns input/output allocation.
 Arbitrary Python callbacks, library monkey-patches and multiple-kernel launch
 bundles are not part of this interface. Validate the requested task with the
 checkers and independent GPU evaluation; errors are feedback to repair, not
