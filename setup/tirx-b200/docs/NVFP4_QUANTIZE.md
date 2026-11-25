@@ -73,7 +73,7 @@ The authoring boundary accepts the imports `from tvm_tirx.script import tirx as 
 `import tirx_kernels.tirx_lite as txl`; one decorated nvfp4_quantize; literal constants;
 declarative DSL calls, local buffer operations and undecorated DSL helpers.
 For custom inline kernels, host I/O, arbitrary imports and external/packed calls
-are unsupported. Pinned public factory submissions use the separate ABI below.
+are unsupported. Native factory submissions use the separate ABI below.
 
 
 ## Submission ABI
@@ -85,7 +85,7 @@ Literal constants and native DSL helpers are supported. The evaluator compiles
 one native kernel; production Python tensor computation and arbitrary host
 callbacks are unsupported. CPU Torch is available for diagnostic prototypes.
 A complete copied reference may need its host benchmark code removed or a native
-factory export added. The old three-buffer GEMM factory is not this task's ABI.
+factory export added.
 
 Use `python /opt/harness_check.py synccheck`, `racecheck`, `dump`, or `numsim`
 with `/workspace/kernel.py`. NumSim checks one rounding-ties case;
