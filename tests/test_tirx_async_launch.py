@@ -270,6 +270,10 @@ class DeferredLaunch(unittest.TestCase):
         self.assertNotIn('TIRX_SAVE_EVERY', plain)
         self.assertNotIn('TIRX_CHECKPOINT_ROOT', plain)
         self.assertNotIn('TIRX_RESUME', plain)
+        self.assertNotIn('TIRX_RL_CONFIG', plain)
+        arm = shlex.split(self.defer.pithtrain_command('async-pithtrain', '1', 'a,b', 'r', 's', 3,
+                                                       rl_config='/w/arms/two-phase.json'))
+        self.assertIn('TIRX_RL_CONFIG=/w/arms/two-phase.json', arm[:arm.index('env')])
 
     def test_argument_errors(self):
         common = ['--array', '7', '--nodes', 'a,b', '--pithtrain-load', 's', '--context-result', 'r',
@@ -289,7 +293,9 @@ class DeferredLaunch(unittest.TestCase):
                       ['--mode', 'async-pithtrain', '--steps', '2', '--checkpoint-root', '/w/c'],
                       ['--mode', 'async-pithtrain', '--steps', '2', '--checkpoint-root', '/mnt/weka/../tmp/c'],
                       ['--mode', 'one-step-pithtrain', '--checkpoint-root', '/w/c'],
-                      ['--mode', 'one-step-pithtrain', '--resume']):
+                      ['--mode', 'one-step-pithtrain', '--resume'],
+                      ['--mode', 'async-pithtrain', '--steps', '2', '--rl-config', 'relative.json'],
+                      ['--mode', 'one-step-pithtrain', '--rl-config', '/w/arm.json']):
             run = subprocess.run([sys.executable, str(RL / 'defer_cpu_validation.py'), *common, *extra],
                                  capture_output=True, text=True, cwd=REPO)
             self.assertEqual(run.returncode, 2, (extra, run.stderr))
