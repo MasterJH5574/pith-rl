@@ -180,7 +180,7 @@ class CheckedEvaluator:
                       'cpu_check_timeouts': [{'attempt': stem.name, 'exit_code': 124, **_killed(result)}],
                       'error': f'CPU safety analysis exceeded its {self.cpu_gate_seconds} s budget '
                                'on these exact bytes; GPU numerical evaluation was not run.',
-                      'next_step': 'This candidate was not graded.'}
+                      'next_step': 'This is a limit of the CPU safety checker, not an error found in the kernel; the candidate was not graded.'}
             self.cpu_overruns[source_hash] = copy.deepcopy(report), stem.name
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
@@ -194,9 +194,9 @@ class CheckedEvaluator:
                 report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                           'failure_kind': 'cpu_check_memory_exceeded', 'stage': 'cpu_analysis',
                           'exit_code': result.returncode, 'sha256': source_hash,
-                          'error': 'CPU safety analysis ran out of memory twice on these exact bytes; '
+                          'error': 'CPU safety analysis ran out of its memory twice on these exact bytes; '
                                    'GPU numerical evaluation was not run.',
-                          'next_step': 'This candidate was rejected.'}
+                          'next_step': 'This is a limit of the CPU safety checker, not an error found in the kernel; the candidate was not graded.'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
                 return report
         if first := _checker_crash(result):
@@ -214,7 +214,7 @@ class CheckedEvaluator:
                           'exit_codes': [first, second], 'sha256': source_hash,
                           'error': 'The CPU safety checker crashed twice on these exact bytes '
                                    f'({first}, then {second}); GPU numerical evaluation was not run.',
-                          'next_step': 'This candidate was not graded.'}
+                          'next_step': 'This is a limit of the CPU safety checker, not an error found in the kernel; the candidate was not graded.'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
                 return report
         if result.returncode in (125, 126, 127):
@@ -223,7 +223,10 @@ class CheckedEvaluator:
         if result.returncode:
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'cpu_check_timeout' if result.returncode == 124 else 'cpu_check_execution',
-                      'exit_code': result.returncode, 'error': result.stderr[-2500:]}
+                      'exit_code': result.returncode, 'error': result.stderr[-2500:],
+                      'next_step': 'The CPU safety checker stopped before finishing. This is a limit of the '
+                                   'CPU safety checker, not an error found in the kernel; the candidate was '
+                                   'not graded.'}
         else:
             checks = json.loads(result.stdout)
             if any(checks[name].get('source_sha256') != source_hash or checks[name].get('tool') != name
@@ -246,7 +249,10 @@ class CheckedEvaluator:
                           'numerically_correct': None,
                           'failure_kind': failed.get('failure_kind') or 'cpu_checks',
                           'stage': failed.get('stage', failed['tool']),
-                          'next_step': failed.get('next_step', 'Inspect CPU findings; GPU evaluation was not run.'),
+                          'next_step': ('The checker\'s own analysis engine failed on this candidate (see its '
+                                        'error). This is a limit of the CPU safety checker, not an error found in the kernel; the candidate was not graded.'
+                                        if failed.get('failure_kind') == 'checker_execution' else
+                                        failed.get('next_step', 'Inspect CPU findings; GPU evaluation was not run.')),
                           'cpu_checks': checks}
         report['sha256'] = source_hash
         stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
