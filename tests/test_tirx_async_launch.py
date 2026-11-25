@@ -277,6 +277,10 @@ class DeferredLaunch(unittest.TestCase):
         other = shlex.split(self.defer.pithtrain_command('async-pithtrain', '1', 'a,b', 'r', 's', 3,
                                                          checkout='pith-rl/arm-edit'))
         self.assertIn('pith-rl/arm-edit/setup/tirx-b200/rl/cluster_async_pithtrain.sh', other)
+        self.assertNotIn('TIRX_SOURCE_EXECUTOR', plain)
+        candidate = shlex.split(self.defer.pithtrain_command('async-pithtrain', '1', 'a,b', 'r', 's', 3,
+                                                             executor='/w/candidate/executor.json'))
+        self.assertIn('TIRX_SOURCE_EXECUTOR=/w/candidate/executor.json', candidate[:candidate.index('env')])
 
     def test_argument_errors(self):
         common = ['--array', '7', '--nodes', 'a,b', '--pithtrain-load', 's', '--context-result', 'r',
@@ -300,7 +304,9 @@ class DeferredLaunch(unittest.TestCase):
                       ['--mode', 'async-pithtrain', '--steps', '2', '--rl-config', 'relative.json'],
                       ['--mode', 'one-step-pithtrain', '--rl-config', '/w/arm.json'],
                       ['--mode', 'async-pithtrain', '--steps', '2', '--checkout', '/abs/checkout'],
-                      ['--mode', 'async-pithtrain', '--steps', '2', '--checkout', 'pith-rl/../x']):
+                      ['--mode', 'async-pithtrain', '--steps', '2', '--checkout', 'pith-rl/../x'],
+                      ['--mode', 'async-pithtrain', '--steps', '2', '--executor', 'relative.json'],
+                      ['--mode', 'one-step-pithtrain', '--executor', '/w/executor.json']):
             run = subprocess.run([sys.executable, str(RL / 'defer_cpu_validation.py'), *common, *extra],
                                  capture_output=True, text=True, cwd=REPO)
             self.assertEqual(run.returncode, 2, (extra, run.stderr))
