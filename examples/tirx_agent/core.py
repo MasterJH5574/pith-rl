@@ -562,8 +562,14 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         sample.append_response_tokens(args, tokens=observation_ids, trainable=False)
         if len(observation_ids) >= remaining:
             return await finalize("context_limit", sample.Status.TRUNCATED)
-        if compaction and 'action' in event and turn + 1 < max_turns and not expired():
-            await compaction.after_exchange(sample, turn_start, infer, tokenizer,
+        if compaction and turn + 1 < max_turns and not expired():
+            # Every turn is a compaction point, also one without a tool call: a turn cut at
+            # max_turn_tokens can push the window past the trigger, and the next turn would then
+            # end the episode at the context limit with compactions unused. A turn without an
+            # action stays in this segment (trained as sampled) and in the summary request, but
+            # enters the resumed tail as an empty exchange: the note covers it.
+            exchange_start = turn_start if 'action' in event else len(sample.tokens)
+            await compaction.after_exchange(sample, exchange_start, infer, tokenizer,
                 [{'role':'system','content':instructions},{'role':'user','content':prompt}],
                 template_args, max_context, max_generated_tokens-(generated_count()-generated_before), delivered)
     return await finalize("turn_limit", sample.Status.TRUNCATED)
