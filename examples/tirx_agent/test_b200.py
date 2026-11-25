@@ -402,6 +402,32 @@ class GpuFaultFeedbackTests(unittest.TestCase):
       self.assertFalse(report['correct'])
       self.assertIsNone(report['numerically_correct'])
 
+
+ def test_a_timed_out_measurement_is_the_candidates_outcome_not_an_outage(self):
+  # A measurement that runs past the request's limit (a hung kernel) is the candidate's ungraded
+  # outcome; any other engine error still stops the run.
+  import tempfile
+  from dataclasses import make_dataclass
+  from unittest.mock import MagicMock
+  from .kcoral_evaluator import EvaluationInfrastructureError
+  for error, timed_out in [({'kind':'engine','message':"TimeoutExpired: Command '['/usr/bin/bwrap']' timed out"},True),
+                           ({'kind':'engine','message':'worker crashed'},False),
+                           ({'kind':'transport','message':'TimeoutExpired'},False)]:
+   with self.subTest(error=error), tempfile.TemporaryDirectory() as root:
+    evaluator = make_evaluator(root)
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.health.return_value = {'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
+    Failed = make_dataclass('Failed', ['status','results','request_id','error'])
+    client.execute.return_value = Failed('FAILED',{},'request',error)
+    with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
+     if timed_out:
+      report=evaluate(evaluator,'candidate',Path(root)/'evaluation')
+      self.assertEqual((report['failure_kind'],report['correct'],report['numerically_correct']),('gpu_timeout',False,None))
+      self.assertEqual(client.execute.call_count,1)
+     else:
+      with self.assertRaises(EvaluationInfrastructureError): evaluate(evaluator,'candidate',Path(root)/'evaluation')
+
 if __name__=='__main__': unittest.main()
 
 class KcoralAvailabilityTests(unittest.TestCase):
