@@ -777,6 +777,17 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         result = await bounded_process([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.05)
         self.assertTrue(result["timed_out"])
 
+    async def test_a_timed_out_command_is_reported_in_words(self):
+        class TimedOutEnvironment(Environment):
+            async def run(self, command):
+                await super().run(command)
+                return {"exit_code": -9, "timed_out": True, "truncated": False, "output": ""}
+        _, _, _, requests = await self.episode([
+            '{"name":"run_command","arguments":{"command":"racecheck kernel.py"}}',
+            '{"name":"submit","arguments":{}}',
+        ], environment=TimedOutEnvironment())
+        self.assertIn("per-command time limit", Tokenizer().decode(requests[1]))
+
     def test_schema_and_reward_validation(self):
         for text in ('[]', '{"name":"delete","arguments":{}}', '{"name":"run_command","arguments":{}}'):
             with self.assertRaises(ValueError):
