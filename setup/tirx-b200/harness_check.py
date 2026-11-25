@@ -1,5 +1,6 @@
 """Model-accessible CPU checks. Run inside the disposable episode container."""
 import argparse
+import ast
 import hashlib
 import importlib.util
 import json
@@ -47,7 +48,7 @@ def diagnostic(result):
     else:
         kind = None
     hints = {
-        'source_contract': 'Check the export/import interface in /opt/factory_contract.py; this has not reached GPU evaluation.',
+        'source_contract': 'Fix the line and rule the error names (the authoring contract is /opt/exploration_contract.py); this has not reached GPU evaluation.',
         'trace_error': 'Fix the reported Python/DSL API or launch-shape error, then rerun probe.',
         'compile_error': 'Inspect the compiler error and original source; successful tracing alone is insufficient.',
         'checker_unsupported': 'CPU analysis is incomplete, not proof of a bad numerical result. Inspect the unsupported operation; use a supported equivalent or report the coverage gap. Do not bypass checking.',
@@ -76,6 +77,213 @@ def registry_task():
 def storage_dtype(dtype):
     """The NumPy dtype that backs a kernel buffer in NumSim (BF16 travels as its uint16 bits)."""
     return 'uint16' if str(dtype) == 'bfloat16' else str(dtype)
+
+
+def task_shapes(spec):
+    """{parameter: its shape in the task oracle's BUFFERS}, or {} when the oracle cannot be read."""
+    try:
+        import importlib
+        oracle = importlib.import_module(spec['oracle']['module'].removesuffix('.py'))
+        return {name: tuple(buffer[1]) for name, buffer in zip(spec['parameters'], oracle.BUFFERS)}
+    except Exception:
+        return {}
+
+
+def static_shape(param, spec=None):
+    """A parameter's shape as ints. The checkers allocate every parameter at its declared shape, so a
+    symbolic (dynamic) dimension is reported as such instead of int()'s TypeError on a Var."""
+    try:
+        return tuple(int(x) for x in param.shape)
+    except (TypeError, ValueError) as exc:
+        name = str(param.name)
+        declared = '(' + ', '.join(str(x) for x in param.shape) + (',)' if len(param.shape) == 1 else ')')
+        want = task_shapes(spec).get(name) if spec else None
+        hint = (f'declare the static shape from the task spec, {want}' if want else
+                'declare the static shape from the task spec')
+        raise ValueError(f'Parameter {name} has a dynamic shape {declared}; {hint} (literal sizes, '
+                         'not txl.int64() or a Var). The checkers allocate each parameter at its '
+                         'declared shape.') from exc
+
+
+# Plain-language source_contract messages. explain() changes only the error text of a failed check:
+# the stage, failure kind and status still come from the contract's exception, and a message it does
+# not recognize (or cannot locate) is returned unchanged. The contract files themselves live in the
+# image; their messages say "gemm" on every task and name no line, so this adds the task's entry,
+# the line and the rule.
+FACTORY_MESSAGES = ('Export ', 'Factory ', 'Unsupported factory', 'Cannot shadow DSL imports',
+                    'Cannot mutate or rebind DSL imports', 'Only function pointer annotations',
+                    'Tensor-map host encoding', 'Only native tensor-map')
+SYNTAX_TIPS = {
+    'While': 'use a for loop over range(n)',
+    'GeneratorExp': 'use a list comprehension [... for i in range(n)]',
+    'SetComp': 'use a list comprehension', 'DictComp': 'use a list comprehension',
+    'Lambda': 'define a plain helper function', 'ClassDef': 'define plain helper functions',
+    'Try': 'kernels cannot catch exceptions', 'Raise': 'kernels cannot raise exceptions',
+    'Global': 'pass values as arguments', 'Nonlocal': 'pass values as arguments',
+    'Delete': 'just stop using the name', 'AsyncFunctionDef': 'use a plain def',
+}
+
+
+def explain(source, entry, parameters, stage, exc):
+    """The error text of a failed check: for a source_contract failure, the contract's rule with the
+    offending line and this task's entry; otherwise (or when unrecognized) the original message."""
+    message = str(exc)
+    if stage != 'source_contract':
+        return message
+    try:
+        return explain_contract(source, entry, tuple(parameters), message) or message
+    except Exception:
+        return message
+
+
+def explain_contract(source, entry, parameters, message):
+    import re
+    from exploration_contract import FORBIDDEN, IMPORTS, METHODS
+    tree = ast.parse(source)
+    lines = source.splitlines()
+    signature = f"{entry}({', '.join(parameters)})"
+    imports = '; '.join(sorted(IMPORTS))
+    calls = ('T.* and txl.* calls (txl.ptx.* included), helpers defined in this file, '
+             'range/min/max/int/float/len, and the methods .' + ', .'.join(sorted(METHODS)))
+
+    def at(node, text):
+        code = lines[node.lineno - 1].strip() if 0 < node.lineno <= len(lines) else ''
+        return f'line {node.lineno}: `{code[:160]}`: {text}'
+
+    def first(predicate):
+        found = [n for n in ast.walk(tree) if hasattr(n, 'lineno') and predicate(n)]
+        return min(found, key=lambda n: (n.lineno, n.col_offset), default=None)
+
+    entries = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == entry]
+    fn = entries[0] if len(entries) == 1 else None
+    helpers = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n is not fn}
+    reserved = {'T', 'txl', entry, 'mma_shared_layout', 'SMEMPool', *parameters}
+    if not entries and message.startswith(FACTORY_MESSAGES):
+        # Without a def of the entry, the file was checked as a pinned native-factory export.
+        detail = message
+        match = re.match(r'Unsupported factory (call|attribute|syntax): (.+)$', message)
+        if match:
+            kind, name = match.groups()
+            node = first(lambda n: (kind == 'call' and isinstance(n, ast.Call) and ast.unparse(n.func) == name)
+                         or (kind == 'attribute' and isinstance(n, ast.Attribute) and n.attr == name)
+                         or (kind == 'syntax' and type(n).__name__ == name))
+            detail = at(node, message) if node else message
+        functions = sorted(n.name for n in tree.body if isinstance(n, ast.FunctionDef))
+        return (f'No module-level `def {entry}(...)` was found (functions: {", ".join(functions) or "none"}), '
+                f'so the file was checked as a native factory export ({entry} = factory(...)) and failed: '
+                f'{detail}. Define @txl.kernel() or @T.function def {signature} instead.')
+    if message.startswith('malformed node or string'):
+        for n in tree.body:
+            if isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) for t in n.targets):
+                try:
+                    ast.literal_eval(n.value)
+                except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+                    return at(n, 'a module-level constant must be a literal (a number, string, or tuple/list '
+                                 'of literals), not an expression. Write the value (e.g. 0.25 rather than '
+                                 f'1.0 / 4.0) or compute it inside {entry} or a helper.')
+        return None
+    if message.startswith('Only documented imports, literal constants'):
+        for n in tree.body:
+            if (isinstance(n, ast.FunctionDef)
+                    or isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)
+                    or isinstance(n, (ast.Import, ast.ImportFrom)) and ast.unparse(n) in IMPORTS
+                    or isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) for t in n.targets)):
+                continue
+            if isinstance(n, (ast.Import, ast.ImportFrom)):
+                return at(n, f'this import is not allowed. The only allowed imports are: {imports}. Copy any '
+                             'helper you need from another module into this file.')
+            return at(n, f'not allowed at module level. Module level may hold only the allowed imports, '
+                         f'docstrings, NAME = literal constants, the decorated {entry} and undecorated helper '
+                         'functions; host code (dispatch, checks, globals) is not supported.')
+        return None
+    if message.startswith('Only the gemm entry may be decorated'):
+        node = first(lambda n: isinstance(n, ast.FunctionDef) and n is not fn and n.decorator_list)
+        return node and at(node.decorator_list[0], f'helper {node.name} is decorated; only {entry} may be '
+                           f'decorated. Remove the decorator: helpers are plain Python functions that run while '
+                           f'{entry} is traced.')
+    match = re.match(r'Unsupported authoring call: (.+)$', message)
+    if match:
+        name = match.group(1)
+        node = first(lambda n: isinstance(n, ast.Call) and ast.unparse(n.func) == name)
+        tip = ''
+        if name.endswith(('.append', '.extend', '.insert', '.pop')):
+            tip = (' Python list mutation is not supported: build the list with a comprehension '
+                   '[f(i) for i in range(n)], or use a local buffer (txl.alloc_local / T.alloc_local).')
+        elif name.endswith('.astype'):
+            tip = ' Convert with T.float32(x) or txl.cast(x, "float32").'
+        return node and at(node, f'call {name}(...) is not allowed. Allowed: {calls}.{tip}')
+    match = re.match(r'Unsupported attribute: (.+)$', message)
+    if match:
+        node = first(lambda n: isinstance(n, ast.Attribute) and n.attr == match.group(1))
+        return node and at(node, f'attribute .{match.group(1)} is not allowed: attributes starting with _ and '
+                           f'{", ".join(sorted(FORBIDDEN))} are refused.')
+    if message.startswith('Private names are unsupported'):
+        node = first(lambda n: isinstance(n, ast.Name) and n.id.startswith('__'))
+        return node and at(node, f'names starting with __ (here {node.id}) are not allowed.')
+    match = re.match(r'Unsupported Python syntax: (\w+)$', message)
+    if match:
+        kind = match.group(1)
+        node = first(lambda n: type(n).__name__ == kind)
+        return node and at(node, f'{kind} is not supported in kernel source; {SYNTAX_TIPS.get(kind, "rewrite it")}.')
+    if message.startswith('Imports must be module-level'):
+        node = first(lambda n: isinstance(n, (ast.Import, ast.ImportFrom)) and n not in tree.body)
+        return node and at(node, f'imports must be at module level and one of: {imports}.')
+    if message.startswith('Cannot shadow an import, entry or helper'):
+        node = first(lambda n: isinstance(n, ast.arg) and n.arg in (reserved | helpers) - set(parameters))
+        return node and at(node, f'argument {node.arg} reuses a reserved name (an import, {entry} or a helper); '
+                           'rename it.')
+    if message.startswith('Cannot rebind a protected name in a loop'):
+        node = first(lambda n: isinstance(n, (ast.For, ast.comprehension)) and any(
+            isinstance(t, ast.Name) and t.id in reserved | helpers for t in ast.walk(n.target)))
+        if node is not None and isinstance(node, ast.comprehension):
+            node = node.target
+        return node and at(node, f'a loop variable reuses a reserved name (an import, {entry}, a parameter of '
+                           f'{signature} or a helper); rename it.')
+    if message.startswith('Cannot rebind imports, mutate inputs or assign attributes'):
+        protected = reserved | helpers
+        inputs = set(parameters[:-1])
+        for n in sorted((n for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign))),
+                        key=lambda n: (n.lineno, n.col_offset)):
+            for target in n.targets if isinstance(n, ast.Assign) else [n.target]:
+                if isinstance(target, (ast.Tuple, ast.List)) and all(
+                        isinstance(t, ast.Name) and t.id not in protected for t in target.elts):
+                    continue
+                if isinstance(target, ast.Name) and target.id not in protected:
+                    continue
+                root = target
+                while isinstance(root, ast.Subscript):
+                    root = root.value
+                if isinstance(target, ast.Subscript) and isinstance(root, ast.Name) and root.id not in {*inputs, 'T', 'txl'}:
+                    continue
+                if isinstance(target, ast.Subscript) and isinstance(root, ast.Name):
+                    why = (f'{root.id} is an input and read-only; only {parameters[-1]} and local buffers may be written'
+                           if root.id in inputs else f'{root.id} cannot be written')
+                elif isinstance(target, ast.Attribute):
+                    why = 'attributes cannot be assigned'
+                elif isinstance(target, ast.Name):
+                    why = f'{target.id} is reserved (an import, {entry}, a parameter or a helper); use another name'
+                else:
+                    why = (f'only names, tuples of names and subscripts of {parameters[-1]} or local buffers '
+                           'may be assigned')
+                return at(n, why + '.')
+        return None
+    if message.startswith('DSL helpers must have distinct, non-reserved names'):
+        seen = set()
+        for n in sorted((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n is not fn),
+                        key=lambda n: n.lineno):
+            if n.name in reserved or n.name in seen:
+                return at(n, f'helper name {n.name} is ' + ('defined twice' if n.name in seen else
+                             f'reserved (T, txl, mma_shared_layout, SMEMPool, {entry} and the parameters are)') + '.')
+            seen.add(n.name)
+        return None
+    if message.startswith('Use @T.function or @txl.kernel') and fn:
+        return at(fn, f'decorate {entry} with exactly one of @txl.kernel() or @T.function.')
+    if message.startswith('Expected exactly') and fn:
+        return at(fn, f'the entry must be def {signature}: exactly these parameters, in this order, with no '
+                      'defaults, *args or **kwargs.')
+    if message.startswith('Export one ') and len(entries) > 1:
+        return at(entries[1], f'{entry} is defined more than once at module level; define it once.')
+    return None
 
 
 def registry_numsim(spec, func, normalized, inputs):
@@ -120,7 +328,7 @@ def check_registry_task(path, mode, spec):
         func = load_kernel(path, entry=entry, parameters=parameters)
         import numpy as np
         import tirx_harness
-        inputs = {str(param.name): np.zeros(tuple(int(x) for x in param.shape), dtype=storage_dtype(param.dtype))
+        inputs = {str(param.name): np.zeros(static_shape(param, spec), dtype=storage_dtype(param.dtype))
                   for param in func.params}
         if mode in ('synccheck', 'racecheck', 'numsim'):
             stage = 'checker_execution'
@@ -138,7 +346,7 @@ def check_registry_task(path, mode, spec):
         result = {**identity, 'report': report}
         return {**diagnostic(result), **result}
     except Exception as exc:
-        return failure(identity, stage, exc)
+        return failure(identity, stage, exc, explain(source, entry, parameters, stage, exc))
 
 
 def dump_report(func):
@@ -155,9 +363,10 @@ def dump_report(func):
             'has_tcgen05_mma': 'tcgen05.mma' in str(dump.ptx)}
 
 
-def failure(identity, stage, exc):
+def failure(identity, stage, exc, message=None):
+    # `message` only rewords the error (explain); the stage and failure kind come from exc as before.
     result = {**identity, 'stage': stage, 'failure_kind': 'checker_unsupported' if isinstance(exc, CheckerUnsupportedError) else stage,
-              'error': str(exc)[-4000:], 'traceback': traceback.format_exc()[-5000:]}
+              'error': (message or str(exc))[-4000:], 'traceback': traceback.format_exc()[-5000:]}
     # Native NumSim exposes unsupported semantics as a typed exception.
     from tirx_harness.numsim import UnsupportedTIRxError
     if isinstance(exc, UnsupportedTIRxError):
@@ -190,7 +399,7 @@ def check(path, mode):
         func = load_kernel(path, entry='attention', parameters=('Q','K','V','O')) if attention else load_kernel(path)
         import numpy as np
         import tirx_harness
-        inputs = {str(param.name): np.zeros(tuple(int(x) for x in param.shape), dtype='uint16')
+        inputs = {str(param.name): np.zeros(static_shape(param), dtype='uint16')
                   for param in func.params}
         if mode in ('synccheck', 'racecheck', 'numsim'):
             stage = 'checker_execution'
@@ -247,7 +456,9 @@ def check(path, mode):
         result = {**identity, 'report': report}
         return {**diagnostic(result), **result}
     except Exception as exc:
-        return failure(identity, stage, exc)
+        entry, parameters = (('attention', ('Q', 'K', 'V', 'O')) if os.environ.get('TIRX_TASK') == 'attention'
+                             else ('gemm', ('A', 'B', 'C')))
+        return failure(identity, stage, exc, explain(source, entry, parameters, stage, exc))
 
 
 # A kernel whose threads all write every output can make the checkers return hundreds of thousands
