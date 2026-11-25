@@ -1,9 +1,10 @@
 {
-  "runtime_id": "cuda134-v6",
+  "runtime_id": "cuda134-v7",
   "compiler": "0.1.0",
   "ffi": "0.1.16",
-  "harness_commit": "4586c361586f9c729029fb6a32f6a93a4431d8ed",
-  "harness_commit_note": "Upstream mlc-ai/tirx-harness main 4586c36 (#64). Over v5's d7478e60 (the NumSim CTA-shapes patch, merged upstream as #61 5dca98f with identical code) it adds #63 launch resource modes, #65 TMA store clipping, #66 global race iteration reporting, #67 linear frontend buffer naming (NumSim emission no longer cubic in the buffer count of unrolled kernels) and #64 tcgen05 shared-memory descriptor decode. NumSim ABI stays 39 and no Cargo or Python dependency changes. Its Rust frontend changed without a new identity string, so install_tirx_runtime.sh runs check_numsim_frontend.py.",
+  "harness_commit": "58c71fea1852f936966aeebc29995c9a22f70c4b",
+  "harness_fork": "https://github.com/MasterJH5574/tirx-harness.git",
+  "harness_commit_note": "Upstream mlc-ai/tirx-harness main 4586c36 (#64) plus two commits on the fork's branch ruihang/racecheck-cta-scaling (c148bfd, 58c71fe): racecheck shard setup builds only its cluster's actor table, and the setmaxnreg quiescence check reads only its CTA's warpgroups, so racecheck is linear in the CTA count instead of quadratic. Verdicts are unchanged on every kernel both trees finish. build_tirx_enroot.sh fetches it from harness_fork when origin lacks it. Its Rust frontend changed without a new identity string, so install_tirx_runtime.sh runs check_numsim_frontend.py.",
   "cuda": {
     "version": "13.4",
     "image": "nvidia/cuda:sha256:a3f014424ccc86cf66c84d700d2896491424205dd9457e3116ed4f0e96381311",

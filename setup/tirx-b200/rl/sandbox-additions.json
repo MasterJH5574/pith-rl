@@ -1,5 +1,5 @@
 {
-  "revision": "v6",
+  "revision": "v7",
   "apt": {
     "snapshot": "20261116T193000Z",
     "snapshot_url": "https://snapshot.ubuntu.com/ubuntu",
