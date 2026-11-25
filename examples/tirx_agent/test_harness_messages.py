@@ -194,8 +194,8 @@ class MessageTests(unittest.TestCase):
         result, plain = self.run_check(GOOD)
         self.assert_same_verdict(result, plain)
         self.assertEqual((result['status'], result['failure_kind']), ('failed', 'trace_error'))
-        self.assertIn('Parameter X has a dynamic shape (n,); the task spec gives it the static shape '
-                      '(2048, 4096)', result['error'])
+        self.assertIn('Parameter X has a symbolic size in dimension 0 (declared shape (?,), ? = symbolic); '
+                      'the task spec gives it the static shape (2048, 4096)', result['error'])
         self.assertNotIn("not 'Var'", result['error'])
 
 

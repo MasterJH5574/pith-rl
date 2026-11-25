@@ -96,12 +96,20 @@ def static_shape(param, spec=None):
         return tuple(int(x) for x in param.shape)
     except (TypeError, ValueError) as exc:
         name = str(param.name)
-        declared = '(' + ', '.join(str(x) for x in param.shape) + (',)' if len(param.shape) == 1 else ')')
+        dims = []
+        for x in param.shape:
+            try:
+                dims.append(str(int(x)))
+            except (TypeError, ValueError):
+                dims.append('?')
+        symbolic = [str(i) for i, d in enumerate(dims) if d == '?']
+        declared = '(' + ', '.join(dims) + (',)' if len(dims) == 1 else ')')
         want = task_shapes(spec).get(name) if spec else None
         task = f'; the task spec gives it the static shape {want}' if want else ''
-        raise ValueError(f'Parameter {name} has a dynamic shape {declared}{task}. The checkers allocate '
-                         'each parameter at its declared shape, so parameter shapes must be literal '
-                         'sizes.') from exc
+        raise ValueError(f'Parameter {name} has a symbolic size in dimension{"s" if len(symbolic) > 1 else ""} '
+                         f'{", ".join(symbolic) or "?"} (declared shape {declared}, ? = symbolic){task}. '
+                         'The checkers allocate each parameter at its declared shape, so parameter shapes '
+                         'must be literal sizes.') from exc
 
 
 # Plain-language source_contract messages. explain() changes only the error text of a failed check:
