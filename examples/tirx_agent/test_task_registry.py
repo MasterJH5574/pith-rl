@@ -17,6 +17,8 @@ from .task_registry import UncalibratedTask
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = Path(__file__).with_name('testdata') / 'task_registry_golden.json'
 LEGACY = ('gemm', 'attention')
+# GEMM v11 (no public-factory submissions) waits for its B200 calibration; v10 keeps its entry.
+CALIBRATED_LEGACY = ('attention',)
 
 
 def digest(text):
@@ -105,7 +107,7 @@ class LegacyTaskEquivalenceTests(unittest.TestCase):
 
     def test_pinned_worker_and_reference_bytes_match_calibration(self):
         """The judge-side bytes the registry names are the ones the calibration pinned."""
-        for task in LEGACY:
+        for task in CALIBRATED_LEGACY:
             shape = task_registry.get_task(task).shape()
             entry = task_registry.calibration(shape.task_id)
             _, worker, reference, files = kcoral_evaluator.trusted_files(task)
@@ -223,13 +225,17 @@ class RegistryRefusalTests(unittest.TestCase):
         # The 1024 GEMM is wired for inference studies but has no B200 reference time.
         with self.assertRaises(UncalibratedTask):
             task_registry.require_runnable('gemm', 1024)
-        for task in LEGACY:
+        for task in CALIBRATED_LEGACY:
             self.assertEqual(task_registry.require_runnable(task).task_id, generate.TASK_IDS[task])
+        # GEMM v11 is a pending placeholder: no real run scores it against v10's calibration.
+        with self.assertRaisesRegex(UncalibratedTask, 'TODO\\(B200\\)'):
+            task_registry.require_runnable('gemm')
+        self.assertIn(generate.TASK_IDS['gemm'], json.loads(task_registry.HARNESS_CALIBRATION.read_text())['pending'])
 
     def test_placeholder_or_invalid_calibration_is_refused(self):
         data = json.loads(task_registry.HARNESS_CALIBRATION.read_text())
         task_id = 'example_task_v1'
-        good = data['tasks'][generate.TASK_IDS['gemm']]
+        good = data['tasks'][generate.TASK_IDS['attention']]
         cases = {'pending': {**data, 'pending': {task_id: {'todo': 'measure on the B200 judge'}}},
                  'null': {**data, 'tasks': {**data['tasks'], task_id: {**good, 'reference_ms': None}}},
                  'zero': {**data, 'tasks': {**data['tasks'], task_id: {**good, 'reference_ms': 0}}},
