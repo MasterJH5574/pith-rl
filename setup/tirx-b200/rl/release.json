@@ -1,10 +1,9 @@
 {
-  "runtime_id": "cuda134-v5",
+  "runtime_id": "cuda134-v6",
   "compiler": "0.1.0",
   "ffi": "0.1.16",
-  "harness_commit": "d7478e60d216310efb4567c6c1a5859e8dbc6fdd",
-  "harness_fork": "https://github.com/MasterJH5574/tirx-harness.git",
-  "harness_commit_note": "NumSim CTA-shapes patch (multi-dimensional and partial-warp CTAs, NumSim ABI 39) rebased onto upstream tirx-harness 7ec7e40 (CUDA 13.4 stack, #45), on the fork's branch ruihang/numsim-cta-shapes-rebase, not on mlc-ai. build_tirx_enroot.sh fetches it from harness_fork when origin lacks it. Its Rust frontend changed without a new identity string, so install_tirx_runtime.sh runs check_numsim_frontend.py.",
+  "harness_commit": "4586c361586f9c729029fb6a32f6a93a4431d8ed",
+  "harness_commit_note": "Upstream mlc-ai/tirx-harness main 4586c36 (#64). Over v5's d7478e60 (the NumSim CTA-shapes patch, merged upstream as #61 5dca98f with identical code) it adds #63 launch resource modes, #65 TMA store clipping, #66 global race iteration reporting, #67 linear frontend buffer naming (NumSim emission no longer cubic in the buffer count of unrolled kernels) and #64 tcgen05 shared-memory descriptor decode. NumSim ABI stays 39 and no Cargo or Python dependency changes. Its Rust frontend changed without a new identity string, so install_tirx_runtime.sh runs check_numsim_frontend.py.",
   "cuda": {
     "version": "13.4",
     "image": "nvidia/cuda:sha256:a3f014424ccc86cf66c84d700d2896491424205dd9457e3116ed4f0e96381311",
