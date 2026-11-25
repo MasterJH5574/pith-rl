@@ -3,13 +3,29 @@ from pathlib import Path
 import json
 import math
 
-PROMPT = Path(__file__).resolve().parents[2]/'setup/tirx-b200/prompts/compaction-v2.txt'
+PROMPTS = Path(__file__).resolve().parents[2]/'setup/tirx-b200/prompts'
+PROMPT = PROMPTS/'compaction-v2.txt'
+# "compaction_prompt" in TIRX_RL_CONFIG (generate.py) picks the summary request; v2 when absent.
+# v3 orders the note so a cut loses references rather than the next action, does not restate the
+# task (which stays in the resumed context) or record budgets, and asks for exact errors and
+# verified API facts. Its resume message omits the duplicate task prompt (see Checkpoint).
+VERSIONS = {'v2': PROMPT, 'v3': PROMPTS/'compaction-v3.txt'}
+EDIT_TOOL_NOTE = ('edit_file is available: give a next action that changes part of an existing file '
+                  'as an edit_file call with its path and the exact text to replace.')
 NOTICE = ('The controller may summarize earlier conversation when context space becomes limited. '
           'Your workspace files and saved evaluation records persist. Continue from the checkpoint '
           'and recent observations, and reread referenced files when needed. Compaction does not '
           'reset the task or replenish the episode budget.')
 
 TRUNCATED = '[Checkpoint cut at the summary budget; reread workspace files for missing detail.]'
+
+
+def prompt_version(config):
+    """The compaction prompt an RL config names: 'v2' (the default) or 'v3'."""
+    version = config.get('compaction_prompt', 'v2')
+    if not isinstance(version, str) or version not in VERSIONS:
+        raise ValueError(f'compaction_prompt must be one of {sorted(VERSIONS)}, not {version!r}')
+    return version
 
 
 def clean_cut(note):
@@ -21,14 +37,24 @@ def clean_cut(note):
 class Checkpoint:
     """Summarize the context when it fills, at most `max_compactions` times per episode.
 
-    The summary request asks for about 1,200 tokens and caps the generation at `summary_tokens`.
+    The summary request asks for about 1,200 tokens (v3: 800) and caps the generation at `summary_tokens`.
     A summary cut at that cap is kept up to its last complete line. The resumed context keeps the
     last exchange verbatim, and earlier ones only while the kept tail stays within `tail_tokens`.
+
+    `prompt` names the summary request (VERSIONS). Under v2 the resume message always ends with
+    `Current objective:`, which repeats the whole task prompt in acquisition. Under v3 it carries
+    only a phase objective (optimization's instruction): the task prompt is already the resumed
+    context's user message. `edit_tool` adds EDIT_TOOL_NOTE to the v3 request.
     """
-    def __init__(self, trigger_fraction=.8, *, max_compactions=2, summary_tokens=2048, tail_tokens=1536):
+    def __init__(self, trigger_fraction=.8, *, max_compactions=2, summary_tokens=2048, tail_tokens=1536,
+                 prompt='v2', edit_tool=False):
         if not 0 < trigger_fraction < 1: raise ValueError('Invalid compaction trigger')
         if max_compactions < 1 or summary_tokens < 1 or tail_tokens < 0:
             raise ValueError('Invalid compaction limits')
+        if prompt not in VERSIONS:
+            raise ValueError(f'Unknown compaction prompt {prompt!r}')
+        self.prompt = prompt
+        self.edit_tool = edit_tool
         self.fraction = trigger_fraction
         self.max_compactions = max_compactions
         self.summary_tokens = summary_tokens
@@ -47,6 +73,21 @@ class Checkpoint:
     @property
     def available(self):
         return self.attempts < self.max_compactions
+
+    def request(self):
+        """The summary request's user message."""
+        text = VERSIONS[self.prompt].read_text()
+        if self.prompt != 'v2' and self.edit_tool:
+            text = text.rstrip('\n') + '\n\n' + EDIT_TOOL_NOTE + '\n'
+        return text
+
+    def resume_message(self, note, messages):
+        """The user message that follows the original prompt in the resumed context."""
+        text = ('Continuation note from this episode:\n' + note +
+                '\nVerified incumbent from tool feedback: ' + json.dumps(self.verified))
+        if self.prompt == 'v2':
+            return text + '\nCurrent objective: ' + (self.objective or messages[-1]['content'])
+        return text + ('\nCurrent objective: ' + self.objective if self.objective else '')
 
     def kept_tail(self):
         kept = []
@@ -74,7 +115,7 @@ class Checkpoint:
                         add_generation_prompt=generation, **{**template, **overrides}))
         base = render(messages,False)
         orig = render(messages,True)
-        text = tokenizer.apply_chat_template([{'role':'user','content':PROMPT.read_text()}],
+        text = tokenizer.apply_chat_template([{'role':'user','content':self.request()}],
                     tokenize=False,add_generation_prompt=True,**{**template,'enable_thinking':False})
         user_start=text.rfind('<|im_start|>user\n')
         if user_start<0: raise ValueError('Expected native Qwen user header')
@@ -111,7 +152,7 @@ class Checkpoint:
         if reason=='length' and note:
             note=clean_cut(note)
         tail=self.kept_tail()
-        resume=render(messages+[{'role':'user','content': 'Continuation note from this episode:\n'+note+'\nVerified incumbent from tool feedback: '+json.dumps(self.verified)+'\nCurrent objective: '+(self.objective or messages[-1]['content'])}],True)
+        resume=render(messages+[{'role':'user','content':self.resume_message(note, messages)}],True)
         resume+=sum(tail,[])
         landed=bool(note and note!=TRUNCATED and all(tag not in note for tag in ('<tool_call>','<tool_response>','<function='))
                     and reason in ('stop','length') and

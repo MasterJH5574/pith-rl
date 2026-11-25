@@ -7,7 +7,7 @@ import time
 import unittest
 from types import SimpleNamespace
 
-from .compaction import TRUNCATED, Checkpoint
+from .compaction import EDIT_TOOL_NOTE, PROMPT, TRUNCATED, VERSIONS, Checkpoint, prompt_version
 from .core import bounded_process, compute_reward, limit_lines, model_report, parse_action, run_episode
 
 
@@ -804,9 +804,9 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(summary['tail_exchanges'], kept)
                 self.assert_exact(result)
 
-    async def optimization_after_acquisition_compaction(self, acquisition_summary):
+    async def optimization_after_acquisition_compaction(self, acquisition_summary, prompt='v2'):
         sample = Sample()
-        checkpoint = Checkpoint(.5, tail_tokens=0)
+        checkpoint = Checkpoint(.5, tail_tokens=0, prompt=prompt)
         actions = [self.command(n) for n in range(5)] + [tool_call('evaluate')]
         await self.run_phase(sample, actions, [acquisition_summary], checkpoint,
                              max_turns=10, stop_on_correct=True)
@@ -842,6 +842,77 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(prompt.endswith(qwen_observation(notice)))
         self.assertIn(tool_call('evaluate'), prompt)
         self.assertNotIn('step 4', prompt)
+
+    async def compacted_once(self, checkpoint):
+        """(summary request text, resumed context text) of one acquisition compaction."""
+        result = await self.run_phase(Sample(), [self.command(n) for n in range(5)],
+                                      [('1. Next action\n- evaluate kernel.py', 'stop')], checkpoint, max_turns=5)
+        summary = result.metadata['tirx_closed_segments'][1]
+        self.assertTrue(summary['landed'])
+        self.assert_exact(result)
+        return self.summaries[0][0], self.tokenizer.decode(result.tokens[:len(result.tokens) - result.response_length])
+
+    async def test_v2_request_and_resume_are_unchanged(self):
+        request, resumed = await self.compacted_once(Checkpoint(.5, max_compactions=1, edit_tool=True))
+        self.assertTrue(request.endswith('<|im_start|>user\n' + PROMPT.read_text() + '<|im_end|>\n<|im_start|>assistant\n'))
+        # v2 repeats the task prompt as the objective of the resume message.
+        self.assertIn('\nVerified incumbent from tool feedback: null\nCurrent objective: Write a kernel.<|im_end|>', resumed)
+        self.assertEqual(resumed.count('Write a kernel.'), 2)
+
+    async def test_v3_request_and_resume_keep_the_task_prompt_once(self):
+        request, resumed = await self.compacted_once(Checkpoint(.5, max_compactions=1, prompt='v3'))
+        v3 = VERSIONS['v3'].read_text()
+        self.assertTrue(request.endswith('<|im_start|>user\n' + v3 + '<|im_end|>\n<|im_start|>assistant\n'))
+        self.assertNotIn(PROMPT.read_text(), request)
+        self.assertNotIn(EDIT_TOOL_NOTE, request)
+        self.assertIn('Continuation note from this episode:\n1. Next action\n- evaluate kernel.py\n'
+                      'Verified incumbent from tool feedback: null<|im_end|>', resumed)
+        self.assertNotIn('Current objective', resumed)
+        self.assertEqual(resumed.count('Write a kernel.'), 1)
+        self.assertTrue(resumed.startswith('<|im_start|>system\nUse tools.'))
+
+    async def test_v3_with_edit_tool_offers_edit_file_for_the_next_action(self):
+        request, _ = await self.compacted_once(Checkpoint(.5, max_compactions=1, prompt='v3', edit_tool=True))
+        self.assertIn(VERSIONS['v3'].read_text().rstrip('\n') + '\n\n' + EDIT_TOOL_NOTE + '\n<|im_end|>', request)
+
+    async def test_v3_optimization_resume_keeps_the_phase_objective(self):
+        result, checkpoint, _, notice = await self.optimization_after_acquisition_compaction(('x' * 100, 'length'), 'v3')
+        self.assertEqual(checkpoint.attempts, 2)
+        prompt = self.tokenizer.decode(result.tokens[:len(result.tokens) - result.response_length])
+        self.assertIn('Optimization checkpoint.\nVerified incumbent from tool feedback: '
+                      + json.dumps({'task_id': 'smoke', 'sha256': 'abc', 'latency_ms': 1.})
+                      + '\nCurrent objective: Optimize.<|im_end|>', prompt)
+        self.assertEqual(prompt.count('Write a kernel.'), 1)
+        self.assertTrue(prompt.endswith(qwen_observation(notice)))
+
+
+class CompactionPromptTests(unittest.TestCase):
+    def test_config_selects_the_prompt(self):
+        self.assertEqual(prompt_version({}), 'v2')
+        self.assertEqual(prompt_version({'compaction_prompt': 'v2'}), 'v2')
+        self.assertEqual(prompt_version({'compaction_prompt': 'v3'}), 'v3')
+        for value in ('v4', 'V3', '', None, 3, ['v3']):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                prompt_version({'compaction_prompt': value})
+        with self.assertRaises(ValueError):
+            Checkpoint(prompt='v4')
+
+    def test_v2_request_is_the_v2_file(self):
+        self.assertEqual(Checkpoint().request(), PROMPT.read_text())
+        self.assertEqual(Checkpoint(edit_tool=True).request(), PROMPT.read_text())
+        self.assertTrue(PROMPT.name.endswith('compaction-v2.txt'))
+
+    def test_v3_orders_the_note_and_bans_restatement_and_budgets(self):
+        text = Checkpoint(prompt='v3').request()
+        sections = ['1. Next action', '2. Workspace', '3. Best verified result', '4. Attempts',
+                    '5. Verified API facts', '6. Constraints', '7. References']
+        positions = [text.index(section) for section in sections]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn('do not restate\nit', text)
+        self.assertIn('Do not record remaining context, tokens, turns or time', text)
+        self.assertIn('Copy error messages verbatim', text)
+        self.assertIn('at most about 800 tokens', text)
+        self.assertNotIn('Objective', text)
 
 if __name__ == "__main__":
     unittest.main()

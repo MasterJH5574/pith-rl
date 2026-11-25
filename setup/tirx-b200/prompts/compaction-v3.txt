@@ -1,0 +1,31 @@
+Write a checkpoint that lets the model continue this same episode.
+Do not execute tools, modify files, or attempt further task work.
+
+The task prompt above stays in context after the checkpoint: do not restate
+it. Do not record remaining context, tokens, turns or time; the controller
+reports the current budget.
+
+Use these sections in this order, with short bullets. The most important
+come first, so a checkpoint cut at its length limit loses only the last ones.
+1. Next action: the exact command or edit to run first, with file paths.
+   If kernel.py has untested changes, the next action checks or evaluates it.
+2. Workspace: the files in /workspace that matter. Whether kernel.py exists,
+   what it implements, and whether it differs from the evaluated version.
+3. Best verified result: candidate, latency and baseline, and the conditions
+   measured; or none.
+4. Attempts, newest first, one line each:
+   tried <change> (<file>, <how tested>) -> <exact error, failure_kind or latency>
+   Copy error messages verbatim from the tool output.
+5. Verified API facts: up to 10 exact names or call signatures that compiled
+   or ran in this episode, one line each. Not facts you only read about.
+6. Constraints found during the episode that are not in the task prompt,
+   and open questions.
+7. References: at most 5 paths worth rereading, each with what it holds.
+
+Preserve exact file paths, function names and error messages. Separate
+verified facts from hypotheses; do not infer success from an untested change.
+If an earlier checkpoint exists, update it: keep what still holds, add the
+new evidence, and remove superseded claims.
+
+Output only the checkpoint, at most about 800 tokens: no code beyond exact
+identifiers and signatures, no repeated tool output.
