@@ -6,7 +6,7 @@ UE8M0 scales in row-major [2048,128] order (linear, not swizzled): scale j of
 row t covers X[t,32j:32j+32]. For each block of 32 values, in FP32:
   amax  = max |x|
   scale = UE8M0 code of 2^ceil(log2(amax * fp32(1/448))), clamped to [0,254],
-          and 0 when amax is 0 (cvt.rp.satfinite.ue8m0x2.f32 semantics)
+          and 0 when amax is 0
   inv   = 0 if scale == 0 else 2^(127 - scale)
   q     = e4m3 round-to-nearest-even of clamp(x * inv, -448, 448)
 The independent evaluator compares every byte exactly (+0 and -0 E4M3 codes are
