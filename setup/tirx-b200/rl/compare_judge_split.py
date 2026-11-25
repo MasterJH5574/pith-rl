@@ -33,7 +33,7 @@ def cases():
     bad_dtype = NATIVE.replace('C: T.Tensor((128, 128), "bfloat16")', 'C: T.Tensor((128, 128), "float32")')
     assert wrong != attention and bad_dtype != NATIVE
     return {
-        'gemm': ('gemm', gemm),                                   # public factory, positive
+        'gemm': ('gemm', gemm),                                   # control kernel, positive
         'gemm-native': ('gemm', NATIVE),                          # inline native kernel, positive
         'gemm-compile-error': ('gemm', bad_dtype),                # rejected by the compile checks
         'gemm-source-contract': ('gemm', gemm + 'import os\n'),   # rejected by the source contract

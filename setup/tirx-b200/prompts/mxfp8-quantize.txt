@@ -6,7 +6,7 @@ UE8M0 scales in row-major [2048,128] order (linear, not swizzled): scale j of
 row t covers X[t,32j:32j+32]. For each block of 32 values, in FP32:
   amax  = max |x|
   scale = UE8M0 code of 2^ceil(log2(amax * fp32(1/448))), clamped to [0,254],
-          and 0 when amax is 0 (cvt.rp.satfinite.ue8m0x2.f32 semantics)
+          and 0 when amax is 0
   inv   = 0 if scale == 0 else 2^(127 - scale)
   q     = e4m3 round-to-nearest-even of clamp(x * inv, -448, 448)
 The independent evaluator compares every byte exactly (+0 and -0 E4M3 codes are
@@ -16,8 +16,8 @@ byte of Q. Choose instructions freely; no speedup is required.
 Write /workspace/kernel.py exporting mxfp8_quantize(X,Q) as a native Function
 or TIRx-lite Kernel, including a supported native factory result.
 Start by reading /opt/tirx-docs/EXPLORATION.md. Search the installed TIRx
-knowledge base, public kernels and PTX docs for actual APIs. Copying and
-adapting public code is encouraged; there is no designated starter or example.
+knowledge base, public kernels and PTX docs for actual APIs. There is no
+designated starter or example.
 Use focused runnable probes and edits. CPU Torch, apply_patch and the standard
 TIRx harness tools are available. Do not install packages or fake modules.
 Run Synccheck and Racecheck, inspect their findings, and repair failures.
