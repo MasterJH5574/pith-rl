@@ -96,11 +96,20 @@ def static_shape(param, spec=None):
         return tuple(int(x) for x in param.shape)
     except (TypeError, ValueError) as exc:
         name = str(param.name)
-        declared = '(' + ', '.join(str(x) for x in param.shape) + (',)' if len(param.shape) == 1 else ')')
+        dims = []
+        for x in param.shape:
+            try:
+                dims.append(str(int(x)))
+            except (TypeError, ValueError):
+                dims.append('?')
+        symbolic = [str(i) for i, d in enumerate(dims) if d == '?']
+        declared = '(' + ', '.join(dims) + (',)' if len(dims) == 1 else ')')
         want = task_shapes(spec).get(name) if spec else None
         hint = (f'declare the static shape from the task spec, {want}' if want else
                 'declare the static shape from the task spec')
-        raise ValueError(f'Parameter {name} has a dynamic shape {declared}; {hint} (literal sizes, '
+        raise ValueError(f'Parameter {name} has a symbolic size in dimension{"s" if len(symbolic) > 1 else ""} '
+                         f'{", ".join(symbolic) or "?"} '
+                         f'(declared shape {declared}, ? = symbolic); {hint} (literal sizes, '
                          'not txl.int64() or a Var). The checkers allocate each parameter at its '
                          'declared shape.') from exc
 
