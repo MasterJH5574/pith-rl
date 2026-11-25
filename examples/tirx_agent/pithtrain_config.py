@@ -1,7 +1,8 @@
 """
 Qwen3.8-27B (dense) TIRx RL on PithTrain: pp1 x cp8 over the eight H200s of one node.
 
-Named to --pithtrain-config as examples.tirx_agent.pithtrain_config.cfg. The trainer takes all eight
+Named to --pithtrain-config as examples.tirx_agent.pithtrain_config.cfg; the model directory comes
+from --hf-checkpoint. The trainer takes all eight
 GPUs of one node and the SGLang engines run on another node. FSDP shards over dp x cp = 8, and
 setup_model selects DenseZero3DualPipeV for this dense model, so each layer's weights are gathered
 per use and its gradients reduce-scattered per micro-batch. There is no activation recompute.
@@ -17,16 +18,11 @@ constant schedule, weight decay 0, betas (0.9, 0.98). sequence_length covers the
 sample, --rollout-max-context-len 32768, padded to a multiple of 2 x cp_size.
 """
 
-from pathlib import Path
-
 from pithtrain.contexts import training as pithtrain_training
 from pithtrain.modules.training import TrainingCfg, make_constant_scheduler
 from torch.optim import AdamW, Optimizer
 
 from slime.backends.pithtrain_utils.config import PithTrainActorCfg
-
-MODEL = Path("/mnt/weka/shrd/ci/haok/pith-rl/tirx-rl-integration/workspace/models/Qwen3.8-27B")
-
 
 def make_adam_optimizer(cfg: TrainingCfg) -> tuple[Optimizer, ...]:
     """
@@ -41,7 +37,6 @@ def make_cfg() -> PithTrainActorCfg:
     cfg.distributed.pipeline_parallel_size = 1
     cfg.distributed.context_parallel_size = 8
     training = cfg.training
-    training.model = MODEL
     training.optimizer = make_adam_optimizer
     training.scheduler = make_constant_scheduler
     training.lr = 1.0e-6

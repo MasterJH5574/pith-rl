@@ -15,6 +15,7 @@ that reads them from args, mainly the model shape in flops_utils.py.
 import argparse
 import os
 from collections.abc import Callable
+from pathlib import Path
 
 from transformers import AutoConfig, PretrainedConfig
 
@@ -164,6 +165,11 @@ def pithtrain_parse_args(
     cfg = load_function(args.pithtrain_config)
 
     args.pithtrain = cfg
+    # --hf-checkpoint names the model for SGLang and PithTrain alike; a config may set it instead.
+    if args.hf_checkpoint:
+        cfg.training.model = Path(args.hf_checkpoint)
+    elif getattr(cfg.training, "model", None) is None:
+        raise ValueError("Name the model directory with --hf-checkpoint or training.model in the --pithtrain-config file.")
     args.hf_checkpoint = str(cfg.training.model)
     args.lr = cfg.training.lr
     args.seed = cfg.training.seed

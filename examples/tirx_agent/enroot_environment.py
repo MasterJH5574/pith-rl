@@ -73,7 +73,7 @@ class EnrootEnvironment:
         self.state = Path(tempfile.mkdtemp(prefix='tirx-enroot-', dir=state_parent))
         self.stderr_file = (self.state / 'worker.stderr').open('wb')
         worker = Path(__file__).with_name('enroot_worker.py').resolve()
-        cmd = ['srun', '--jobid=' + allocation, '--partition=lowprio', '--exact',
+        cmd = ['srun', '--jobid=' + allocation, '--exact',
                '--nodes=1', '--ntasks=1', f'--cpus-per-task={self.cpus}', '--cpu-bind=cores', '--gres=none',
                '--mem=' + str((self.memory + 1024**2 - 1) // 1024**2), '--time=240',
                '--job-name=pith-rl/tirx-enroot', '--input=0',

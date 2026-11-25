@@ -1,7 +1,7 @@
 """Wait for a whole idle node in the inspected allocation, then run one eight-GPU PithTrain script.
 
-usage: defer_pithtrain_sweep.py [--array 2394207|3006977] --allocation ID --verified-holder-step STEP --script validation/X.sh
-       [--nodes fs-mbz-gpu-832,...] [--queue NAME] [--time MINUTES]
+usage: defer_pithtrain_sweep.py --array ARRAY --allocation ID --verified-holder-step STEP --script validation/X.sh
+       --nodes NODE[,NODE...] [--queue NAME] [--time MINUTES]
 
 Only the named holder step is exempt; any other GPU-reserving step on a node (including unknown
 multi-node reservations) blocks it. Stops if the allocation is replaced.
@@ -18,11 +18,11 @@ import time
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--array', type=int, choices=(2394207, 3006977), default=2394207)
+    parser.add_argument('--array', type=int, required=True)
     parser.add_argument('--allocation', required=True)
     parser.add_argument('--verified-holder-step', required=True)
     parser.add_argument('--script', required=True, help='Path inside the PithTrain checkout')
-    parser.add_argument('--nodes', default='fs-mbz-gpu-832,fs-mbz-gpu-713,fs-mbz-gpu-650')
+    parser.add_argument('--nodes', required=True)
     parser.add_argument('--queue', default='pithtrain-sweep')
     parser.add_argument('--time', type=int, default=150)
     args = parser.parse_args()

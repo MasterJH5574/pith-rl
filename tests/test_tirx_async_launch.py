@@ -272,7 +272,8 @@ class DeferredLaunch(unittest.TestCase):
         self.assertNotIn('TIRX_RESUME', plain)
 
     def test_argument_errors(self):
-        common = ['--nodes', 'a,b', '--pithtrain-load', 's', '--context-result', 'r', '--expected-allocation', '1']
+        common = ['--array', '7', '--nodes', 'a,b', '--pithtrain-load', 's', '--context-result', 'r',
+                  '--expected-allocation', '1']
         for extra in (['--mode', 'async-pithtrain'],
                       ['--mode', 'async-pithtrain', '--steps', '0'],
                       ['--mode', 'async-pithtrain', '--steps', '2', '--save-every', '3'],
@@ -292,6 +293,10 @@ class DeferredLaunch(unittest.TestCase):
             run = subprocess.run([sys.executable, str(RL / 'defer_cpu_validation.py'), *common, *extra],
                                  capture_output=True, text=True, cwd=REPO)
             self.assertEqual(run.returncode, 2, (extra, run.stderr))
+        run = subprocess.run([sys.executable, str(RL / 'defer_cpu_validation.py'), *common[2:],
+                              '--mode', 'async-pithtrain', '--steps', '2'], capture_output=True, text=True, cwd=REPO)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn('--array', run.stderr)
 
 
 def write(path, value, when):
