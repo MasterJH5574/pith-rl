@@ -229,6 +229,21 @@ def test_graded_aborted_and_rechecked_episodes_are_not_excludable():
         excluded_episode(cpu_gate_ungraded(0), 'ungraded', None)
 
 
+def test_a_winner_whose_recheck_timed_out_is_excluded():
+    # The first-correct winner's recheck hit the judge's time limit: no verdict either way.
+    sample = cpu_gate_ungraded(0)
+    sample.metadata['tirx_termination'] = 'first_correct'
+    sample.metadata['tirx_best'] = {'id': 1, 'sha256': 'w'}
+    sample.metadata['tirx_report'] = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                                      'failure_kind': 'gpu_timeout', 'stage': 'gpu_execution', 'sha256': 'w'}
+    sample.metadata['tirx_performance_score'].update(failure_kind='gpu_timeout')
+    causes = exclusion_causes(sample)
+    assert causes == [{'candidate_id': 1, 'sha256': 'w', 'failure_kind': 'gpu_timeout', 'stage': 'recheck'}]
+    assert excluded_episode(sample, 'timed out', causes).remove_sample
+    sample.metadata['tirx_report']['failure_kind'] = 'gpu_worker_killed'  # a different recheck outcome
+    assert exclusion_causes(sample) is None
+
+
 def evaluation_infrastructure_error(monkeypatch):
     """kcoral_evaluator.EvaluationInfrastructureError; the kcoral client is stubbed when absent."""
     from types import ModuleType
