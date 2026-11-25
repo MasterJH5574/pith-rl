@@ -213,7 +213,7 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    from .performance_reward import failure_credit
    self.assertIsNone(failure_credit(report))
    self.assertEqual(failure_credit({'failure_kind':'cpu_check_timeout'}),None)
-   self.assertIn('device loop', report['next_step'])
+   self.assertEqual(report['next_step'], 'This candidate was not graded.')
    # The same bytes again: the recorded overrun, without another full budget.
    with patch('examples.tirx_agent.checked_evaluator.subprocess.run') as cpu:
     again = await evaluator('source',{})
