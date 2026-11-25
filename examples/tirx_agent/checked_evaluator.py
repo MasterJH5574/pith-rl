@@ -16,6 +16,12 @@ from .task_registry import CPU_GATE_MIN_SECONDS, get_task
 # attention today). Each task's budget is its registry cpu_gate.seconds: clamp(4 x the reference
 # kernel's warm-cache gate time, 600, 1800) once measured (rl/measure_cpu_gate_budget.py).
 CPU_GATE_SECONDS = CPU_GATE_MIN_SECONDS
+# The gate sandbox's memory (its Slurm step's cgroup). Racecheck keeps shadow state for every
+# global byte a kernel touches, so its peak grows with the kernel's dynamic accesses, not its
+# source size: clean add_rmsnorm candidates (1536 x 4160 x 2 BF16 rows) peaked at 12.7-24.9 GB and
+# were OOM-killed at the former 16 GB (2026-11-25 measurements, gate-overruns.md). Tool sandboxes
+# keep 16 GB; a gate is short-lived, and Slurm makes it wait when its node's memory is taken.
+CPU_GATE_MEMORY = '32g'
 # Stderr marks the Enroot worker's gate command prints (enroot_worker.GATE_COMMAND).
 GATE_TIMING_LINE = re.compile(r'tirx-gate-timing (registry_copy_start|registry_copy_done|python_start|python_done) '
                               r'(\d+(?:\.\d+)?)')
@@ -257,7 +263,7 @@ class CheckedEvaluator:
         timing, env, checked = {'call_start': time.time()}, None, None
         argv = ['docker', 'run', '--rm', '-i', '--runtime=runc', '--network=none',
                 '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges',
-                '--user=65534:65534', '--memory=16g', '--cpus=4', '--pids-limit=256',
+                '--user=65534:65534', f'--memory={CPU_GATE_MEMORY}', '--cpus=4', '--pids-limit=256',
                 '-e', 'NVIDIA_VISIBLE_DEVICES=void', '-e', 'CUDA_VISIBLE_DEVICES=',
                 '--tmpfs', '/workspace:rw,exec,size=2g,mode=1777',
                 '--tmpfs', '/tmp:rw,exec,size=2g,mode=1777', '--entrypoint', '/bin/sh',
@@ -266,7 +272,7 @@ class CheckedEvaluator:
             try:
                 if self.execution_runtime['backend'] == 'enroot':
                     env = make_environment(self.image, task=self.task, runtime=self.execution_runtime,
-                            log_dir=stem.with_suffix('.sandbox'), memory='16g', workspace_size='2g',
+                            log_dir=stem.with_suffix('.sandbox'), memory=CPU_GATE_MEMORY, workspace_size='2g',
                             command_timeout=self.cpu_gate_seconds)
                     async with env:
                         checked = await env.request('cpu_gate', source=source)
