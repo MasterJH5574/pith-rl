@@ -12,7 +12,7 @@ import pytest
 from slime.utils.types import Sample
 from examples.tirx_agent.core import run_episode
 from examples.tirx_agent import training
-from examples.tirx_agent.generate import policy_versions, validate_sampling
+from examples.tirx_agent.generate import optimization_follows, policy_versions, validate_sampling
 from examples.tirx_agent.performance_reward import VERSION, CALIBRATION, group_advantages
 from examples.tirx_agent.test_core import Tokenizer, Environment
 from examples.tirx_agent.training import (MAX_UNGRADED_PER_GROUP, excluded_episode, exclusion_causes, export_episode,
@@ -979,3 +979,13 @@ def test_wall_clock_deadline_is_trained_like_the_turn_limit(phase):
         s.metadata['tirx_performance_score'] = episode().metadata['tirx_performance_score']
         s.reward = s.metadata['tirx_performance_score']['reward']
         assert sum(sum(row.loss_mask) for row in export_episode(s)) == s.metadata['tirx_token_costs']['generated_tokens']
+
+
+def test_optimization_continues_only_from_a_rechecked_first_correct():
+    assert optimization_follows({'tirx_termination': 'first_correct', 'tirx_report': {'correct': True}})
+    # A first-correct kernel that failed its acquisition recheck (flaky) ends the episode graded.
+    flaky = {'tirx_termination': 'first_correct', 'tirx_report': {'correct': False, 'failure_kind': 'correctness'}}
+    assert not optimization_follows(flaky)
+    assert flaky['tirx_termination'] == 'first_correct_recheck_failed'
+    for termination in ('context_limit', 'turn_limit', 'submitted', 'wall_clock'):
+        assert not optimization_follows({'tirx_termination': termination, 'tirx_report': {'correct': True}})
