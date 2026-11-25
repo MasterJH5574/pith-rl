@@ -989,3 +989,12 @@ def test_optimization_continues_only_from_a_rechecked_first_correct():
     assert flaky['tirx_termination'] == 'first_correct_recheck_failed'
     for termination in ('context_limit', 'turn_limit', 'submitted', 'wall_clock'):
         assert not optimization_follows({'tirx_termination': termination, 'tirx_report': {'correct': True}})
+
+
+def test_a_gpu_measurement_that_timed_out_is_excluded_not_graded():
+    from examples.tirx_agent.performance_reward import failure_credit
+    from examples.tirx_agent.training import checker_failure
+    report = {'correct': False, 'eligible': False, 'numerically_correct': None, 'failure_kind': 'gpu_timeout',
+              'stage': 'gpu_execution', 'evaluated_by': 'gpu'}
+    assert checker_failure(report) and failure_credit(report) is None
+    assert not checker_failure({**report, 'failure_kind': 'correctness'})

@@ -22,7 +22,9 @@ class UngradedEpisode(RuntimeError):
 # way; GPU-side unknown outcomes (the GPU worker killed) and judge, sandbox or inference errors
 # still stop the run.
 EXCLUDABLE_FAILURES = frozenset({'cpu_check_timeout', 'cpu_check_budget_exceeded', 'cpu_check_crashed',
-                                 'checker_unsupported'})
+                                 'checker_unsupported',
+                                 # The judge's measurement ran past its limit (kcoral_evaluator.judge_timed_out).
+                                 'gpu_timeout'})
 
 
 def checker_failure(report):
@@ -30,7 +32,8 @@ def checker_failure(report):
     bytes, whatever the way (timeout, crash, out of memory, an execution error, an unsupported
     construct, or one not seen yet). checked_evaluator marks every report the gate ended
     evaluated_by 'cpu_gate'; a report without the mark counts only with a kind in
-    EXCLUDABLE_FAILURES. A GPU-side unknown outcome is not a checker failure."""
+    EXCLUDABLE_FAILURES (such as a GPU measurement that timed out). Any other GPU-side outcome is not a checker
+    failure."""
     return report.get('evaluated_by') == 'cpu_gate' or report.get('failure_kind') in EXCLUDABLE_FAILURES
 
 
