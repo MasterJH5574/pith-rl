@@ -3,7 +3,7 @@
 usage: probe_sandbox_concurrency.py <executor.json> <output_dir> <concurrency> [<rootfs>]
 
 Each of K production Enroot sandboxes (validated executor, its sandbox_cpus) runs the episode
-bootstrap and then `harness_check.py probe` on the reference GEMM, all at once, as twenty siblings
+bootstrap and then `harness_check.py probe` on the GEMM control kernel, all at once, as twenty siblings
 do after their first draft. An optional <rootfs> replaces the executor's task rootfs (for example a
 node-local extraction of the same image); it must carry the same .image-sha256 marker. Never grades.
 """
@@ -17,8 +17,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from examples.tirx_agent.enroot_environment import EnrootEnvironment
 
-REFERENCE = ("from tirx_kernels.gemm.fp16_bf16_gemm import make_kernel\n"
-             "gemm = make_kernel('bf16', 128, 128, 128)\n")
+REFERENCE = (Path(__file__).resolve().parent / 'controls/gemm.py').read_text()
 
 
 async def main():

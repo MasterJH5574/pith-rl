@@ -1,92 +1,19 @@
-"""Pinned public-factory ABI, including its native tensor-map host prelude.
+"""Native-factory ABI, including its native tensor-map host prelude.
 
-Public factory imports and byte-for-byte source copies are equivalent. Custom
-inline kernels use the existing declarative contract. This does not authorize
+A submission is an inline kernel under the existing declarative contract, or a
+native factory whose module-level export builds one native kernel. No public
+module is accepted by import or by source identity. This does not authorize
 arbitrary Python host callbacks inside the trusted numerical judge.
 """
 import ast
 import sys
-import hashlib
 import importlib.util
 from pathlib import Path
-
-REFERENCE_SHA256 = '09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14'
-FACTORY_IMPORT = 'from tirx_kernels.gemm.fp16_bf16_gemm import make_kernel'
-TASK_IDS = {128: 'gemm_bf16_b200_open_nt_128_stable_v7', 1024: 'gemm_bf16_b200_open_nt_1024_stable_v7'}
-
-
-def factory_shape(source):
-    """Return requested square size for a verified public-factory submission."""
-    lines = source.splitlines(keepends=True)
-    copied_reference = False
-    # A complete public source copy may precede one appended export assignment.
-    for end in range(max(0, len(lines) - 12), len(lines)):
-        if hashlib.sha256(''.join(lines[:end]).encode()).hexdigest() == REFERENCE_SHA256:
-            source = ''.join(lines[end:])
-            copied_reference = True
-            break
-    # Resolve the documented import semantically. Export metadata, aliases and
-    # literal shape constants do not change the native kernel.
-    functions = {'make_kernel'} if copied_reference else set()
-    constants = {}
-    export = None
-    for node in ast.parse(source).body:
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-            continue
-        if isinstance(node, ast.ImportFrom) and node.module == 'tirx_kernels.gemm.fp16_bf16_gemm' and node.level == 0 and len(node.names) == 1 and node.names[0].name == 'make_kernel':
-            functions.add(node.names[0].asname or 'make_kernel')
-            continue
-        if isinstance(node, ast.Import) and len(node.names) == 1 and node.names[0].name == 'tirx_kernels.gemm.fp16_bf16_gemm':
-            functions.add((node.names[0].asname or node.names[0].name) + '.make_kernel')
-            continue
-        if not isinstance(node, ast.Assign) or len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
-            return None
-        name = node.targets[0].id
-        if name == 'gemm':
-            if export is not None:
-                return None
-            export = node.value
-            export_constants = dict(constants)
-            if not isinstance(export, ast.Call) or ast.unparse(export.func) not in functions:
-                return None
-        else:
-            if name in constants or name in {f.split('.')[0] for f in functions} or name.startswith('__') and name != '__all__':
-                return None
-            try:
-                value = ast.literal_eval(node.value)
-            except (ValueError, TypeError):
-                return None
-            if name == '__all__' and not (isinstance(value, (list, tuple)) and all(isinstance(x, str) for x in value)):
-                return None
-            constants[name] = value
-    if not isinstance(export, ast.Call) or ast.unparse(export.func) not in functions:
-        return None
-    names = ('dtype', 'M', 'N', 'Kdim')
-    if len(export.args) > 4:
-        return None
-    arguments = dict(zip(names, export.args))
-    for kw in export.keywords:
-        if kw.arg == 'backend_config':
-            if ast.literal_eval(kw.value) != {'cuda': {'arch': 'sm_100a'}}:
-                raise ValueError('Public factory backend_config must target sm_100a')
-            continue
-        if kw.arg not in names or kw.arg in arguments:
-            return None
-        arguments[kw.arg] = kw.value
-    if set(arguments) != set(names):
-        return None
-    args = [export_constants[node.id] if isinstance(node, ast.Name) and node.id in export_constants else ast.literal_eval(node)
-            for node in (arguments[name] for name in names)]
-    if args[0] != 'bf16' or any(type(a) is not int for a in args[1:]) or args[1:] not in ([128]*3, [1024]*3):
-        raise ValueError('Factory requires bf16 and the task dimensions (128 or 1024)')
-    return args[1]
 
 
 def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     if len(source) > 100000:
         raise ValueError('Source exceeds 100 KB')
-    if entry == 'gemm' and factory_shape(source) is not None:
-        return
     tree = ast.parse(source)
     # __all__ changes Python star imports, not the explicitly loaded gemm entry.
     metadata = [n for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1
@@ -171,16 +98,9 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
 def load_kernel(path, *, entry='gemm', parameters=('A', 'B', 'C')):
     source = Path(path).read_text()
     validate(source, entry=entry, parameters=parameters)
-    size = factory_shape(source) if entry == 'gemm' else None
-    if size is not None:
-        # Use the identical pinned file in CPU and GPU sandboxes. Do not depend
-        # on whichever public package version happens to be on the GPU service.
-        path = Path(__file__).with_name('zoo_reference.py')
-        if hashlib.sha256(path.read_bytes()).hexdigest() != REFERENCE_SHA256:
-            raise RuntimeError('Public reference source identity mismatch')
     spec = importlib.util.spec_from_file_location('candidate', path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    func = module.make_kernel('bf16', size, size, size, backend_config={'cuda': {'arch': 'sm_100a'}}) if size is not None else getattr(module, entry)
+    func = getattr(module, entry)
     return getattr(func, 'func', func)
