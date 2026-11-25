@@ -76,6 +76,19 @@ def exclude_ungraded(sample, error, directory, evaluation=False):
     return placeholder
 
 
+def optimization_follows(metadata):
+    """Whether the optimization phase continues from this acquisition. Only a first-correct kernel
+    whose final recheck passed is a verified checkpoint. When the recheck fails (a flaky winner), the
+    finalizer has already graded the episode conservatively on that recheck; it ends there, labelled
+    first_correct_recheck_failed so the logs tell it apart from a verified first-correct."""
+    if metadata.get('tirx_termination') != 'first_correct':
+        return False
+    if (metadata.get('tirx_report') or {}).get('correct'):
+        return True
+    metadata['tirx_termination'] = 'first_correct_recheck_failed'
+    return False
+
+
 def optimization_notice(report, context_left, length):
     """The observation that starts the optimization phase. Its budget is the context left in the
     window after the notice itself (`length(notice)` tokens): that, not the phase's generated-token
@@ -222,7 +235,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
             if sample.status == sample.Status.ABORTED:
                 reason = sample.metadata.get('tirx_performance_score', {}).get('failure_kind', 'unknown')
                 raise UngradedEpisode(f'Acquisition needs evaluator adjudication: {reason}; trace: {directory}')
-            if sample.metadata['tirx_termination'] == 'first_correct':
+            if optimization_follows(sample.metadata):
                 await env.snapshot(directory / 'workspace-first.tar')
                 report = model_report(sample.metadata['tirx_report'])
                 initial = optimization_notice(report, context - len(sample.tokens),
