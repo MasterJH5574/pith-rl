@@ -1,0 +1,14 @@
+{
+  "runtime_id": "stable010-enroot-f88de8880414",
+  "judge_url": "http://127.0.0.1:8901",
+  "context_tokens": 32768,
+  "episode_turns": 112,
+  "episode_generated_tokens": 98304,
+  "compaction": true,
+  "low_context_tokens": 4096,
+  "turn_generation_tokens": 6144,
+  "observation_lines": 120,
+  "episode_seconds": 2700,
+  "edit_tool": true,
+  "compaction_prompt": "v3"
+}
