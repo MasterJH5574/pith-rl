@@ -51,8 +51,9 @@ if [[ ! -e /opt/harness-installed ]] || ! cmp -s /opt/harness-commit.txt <(git -
   git -C /opt/harness-source rev-parse HEAD > /opt/harness-commit.txt
   touch /opt/harness-installed
 fi
-# The frontend's identity string did not change with the NumSim CTA-shapes patch, so check that the
-# installed one is the wheel's and behaves as the patched source (accepts a 10x10 CTA).
+# The frontend's identity string did not change with the NumSim CTA-shapes or checker-gaps patches, so
+# check that the installed one is the wheel's and behaves as the patched source (accepts a 10x10 CTA
+# and a bare-tensor CTA reduction scratch).
 python /input/rl/check_numsim_frontend.py /opt/wheels/tirx_harness-*.whl
 mkdir -p /opt/tirx-docs /workspace
 chmod 1777 /workspace

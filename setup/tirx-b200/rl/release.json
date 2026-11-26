@@ -2,9 +2,9 @@
   "runtime_id": "cuda134-v9",
   "compiler": "0.1.0",
   "ffi": "0.1.16",
-  "harness_commit": "52504cc797a5deeb8b63ac61b16fa650425f190c",
+  "harness_commit": "caf917921c9b373c0634756b4d9e9a61c032e248",
   "harness_fork": "https://github.com/MasterJH5574/tirx-harness.git",
-  "harness_commit_note": "Upstream mlc-ai/tirx-harness main 4586c36 (#64) plus one commit on the fork's branch ruihang/racecheck-cta-scaling (52504cc): racecheck shard setup builds only its cluster's actor table, and the setmaxnreg quiescence check reads only its CTA's warpgroups, so racecheck is linear in the CTA count instead of quadratic. Verdicts are unchanged on every kernel both trees finish. build_tirx_enroot.sh fetches it from harness_fork when origin lacks it. Its Rust frontend changed without a new identity string, so install_tirx_runtime.sh runs check_numsim_frontend.py.",
+  "harness_commit_note": "Upstream mlc-ai/tirx-harness main 2584833 (#68, the racecheck CTA-scaling fix of image v9) plus four commits on the fork's branch ruihang/checker-gaps (caf9179): a bare shared tensor is accepted as the CTA reduction scratch; a global access through address_of(G[...]) is checked against G (out of bounds instead of integer_address_without_binding); uninitialized-read advisories are capped at 4096 per payload; racecheck keeps at most 4096 global findings and stops once an error finding was dropped at that cap. Verdicts are unchanged except that the two former coverage gaps now decide. build_tirx_enroot.sh fetches it from harness_fork when origin lacks it. The Rust frontend changed without a new identity string, so install_tirx_runtime.sh runs check_numsim_frontend.py, which probes both frontend changes.",
   "cuda": {
     "version": "13.4",
     "image": "nvidia/cuda:sha256:a3f014424ccc86cf66c84d700d2896491424205dd9457e3116ed4f0e96381311",
