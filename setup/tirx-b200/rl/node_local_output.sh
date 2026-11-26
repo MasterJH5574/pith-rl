@@ -2,9 +2,11 @@
 # The shared Weka quota fills up for hours at a time (other tenants), so a run writes only to this
 # node's /tmp: outputs ($TIRX_RL_OUTPUT), its checkpoint and Ray's temp. On exit, publish_results
 # copies everything but the checkpoint and the sandbox state to <results dir> on Weka, retrying
-# every minute for an hour. The checkpoint stays on this node; checkpoint.json records the node,
-# the path and checkpoint.sha256 (a hash of every file), the proof that it was saved. (The async
-# run's TIRX_CHECKPOINT_ROOT puts its checkpoint on shared storage instead; none is left here.)
+# every minute for an hour. checkpoint.json records the node, the path and checkpoint.sha256 (a
+# hash of every file), the proof that it was saved; the checkpoint itself (about 300 GB at 27B) is
+# then deleted, since nothing resumes from a node's /tmp. TIRX_KEEP_NODE_CHECKPOINT=1 keeps it.
+# (The async run's TIRX_CHECKPOINT_ROOT puts its checkpoint on shared storage instead; none is
+# left here.)
 TIRX_RESULTS=${1:?Supply the shared results directory}
 export TIRX_RUN_LOCAL="/tmp/tirx-run-$SLURM_JOB_ID.$SLURM_STEP_ID"
 export TIRX_RL_OUTPUT="$TIRX_RUN_LOCAL/output"
@@ -26,6 +28,9 @@ publish_results() {
       "$(hostname)" "$checkpoint" "$(wc -l < "$TIRX_RL_OUTPUT/checkpoint.sha256")" \
       "$(du -sb "$checkpoint" | cut -f1)" > "$TIRX_RL_OUTPUT/checkpoint.json"
     cat "$TIRX_RL_OUTPUT/checkpoint.json"
+    if [[ ${TIRX_KEEP_NODE_CHECKPOINT:-0} != 1 ]]; then
+      rm -rf -- "$checkpoint" && echo "Deleted the node-local checkpoint $checkpoint"
+    fi
   fi
   echo "Publishing $(hostname):$TIRX_RL_OUTPUT to $TIRX_RESULTS (exit status $status)"
   for attempt in $(seq 1 "${TIRX_PUBLISH_ATTEMPTS:-60}"); do
