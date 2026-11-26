@@ -14,7 +14,7 @@ from examples.tirx_agent.task_registry import task_ids, task_prompt
 
 def rows(config):
     """{task: JSONL row} for the active tasks' default shapes, as generate() expects them."""
-    return {task: json.dumps({'prompt': task_prompt(task, None, config['acquisition_turns'],
+    return {task: json.dumps({'prompt': task_prompt(task, None, config['episode_turns'],
                                                     config['context_tokens']),
                               'metadata': {'task': task, 'task_id': task_id}}) + '\n'
             for task, task_id in task_ids().items()}

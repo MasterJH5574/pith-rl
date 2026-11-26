@@ -90,7 +90,7 @@ def optimization_follows(metadata):
 def continuation_observation(result, turns, context_left, length):
     """The observation that continues the episode after its first passing evaluate: exactly what
     that evaluate returns (its tool_result) with the usual episode_progress, so the model sees one
-    seamless episode. turns is the second segment's turn budget; the context left is counted after
+    seamless episode. turns is what the episode's turn budget has left; the context left is counted after
     the observation itself (`length(observation)` tokens), as core.run_episode counts it."""
     progress = {'turns_remaining': turns, 'context_tokens_remaining': context_left}
     observation = {'episode_progress': progress, 'tool_result': result}
@@ -132,7 +132,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     task = sample.metadata['task']
     if sample.metadata['task_id'] != require_runnable(task).task_id:
         raise ValueError('Dataset task and evaluator identity disagree')
-    expected_prompt = task_prompt(task, None, config['acquisition_turns'], context)
+    expected_prompt = task_prompt(task, None, config['episode_turns'], context)
     if sample.prompt != expected_prompt:
         raise ValueError('Dataset prompt differs from the pinned kernel task')
     identity = sample.rollout_id if sample.rollout_id is not None else sample.index
@@ -225,8 +225,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
             if bootstrap['exit_code'] or bootstrap['timed_out']:
                 raise RuntimeError('Empty-workspace bootstrap failed: ' + str(bootstrap))
             await run_episode(args, sample, tokenizer, infer, env, evaluate,
-                max_turns=config['acquisition_turns'], stop_on_correct=True,
-                max_generated_tokens=config['acquisition_tokens'], **phase_options)
+                max_turns=config['episode_turns'], stop_on_correct=True,
+                max_generated_tokens=config['episode_generated_tokens'], **phase_options)
             save(directory / 'first.json', sample.to_dict())
             if sample.status == sample.Status.ABORTED:
                 reason = sample.metadata.get('tirx_performance_score', {}).get('failure_kind', 'unknown')
@@ -234,22 +234,30 @@ async def generate(args, sample, sampling_params, evaluation=False):
             if optimization_follows(sample.metadata):
                 await env.snapshot(directory / 'workspace-first.tar')
                 best = sample.metadata['tirx_best']
+                # One budget for the whole episode: the second segment gets what the first left.
+                turns_left = config['episode_turns'] - len(sample.metadata['tirx_events'])
+                generated_left = (config['episode_generated_tokens']
+                                  - sample.metadata['tirx_token_costs']['generated_tokens'])
                 initial = continuation_observation(tool_result(best['report'], best['id'], best),
-                    config['optimization_turns'], context - len(sample.tokens),
+                    turns_left, context - len(sample.tokens),
                     lambda observation: len(tokenizer.encode(phase_options['format_observation'](observation),
                                                              add_special_tokens=False)))
                 observation_ids = tokenizer.encode(phase_options['format_observation'](initial), add_special_tokens=False)
                 if len(observation_ids) > 4096:
                     raise ValueError('Continuation observation exceeds the fixed observation cap')
-                if len(sample.tokens) + len(observation_ids) >= context:
+                if turns_left <= 0 or generated_left <= 0:
+                    # The first passing evaluate used the episode's last turn or tokens.
+                    sample.metadata['tirx_termination'] = 'turn_limit' if turns_left <= 0 else 'generated_token_limit'
+                    sample.status = sample.Status.TRUNCATED
+                elif len(sample.tokens) + len(observation_ids) >= context:
                     # Context exhaustion is a policy budget outcome, not a lost grade.
                     # The acquisition finalizer already rechecked the incumbent.
                     sample.metadata['tirx_termination'] = 'optimization_context_limit'
                     sample.status = sample.Status.TRUNCATED
                 else:
                     await run_episode(args, sample, tokenizer, infer, env, evaluate,
-                        max_turns=config['optimization_turns'], stop_on_correct=False,
-                        max_generated_tokens=config['optimization_tokens'],
+                        max_turns=turns_left, stop_on_correct=False,
+                        max_generated_tokens=generated_left,
                         continuation_observation=initial, **phase_options)
         return export_episode(sample, allow_crossing=crossing, credit_mode=credit[0], credit_options=credit[1])
     except UngradedEpisode as error:
