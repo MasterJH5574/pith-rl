@@ -7,6 +7,8 @@ node): smoke_sandbox_additions.py EXECUTOR_JSON OUTPUT_DIR
 import asyncio
 import hashlib
 import json
+import re
+import shlex
 from pathlib import Path
 import sys
 
@@ -24,6 +26,10 @@ def checks(record, spec):
         yield 'tool-' + name, command
     yield 'manual-cuda-guide', f"rg -c 'cudaLaunchKernelEx|Thread Block Clusters' {WIKI}/manuals/cuda_programming_guide.rst"
     yield 'tirx-kernels-readme', f'head -n 5 {WIKI}/repos/tirx-kernels/README.md && test -d {WIKI}/repos/tirx-kernels/tirx_kernels'
+    # Every image path a guide cites exists (all guides share one image).
+    cited = sorted({path for guide in (Path(__file__).resolve().parents[1] / 'docs').glob('*.md')
+                    for path in re.findall(r'`(/opt/[^`\s]+)`', guide.read_text())})
+    yield 'guide-paths', ' && '.join(f'test -e {shlex.quote(path)}' for path in cited)
     for name, entry in record['repositories'].items():
         if name != 'tirx-kernels':
             yield 'repo-' + name, (f"grep -q {entry['commit']} {entry['destination']}/SNAPSHOT.md && "

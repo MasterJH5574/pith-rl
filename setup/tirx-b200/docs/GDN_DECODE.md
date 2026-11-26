@@ -24,7 +24,7 @@ originality is required. There is no starter or designated example.
 - B200 engineering articles: `/opt/tirx-docs/tirx-wiki/references/blogs/colfax/`.
 
 The TIRx-lite README
-(`/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_lite/README.md`)
+(`/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/tirx_lite/README.md`)
 is the API reference for `txl`. The debug skill
 (`/opt/tirx-docs/tirx-debug-kernel/SKILL.md`) describes the check tools:
 synccheck, racecheck, NumSim and dump. The PTX ISA manual documents every PTX
