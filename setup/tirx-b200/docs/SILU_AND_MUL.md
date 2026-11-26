@@ -7,7 +7,7 @@ followed by the up projection b = X[t,8192:16384]. Write contiguous BF16
 [768,8192] Y[t,d] = silu(a[t,d]) * b[t,d] with silu(a) = a/(1+exp(-a)),
 computing in FP32.
 Your task prompt states the exact semantics and the accepted error.
-Preserve inputs and write every output element. No instruction family, speedup or
+Preserve inputs and write every output element. No instruction family or
 originality is required. There is no starter or designated example.
 
 ## Knowledge base
@@ -62,8 +62,7 @@ Dump writes `/workspace/kernel.cuda` and `/workspace/kernel.ptx`; inspect narrow
 sections with rg/sed. These commands have no GPU access. `evaluate` separately
 runs trusted CPU checks and, only when both are clean, the isolated kcoral GPU
 correctness/timing worker. Model-issued checks and evaluator checks are logged
-separately. Use evaluate before submit. A failed submission returns feedback
-and allows repairs while the episode budget remains. A speedup is optional.
+separately. Submit ends the episode; it does not evaluate.
 
 The authoring boundary accepts the imports `from tvm_tirx.script import tirx as T`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`, or

@@ -14,13 +14,9 @@ from .performance_reward import CALIBRATION, VERSION, final_evaluation, no_incum
 INSTRUCTIONS = """Develop a TIRx kernel for the task below.
 You have a persistent /workspace directory and a fresh shell for each command.
 Use run_command to read the installed TIRx instructions, write files, invoke
-TIRx tools, and use the configured benchmark CLI. Save the final kernel as
-/workspace/kernel.py. Use evaluate to snapshot and independently check it, then
-continue improving it. Submit checks the current file and ends the search only
-if it is correct and eligible. A failed submission returns feedback for repair
-while the normal turn/context budget remains; it is not accepted as a solution.
-The evaluator selects the fastest verified snapshot, not necessarily the latest.
-At a normal token/turn limit the best already evaluated snapshot is retained.
+TIRx tools, and use the configured benchmark CLI. Save the kernel as
+/workspace/kernel.py and call evaluate to check and time it; every evaluation is
+kept. Submit ends the episode: the fastest kernel that passed evaluation is graded.
 CLI benchmark output is diagnostic only; call evaluate to register a candidate.
 
 Knowledge base: start with directory listings and short indexes. Search with
@@ -44,26 +40,155 @@ LOW_CONTEXT = ('Context is nearly exhausted and no candidate has been evaluated:
                'write /workspace/kernel.py now and call evaluate.')
 
 
-# Evaluate-report fields that record provenance and infrastructure, not the candidate's result.
-# The stored report keeps them; the model's copy (model_report) leaves them out.
-PROVENANCE_FIELDS = frozenset({
-    'reference_sha256', 'sandbox_uid', 'service_request_id', 'service_instance_id', 'device_uuid',
-    'isolation', 'trusted_source_hashes', 'timing_backends', 'baseline_samples_ms',
-    'candidate_samples_ms', 'worker_cpu_seconds', 'worker_steps', 'worker_marks',
-    'service_lease_ms', 'worker_kill_retries', 'cpu_checks_reused_from', 'cpu_check_timeouts'})
+# The model sees one small result per evaluation, built here and only here (tool_result) from the
+# evaluator's full report, which training and the logs keep unchanged. It states what happened and
+# where, with the tool's own error text; it gives no advice. A report field this code does not copy
+# never reaches the model.
+MESSAGE_CHARS = 1500
+FINDINGS_SHOWN = 10
+FINDING_CHARS = 400
+# Where each failure_kind stopped the evaluation. A CPU check's kind takes the stage of the check
+# that reported it (CHECK_STAGES); a failure of the whole CPU gate is cpu_check.
+STAGES = {'source_contract': 'source_rules', 'trace_error': 'trace', 'compile_error': 'compile',
+          'correctness': 'numerics', 'numerical_mismatch': 'numerics',
+          'gpu_runtime_error': 'gpu_run', 'gpu_execution_error': 'gpu_run', 'gpu_environment_error': 'gpu_run',
+          'gpu_execution_unconfirmed': 'gpu_run', 'gpu_evaluator_error': 'gpu_run', 'gpu_timeout': 'gpu_run',
+          'gpu_worker_cpu_limit': 'gpu_run', 'gpu_worker_killed': 'gpu_run'}
+CHECK_STAGES = {'synccheck': 'sync_check', 'racecheck': 'race_check'}
+NOT_GRADED = ' This is a limit of the evaluation system, not a defect found in the kernel. The kernel was not graded.'
+# What happened, for each way the evaluation system can end an evaluation without a verdict.
+UNGRADED = {
+    'cpu_check_budget_exceeded': 'The CPU safety checks did not finish within their {budget} limit.',
+    'cpu_check_memory_exceeded': 'The CPU safety checks ran out of memory twice.',
+    'cpu_check_crashed': 'The CPU safety checker crashed twice.',
+    'cpu_check_execution': 'The CPU safety checker stopped before finishing.',
+    'checker_unsupported': 'The CPU safety checker cannot analyze an operation in this kernel.',
+    'checker_execution': "The CPU safety checker's analysis engine failed on this kernel.",
+    'gpu_worker_cpu_limit': 'The GPU evaluation worker ran out of its CPU time.',
+    'gpu_worker_killed': 'The GPU evaluation worker was killed.',
+    'gpu_environment_error': 'The GPU or its driver failed during the run.',
+    'gpu_execution_unconfirmed': 'The GPU run raised an error that a second run did not reproduce.',
+    'gpu_evaluator_error': "The GPU evaluator's own code raised an error while running the kernel.",
+}
+# A hang in the kernel and a stall of the service look the same, so this message names both.
+GPU_TIMEOUT = ('The GPU run did not finish within its time limit, so no verdict was reached. The cause may be '
+               'the kernel or the evaluation service. The kernel was not graded.')
+# The CPU checks load the candidate as /workspace/kernel.py, the GPU build as kernel.py.
+KERNEL_FRAME = re.compile(r'^  File "[^"]*kernel\.py", line (\d+), in [^\n]*\n(?:    ([^\n]*))?', re.MULTILINE)
+KERNEL_FAILURES = ('source_contract', 'trace_error', 'compile_error')
 
 
-def model_report(report):
-    """The evaluate report as the model sees it: without provenance fields, with passed
-    correctness cases and clean CPU checks summarized. Failures keep all their detail."""
-    shown = {k: v for k, v in report.items() if k not in PROVENANCE_FIELDS}
-    cases = report.get('correctness_cases')
-    if report.get('numerically_correct') is True and isinstance(cases, list):
-        shown['correctness_cases'] = f'all {len(cases)} passed'
-    checks = report.get('cpu_checks')
-    if (isinstance(checks, dict) and checks and all(isinstance(c, dict) and
-            (c.get('report') or {}).get('verdict') == 'clean' for c in checks.values())):
-        shown['cpu_checks'] = {name: 'clean' for name in checks}
+def _clip(text, limit=MESSAGE_CHARS):
+    text = str(text).strip()
+    return text if len(text) <= limit else text[:limit - 30].rstrip() + f' [... {len(text) - limit + 30} chars cut]'
+
+
+def _kernel_frames(traceback):
+    """The last few traceback frames in kernel.py, as 'kernel.py:<line>: <source line>'."""
+    return [f'kernel.py:{m[1]}: {m[2].strip()}' if m[2] else f'kernel.py:{m[1]}'
+            for m in KERNEL_FRAME.finditer(traceback or '')][-5:]
+
+
+def _timing(report):
+    """A passing report's latency and, where the timed baseline is PyTorch (the registry tasks
+    and attention; GEMM's is a TIRx kernel), the PyTorch time and the speedup over it."""
+    timing = {'latency_ms': report['latency_ms']}
+    torch_ms = report.get('baseline_ms')
+    if str(report.get('baseline', '')).startswith('Torch') and torch_ms:
+        timing.update(torch_ms=torch_ms, speedup=float(f'{torch_ms / report["latency_ms"]:.3g}'))
+    return timing
+
+
+def _blocking_check(report):
+    """(tool, item) of the CPU check that ended this evaluation, else (None, {})."""
+    blocked = [(tool, item) for tool, item in (report.get('cpu_checks') or {}).items()
+               if isinstance(item, dict) and (item.get('report') or {}).get('verdict') != 'clean']
+    return next(((tool, item) for tool, item in blocked if item.get('failure_kind') == report.get('failure_kind')),
+                blocked[0] if blocked else (None, {}))
+
+
+def _finding(finding):
+    shown = {'kind': finding.get('kind'), 'message': _clip(finding.get('message', ''), FINDING_CHARS)}
+    if finding.get('details'):
+        details = json.dumps(finding['details'], default=str)
+        shown['details'] = json.loads(details) if len(details) <= FINDING_CHARS else _clip(details, FINDING_CHARS)
+    return shown
+
+
+def _cuda_error(text):
+    """The line of an error text that names the CUDA error, else its last lines."""
+    lines = [line.strip() for line in str(text).splitlines() if line.strip()]
+    named = [line for line in lines if re.search(r'cuda', line, re.IGNORECASE)
+             and re.search(r'error|failure|illegal|misaligned', line, re.IGNORECASE)]
+    return _clip(named[-1] if named else '\n'.join(lines[-3:]))
+
+
+def verified_incumbent(result):
+    """The passing candidate a tool_result reports as the best so far, as compaction keeps it;
+    None when the result is not that candidate's pass."""
+    if result.get('status') == 'passed' and result.get('candidate') == (result.get('best') or {}).get('candidate'):
+        return {k: result[k] for k in ('candidate', 'latency_ms', 'torch_ms', 'speedup') if k in result}
+    return None
+
+
+def tool_result(report, candidate_id, best):
+    """What the model sees for one evaluation: the candidate's id, its status (passed, failed or
+    not_graded), for a failure its stage, message and details, for a pass its latency, and the
+    fastest passing candidate so far (best: that candidate's record, or None)."""
+    from .performance_reward import failure_credit
+
+    kind = report.get('failure_kind')
+    shown = {'candidate': candidate_id}
+    if report.get('correct') and report.get('eligible', True):
+        shown.update(status='passed', **_timing(report))
+    else:
+        tool, check = _blocking_check(report)
+        if kind in KERNEL_FAILURES or report.get('evaluated_by') != 'cpu_gate':
+            shown['stage'] = STAGES.get(kind, 'evaluation')
+        else:
+            shown['stage'] = CHECK_STAGES.get(tool, 'cpu_check')
+        error = check.get('error') or report.get('error') or ''
+        details = {}
+        if failure_credit(report) is None:
+            shown['status'] = 'not_graded'
+            if kind == 'gpu_timeout':
+                shown['message'] = GPU_TIMEOUT
+            else:
+                budget = f"{report['budget_seconds']} s" if report.get('budget_seconds') else 'time'
+                shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + NOT_GRADED
+            if kind in ('checker_unsupported', 'checker_execution', 'gpu_environment_error',
+                        'gpu_execution_unconfirmed') and error:
+                details['error'] = _clip(error)
+        else:
+            shown['status'] = 'failed'
+            cases = report.get('correctness_cases')
+            if kind == 'checker_findings':
+                checked = check.get('report') or {}
+                findings = checked.get('findings') or []
+                shown['message'] = _clip(checked.get('summary') or f'{tool} reported findings')
+                details['findings'] = [_finding(f) for f in findings[:FINDINGS_SHOWN]]
+                details['findings_total'] = checked.get('findings_total', len(findings))
+            elif kind == 'correctness' and isinstance(cases, list) and cases:
+                failed = next((case for case in cases if not case.get('ok')), cases[-1])
+                name = failed.get('case', report.get('case'))
+                shown['message'] = f'case {name} failed'
+                details['failed_case'] = {'name': name, **{k: v for k, v in failed.items() if k not in ('case', 'ok')}}
+                details['cases_passed_before'] = sum(1 for case in cases if case.get('ok'))
+            elif STAGES.get(kind) == 'gpu_run':
+                shown['message'] = _cuda_error(error)
+            else:
+                shown['message'] = _clip(error or kind)
+                if report.get('case'):
+                    details['case'] = report['case']
+            frames = _kernel_frames(check.get('traceback') or report.get('traceback'))
+            if frames:
+                details['where'] = frames
+        if details:
+            shown['details'] = details
+    shown['best'] = None
+    if best:
+        timing = _timing(best['report'])
+        shown['best'] = {'candidate': best['id'], **{k: timing[k] for k in ('latency_ms', 'speedup') if k in timing}}
     return shown
 
 
@@ -181,8 +306,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       stop_on_correct=False, evaluate_final_candidate=False,
                       instruction_text=None, continuation_observation=None,
                       max_generated_tokens=None, compaction=None, low_context_tokens=None,
-                      max_turn_tokens=None, turn_closer='', concise_reports=False,
-                      max_output_lines=None, deadline=None):
+                      max_turn_tokens=None, turn_closer='', max_output_lines=None, deadline=None):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -194,8 +318,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     max_turn_tokens ends a turn that samples that many tokens without finishing: nothing runs,
     and the observation, prefixed with turn_closer (the template's end of an assistant message,
     which the model did not sample), says so.
-    concise_reports shows the model model_report of each evaluation; max_output_lines limits the
-    command output it sees (limit_lines). Candidates and command logs keep the full records.
+    The model sees tool_result of each evaluation; max_output_lines limits the command output it
+    sees (limit_lines). Candidates and command logs keep the full records.
+    submit ends the episode without evaluating: with evaluate_final_candidate, the finalizer
+    evaluates bytes saved since the last evaluation once, then grades the best candidate.
     deadline (a time.monotonic() value) ends the episode as the turn limit does, termination
     'wall_clock': checked before each turn, so the turn in flight (bounded by the sandbox command
     timeout and the evaluator) completes, and the final evaluation grades the best candidate.
@@ -216,11 +342,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     if enable_thinking is not None:
         template_args['enable_thinking'] = enable_thinking
     if tools:
-        instructions = (instructions.split("For this prototype,")[0]
-                        if instruction_text is None else instructions + "\n\n") + (
-            "Use the supplied native tools, one call per turn. You may reason before calling. "
-            "Read observations and fix errors. Submit only after the evaluator reports "
-            "both correct=true and eligible=true (when eligibility is required).")
+        if instruction_text is None:
+            # The default instructions describe the JSON action protocol; native tools replace it.
+            instructions = instructions.split("For this prototype,")[0] + (
+                "Use the supplied native tools, one call per turn. You may reason before calling.")
         template_args["tools"] = tools
     rendered = tokenizer.apply_chat_template(
         [{"role": "system", "content": instructions}, {"role": "user", "content": prompt}],
@@ -299,13 +424,15 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 "active_context_tokens": len(sample.tokens), "context_segment":len(sample.metadata.get("tirx_closed_segments",[])), "prompt_tokens": len(rendered),
                 "elapsed_seconds": previous_elapsed + time.monotonic() - started}
 
-    async def checkpoint(source=None):
+    async def evaluate_candidate(source=None):
+        """Evaluate these bytes (default: the workspace's kernel.py), record the candidate, update
+        the best and return the model's tool_result."""
         nonlocal best
         if source is None:
             try:
                 source = await environment.artifact()
             except FileNotFoundError:
-                return {"error": "Write /workspace/kernel.py before evaluating or submitting."}
+                return {"error": "Write /workspace/kernel.py before evaluating."}
         report = deepcopy(await evaluate(source, deepcopy(task_metadata)))
         compute_reward(report)  # Validate the trusted evaluator contract.
         record = {"id": len(sample.metadata["tirx_candidates"]) + 1,
@@ -317,8 +444,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         # must use the same task and benchmark settings.
         if report["correct"] and report.get("eligible", True) and (best is None or float(report["latency_ms"]) < float(best["report"]["latency_ms"])):
             best = {**deepcopy(record), "source": source}
-        return {"candidate_id": record["id"], "report": report,
-                "best_candidate_id": best["id"] if best else None}
+        return tool_result(report, record["id"], best)
 
     async def finalize(reason, status):
         if evaluate_final_candidate:
@@ -331,7 +457,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             if source is not None:
                 digest = hashlib.sha256(source.encode()).hexdigest()
                 if not any(candidate['sha256'] == digest for candidate in sample.metadata['tirx_candidates']):
-                    sample.metadata['tirx_terminal_evaluation'] = await checkpoint(source)
+                    sample.metadata['tirx_terminal_evaluation'] = await evaluate_candidate(source)
         if best is None:
             if task_metadata.get("task_id") in CALIBRATION:
                 score = no_incumbent_score(task_metadata["task_id"], sample.metadata["tirx_candidates"])
@@ -346,8 +472,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         report = deepcopy(await final_evaluation(evaluate, best["source"], task_metadata, earlier))
         reward = compute_reward(report)
         if "performance_score" in report and "rechecks_reused_from" not in report["performance_score"]:
-            phase = ("acquisition" if continuation_observation is None
-                     else continuation_observation.get("phase", "continuation"))
+            phase = "acquisition" if continuation_observation is None else "optimization"
             earlier.append(recheck_record(task_metadata.get("task_id"), best["sha256"], report,
                                           {"phase": phase, "termination": reason, "candidate_id": best["id"]}))
         sample.metadata["tirx_best"] = deepcopy(best)
@@ -384,10 +509,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             raise ValueError('Expected a complete acquisition/evaluation boundary')
         compaction.tail = [sample.tokens[a:b] for a, b in zip(starts, starts[1:])]
         compaction.exchanges=len(starts)-1
-        compaction.objective = continuation_observation.get('instruction')
-        compaction.verified = {k:continuation_observation['first_correct_report'][k]
-                               for k in ('task_id','sha256','latency_ms','baseline_ms')
-                               if k in continuation_observation.get('first_correct_report',{})}
+        compaction.verified = verified_incumbent(continuation_observation.get('tool_result') or {})
         await compaction.after_exchange(sample, starts[-1], infer, tokenizer,
             [{'role':'system','content':instructions},{'role':'user','content':prompt}],
             template_args,max_context,max_generated_tokens,force=True)
@@ -456,22 +578,13 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             sample.metadata["tirx_trace"].append({"name": name, "arguments": parameters})
             if name == 'finish':
                 return await finalize('model_finished_without_submit', sample.Status.COMPLETED)
-            if name in ("evaluate", "submit"):
-                observation = await checkpoint()
-                if concise_reports and isinstance(observation.get('report'), dict):
-                    observation = {**observation, 'report': model_report(observation['report'])}
+            if name == "submit":
+                return await finalize("submitted", sample.Status.COMPLETED)
+            if name == "evaluate":
+                observation = await evaluate_candidate()
                 if stop_on_correct and best is not None:
                     event["observation"] = observation
                     return await finalize("first_correct", sample.Status.COMPLETED)
-                if name == "submit":
-                    report = observation.get("report", {})
-                    if report.get("correct") and report.get("eligible", True):
-                        event["observation"] = observation
-                        return await finalize("submitted", sample.Status.COMPLETED)
-                    observation["submission_accepted"] = False
-                    observation["hint"] = (
-                        "Submission not accepted. Fix the reported errors and evaluate again. "
-                        "The episode continues while turn/context budget remains.")
             elif "\0" in parameters["command"]:
                 # A NUL byte can't be passed in a process argument, so the command never reaches
                 # bash. That's the model's error, not the sandbox's: report it like a failed command.
@@ -530,13 +643,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         if include_progress:
             generated_remaining = (None if max_generated_tokens is None else
                                    max_generated_tokens - (generated_count() - generated_before))
-            progress = {
-                'model_turn': turn + 1,
-                'turns_remaining': max_turns - turn - 1,
-                'context_tokens_remaining': max_context - len(sample.tokens),
-                'evaluated_candidates': len(sample.metadata['tirx_candidates']),
-                'has_verified_candidate': best is not None,
-            }
+            progress = {'turns_remaining': max_turns - turn - 1,
+                        'context_tokens_remaining': max_context - len(sample.tokens)}
             observation = {'episode_progress': progress, 'tool_result': observation}
             # Report the context left after this observation is appended: the budget that
             # actually ends the episode. The count depends on its own digits, so settle it.

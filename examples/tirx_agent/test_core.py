@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 
 from .compaction import TRUNCATED, Checkpoint
-from .core import bounded_process, compute_reward, limit_lines, model_report, parse_action, run_episode
+from .core import bounded_process, compute_reward, limit_lines, parse_action, run_episode, tool_result
 
 
 class Tokenizer:
@@ -90,9 +90,9 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             return {'correct': True, 'baseline_ms': 2., 'latency_ms': 1.}
         await run_episode(None, sample, Tokenizer(), infer, env, evaluate,
             max_context=16384, max_generated_tokens=17,
-            continuation_observation={'instruction': 'Optimize further', 'report': {'correct': True}})
+            continuation_observation={'tool_result': {'status': 'passed'}})
         self.assertEqual(sample.tokens[:len(original_tokens)], original_tokens)
-        self.assertIn('Optimize further', bytes(requests[0]).decode())
+        self.assertIn('"tool_result": {"status": "passed"}', bytes(requests[0]).decode())
         self.assertEqual(sum(sample.loss_mask), original_generated + 17)
         self.assertEqual(sample.metadata['tirx_termination'], 'generated_token_limit')
         self.assertEqual(sample.metadata['tirx_best']['source'], original_source)
@@ -115,7 +115,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         sample.prompt = 'A different task'
         with self.assertRaisesRegex(ValueError, 'original prompt'):
             await run_episode(None, sample, Tokenizer(), None, env, None,
-                              continuation_observation={'instruction': 'Continue'})
+                              continuation_observation={'tool_result': {'status': 'passed'}})
 
     async def test_instruction_override_preserves_sampled_tokens(self):
         for text in ('Use focused executable probes.',
@@ -141,7 +141,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(requests), 1)
         self.assertEqual(result.metadata['tirx_termination'], 'turn_limit')
         self.assertEqual(result.reward, 2)
-        self.assertEqual(result.metadata['tirx_terminal_evaluation']['candidate_id'], 1)
+        self.assertEqual(result.metadata['tirx_terminal_evaluation']['candidate'], 1)
         self.assertEqual(result.metadata['tirx_token_costs']['generated_tokens'], len(generated))
         response = result.tokens[-result.response_length:]
         self.assertEqual([t for t,m in zip(response,result.loss_mask) if m], generated)
@@ -280,7 +280,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         action = '```json\n{"name":"run_command","arguments":{"command":"write"}}\n```'
         result, env, generated, _ = await self.episode([
             action, '{"name":"submit","arguments":{}}',
-        ])
+        ], evaluate_final_candidate=True)
         self.assertEqual(env.commands, ["write"])
         response = result.tokens[-result.response_length:]
         self.assertEqual([t for t, m in zip(response, result.loss_mask) if m], generated)
@@ -353,30 +353,96 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         response = result.tokens[-result.response_length:]
         self.assertEqual([t for t, m in zip(response, result.loss_mask) if m], generated)
 
-    def test_model_report_keeps_results_and_failure_detail(self):
-        cases = [{'case': 'random_0', 'max_abs_fp32_error': 0.1, 'max_tolerance': 0.2}] * 9
-        clean = {'synccheck': {'status': 'passed', 'report': {'verdict': 'clean', 'findings': []}},
-                 'racecheck': {'status': 'passed', 'report': {'verdict': 'clean', 'findings': []}}}
-        report = {'task_id': 't', 'sha256': 'abc', 'correct': True, 'eligible': True,
-                  'numerically_correct': True, 'failure_kind': None, 'baseline_ms': 0.04,
-                  'latency_ms': 0.0075, 'correctness_cases': cases, 'cpu_checks': clean,
-                  'trusted_source_hashes': {'kernel.py': 'abc'}, 'worker_marks': {'go': 1.},
-                  'service_request_id': 'r', 'candidate_samples_ms': [0.0075] * 3}
-        shown = model_report(report)
-        self.assertEqual(shown, {'task_id': 't', 'sha256': 'abc', 'correct': True, 'eligible': True,
-                                 'numerically_correct': True, 'failure_kind': None, 'baseline_ms': 0.04,
-                                 'latency_ms': 0.0075, 'correctness_cases': 'all 9 passed',
-                                 'cpu_checks': {'synccheck': 'clean', 'racecheck': 'clean'}})
-        self.assertIn('worker_marks', report)  # The stored report is unchanged.
-        racy = {**clean, 'racecheck': {'status': 'failed', 'report': {'verdict': 'race', 'findings': ['w/w']}}}
-        failed = {**report, 'correct': False, 'numerically_correct': False, 'cpu_checks': racy,
-                  'error': 'mismatch at (3, 4)', 'next_step': 'Inspect the epilogue.'}
-        shown = model_report(failed)
-        self.assertEqual(shown['correctness_cases'], cases)
-        self.assertEqual(shown['cpu_checks'], racy)
-        self.assertEqual((shown['error'], shown['next_step']), ('mismatch at (3, 4)', 'Inspect the epilogue.'))
-        for original in (report, failed):
-            self.assertEqual(compute_reward(model_report(original)), compute_reward(original))
+    CLEAN = {'synccheck': {'tool': 'synccheck', 'status': 'passed', 'report': {'verdict': 'clean', 'findings': []}},
+             'racecheck': {'tool': 'racecheck', 'status': 'passed', 'report': {'verdict': 'clean', 'findings': []}}}
+    BEST = {'id': 2, 'report': {'latency_ms': 0.0071, 'baseline': 'Torch reference', 'baseline_ms': 0.04}}
+
+    def failed_check(self, tool, **item):
+        """A CPU-gate report that `tool` blocked, the other check clean."""
+        checks = {**self.CLEAN, tool: {'tool': tool, 'report': {'verdict': 'error'}, **item}}
+        return {'correct': False, 'eligible': False, 'numerically_correct': None, 'evaluated_by': 'cpu_gate',
+                'failure_kind': item['failure_kind'], 'stage': item.get('stage', tool), 'cpu_checks': checks}
+
+    def test_tool_result_of_a_pass_is_its_latency_and_the_best(self):
+        report = {'task_id': 't', 'sha256': 'abc', 'correct': True, 'eligible': True, 'numerically_correct': True,
+                  'failure_kind': None, 'baseline': 'Torch reference; correctness independently checked on CPU',
+                  'baseline_ms': 0.04, 'latency_ms': 0.0075, 'correctness_cases': [{'ok': True}] * 9,
+                  'cpu_checks': self.CLEAN, 'worker_marks': {'go': 1.}, 'next_step': 'never shown',
+                  'performance_score': {'reward': 1.5, 'reference_ms': .01}, 'evaluated_by': 'gpu'}
+        self.assertEqual(tool_result(report, 3, self.BEST), {'candidate': 3, 'status': 'passed', 'latency_ms': 0.0075,
+                         'torch_ms': 0.04, 'speedup': 5.33, 'best': {'candidate': 2, 'latency_ms': 0.0071, 'speedup': 5.63}})
+        # A baseline that is not Torch (GEMM's TIRx reference) is not shown as torch_ms.
+        self.assertNotIn('torch_ms', tool_result({**report, 'baseline': 'trusted TIRx native_reference.py'}, 3, None))
+
+    def test_tool_result_of_a_source_rule_or_trace_error_is_shown_once(self):
+        traceback = ('Traceback (most recent call last):\n  File "/opt/harness_check.py", line 120, in load\n'
+                     '    spec.loader.exec_module(module)\n  File "/workspace/kernel.py", line 42, in silu_and_mul\n'
+                     '    Y[i] = X[i, 2 * D]\nTypeError: index out of range')
+        for kind, stage in (('source_contract', 'source_rules'), ('trace_error', 'trace'), ('compile_error', 'compile')):
+            with self.subTest(kind=kind):
+                item = {'failure_kind': kind, 'stage': kind, 'error': 'index out of range', 'traceback': traceback,
+                        'next_step': 'never shown'}
+                report = self.failed_check('synccheck', **item)
+                report['cpu_checks']['racecheck'] = {**report['cpu_checks']['synccheck'], 'tool': 'racecheck'}
+                shown = tool_result(report, 1, None)
+                self.assertEqual(shown, {'candidate': 1, 'stage': stage, 'status': 'failed',
+                                         'message': 'index out of range',
+                                         'details': {'where': ['kernel.py:42: Y[i] = X[i, 2 * D]']}, 'best': None})
+
+    def test_tool_result_of_checker_findings_is_bounded(self):
+        findings = [{'id': n, 'kind': 'data_race', 'message': 'write/write ' + 'x' * 1000,
+                     'details': {'sites': list(range(500))}} for n in range(30)]
+        report = self.failed_check('racecheck', failure_kind='checker_findings', status='failed',
+                                   report={'verdict': 'error', 'findings': findings, 'findings_total': 30,
+                                           'summary': 'racecheck ERROR (30 findings, native execution)'})
+        shown = tool_result(report, 4, self.BEST)
+        self.assertEqual((shown['status'], shown['stage'], shown['message']),
+                         ('failed', 'race_check', 'racecheck ERROR (30 findings, native execution)'))
+        self.assertEqual((len(shown['details']['findings']), shown['details']['findings_total']), (10, 30))
+        self.assertLess(len(json.dumps(shown)), 10000)
+
+    def test_tool_result_of_a_numerical_failure_names_the_case(self):
+        cases = [{'ok': True, 'failed_elements': 0, 'case': 'random_0.125'},
+                 {'ok': True, 'failed_elements': 0, 'case': 'random_1.0'},
+                 {'ok': False, 'failed_elements': 3145728, 'finite_complete': False, 'case': 'distinct_halves'}]
+        report = {'correct': False, 'eligible': False, 'numerically_correct': False, 'failure_kind': 'correctness',
+                  'case': 'distinct_halves', 'error': repr(cases[-1]), 'correctness_cases': cases,
+                  'input_seed': 7, 'evaluated_by': 'gpu'}
+        self.assertEqual(tool_result(report, 1, None), {'candidate': 1, 'stage': 'numerics', 'status': 'failed',
+                         'message': 'case distinct_halves failed',
+                         'details': {'failed_case': {'name': 'distinct_halves', 'failed_elements': 3145728,
+                                                     'finite_complete': False}, 'cases_passed_before': 2},
+                         'best': None})
+
+    def test_tool_result_of_a_gpu_fault_names_the_cuda_error(self):
+        error = ('Traceback (most recent call last):\n  File "/opt/task_worker.py", line 191, in run\n'
+                 'RuntimeError: CUDA: an illegal memory access was encountered (cudaErrorIllegalAddress)\n')
+        for kind in ('gpu_execution_error', 'gpu_runtime_error'):
+            shown = tool_result({'correct': False, 'failure_kind': kind, 'error': error, 'evaluated_by': 'gpu'}, 5, None)
+            self.assertEqual((shown['status'], shown['stage'], shown['message']), ('failed', 'gpu_run',
+                             'RuntimeError: CUDA: an illegal memory access was encountered (cudaErrorIllegalAddress)'))
+
+    def test_tool_result_says_when_the_evaluation_system_is_at_fault(self):
+        overrun = {'correct': False, 'eligible': False, 'numerically_correct': None, 'evaluated_by': 'cpu_gate',
+                   'failure_kind': 'cpu_check_budget_exceeded', 'stage': 'cpu_analysis', 'budget_seconds': 600,
+                   'error': 'CPU safety analysis exceeded its 600 s budget on these exact bytes'}
+        shown = tool_result(overrun, 6, None)
+        self.assertEqual(shown, {'candidate': 6, 'stage': 'cpu_check', 'status': 'not_graded',
+                                 'message': 'The CPU safety checks did not finish within their 600 s limit. This is a '
+                                            'limit of the evaluation system, not a defect found in the kernel. The '
+                                            'kernel was not graded.', 'best': None})
+        unsupported = self.failed_check('racecheck', failure_kind='checker_unsupported', status='unsupported',
+                                        error='Vectorized aliases or read/write overlap are unsupported.')
+        shown = tool_result(unsupported, 7, None)
+        self.assertEqual((shown['status'], shown['stage']), ('not_graded', 'race_check'))
+        self.assertIn('not a defect found in the kernel', shown['message'])
+        self.assertEqual(shown['details'], {'error': 'Vectorized aliases or read/write overlap are unsupported.'})
+        for kind in ('gpu_worker_killed', 'gpu_environment_error', 'gpu_execution_unconfirmed', 'gpu_evaluator_error'):
+            shown = tool_result({'correct': False, 'failure_kind': kind, 'error': 'x', 'evaluated_by': 'gpu'}, 8, None)
+            self.assertEqual((shown['status'], shown['stage']), ('not_graded', 'gpu_run'))
+            self.assertIn('The kernel was not graded.', shown['message'])
+        shown = tool_result({'correct': False, 'failure_kind': 'gpu_timeout', 'evaluated_by': 'gpu'}, 9, None)
+        self.assertIn('The cause may be the kernel or the evaluation service', shown['message'])
 
     def test_limit_lines_keeps_head_and_tail(self):
         output = ''.join(f'line {n}\n' for n in range(1, 301))
@@ -391,7 +457,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(limit_lines('a\nb\nc', 1).splitlines()[0], 'a')
         self.assertEqual(len(limit_lines('a\nb\nc', 1).splitlines()), 2)
 
-    async def test_concise_observations_keep_full_records(self):
+    async def test_observations_are_tool_results_and_records_stay_full(self):
         class LongEnvironment(Environment):
             async def run(self, command):
                 await super().run(command)
@@ -402,11 +468,11 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             '{"name":"run_command","arguments":{"command":"cat big"}}',
             '{"name":"evaluate","arguments":{}}',
             '{"name":"run_command","arguments":{"command":"cat big"}}',
-        ], environment=LongEnvironment(), report=full, max_turns=3, concise_reports=True,
-           max_output_lines=120)
+        ], environment=LongEnvironment(), report=full, max_turns=3, max_output_lines=120)
         seen = bytes(requests[2]).decode()
         self.assertNotIn('worker_marks', seen)
-        self.assertIn('all 2 passed', seen)
+        self.assertIn('{"candidate": 1, "status": "passed", "latency_ms": 1.0, "best": {"candidate": 1, '
+                      '"latency_ms": 1.0}}', seen)
         self.assertIn('not shown', bytes(requests[1]).decode())
         self.assertEqual(result.metadata['tirx_candidates'][0]['report'], full)
         self.assertEqual(result.reward, 2)
@@ -439,7 +505,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         result, env, generated, requests = await self.episode([
             '{"name":"run_command","arguments":{"command":"write kernel"}}',
             '{"name":"submit","arguments":{}}',
-        ])
+        ], evaluate_final_candidate=True)
         self.assertEqual(env.commands, ["write kernel"])
         self.assertEqual(result.reward, 2.0)
         self.assertEqual(result.status, "completed")
@@ -455,9 +521,8 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             '{"name":"submit","arguments":{}}',
         ], include_progress=True, max_turns=5)
         progress = result.metadata['tirx_events'][0]['observation']['episode_progress']
-        self.assertEqual(progress['model_turn'], 1)
+        self.assertEqual(sorted(progress), ['context_tokens_remaining', 'turns_remaining'])
         self.assertEqual(progress['turns_remaining'], 4)
-        self.assertFalse(progress['has_verified_candidate'])
         self.assertIn('episode_progress', bytes(requests[1]).decode())
         response = result.tokens[-result.response_length:]
         self.assertEqual([t for t, m in zip(response, result.loss_mask) if m], generated)
@@ -483,20 +548,21 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         actions = ['{"name":"run_command","arguments":{"command":"%s"}}' % ('x' * 400)] * 3 + [
             '{"name":"evaluate","arguments":{}}', '{"name":"run_command","arguments":{"command":"y"}}']
         result, _, _, requests = await self.episode(actions, include_progress=True, max_turns=5,
-            max_context=8000, low_context_tokens=4500, report={"correct": False})
+            max_context=8000, low_context_tokens=4700, report={"correct": False})
         progress = [e['observation']['episode_progress'] for e in result.metadata['tirx_events']]
         warned = ['context_warning' in p for p in progress]
         self.assertEqual(warned, [False, False, True, False, False])
-        self.assertLess(progress[2]["context_tokens_remaining"], 4500)
+        self.assertLess(progress[2]["context_tokens_remaining"], 4700)
         self.assertEqual(progress[2]["context_tokens_remaining"], 8000 - len(requests[3]))
         self.assertIn('write /workspace/kernel.py now and call evaluate', bytes(requests[3]).decode())
 
-    def test_optimization_notice_reports_context_left_after_itself(self):
-        from .generate import optimization_notice
-        length = lambda notice: len(json.dumps(notice))
-        notice = optimization_notice({'correct': True}, 20000, length)
-        self.assertEqual(notice['budget']['context_tokens_remaining'], 20000 - length(notice))
-        self.assertNotIn('additional_generated_tokens', json.dumps(notice))
+    def test_continuation_is_the_first_pass_with_the_usual_progress(self):
+        from .generate import continuation_observation
+        length = lambda observation: len(json.dumps(observation))
+        result = {'candidate': 2, 'status': 'passed', 'latency_ms': 1., 'best': {'candidate': 2, 'latency_ms': 1.}}
+        observation = continuation_observation(result, 64, 20000, length)
+        self.assertEqual(observation, {'episode_progress': {'turns_remaining': 64,
+                         'context_tokens_remaining': 20000 - length(observation)}, 'tool_result': result})
 
     async def test_invalid_action_recovers(self):
         result, _, _, _ = await self.episode([
@@ -543,7 +609,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             return {'correct': True, 'baseline_ms': 2., 'latency_ms': 1.}
         await run_episode(None, sample, Tokenizer(), infer, env, evaluate, max_context=16384,
             evaluate_final_candidate=True, deadline=time.monotonic() - 1,
-            continuation_observation={'instruction': 'Optimize further', 'report': {'correct': True}})
+            continuation_observation={'tool_result': {'status': 'passed'}})
         self.assertEqual((sample.metadata['tirx_termination'], sample.status), ('wall_clock', 'truncated'))
         self.assertEqual(sample.metadata['tirx_best']['sha256'], best['sha256'])
         self.assertEqual(sample.reward, 2.)
@@ -566,53 +632,52 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         result, _, _, _ = await self.episode([
             '{"name":"run_command","arguments":{"command":"write"}}',
             '{"name":"submit","arguments":{}}',
-        ], report={"correct": False}, max_turns=2)
+        ], report={"correct": False}, max_turns=2, evaluate_final_candidate=True)
         self.assertEqual(result.reward, -1)
-        self.assertEqual(result.metadata['tirx_termination'], 'turn_limit')
+        self.assertEqual(result.metadata['tirx_termination'], 'submitted')
 
-    async def test_failed_submit_returns_feedback_then_repaired_source_is_rechecked(self):
+    async def test_submit_ends_the_episode_and_grades_the_best_evaluated_kernel(self):
         class ChangingEnvironment(Environment):
             async def run(self, command):
                 self.commands.append(command)
                 self.source = command
                 return {"output": "written"}
         passed = {"correct": True, "eligible": True, "baseline_ms": 2, "latency_ms": 1}
-        result, env, generated, requests = await self.episode([
-            '{"name":"run_command","arguments":{"command":"broken"}}',
+        # The evaluated kernel is graded (one evaluation, one recheck); the unevaluated edit after
+        # it is not, without evaluate_final_candidate, and nothing runs after submit.
+        result, env, _, requests = await self.episode([
+            '{"name":"run_command","arguments":{"command":"good"}}',
+            '{"name":"evaluate","arguments":{}}',
+            '{"name":"run_command","arguments":{"command":"edited"}}',
             '{"name":"submit","arguments":{}}',
-            '{"name":"run_command","arguments":{"command":"repaired"}}',
+            '{"name":"run_command","arguments":{"command":"never run"}}',
+        ], environment=ChangingEnvironment(), max_turns=5, report=[('good', passed), ('good', passed)])
+        self.assertEqual((len(requests), env.commands), (4, ['good', 'edited']))
+        self.assertEqual(result.metadata['tirx_termination'], 'submitted')
+        self.assertEqual(len(result.metadata['tirx_candidates']), 1)
+        self.assertEqual((result.metadata['tirx_best']['source'], result.reward), ('good', 2))
+        # With nothing evaluated, a submit ends the episode ungraded by any kernel: the usual -1.
+        result, _, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write"}}',
             '{"name":"submit","arguments":{}}',
-        ], environment=ChangingEnvironment(), max_turns=4, include_progress=True,
-           stop_on_correct=True, report=[
-               ('broken', {"correct": False, "error": "grid dimension must be positive"}),
-               ('repaired', passed), ('repaired', passed),
-           ])
-        feedback = result.metadata['tirx_events'][1]['observation']
-        self.assertFalse(feedback['tool_result']['submission_accepted'])
-        self.assertEqual(feedback['episode_progress']['turns_remaining'], 2)
-        self.assertIn('grid dimension must be positive', bytes(requests[2]).decode())
-        self.assertIn('Submission not accepted', bytes(requests[2]).decode())
-        self.assertEqual(env.commands, ['broken', 'repaired'])
-        self.assertEqual(result.metadata['tirx_best']['source'], 'repaired')
-        self.assertEqual(result.metadata['tirx_termination'], 'first_correct')
-        self.assertEqual(result.reward, 2)
-        response = result.tokens[-result.response_length:]
-        self.assertEqual([t for t, mask in zip(response, result.loss_mask) if mask], generated)
+        ], max_turns=3, report=[])
+        self.assertEqual((result.metadata['tirx_termination'], result.reward), ('submitted', -1))
+        self.assertEqual(result.metadata['tirx_candidates'], [])
 
-    async def test_repeated_failed_submissions_still_exhaust_turn_budget(self):
-        for report in ({'correct': False}, {'correct': True, 'eligible': False,
-                                           'baseline_ms': 1, 'latency_ms': 1}):
+    async def test_submit_before_a_first_pass_still_ends_the_episode(self):
+        # Even where the first passing evaluate would end the segment, submit ends the episode:
+        # saved bytes are evaluated once and graded, and no continuation follows.
+        passed = {"correct": True, "eligible": True, "baseline_ms": 2, "latency_ms": 1}
+        source = "# mock kernel, not TIRx"
+        for report in (passed, {'correct': False}):
             with self.subTest(report=report):
-                result, _, _, requests = await self.episode([
+                result, _, _, _ = await self.episode([
                     '{"name":"run_command","arguments":{"command":"write"}}',
                     '{"name":"submit","arguments":{}}',
-                    '{"name":"submit","arguments":{}}',
-                ], max_turns=3, report=report)
-                self.assertEqual(len(requests), 3)
-                self.assertEqual(len(result.metadata['tirx_candidates']), 2)
-                self.assertEqual(result.metadata['tirx_termination'], 'turn_limit')
-                self.assertEqual(result.reward, -1)
-                self.assertNotIn('tirx_best', result.metadata)
+                ], stop_on_correct=True, evaluate_final_candidate=True,
+                   report=[(source, report)] + ([(source, passed)] if report is passed else []))
+                self.assertEqual(result.metadata['tirx_termination'], 'submitted')
+                self.assertEqual(result.reward, 2 if report is passed else -1)
 
     async def test_bounded_output(self):
         result = await bounded_process([sys.executable, "-c", "print('x'*100000)"], timeout=5, limit=100)
@@ -633,7 +698,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             '{"name":"evaluate","arguments":{}}',
             '{"name":"run_command","arguments":{"command":"slow source"}}',
             '{"name":"submit","arguments":{}}',
-        ], environment=ChangingEnvironment(), report=[
+        ], environment=ChangingEnvironment(), evaluate_final_candidate=True, report=[
             ("fast source", fast), ("slow source", slow), ("fast source", fast),
         ])
         self.assertEqual(result.metadata["tirx_best"]["id"], 1)
@@ -663,10 +728,10 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             '{"name":"evaluate","arguments":{}}',
             '{"name":"run_command","arguments":{"command":"copy"}}',
             '{"name":"submit","arguments":{}}',
-        ], environment=ChangingEnvironment(), max_turns=4, report=[
+        ], environment=ChangingEnvironment(), max_turns=4, evaluate_final_candidate=True, report=[
             ("changed", changed), ("copy", copy), ("changed", changed),
         ])
-        self.assertEqual(result.metadata['tirx_termination'], 'turn_limit')
+        self.assertEqual(result.metadata['tirx_termination'], 'submitted')
         self.assertEqual(result.metadata['tirx_best']['source'], 'changed')
         self.assertEqual(result.reward, 1)
 
@@ -750,7 +815,7 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
                     'task_id': 'smoke', 'sha256': 'abc'}
         options = dict(max_context=5000, max_observation_tokens=1024, format_observation=qwen_observation,
                        tools=[{'type': 'function', 'function': {'name': 'run_command'}}],
-                       instruction_text='Use tools.', compaction=checkpoint, max_generated_tokens=100000)
+                       instruction_text='Use tools. ' + 'Keep the kernel correct. ' * 9, compaction=checkpoint, max_generated_tokens=100000)
         return await run_episode(SimpleNamespace(), sample, self.tokenizer, self.infer_from(actions, summaries),
                                  Environment(), evaluate, **{**options, **kwargs})
 
@@ -812,8 +877,9 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
                              max_turns=10, stop_on_correct=True)
         self.assertEqual(sample.metadata['tirx_termination'], 'first_correct')
         self.assertEqual(checkpoint.attempts, 1)
-        notice = {'phase': 'optimization', 'instruction': 'Optimize.',
-                  'first_correct_report': {'task_id': 'smoke', 'sha256': 'abc', 'latency_ms': 1.}}
+        notice = {'episode_progress': {'turns_remaining': 1, 'context_tokens_remaining': 1000},
+                  'tool_result': {'candidate': 1, 'status': 'passed', 'latency_ms': 1.,
+                                    'best': {'candidate': 1, 'latency_ms': 1.}}}
         window = len(sample.tokens) + len(qwen_observation(notice))
         result = await self.run_phase(sample, [self.command(9)], [('Optimization checkpoint.', 'stop')],
                                       checkpoint, max_turns=1, continuation_observation=notice)
@@ -833,6 +899,7 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
             ('x' * 100, 'length'))
         self.assertGreaterEqual(window, .5 * 5000)
         self.assertEqual(checkpoint.attempts, 2)
+        self.assertEqual(checkpoint.verified, {'candidate': 1, 'latency_ms': 1.})
         segments = result.metadata['tirx_closed_segments']
         self.assertEqual([(s['kind'], s.get('landed')) for s in segments],
                          [('execution', None), ('summary', False), ('execution', None), ('summary', True)])

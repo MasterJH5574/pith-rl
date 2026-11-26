@@ -18,10 +18,10 @@ TOOLS = [
      "description": "Execute a shell command in the persistent isolated /workspace environment; inspect and edit files here.",
      "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}},
     {"type": "function", "function": {"name": "evaluate",
-     "description": "Independently evaluate /workspace/kernel.py for correctness, source eligibility and GPU latency.",
+     "description": "Check /workspace/kernel.py on the CPU safety checkers and the GPU, and time it if it passes. Every evaluation is kept.",
      "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "submit",
-     "description": "Evaluate the current file. If correct and eligible, finish and freshly recheck the best immutable candidate; otherwise return failure feedback and continue within the remaining budget.",
+     "description": "End the episode. The fastest kernel that passed evaluate is graded; a kernel.py changed since its last evaluation is evaluated once first.",
      "parameters": {"type": "object", "properties": {}}}},
 ]
 

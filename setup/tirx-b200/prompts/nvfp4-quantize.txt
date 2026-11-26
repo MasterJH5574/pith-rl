@@ -16,20 +16,10 @@ The independent evaluator compares scales and codes exactly, except that a
 value within 2^-20 (relative) of a rounding midpoint may round either way, codes
 are judged against each block's own scale, +0 and -0 are equivalent, and
 subnormal inputs may be flushed to zero. Preserve X and G and write every byte
-of Q. Choose instructions freely; no speedup is required.
+of Q. Choose instructions freely.
 
-Write /workspace/kernel.py exporting nvfp4_quantize(X,G,Q) as a native Function
-or TIRx-lite Kernel, including a supported native factory result.
-Start by reading /opt/tirx-docs/EXPLORATION.md. Search the installed TIRx
-knowledge base, public kernels and PTX docs for actual APIs. There is no
-designated starter or example.
-Use focused runnable probes and edits. CPU Torch, apply_patch and the standard
-TIRx harness tools are available. Do not install packages or fake modules.
-Run Synccheck and Racecheck, inspect their findings, and repair failures.
-Use NumSim and generated PTX inspection when useful. Use evaluate for independent
-GPU correctness/timing feedback. Failed submissions are repair feedback while
-budget remains. Stop at the first correct eligible kernel; the controller
-performs a fresh recheck. One native tool call per turn.
+Write /workspace/kernel.py exporting nvfp4_quantize(X,G,Q) in one of the accepted forms described in
+/opt/tirx-docs/EXPLORATION.md. That guide also describes the knowledge base and the checking
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
 
-Budget: {max_turns} turns, {max_context} total context tokens.
-The workspace starts without a kernel or task-specific solution.
+Budget: {max_turns} turns, {max_context} context tokens.

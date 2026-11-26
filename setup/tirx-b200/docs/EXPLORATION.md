@@ -3,7 +3,7 @@
 Write `/workspace/kernel.py`, exporting the entry your task prompt names as a
 native Function or TIRx-lite Kernel. Your task prompt states the operation, its
 shapes, dtypes and layouts, and the accepted error. Preserve inputs and write
-every output element. Target sm_100a; instruction choice is unrestricted. No speedup,
+every output element. Target sm_100a; instruction choice is unrestricted. No
 originality, specific schedule or source edit is required. The workspace starts
 without a kernel; public reference kernels remain available in the knowledge base.
 
@@ -59,8 +59,7 @@ Dump writes `/workspace/kernel.cuda` and `/workspace/kernel.ptx`; inspect narrow
 sections with rg/sed. These commands have no GPU access. `evaluate` separately
 runs trusted CPU checks and, only when both are clean, the isolated kcoral GPU
 correctness/timing worker. Model-issued checks and evaluator checks are logged
-separately. Use evaluate before submit. A failed submission returns feedback
-and allows repairs while the episode budget remains. A speedup is optional.
+separately. Submit ends the episode; it does not evaluate.
 
 The authoring boundary accepts the imports `from tvm_tirx.script import tirx as T`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`, or

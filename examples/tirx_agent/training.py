@@ -7,42 +7,21 @@ from .performance_reward import VERSION, group_advantages
 
 
 class UngradedEpisode(RuntimeError):
-    """An episode without a verified grade. It stops the run unless the CPU gate alone left it
-    ungraded (exclusion_causes); generate.py then excludes it from training (excluded_episode)."""
+    """An episode without a verified grade. generate.py excludes it from training
+    (exclusion_causes, excluded_episode); only an inference abort or an evaluation rollout, which
+    have no candidates to blame, stop the run instead."""
 
 
-# The CPU-gate outcomes that leave a candidate without a verdict on its own bytes: an analysis
-# that timed out (cpu_check_timeout, wall clock or the CPU-time limit at the budget:
-# checked_evaluator.budget_kill; on the gate's first run, cpu_check_budget_exceeded, which is the
-# checker's own cost, not a verdict: performance_reward.INVALID) or that NumSim could not complete
-# (checker_unsupported, a coverage gap or a kernel beyond its simulation bound). A candidate with
-# one of these is not graded: it does not count against an episode that verified another kernel,
-# and an episode without one is excluded. Any other way the gate's checker fails on a candidate
-# (checker_failure: checker_execution, cpu_check_execution, ones not seen yet) is excluded the same
-# way; GPU-side unknown outcomes (the GPU worker killed) and judge, sandbox or inference errors
-# still stop the run.
-EXCLUDABLE_FAILURES = frozenset({'cpu_check_timeout', 'cpu_check_budget_exceeded', 'cpu_check_crashed',
-                                 'cpu_check_memory_exceeded',
-                                 'checker_unsupported',
-                                 # The judge's measurement ran past its limit (kcoral_evaluator.judge_timed_out).
-                                 'gpu_timeout'})
-
-
-def checker_failure(report):
-    """Whether the CPU gate alone left this candidate without a verdict: the checker failed on its
-    bytes, whatever the way (timeout, crash, out of memory, an execution error, an unsupported
-    construct, or one not seen yet). checked_evaluator marks every report the gate ended
-    evaluated_by 'cpu_gate'; a report without the mark counts only with a kind in
-    EXCLUDABLE_FAILURES (such as a GPU measurement that timed out). Any other GPU-side outcome is not a checker
-    failure."""
-    return report.get('evaluated_by') == 'cpu_gate' or report.get('failure_kind') in EXCLUDABLE_FAILURES
-
-
-def checker_error(report):
-    """The tail of the checker's own error message for an excluded candidate's record."""
+def failure_cause(candidate, stage=None):
+    """The record of one candidate that left its episode ungraded: its kind, stage, exit code and
+    the tail of its own error message."""
+    report = candidate['report']
     errors = [report.get('error')] + [item.get('error') for item in (report.get('cpu_checks') or {}).values()
                                       if isinstance(item, dict)]
-    return next((str(error)[-500:] for error in errors if error), None)
+    return {'candidate_id': candidate.get('id'), 'sha256': candidate.get('sha256') or report.get('sha256'),
+            'failure_kind': report.get('failure_kind'), 'stage': stage or report.get('stage'),
+            'exit_code': report.get('exit_code'),
+            'error': next((str(error)[-500:] for error in errors if error), None)}
 
 # A group trains when at most this many of its twenty siblings are excluded, and normalizes over
 # the graded ones. With more, the whole group is withheld: every sibling leaves the loss
@@ -52,16 +31,16 @@ def checker_error(report):
 # costing whole groups; revisit once exclusions are rare.
 MAX_UNGRADED_PER_GROUP = 10
 
-# A checker that fails on most candidates is broken itself (an image or harness fault), not judging
-# hard kernels: excluding them all would train on nothing without anyone noticing. A step whose
-# excluded episodes exceed this fraction counts toward the streak; this many in a row stop the run.
+# An evaluation system that fails on most candidates is broken itself (an image, harness or GPU
+# fault), not judging hard kernels: excluding them all would train on nothing without anyone
+# noticing. A step whose excluded episodes exceed this fraction counts toward the streak; this many in a row stop the run.
 MAX_EXCLUDED_FRACTION = .5
 MAX_EXCLUDED_STEPS = 2
 _excluded_streak = [0]
 
 
 class SystemicCheckerFailure(RuntimeError):
-    """Most episodes of consecutive steps were excluded for checker failures."""
+    """Most episodes of consecutive steps were excluded as ungraded."""
 
 
 def note_step_exclusions(excluded, episodes, causes=None):
@@ -73,50 +52,36 @@ def note_step_exclusions(excluded, episodes, causes=None):
               flush=True)
     if episodes and excluded / episodes > MAX_EXCLUDED_FRACTION:
         _excluded_streak[0] += 1
-        print(f'{excluded} of {episodes} episodes excluded for checker failures '
+        print(f'{excluded} of {episodes} episodes excluded as ungraded '
               f'({_excluded_streak[0]} such step(s) in a row)', flush=True)
         if _excluded_streak[0] >= MAX_EXCLUDED_STEPS:
             raise SystemicCheckerFailure(
                 f'{_excluded_streak[0]} steps in a row excluded more than {MAX_EXCLUDED_FRACTION:.0%} of '
-                'their episodes for checker failures; the checker itself is likely broken')
+                'their episodes as ungraded; the evaluation system itself is likely broken')
     else:
         _excluded_streak[0] = 0
 
 
 def exclusion_causes(sample):
-    """The candidates that left a training episode ungraded, when the CPU gate alone did (every
-    one is a checker_failure); None otherwise, and the episode stops the run.
+    """The candidates that left a training episode ungraded; None when it is not ungraded or an
+    inference abort ended it (no candidate to blame), and the episode stops the run.
 
-    An episode without a verified kernel qualifies (no_incumbent_score's 'ungraded'), and so does
-    one whose winner's recheck ended in an EXCLUDABLE_FAILURES kind (a judge timeout). An inference
-    abort sets no score; any other recheck of a verified winner that lost its verdict is a GPU-side
-    outcome, since the winner's CPU checks are cached. Neither is excluded."""
+    An episode is ungraded when it verified no kernel and a candidate reached no verdict
+    (no_incumbent_score's 'ungraded'), or when the final recheck of its verified winner reached
+    none. Whatever the cause (the CPU checker, the GPU worker, the GPU or the judge's time limit),
+    the episode is excluded from training, not graded."""
     from .performance_reward import failure_credit
 
     meta = sample.metadata
     score = meta.get('tirx_performance_score') or {}
     if meta.get('tirx_termination') == 'inference_abort' or 'reward' not in score or score['reward'] is not None:
         return None
-    report = meta.get('tirx_report') or {}
-    if score.get('failure_kind') in EXCLUDABLE_FAILURES and report.get('failure_kind') == score['failure_kind']:
-        # The final recheck of the winner reached no verdict for the same reason (a judge
-        # measurement past its limit): the winner is neither confirmed nor refuted.
-        return [{'candidate_id': (meta.get('tirx_best') or {}).get('id'), 'sha256': report.get('sha256'),
-                 'failure_kind': report['failure_kind'], 'stage': 'recheck'}]
     if score.get('failure_kind') != 'ungraded':
-        return None
-    unknown = [c for c in meta.get('tirx_candidates', []) if failure_credit(c['report']) is None]
-    if not unknown or not all(checker_failure(c['report']) for c in unknown):
-        return None
-    causes = []
-    for c in unknown:
-        cause = {'candidate_id': c.get('id'), 'sha256': c.get('sha256'),
-                 'failure_kind': c['report'].get('failure_kind')}
-        if c['report'].get('evaluated_by') == 'cpu_gate':
-            cause.update(stage=c['report'].get('stage'), exit_code=c['report'].get('exit_code'),
-                         error=checker_error(c['report']))
-        causes.append(cause)
-    return causes
+        # The final recheck of the winner reached no verdict: it is neither confirmed nor refuted.
+        best = meta.get('tirx_best') or {}
+        return [failure_cause({'id': best.get('id'), 'sha256': best.get('sha256'),
+                               'report': meta.get('tirx_report') or {}}, stage='recheck')]
+    return [failure_cause(c) for c in meta.get('tirx_candidates', []) if failure_credit(c['report']) is None] or None
 
 
 def excluded_episode(sample, reason, causes):
@@ -131,7 +96,7 @@ def excluded_episode(sample, reason, causes):
     if episode_id is None or sample.group_index is None:
         raise ValueError('Training requires explicit episode and sibling-group identities')
     if not causes:
-        raise ValueError('An excluded episode needs the CPU-gate outcomes that left it ungraded')
+        raise ValueError('An excluded episode needs the candidates that left it ungraded')
     record = {'reason': reason,
               'failure_kind': (sample.metadata.get('tirx_performance_score') or {}).get('failure_kind'),
               'failure_kinds': sorted({str(c['failure_kind']) for c in causes}), 'candidates': causes}

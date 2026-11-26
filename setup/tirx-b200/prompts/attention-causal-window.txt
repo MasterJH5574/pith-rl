@@ -5,20 +5,10 @@ Scores are dot(Q[i],K[j])/8; normalize them with a numerically stable softmax
 across the allowed j, and compute O[i] as the weighted sum of V[j].
 Accumulate in FP32 and cast the output to BF16. Preserve all inputs and write
 all outputs. The independent evaluator checks atol=rtol=0.01 against a
-BF16-rounded reference. Choose instructions freely; no speedup is required.
+BF16-rounded reference. Choose instructions freely.
 
-Write /workspace/kernel.py exporting attention(Q,K,V,O) as a native Function
-or TIRx-lite Kernel, including a supported native factory result.
-Start by reading /opt/tirx-docs/EXPLORATION.md. Search the installed TIRx
-knowledge base, public kernels and PTX docs for actual APIs. There is no
-designated starter or example.
-Use focused runnable probes and edits. CPU Torch, apply_patch and the standard
-TIRx harness tools are available. Do not install packages or fake modules.
-Run Synccheck and Racecheck, inspect their findings, and repair failures.
-Use NumSim and generated PTX inspection when useful. Use evaluate for independent
-GPU correctness/timing feedback. Failed submissions are repair feedback while
-budget remains. Stop at the first correct eligible kernel; the controller
-performs a fresh recheck. One native tool call per turn.
+Write /workspace/kernel.py exporting attention(Q,K,V,O) in one of the accepted forms described in
+/opt/tirx-docs/EXPLORATION.md. That guide also describes the knowledge base and the checking
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
 
-Budget: {max_turns} turns, {max_context} total context tokens.
-The workspace starts without a kernel or task-specific solution.
+Budget: {max_turns} turns, {max_context} context tokens.

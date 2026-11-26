@@ -250,7 +250,7 @@ def test_metrics_hook(monkeypatch):
 
 # A real two-phase episode (core.run_episode) with compaction: acquisition compacts at its third
 # exchange, then evaluates its first correct kernel; the optimization phase improves twice (one
-# change below the 5% threshold) and submits.
+# change below the 5% threshold) and submits; the submitted kernel is evaluated once at the end.
 @pytest.mark.parametrize('mode', ['two_phase', 'stairs'])
 @pytest.mark.parametrize('accept_summary,trigger', [(True, .15), (False, .15), (True, .01), (False, .01)])
 def test_real_episode_segments_are_token_exact(mode, accept_summary, trigger):
@@ -298,10 +298,11 @@ def test_real_episode_segments_are_token_exact(mode, accept_summary, trigger):
         def format_observation(observation):
             return '<|im_start|>user\n' + json.dumps(observation) + '<|im_end|>\n<|im_start|>assistant\n'
         options = dict(instruction_text='Use tools.', max_context=20000, max_observation_tokens=2000,
-                       max_generated_tokens=5000, compaction=cp, format_observation=format_observation)
+                       max_generated_tokens=5000, compaction=cp, format_observation=format_observation,
+                       evaluate_final_candidate=True)
         await run_episode(SimpleNamespace(), s, tok, infer, env, evaluate, stop_on_correct=True, **options)
         await run_episode(SimpleNamespace(), s, tok, infer, env, evaluate,
-            continuation_observation={'instruction': 'Optimize', 'first_correct_report': {'correct': True}}, **options)
+            continuation_observation={'tool_result': {'status': 'passed'}}, **options)
         assert s.metadata['tirx_termination'] == 'submitted'
         return s, sampled, checks
 

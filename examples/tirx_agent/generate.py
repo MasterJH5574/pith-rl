@@ -2,8 +2,8 @@
 
 The framework owns scheduling, synchronization and training. An infrastructure
 interruption retains evidence and raises; it does not replace a sibling. An
-episode the CPU gate alone left ungraded (training.exclusion_causes) is excluded
-from training instead, and the run goes on.
+ungraded episode (training.exclusion_causes) is excluded from training instead,
+and the run goes on.
 """
 import asyncio
 import json
@@ -12,12 +12,11 @@ from pathlib import Path
 import time
 
 from .compaction import Checkpoint
-from .core import model_report, run_episode
+from .core import run_episode, tool_result
 from .credit import resolve as resolve_credit
 from .environment import make_environment, sandbox_runtime
 from .task_registry import command_timeout, get_task, require_runnable, task_ids, task_prompt
 from .training import UngradedEpisode, excluded_episode, exclusion_causes, export_episode
-from .workflow import OBJECTIVE, PHASE_NOTICE
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 # The RL dataset identities: each active registry task's default (timed) shape.
@@ -60,10 +59,9 @@ def policy_versions(meta, allow_crossing=False):
 
 
 def exclude_ungraded(sample, error, directory, evaluation=False):
-    """The training placeholder for an episode the CPU gate alone left ungraded, with excluded.json
-    in its trace; None when the UngradedEpisode must stop the run instead: an evaluation rollout, an
-    inference abort, or any unknown outcome other than the CPU gate's (training.exclusion_causes).
-    Infrastructure errors (EvaluationInfrastructureError, SandboxInfrastructureError) are not
+    """The training placeholder for an ungraded episode, with excluded.json in its trace; None when
+    the UngradedEpisode must stop the run instead: an evaluation rollout or an inference abort
+    (training.exclusion_causes). Infrastructure errors (EvaluationInfrastructureError, SandboxInfrastructureError) are not
     UngradedEpisode and never reach here. The excluded episode is not trained on and not resampled;
     post_process_rewards withholds its group if too many siblings end the same way."""
     causes = None if evaluation else exclusion_causes(sample)
@@ -89,21 +87,19 @@ def optimization_follows(metadata):
     return False
 
 
-def optimization_notice(report, context_left, length):
-    """The observation that starts the optimization phase. Its budget is the context left in the
-    window after the notice itself (`length(notice)` tokens): that, not the phase's generated-token
-    allowance, is what ends an episode."""
-    budget = {'context_tokens_remaining': context_left,
-              'meaning': 'Tokens left in the context window after this notice, shared by reasoning, '
-                         'tool calls and tool output; the episode ends when it reaches 0. Summarizing '
-                         'earlier conversation may free some. episode_progress reports it after every tool call.'}
-    notice = {'phase':'optimization', 'instruction':OBJECTIVE, 'first_correct_report':report, 'budget':budget}
+def continuation_observation(result, turns, context_left, length):
+    """The observation that continues the episode after its first passing evaluate: exactly what
+    that evaluate returns (its tool_result) with the usual episode_progress, so the model sees one
+    seamless episode. turns is the second segment's turn budget; the context left is counted after
+    the observation itself (`length(observation)` tokens), as core.run_episode counts it."""
+    progress = {'turns_remaining': turns, 'context_tokens_remaining': context_left}
+    observation = {'episode_progress': progress, 'tool_result': result}
     for _ in range(3):
-        left = max(0, context_left - length(notice))
-        if left == budget['context_tokens_remaining']:
+        left = max(0, context_left - length(observation))
+        if left == progress['context_tokens_remaining']:
             break
-        budget['context_tokens_remaining'] = left
-    return notice
+        progress['context_tokens_remaining'] = left
+    return observation
 
 
 async def generate(args, sample, sampling_params, evaluation=False):
@@ -136,7 +132,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     task = sample.metadata['task']
     if sample.metadata['task_id'] != require_runnable(task).task_id:
         raise ValueError('Dataset task and evaluator identity disagree')
-    expected_prompt = task_prompt(task, None, config['acquisition_turns'], context) + PHASE_NOTICE
+    expected_prompt = task_prompt(task, None, config['acquisition_turns'], context)
     if sample.prompt != expected_prompt:
         raise ValueError('Dataset prompt differs from the pinned kernel task')
     identity = sample.rollout_id if sample.rollout_id is not None else sample.index
@@ -220,7 +216,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
         instruction_text=instructions, compaction=checkpoint,
         low_context_tokens=config['low_context_tokens'],
         max_turn_tokens=config['turn_generation_tokens'], turn_closer=assistant_turn_end(tokenizer, True),
-        concise_reports=True, max_output_lines=config['observation_lines'], deadline=deadline)
+        max_output_lines=config['observation_lines'], deadline=deadline)
     try:
         async with make_environment(image, task=task, runtime=execution_runtime,
                                      log_dir=directory / 'commands', memory='16g',
@@ -237,13 +233,14 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 raise UngradedEpisode(f'Acquisition needs evaluator adjudication: {reason}; trace: {directory}')
             if optimization_follows(sample.metadata):
                 await env.snapshot(directory / 'workspace-first.tar')
-                report = model_report(sample.metadata['tirx_report'])
-                initial = optimization_notice(report, context - len(sample.tokens),
-                    lambda notice: len(tokenizer.encode(phase_options['format_observation'](notice),
-                                                        add_special_tokens=False)))
+                best = sample.metadata['tirx_best']
+                initial = continuation_observation(tool_result(best['report'], best['id'], best),
+                    config['optimization_turns'], context - len(sample.tokens),
+                    lambda observation: len(tokenizer.encode(phase_options['format_observation'](observation),
+                                                             add_special_tokens=False)))
                 observation_ids = tokenizer.encode(phase_options['format_observation'](initial), add_special_tokens=False)
                 if len(observation_ids) > 4096:
-                    raise ValueError('Optimization notice exceeds the fixed observation cap')
+                    raise ValueError('Continuation observation exceeds the fixed observation cap')
                 if len(sample.tokens) + len(observation_ids) >= context:
                     # Context exhaustion is a policy budget outcome, not a lost grade.
                     # The acquisition finalizer already rechecked the incumbent.

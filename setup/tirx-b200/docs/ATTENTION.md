@@ -5,7 +5,7 @@ Function or TIRx-lite Kernel, including supported native factory construction.
 Each buffer is contiguous BF16 [128,64], or a flat [8192] view. Accumulate in
 FP32; row i attends only to max(0,i-16) <= j <= i. Scale QK scores by 1/8,
 apply a stable softmax over the allowed positions, and take the weighted V sum.
-Preserve inputs and overwrite all outputs. No instruction family, speedup or
+Preserve inputs and overwrite all outputs. No instruction family or
 originality is required. There is no starter or designated example.
 
 ## Knowledge base
@@ -60,8 +60,7 @@ Dump writes `/workspace/kernel.cuda` and `/workspace/kernel.ptx`; inspect narrow
 sections with rg/sed. These commands have no GPU access. `evaluate` separately
 runs trusted CPU checks and, only when both are clean, the isolated kcoral GPU
 correctness/timing worker. Model-issued checks and evaluator checks are logged
-separately. Use evaluate before submit. A failed submission returns feedback
-and allows repairs while the episode budget remains. A speedup is optional.
+separately. Submit ends the episode; it does not evaluate.
 
 The authoring boundary accepts the imports `from tvm_tirx.script import tirx as T`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`, or

@@ -16,6 +16,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -58,6 +59,44 @@ JUDGE_DISCONNECTED = 'kcoral connection lost before a response; retry'
 # Conditions where the judge returned no result, so resubmitting the identical request is
 # safe: no verdict or timing was observed, so a retry cannot pick a better outcome.
 RETRYABLE_JUDGE_ERRORS = frozenset({JUDGE_BUSY, JUDGE_DISCONNECTED})
+
+
+# An exception while the worker runs the candidate (failure_kind 'execution') is classified by its
+# text. CUDA errors that a kernel causes by how it runs are its failure (gpu_execution_error).
+KERNEL_CUDA_ERRORS = (
+    'cudaErrorIllegalAddress', 'illegal memory access', 'cudaErrorMisalignedAddress', 'misaligned address',
+    'cudaErrorLaunchFailure', 'unspecified launch failure', 'cudaErrorInvalidConfiguration',
+    'invalid configuration argument', 'cudaErrorLaunchOutOfResources', 'too many resources requested',
+    'cudaErrorIllegalInstruction', 'illegal instruction', 'cudaErrorHardwareStackError', 'hardware stack error',
+    'cudaErrorInvalidPc', 'invalid program counter', 'cudaErrorAssert', 'device-side assert',
+    'cudaErrorLaunchTimeout', 'launch timed out', 'cudaErrorInvalidAddressSpace')
+# Failures of the GPU or its driver, which no kernel causes, leave it ungraded (gpu_environment_error).
+# The worker allocates every buffer itself, so running out of device memory is the environment too.
+ENVIRONMENT_CUDA_ERRORS = (
+    'cudaErrorECCUncorrectable', 'uncorrectable ECC error', 'cudaErrorDevicesUnavailable', 'busy or unavailable',
+    'cudaErrorNoDevice', 'no CUDA-capable device', 'cudaErrorInsufficientDriver', 'driver version is insufficient',
+    'cudaErrorSystemDriverMismatch', 'cudaErrorSystemNotReady', 'system not yet initialized',
+    'cudaErrorMemoryAllocation', 'out of memory', 'cudaErrorDeviceUninitialized', 'fallen off the bus')
+# Other CUDA errors are run once more (execution_verdict); an error that names no CUDA error came
+# from the evaluator's own code and leaves the candidate ungraded (gpu_evaluator_error).
+
+
+def execution_kind(error):
+    """The failure_kind of an exception raised while running the candidate on the GPU, or None when
+    only a second run can tell (another CUDA error)."""
+    text = str(error or '')
+    if any(name in text for name in ENVIRONMENT_CUDA_ERRORS):
+        return 'gpu_environment_error'
+    if any(name in text for name in KERNEL_CUDA_ERRORS):
+        return 'gpu_execution_error'
+    return None if re.search(r'cuda', text, re.IGNORECASE) else 'gpu_evaluator_error'
+
+
+def same_error(first, second):
+    """Whether two error texts are the same error, ignoring addresses and other numbers."""
+    def normal(text):
+        return re.sub(r'0x[0-9a-fA-F]+|\d+', '#', str(text or '')).strip()
+    return normal(first) == normal(second)
 
 
 WORKER_KILLED = {'gpu_worker_cpu_limit', 'gpu_worker_killed'}
@@ -328,6 +367,25 @@ class KcoralEvaluator:
                           'service_request_id': report.get('service_request_id')})
         if kills:
             report['worker_kill_retries'] = kills
+        if report.get('failure_kind') == 'execution':
+            report = await self._execution_verdict(report, source, stem, large_compile)
+        return report
+
+    async def _execution_verdict(self, report, source, stem, large_compile):
+        """Classify an exception raised while running the candidate (execution_kind). An error only
+        a second run can attribute is run once more: the same error again is the kernel's; anything
+        else (another outcome, or a pass) leaves it ungraded, so neither a GPU fault nor a kernel
+        that fails only sometimes is graded on one run."""
+        kind = execution_kind(report.get('error'))
+        if kind is None:
+            again = await self._evaluate_once(source, stem.with_name(f'{stem.name}-rerun'), large_compile)
+            same = again.get('failure_kind') == 'execution' and same_error(report.get('error'), again.get('error'))
+            kind = 'gpu_execution_error' if same else 'gpu_execution_unconfirmed'
+            report['execution_rerun'] = {'failure_kind': again.get('failure_kind'),
+                                         'error': str(again.get('error') or '')[-500:],
+                                         'service_request_id': again.get('service_request_id')}
+        report.update(failure_kind=kind, stage='gpu_execution')
+        stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         return report
 
     async def _build(self, files, stem, large_compile):
@@ -367,9 +425,7 @@ class KcoralEvaluator:
                 # Direct reclaim during other tenants' memory spikes is charged as
                 # system time; such kills are host pressure, not candidate work.
                 'host_pressure_suspected': bool(cpu) and cpu.get('system', 0) > cpu.get('user', 0),
-                'error': 'The isolated evaluation worker exhausted its CPU allowance before reporting a numerical verdict.',
-                'next_step': 'This is a limit of the evaluation worker, not an error found in the kernel; '
-                             'no numerical verdict was reached and the candidate was not graded.'}
+                'error': 'The isolated evaluation worker exhausted its CPU allowance before reporting a numerical verdict.'}
 
     async def _evaluate_once(self, source, stem, large_compile=False):
         files={**self.files,'kernel.py':source}
@@ -436,16 +492,14 @@ class KcoralEvaluator:
             if not judge_timed_out(result.error):
                 raise EvaluationInfrastructureError(str(result.error))
             # No retry: a kernel that hangs would hold a shared judge slot for the whole limit again.
-            # Ungraded (training.EXCLUDABLE_FAILURES): no numerical verdict was reached.
+            # Ungraded (performance_reward.failure_credit): no numerical verdict was reached.
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'gpu_timeout', 'stage': 'gpu_execution',
                       'sha256': hashlib.sha256(source.encode()).hexdigest(), 'task_id': self.task_id,
                       'reference_sha256': self.hashes[self.reference_name],
                       'service_request_id': result.request_id, 'service_instance_id': health['instance_id'],
                       'error': 'The GPU evaluation did not finish within its time limit; no numerical verdict '
-                               'was reached.',
-                      'next_step': 'No numerical verdict was reached. A stall of the evaluation service can '
-                                   'cause this as well as the kernel; the candidate was not graded.'}
+                               'was reached.'}
             stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
             return report
         envelope=result.results['evaluation']
@@ -462,18 +516,17 @@ class KcoralEvaluator:
         if envelope['exit_code'] in KILLED_EXIT_CODES:
             report = self._killed(source, envelope['exit_code'], cpu, envelope.get('worker_step'))
         elif envelope['exit_code']:
-            # CUDA can abort the fresh worker before it serializes its report.
-            # These specific memory faults are actionable candidate feedback;
-            # unknown worker failures remain infrastructure errors.
-            if not any(error in envelope['stderr'] for error in
-                       ('cudaErrorMisalignedAddress', 'cudaErrorIllegalAddress')):
+            # CUDA can abort the fresh worker before it serializes its report. A CUDA error the
+            # kernel causes is its failure, a GPU or driver failure leaves it ungraded
+            # (execution_kind); any other worker failure remains an infrastructure error.
+            kind = execution_kind(envelope['stderr'])
+            if kind not in ('gpu_execution_error', 'gpu_environment_error'):
                 raise EvaluationInfrastructureError(f"Isolated worker exit {envelope['exit_code']}: {envelope['stderr'][-4000:]}")
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
-                      'failure_kind': 'gpu_runtime_error', 'stage': 'gpu_execution',
-                      'sha256': expected_hashes['kernel.py'], 'task_id': self.task_id,
+                      'failure_kind': 'gpu_runtime_error' if kind == 'gpu_execution_error' else kind,
+                      'stage': 'gpu_execution', 'sha256': expected_hashes['kernel.py'], 'task_id': self.task_id,
                       'reference_sha256': self.hashes[self.reference_name],
-                      'error': envelope['stderr'][-4000:], 'exit_code': envelope['exit_code'],
-                      'next_step': 'Inspect pointer bounds and alignment of emitted memory instructions, including vectorized accesses and shared-memory row strides. CPU logical-access checks do not establish hardware vector alignment.'}
+                      'error': envelope['stderr'][-4000:], 'exit_code': envelope['exit_code']}
         else:
             report=json.loads(envelope['stdout'])
         report = self._check_identity(report, source)

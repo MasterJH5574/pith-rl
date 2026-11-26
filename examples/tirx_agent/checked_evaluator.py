@@ -143,7 +143,7 @@ class CheckedEvaluator:
     async def __call__(self, source, metadata):
         """The candidate's report. One the CPU gate ended (the GPU was never reached) says so in
         evaluated_by 'cpu_gate': without a verdict, that is the checker failing on these bytes, which
-        training excludes whatever its kind (training.checker_failure). Infrastructure faults raise
+        training excludes whatever its kind (training.exclusion_causes). Infrastructure faults raise
         instead (SandboxInfrastructureError, EvaluationInfrastructureError)."""
         report = await self._check(source, metadata)
         report.setdefault('evaluated_by', 'cpu_gate')
@@ -170,17 +170,15 @@ class CheckedEvaluator:
         if result.returncode == 124:
             # The bytes exceed the published CPU analysis budget. That is the checker's cost on
             # this program, not a verdict on the kernel, so the candidate is not graded
-            # (performance_reward.INVALID leaves cpu_check_budget_exceeded out). The feedback states
-            # what happened and gives no design advice: what costs the analysis time is for the
-            # model to find out. The first timeout is final: contention no longer explains one, and a second run at the full
-            # budget would hold the episode for that budget again.
+            # (performance_reward.INVALID leaves cpu_check_budget_exceeded out). The first timeout is
+            # final: contention no longer explains one, and a second run at the full budget would
+            # hold the episode for that budget again.
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'cpu_check_budget_exceeded', 'stage': 'cpu_analysis',
-                      'exit_code': 124, 'sha256': source_hash,
+                      'exit_code': 124, 'sha256': source_hash, 'budget_seconds': self.cpu_gate_seconds,
                       'cpu_check_timeouts': [{'attempt': stem.name, 'exit_code': 124, **_killed(result)}],
                       'error': f'CPU safety analysis exceeded its {self.cpu_gate_seconds} s budget '
-                               'on these exact bytes; GPU numerical evaluation was not run.',
-                      'next_step': 'This is a limit of the CPU safety checker, not an error found in the kernel; the candidate was not graded.'}
+                               'on these exact bytes; GPU numerical evaluation was not run.'}
             self.cpu_overruns[source_hash] = copy.deepcopy(report), stem.name
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
@@ -195,8 +193,7 @@ class CheckedEvaluator:
                           'failure_kind': 'cpu_check_memory_exceeded', 'stage': 'cpu_analysis',
                           'exit_code': result.returncode, 'sha256': source_hash,
                           'error': 'CPU safety analysis ran out of its memory twice on these exact bytes; '
-                                   'GPU numerical evaluation was not run.',
-                          'next_step': 'This is a limit of the CPU safety checker, not an error found in the kernel; the candidate was not graded.'}
+                                   'GPU numerical evaluation was not run.'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
                 return report
         if first := _checker_crash(result):
@@ -213,8 +210,7 @@ class CheckedEvaluator:
                           'failure_kind': 'cpu_check_crashed', 'stage': 'cpu_analysis',
                           'exit_codes': [first, second], 'sha256': source_hash,
                           'error': 'The CPU safety checker crashed twice on these exact bytes '
-                                   f'({first}, then {second}); GPU numerical evaluation was not run.',
-                          'next_step': 'This is a limit of the CPU safety checker, not an error found in the kernel; the candidate was not graded.'}
+                                   f'({first}, then {second}); GPU numerical evaluation was not run.'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
                 return report
         if result.returncode in (125, 126, 127):
@@ -222,11 +218,8 @@ class CheckedEvaluator:
                 f'CPU evaluation sandbox could not start (exit {result.returncode}): {result.stderr[-2500:]}')
         if result.returncode:
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
-                      'failure_kind': 'cpu_check_timeout' if result.returncode == 124 else 'cpu_check_execution',
-                      'exit_code': result.returncode, 'error': result.stderr[-2500:],
-                      'next_step': 'The CPU safety checker stopped before finishing. This is a limit of the '
-                                   'CPU safety checker, not an error found in the kernel; the candidate was '
-                                   'not graded.'}
+                      'failure_kind': 'cpu_check_execution', 'exit_code': result.returncode,
+                      'error': result.stderr[-2500:]}
         else:
             checks = json.loads(result.stdout)
             if any(checks[name].get('source_sha256') != source_hash or checks[name].get('tool') != name
@@ -248,12 +241,7 @@ class CheckedEvaluator:
                 report = {'correct': False, 'eligible': False,
                           'numerically_correct': None,
                           'failure_kind': failed.get('failure_kind') or 'cpu_checks',
-                          'stage': failed.get('stage', failed['tool']),
-                          'next_step': ('The checker\'s own analysis engine failed on this candidate (see its '
-                                        'error). This is a limit of the CPU safety checker, not an error found in the kernel; the candidate was not graded.'
-                                        if failed.get('failure_kind') == 'checker_execution' else
-                                        failed.get('next_step', 'Inspect CPU findings; GPU evaluation was not run.')),
-                          'cpu_checks': checks}
+                          'stage': failed.get('stage', failed['tool']), 'cpu_checks': checks}
         report['sha256'] = source_hash
         stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         return report
