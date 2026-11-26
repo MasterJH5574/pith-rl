@@ -91,7 +91,7 @@ class OracleContract:
         self.assertIn(f'exporting {self.oracle.ENTRY}({",".join(self.task.parameters)})', prompt)
         for _, buffer_shape, _, _ in self.oracle.BUFFERS:
             self.assertIn('[' + ','.join(map(str, buffer_shape)) + ']', prompt)
-        self.assertIn('Budget: 112 turns, 32768 context tokens.', prompt)
+        self.assertIn('Budget: 48 turns, 32768 context tokens.', prompt)
 
     def test_trusted_files_and_entry_are_complete(self):
         task_id, entry, reference, files = task_registry.trusted_files(self.TASK)
