@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import traceback
 from harness_check import bound_result, check
 
 # Output is bounded by construction (harness_check.bound_result): the worker captures at most
@@ -67,11 +68,39 @@ def preflight(path):
     return checks
 
 
-def main(path=Path('/workspace/kernel.py'), stdin=sys.stdin, stdout=sys.stdout):
+def main(path=Path('/workspace/kernel.py'), stdin=sys.stdin, stdout=None):
+    """Write the bounded JSON result, and only it, to stdout (default: the process's fd 1).
+
+    While the checks run, fd 1 joins fd 2 in stderr_tail's sink: anything the candidate's Python,
+    native code or a child process prints is kept only as part of the bounded stderr tail, so it can
+    neither overflow the worker's stdout capture nor corrupt the JSON. An exception that escapes the
+    checks is printed there too, within the tail, and the gate exits 1 as an uncaught one would."""
     path.write_text(stdin.read())
-    with stderr_tail():
-        checks = preflight(path)
-    print(json.dumps(bounded(checks), separators=(',', ':'), default=str), file=stdout)
+    sys.stdout.flush()
+    result = os.dup(1)
+    failed = False
+    try:
+        with stderr_tail():
+            os.dup2(2, 1)
+            try:
+                text = json.dumps(bounded(preflight(path)), separators=(',', ':'), default=str)
+            except BaseException:
+                failed = True
+                traceback.print_exc()
+            finally:
+                sys.stdout.flush()
+                sys.stderr.flush()
+                os.dup2(result, 1)
+        if failed:
+            raise SystemExit(1)
+        if stdout is None:
+            data = (text + '\n').encode()
+            while data:
+                data = data[os.write(result, data):]
+        else:
+            print(text, file=stdout)
+    finally:
+        os.close(result)
 
 
 if __name__ == '__main__':
