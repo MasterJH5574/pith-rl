@@ -1,4 +1,5 @@
 """Infrastructure failures must not consume further model turns or become rewards."""
+import asyncio
 import json
 import tempfile
 import unittest
@@ -225,3 +226,145 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(infer.await_count,1)
         judge.assert_not_called()
         self.assertEqual(len(sample.metadata['tirx_events']),1)
+
+
+class FakeSandbox:
+    """A sandbox that fails to start with `start_error`, writing srun's stderr as the real one's
+    exit does, or starts and fails its run with `run_error`."""
+
+    def __init__(self, log_dir, start_error=None, run_error=None, stderr='', node='node-a'):
+        self.log_dir, self.start_error, self.run_error = Path(log_dir), start_error, run_error
+        self.stderr, self.node, self.exited = stderr, node, False
+
+    async def __aenter__(self):
+        if self.start_error:
+            await self.__aexit__(None, None, None)
+            raise self.start_error
+        return self
+
+    async def __aexit__(self, *_):
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        (self.log_dir / 'worker.stderr').write_text(self.stderr)
+        self.exited = True
+
+    async def run(self, command):
+        if self.run_error:
+            raise self.run_error
+        return response(output=command)
+
+
+def readiness_timeout():
+    """What EnrootEnvironment raises when its worker never reports ready."""
+    try:
+        try:
+            raise asyncio.TimeoutError()
+        except asyncio.TimeoutError as error:
+            raise SandboxInfrastructureError('Enroot worker RPC failed') from error
+    except SandboxInfrastructureError as error:
+        return error
+
+
+PENDING = ('srun: Cancelled pending job step with signal 15\n'
+           'srun: error: Unable to create step for job 1: Job/step already completing or completed\n')
+
+
+class SandboxFailureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_sandbox_that_fails_to_start_is_retried_once_fresh(self):
+        from .environment import SandboxTracker, open_sandbox
+        with tempfile.TemporaryDirectory() as d:
+            logs = Path(d, 'episode', 'commands')
+            made = [FakeSandbox(logs, start_error=readiness_timeout(), stderr=PENDING), FakeSandbox(logs)]
+            tracker = SandboxTracker()
+            async with open_sandbox(lambda: made.pop(0), logs, tracker, retries=1) as env:
+                self.assertEqual((await env.run('echo'))['output'], 'echo')
+                self.assertEqual(tracker.call, 'run')
+            self.assertTrue(tracker.entered and tracker.env.exited and not made)
+            [attempt] = tracker.attempts
+            self.assertTrue(attempt['step_pending'] and attempt['timed_out'] and not attempt['started'])
+            self.assertEqual(attempt['call'], 'start')
+            self.assertIn('never started on node-a', attempt['summary'])
+            # The failed attempt's evidence stays beside the live sandbox's logs.
+            self.assertIn('Cancelled pending', Path(d, 'episode', 'commands-failed1', 'worker.stderr').read_text())
+            self.assertEqual(Path(attempt['worker_stderr']).parent.name, 'commands-failed1')
+
+    async def test_without_retries_a_start_failure_raises_at_once(self):
+        from .environment import SandboxTracker, open_sandbox
+        with tempfile.TemporaryDirectory() as d:
+            logs = Path(d, 'commands')
+            made = [FakeSandbox(logs, start_error=readiness_timeout(), stderr=PENDING), FakeSandbox(logs)]
+            tracker = SandboxTracker()
+            with self.assertRaises(SandboxInfrastructureError) as caught:
+                async with open_sandbox(lambda: made.pop(0), logs, tracker):
+                    self.fail('never entered')
+            self.assertEqual(len(made), 1)
+            evidence = tracker.evidence(caught.exception, logs)
+            self.assertTrue(evidence['step_pending'])
+            self.assertEqual(evidence['error_chain'][0], 'SandboxInfrastructureError: Enroot worker RPC failed')
+            self.assertTrue(evidence['error_chain'][1].startswith('TimeoutError'))
+
+    async def test_a_worker_that_exits_at_start_is_not_a_pending_step(self):
+        from .environment import SandboxTracker, open_sandbox
+        with tempfile.TemporaryDirectory() as d:
+            logs = Path(d, 'commands')
+            error = SandboxInfrastructureError('Enroot worker exited: enroot-mount failed')
+            made = [FakeSandbox(logs, start_error=error, stderr='enroot-mount failed\n') for _ in range(2)]
+            tracker = SandboxTracker()
+            with self.assertRaises(SandboxInfrastructureError) as caught:
+                async with open_sandbox(lambda: made.pop(0), logs, tracker, retries=1):
+                    pass
+            evidence = tracker.evidence(caught.exception, logs)
+            self.assertFalse(evidence['step_pending'] or evidence['timed_out'])
+            self.assertEqual(len(tracker.attempts), 1)
+            self.assertIn('did not start on node-a', evidence['summary'])
+
+    async def test_a_failure_inside_a_started_sandbox_names_its_call(self):
+        from .environment import SandboxTracker, open_sandbox
+        with tempfile.TemporaryDirectory() as d:
+            logs = Path(d, 'commands')
+            sandbox = FakeSandbox(logs, run_error=SandboxInfrastructureError('Enroot worker disconnected'))
+            tracker = SandboxTracker()
+            with self.assertRaises(SandboxInfrastructureError) as caught:
+                async with open_sandbox(lambda: sandbox, logs, tracker, retries=1) as env:
+                    await env.run('make')
+            self.assertTrue(sandbox.exited)
+            evidence = tracker.evidence(caught.exception, logs)
+            self.assertEqual((evidence['call'], evidence['node'], evidence['started']), ('run', 'node-a', True))
+            self.assertFalse(evidence['step_pending'])
+
+    async def test_a_pending_evaluation_sandbox_is_read_from_its_own_log(self):
+        from .environment import SandboxTracker, open_sandbox
+        with tempfile.TemporaryDirectory() as d:
+            logs, evaluations = Path(d, 'commands'), Path(d, 'evaluations')
+            gate = evaluations / 'preflight-001.sandbox'
+            gate.mkdir(parents=True)
+            (gate / 'worker.stderr').write_text(PENDING)
+            tracker = SandboxTracker()
+            async with open_sandbox(lambda: FakeSandbox(logs), logs, tracker):
+                tracker.call = 'evaluate'
+            evidence = tracker.evidence(readiness_timeout(), logs, side_root=evaluations)
+            self.assertTrue(evidence['step_pending'] and evidence['started'])
+            self.assertEqual(evidence['call'], 'evaluate')
+            self.assertIn('for evaluate never started', evidence['summary'])
+
+    async def test_candidate_driven_failures_are_not_retried(self):
+        from .environment import SandboxTracker, open_sandbox, candidate_driven
+        error = SandboxInfrastructureError('Workspace snapshot failed or exceeded 64 MiB')
+        self.assertTrue(candidate_driven(error))
+        self.assertFalse(candidate_driven(SandboxInfrastructureError('Enroot worker RPC failed')))
+        with tempfile.TemporaryDirectory() as d:
+            logs = Path(d, 'commands')
+            made = [FakeSandbox(logs, start_error=error), FakeSandbox(logs)]
+            with self.assertRaises(SandboxInfrastructureError):
+                async with open_sandbox(lambda: made.pop(0), logs, SandboxTracker(), retries=1):
+                    pass
+            self.assertEqual(len(made), 1)
+
+    def test_sandbox_failure_policy_defaults_to_fail_closed(self):
+        from .generate import sandbox_failure_cause, sandbox_failure_policy
+        self.assertEqual(sandbox_failure_policy({}), (0, False))
+        self.assertEqual(sandbox_failure_policy({'sandbox_failure': 'raise'}), (0, False))
+        self.assertEqual(sandbox_failure_policy({'sandbox_failure': 'exclude'}), (1, True))
+        with self.assertRaises(ValueError):
+            sandbox_failure_policy({'sandbox_failure': 'retry'})
+        cause = sandbox_failure_cause({'call': 'start', 'summary': 'Sandbox step never started on n'})
+        self.assertEqual((cause['failure_kind'], cause['stage']), ('sandbox_infrastructure', 'start'))

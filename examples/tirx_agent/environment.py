@@ -2,12 +2,14 @@
 
 import uuid
 import asyncio
+import contextlib
 import json
 import os
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from .core import bounded_process
@@ -15,6 +17,133 @@ from .core import bounded_process
 
 class SandboxInfrastructureError(RuntimeError):
     """The sandbox is unavailable, so the episode cannot safely continue."""
+
+
+# A sandbox failure whose cause the episode's own candidate or workspace can produce; an episode
+# never escapes its grade through one, so these stop the run whatever "sandbox_failure" says.
+CANDIDATE_DRIVEN_FAILURES = ('CPU checker output exceeded the capture limit',
+                             'Workspace snapshot failed or exceeded 64 MiB')
+# What srun writes when the sandbox's step never left the allocation's queue (no free CPUs or
+# memory for it), and what it writes when that pending step is cancelled.
+STEP_PENDING_MARKERS = ('Cancelled pending job step', 'step creation temporarily disabled',
+                        'Requested nodes are busy')
+# The sandbox methods whose failures name the call that failed.
+SANDBOX_CALLS = ('run', 'artifact', 'snapshot', 'request', 'judge_prepare')
+
+
+def candidate_driven(error):
+    return str(error).startswith(CANDIDATE_DRIVEN_FAILURES)
+
+
+def error_chain(error):
+    """Each exception behind `error`, outermost first: its type and message."""
+    chain, seen = [], set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        chain.append(f'{type(error).__name__}: {error}'[:1000])
+        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+    return chain
+
+
+class SandboxTracker:
+    """An episode's sandbox and the last call made to it, kept for the failure record.
+
+    open_sandbox fills it; wrap() returns the sandbox with each SANDBOX_CALLS method noting its
+    name in `call` before it runs. The caller sets `call` itself for work done in other sandboxes
+    (an evaluation's CPU gate or judge build)."""
+
+    def __init__(self):
+        self.env, self.call, self.entered, self.attempts = None, None, False, []
+
+    def wrap(self, env):
+        tracker = self
+
+        class Tracked:
+            def __getattr__(self, name):
+                attribute = getattr(env, name)
+                if name not in SANDBOX_CALLS or not callable(attribute):
+                    return attribute
+
+                async def call(*args, **kwargs):
+                    tracker.call = name
+                    return await attribute(*args, **kwargs)
+                return call
+        return Tracked()
+
+    def evidence(self, error, log_dir=None, side_root=None):
+        """The record of a failure of this sandbox: the error and its cause chain, the node, the
+        call, and whether the sandbox's srun step ever started. Read after the sandbox has exited,
+        which copies the worker's stderr into its log directory. For a failure in another sandbox
+        beside it (an evaluation), side_root is where those sandboxes log; the newest worker
+        stderr there tells whether that one's step ever started."""
+        env = self.env
+        inner = getattr(env, '__dict__', {}).get('env') or env
+        timing = getattr(inner, 'timing', None) or {}
+        node = (getattr(env, '__dict__', {}).get('node') or timing.get('sandbox_node')
+                or (getattr(inner, 'prepared', None) or {}).get('node'))
+        log_dir = log_dir or getattr(env, 'log_dir', None) or getattr(inner, 'log_dir', None)
+        source = Path(log_dir, 'worker.stderr') if log_dir else None
+        if side_root is not None:
+            logs = sorted(Path(side_root).rglob('worker.stderr'), key=lambda path: path.stat().st_mtime)
+            source = logs[-1] if logs else None
+        stderr = source.read_text(errors='replace')[-2500:] if source and source.exists() else ''
+        started = self.entered
+        pending = ((not started or side_root is not None)
+                   and any(marker in stderr for marker in STEP_PENDING_MARKERS))
+        chain = error_chain(error)
+        where = f' on {node}' if node else ''
+        if pending and started:
+            summary = (f'Sandbox step for {self.call} never started: srun still waited for free CPUs or '
+                       f'memory in the allocation when the readiness wait ended ({error})')
+        elif pending:
+            summary = (f'Sandbox step never started{where}: srun still waited for free CPUs or memory in the '
+                       f'allocation when the readiness wait ended ({error})')
+        elif not started:
+            summary = f'Sandbox did not start{where}: {error}'
+        else:
+            summary = f'Sandbox call {self.call}{where} failed: {error}'
+        return {'failure_kind': 'sandbox_infrastructure', 'summary': summary, 'error': str(error),
+                'error_type': type(error).__name__, 'error_chain': chain, 'call': self.call if started else 'start',
+                'node': node, 'started': started, 'step_pending': pending,
+                'timed_out': any(item.startswith(('TimeoutError', 'CancelledError')) for item in chain[1:]),
+                'worker_stderr_tail': stderr, 'worker_stderr': str(source) if source else None,
+                'start_attempts': list(self.attempts), 'time': time.time()}
+
+
+@contextlib.asynccontextmanager
+async def open_sandbox(factory, log_dir, tracker, retries=0):
+    """Enter the sandbox `factory()` makes; on SandboxInfrastructureError while it starts, try a
+    fresh one up to `retries` more times. A failed attempt's log directory is kept beside the
+    next one's as <log_dir>-failed<n>, and its evidence in tracker.attempts. Yields the tracked
+    sandbox (SandboxTracker.wrap)."""
+    log_dir = Path(log_dir)
+    for attempt in range(retries + 1):
+        tracker.env, tracker.call, tracker.entered = factory(), 'start', False
+        try:
+            env = await tracker.env.__aenter__()
+        except SandboxInfrastructureError as error:
+            if attempt == retries or candidate_driven(error):
+                raise
+            record = tracker.evidence(error, log_dir)
+            failed = log_dir.with_name(f'{log_dir.name}-failed{attempt + 1}')
+            if log_dir.exists():
+                log_dir.rename(failed)
+                record['worker_stderr'] = str(failed / 'worker.stderr')
+            tracker.attempts.append(record)
+            print(f'{log_dir.parent.name}: {record["summary"]}; starting a fresh sandbox '
+                  f'(retry {attempt + 1} of {retries})', flush=True)
+            continue
+        tracker.entered = True
+        break
+    failure = None
+    try:
+        yield tracker.wrap(env)
+    except BaseException as error:
+        failure = error
+        raise
+    finally:
+        await tracker.env.__aexit__(type(failure) if failure else None, failure,
+                                    failure.__traceback__ if failure else None)
 
 
 def sandbox_runtime():

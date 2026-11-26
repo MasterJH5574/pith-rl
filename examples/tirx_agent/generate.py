@@ -3,7 +3,9 @@
 The framework owns scheduling, synchronization and training. An infrastructure
 interruption retains evidence and raises; it does not replace a sibling. An
 ungraded episode (training.exclusion_causes) is excluded from training instead,
-and the run goes on.
+and the run goes on. With "sandbox_failure": "exclude" in the RL config, a sandbox
+failure (SandboxInfrastructureError) is retried once in a fresh sandbox and then
+excludes only its own episode the same way (sandbox_failure_policy).
 """
 import asyncio
 import json
@@ -14,7 +16,8 @@ import time
 from .compaction import Checkpoint, prompt_version
 from .core import run_episode, tool_result
 from .credit import resolve as resolve_credit
-from .environment import make_environment, sandbox_runtime
+from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
+                          open_sandbox, sandbox_runtime)
 from .task_registry import command_timeout, get_task, require_runnable, task_ids, task_prompt
 from .training import UngradedEpisode, excluded_episode, exclusion_causes, export_episode
 
@@ -58,13 +61,18 @@ def policy_versions(meta, allow_crossing=False):
     return set(versions)
 
 
-def exclude_ungraded(sample, error, directory, evaluation=False):
+def exclude_ungraded(sample, error, directory, evaluation=False, causes=None):
     """The training placeholder for an ungraded episode, with excluded.json in its trace; None when
     the UngradedEpisode must stop the run instead: an evaluation rollout or an inference abort
     (training.exclusion_causes). Infrastructure errors (EvaluationInfrastructureError, SandboxInfrastructureError) are not
-    UngradedEpisode and never reach here. The excluded episode is not trained on and not resampled;
-    post_process_rewards withholds its group if too many siblings end the same way."""
-    causes = None if evaluation else exclusion_causes(sample)
+    UngradedEpisode and never reach here, except a sandbox failure under "sandbox_failure":
+    "exclude", which passes its own causes (sandbox_failure_cause). The excluded episode is not
+    trained on and not resampled; post_process_rewards withholds its group if too many siblings
+    end the same way."""
+    if causes is None and not evaluation:
+        causes = exclusion_causes(sample)
+    if evaluation:
+        causes = None
     if causes is None:
         return None
     placeholder = excluded_episode(sample, str(error), causes)
@@ -72,6 +80,30 @@ def exclude_ungraded(sample, error, directory, evaluation=False):
     print(f'{directory.name}: excluded from training '
           f'({", ".join(placeholder.metadata["tirx_excluded"]["failure_kinds"])}): {error}', flush=True)
     return placeholder
+
+
+SANDBOX_FAILURE_POLICIES = ('raise', 'exclude')
+
+
+def sandbox_failure_policy(config):
+    """How many fresh-sandbox retries a sandbox failure gets, and whether one that persists
+    excludes its episode. "sandbox_failure": "raise" (the default) keeps the fail-closed behaviour:
+    no retry, the run stops. "exclude" retries the sandbox start and each evaluation once in a fresh
+    sandbox; a failure that persists, or one inside the episode's own sandbox (its workspace cannot
+    move to another), excludes only that episode (exclude_ungraded), as an ungraded one is. Failures
+    the candidate can cause (environment.CANDIDATE_DRIVEN_FAILURES) and evaluation rollouts still
+    stop the run."""
+    policy = config.get('sandbox_failure', 'raise')
+    if policy not in SANDBOX_FAILURE_POLICIES:
+        raise ValueError(f'sandbox_failure must be one of {SANDBOX_FAILURE_POLICIES}, not {policy!r}')
+    return (1, True) if policy == 'exclude' else (0, False)
+
+
+def sandbox_failure_cause(evidence):
+    """The exclusion cause (training.excluded_episode) of an episode its sandbox failed."""
+    return {'candidate_id': None, 'sha256': None, 'failure_kind': 'sandbox_infrastructure',
+            'stage': evidence['call'], 'exit_code': None, 'error': evidence['summary'][-500:],
+            'sandbox': evidence}
 
 
 def optimization_follows(metadata):
@@ -185,15 +217,28 @@ async def generate(args, sample, sampling_params, evaluation=False):
     checked = CheckedEvaluator(directory / 'evaluations', image, config['judge_url'], task=task,
                                execution_runtime=execution_runtime)
 
+    sandbox_retries, exclude_sandbox_failures = sandbox_failure_policy(config)
+    tracker = SandboxTracker()
+
     async def evaluate(source, metadata):
         started = time.monotonic()
         deadline = started + judge_wait_seconds()
         retries = 0
+        sandbox_failures = 0
         while True:
             # Each attempt's .service.json/.busy.json records how many busy retries preceded it.
             token = BUSY_RETRIES.set(retries)
+            tracker.call = 'evaluate'
             try:
                 report = await checked(source, metadata)
+            except SandboxInfrastructureError as error:
+                # The CPU gate and judge build run in fresh sandboxes of their own: a retry is a
+                # fresh sandbox on the same bytes.
+                if sandbox_failures >= sandbox_retries or candidate_driven(error):
+                    raise
+                sandbox_failures += 1
+                print(f'{directory.name}: evaluation sandbox failed: {error}; retry {sandbox_failures} '
+                      f'of {sandbox_retries} in a fresh sandbox', flush=True)
             except EvaluationInfrastructureError as error:
                 if str(error) not in RETRYABLE_JUDGE_ERRORS or time.monotonic() >= deadline:
                     if retries:
@@ -231,9 +276,10 @@ async def generate(args, sample, sampling_params, evaluation=False):
         max_output_lines=config['observation_lines'], deadline=deadline,
         drop_cut_turns=config.get('drop_cut_turns', False))
     try:
-        async with make_environment(image, task=task, runtime=execution_runtime,
-                                     log_dir=directory / 'commands', memory='16g',
-                                     workspace_size='4g', command_timeout=command_timeout(task)) as env:
+        async with open_sandbox(lambda: make_environment(image, task=task, runtime=execution_runtime,
+                                    log_dir=directory / 'commands', memory='16g', workspace_size='4g',
+                                    command_timeout=command_timeout(task)),
+                                directory / 'commands', tracker, retries=sandbox_retries) as env:
             bootstrap = await env.run('mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && test -x /usr/local/bin/apply_patch && test ! -e /workspace/kernel.py')
             if bootstrap['exit_code'] or bootstrap['timed_out']:
                 raise RuntimeError('Empty-workspace bootstrap failed: ' + str(bootstrap))
@@ -278,5 +324,16 @@ async def generate(args, sample, sampling_params, evaluation=False):
         if placeholder is None:
             raise
         return [placeholder]
+    except SandboxInfrastructureError as error:
+        evidence = tracker.evidence(error, directory / 'commands',
+                                    side_root=directory / 'evaluations' if tracker.call == 'evaluate' else None)
+        save(directory / 'sandbox-failure.json', evidence)
+        print(f'{directory.name}: {evidence["summary"]}', flush=True)
+        if not exclude_sandbox_failures or evaluation or candidate_driven(error):
+            if evidence['step_pending']:
+                raise SandboxInfrastructureError(evidence['summary']) from error
+            raise
+        sample.metadata['tirx_sandbox_failure'] = evidence
+        return [exclude_ungraded(sample, error, directory, causes=[sandbox_failure_cause(evidence)])]
     finally:
         save(directory / 'episode.json', sample.to_dict())

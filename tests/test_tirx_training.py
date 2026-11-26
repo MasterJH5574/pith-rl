@@ -316,6 +316,50 @@ def test_episode_outcome_decides_exclusion_or_stop(tmp_path, monkeypatch, outcom
         assert placeholder is None and not (tmp_path / 'excluded.json').exists()
 
 
+def sandbox_failed(index, group=0, tmp_path=None):
+    """The placeholder generate.py returns, under "sandbox_failure": "exclude", for an episode whose
+    sandbox never started (its srun step stayed pending)."""
+    from examples.tirx_agent.environment import SandboxInfrastructureError
+    from examples.tirx_agent.generate import exclude_ungraded, sandbox_failure_cause
+    sample = Sample(prompt='task', group_index=group, index=index, rollout_id=index,
+                    metadata={'task_id': TASK, 'tirx_policy_versions': ['v0']})
+    evidence = {'failure_kind': 'sandbox_infrastructure', 'call': 'start', 'node': 'fs-mbz-gpu-645',
+                'step_pending': True, 'error_chain': ['SandboxInfrastructureError: Enroot worker RPC failed',
+                                                      'TimeoutError: '],
+                'summary': 'Sandbox step never started on fs-mbz-gpu-645: srun still waited for free CPUs'}
+    return exclude_ungraded(sample, SandboxInfrastructureError('Enroot worker RPC failed'),
+                            tmp_path or Path('/nonexistent'), causes=[sandbox_failure_cause(evidence)])
+
+
+def test_a_failed_sandbox_excludes_only_its_episode_with_evidence(tmp_path):
+    placeholder = sandbox_failed(7, tmp_path=tmp_path)
+    assert placeholder.remove_sample and placeholder.rollout_id == 7 and not any(placeholder.loss_mask)
+    record = json.loads((tmp_path / 'excluded.json').read_text())
+    assert record['failure_kinds'] == ['sandbox_infrastructure']
+    [cause] = record['candidates']
+    assert cause['stage'] == 'start' and cause['sandbox']['node'] == 'fs-mbz-gpu-645'
+    assert cause['sandbox']['step_pending'] and 'never started' in cause['error']
+    # An evaluation rollout is never excluded, whatever the cause.
+    from examples.tirx_agent.generate import exclude_ungraded
+    assert exclude_ungraded(placeholder, 'x', tmp_path, evaluation=True, causes=record['candidates']) is None
+
+
+def test_sandbox_failures_count_toward_the_group_guard(tmp_path):
+    """One failed sandbox leaves its group training over the other nineteen; more than
+    MAX_UNGRADED_PER_GROUP withhold the group, mixed with ungraded siblings or not."""
+    rows = [row for i in range(19) for row in export_episode(episode(i))] + [sandbox_failed(19, tmp_path=tmp_path)]
+    training._excluded_streak[0] = 0
+    rewards = post_process_rewards(ARGS, rows)[1]
+    assert rewards[:-1] == group_advantages([episode(i).metadata['tirx_performance_score'] for i in range(19)],
+                                            excluded=1)
+    graded = [episode(i) for i in range(9)]
+    rows = ([row for s in graded for row in export_episode(s)] + [ungraded(i) for i in range(9, 14)]
+            + [sandbox_failed(i, tmp_path=tmp_path / str(i)) for i in range(14, 20)])
+    training._excluded_streak[0] = 0
+    assert post_process_rewards(ARGS, rows)[1] == [0.] * 20
+    assert all(row.remove_sample for row in rows)
+
+
 def test_overrun_candidate_does_not_count_against_a_verified_kernel():
     """A candidate over the CPU budget twice is not graded; a later verified kernel grades the episode."""
     async def run():
