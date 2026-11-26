@@ -143,14 +143,14 @@ def tool_result(report, candidate_id, best):
         shown.update(status='passed', **_timing(report))
     else:
         tool, check = _blocking_check(report)
+        shown['status'] = 'failed' if failure_credit(report) == -1 else 'not_graded'
         if kind in KERNEL_FAILURES or report.get('evaluated_by') != 'cpu_gate':
             shown['stage'] = STAGES.get(kind, 'evaluation')
         else:
             shown['stage'] = CHECK_STAGES.get(tool, 'cpu_check')
         error = check.get('error') or report.get('error') or ''
         details = {}
-        if failure_credit(report) is None:
-            shown['status'] = 'not_graded'
+        if shown['status'] == 'not_graded':
             if kind == 'gpu_timeout':
                 shown['message'] = GPU_TIMEOUT
             else:
@@ -160,7 +160,6 @@ def tool_result(report, candidate_id, best):
                         'gpu_execution_unconfirmed') and error:
                 details['error'] = _clip(error)
         else:
-            shown['status'] = 'failed'
             cases = report.get('correctness_cases')
             if kind == 'checker_findings':
                 checked = check.get('report') or {}
