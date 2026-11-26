@@ -175,6 +175,62 @@ class BoundedGateOutputTests(unittest.TestCase):
         self.assertGreaterEqual(len(race['findings']), 1)
         self.assertEqual(race['analysis_normalization']['verified_refolded_loops'], 2)
 
+    def run_gate_fds(self, check):
+        """(exit code, fd 1 bytes, fd 2 bytes) of gate.main writing to the process's own fds."""
+        gate = load_gate(check)
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as out, \
+                tempfile.TemporaryFile() as err:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            saved = os.dup(1), os.dup(2)
+            os.dup2(out.fileno(), 1)
+            os.dup2(err.fileno(), 2)
+            code = 0
+            try:
+                gate.main(Path(directory) / 'kernel.py', io.StringIO('kernel source'))
+            except SystemExit as exit:
+                code = exit.code
+            finally:
+                sys.stdout.flush()
+                sys.stderr.flush()
+                os.dup2(saved[0], 1)
+                os.dup2(saved[1], 2)
+                os.close(saved[0])
+                os.close(saved[1])
+            out.seek(0)
+            err.seek(0)
+            return code, out.read(), err.read()
+
+    def test_stdout_written_during_the_checks_never_reaches_the_gate_output(self):
+        def noisy(path, mode):
+            print('candidate print ' * 100_000)
+            os.write(1, b'native stdout ' * 100_000)
+            return flood(path, mode, count=3)
+        code, out, err = self.run_gate_fds(noisy)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count(b'\n'), 1)
+        self.assertEqual(json.loads(out)['racecheck']['failure_kind'], 'checker_findings')
+        self.assertLess(len(err), 16_000)
+        self.assertIn(b'earlier stderr bytes dropped', err)
+        self.assertIn(b'native stdout', err)
+
+    def test_an_escaping_exception_is_a_bounded_traceback_and_exit_1(self):
+        def broken(path, mode):
+            raise RuntimeError('checker exploded ' + 'x' * 100_000)
+        code, out, err = self.run_gate_fds(broken)
+        self.assertEqual((code, out), (1, b''))
+        self.assertLess(len(err), 16_000)
+        self.assertTrue(err.endswith(b'xxxx\n'), err[-100:])
+        self.assertIn(b'earlier stderr bytes dropped', err)
+
+    def test_a_short_escaping_exception_keeps_its_traceback(self):
+        def broken(path, mode):
+            raise MemoryError()
+        code, out, err = self.run_gate_fds(broken)
+        self.assertEqual((code, out), (1, b''))
+        self.assertIn(b'Traceback (most recent call last)', err)
+        self.assertTrue(err.rstrip().endswith(b'MemoryError'), err[-200:])
+
     def test_bounding_keeps_small_results_identical(self):
         tool = load_tool(None)
         small = flood(GATE, 'synccheck')
