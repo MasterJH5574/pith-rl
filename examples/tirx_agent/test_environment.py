@@ -359,12 +359,14 @@ class SandboxFailureTests(unittest.IsolatedAsyncioTestCase):
                     pass
             self.assertEqual(len(made), 1)
 
-    def test_sandbox_failure_policy_defaults_to_fail_closed(self):
-        from .generate import sandbox_failure_cause, sandbox_failure_policy
-        self.assertEqual(sandbox_failure_policy({}), (0, False))
-        self.assertEqual(sandbox_failure_policy({'sandbox_failure': 'raise'}), (0, False))
-        self.assertEqual(sandbox_failure_policy({'sandbox_failure': 'exclude'}), (1, True))
-        with self.assertRaises(ValueError):
-            sandbox_failure_policy({'sandbox_failure': 'retry'})
+    def test_a_persistent_sandbox_failure_excludes_except_where_it_must_stop(self):
+        from .generate import SANDBOX_RETRIES, excludes_sandbox_failure, sandbox_failure_cause
+        self.assertEqual(SANDBOX_RETRIES, 1)
+        infrastructure = SandboxInfrastructureError('Enroot worker RPC failed')
+        self.assertTrue(excludes_sandbox_failure(infrastructure, evaluation=False))
+        self.assertFalse(excludes_sandbox_failure(infrastructure, evaluation=True))
+        for message in ('Workspace snapshot failed or exceeded 64 MiB',
+                        'CPU checker output exceeded the capture limit: stdout 9 bytes'):
+            self.assertFalse(excludes_sandbox_failure(SandboxInfrastructureError(message), evaluation=False))
         cause = sandbox_failure_cause({'call': 'start', 'summary': 'Sandbox step never started on n'})
         self.assertEqual((cause['failure_kind'], cause['stage']), ('sandbox_infrastructure', 'start'))

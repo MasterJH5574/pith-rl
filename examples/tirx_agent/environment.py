@@ -20,7 +20,7 @@ class SandboxInfrastructureError(RuntimeError):
 
 
 # A sandbox failure whose cause the episode's own candidate or workspace can produce; an episode
-# never escapes its grade through one, so these stop the run whatever "sandbox_failure" says.
+# never escapes its grade through one, so these stop the run instead of excluding the episode.
 CANDIDATE_DRIVEN_FAILURES = ('CPU checker output exceeded the capture limit',
                              'Workspace snapshot failed or exceeded 64 MiB')
 # What srun writes when the sandbox's step never left the allocation's queue (no free CPUs or

@@ -317,8 +317,8 @@ def test_episode_outcome_decides_exclusion_or_stop(tmp_path, monkeypatch, outcom
 
 
 def sandbox_failed(index, group=0, tmp_path=None):
-    """The placeholder generate.py returns, under "sandbox_failure": "exclude", for an episode whose
-    sandbox never started (its srun step stayed pending)."""
+    """The placeholder generate.py returns for an episode whose sandbox never started (its srun
+    step stayed pending)."""
     from examples.tirx_agent.environment import SandboxInfrastructureError
     from examples.tirx_agent.generate import exclude_ungraded, sandbox_failure_cause
     sample = Sample(prompt='task', group_index=group, index=index, rollout_id=index,
