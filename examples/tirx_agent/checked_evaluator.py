@@ -99,6 +99,16 @@ def _out_of_memory(result):
 CHECKER_OOM = re.compile(r'memory allocation of \d+ bytes failed|MemoryError|Cannot allocate memory')
 
 
+class CheckerOutputOverflow(Exception):
+    """The CPU gate printed more than the worker captures. Its output is bounded by construction
+    (cpu_gate.bounded), so this is a fault of the gate's wrapper, not a verdict: the candidate is
+    not graded (cpu_check_output_exceeded) and the episode goes on."""
+
+    def __init__(self, sizes, stdout, stderr):
+        super().__init__('CPU checker output exceeded the capture limit: ' + json.dumps(sizes))
+        self.sizes, self.stdout, self.stderr = sizes, stdout, stderr
+
+
 def _checker_crash(result):
     """The checker itself died on these bytes, or a check ran out of the sandbox's memory and
     reported checker_execution; None otherwise."""
@@ -145,8 +155,27 @@ class CheckedEvaluator:
         evaluated_by 'cpu_gate': without a verdict, that is the checker failing on these bytes, which
         training excludes whatever its kind (training.exclusion_causes). Infrastructure faults raise
         instead (SandboxInfrastructureError, EvaluationInfrastructureError)."""
-        report = await self._check(source, metadata)
+        try:
+            report = await self._check(source, metadata)
+        except CheckerOutputOverflow as overflow:
+            report = self._overflow_report(source, overflow)
         report.setdefault('evaluated_by', 'cpu_gate')
+        return report
+
+    def _overflow_report(self, source, overflow):
+        """The ungraded report of a candidate whose CPU gate output overflowed its capture, with the
+        captured (truncated) output kept beside it and a log line: the gate's output is bounded by
+        construction, so an overflow is a wrapper bug to fix."""
+        stem = self.directory / f'preflight-{self.count:03d}'
+        stem.with_suffix('.stdout').write_bytes(overflow.stdout)
+        stem.with_suffix('.stderr').write_text(overflow.stderr)
+        report = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                  'failure_kind': 'cpu_check_output_exceeded', 'stage': 'cpu_analysis',
+                  'sha256': hashlib.sha256(source.encode()).hexdigest(),
+                  'checker_output_overflow': overflow.sizes, 'error': str(overflow)}
+        stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
+        print(f'CHECKER OUTPUT OVERFLOW (wrapper bug; the gate output is bounded by construction): '
+              f'{stem}: {json.dumps(overflow.sizes)}', flush=True)
         return report
 
     async def _check(self, source, metadata):
@@ -266,10 +295,10 @@ class CheckedEvaluator:
                         checked = await env.request('cpu_gate', source=source)
                     timing['exit_done'] = time.time()
                     if checked['truncated']:
-                        raise SandboxInfrastructureError(
-                            'CPU checker output exceeded the capture limit: '
-                            f"stdout {checked.get('stdout_bytes', '?')} bytes (limit {checked.get('stdout_limit', '?')}), "
-                            f"stderr {checked.get('stderr_bytes', '?')} bytes (limit {checked.get('stderr_limit', '?')})")
+                        raise CheckerOutputOverflow(
+                            {key: checked.get(key) for key in ('stdout_bytes', 'stdout_limit',
+                                                                'stderr_bytes', 'stderr_limit')},
+                            checked['stdout'], checked['stderr'])
                     stderr, marks = split_gate_timing(checked['stderr'])
                     timing.update(marks)
                     code = 124 if checked['timed_out'] else checked['exit_code']

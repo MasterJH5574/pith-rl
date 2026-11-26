@@ -62,6 +62,8 @@ UNGRADED = {
     'cpu_check_memory_exceeded': 'The CPU safety checks ran out of memory twice.',
     'cpu_check_crashed': 'The CPU safety checker crashed twice.',
     'cpu_check_execution': 'The CPU safety checker stopped before finishing.',
+    'cpu_check_output_exceeded': "The CPU safety checker's output exceeded the evaluation system's capture limit, "
+                                 'so this kernel could not be checked.',
     'checker_unsupported': 'The CPU safety checker cannot analyze an operation in this kernel.',
     'checker_execution': "The CPU safety checker's analysis engine failed on this kernel.",
     'gpu_worker_cpu_limit': 'The GPU evaluation worker ran out of its CPU time.',

@@ -19,10 +19,11 @@ class SandboxInfrastructureError(RuntimeError):
     """The sandbox is unavailable, so the episode cannot safely continue."""
 
 
-# A sandbox failure whose cause the episode's own candidate or workspace can produce; an episode
-# never escapes its grade through one, so these stop the run instead of excluding the episode.
-CANDIDATE_DRIVEN_FAILURES = ('CPU checker output exceeded the capture limit',
-                             'Workspace snapshot failed or exceeded 64 MiB')
+# A sandbox failure whose cause the episode's own workspace can produce. It must never exclude an
+# episode (an escape from its grade): its caller handles it (generate.py records a skipped
+# workspace snapshot and goes on), and anywhere else it stops the run. A CPU gate whose output
+# overflows is not a sandbox failure at all: checked_evaluator reports the candidate ungraded.
+CANDIDATE_DRIVEN_FAILURES = ('Workspace snapshot failed or exceeded 64 MiB',)
 # What srun writes when the sandbox's step never left the allocation's queue (no free CPUs or
 # memory for it), and what it writes when that pending step is cancelled.
 STEP_PENDING_MARKERS = ('Cancelled pending job step', 'step creation temporarily disabled',

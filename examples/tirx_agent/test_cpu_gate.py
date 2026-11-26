@@ -225,9 +225,12 @@ class EvaluatorKeepsFindingCountTests(unittest.IsolatedAsyncioTestCase):
 
 
 class OverflowDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
-    async def test_overflow_names_the_stream_and_its_size(self):
+    async def test_overflow_leaves_the_candidate_ungraded_with_the_stream_and_its_size(self):
+        """The gate's output is bounded by construction, so an overflow is a wrapper bug: logged and
+        recorded, the candidate not graded (not -1, not correct), the GPU never reached, the run on."""
         from .checked_evaluator import CheckedEvaluator
-        from .environment import SandboxInfrastructureError
+        from .core import tool_result
+        from .performance_reward import failure_credit
 
         class Overflowing:
             timing, ready = {}, {}
@@ -236,14 +239,28 @@ class OverflowDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             async def __aexit__(self, *_):
                 return None
             async def request(self, method, **kwargs):
-                return {'exit_code': 0, 'timed_out': False, 'truncated': True, 'stdout': b'', 'stderr': '',
+                return {'exit_code': 0, 'timed_out': False, 'truncated': True, 'stdout': b'{"partial', 'stderr': 'tail',
                         'stdout_bytes': 12, 'stdout_limit': 1_000_000, 'stderr_bytes': 2_345_678, 'stderr_limit': 16000}
         with tempfile.TemporaryDirectory() as directory:
             evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused', execution_runtime={'backend': 'enroot'})
             evaluator.gpu = AsyncMock()
             with patch('examples.tirx_agent.checked_evaluator.make_environment', return_value=Overflowing()):
-                with self.assertRaisesRegex(SandboxInfrastructureError, r'stderr 2345678 bytes \(limit 16000\)'):
-                    await evaluator('source', {})
+                with patch('sys.stdout', new=io.StringIO()) as log:
+                    report = await evaluator('source', {})
+            evaluator.gpu.assert_not_called()
+            self.assertEqual((report['failure_kind'], report['evaluated_by'], report['correct']),
+                             ('cpu_check_output_exceeded', 'cpu_gate', False))
+            self.assertEqual(report['checker_output_overflow']['stderr_bytes'], 2_345_678)
+            self.assertIsNone(failure_credit(report))
+            self.assertIn('CHECKER OUTPUT OVERFLOW', log.getvalue())
+            saved = json.loads((Path(directory) / 'preflight-001.json').read_text())
+            self.assertEqual(saved['checker_output_overflow']['stderr_limit'], 16000)
+            self.assertEqual((Path(directory) / 'preflight-001.stdout').read_bytes(), b'{"partial')
+            shown = tool_result(report, 3, None)
+            self.assertEqual((shown['status'], shown['stage']), ('not_graded', 'cpu_check'))
+            self.assertIn('capture limit', shown['message'])
+            self.assertIn('could not be checked', shown['message'])
+            self.assertNotIn('details', shown)
 
 
 def killed_gate(exit_code=137, checks_seconds=599.76, clean=False):
