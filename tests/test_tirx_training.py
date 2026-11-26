@@ -174,31 +174,26 @@ def ungraded(index, group=0):
                             exclusion_causes(sample))
 
 
-@pytest.mark.parametrize('kinds,excluded', [
-    (('cpu_check_timeout',), True), (('checker_unsupported',), True), (('cpu_check_budget_exceeded',), True),
-    (('cpu_check_timeout', 'checker_unsupported'), True),
-    # Not the CPU gate's: the GPU worker killed, the checker engine's or the gate process's own error.
-    (('checker_unsupported', 'gpu_worker_killed'), False), (('gpu_worker_cpu_limit',), False),
-    (('checker_execution',), False), (('cpu_check_execution',), False), (('infrastructure',), False)])
-def test_only_episodes_the_cpu_gate_left_ungraded_are_excludable(kinds, excluded):
+@pytest.mark.parametrize('kinds', [
+    ('cpu_check_budget_exceeded',), ('checker_unsupported',), ('checker_execution',), ('cpu_check_execution',),
+    ('cpu_check_budget_exceeded', 'checker_unsupported'),
+    # GPU-side outcomes without a verdict are excluded too; none stops the run.
+    ('checker_unsupported', 'gpu_worker_killed'), ('gpu_worker_cpu_limit',), ('gpu_environment_error',),
+    ('gpu_execution_unconfirmed',), ('gpu_evaluator_error',), ('gpu_timeout',), ('not_seen_yet',)])
+def test_every_ungraded_episode_is_excluded(kinds):
     causes = exclusion_causes(cpu_gate_ungraded(0, kinds))
-    assert (causes is not None) == excluded
-    if excluded:
-        assert [c['failure_kind'] for c in causes] == list(kinds)  # the graded compile error is not a cause
+    assert [c['failure_kind'] for c in causes] == list(kinds)  # the graded compile error is not a cause
 
 
-def test_any_checker_failure_the_gate_reports_is_excludable():
-    # Kinds the allow-list never named still come from the checker failing on the candidate's bytes.
-    sample = cpu_gate_ungraded(0, ('checker_execution', 'cpu_check_execution', 'not_seen_yet'))
-    for candidate in sample.metadata['tirx_candidates'][1:]:
-        candidate['report'].update(evaluated_by='cpu_gate', stage='checker_execution',
-                                   error='Generated Rust build failed: memory allocation of 92280 bytes failed')
+def test_an_exclusion_records_each_candidates_own_error():
+    sample = cpu_gate_ungraded(0, ('checker_execution', 'gpu_worker_killed'))
+    gate, gpu = (c['report'] for c in sample.metadata['tirx_candidates'][1:])
+    gate.update(evaluated_by='cpu_gate', stage='checker_execution', cpu_checks={'synccheck': {
+        'error': 'Generated Rust build failed: memory allocation of 92280 bytes failed'}})
+    gpu.update(evaluated_by='gpu', stage='gpu_worker', exit_code=137, error='The isolated evaluation worker exhausted')
     causes = exclusion_causes(sample)
-    assert [c['failure_kind'] for c in causes] == ['checker_execution', 'cpu_check_execution', 'not_seen_yet']
-    assert all('memory allocation' in c['error'] for c in causes)
-    # The same unknown kind from the GPU evaluation is not the checker's and stops the run.
-    sample.metadata['tirx_candidates'][1]['report']['evaluated_by'] = 'gpu'
-    assert exclusion_causes(sample) is None
+    assert [(c['stage'], c['exit_code']) for c in causes] == [('checker_execution', None), ('gpu_worker', 137)]
+    assert 'memory allocation' in causes[0]['error'] and 'worker exhausted' in causes[1]['error']
 
 
 def test_consecutive_mostly_excluded_steps_stop_the_run():
@@ -220,28 +215,24 @@ def test_graded_aborted_and_rechecked_episodes_are_not_excludable():
     del aborted.metadata['tirx_performance_score']
     aborted.metadata['tirx_termination'] = 'max_turns'
     assert exclusion_causes(aborted) is None
-    # A verified winner whose recheck lost its verdict on the GPU: final_evaluation's score names the
-    # recheck's kind, not no_incumbent_score's 'ungraded'.
-    rechecked = cpu_gate_ungraded(0)
-    rechecked.metadata['tirx_performance_score']['failure_kind'] = 'gpu_worker_cpu_limit'
-    assert exclusion_causes(rechecked) is None
-    with pytest.raises(ValueError, match='CPU-gate outcomes'):
+    with pytest.raises(ValueError, match='candidates that left it ungraded'):
         excluded_episode(cpu_gate_ungraded(0), 'ungraded', None)
 
 
-def test_a_winner_whose_recheck_timed_out_is_excluded():
-    # The first-correct winner's recheck hit the judge's time limit: no verdict either way.
+@pytest.mark.parametrize('kind', ['gpu_timeout', 'gpu_worker_killed', 'gpu_environment_error'])
+def test_a_winner_whose_recheck_reached_no_verdict_is_excluded(kind):
+    # The first-correct winner's recheck reached no verdict either way (final_evaluation's score names
+    # the recheck's kind, not no_incumbent_score's 'ungraded').
     sample = cpu_gate_ungraded(0)
     sample.metadata['tirx_termination'] = 'first_correct'
     sample.metadata['tirx_best'] = {'id': 1, 'sha256': 'w'}
     sample.metadata['tirx_report'] = {'correct': False, 'eligible': False, 'numerically_correct': None,
-                                      'failure_kind': 'gpu_timeout', 'stage': 'gpu_execution', 'sha256': 'w'}
-    sample.metadata['tirx_performance_score'].update(failure_kind='gpu_timeout')
+                                      'failure_kind': kind, 'stage': 'gpu_execution', 'sha256': 'w'}
+    sample.metadata['tirx_performance_score'].update(failure_kind=kind)
     causes = exclusion_causes(sample)
-    assert causes == [{'candidate_id': 1, 'sha256': 'w', 'failure_kind': 'gpu_timeout', 'stage': 'recheck'}]
-    assert excluded_episode(sample, 'timed out', causes).remove_sample
-    sample.metadata['tirx_report']['failure_kind'] = 'gpu_worker_killed'  # a different recheck outcome
-    assert exclusion_causes(sample) is None
+    assert causes == [{'candidate_id': 1, 'sha256': 'w', 'failure_kind': kind, 'stage': 'recheck',
+                       'exit_code': None, 'error': None}]
+    assert excluded_episode(sample, 'no verdict', causes).remove_sample
 
 
 def evaluation_infrastructure_error(monkeypatch):
@@ -269,8 +260,8 @@ def test_infrastructure_errors_are_not_ungraded_episodes(monkeypatch):
         assert not issubclass(error, UngradedEpisode)
 
 
-@pytest.mark.parametrize('outcome', ['checker_unsupported', 'cpu_check_timeout', 'cpu_check_budget_exceeded', 'gpu_worker_killed',
-                                     'judge_error', 'sandbox_error', 'inference_abort'])
+@pytest.mark.parametrize('outcome', ['checker_unsupported', 'cpu_check_budget_exceeded', 'gpu_worker_killed',
+                                     'gpu_environment_error', 'judge_error', 'sandbox_error', 'inference_abort'])
 def test_episode_outcome_decides_exclusion_or_stop(tmp_path, monkeypatch, outcome):
     """Through core.run_episode and generate.exclude_ungraded, as generate() handles an episode."""
     from examples.tirx_agent.environment import SandboxInfrastructureError
@@ -300,7 +291,7 @@ def test_episode_outcome_decides_exclusion_or_stop(tmp_path, monkeypatch, outcom
                 raise EvaluationInfrastructureError('kcoral connection lost before a response; retry')
             if outcome == 'sandbox_error':
                 raise SandboxInfrastructureError('Enroot worker exited')
-            kind = 'cpu_check_timeout' if outcome == 'inference_abort' else outcome
+            kind = 'cpu_check_budget_exceeded' if outcome == 'inference_abort' else outcome
             return {'correct': False, 'eligible': False, 'numerically_correct': None, 'failure_kind': kind}
 
         await run_episode(SimpleNamespace(), sample, tokenizer, infer, env, evaluate,
@@ -315,7 +306,7 @@ def test_episode_outcome_decides_exclusion_or_stop(tmp_path, monkeypatch, outcom
     assert sample.status == Sample.Status.ABORTED and sample.reward is None
     placeholder = exclude_ungraded(sample, UngradedEpisode('Acquisition needs evaluator adjudication: ungraded'),
                                    tmp_path)
-    if outcome in ('checker_unsupported', 'cpu_check_timeout', 'cpu_check_budget_exceeded'):
+    if outcome != 'inference_abort':
         assert placeholder.remove_sample and placeholder.rollout_id == 3
         record = json.loads((tmp_path / 'excluded.json').read_text())
         assert record['failure_kinds'] == [outcome] and record['failure_kind'] == 'ungraded'
@@ -561,7 +552,7 @@ def test_real_sample_tool_masks_and_continuation():
         prefix = s.tokens.copy()
         await run_episode(SimpleNamespace(), s, tokenizer, infer, env, evaluate,
             max_context=16384, max_generated_tokens=1000,
-            continuation_observation={'instruction':'optimize'})
+            continuation_observation={'tool_result':{'status':'passed'}})
         assert s.tokens[:len(prefix)] == prefix
         assert sum(s.loss_mask) > count
         assert s.weight_versions == ['v0'] * 3
@@ -628,7 +619,7 @@ def test_actual_compaction_then_phase_continuation_preserves_accounting(accept_s
         assert s.metadata['tirx_closed_segments'][1]['landed'] == accept_summary
         first_count = len(sampled)
         await run_episode(SimpleNamespace(), s, tok, infer, env, evaluate,
-            continuation_observation={'instruction':'Optimize', 'first_correct_report':{'correct':True}}, **options)
+            continuation_observation={'tool_result':{'status':'passed'}}, **options)
         assert s.metadata['tirx_termination'] == 'submitted'
         assert len(sampled) > first_count
         assert s.metadata['tirx_token_costs']['generated_tokens'] == len(sampled)
@@ -981,7 +972,7 @@ def test_wall_clock_deadline_is_trained_like_the_turn_limit(phase):
             assert s.metadata['tirx_termination'] == 'first_correct'
             attempts, generated = cp.attempts, sum(s.loss_mask)
             await run_episode(SimpleNamespace(), s, tok, infer, env, evaluate, deadline=time.monotonic() - 1,
-                continuation_observation={'instruction':'Optimize', 'first_correct_report':{'correct':True}},
+                continuation_observation={'tool_result':{'status':'passed'}},
                 **options)
             assert (cp.attempts, sum(s.loss_mask)) == (attempts, generated)
             assert s.metadata['tirx_best']['id'] == 1 and s.reward == 2.
@@ -1006,10 +997,9 @@ def test_optimization_continues_only_from_a_rechecked_first_correct():
         assert not optimization_follows({'tirx_termination': termination, 'tirx_report': {'correct': True}})
 
 
-def test_a_gpu_measurement_that_timed_out_is_excluded_not_graded():
+def test_gpu_outcomes_without_a_verdict_are_not_graded():
     from examples.tirx_agent.performance_reward import failure_credit
-    from examples.tirx_agent.training import checker_failure
-    report = {'correct': False, 'eligible': False, 'numerically_correct': None, 'failure_kind': 'gpu_timeout',
-              'stage': 'gpu_execution', 'evaluated_by': 'gpu'}
-    assert checker_failure(report) and failure_credit(report) is None
-    assert not checker_failure({**report, 'failure_kind': 'correctness'})
+    for kind in ('gpu_timeout', 'gpu_environment_error', 'gpu_execution_unconfirmed', 'gpu_evaluator_error'):
+        assert failure_credit({'failure_kind': kind}) is None
+    for kind in ('gpu_execution_error', 'gpu_runtime_error', 'correctness'):
+        assert failure_credit({'failure_kind': kind}) == -1.

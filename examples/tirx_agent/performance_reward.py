@@ -47,14 +47,15 @@ INFRA_RETRY_LIMIT = 2
 
 # Not here: cpu_check_memory_exceeded, the trusted CPU analysis out of its memory twice on the
 # same bytes. That is the checker's limit, not evidence against the kernel (a kernel that hit it
-# was its group's fastest on the B200), so it is not graded either (training.EXCLUDABLE_FAILURES).
+# was its group's fastest on the B200), so it is not graded either (training.exclusion_causes).
 # Not here: cpu_check_budget_exceeded, the analysis over its time budget on these bytes.
 # That time is the checker's own cost (trace-time unrolled loops the re-roll misses, then NumSim's
 # frontend emit and rustc, super-linear in program size; the simulation itself takes seconds), not
 # evidence against the kernel, so it is unknown like a single cpu_check_timeout: the candidate is
-# not graded (training.EXCLUDABLE_FAILURES), until the checker no longer pays that cost.
+# not graded (training.exclusion_causes), until the checker no longer pays that cost.
+# gpu_execution_error: a CUDA error the kernel causes while it runs (kcoral_evaluator.execution_kind).
 INVALID = {'source_contract', 'trace_error', 'compile_error', 'correctness',
-           'gpu_runtime_error', 'checker_findings', 'numerical_mismatch'}
+           'gpu_runtime_error', 'gpu_execution_error', 'checker_findings', 'numerical_mismatch'}
 
 def failure_credit(report):
     """None = unknown; withholding is different from a demonstrated failure."""

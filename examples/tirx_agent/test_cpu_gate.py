@@ -296,12 +296,10 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
     async def test_killed_at_the_budget_is_an_ungraded_overrun(self):
         # The step-9 candidate: the overrun is the checker's cost, so it is not graded (-1 before).
         from .performance_reward import failure_credit
-        from .training import EXCLUDABLE_FAILURES
         report, gates, gpu, timing = await self.evaluate(killed_gate(), killed_gate())
         self.assertEqual((report['failure_kind'], gates), ('cpu_check_budget_exceeded', 1))
         self.assertIsNone(failure_credit(report))
-        self.assertIn(report['failure_kind'], EXCLUDABLE_FAILURES)
-        self.assertIn('not an error found in the kernel', report['next_step'])
+        self.assertEqual(report['budget_seconds'], 600)
         kills = [t['budget_kill'] for t in report['cpu_check_timeouts']]
         self.assertEqual([(k['exit_code'], k['elapsed_seconds'], k['elapsed_from']) for k in kills],
                          [(137, 599.76, 'python_start')])
@@ -324,12 +322,10 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
     async def test_checker_crashing_twice_is_ungraded(self):
         # The 2026-11-24 six-task step-1 candidate: NumSim aborted (exit 134) after 244 s.
         from .performance_reward import failure_credit
-        from .training import EXCLUDABLE_FAILURES
         report, gates, gpu, _ = await self.evaluate(killed_gate(exit_code=134, checks_seconds=244.),
                                                     killed_gate(exit_code=134, checks_seconds=240.))
         self.assertEqual((report['failure_kind'], report['exit_codes'], gates), ('cpu_check_crashed', [134, 134], 2))
         self.assertIsNone(failure_credit(report))
-        self.assertIn(report['failure_kind'], EXCLUDABLE_FAILURES)
         gpu.assert_not_called()
 
     async def test_checker_crash_then_passing_reaches_the_gpu(self):
@@ -366,15 +362,11 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         gpu.assert_not_called()
 
     async def test_reports_name_whether_the_gate_or_the_gpu_ended_them(self):
-        # Any way the checker fails on a candidate is excluded in training (training.checker_failure),
-        # so the gate's own reports carry their source; a GPU report does not count.
-        from .training import checker_failure
+        # The model's tool_result names the CPU check's stage only for reports the gate ended.
         report, gates, _, _ = await self.evaluate(killed_gate(checks_seconds=30.))
         self.assertEqual((report['failure_kind'], report['evaluated_by'], gates), ('cpu_check_execution', 'cpu_gate', 1))
-        self.assertTrue(checker_failure(report))
         report, _, gpu, _ = await self.evaluate(killed_gate(clean=True))
         self.assertEqual(report['evaluated_by'], 'gpu')
-        self.assertFalse(checker_failure({**report, 'failure_kind': 'gpu_worker_killed'}))
 
     def test_budget_kill_needs_a_kill_signal_and_the_elapsed_budget(self):
         from .checked_evaluator import budget_kill

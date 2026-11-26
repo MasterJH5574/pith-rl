@@ -10,13 +10,12 @@ import sys
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 from examples.tirx_agent.task_registry import task_ids, task_prompt
-from examples.tirx_agent.workflow import PHASE_NOTICE
 
 
 def rows(config):
     """{task: JSONL row} for the active tasks' default shapes, as generate() expects them."""
     return {task: json.dumps({'prompt': task_prompt(task, None, config['acquisition_turns'],
-                                                    config['context_tokens']) + PHASE_NOTICE,
+                                                    config['context_tokens']),
                               'metadata': {'task': task, 'task_id': task_id}}) + '\n'
             for task, task_id in task_ids().items()}
 

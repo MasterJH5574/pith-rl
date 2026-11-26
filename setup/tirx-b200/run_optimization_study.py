@@ -31,7 +31,9 @@ from examples.tirx_agent.kcoral_evaluator import EvaluationInfrastructureError
 from examples.tirx_agent.profiling import GPUProfiler
 from examples.tirx_agent.local_trace import LocalTrace as Sample
 
-from examples.tirx_agent.workflow import OBJECTIVE, PHASE_NOTICE
+# This study's own two-phase framing (the RL rollout no longer uses phases or an objective text).
+OBJECTIVE = '''The first-correct phase has finished. The task now is to improve measured GPU latency while preserving the same correctness requirements. This supersedes the earlier instruction to stop at first correctness. Continue from your own workspace and findings. You may substantially redesign the kernel, use the public knowledge base, or improve the current design. No instruction family is required. Evaluate meaningful changes and repair failures; the controller retains the fastest verified snapshot even if a later edit fails. Do not stop merely because a kernel is correct. Use the remaining optimization budget to seek measurable improvements. Submit when finished. Measurements apply only to the exact identified candidate; do not generalize an observation without testing it.'''
+PHASE_NOTICE = '\nAfter the controller ends this first-correct phase, the experiment may resume your exact workspace and conversation with an explicit performance-optimization objective. No findings from other episodes will be provided.\n'
 
 TASK_ID = 'gemm_bf16_b200_open_nt_128_rc2_v6'
 

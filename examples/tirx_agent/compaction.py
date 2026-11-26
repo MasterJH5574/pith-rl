@@ -4,10 +4,8 @@ import json
 import math
 
 PROMPT = Path(__file__).resolve().parents[2]/'setup/tirx-b200/prompts/compaction-v2.txt'
-NOTICE = ('The controller may summarize earlier conversation when context space becomes limited. '
-          'Your workspace files and saved evaluation records persist. Continue from the checkpoint '
-          'and recent observations, and reread referenced files when needed. Compaction does not '
-          'reset the task or replenish the episode budget.')
+NOTICE = ('The controller may summarize earlier conversation when context space becomes limited. Your '
+          'workspace files and evaluation records persist. Compaction does not reset the task or the budget.')
 
 TRUNCATED = '[Checkpoint cut at the summary budget; reread workspace files for missing detail.]'
 
@@ -37,7 +35,6 @@ class Checkpoint:
         self.tail = []
         self.exchanges = 0
         self.verified = None
-        self.objective = None
         self.prior_generated = self.prior_observations = 0
 
     @property
@@ -60,12 +57,11 @@ class Checkpoint:
         # All IDs are from the model-visible (already capped) exchange. Never
         # reconstruct a tool result from the more verbose internal event log.
         self.exchanges += 1
+        from .core import verified_incumbent
         body=(delivered or {}).get('tool_result',delivered or {})
-        report=body.get('report') or {}
-        if (report.get('correct') and report.get('eligible') and body.get('candidate_id')
-                and body.get('candidate_id')==body.get('best_candidate_id')):
-            self.verified={k:report[k] for k in ('task_id','sha256','latency_ms','baseline_ms')
-                           if k in report}
+        verified=verified_incumbent(body)
+        if verified:
+            self.verified=verified
         self.tail = (self.tail + [sample.tokens[start:]])[-4:]
         if not self.available or budget < 2 or (not force and (self.exchanges<=2 or len(sample.tokens)<self.fraction*context_limit)):
             return
@@ -111,7 +107,7 @@ class Checkpoint:
         if reason=='length' and note:
             note=clean_cut(note)
         tail=self.kept_tail()
-        resume=render(messages+[{'role':'user','content': 'Continuation note from this episode:\n'+note+'\nVerified incumbent from tool feedback: '+json.dumps(self.verified)+'\nCurrent objective: '+(self.objective or messages[-1]['content'])}],True)
+        resume=render(messages+[{'role':'user','content': 'Continuation note from this episode:\n'+note+'\nVerified incumbent from tool feedback: '+json.dumps(self.verified)+'\nCurrent objective: '+messages[-1]['content']}],True)
         resume+=sum(tail,[])
         landed=bool(note and note!=TRUNCATED and all(tag not in note for tag in ('<tool_call>','<tool_response>','<function='))
                     and reason in ('stop','length') and

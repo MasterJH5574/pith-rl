@@ -3,33 +3,9 @@ Implement a native B200 kernel for C=A@B.T, contiguous row-major
 A is stored as (M,K), B as (N,K), and C as (M,N), with M=N=K={size}.
 Mathematical reference: (A.astype(float32) @ B.astype(float32).T).astype(bfloat16).
 Preserve A and B; write every C element. Choose the implementation and instructions freely.
-Write /workspace/kernel.py exporting gemm as a native Function or TIRx-lite Kernel, including a supported native factory result. No speedup is required.
 
-Start by reading /opt/tirx-docs/EXPLORATION.md. Use the TIRx harness knowledge
-base to learn the actual installed APIs and B200/PTX instruction semantics.
-Search narrowly; do not assume API names from memory. No designated
-starter is placed in the workspace in the no-starter condition.
+Write /workspace/kernel.py exporting gemm(A,B,C) in one of the accepted forms described in
+/opt/tirx-docs/EXPLORATION.md. That guide also describes the knowledge base and the checking
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
 
-Choose your implementation approach. If you reuse code, verify its shape, physical
-operand layouts, entry point and dependencies against this task. The knowledge
-base is searchable; no particular implementation is designated as the answer.
-CPU Torch is available for reference imports and numerical prototypes through
-run_command; CPU prototypes are diagnostics, not submitted GPU computation.
-
-Use the runnable Synccheck and Racecheck tools on your candidate, read their
-findings, and repair failures. Run a small CPU numerical probe with the NumSim tool when useful.
-Dump/inspect generated PTX to check instructions.
-Use evaluate to obtain independent correctness and timing feedback, then submit.
-One native tool call per turn. Write files with shell heredocs (cat > file) or
-Python; apply_patch is installed and supports exact-context Add/Update/Delete patches under /workspace. Prefer small edits to regenerating unchanged source; inspect changed lines and compile immediately. Do not install packages or fake missing modules.
-Report missing dependencies as environment failures. Keep lookups focused
-and make time to write/test a candidate within the available turn budget.
-
-Native factory submissions are accepted. Read the current factory ABI in EXPLORATION.md.
-
-Budget: {max_turns} turns, {max_context} total context tokens.
-Tool observations include the current model turn and remaining budget.
-
-Stop at the first correct eligible kernel. The controller performs its fresh recheck automatically; performance optimization is not needed.
-
-NO-STARTER CONDITION: /workspace is empty except checker caches. No kernel.py or task-specific example is provided.
+Budget: {max_turns} turns, {max_context} context tokens.

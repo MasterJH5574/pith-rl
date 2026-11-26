@@ -161,14 +161,15 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
     evaluator = CheckedEvaluator(Path(root),'test-image','http://unused')
     evaluator.gpu = AsyncMock()
     checks = {name: {'source_sha256':digest, 'tool':name,
-              'stage':name, 'failure_kind':kind, 'next_step':'specific feedback',
+              'stage':name, 'failure_kind':kind, 'error':'specific feedback',
               'report':{'verdict':verdict}} for name in ('synccheck','racecheck')}
     completed = subprocess.CompletedProcess([],0,json.dumps(checks),'')
     with patch('examples.tirx_agent.checked_evaluator.subprocess.run',return_value=completed):
      report = await evaluator(source,{})
     self.assertEqual(report['failure_kind'],kind)
     self.assertIsNone(report['numerically_correct'])
-    self.assertEqual(report['next_step'],'specific feedback')
+    self.assertEqual(report['cpu_checks']['synccheck']['error'],'specific feedback')
+    self.assertNotIn('next_step', report)
     evaluator.gpu.assert_not_called()
 
  async def test_large_compile_requires_evidence_from_clean_cpu_checks_including_cache(self):
@@ -211,7 +212,7 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    from .performance_reward import failure_credit
    self.assertIsNone(failure_credit(report))
    self.assertEqual(failure_credit({'failure_kind':'cpu_check_timeout'}),None)
-   self.assertIn('not an error found in the kernel', report['next_step'])
+   self.assertNotIn('next_step', report)
    # The same bytes again: the recorded overrun, without another full budget.
    with patch('examples.tirx_agent.checked_evaluator.subprocess.run') as cpu:
     again = await evaluator('source',{})
@@ -399,6 +400,40 @@ class GpuFaultFeedbackTests(unittest.TestCase):
       self.assertEqual(report['failure_kind'],'gpu_runtime_error')
       self.assertFalse(report['correct'])
       self.assertIsNone(report['numerically_correct'])
+
+ def test_execution_errors_are_the_kernels_the_gpus_or_run_again(self):
+  # An exception while the worker runs the candidate: a CUDA error the kernel causes is graded,
+  # a GPU or driver failure and an error of the evaluator's own code are not, and any other CUDA
+  # error is run once more: the same error again is the kernel's, anything else is not graded.
+  import hashlib, json, tempfile
+  from dataclasses import make_dataclass
+  from unittest.mock import MagicMock
+  from .performance_reward import failure_credit
+  Result = make_dataclass('Result', ['status','results','request_id'])
+  for errors, kind in [(['CUDA: an illegal memory access was encountered'], 'gpu_execution_error'),
+                       (['CUDA: uncorrectable ECC error encountered'], 'gpu_environment_error'),
+                       (["KeyError: 'Y'"], 'gpu_evaluator_error'),
+                       (['CUDA error 999 at 0x7f00', 'CUDA error 999 at 0x7f80'], 'gpu_execution_error'),
+                       (['CUDA error 999 at 0x7f00', None], 'gpu_execution_unconfirmed')]:
+   with self.subTest(errors=errors), tempfile.TemporaryDirectory() as root:
+    evaluator = make_evaluator(root); source = 'candidate'
+    digest = hashlib.sha256(source.encode()).hexdigest()
+    def envelope(error):
+     report = {'sha256':digest,'task_id':evaluator.task_id,'reference_sha256':evaluator.hashes[evaluator.reference_name],
+               'compiler_version':'0.1.0','numerically_correct':False,'correct':False,'eligible':False}
+     report.update({'failure_kind':'execution','error':error} if error else
+                   {'failure_kind':'correctness','case':'random_1.0','error':'{}'})
+     return Result('COMPLETED',{'evaluation':{'exit_code':0,'stdout':json.dumps(report),'stderr':'',
+                   'source_hashes':judge_hashes(evaluator,source),'device_uuid':evaluator.expected_device_uuid,
+                   'isolation':'test','artifact_sha256':DIGESTS}},'r')
+    client = MagicMock(); client.__enter__.return_value = client
+    client.health.return_value = {'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'instance_id':'test'}
+    client.execute.side_effect = [envelope(error) for error in errors]
+    with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
+     report = evaluate(evaluator,source,Path(root)/'evaluation')
+    self.assertEqual((report['failure_kind'], report['stage']), (kind, 'gpu_execution'))
+    self.assertEqual(client.execute.call_count, len(errors))
+    self.assertEqual(failure_credit(report), -1. if kind == 'gpu_execution_error' else None)
 
 
  def test_a_timed_out_measurement_is_the_candidates_outcome_not_an_outage(self):
