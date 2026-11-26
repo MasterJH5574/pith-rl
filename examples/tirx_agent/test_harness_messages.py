@@ -137,7 +137,7 @@ class MessageTests(unittest.TestCase):
             kernel.write_text(source)
             with self.tool(task) as tool:
                 result = tool.check(kernel, 'synccheck')
-                tool.explain = lambda source, entry, parameters, stage, exc: str(exc)
+                tool.explain = lambda source, entry, parameters, stage, exc, path=None: str(exc)
                 plain = tool.check(kernel, 'synccheck')
         return result, plain
 
@@ -188,6 +188,78 @@ class MessageTests(unittest.TestCase):
         self.assert_same_verdict(result, plain)
         self.assertTrue(result['error'].startswith('line 4: `@T.function`: helper helper is decorated; '
                                                    'only gemm may be decorated'), result['error'])
+
+    def test_keyword_attribute_parse_error_names_the_keyword_and_its_spelling(self):
+        for word, body in (('and', '    txl.ptx.and.b32(v, v, v)\n'),
+                           ('global', '    txl.ptx.ld.global.v4.b32(v, X.ptr_to([0, 0]))\n')):
+            with self.subTest(word=word):
+                source = GOOD.replace(BODY, body + BODY)
+                result, plain = self.run_check(source)
+                self.assert_same_verdict(result, plain)
+                self.assertEqual((result['status'], result['failure_kind']), ('failed', 'source_contract'))
+                self.assertIn('invalid syntax', plain['error'])
+                line = source.splitlines().index(body.rstrip('\n')) + 1
+                self.assertTrue(result['error'].startswith(f'line {line}: `{body.strip()}`: `{word}` is a Python '
+                                                           f'keyword'), result['error'])
+                self.assertIn(f'trailing underscore (`.{word}_`)', result['error'])
+                self.assertIn('txl.ptx["<family>.<modifiers>"]', result['error'])
+                self.assertNotIn('traceback', result)
+
+    def test_a_reworded_contract_failure_drops_the_contract_traceback(self):
+        source = GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nNW = ROWS // 32\n')
+        result, plain = self.run_check(source)
+        self.assert_same_verdict(result, plain)
+        self.assertNotIn('traceback', result)
+        self.assertIn('malformed node or string', plain['traceback'])
+        self.assertNotIn('factory_contract', result['next_step'])
+        self.assertIn('names the source rule', result['next_step'])
+
+    def trace_failure(self, body, raised='TypeError', message=None):
+        """explain() of an exception raised by kernel.py's own code (a stand-in for tracing)."""
+        with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
+            kernel = Path(directory) / 'kernel.py'
+            source = 'class Var:\n    pass\n\n\nt = Var()\n' + body
+            kernel.write_text(source)
+            try:
+                exec(compile(source, str(kernel), 'exec'), {})
+            except Exception as exc:
+                return source, tool.explain(source, 'mxfp8_quantize', ('X', 'Q'), 'trace_error', exc, path=kernel)
+        raise AssertionError('no exception')
+
+    def test_trace_errors_name_the_kernel_line_and_the_dsl_rule(self):
+        source, message = self.trace_failure('t[0] = 1\n')
+        self.assertTrue(message.startswith("line 6: `t[0] = 1`: 'Var' object does not support item assignment\n"
+                                           'Rule: the indexed object is a TIRx Var'), message)
+        source, message = self.trace_failure(
+            'raise RuntimeError("stmt within If frame should be either in ThenFrame or ElseFrame")\n')
+        self.assertTrue(message.startswith('line 6: `raise RuntimeError('), message)
+        self.assertIn('Rule: inside `with txl.if_(cond):`', message)
+        source, message = self.trace_failure('raise KeyError("no ptx instruction matches these operands")\n')
+        self.assertTrue(message.startswith('line 6: '), message)
+        self.assertNotIn('Rule:', message)
+
+    def test_trace_errors_that_already_name_a_line_or_no_kernel_frame_are_unchanged(self):
+        with self.tool() as tool:
+            exc = ValueError('Parameter X has a symbolic size in dimension 0')
+            self.assertEqual(tool.explain(GOOD, 'mxfp8_quantize', ('X', 'Q'), 'trace_error', exc, path='/k.py'),
+                             str(exc))
+        source, message = self.trace_failure('raise ValueError("bad operand at line 3")\n')
+        self.assertEqual(message, 'bad operand at line 3')
+
+    def test_low_level_ir_contract_failure_states_the_rule(self):
+        error = type('LowLevelIRContractError', (ValueError,), {})(
+            'low-level IR contract failed with 1 violation(s) across 1 function(s); recorded 0 func_call(s) and '
+            '0 address-only load(s)\n- root: buffer_load (TensorLoad, scope=shared.dyn)')
+        with self.tool() as tool:
+            message = tool.explain(GOOD, 'mxfp8_quantize', ('X', 'Q'), 'trace_error', error, path='/k.py')
+        self.assertTrue(message.startswith(str(error)), message)
+        self.assertIn('Rule: a txl kernel may not read or write a tensor in global or shared memory', message)
+
+    def test_numerical_mismatch_next_step_promises_no_values(self):
+        with self.tool() as tool:
+            step = tool.diagnostic({'tool': 'numsim', 'report': {'ok': False}})['next_step']
+        self.assertNotIn('indices', step)
+        self.assertNotIn('values', step)
 
     def test_dynamic_parameter_shape_is_named_with_the_task_shape(self):
         self.shapes = [[Var()], [8650752]]

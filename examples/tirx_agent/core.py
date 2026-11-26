@@ -133,10 +133,53 @@ def verified_incumbent(result):
     return None
 
 
-def tool_result(report, candidate_id, best):
+# The model-facing wording of evaluate results: "evaluate_messages" in TIRX_RL_CONFIG (generate.py).
+# v9 (the default) is the wording above. v10 also names the operation a CPU checker could not analyze
+# and its kernel line (unsupported_operation), which the checker's findings record.
+EVALUATE_MESSAGES = ('v9', 'v10')
+UNSUPPORTED = 'The CPU safety checker cannot analyze {operation}{where}{reason}.'
+
+
+def evaluate_messages(config):
+    """The evaluate_messages version of an RL config: v9 when absent."""
+    version = config.get('evaluate_messages', 'v9')
+    if version not in EVALUATE_MESSAGES:
+        raise ValueError(f'evaluate_messages must be one of {list(EVALUATE_MESSAGES)}, not {version!r}')
+    return version
+
+
+def unsupported_operation(check):
+    """{operation, line, reason, finding} of the first finding a CPU check could not analyze, from its
+    report: the operation's TIRx op name and its kernel.py line where the finding records them."""
+    findings = [f for f in ((check.get('report') or {}).get('findings') or [])
+                if isinstance(f, dict) and (f.get('status') == 'incomplete' or f.get('kind') == 'analysis_incomplete')]
+    if not findings:
+        return None
+    finding = findings[0]
+    details = finding.get('details') or {}
+    message = str(finding.get('message') or details.get('message') or '')
+    source = (details.get('operation') or {}).get('source') or {}
+    span = source.get('source_span') or (details.get('source_anchor') or {}).get('source_span') or {}
+    operation = source.get('op_name')
+    reason = details.get('reason')
+    called = re.search(r'Call\(([A-Za-z_][\w.]*)\(', message)
+    if not operation and called:
+        operation = called[1]
+    tail = re.search(r'\)->[^)]*\):\s*(.+)$', message)
+    if reason == 'native_frontend_unsupported' and tail:
+        reason = tail[1]
+    line = None
+    if str(span.get('source_name', '')).endswith('kernel.py') and span.get('line'):
+        line = f"kernel.py:{span['line']}"
+    shown = {'operation': operation, 'line': line, 'reason': reason, 'finding': _clip(message, FINDING_CHARS)}
+    return {k: v for k, v in shown.items() if v}
+
+
+def tool_result(report, candidate_id, best, messages='v9'):
     """What the model sees for one evaluation: the candidate's id, its status (passed, failed or
     not_graded), for a failure its stage, message and details, for a pass its latency, and the
-    fastest passing candidate so far (best: that candidate's record, or None)."""
+    fastest passing candidate so far (best: that candidate's record, or None). messages selects
+    the wording version (EVALUATE_MESSAGES)."""
     from .performance_reward import failure_credit
 
     kind = report.get('failure_kind')
@@ -158,6 +201,13 @@ def tool_result(report, candidate_id, best):
             else:
                 budget = f"{report['budget_seconds']} s" if report.get('budget_seconds') else 'time'
                 shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + NOT_GRADED
+            unsupported = unsupported_operation(check) if messages == 'v10' and kind == 'checker_unsupported' else None
+            if unsupported:
+                shown['message'] = UNSUPPORTED.format(
+                    operation=f"`{unsupported['operation']}`" if unsupported.get('operation') else 'an operation',
+                    where=f" at {unsupported['line']}" if unsupported.get('line') else '',
+                    reason=f" ({unsupported['reason']})" if unsupported.get('reason') else '') + NOT_GRADED
+                details['unsupported'] = unsupported
             if kind in ('checker_unsupported', 'checker_execution', 'gpu_environment_error',
                         'gpu_execution_unconfirmed') and error:
                 details['error'] = _clip(error)
@@ -337,7 +387,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       instruction_text=None, continuation_observation=None,
                       max_generated_tokens=None, compaction=None, low_context_tokens=None,
                       max_turn_tokens=None, turn_closer='', max_output_lines=None, deadline=None,
-                      edit_tool=False, drop_cut_turns=False, cut_turn_keep_tokens=256):
+                      edit_tool=False, drop_cut_turns=False, cut_turn_keep_tokens=256,
+                      evaluate_messages='v9'):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -362,6 +413,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     context at once: the context up to and including the cut turn closes as an execution segment,
     trained as sampled, and the next context keeps only the turn's first cut_turn_keep_tokens
     tokens before the observation that reports the cut.
+    evaluate_messages is the tool_result wording version (EVALUATE_MESSAGES).
     """
     prompt = sample.prompt if isinstance(sample.prompt, str) else json.dumps(sample.prompt)
     instructions = INSTRUCTIONS if instruction_text is None else instruction_text
@@ -480,7 +532,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         # must use the same task and benchmark settings.
         if report["correct"] and report.get("eligible", True) and (best is None or float(report["latency_ms"]) < float(best["report"]["latency_ms"])):
             best = {**deepcopy(record), "source": source}
-        return tool_result(report, record["id"], best)
+        return tool_result(report, record["id"], best, messages=evaluate_messages)
 
     async def record_draft(event):
         """Keep the workspace kernel after a tool that may have changed it."""

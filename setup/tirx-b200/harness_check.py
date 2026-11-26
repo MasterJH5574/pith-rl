@@ -8,6 +8,7 @@ import os
 import re
 from pathlib import Path
 import traceback
+import warnings
 
 from factory_contract import load_kernel, validate
 from checker_compat import CheckerUnsupportedError, normalize_for_checks, checked_loop_form
@@ -48,13 +49,13 @@ def diagnostic(result):
     else:
         kind = None
     hints = {
-        'source_contract': 'Check the export/import interface in /opt/factory_contract.py; this has not reached GPU evaluation.',
+        'source_contract': 'The error names the source rule that failed and, where it can be located, its line; this has not reached GPU evaluation.',
         'trace_error': 'Fix the reported Python/DSL API or launch-shape error, then rerun probe.',
         'compile_error': 'Inspect the compiler error and original source; successful tracing alone is insufficient.',
         'checker_unsupported': 'CPU analysis is incomplete, not proof of a bad numerical result. Inspect the unsupported operation; use a supported equivalent or report the coverage gap. Do not bypass checking.',
         'checker_findings': 'Inspect the finding and source sites; repair the reported synchronization or memory hazard and rerun this checker.',
         'checker_execution': 'Analysis did not establish a clean result. Inspect the engine error and failing operation; do not treat this as numerical correctness.',
-        'numerical_mismatch': 'Compare the reported indices and values with the intended layout. Reduce the failing mapping to a small probe before rewriting the whole kernel.',
+        'numerical_mismatch': 'The NumSim outputs differ from the expected outputs of the reported case. This is one CPU case, not the full GPU correctness suite.',
     }
     return {'status': 'passed' if kind is None else ('unsupported' if kind == 'checker_unsupported' else 'failed'),
             'stage': result.get('stage', result['tool']), 'failure_kind': kind,
@@ -122,16 +123,180 @@ FACTORY_MESSAGES = ('Export ', 'Factory ', 'Unsupported factory', 'Cannot shadow
                     'Tensor-map host encoding', 'Only native tensor-map')
 
 
-def explain(source, entry, parameters, stage, exc):
+def explain(source, entry, parameters, stage, exc, path=None):
     """The error text of a failed check: for a source_contract failure, the contract's rule with the
-    offending line and this task's entry; otherwise (or when unrecognized) the original message."""
+    offending line and this task's entry; for a trace failure raised from the kernel file, its line
+    and, for the DSL errors below, the rule; otherwise (or when unrecognized) the original message."""
     message = str(exc)
-    if stage != 'source_contract':
-        return message
     try:
-        return explain_contract(source, entry, tuple(parameters), message) or message
+        if stage == 'source_contract':
+            if isinstance(exc, SyntaxError):
+                return explain_syntax(source, exc) or message
+            return explain_contract(source, entry, tuple(parameters), message) or message
+        if stage == 'trace_error' and path is not None:
+            return explain_trace(source, exc, path) or message
     except Exception:
-        return message
+        pass
+    return message
+
+
+def explain_syntax(source, exc):
+    """A parse failure caused by a Python keyword written as an attribute name (`txl.ptx.and.b32`):
+    the line, the keyword and how the PTX namespaces spell such names. None for other syntax errors."""
+    import io
+    import keyword
+    import tokenize
+    lines = source.splitlines()
+
+    def keyword_attribute(text):
+        try:
+            tokens = [t for t in tokenize.generate_tokens(io.StringIO(text + '\n').readline)
+                      if t.type not in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT)]
+        except (tokenize.TokenError, SyntaxError):
+            return None
+        for before, token in zip(tokens, tokens[1:]):
+            if before.type == tokenize.OP and before.string == '.' and keyword.iskeyword(token.string):
+                return token.string
+        return None
+
+    order = list(range(len(lines)))
+    if exc.lineno and 0 < exc.lineno <= len(lines):
+        order.remove(exc.lineno - 1)
+        order.insert(0, exc.lineno - 1)
+    for index in order:
+        word = keyword_attribute(lines[index])
+        if word:
+            return (f'line {index + 1}: `{lines[index].strip()[:160]}`: `{word}` is a Python keyword, so `.{word}` '
+                    'cannot be an attribute name and the file does not parse. In txl.ptx and T.ptx, a part of a '
+                    f'PTX name that is a Python keyword is written with a trailing underscore (`.{word}_`); the '
+                    'subscript form txl.ptx["<family>.<modifiers>"] takes the parts as one dotted string, '
+                    'keywords as written.')
+    return None
+
+
+# Rules behind DSL errors that name no kernel line (explain_trace), each matched on the error text.
+TRACE_RULES = (
+    ("'Var' object does not support item assignment",
+     'the indexed object is a TIRx Var (txl tensors from txl.alloc_* and txl scalars are bound to Vars), and '
+     'a Var does not support Python item assignment (x[i] = ...). Element writes in txl are calls '
+     '(txl.assign for an element of a local tensor, PTX store instructions for global or shared memory).'),
+    ('txl.assign destination must be a local scalar element',
+     'txl.assign stores into one element of a tensor in local scope (txl.alloc_local); this destination is '
+     'an element of a tensor in another scope.'),
+    ('txl.assign destination must be a writable scalar',
+     'txl.assign stores into one element of a tensor in local scope (txl.alloc_local); this destination is '
+     'not a tensor element.'),
+    ('stmt within If frame should be either in ThenFrame or ElseFrame',
+     'inside `with txl.if_(cond):` (or T.If), statements must be inside its `with txl.then_():` or '
+     '`with txl.else_():` frame; this line emits a statement directly in the if_ frame.'),
+)
+LOW_LEVEL_IR_RULE = ('Rule: a txl kernel may not read or write a tensor in global or shared memory by element '
+                     'indexing (the buffer_load / buffer_store above); element reads and writes apply to local '
+                     'tensors, and .ptr_to([...]) of a global or shared tensor is an address, not a read.')
+
+
+def kernel_frames(exc, path):
+    """[(line, source text)] of the traceback frames of exc that run in the kernel file, innermost last."""
+    target = os.path.realpath(str(path))
+    frames = traceback.extract_tb(exc.__traceback__)
+    return [(f.lineno, (f.line or '').strip()) for f in frames
+            if f.filename and os.path.realpath(f.filename) == target and f.lineno]
+
+
+def explain_trace(source, exc, path):
+    """A trace failure with the kernel line that raised it and, for the DSL errors in TRACE_RULES, the
+    rule; a low-level IR contract failure with the kernel lines of its violations. None otherwise."""
+    message = str(exc)
+    lines = source.splitlines()
+
+    def code(line):
+        return lines[line - 1].strip()[:160] if 0 < line <= len(lines) else ''
+
+    if type(exc).__name__ == 'LowLevelIRContractError':
+        try:
+            located = low_level_ir_lines(exc, path)
+        except Exception:
+            located = []
+        where = ''
+        if located:
+            where = 'Kernel lines of the violations: ' + '; '.join(
+                f'line {line}: `{code(line)}` ({kind}, scope={scope})' for line, kind, scope in located[:10]) + '.\n'
+        return f'{message}\n{where}{LOW_LEVEL_IR_RULE}'
+    frames = kernel_frames(exc, path)
+    if not frames or re.search(r'\bline \d+|kernel\.py:\d+', message):
+        return None
+    line = frames[-1][0]
+    rule = next((text for key, text in TRACE_RULES if key in message), None)
+    return f'line {line}: `{code(line)}`: {message}' + (f'\nRule: {rule}' if rule else '')
+
+
+def low_level_ir_lines(exc, path):
+    """[(line, kind, scope)] in the kernel file for each statement that holds a low-level IR contract
+    violation (a global/shared TensorLoad that is not an address_of operand, or such a TensorStore).
+    The contract's report carries a span only for stores, so the checked Function is read back from
+    the raising frame and each load is attributed to its innermost enclosing statement with a span."""
+    import tvm_tirx
+    from tvm_ffi import structural_visit
+    value = None
+    tb = exc.__traceback__
+    while tb is not None:
+        if tb.tb_frame.f_code.co_name in ('check_low_level_ir', 'inspect_low_level_ir'):
+            value = tb.tb_frame.f_locals.get('value', value)
+        tb = tb.tb_next
+    functions = [value] if isinstance(value, tvm_tirx.tirx.Function) else (
+        list(value.functions.values()) if isinstance(value, tvm_tirx.IRModule) else [])
+    target = os.path.realpath(str(path))
+
+    def forbidden(scope):
+        return any(scope == root or scope.startswith(root + '.') for root in ('global', 'shared'))
+
+    def line_of(node):
+        span = getattr(node, 'loc', None)
+        name = getattr(getattr(span, 'source_name', None), 'name', None)
+        line = getattr(span, 'start_line', None)
+        if name and line and os.path.realpath(str(name)) == target:
+            return int(line)
+        return None
+
+    found, stack = [], []
+
+    def record(line, kind, scope):
+        if line and (line, kind, scope) not in found:
+            found.append((line, kind, scope))
+
+    def visit_store(op, visitor):
+        line = line_of(op) or (stack[-1] if stack else None)
+        scope = str(op.dest.scope())
+        if forbidden(scope):
+            record(line, 'buffer_store', scope)
+        stack.append(line)
+        visitor.default_visit(op)
+        stack.pop()
+
+    def visit_load(op, visitor):
+        scope = str(op.source.scope())
+        if forbidden(scope):
+            record(stack[-1] if stack else None, 'buffer_load', scope)
+        for index in op.indices:
+            visitor.visit(index)
+
+    def visit_call(op, visitor):
+        if getattr(op.op, 'name', None) == 'tirx.address_of' and len(op.args) == 1 and isinstance(
+                op.args[0], tvm_tirx.ir.TensorLoad):
+            for index in op.args[0].indices:
+                visitor.visit(index)
+            return
+        visitor.default_visit(op)
+
+    def visit_stmt(op, visitor):
+        stack.append(line_of(op) or (stack[-1] if stack else None))
+        visitor.default_visit(op)
+        stack.pop()
+
+    for function in functions:
+        structural_visit(function.body, [(tvm_tirx.ir.TensorStore, visit_store), (tvm_tirx.ir.TensorLoad, visit_load),
+                                         (tvm_tirx.ir.Call, visit_call), (tvm_tirx.ir.Stmt, visit_stmt)])
+    return found
 
 
 def explain_contract(source, entry, parameters, message):
@@ -287,9 +452,13 @@ def registry_numsim(spec, func, normalized, inputs):
     from tirx_harness.numsim import Engine, transpile
     from task_worker import initial_state
     oracle = importlib.import_module(spec['oracle']['module'].removesuffix('.py'))
-    case, values = oracle.numsim_case()
-    expected = oracle.reference(values)
-    before = initial_state(oracle, values, expected)
+    # NumPy warnings raised inside the trusted oracle (e.g. casts of NaN padding) say nothing about the
+    # kernel; printed on stderr they only interleave with the JSON result.
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        case, values = oracle.numsim_case()
+        expected = oracle.reference(values)
+        before = initial_state(oracle, values, expected)
     names = [str(p.name) for p in func.params]
     buffers = [(name, role) for name, _, _, role in oracle.BUFFERS]
     for name, (buffer, _) in zip(names, buffers, strict=True):
@@ -303,7 +472,9 @@ def registry_numsim(spec, func, normalized, inputs):
         if role != 'input':
             out = np.ascontiguousarray(np.asarray(result.outputs[name]))
             after[buffer] = out.view(before[buffer].dtype).reshape(before[buffer].shape)
-    return {**oracle.assess(before, after, expected), 'case': case}
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        return {**oracle.assess(before, after, expected), 'case': case}
 
 
 def check_registry_task(path, mode, spec):
@@ -336,7 +507,7 @@ def check_registry_task(path, mode, spec):
         result = {**identity, 'report': report}
         return {**diagnostic(result), **result}
     except Exception as exc:
-        return failure(identity, stage, exc, explain(source, entry, parameters, stage, exc))
+        return failure(identity, stage, exc, explain(source, entry, parameters, stage, exc, path=path))
 
 
 def dump_report(func):
@@ -355,8 +526,13 @@ def dump_report(func):
 
 def failure(identity, stage, exc, message=None):
     # `message` only rewords the error (explain); the stage and failure kind come from exc as before.
+    # A reworded source_contract error already names the line and rule; the contract's own traceback
+    # (ast internals such as "malformed node or string ... <ast.BinOp>") would only repeat it.
+    reworded = stage == 'source_contract' and message is not None and message != str(exc)
     result = {**identity, 'stage': stage, 'failure_kind': 'checker_unsupported' if isinstance(exc, CheckerUnsupportedError) else stage,
-              'error': (message or str(exc))[-4000:], 'traceback': traceback.format_exc()[-5000:]}
+              'error': (message or str(exc))[-4000:]}
+    if not reworded:
+        result['traceback'] = traceback.format_exc()[-5000:]
     # Native NumSim exposes unsupported semantics as a typed exception.
     from tirx_harness.numsim import UnsupportedTIRxError
     if isinstance(exc, UnsupportedTIRxError):
@@ -448,7 +624,7 @@ def check(path, mode):
     except Exception as exc:
         entry, parameters = (('attention', ('Q', 'K', 'V', 'O')) if os.environ.get('TIRX_TASK') == 'attention'
                              else ('gemm', ('A', 'B', 'C')))
-        return failure(identity, stage, exc, explain(source, entry, parameters, stage, exc))
+        return failure(identity, stage, exc, explain(source, entry, parameters, stage, exc, path=path))
 
 
 # A kernel whose threads all write every output can make the checkers return hundreds of thousands
