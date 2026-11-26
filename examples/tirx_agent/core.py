@@ -362,11 +362,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     if not isinstance(instructions, str) or not instructions.strip():
         raise ValueError('Instruction text must be a nonempty string')
     if compaction is not None:
-        from .compaction import NOTICE
         if max_generated_tokens is None:
             raise ValueError('Pilot compaction requires one explicit generation budget')
         if continuation_observation is None or sample.metadata.get('tirx_compaction_notice'):
-            instructions += '\n\n' + NOTICE
+            instructions += '\n\n' + compaction.notice
     template_args = {}
     if reasoning_effort is not None:
         template_args['reasoning_effort'] = reasoning_effort
@@ -692,6 +691,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                                    max_generated_tokens - (generated_count() - generated_before))
             progress = {'turns_remaining': max_turns - turn - 1,
                         'context_tokens_remaining': max_context - len(sample.tokens)}
+            windows = compaction is not None and compaction.report_windows
+            if windows:
+                progress['compactions_remaining'] = compaction.max_compactions - compaction.attempts
             observation = {'episode_progress': progress, 'tool_result': observation}
             # Report the context left after this observation is appended: the budget that
             # actually ends the episode. The count depends on its own digits, so settle it.
@@ -703,7 +705,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     break
                 progress['context_tokens_remaining'] = left
                 if (low_context_tokens is not None and left < low_context_tokens
-                        and not sample.metadata['tirx_candidates']):
+                        and not sample.metadata['tirx_candidates']
+                        and not (windows and compaction.available)):
                     progress['context_warning'] = LOW_CONTEXT
                 if generated_remaining is not None and generated_remaining < left:
                     progress['generated_tokens_remaining'] = generated_remaining

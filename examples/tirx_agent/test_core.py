@@ -862,6 +862,23 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('step 11', self.tokenizer.decode(result.tokens))
         self.assert_exact(result)
 
+    async def test_report_windows_states_the_cap_and_counts_compactions_left(self):
+        result = await self.run_phase(Sample(), [self.command(n) for n in range(12)],
+            [('First checkpoint.', 'stop'), ('Second checkpoint.', 'stop')],
+            Checkpoint(.5, tail_tokens=0, report_windows=True), max_turns=12,
+            include_progress=True, low_context_tokens=4900)
+        text = self.tokenizer.decode(result.tokens)
+        self.assertIn('at most 2 times per episode', text)
+        progress = [e['observation']['episode_progress'] for e in result.metadata['tirx_events']]
+        left = [p['compactions_remaining'] for p in progress]
+        self.assertEqual(left[0], 2)
+        self.assertEqual(left[-1], 0)
+        self.assertEqual(left, sorted(left, reverse=True))
+        # The low-context warning waits until no compaction is left.
+        self.assertTrue(all('context_warning' not in p for p in progress if p['compactions_remaining']))
+        self.assertTrue(any('context_warning' in p for p in progress if not p['compactions_remaining']))
+        self.assert_exact(result)
+
     async def test_summary_without_a_complete_line_is_not_used(self):
         sample = Sample()
         result = await self.run_phase(sample, [self.command(n) for n in range(6)],
