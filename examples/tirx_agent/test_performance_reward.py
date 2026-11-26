@@ -223,7 +223,7 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unknown_is_not_failure(self):
         for kind,expected in [('checker_unsupported',None),('cpu_check_execution',None),('cpu_check_timeout',None),
-                              ('cpu_check_budget_exceeded',None),('cpu_check_memory_exceeded',None),
+                              ('cpu_check_budget_exceeded',None),('cpu_check_memory_exceeded',None),('cpu_check_output_exceeded',None),
                               ('correctness',-1.)]:
             r=await final_evaluation(AsyncMock(return_value={'correct':False,'eligible':False,'failure_kind':kind}),
                                      SOURCE,{'task_id':TASK})

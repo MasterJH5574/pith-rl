@@ -1,5 +1,6 @@
 """Infrastructure failures must not consume further model turns or become rewards."""
 import asyncio
+import io
 import json
 import tempfile
 import unittest
@@ -365,8 +366,27 @@ class SandboxFailureTests(unittest.IsolatedAsyncioTestCase):
         infrastructure = SandboxInfrastructureError('Enroot worker RPC failed')
         self.assertTrue(excludes_sandbox_failure(infrastructure, evaluation=False))
         self.assertFalse(excludes_sandbox_failure(infrastructure, evaluation=True))
-        for message in ('Workspace snapshot failed or exceeded 64 MiB',
-                        'CPU checker output exceeded the capture limit: stdout 9 bytes'):
-            self.assertFalse(excludes_sandbox_failure(SandboxInfrastructureError(message), evaluation=False))
+        snapshot = SandboxInfrastructureError('Workspace snapshot failed or exceeded 64 MiB')
+        self.assertFalse(excludes_sandbox_failure(snapshot, evaluation=False))
         cause = sandbox_failure_cause({'call': 'start', 'summary': 'Sandbox step never started on n'})
         self.assertEqual((cause['failure_kind'], cause['stage']), ('sandbox_infrastructure', 'start'))
+
+
+class SnapshotTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_workspace_too_large_to_snapshot_skips_the_snapshot(self):
+        from .generate import snapshot_workspace
+        with tempfile.TemporaryDirectory() as d:
+            metadata = {}
+            env = SimpleNamespace(snapshot=AsyncMock(
+                side_effect=SandboxInfrastructureError('Workspace snapshot failed or exceeded 64 MiB')))
+            with patch('sys.stdout', new=io.StringIO()):
+                await snapshot_workspace(env, Path(d), metadata)
+            self.assertIn('64 MiB', metadata['tirx_snapshot_skipped'])
+            env.snapshot = AsyncMock(side_effect=SandboxInfrastructureError('Enroot worker disconnected'))
+            with self.assertRaises(SandboxInfrastructureError):
+                await snapshot_workspace(env, Path(d), {})
+            env.snapshot = AsyncMock()
+            metadata = {}
+            await snapshot_workspace(env, Path(d), metadata)
+            env.snapshot.assert_awaited_once_with(Path(d) / 'workspace-first.tar')
+            self.assertEqual(metadata, {})

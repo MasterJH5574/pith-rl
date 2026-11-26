@@ -176,6 +176,7 @@ def ungraded(index, group=0):
 
 @pytest.mark.parametrize('kinds', [
     ('cpu_check_budget_exceeded',), ('checker_unsupported',), ('checker_execution',), ('cpu_check_execution',),
+    ('cpu_check_output_exceeded',),
     ('cpu_check_budget_exceeded', 'checker_unsupported'),
     # GPU-side outcomes without a verdict are excluded too; none stops the run.
     ('checker_unsupported', 'gpu_worker_killed'), ('gpu_worker_cpu_limit',), ('gpu_environment_error',),

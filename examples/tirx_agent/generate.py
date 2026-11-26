@@ -8,9 +8,10 @@ sandbox starts or an evaluation's own sandbox fails; one that persists, or one
 inside the episode's running sandbox, excludes only that episode, as an ungraded
 episode (training.exclusion_causes) is excluded, and the run goes on. Excluded
 episodes are not trained on and not resampled; post_process_rewards withholds a
-group with too many. A sandbox failure the candidate can cause
-(environment.CANDIDATE_DRIVEN_FAILURES) and any failure in an evaluation rollout
-still raise.
+group with too many. In an evaluation rollout a persistent sandbox failure still
+raises. A candidate whose CPU gate output overflows is reported ungraded
+(checked_evaluator), and a workspace too large to snapshot skips the snapshot
+(snapshot_workspace); neither stops the run.
 """
 import asyncio
 import json
@@ -104,6 +105,20 @@ def sandbox_failure_cause(evidence):
     return {'candidate_id': None, 'sha256': None, 'failure_kind': 'sandbox_infrastructure',
             'stage': evidence['call'], 'exit_code': None, 'error': evidence['summary'][-500:],
             'sandbox': evidence}
+
+
+async def snapshot_workspace(env, directory, metadata):
+    """Keep the workspace behind the verified first-correct kernel (workspace-first.tar), evidence
+    only: nothing grades or resumes from it. A workspace the model filled past the snapshot's
+    64 MiB limit (or a tar that failed in it) skips the snapshot, recorded in tirx_snapshot_skipped,
+    and the episode goes on; a real sandbox failure still raises."""
+    try:
+        await env.snapshot(directory / 'workspace-first.tar')
+    except SandboxInfrastructureError as error:
+        if not candidate_driven(error):
+            raise
+        metadata['tirx_snapshot_skipped'] = str(error)
+        print(f'{directory.name}: workspace snapshot skipped: {error}', flush=True)
 
 
 def optimization_follows(metadata):
@@ -290,7 +305,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 reason = sample.metadata.get('tirx_performance_score', {}).get('failure_kind', 'unknown')
                 raise UngradedEpisode(f'Acquisition needs evaluator adjudication: {reason}; trace: {directory}')
             if optimization_follows(sample.metadata):
-                await env.snapshot(directory / 'workspace-first.tar')
+                await snapshot_workspace(env, directory, sample.metadata)
                 best = sample.metadata['tirx_best']
                 # One budget for the whole episode: the second segment gets what the first left.
                 turns_left = config['episode_turns'] - len(sample.metadata['tirx_events'])
