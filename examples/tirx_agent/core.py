@@ -335,7 +335,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       instruction_text=None, continuation_observation=None,
                       max_generated_tokens=None, compaction=None, low_context_tokens=None,
                       max_turn_tokens=None, turn_closer='', max_output_lines=None, deadline=None,
-                      edit_tool=False):
+                      edit_tool=False, drop_cut_turns=False, cut_turn_keep_tokens=256):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -356,6 +356,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     timeout and the evaluator) completes, and the final evaluation grades the best candidate.
     edit_tool accepts and runs edit_file calls (edit_tool.py) with the default parser; the caller
     also lists edit_tool.EDIT_TOOL in tools and adds its instructions.
+    drop_cut_turns (requires compaction) removes a turn cut at max_turn_tokens from the live
+    context at once: the context up to and including the cut turn closes as an execution segment,
+    trained as sampled, and the next context keeps only the turn's first cut_turn_keep_tokens
+    tokens before the observation that reports the cut.
     """
     prompt = sample.prompt if isinstance(sample.prompt, str) else json.dumps(sample.prompt)
     instructions = INSTRUCTIONS if instruction_text is None else instruction_text
@@ -600,6 +604,22 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         text = tokenizer.decode(ids, skip_special_tokens=action_parser is None)
         event = {"assistant_text": text, "response_end": sample.response_length, "costs": costs()}
         sample.metadata["tirx_events"].append(event)
+        if cut and drop_cut_turns and compaction is not None:
+            # Close the context with the cut turn in it (trained as sampled), then continue from the
+            # same prefix plus the turn's head, so the cut text stops filling the window.
+            sample.metadata.setdefault('tirx_closed_segments', []).append({
+                'kind': 'execution', 'tokens': list(sample.tokens),
+                'response_length': sample.response_length, 'loss_mask': list(sample.loss_mask),
+                'rollout_log_probs': list(sample.rollout_log_probs),
+                'weight_versions': list(getattr(sample, 'weight_versions', []))})
+            compaction.prior_generated += sum(sample.loss_mask)
+            compaction.prior_observations += sample.response_length - sum(sample.loss_mask)
+            kept = ids[:cut_turn_keep_tokens]
+            sample.tokens = list(sample.tokens[:turn_start]) + list(kept)
+            sample.response_length = 0; sample.loss_mask = []; sample.rollout_log_probs = []
+            sample.response = ''; sample.weight_versions = []
+            sample.metadata['tirx_inference_only'] = True
+            event['cut_dropped_tokens'] = len(ids) - len(kept)
         try:
             if cut:
                 event['turn_cut'] = True

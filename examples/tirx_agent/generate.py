@@ -228,7 +228,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         instruction_text=instructions, compaction=checkpoint,
         low_context_tokens=config['low_context_tokens'],
         max_turn_tokens=config['turn_generation_tokens'], turn_closer=assistant_turn_end(tokenizer, True),
-        max_output_lines=config['observation_lines'], deadline=deadline)
+        max_output_lines=config['observation_lines'], deadline=deadline,
+        drop_cut_turns=config.get('drop_cut_turns', False))
     try:
         async with make_environment(image, task=task, runtime=execution_runtime,
                                      log_dir=directory / 'commands', memory='16g',

@@ -1050,6 +1050,25 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.metadata['tirx_termination'], 'submitted')
         self.assert_exact(result)
 
+    async def test_drop_cut_turns_closes_the_cut_turn_and_keeps_its_head(self):
+        result = await self.no_action_turn_phase(('cut', 'thinking ' * 600), max_turn_tokens=1400,
+                                                 drop_cut_turns=True, cut_turn_keep_tokens=40)
+        events = result.metadata['tirx_events']
+        self.assertTrue(events[3].get('turn_cut'))
+        self.assertEqual(events[3]['cut_dropped_tokens'], 1400 - 40)
+        segments = result.metadata['tirx_closed_segments']
+        # The first closed context ends with the whole cut turn, trained as sampled.
+        self.assertEqual(segments[0]['kind'], 'execution')
+        closed = self.tokenizer.decode(segments[0]['tokens'])
+        self.assertTrue(closed.endswith('think'))
+        self.assertIn('thinking ' * 100, closed)
+        # Later contexts carry only the head, then the observation reporting the cut.
+        later = ''.join(self.tokenizer.decode(s['tokens']) for s in segments[1:]) + self.tokenizer.decode(result.tokens)
+        self.assertNotIn('thinking ' * 20, later)
+        self.assertIn('1400-token generation limit', later)
+        self.assertEqual(result.metadata['tirx_termination'], 'submitted')
+        self.assert_exact(result)
+
     async def test_turn_without_action_below_the_trigger_does_not_compact(self):
         result = await self.no_action_turn_phase(('cut', 'thinking ' * 600), max_turn_tokens=1400)
         self.assertTrue(result.metadata['tirx_events'][3].get('turn_cut'))
