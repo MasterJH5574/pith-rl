@@ -18,6 +18,21 @@ originality is required. There is no starter or designated example.
 - Debug tools: `/opt/tirx-docs/tirx-debug-kernel/references/`.
 - B200 engineering articles: `/opt/tirx-docs/tirx-wiki/references/blogs/colfax/`.
 
+The TIRx-lite README
+(`/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_lite/README.md`)
+is the API reference for `txl`. The debug skill
+(`/opt/tirx-docs/tirx-debug-kernel/SKILL.md`) describes the check tools:
+synccheck, racecheck, NumSim and dump. The PTX ISA manual documents every PTX
+instruction, including the conversions between number formats. Installed
+kernels call a PTX instruction as `txl.ptx.<family>.<modifiers>`. The family is
+one of the instruction table's families (an unknown name's error lists them); a
+mnemonic of several dotted words is one family written with underscores
+(`st.bulk` is `st_bulk`). Each further dot-separated part of the PTX name is one
+attribute; a part that is a Python keyword takes a trailing underscore (`and_`,
+`global_`), and `::` is written `__`. The subscript form
+`txl.ptx["<family>.<modifiers>"]` takes the same parts as one dotted string,
+with keywords and `::` as in PTX.
+
 Search the actual source tree before following a module name from a benchmark
 result. `tirx_kernels/bench_suite/baseline.json` is historical performance data;
 its `tirx_kernels.basic.*` names are not importable modules in this checkout.
@@ -33,12 +48,7 @@ supported shapes, entry interface and dependencies against the actual task.
 Successful importing or tracing at a different shape is not evidence of
 correctness for this task. Make targeted edits to existing files, for example
 with a short Python script, rather than regenerating hundreds of unchanged
-lines inside a JSON tool argument. In the tooling experiment image,
-`apply_patch` accepts *** Begin Patch / *** End Patch with Add, Update and Delete
-File sections. Update hunks start with @@ and require unique exact context;
-ambiguous or missing matches fail before any files change. Paths must stay under
-/workspace. Check `command -v apply_patch`; older images do not provide it.
-Heredocs and short Python scripts also work. Inspect changed lines and run a
+lines inside a JSON tool argument. Inspect changed lines and run a
 trace/compile check immediately after editing, before making further changes.
 CPU-only Torch is installed: use it in `run_command` for reference imports and
 small numerical models. There is no GPU in this development container. Do not
@@ -66,6 +76,18 @@ The authoring boundary accepts the imports `from tvm_tirx.script import tirx as 
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`, or
 `import tirx_kernels.tirx_lite as txl`; one decorated attention; literal constants;
 declarative DSL calls, local buffer operations and undecorated DSL helpers.
+Module-level assignments must be literal constants (numbers, strings, or tuples
+and lists of literals). Kernel source may not use `while` statements, `lambda`,
+`class`, `try`/`raise`, `del`, `global`/`nonlocal`, set or dict comprehensions,
+generator expressions, names starting with `__` or attributes starting with `_`.
+Calls are limited to `T.*` and `txl.*` (including `txl.ptx[...]`), helpers
+defined in the file, `range`, `min`, `max`, `int`, `float`, `len`, and the methods
+`.alloc`, `.arrive`, `.commit`, `.encode`, `.init`, `.mma_desc`, `.move_base_to`,
+`.ptr_to`, `.reinterpret`, `.reshape`, `.slice`, `.view` and `.wait`; other
+methods, such as a list's `.append`, are refused. Assignments may target new
+local names, tuples of them, and subscripts of the output or of local buffers:
+imports, parameters, the entry and helpers cannot be rebound, inputs cannot be
+written, and attributes cannot be assigned.
 For custom inline kernels, host I/O, arbitrary imports and external/packed calls
 are unsupported. Native factory submissions use the separate ABI below.
 
@@ -93,8 +115,7 @@ Use a small standalone candidate to isolate an API or layout question. A passing
 probe is CPU evidence only; `evaluate` remains the full task GPU test.
 
 Reports begin with status, stage, failure_kind and next_step. Unsupported CPU
-analysis does not establish a numerical failure. Numerical mismatch reports show
-example indices, actual values and expected values. Full reports remain on disk.
+analysis does not establish a numerical failure. Full reports remain on disk.
 Use the installed rc0 APIs. Export `@T.function` with `T.Tensor` parameters,
 then declare launch geometry with `T.device_entry(launch=T.cuda.LaunchConfig(...))`.
 For TIRx-lite use `@txl.kernel()` with `txl.Tensor` parameters and an explicit
