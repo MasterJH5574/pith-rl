@@ -5,6 +5,7 @@ CUDA driver is gone: only the stub links, and the loader's libcuda.so.1 is that 
 node): smoke_sandbox_additions.py EXECUTOR_JSON OUTPUT_DIR
 """
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -62,10 +63,14 @@ async def main():
     record = json.loads((rootfs / 'opt/sandbox-additions.json').read_text())
     executor['state_directory'] = str(output / 'workers')
     results, passed = {}, True
-    # Every task the executor carries starts; each sees its own guide as EXPLORATION.md.
+    # Every task the executor carries starts; each sees its own guide as EXPLORATION.md. A registry
+    # task's guide is mounted only there (attention's also stays in the image as ATTENTION.md).
     for task in executor['tasks']:
         guide = get_task(task).sandbox['docs']
-        task_checks = [('startup', 'true'), ('guide', f'cmp /opt/tirx-docs/EXPLORATION.md /opt/tirx-docs/{guide}')]
+        digest = hashlib.sha256((Path(__file__).resolve().parents[1] / 'docs' / guide).read_bytes()).hexdigest()
+        once = '' if task in ('gemm', 'attention') else f' && test ! -e /opt/tirx-docs/{guide}'
+        task_checks = [('startup', 'true'),
+                       ('guide', f'echo "{digest}  /opt/tirx-docs/EXPLORATION.md" | sha256sum -c -{once}')]
         async with EnrootEnvironment(executor['tasks'][task]['source_image'], task=task, runtime=executor,
                                      log_dir=output / task, memory='8g', workspace_size='2g',
                                      command_timeout=300) as env:

@@ -170,6 +170,20 @@ def task_specification(task, pins, root=SPEC_ROOT):
     return files, guide
 
 
+def sandbox_mounts(spec_mounts, guide, rootfs):
+    """enroot --mount arguments for the verified copies [(copy, sandbox path)] and the task's guide.
+    A registry task's guide is verified under its own name but mounted only once, as GUIDE, so the
+    sandbox never shows the same guide under two names; GEMM and attention read the image's."""
+    mounts = []
+    for copy, destination in spec_mounts:
+        if destination != guide:
+            mounts += ['--mount', f'{copy}:{destination}:none:bind,ro,nosuid,nodev,x-create=file']
+    if guide is not None:
+        source = dict((d, c) for c, d in spec_mounts).get(guide, f'{rootfs}{guide}')
+        mounts += ['--mount', f'{source}:{GUIDE}:none:bind,ro,nosuid,nodev']
+    return mounts
+
+
 # The trusted CPU gate's files (task_registry.GATE_FILES): the executor pins exactly these
 # (executor.json gate_files: task_registry.gate_file_pins), and the worker mounts this checkout's
 # verified copies over the image's, for every task, as it mounts a task specification. An executor
@@ -683,13 +697,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
         '/usr/bin/python3', '/opt/tirx-exec.py', str(max(args.memory, SANDBOX_ADDRESS_SPACE)),
         str(args.workspace_size), str(args.timeout)]
     position = base.index(rootfs.name)
-    mounts = []
-    for copy, destination in spec_mounts:
-        mounts += ['--mount', f'{copy}:{destination}:none:bind,ro,nosuid,nodev,x-create=file']
-    if guide is not None:
-        source = dict((d, c) for c, d in spec_mounts).get(guide, f'{rootfs}{guide}')
-        mounts += ['--mount', f'{source}:{GUIDE}:none:bind,ro,nosuid,nodev']
-    base[position:position] = mounts
+    base[position:position] = sandbox_mounts(spec_mounts, guide, rootfs)
     startup = execute(base + ['/bin/true'], timeout=15, limit=16000, env=environment)
     if startup['exit_code'] or startup['timed_out']:
         raise RuntimeError(f'Enroot startup failed: {startup}')
