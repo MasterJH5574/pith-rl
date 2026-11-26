@@ -2,4 +2,4 @@
 # task-facing guide changes; the prior experiment image remains immutable.
 ARG BASE_IMAGE=sha256:b397e5ecc3b3ea096a3c66747a5002c2500f9c462ece0d14e47b01b6ad6c7d8f
 FROM ${BASE_IMAGE}
-COPY setup/tirx-b200/docs/EXPLORATION.md /opt/tirx-docs/EXPLORATION.md
+COPY setup/tirx-b200/docs/GEMM.md /opt/tirx-docs/EXPLORATION.md

@@ -14,7 +14,7 @@ reference computed from z or from bf16(z); subnormal inputs may be flushed to
 zero. Choose instructions freely.
 
 Write /workspace/kernel.py exporting add_rmsnorm(W,XR) in one of the accepted forms described in
-/opt/tirx-docs/EXPLORATION.md. That guide also describes the knowledge base and the checking
+/opt/tirx-docs/ADD_RMSNORM.md. That guide also describes the knowledge base and the checking
 tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
 
 Budget: {max_turns} turns, {max_context} context tokens.

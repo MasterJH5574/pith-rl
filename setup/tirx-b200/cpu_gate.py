@@ -63,7 +63,7 @@ def preflight(path):
                     and re.fullmatch(r'Unknown threadscope [\w.]+', compiled.get('error',''))
                     and 'thread_storage_scope.h' in compiled.get('traceback','')):
                 c.update(status='failed', stage='compile', failure_kind='compile_error',
-                         error=compiled['error'], next_step='Use a documented CUDA thread binding and recompile the candidate.')
+                         error=compiled['error'])
     return checks
 
 

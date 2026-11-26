@@ -211,8 +211,7 @@ class MessageTests(unittest.TestCase):
         self.assert_same_verdict(result, plain)
         self.assertNotIn('traceback', result)
         self.assertIn('malformed node or string', plain['traceback'])
-        self.assertNotIn('factory_contract', result['next_step'])
-        self.assertIn('names the source rule', result['next_step'])
+        self.assertNotIn('next_step', result)
 
     def trace_failure(self, body, raised='TypeError', message=None):
         """explain() of an exception raised by kernel.py's own code (a stand-in for tracing)."""
@@ -255,11 +254,33 @@ class MessageTests(unittest.TestCase):
         self.assertTrue(message.startswith(str(error)), message)
         self.assertIn('Rule: a txl kernel may not read or write a tensor in global or shared memory', message)
 
-    def test_numerical_mismatch_next_step_promises_no_values(self):
+    def test_results_carry_no_next_step_advice(self):
         with self.tool() as tool:
-            step = tool.diagnostic({'tool': 'numsim', 'report': {'ok': False}})['next_step']
-        self.assertNotIn('indices', step)
-        self.assertNotIn('values', step)
+            for result in ({'tool': 'numsim', 'report': {'ok': False}}, {'tool': 'dump', 'report': {'ok': False}},
+                           {'tool': 'synccheck', 'report': {'verdict': 'incomplete'}},
+                           {'tool': 'synccheck', 'error': 'x', 'failure_kind': 'source_contract'}):
+                self.assertEqual(set(tool.diagnostic(result)), {'status', 'stage', 'failure_kind'})
+        result, _ = self.run_check(GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nNW = ROWS // 32\n'))
+        self.assertNotIn('next_step', result)
+
+    def test_printed_unsupported_results_state_that_they_are_not_a_kernel_defect(self):
+        with self.tool() as tool:
+            summary = {'tool': 'synccheck', 'status': 'unsupported', 'failure_kind': 'checker_unsupported',
+                       'report': {'verdict': 'incomplete', 'summary': 'synccheck INCOMPLETE (1 findings)'}}
+            self.assertEqual(tool.with_facts(summary)['report']['summary'],
+                             'synccheck INCOMPLETE (1 findings). ' + tool.INCOMPLETE)
+            error = {'tool': 'racecheck', 'failure_kind': 'checker_execution', 'error': 'engine failed'}
+            self.assertEqual(tool.with_facts(error)['error'], 'engine failed\n' + tool.INCOMPLETE)
+            probe = {'tool': 'probe', 'failure_kind': 'checker_unsupported',
+                     'report': {'steps': {'synccheck': {'tool': 'synccheck', 'failure_kind': 'checker_unsupported',
+                                                        'error': 'Vectorized aliases are unsupported.'}}}}
+            shown = tool.with_facts(probe)
+            self.assertNotIn('error', shown)
+            self.assertTrue(shown['report']['steps']['synccheck']['error'].endswith(tool.INCOMPLETE))
+            graded = {'tool': 'racecheck', 'failure_kind': 'checker_findings', 'report': {'summary': 's'}}
+            self.assertEqual(tool.with_facts(dict(graded)), graded)
+        self.assertIn('not evidence of a defect in the kernel', tool.INCOMPLETE)
+        self.assertNotRegex(tool.INCOMPLETE, r'(?i)\b(use|inspect|fix|rerun|check the)\b')
 
     def test_dynamic_parameter_shape_is_named_with_the_task_shape(self):
         self.shapes = [[Var()], [8650752]]

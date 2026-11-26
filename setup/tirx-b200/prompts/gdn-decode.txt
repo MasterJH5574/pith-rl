@@ -21,7 +21,7 @@ FP32 arithmetic and approximate exp/log/rsqrt pass; rounding the state, the
 output or q/k to BF16 does not. Choose instructions freely.
 
 Write /workspace/kernel.py exporting gdn_decode(Q,K,V,A,B,A_LOG,DT_BIAS,S) in one of the accepted forms described in
-/opt/tirx-docs/EXPLORATION.md. That guide also describes the knowledge base and the checking
+/opt/tirx-docs/GDN_DECODE.md. That guide also describes the knowledge base and the checking
 tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
 
 Budget: {max_turns} turns, {max_context} context tokens.

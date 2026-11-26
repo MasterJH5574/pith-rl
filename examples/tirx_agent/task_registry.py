@@ -11,8 +11,8 @@ carries and ``cpu_only_pending``, what a CPU-only task still needs. Each ``tasks
   ``prompt_fields`` plus ``max_turns`` and ``max_context``.
 - ``sandbox``: ``image`` (the key into runtime.json ``images``: which pinned image the task's
   sandboxes run), ``tirx_task`` (the TIRX_TASK the image's checks dispatch on; the task's name) and
-  ``docs`` (its guide under setup/tirx-b200/docs, pinned as /opt/tirx-docs/<docs>; the task's
-  sandboxes see it only as /opt/tirx-docs/EXPLORATION.md). The Enroot executor lists every task by
+  ``docs`` (its guide under setup/tirx-b200/docs, mounted at /opt/tirx-docs/<docs> and only there;
+  the task's prompt cites that path). The Enroot executor lists every task by
   name and pins its mounted files (:func:`task_mounts`, :func:`task_file_pins`).
 - ``cpu_gate``: ``seconds`` (the published CPU analysis budget), ``reference_seconds`` (the measured
   gate time of the task's reference kernel with a warm NumSim cache, or null), ``reference_evidence``

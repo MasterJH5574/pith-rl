@@ -63,18 +63,18 @@ async def main():
     record = json.loads((rootfs / 'opt/sandbox-additions.json').read_text())
     executor['state_directory'] = str(output / 'workers')
     results, passed = {}, True
-    # Every task the executor carries starts; each sees its own guide as EXPLORATION.md. A registry
-    # task's guide is mounted only there (attention's also stays in the image as ATTENTION.md).
+    # Every task the executor carries starts and sees its own guide under its own name, the path its
+    # prompt cites, and no generic EXPLORATION.md.
     for task in executor['tasks']:
         guide = get_task(task).sandbox['docs']
         digest = hashlib.sha256((Path(__file__).resolve().parents[1] / 'docs' / guide).read_bytes()).hexdigest()
-        once = '' if task in ('gemm', 'attention') else f' && test ! -e /opt/tirx-docs/{guide}'
         task_checks = [('startup', 'true'),
-                       ('guide', f'echo "{digest}  /opt/tirx-docs/EXPLORATION.md" | sha256sum -c -{once}')]
+                       ('guide', f'echo "{digest}  /opt/tirx-docs/{guide}" | sha256sum -c - && '
+                                 'test ! -e /opt/tirx-docs/EXPLORATION.md')]
         async with EnrootEnvironment(executor['tasks'][task]['source_image'], task=task, runtime=executor,
                                      log_dir=output / task, memory='8g', workspace_size='2g',
                                      command_timeout=300) as env:
-            for name, command in (checks(record, spec) if task == 'gemm' else task_checks):
+            for name, command in ([*checks(record, spec), task_checks[1]] if task == 'gemm' else task_checks):
                 result = await env.run(command)
                 ok = result['exit_code'] == 0 and not result['timed_out']
                 passed &= ok

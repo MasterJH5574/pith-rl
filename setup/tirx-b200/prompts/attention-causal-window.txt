@@ -8,7 +8,7 @@ all outputs. The independent evaluator checks atol=rtol=0.01 against a
 BF16-rounded reference. Choose instructions freely.
 
 Write /workspace/kernel.py exporting attention(Q,K,V,O) in one of the accepted forms described in
-/opt/tirx-docs/EXPLORATION.md. That guide also describes the knowledge base and the checking
+/opt/tirx-docs/ATTENTION.md. That guide also describes the knowledge base and the checking
 tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
 
 Budget: {max_turns} turns, {max_context} context tokens.

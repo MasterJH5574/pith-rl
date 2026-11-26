@@ -5,7 +5,7 @@ Mathematical reference: (A.astype(float32) @ B.astype(float32).T).astype(bfloat1
 Preserve A and B; write every C element. Choose the implementation and instructions freely.
 
 Write /workspace/kernel.py exporting gemm(A,B,C) in one of the accepted forms described in
-/opt/tirx-docs/EXPLORATION.md. That guide also describes the knowledge base and the checking
+/opt/tirx-docs/GEMM.md. That guide also describes the knowledge base and the checking
 tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
 
 Budget: {max_turns} turns, {max_context} context tokens.

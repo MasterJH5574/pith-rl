@@ -1,5 +1,5 @@
 # Restore the GEMM task guide on the validated recovered CPU development runtime.
 # This is a new image, not a replacement for the sealed October 26 baseline.
 FROM sha256:db24a15902268ad3d6c94d9aa5de63401544b1f71cd63b4c5369c0ad40877982
-COPY setup/tirx-b200/docs/EXPLORATION.md /opt/tirx-docs/EXPLORATION.md
+COPY setup/tirx-b200/docs/GEMM.md /opt/tirx-docs/EXPLORATION.md
 ENV TIRX_TASK=gemm
