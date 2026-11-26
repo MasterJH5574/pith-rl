@@ -48,10 +48,14 @@ export TIRX_RUN_SCRIPT=${TIRX_RUN_SCRIPT:-run_one_step_pithtrain.sh}
 source setup/tirx-b200/rl/node_local_output.sh \
   "$PWD/${TIRX_RESULTS_ROOT:-workspace/one-step-pithtrain}/$SLURM_JOB_ID.$SLURM_STEP_ID"
 export TIRX_ENROOT_CONFIG="$TIRX_RL_OUTPUT/executor.json"
-export TIRX_TASK_RUNTIME="$TIRX_RL_RUNTIME/tirx-enroot/validated/task-runtime.json"
-export TIRX_RL_CONFIG=${TIRX_RL_CONFIG:-$TIRX_RL_RUNTIME/tirx-enroot/validated/config.json}
 # The executor the run copies and localizes: the validated one unless an arm names a validated candidate.
 export TIRX_SOURCE_EXECUTOR=${TIRX_SOURCE_EXECUTOR:-$TIRX_RL_RUNTIME/tirx-enroot/validated/executor.json}
+# The task runtime and the default RL config come from the executor's own directory (a validated
+# candidate holds all three), so a candidate image is never paired with the live runtime's ID.
+executor_dir=$(dirname -- "$(readlink -f -- "$TIRX_SOURCE_EXECUTOR")")
+[[ -e $executor_dir/task-runtime.json ]] || executor_dir=$TIRX_RL_RUNTIME/tirx-enroot/validated
+export TIRX_TASK_RUNTIME="$executor_dir/task-runtime.json"
+export TIRX_RL_CONFIG=${TIRX_RL_CONFIG:-$executor_dir/config.json}
 export TIRX_KCORAL_KEY="$PWD/workspace/ssh/kcoral"
 export TIRX_KCORAL_KNOWN_HOSTS="$PWD/workspace/ssh/known_hosts"
 export PITH_TIRX_JUDGE_WAIT_SECONDS=${PITH_TIRX_JUDGE_WAIT_SECONDS:-3600}
