@@ -19,7 +19,7 @@ subnormal inputs may be flushed to zero. Preserve X and G and write every byte
 of Q. Choose instructions freely.
 
 Write /workspace/kernel.py exporting nvfp4_quantize(X,G,Q) in one of the accepted forms described in
-/opt/tirx-docs/EXPLORATION.md. That guide also describes the knowledge base and the checking
+/opt/tirx-docs/NVFP4_QUANTIZE.md. That guide also describes the knowledge base and the checking
 tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
 
 Budget: {max_turns} turns, {max_context} context tokens.

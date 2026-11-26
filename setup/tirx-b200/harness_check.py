@@ -48,18 +48,30 @@ def diagnostic(result):
         kind = 'compile_error' if result['tool'] == 'dump' else 'numerical_mismatch'
     else:
         kind = None
-    hints = {
-        'source_contract': 'The error names the source rule that failed and, where it can be located, its line; this has not reached GPU evaluation.',
-        'trace_error': 'Fix the reported Python/DSL API or launch-shape error, then rerun probe.',
-        'compile_error': 'Inspect the compiler error and original source; successful tracing alone is insufficient.',
-        'checker_unsupported': 'CPU analysis is incomplete, not proof of a bad numerical result. Inspect the unsupported operation; use a supported equivalent or report the coverage gap. Do not bypass checking.',
-        'checker_findings': 'Inspect the finding and source sites; repair the reported synchronization or memory hazard and rerun this checker.',
-        'checker_execution': 'Analysis did not establish a clean result. Inspect the engine error and failing operation; do not treat this as numerical correctness.',
-        'numerical_mismatch': 'The NumSim outputs differ from the expected outputs of the reported case. This is one CPU case, not the full GPU correctness suite.',
-    }
     return {'status': 'passed' if kind is None else ('unsupported' if kind == 'checker_unsupported' else 'failed'),
-            'stage': result.get('stage', result['tool']), 'failure_kind': kind,
-            'next_step': hints.get(kind, 'This CPU result is not full GPU correctness; use evaluate on the actual task candidate.')}
+            'stage': result.get('stage', result['tool']), 'failure_kind': kind}
+
+
+# A fact the checker's own text does not state, added to the result the model's command prints
+# (main); the CPU gate's results are unchanged.
+INCOMPLETE = ('Incomplete CPU analysis is not evidence of a defect in the kernel; evaluate runs the GPU tests only '
+              'after both CPU checks are clean.')
+
+
+def with_facts(result):
+    """The result with INCOMPLETE appended to the error (or the report summary) of every failed or
+    unsupported step whose analysis did not finish."""
+    report = result.get('report')
+    if isinstance(report, dict) and isinstance(report.get('steps'), dict):
+        report['steps'] = {name: with_facts(step) for name, step in report['steps'].items()}
+    if result.get('failure_kind') in ('checker_unsupported', 'checker_execution'):
+        if isinstance(result.get('error'), str):
+            result['error'] = result['error'].rstrip() + '\n' + INCOMPLETE
+        elif isinstance(report, dict) and isinstance(report.get('summary'), str):
+            report['summary'] = report['summary'] + '. ' + INCOMPLETE
+        elif result.get('tool') != 'probe':
+            result['error'] = INCOMPLETE
+    return result
 
 
 def registry_task():
@@ -548,7 +560,7 @@ def check(path, mode):
             steps[name] = result
             if result['status'] != 'passed':
                 break
-        return {**{k: result[k] for k in ('status', 'stage', 'failure_kind', 'next_step')},
+        return {**{k: result[k] for k in ('status', 'stage', 'failure_kind')},
                 'source_sha256': result['source_sha256'], 'tool': mode,
                 'report': {'ok': all(x['status'] == 'passed' for x in steps.values()),
                            'steps': steps, 'scope': 'CPU compile/checker/numerical probe; no GPU evaluation'}}
@@ -710,7 +722,7 @@ def bound_result(result, budget):
 
     for keep, findings in ((512, FALLBACK_FINDINGS), (128, FALLBACK_FINDINGS), (64, 0)):
         small = {k: bounded[k] for k in PROTECTED if k in bounded and not isinstance(bounded[k], (dict, list))}
-        for key in ('next_step', 'error'):
+        for key in ('error',):
             if isinstance(bounded.get(key), str):
                 small[key] = _string(bounded[key], keep * 2)
         small['report'] = fallback(bounded.get('report'), keep, findings) if 'report' in bounded else None
@@ -736,6 +748,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     result = check(options.path, options.mode)
     report = result.get('report', {})
     failed = 'error' in result or (report.get('verdict', 'clean') != 'clean') or report.get('ok') is False
+    result = with_facts(result)
     # Saved reports keep up to 50 findings and bounded strings; the printed result fits the tool output.
     result = bound_result(result, SAVED_BUDGET)
     artifact = str(workspace / (options.mode + '-report.json'))

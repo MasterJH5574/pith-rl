@@ -89,8 +89,10 @@ GATE_COMMAND = (
 # from starting. A task pin may not replace the trusted gate and tool files (harness_check.py,
 # cpu_gate.py, the contracts); the gate files have their own pins (gate_files below).
 SPEC_ROOT = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
-GUIDE = '/opt/tirx-docs/EXPLORATION.md'
 SPEC_FILE_LIMIT = 4 * 1024**2
+# Through image v9 every registry task's guide was also mounted under this generic name. A task's
+# guide now has only its own name, and no pin may put task content under the generic one.
+GENERIC_GUIDE = '/opt/tirx-docs/EXPLORATION.md'
 IMAGE_TOOL_FILES = {'harness_check.py', 'cpu_gate.py', 'factory_contract.py', 'exploration_contract.py',
                     'checker_compat.py', 'tirx-exec.py'}
 
@@ -107,7 +109,7 @@ def _spec_destination(task, destination):
             or (len(parts) == 3 and parts[:2] == ['', 'opt'] and name.endswith('.py')
                 and name not in IMAGE_TOOL_FILES)
             or (len(parts) == 4 and parts[:3] == ['', 'opt', 'tirx-docs'] and name.endswith('.md')
-                and destination != GUIDE))
+                and destination != GENERIC_GUIDE))
 
 
 def _read_spec_file(root, source):
@@ -170,17 +172,13 @@ def task_specification(task, pins, root=SPEC_ROOT):
     return files, guide
 
 
-def sandbox_mounts(spec_mounts, guide, rootfs):
-    """enroot --mount arguments for the verified copies [(copy, sandbox path)] and the task's guide.
-    A registry task's guide is verified under its own name but mounted only once, as GUIDE, so the
-    sandbox never shows the same guide under two names; GEMM and attention read the image's."""
+def sandbox_mounts(spec_mounts):
+    """enroot --mount arguments for the verified copies [(copy, sandbox path)]: each file once, at its
+    own path. A task's guide is therefore shown only under its own name (/opt/tirx-docs/<docs>),
+    as GEMM's and attention's guides are in the image; no file is aliased under a generic name."""
     mounts = []
     for copy, destination in spec_mounts:
-        if destination != guide:
-            mounts += ['--mount', f'{copy}:{destination}:none:bind,ro,nosuid,nodev,x-create=file']
-    if guide is not None:
-        source = dict((d, c) for c, d in spec_mounts).get(guide, f'{rootfs}{guide}')
-        mounts += ['--mount', f'{source}:{GUIDE}:none:bind,ro,nosuid,nodev']
+        mounts += ['--mount', f'{copy}:{destination}:none:bind,ro,nosuid,nodev,x-create=file']
     return mounts
 
 
@@ -635,7 +633,7 @@ def main():
         raise RuntimeError('An explicit prepared root filesystem with prlimit is required')
     state = Path(args.state).resolve(strict=True)
     # Refuse a task whose pinned specification does not match before anything starts.
-    spec_files, guide = task_specification(args.task, json.loads(args.task_files))
+    spec_files, _ = task_specification(args.task, json.loads(args.task_files))
     spec_files = {**spec_files, **gate_files(json.loads(args.gate_files))}
     loader = check_loader(json.loads(args.loader), rootfs, TOOL_LOADER_NAMES)
     # mount is trusted setup, before reading any candidate request. This mount
@@ -697,7 +695,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
         '/usr/bin/python3', '/opt/tirx-exec.py', str(max(args.memory, SANDBOX_ADDRESS_SPACE)),
         str(args.workspace_size), str(args.timeout)]
     position = base.index(rootfs.name)
-    base[position:position] = sandbox_mounts(spec_mounts, guide, rootfs)
+    base[position:position] = sandbox_mounts(spec_mounts)
     startup = execute(base + ['/bin/true'], timeout=15, limit=16000, env=environment)
     if startup['exit_code'] or startup['timed_out']:
         raise RuntimeError(f'Enroot startup failed: {startup}')

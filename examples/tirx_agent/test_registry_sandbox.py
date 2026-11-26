@@ -219,21 +219,19 @@ class TaskMountTests(unittest.TestCase):
             self.assertEqual(guide, '/opt/tirx-docs/' + task_registry.get_task(task).sandbox['docs'])
             self.assertEqual(files, {path: (BASE / pin['source']).read_bytes() for path, pin in pins.items()})
 
-    def test_registry_guide_is_mounted_once_as_exploration(self):
+    def test_registry_guide_is_mounted_once_under_its_own_name(self):
         worker = self.worker()
         for task in REGISTRY_TASKS:
             pins = task_registry.task_file_pins([task])[task]
             files, guide = worker.task_specification(task, pins, root=BASE)
             copies = [(Path('/specs') / f'{n:02d}', destination) for n, destination in enumerate(sorted(files))]
-            mounts = worker.sandbox_mounts(copies, guide, Path('/rootfs'))
+            mounts = worker.sandbox_mounts(copies)
             targets = [m.split(':')[1] for m in mounts if m != '--mount']
-            self.assertEqual(sorted(targets), sorted([*(d for d in files if d != guide), worker.GUIDE]))
-            self.assertNotIn(guide, targets)
-            source = dict((d, str(c)) for c, d in copies)[guide]
-            self.assertIn(f'{source}:{worker.GUIDE}:none:bind,ro,nosuid,nodev', mounts)
-        self.assertEqual(worker.sandbox_mounts([], '/opt/tirx-docs/ATTENTION.md', Path('/rootfs')),
-                         ['--mount', f'/rootfs/opt/tirx-docs/ATTENTION.md:{worker.GUIDE}:none:bind,ro,nosuid,nodev'])
-        self.assertEqual(worker.sandbox_mounts([], None, Path('/rootfs')), [])
+            self.assertEqual(sorted(targets), sorted(files))
+            self.assertEqual(targets.count(guide), 1)
+            self.assertNotIn(worker.GENERIC_GUIDE, targets)
+            self.assertIn(f"/opt/tirx-docs/{task_registry.get_task(task).sandbox['docs']}", task_registry.task_prompt(task))
+        self.assertEqual(worker.sandbox_mounts([]), [])
 
     def copy_specification(self, directory, task):
         root = Path(directory) / 'checkout'

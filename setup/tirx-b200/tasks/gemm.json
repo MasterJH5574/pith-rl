@@ -5,7 +5,7 @@
   "entry": "gemm",
   "parameters": ["A", "B", "C"],
   "prompt": "gemm-bf16-nt.txt",
-  "sandbox": {"image": "gemm", "tirx_task": "gemm", "docs": "EXPLORATION.md"},
+  "sandbox": {"image": "gemm", "tirx_task": "gemm", "docs": "GEMM.md"},
   "cpu_gate": {
     "seconds": 600,
     "reference_seconds": null,

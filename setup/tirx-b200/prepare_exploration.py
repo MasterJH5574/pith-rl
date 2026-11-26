@@ -47,7 +47,7 @@ for name in ('Dockerfile.exploration', 'requirements-development.lock',
              'exploration_contract.py', 'harness_check.py', 'cpu_gate.py',
              'factory_contract.py', 'zoo_reference.py', 'checker_compat.py'):
     shutil.copy2(base / name, context / name)
-shutil.copy2(base / 'docs/EXPLORATION.md', context / 'EXPLORATION.md')
+shutil.copy2(base / 'docs/GEMM.md', context / 'EXPLORATION.md')
 manifest = {'kernels_commit': options.commit,
             'ptx_url': 'https://docs.nvidia.com/cuda/parallel-thread-execution/index.html',
             'ptx_sha256': hashlib.sha256(manual.read_bytes()).hexdigest()}

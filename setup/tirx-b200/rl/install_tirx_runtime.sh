@@ -62,7 +62,7 @@ cp -a /opt/venv/lib/python3.12/site-packages/tirx_kernels/. /opt/tirx-docs/tirx-
 for file in factory_contract.py exploration_contract.py checker_compat.py harness_check.py cpu_gate.py attention_reference.py zoo_reference.py; do
   cp "/input/$file" "/opt/$file"
 done
-cp /input/docs/EXPLORATION.md /opt/tirx-docs/EXPLORATION.md
+cp /input/docs/GEMM.md /opt/tirx-docs/GEMM.md
 cp /input/docs/ATTENTION.md /opt/tirx-docs/ATTENTION.md
 install -m 755 /input/apply_patch.py /usr/local/bin/apply_patch
 uv pip check --python /opt/venv/bin/python

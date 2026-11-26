@@ -79,17 +79,15 @@ async def main():
                 raise RuntimeError(f'{name}: the sandbox does not see the pinned gate files: {seen}')
             reports['mounted_gate_files'] = digests
             if pins.get(task):
-                # The sandbox sees this checkout's pinned specification, not the image's copy. The
-                # guide is shown once, as EXPLORATION.md, and not under its own name.
-                guide = '/opt/tirx-docs/' + get_task(task).sandbox['docs']
-                listed = ' '.join(shlex.quote(path) for path in sorted(pins[task]) if path != guide)
-                seen = await env.run(f'sha256sum {listed} /opt/tirx-docs/EXPLORATION.md && test ! -e {shlex.quote(guide)}')
+                # The sandbox sees this checkout's pinned specification, not the image's copy, and its
+                # guide only under its own name (no generic EXPLORATION.md).
+                listed = ' '.join(shlex.quote(path) for path in sorted(pins[task]))
+                seen = await env.run(f'sha256sum {listed} && test ! -e /opt/tirx-docs/EXPLORATION.md')
                 if seen['exit_code']:
-                    raise RuntimeError(f'{name}: mounted task files unreadable, or the guide is shown twice: {seen}')
+                    raise RuntimeError(f'{name}: mounted task files unreadable, or a generic guide is present: {seen}')
                 digests = {line.split()[1]: line.split()[0] for line in seen['output'].splitlines() if line.strip()}
-                expected_digests = {path: pin['sha256'] for path, pin in pins[task].items() if path != guide}
-                if ({path: digests.get(path) for path in expected_digests} != expected_digests
-                        or digests.get('/opt/tirx-docs/EXPLORATION.md') != pins[task][guide]['sha256']):
+                expected_digests = {path: pin['sha256'] for path, pin in pins[task].items()}
+                if {path: digests.get(path) for path in expected_digests} != expected_digests:
                     raise RuntimeError(f'{name}: the sandbox does not see the pinned task files: {digests}')
                 reports['mounted_task_files'] = digests
             if name in controls():

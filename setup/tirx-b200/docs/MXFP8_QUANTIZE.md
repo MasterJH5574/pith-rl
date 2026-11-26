@@ -115,8 +115,8 @@ synccheck, racecheck, then one NumSim case, stopping at the first failure.
 Use a small standalone candidate to isolate an API or layout question. A passing
 probe is CPU evidence only; `evaluate` remains the full task GPU test.
 
-Reports begin with status, stage, failure_kind and next_step. Unsupported CPU
-analysis does not establish a numerical failure. Full reports remain on disk.
+Unsupported CPU analysis does not establish a numerical failure. Full reports
+remain on disk.
 Use the installed rc0 APIs. Export `@T.function` with `T.Tensor` parameters,
 then declare launch geometry with `T.device_entry(launch=T.cuda.LaunchConfig(...))`.
 For TIRx-lite use `@txl.kernel()` with `txl.Tensor` parameters and an explicit
