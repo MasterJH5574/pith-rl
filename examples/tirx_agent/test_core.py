@@ -8,7 +8,8 @@ import unittest
 from types import SimpleNamespace
 
 from .compaction import EDIT_TOOL_NOTE, PROMPT, TRUNCATED, VERSIONS, Checkpoint, prompt_version
-from .core import bounded_process, compute_reward, limit_lines, parse_action, run_episode, tool_result
+from .core import (bounded_process, compute_reward, evaluate_messages, limit_lines, parse_action, run_episode,
+                   tool_result)
 
 
 class Tokenizer:
@@ -421,6 +422,60 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             shown = tool_result({'correct': False, 'failure_kind': kind, 'error': error, 'evaluated_by': 'gpu'}, 5, None)
             self.assertEqual((shown['status'], shown['stage'], shown['message']), ('failed', 'gpu_run',
                              'RuntimeError: CUDA: an illegal memory access was encountered (cudaErrorIllegalAddress)'))
+
+    # Two checker findings the v9 runs met (synccheck reports, trimmed): an operation the NumSim frontend
+    # does not support, with its source anchor, and an address the analysis cannot bind.
+    FRONTEND = {'status': 'incomplete', 'kind': 'analysis_incomplete',
+                'message': 'NumSim does not yet support all reachable TIRx nodes: op#86:Call(tirx.cuda.cta_reduce('
+                           'float32, , int32, T.float32)->float32): scratch must be a pointer handle',
+                'details': {'kind': 'analysis_incomplete', 'reason': 'native_frontend_unsupported',
+                            'source_anchor': {'scope': 'operation', 'source_span': {
+                                'kind': 'span', 'source_name': '/workspace/kernel.py', 'line': 27, 'column': 11}}}}
+    UNBOUND = {'status': 'incomplete', 'kind': 'analysis_incomplete',
+               'message': 'warp 8 failed: kernel:0/warp:8/seq:5/source:op:124/loops:[] kind:load active_mask:'
+                          '0xffffffff: integer_address_without_binding requires an unmodeled analysis contract',
+               'details': {'kind': 'analysis_incomplete', 'reason': 'integer_address_without_binding',
+                           'operation': {'source': {'op_name': 'tirx.ptx.ld_vec', 'source_text': 'T.ptx.ld(...)',
+                                                    'source_span': {'source_name': '/workspace/kernel.py',
+                                                                    'line': 66}}}}}
+
+    def unsupported_report(self, finding):
+        item = {'failure_kind': 'checker_unsupported', 'status': 'unsupported', 'stage': 'synccheck',
+                'report': {'verdict': 'incomplete', 'findings': [finding], 'findings_total': 1}}
+        return self.failed_check('synccheck', **item)
+
+    def test_v10_names_the_operation_the_checker_cannot_analyze(self):
+        suffix = ' This is a limit of the evaluation system, not a defect found in the kernel. The kernel was not graded.'
+        shown = tool_result(self.unsupported_report(self.FRONTEND), 3, None, messages='v10')
+        self.assertEqual((shown['status'], shown['stage']), ('not_graded', 'sync_check'))
+        self.assertEqual(shown['message'], 'The CPU safety checker cannot analyze `tirx.cuda.cta_reduce` at '
+                                           'kernel.py:27 (scratch must be a pointer handle).' + suffix)
+        self.assertEqual(shown['details']['unsupported']['operation'], 'tirx.cuda.cta_reduce')
+        shown = tool_result(self.unsupported_report(self.UNBOUND), 4, None, messages='v10')
+        self.assertEqual(shown['message'], 'The CPU safety checker cannot analyze `tirx.ptx.ld_vec` at kernel.py:66 '
+                                           '(integer_address_without_binding).' + suffix)
+        self.assertEqual({k: shown['details']['unsupported'][k] for k in ('operation', 'line', 'reason')},
+                         {'operation': 'tirx.ptx.ld_vec', 'line': 'kernel.py:66',
+                          'reason': 'integer_address_without_binding'})
+        self.assertLessEqual(len(shown['details']['unsupported']['finding']), 400)
+
+    def test_v9_wording_is_unchanged_by_default(self):
+        for finding in (self.FRONTEND, self.UNBOUND):
+            report = self.unsupported_report(finding)
+            self.assertEqual(tool_result(report, 3, None), tool_result(report, 3, None, messages='v9'))
+            self.assertEqual(tool_result(report, 3, None)['message'],
+                             'The CPU safety checker cannot analyze an operation in this kernel. This is a limit of '
+                             'the evaluation system, not a defect found in the kernel. The kernel was not graded.')
+            self.assertNotIn('details', tool_result(report, 3, None))
+        self.assertEqual(evaluate_messages({}), 'v9')
+        self.assertEqual(evaluate_messages({'evaluate_messages': 'v10'}), 'v10')
+        with self.assertRaises(ValueError):
+            evaluate_messages({'evaluate_messages': 'v11'})
+
+    def test_v10_keeps_the_checker_error_when_no_finding_names_an_operation(self):
+        unsupported = self.failed_check('racecheck', failure_kind='checker_unsupported', status='unsupported',
+                                        error='Vectorized aliases or read/write overlap are unsupported.')
+        self.assertEqual(tool_result(unsupported, 7, None, messages='v10'), tool_result(unsupported, 7, None))
 
     def test_tool_result_says_when_the_evaluation_system_is_at_fault(self):
         overrun = {'correct': False, 'eligible': False, 'numerically_correct': None, 'evaluated_by': 'cpu_gate',

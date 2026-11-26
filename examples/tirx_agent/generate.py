@@ -20,7 +20,7 @@ from pathlib import Path
 import time
 
 from .compaction import Checkpoint, prompt_version
-from .core import run_episode, tool_result
+from .core import evaluate_messages, run_episode, tool_result
 from .credit import resolve as resolve_credit
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
                           open_sandbox, sandbox_runtime)
@@ -281,8 +281,12 @@ async def generate(args, sample, sampling_params, evaluation=False):
                              max_compactions=config.get('max_compactions', 2),
                              report_windows=config.get('report_windows', False))
                   if config['compaction'] else None)
+    # "evaluate_messages": "v10" names the operation a CPU checker could not analyze and its line in
+    # evaluate results (core.tool_result); absent or "v9" keeps the v9 wording.
+    messages = evaluate_messages(config)
     phase_options = dict(max_context=context, max_observation_tokens=4096,
         format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,
+        evaluate_messages=messages,
         enable_thinking=True, include_progress=True, evaluate_final_candidate=True,
         instruction_text=instructions, compaction=checkpoint,
         low_context_tokens=config['low_context_tokens'],
@@ -311,7 +315,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 turns_left = config['episode_turns'] - len(sample.metadata['tirx_events'])
                 generated_left = (config['episode_generated_tokens']
                                   - sample.metadata['tirx_token_costs']['generated_tokens'])
-                initial = continuation_observation(tool_result(best['report'], best['id'], best),
+                initial = continuation_observation(tool_result(best['report'], best['id'], best, messages=messages),
                     turns_left, context - len(sample.tokens),
                     lambda observation: len(tokenizer.encode(phase_options['format_observation'](observation),
                                                              add_special_tokens=False)))
