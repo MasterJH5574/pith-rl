@@ -215,10 +215,12 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # "compaction_prompt": "v3" selects the v3 summary request and resume message (compaction.py);
     # absent or "v2" keeps v2. With "edit_tool" the v3 request may name edit_file as the next action.
     # "max_compactions" (default 2) caps the summaries per episode; past it a full context ends the
-    # episode (context_limit).
+    # episode (context_limit). "report_windows" states that cap in the compaction notice, counts the
+    # compactions left in episode_progress and holds the low-context warning while one remains.
     summary_prompt = prompt_version(config)
     checkpoint = (Checkpoint(prompt=summary_prompt, edit_tool=edit_tool,
-                             max_compactions=config.get('max_compactions', 2))
+                             max_compactions=config.get('max_compactions', 2),
+                             report_windows=config.get('report_windows', False))
                   if config['compaction'] else None)
     phase_options = dict(max_context=context, max_observation_tokens=4096,
         format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,

@@ -14,6 +14,11 @@ EDIT_TOOL_NOTE = ('edit_file is available: give a next action that changes part 
                   'as an edit_file call with its path and the exact text to replace.')
 NOTICE = ('The controller may summarize earlier conversation when context space becomes limited. Your '
           'workspace files and evaluation records persist. Compaction does not reset the task or the budget.')
+# With report_windows: the notice states the cap, and episode_progress counts the compactions left.
+WINDOWS_NOTICE = ('The controller summarizes earlier conversation when the context fills, at most {n} times '
+                  'per episode; episode_progress.compactions_remaining counts what is left. When the context '
+                  'fills with none left, the episode ends. Your workspace files and evaluation records '
+                  'persist. Compaction does not reset the task or the turn budget.')
 
 TRUNCATED = '[Checkpoint cut at the summary budget; reread workspace files for missing detail.]'
 
@@ -45,7 +50,7 @@ class Checkpoint:
     request.
     """
     def __init__(self, trigger_fraction=.8, *, max_compactions=2, summary_tokens=2048, tail_tokens=1536,
-                 prompt='v2', edit_tool=False):
+                 prompt='v2', edit_tool=False, report_windows=False):
         if not 0 < trigger_fraction < 1: raise ValueError('Invalid compaction trigger')
         if max_compactions < 1 or summary_tokens < 1 or tail_tokens < 0:
             raise ValueError('Invalid compaction limits')
@@ -53,6 +58,7 @@ class Checkpoint:
             raise ValueError(f'Unknown compaction prompt {prompt!r}')
         self.prompt = prompt
         self.edit_tool = edit_tool
+        self.report_windows = report_windows
         self.fraction = trigger_fraction
         self.max_compactions = max_compactions
         self.summary_tokens = summary_tokens
@@ -70,6 +76,10 @@ class Checkpoint:
     @property
     def available(self):
         return self.attempts < self.max_compactions
+
+    @property
+    def notice(self):
+        return WINDOWS_NOTICE.format(n=self.max_compactions) if self.report_windows else NOTICE
 
     def request(self):
         """The summary request's user message."""
