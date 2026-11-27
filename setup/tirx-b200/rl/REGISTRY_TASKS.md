@@ -1,4 +1,4 @@
-# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode, grouped FP8 GEMM)
+# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode/verify, grouped FP8 GEMM)
 
 A registry task (`setup/tirx-b200/tasks/<task>.json`, status `cpu_only`) has its prompt, CPU
 oracle, judge worker and guide in this checkout. A run refuses it until the steps below are done
@@ -36,6 +36,25 @@ M-grouped FP8 GEMM (`grouped_fp8_gemm`, November 24, `cpu_only`): 4 groups, M 16
 contiguous layout, 128-row blocks), N 512, K 1024, E4M3 with power-of-two 1x128 / 128x128 scales.
 Steps 1–3 are done: its control (a tcgen05 block-scaled port of DeepGEMM's kernel) is clean, its
 warm gate is 109.8 s (3727406.98), so the budget is 600 s. Step 5 remains; step 4 does not apply.
+
+GDN multi-token verify (`gdn_verify`, `gdn_verify_fp32_b200_16_4_16_128_v1`, November 27, `cpu_only`):
+16 sequences x T = 4 tokens x 16 heads, q/k/v dimension 128. BF16 inputs [16,4,16,...] and a read-only
+FP32 initial state S0 [16,16,128,128]. The intermediate state after each token, with its output in a
+spare column, goes to S [16,4,16,128,132]; S0 is not written, as in FlashInfer's verify mode with the
+state update disabled. The task-set row says "as gdn_decode" (32 sequences). At 32, the CPU checkers
+need 16.4-17.8 GiB, above the agent's 16 GiB sandbox, so the row uses 16 sequences. The control
+needs 8.3-8.9 GiB there, and a 2048-CTA variant 9.9-11.1 GiB; the estimated optimum is ~11 us (87 MB).
+Tolerance: gdn_decode's 2^-14 x forward bound, carried through the tokens (the previous token's
+error is decayed and propagated; a flushable decay's absolute allowance is carried separately).
+Against it, over seeds 0-2 and every case:
+- Torch float32 reaches 1.8e-7.
+- Butterfly, 16-lane and sequential reductions reach 5.5e-7.
+- With every exp/log/rsqrt/reciprocal perturbed by 2^-21, they reach 1.2e-6, a margin of at least 49x.
+The control, a port of tirx_kernels' FlashInfer FP32 MTP warp kernel at tile_v 32, uses 0.8% of the
+allowed state error under NumSim. Its warm gate is 84.2 / 92.8 / 86.9 s (3999117.1284, hand-built
+executor over the v5 image f88de8880414 on fs-mbz-gpu-225, since no v10 image is staged), so the
+budget is 600 s. The judge's oracle work is ~6 s per request. Step 5 remains: re-measure the gate on
+v10 and promote.
 
 ## 1. Task specifications and promotion (CPU)
 

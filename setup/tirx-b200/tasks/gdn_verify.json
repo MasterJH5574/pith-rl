@@ -1,0 +1,34 @@
+{
+  "name": "gdn_verify",
+  "status": "cpu_only",
+  "summary": "Multi-token (T = 4) gated delta net verify: L2-normalized BF16 q, k, v [N, T, H, 128], gates from a, b, A_log, dt_bias, a read-only FP32 initial state [N, H, 128, 128] and every token's FP32 intermediate state written with its output in a spare column.",
+  "entry": "gdn_verify",
+  "parameters": ["Q", "K", "V", "A", "B", "A_LOG", "DT_BIAS", "S0", "S"],
+  "prompt": "gdn-verify.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "gdn_verify", "docs": "GDN_VERIFY.md"},
+  "cpu_gate": {
+    "seconds": 600,
+    "reference_seconds": 86.9,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-gdn/workspace/cpu-gate-budget/3999117.1284-gdn_verify",
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "gdn_verify_reference.numsim_case (random), assessed by gdn_verify_reference.assess"
+  },
+  "oracle": {
+    "module": "gdn_verify_reference.py",
+    "cases": ["random", "random_scaled", "decay_extremes", "beta_extremes", "repeated_key_full_write", "small_qk", "qk_scales", "state_row_scales"],
+    "tolerance": "every intermediate state and output abs error <= 2^-14 x the forward error bound of the T-token update (term magnitudes carried through the tokens; decay term x (1 + |ln g|), flushable below 2^-126) + 2^-126 against float64; padding and inputs bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "gdn_verify_reference.py"],
+  "default_shape": "n16_t4_h16_d128",
+  "shapes": {
+    "n16_t4_h16_d128": {
+      "task_id": "gdn_verify_fp32_b200_16_4_16_128_v1",
+      "prompt_fields": {},
+      "worker": "gdn_verify_worker.py",
+      "reference": "gdn_verify_reference.py",
+      "generated_files": {"gdn_verify_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('gdn_verify_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}
