@@ -1,4 +1,4 @@
-# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode/verify, grouped FP8 GEMM)
+# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode/verify/prefill, grouped FP8 GEMM)
 
 A registry task (`setup/tirx-b200/tasks/<task>.json`, status `cpu_only`) has its prompt, CPU
 oracle, judge worker and guide in this checkout. A run refuses it until the steps below are done
@@ -55,6 +55,27 @@ allowed state error under NumSim. Its warm gate is 84.2 / 92.8 / 86.9 s (3999117
 executor over the v5 image f88de8880414 on fs-mbz-gpu-225, since no v10 image is staged), so the
 budget is 600 s. The judge's oracle work is ~6 s per request. Step 5 remains: re-measure the gate on
 v10 and promote.
+
+GDN chunked prefill (`gdn_prefill`, `gdn_prefill_fp32_b200_3_4096_16_128_v1`, November 27, `cpu_only`):
+The math is the tirx-harness evolve GDN prefill task's (FlashInfer chunk_gated_delta_rule without
+q/k normalization), at 3 sequences of 1000, 2048 and 1048 tokens (TT = 4096), 16 heads, d 128.
+Inputs are BF16 q/k/v/a/b, FP32 A_log/dt_bias, int32 CU_SEQLENS and FP32 S0 [3,16,128,128]. OUT is
+one byte buffer: BF16 outputs [4096,16,128], then FP32 final states.
+
+Tolerance: 2^-6 x a forward bound on row 2-norms that relies on the contraction of each token's map
+for beta |k|^2 <= 2 (every case keeps it), + half a BF16 ULP on outputs. Measured against it:
+- Implementations with BF16 matmul operands and FP32 accumulation (the ports' precision) use at most
+  13.7% of it.
+- float32 chunked and sequential implementations use 0.2%.
+- Wrong kernels (no reset, no initial state, output before update, misplaced decay, l2-normalized
+  q/k, skipped token, state dropped between chunks) exceed it 10x to 10^6x.
+
+The control is a single-kernel mma.sync version of the ports' chunked algorithm: the ports'
+host-prologue/TensorMap/workspace pipelines do not fit the one-writable-buffer contract or the 100 KB
+source limit. It is clean, uses 11% of the tolerance under NumSim, and needs at most 2.4 GiB in the
+checkers. Its warm gate is 116.3 / 114.0 / 115.2 s (3999117.1298, same hand-built executor), so the
+budget is 600 s. The judge's oracle work is ~15 s CPU per request at 2 BLAS threads (21.6 s with
+Torch on the CPU standing in for the GPU). Step 5 remains.
 
 ## 1. Task specifications and promotion (CPU)
 
