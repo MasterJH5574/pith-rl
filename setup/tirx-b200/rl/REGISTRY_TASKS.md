@@ -36,6 +36,24 @@ M-grouped FP8 GEMM (`grouped_fp8_gemm`, November 24, `cpu_only`): 4 groups, M 16
 contiguous layout, 128-row blocks), N 512, K 1024, E4M3 with power-of-two 1x128 / 128x128 scales.
 Steps 1–3 are done: its control (a tcgen05 block-scaled port of DeepGEMM's kernel) is clean, its
 warm gate is 109.8 s (3727406.98), so the budget is 600 s. Step 5 remains; step 4 does not apply.
+GEMM family (November 27, `cpu_only`, steps 1–3 done, step 5 pending). The timed shapes are scaled
+from the task-set rows so that an optimal kernel takes about 10 µs or more and the judge's oracle
+work stays under about 25 s, keeping each row's op, dtypes, layout and scale scheme:
+- `gemm_mlp`: BF16 256×8192×4096 (row: M 128–256, N 1024–4096, K 4096).
+- `fp8_blockwise_gemm`: E4M3 4096×2048×2048 with grouped_fp8_gemm's 1x128 / 128x128
+  power-of-two scales; its oracle imports that oracle's scale code (row: 256×512×1024).
+- `gemm_swiglu`: X [4096,2048], W [2048,2048] (gate rows, then up rows), Y = silu(g)·u in FP32
+  (row: 512–1024).
+- `gemv_decode`: 16×16384×4096 (the row's top corner).
+- `grouped_gemm`: BF16, 4 variable-size row segments (M_INDPTR), 4096×2048×2048.
+- gemm's eval shape `2048` (row 2's 1024³ doubled): judge entry `gemm_2048_worker.py`, timed against
+  the TK zoo kernel like 1024, control `rl/controls/gemm_2048.py`.
+Warm gate times on fs-mbz-gpu-225 (3999117.1226/.1229/.1230/.1231/.1267/.1296, a measurement-only
+executor on a private f88de extraction): gemm_mlp 214.2 s, gemm 2048 212.6 s, fp8_blockwise_gemm
+157.5 s, gemm_swiglu 396.3 s, gemv_decode 291.1 s, grouped_gemm 33.7 s. gemm keeps 600 s: it is one
+budget for every shape. A
+dataset row of a non-default shape carries `metadata.shape` (`prepare_data.shape_rows`, e.g.
+`gemm_2048.jsonl`). Calibrate that shape with `calibrate_registry_task.sh gemm --shape 2048`.
 
 ## 1. Task specifications and promotion (CPU)
 

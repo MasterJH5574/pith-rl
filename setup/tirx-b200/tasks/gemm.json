@@ -35,6 +35,14 @@
       "reference": "zoo_reference.py",
       "generated_files": {"factory_worker.py": "import json\nfrom b200_worker import main\nprint(json.dumps(main(size=1024)))\n"},
       "artifacts": ["prepare.json", "reference.so", "candidate.so"]
+    },
+    "2048": {
+      "task_id": "gemm_bf16_b200_open_nt_2048_stable_harness_v11",
+      "prompt_fields": {"size": 2048},
+      "worker": "gemm_2048_worker.py",
+      "reference": "zoo_reference.py",
+      "generated_files": {"gemm_2048_worker.py": "import json\nfrom b200_worker import main\nprint(json.dumps(main(size=2048)))\n"},
+      "artifacts": ["prepare.json", "reference.so", "candidate.so"]
     }
   },
   "banned_paths": []

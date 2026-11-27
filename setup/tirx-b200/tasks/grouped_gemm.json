@@ -1,0 +1,34 @@
+{
+  "name": "grouped_gemm",
+  "status": "cpu_only",
+  "summary": "BF16 grouped (segment) GEMM: X [4096, 2048] split into 4 variable-size row segments by M_INDPTR, each times its group's weight W[g] [2048, 2048], BF16 out.",
+  "entry": "grouped_gemm",
+  "parameters": ["X", "W", "M_INDPTR", "Y"],
+  "prompt": "grouped-gemm.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "grouped_gemm", "docs": "GROUPED_GEMM.md"},
+  "cpu_gate": {
+    "seconds": 600,
+    "reference_seconds": 33.7,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/task-gemm/workspace/cpu-gate-budget/3999117.1267-grouped_gemm",
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "grouped_gemm_reference.numsim_case (random_groups), assessed by grouped_gemm_reference.assess"
+  },
+  "oracle": {
+    "module": "grouped_gemm_reference.py",
+    "cases": ["random_groups", "empty_and_tiny_groups", "single_last_group", "unaligned_boundaries", "cancellation"],
+    "tolerance": "abs(Y - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_K sum|products| (u = 2^-24, K = 2048)"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "grouped_gemm_reference.py"],
+  "default_shape": "g4_m4096_n2048_k2048",
+  "shapes": {
+    "g4_m4096_n2048_k2048": {
+      "task_id": "grouped_gemm_bf16_b200_4_4096_2048_2048_v1",
+      "prompt_fields": {},
+      "worker": "grouped_gemm_worker.py",
+      "reference": "grouped_gemm_reference.py",
+      "generated_files": {"grouped_gemm_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('grouped_gemm_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

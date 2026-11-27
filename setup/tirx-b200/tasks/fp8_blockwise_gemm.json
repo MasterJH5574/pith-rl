@@ -1,0 +1,34 @@
+{
+  "name": "fp8_blockwise_gemm",
+  "status": "cpu_only",
+  "summary": "Dense FP8 GEMM with blockwise scales (DeepGEMM style): E4M3 A [4096, 2048] with 1x128 power-of-two scales times E4M3 B [2048, 2048] with 128x128 scales, BF16 out.",
+  "entry": "fp8_blockwise_gemm",
+  "parameters": ["A", "SFA", "B", "SFB", "D"],
+  "prompt": "fp8-blockwise-gemm.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "fp8_blockwise_gemm", "docs": "FP8_BLOCKWISE_GEMM.md"},
+  "cpu_gate": {
+    "seconds": 630,
+    "reference_seconds": 157.5,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/task-gemm/workspace/cpu-gate-budget/3999117.1230-fp8_blockwise_gemm",
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "fp8_blockwise_gemm_reference.numsim_case (random), assessed by fp8_blockwise_gemm_reference.assess"
+  },
+  "oracle": {
+    "module": "fp8_blockwise_gemm_reference.py",
+    "cases": ["random", "scaled_rows_and_blocks", "independent_scales", "k_block_scales", "saturated_operands", "e4m3_subnormal_codes", "cancellation"],
+    "tolerance": "abs(D - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_K sum|products| (u = 2^-24, K = 2048)"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "grouped_fp8_gemm_reference.py", "fp8_blockwise_gemm_reference.py"],
+  "default_shape": "m4096_n2048_k2048",
+  "shapes": {
+    "m4096_n2048_k2048": {
+      "task_id": "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v1",
+      "prompt_fields": {},
+      "worker": "fp8_blockwise_gemm_worker.py",
+      "reference": "fp8_blockwise_gemm_reference.py",
+      "generated_files": {"fp8_blockwise_gemm_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('fp8_blockwise_gemm_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

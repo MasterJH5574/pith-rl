@@ -56,7 +56,7 @@ class JudgeTablesTests(unittest.TestCase):
         self.assertLessEqual(entries, self.executor.ENTRIES)
         self.assertLessEqual(files | {'kernel.py'}, self.executor.ALLOWED)
         self.assertEqual(self.launcher.ENTRIES, self.executor.ENTRIES)
-        legacy = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'attention_worker.py'}
+        legacy = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'gemm_2048_worker.py', 'attention_worker.py'}
         self.assertEqual(self.executor.ENTRIES - legacy, entries - legacy)
         self.assertEqual(self.executor.REGISTRY_ENTRIES, self.worker.REGISTRY_ENTRIES)
         registry_files = set()

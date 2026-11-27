@@ -16,6 +16,8 @@ REFERENCE = "/opt/trusted/native_reference.py"
 ARTIFACTS = Path("/work/artifacts")
 PREPARED = Path("/opt/artifacts")
 MMA = "tcgen05.mma.cta_group::1.kind::f16"
+# The sizes whose timing baseline is the public TK GEMM (zoo_reference.py) instead of native_reference.py.
+ZOO_SIZES = (1024, 2048)
 
 
 def load(path, entry="gemm"):
@@ -36,7 +38,7 @@ def prepare(*, size=128):
     import tvm_tirx.tirx
     from gpu_timing import TIMER_ID
     source = Path("/opt/trusted/kernel.py").read_text()
-    reference_path = '/opt/trusted/zoo_reference.py' if size == 1024 else REFERENCE
+    reference_path = '/opt/trusted/zoo_reference.py' if size in ZOO_SIZES else REFERENCE
     reference_source = Path(reference_path).read_text()
     task_id = f'gemm_bf16_b200_open_nt_{size}_stable_harness_v11'
     # The measure step fills the GPU's identity fields (None here; no device is visible).
@@ -59,7 +61,7 @@ def prepare(*, size=128):
         if any(buf.strides is not None and len(buf.strides) for buf in buffers if hasattr(buf, 'strides')):
             raise ValueError("Explicit strides are unsupported")
         return tvm.compile(tvm.IRModule({"main": func}), target=target)
-    reference_func = load(reference_path, 'make_kernel')('bf16',size,size,size) if size == 1024 else load(reference_path)
+    reference_func = load(reference_path, 'make_kernel')('bf16',size,size,size) if size in ZOO_SIZES else load(reference_path)
     reference = compile_kernel(reference_func)
     try:
         validate(source)
@@ -76,7 +78,7 @@ def prepare(*, size=128):
     for label, executable in [('reference', reference), ('candidate', candidate)]:
         cuda = '\n'.join(mod.inspect_source() for mod in executable.mod.imports if mod.kind == 'cuda')
         codes[label+'_cuda'] = cuda
-    mma = 'tcgen05.mma.cta_group::2.kind::f16' if size == 1024 else MMA
+    mma = 'tcgen05.mma.cta_group::2.kind::f16' if size in ZOO_SIZES else MMA
     # Pin the timing reference's implementation; candidates have no MMA requirement.
     if mma not in codes['reference_cuda']:
         raise RuntimeError("Reference lost expected BF16/FP32 tensor-core MMA instruction")

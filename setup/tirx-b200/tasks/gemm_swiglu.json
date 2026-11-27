@@ -1,0 +1,34 @@
+{
+  "name": "gemm_swiglu",
+  "status": "cpu_only",
+  "summary": "BF16 GEMM with a fused SwiGLU epilogue: X [4096, 2048] times W [2048, 2048] (gate rows, then up rows), Y [4096, 1024] = silu(g) * u in FP32, BF16 out.",
+  "entry": "gemm_swiglu",
+  "parameters": ["X", "W", "Y"],
+  "prompt": "gemm-swiglu.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "gemm_swiglu", "docs": "GEMM_SWIGLU.md"},
+  "cpu_gate": {
+    "seconds": 1586,
+    "reference_seconds": 396.3,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/task-gemm/workspace/cpu-gate-budget/3999117.1231-gemm_swiglu",
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "gemm_swiglu_reference.numsim_case (random_0), assessed by gemm_swiglu_reference.assess"
+  },
+  "oracle": {
+    "module": "gemm_swiglu_reference.py",
+    "cases": ["random_0", "random_1", "gate_up_asymmetric", "scaled_rows", "positive_sums", "cancellation"],
+    "tolerance": "abs(Y - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 1.1 Eg (|u| + Eu) + (|silu(g)| + 1.1 Eg) Eu + 2^-20 (1 + |g|) |silu(g) u| + 2^-126 (1 + |g u|), Eg/Eu = 2 gamma_K sum|products| (eps = 2^-24, K = 2048)"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "gemm_swiglu_reference.py"],
+  "default_shape": "m4096_n1024_k2048",
+  "shapes": {
+    "m4096_n1024_k2048": {
+      "task_id": "gemm_swiglu_bf16_b200_4096_1024_2048_v1",
+      "prompt_fields": {},
+      "worker": "gemm_swiglu_worker.py",
+      "reference": "gemm_swiglu_reference.py",
+      "generated_files": {"gemm_swiglu_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('gemm_swiglu_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}
