@@ -735,8 +735,15 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
                 limit = 1_000_000
             else:
                 raise ValueError('Unknown RPC method')
+            # The CPU time of the request's processes, as judge_prepare reports it: each process runs
+            # under RLIMIT_CPU = --timeout (enroot_entry.py), so a kill at that limit is told apart
+            # from other kills by this time (core.cpu_limit_kill).
+            before = resource.getrusage(resource.RUSAGE_CHILDREN)
             result = execute(base + argv, timeout=args.timeout, limit=limit, env=environment,
                              input_bytes=request.get('source', '').encode())
+            after = resource.getrusage(resource.RUSAGE_CHILDREN)
+            result['worker_cpu_seconds'] = {'user': round(after.ru_utime - before.ru_utime, 3),
+                                            'system': round(after.ru_stime - before.ru_stime, 3)}
             if method in ('run', 'cpu_gate'):
                 after = dependency_builds(workspace)
                 result['numsim_cache'] = cache_outcome(seed, builds, after)

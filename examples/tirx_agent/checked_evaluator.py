@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import time
+from .core import cpu_limit_kill
 from .kcoral_evaluator import KcoralEvaluator
 from .performance_reward import INVALID
 from .environment import SandboxInfrastructureError, make_environment, sandbox_runtime
@@ -88,6 +89,11 @@ def budget_kill(exit_code, timing, seconds):
 def _killed(result):
     kill = getattr(result, 'budget_kill', None)
     return {'budget_kill': kill} if kill else {}
+
+
+def _cpu_limit(result):
+    kill = getattr(result, 'cpu_limit_kill', None)
+    return {'cpu_limit_kill': kill} if kill else {}
 
 
 def _out_of_memory(result):
@@ -246,9 +252,12 @@ class CheckedEvaluator:
             raise SandboxInfrastructureError(
                 f'CPU evaluation sandbox could not start (exit {result.returncode}): {result.stderr[-2500:]}')
         if result.returncode:
+            # A kill at the per-process CPU-time limit before the wall clock reached the budget stays
+            # cpu_check_execution; cpu_limit_kill records the evidence, and evaluate_messages v11
+            # names the limit (core.tool_result).
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'cpu_check_execution', 'exit_code': result.returncode,
-                      'error': result.stderr[-2500:]}
+                      'error': result.stderr[-2500:], **_cpu_limit(result)}
         else:
             checks = json.loads(result.stdout)
             if any(checks[name].get('source_sha256') != source_hash or checks[name].get('tool') != name
@@ -312,6 +321,16 @@ class CheckedEvaluator:
                     if killed:
                         result.budget_kill = killed
                         timing['budget_kill'] = killed
+                    else:
+                        # RLIMIT_CPU is the budget too, counted over all threads of a process, so a
+                        # multithreaded check can meet it well before the wall clock does.
+                        cpu = checked.get('worker_cpu_seconds')
+                        cpu = (round(cpu.get('user', 0) + cpu.get('system', 0), 3)
+                               if isinstance(cpu, dict) else None)
+                        if cpu_limit_kill(code, checked['timed_out'], cpu, self.cpu_gate_seconds):
+                            result.cpu_limit_kill = {'exit_code': code, 'cpu_seconds': cpu,
+                                                     'limit_seconds': self.cpu_gate_seconds}
+                            timing['cpu_limit_kill'] = result.cpu_limit_kill
                     raw_stderr = checked['stderr']
                 else:
                     result = await asyncio.to_thread(subprocess.run, argv, input=source, text=True,
