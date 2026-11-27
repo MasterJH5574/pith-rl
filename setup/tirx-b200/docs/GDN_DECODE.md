@@ -29,14 +29,11 @@ is the API reference for `txl`. The debug skill
 (`/opt/tirx-docs/tirx-debug-kernel/SKILL.md`) describes the check tools:
 synccheck, racecheck, NumSim and dump. The PTX ISA manual documents every PTX
 instruction, including the conversions between number formats. Installed
-kernels call a PTX instruction as `txl.ptx.<family>.<modifiers>`. The family is
-one of the instruction table's families (an unknown name's error lists them); a
-mnemonic of several dotted words is one family written with underscores
-(`st.bulk` is `st_bulk`). Each further dot-separated part of the PTX name is one
-attribute; a part that is a Python keyword takes a trailing underscore (`and_`,
-`global_`), and `::` is written `__`. The subscript form
-`txl.ptx["<family>.<modifiers>"]` takes the same parts as one dotted string,
-with keywords and `::` as in PTX.
+kernels call a PTX instruction as `txl.ptx.<family>.<modifiers>`, one
+attribute per dot-separated part: a mnemonic of several words is one family
+joined by underscores (`st.bulk` is `st_bulk`), a Python keyword takes a
+trailing underscore (`and_`), and `::` is written `__` (`shared__cta`). The
+subscript form takes the PTX spelling: `txl.ptx["fence.proxy.async.shared::cta"]`.
 
 Search the actual source tree before following a module name from a benchmark
 result. `tirx_kernels/bench_suite/baseline.json` is historical performance data;
@@ -78,7 +75,8 @@ correctness/timing worker. Model-issued checks and evaluator checks are logged
 separately. Submit ends the episode; it does not evaluate.
 
 The authoring boundary accepts the imports `from tvm_tirx.script import tirx as T`,
-`from tvm_tirx.backend.cuda.layout import mma_shared_layout`, or
+`from tvm_tirx.backend.cuda.layout import mma_shared_layout`,
+`from tvm_tirx.backend.cuda.lang import SMEMPool`, or
 `import tirx_kernels.tirx_lite as txl`; one decorated gdn_decode; literal constants;
 declarative DSL calls, local buffer operations and undecorated DSL helpers.
 Module-level assignments must be literal constants (numbers, strings, or tuples
@@ -86,7 +84,8 @@ and lists of literals). Kernel source may not use `while` statements, `lambda`,
 `class`, `try`/`raise`, `del`, `global`/`nonlocal`, set or dict comprehensions,
 generator expressions, names starting with `__` or attributes starting with `_`.
 Calls are limited to `T.*` and `txl.*` (including `txl.ptx[...]`), helpers
-defined in the file, `range`, `min`, `max`, `int`, `float`, `len`, and the methods
+defined in the file, `mma_shared_layout`, `SMEMPool`, `range`, `min`, `max`,
+`int`, `float`, `len`, the offset function returned by `.encode`, and the methods
 `.alloc`, `.arrive`, `.commit`, `.encode`, `.init`, `.mma_desc`, `.move_base_to`,
 `.ptr_to`, `.reinterpret`, `.reshape`, `.slice`, `.view` and `.wait`; other
 methods, such as a list's `.append`, are refused. Assignments may target new
