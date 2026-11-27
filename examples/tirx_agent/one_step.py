@@ -10,7 +10,8 @@ class BoundedGroupDataSource(RolloutDataSource):
     The fully-async worker asks for the next group as soon as one is in flight; past the authorized
     count it gets none, so no episode starts that no step would train on. The source is read-only,
     so a failed group cannot be silently replaced or rebuffered. Every row must name the cohort's
-    task identity (generate.TASK_IDS: GEMM v9, attention v6), so no group mixes in v8/v5 tasks.
+    task identity (generate.TASK_IDS, or the task_id of the active shape the row names), so no group
+    mixes in retired task versions.
     """
 
     def __init__(self, args):
@@ -23,9 +24,10 @@ class BoundedGroupDataSource(RolloutDataSource):
         if self.dataset is None or not len(self.dataset):
             raise ValueError('TIRx training requires task prompts')
         from .generate import TASK_IDS
+        from .task_registry import row_task_id
         for sample in self.dataset.samples:
             metadata = sample.metadata or {}
-            if TASK_IDS.get(metadata.get('task')) != metadata.get('task_id'):
+            if metadata.get('task_id') is None or row_task_id(metadata) != metadata.get('task_id'):
                 raise ValueError(f'Task row outside the cohort {sorted(TASK_IDS.values())}: {metadata}')
 
     def get_samples(self, num_samples):
