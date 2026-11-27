@@ -17,9 +17,9 @@ spec.loader.exec_module(api)
 
 class BaselineTests(unittest.TestCase):
     def test_default_prompt_matches_rc0_profile(self):
-        # Same neutral prompt, with the split API type named Function.
+        # Same neutral prompt, with the split API type named Function; it cites GEMM.md (image v10).
         self.assertEqual(hashlib.sha256(task_prompt().encode()).hexdigest(),
-                         '6d232856879607a33d94bde6ced8e74d1632176ad68d24172694a8077e632d82')
+                         '3378dde110872e6c36d7d2509ff0d84c3de1f2879e95d110fd953e6773de6c91')
         self.assertEqual(task_prompt(), api.task_prompt())
         self.assertEqual(DEFAULT_IMAGE, api.IMAGE)
 
