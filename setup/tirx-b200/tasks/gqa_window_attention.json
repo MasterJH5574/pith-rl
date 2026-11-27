@@ -1,0 +1,34 @@
+{
+  "name": "gqa_window_attention",
+  "status": "cpu_only",
+  "summary": "Multi-head GQA causal sliding-window attention: BF16 Q [8192, 8, 128] and K, V [8192, 2, 128] (query head h reads KV head h // 4), window 256 including the current position, BF16 O.",
+  "entry": "gqa_window_attention",
+  "parameters": ["Q", "K", "V", "O"],
+  "prompt": "gqa-window-attention.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "gqa_window_attention", "docs": "GQA_WINDOW_ATTENTION.md"},
+  "cpu_gate": {
+    "seconds": 600,
+    "reference_seconds": null,
+    "reference_evidence": null,
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "gqa_window_attention_reference.numsim_case (random), assessed by gqa_window_attention_reference.assess"
+  },
+  "oracle": {
+    "module": "gqa_window_attention_reference.py",
+    "cases": ["random", "random_peaked", "random_large", "oldest_key_dominates", "newest_key_dominates", "uniform_window_mean", "head_scales", "negative_scores"],
+    "tolerance": "abs(O - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 [sum p_j eta_j (|v_j| + |o|) + 2 gamma_n sum p_j |v_j|] / l + 2^-126 n max|v|, eta_j = (1 + 2^-8) expm1(e_j) + 2^-8, e_j = 2 gamma_D c sum|q k_j| + 4u (|s_j| + |m|) + 2^-11 (u = 2^-24); inputs bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "attention_oracle.py", "gqa_window_attention_reference.py"],
+  "default_shape": "s8192_hq8_hkv2_d128_w256",
+  "shapes": {
+    "s8192_hq8_hkv2_d128_w256": {
+      "task_id": "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v1",
+      "prompt_fields": {},
+      "worker": "gqa_window_attention_worker.py",
+      "reference": "gqa_window_attention_reference.py",
+      "generated_files": {"gqa_window_attention_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('gqa_window_attention_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

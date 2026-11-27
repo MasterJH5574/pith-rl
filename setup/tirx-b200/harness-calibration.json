@@ -237,6 +237,26 @@
       "worker": "b200_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): v11 retires the public-factory submission path (factory_contract.py) and needs a sandbox image carrying that contract and the generic EXPLORATION.md; then time the unchanged native_reference.py with the pinned harness timer, record worker_sha256/reference_sha256 and timing_backends, and move this entry into tasks"
+    },
+    "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v1": {
+      "worker": "gqa_window_attention_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
+    },
+    "gqa_causal_prefill_bf16_b200_1024_32_8_128_v1": {
+      "worker": "gqa_causal_prefill_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
+    },
+    "gqa_prefill_d256_bf16_b200_1024_32_8_256_v1": {
+      "worker": "gqa_prefill_d256_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
+    },
+    "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1": {
+      "worker": "paged_gqa_decode_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
     }
   }
 }

@@ -1,0 +1,34 @@
+{
+  "name": "paged_gqa_decode",
+  "status": "cpu_only",
+  "summary": "Paged GQA decode attention, head dimension 256: 16 sequences of one BF16 query token [16, 16, 256] against a BF16 paged KV cache [576, 64, 4, 256] (page table, lengths 256..4096), BF16 O.",
+  "entry": "paged_gqa_decode",
+  "parameters": ["Q", "K_CACHE", "V_CACHE", "PAGE_TABLE", "KV_LEN", "O"],
+  "prompt": "paged-gqa-decode.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "paged_gqa_decode", "docs": "PAGED_GQA_DECODE.md"},
+  "cpu_gate": {
+    "seconds": 600,
+    "reference_seconds": null,
+    "reference_evidence": null,
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "paged_gqa_decode_reference.numsim_case (random), assessed by paged_gqa_decode_reference.assess"
+  },
+  "oracle": {
+    "module": "paged_gqa_decode_reference.py",
+    "cases": ["random", "random_peaked", "random_large", "length_extremes", "newest_key_dominates", "uniform_mean", "head_scales", "negative_scores"],
+    "tolerance": "abs(O - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 [sum p_j eta_j (|v_j| + |o|) + 2 gamma_n sum p_j |v_j|] / l + 2^-126 n max|v|, eta_j = (1 + 2^-8) expm1(e_j) + 2^-8, e_j = 2 gamma_D c sum|q k_j| + 4u (|s_j| + |m|) + 2^-11 (u = 2^-24); inputs bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "attention_oracle.py", "paged_gqa_decode_reference.py"],
+  "default_shape": "b16_hq16_hkv4_d256_p64",
+  "shapes": {
+    "b16_hq16_hkv4_d256_p64": {
+      "task_id": "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1",
+      "prompt_fields": {},
+      "worker": "paged_gqa_decode_worker.py",
+      "reference": "paged_gqa_decode_reference.py",
+      "generated_files": {"paged_gqa_decode_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('paged_gqa_decode_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}
