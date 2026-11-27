@@ -8,8 +8,8 @@
   "sandbox": {"image": "gemm", "tirx_task": "gqa_window_attention", "docs": "GQA_WINDOW_ATTENTION.md"},
   "cpu_gate": {
     "seconds": 600,
-    "reference_seconds": null,
-    "reference_evidence": null,
+    "reference_seconds": 120.9,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/task-attention/workspace/cpu-gate-budget/3999117.1222-gqa_window_attention",
     "checks": ["synccheck", "racecheck"],
     "numsim": "gqa_window_attention_reference.numsim_case (random), assessed by gqa_window_attention_reference.assess"
   },

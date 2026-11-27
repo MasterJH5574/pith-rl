@@ -172,8 +172,8 @@ class CpuGateBudgetTests(unittest.TestCase):
     def test_command_timeout_is_twice_the_reference_clamped_to_180_and_600(self):
         expected = {'gemm': 600, 'attention': 600, 'silu_and_mul': 180, 'add_rmsnorm': 180,
                     'mxfp8_quantize': 180, 'nvfp4_quantize': 180, 'gdn_decode': 209,
-                    'grouped_fp8_gemm': 220, 'gqa_window_attention': 600,
-                    'gqa_causal_prefill': 600, 'gqa_prefill_d256': 600, 'paged_gqa_decode': 600}
+                    'grouped_fp8_gemm': 220, 'gqa_window_attention': 242,
+                    'gqa_causal_prefill': 181, 'gqa_prefill_d256': 292, 'paged_gqa_decode': 180}
         self.assertEqual({name: task_registry.command_timeout(name) for name in task_registry.tasks()}, expected)
         task = task_registry.get_task('silu_and_mul')
         for reference, seconds in ((None, 600), (16.1, 180), (90, 180), (90.1, 181), (250.2, 501), (300, 600), (900, 600)):
