@@ -200,6 +200,23 @@ def task_ids(status='active'):
     return {name: task.shape().task_id for name, task in tasks(status).items()}
 
 
+def row_shape(metadata):
+    """The shape label a dataset row names: its ``shape`` field (a non-default shape such as GEMM
+    1024, prepare_data.shape_rows), or None for the task's default shape."""
+    shape = metadata.get('shape')
+    return None if shape is None else str(shape)
+
+
+def row_task_id(metadata):
+    """The task_id a dataset row must carry (its active task's named or default shape), or None
+    for a row outside the active tasks or their shapes."""
+    task = tasks('active').get(metadata.get('task'))
+    shape = row_shape(metadata)
+    if task is None or (shape is not None and shape not in task.shapes):
+        return None
+    return task.shape(shape).task_id
+
+
 def task_prompt(name, size=None, max_turns=48, max_context=131072, *, status=None):
     task = get_task(name, status=status)
     shape = task.shape(size)

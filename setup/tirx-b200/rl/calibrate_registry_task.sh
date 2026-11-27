@@ -4,7 +4,7 @@
 # first). Needs the promoted Enroot executor that carries the task, a CPU step of the allocation
 # on the executor's node, and nine judge requests. Evidence:
 # workspace/harness-timing/<job>.<step>-<task>/ (result.json, harness-calibration-entry.json).
-# usage: calibrate_registry_task.sh TASK [--kernel PATH] [--negative PATH] [--reference control|baseline]
+# usage: calibrate_registry_task.sh TASK [--shape LABEL] [--kernel PATH] [--negative PATH] [--reference control|baseline]
 set -euo pipefail
 : "${SLURM_JOB_ID:?Run in the authorized allocation}" "${SLURM_STEP_ID:?Run in a Slurm step}"
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."

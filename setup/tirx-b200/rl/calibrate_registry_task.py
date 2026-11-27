@@ -15,8 +15,11 @@ harness-calibration.json "pending" into "tasks":
   hashed them; timing_backends: the timer's backends, identical in every report.
 Nothing is written into the registry; set the task's status to active by hand afterwards.
 
+--shape calibrates a non-default shape of the task (GEMM 1024); its control is rl/controls/<task>_<shape>.py.
+
 usage (through with_kcoral_tunnel.sh; see calibrate_registry_task.sh):
-  calibrate_registry_task.py OUTPUT_DIR TASK [--kernel PATH] [--negative PATH] [--reference control|baseline]
+  calibrate_registry_task.py OUTPUT_DIR TASK [--shape LABEL] [--kernel PATH] [--negative PATH]
+                             [--reference control|baseline]
 """
 import argparse
 import asyncio
@@ -71,22 +74,26 @@ async def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('output')
     parser.add_argument('task')
+    parser.add_argument('--shape')
     parser.add_argument('--kernel')
     parser.add_argument('--negative')
     parser.add_argument('--reference', choices=('control', 'baseline'), default='control')
     args = parser.parse_args()
     task = get_task(args.task)
-    shape = task.shape()
-    kernel = Path(args.kernel) if args.kernel else ROOT / 'setup/tirx-b200/rl/controls' / f'{task.name}.py'
+    shape = task.shape(args.shape)
+    # A non-default shape's control is rl/controls/<task>_<shape>.py.
+    stem = task.name if shape.label == task.default_shape else f'{task.name}_{shape.label}'
+    kernel = Path(args.kernel) if args.kernel else ROOT / 'setup/tirx-b200/rl/controls' / f'{stem}.py'
     source = kernel.read_text()
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
-    task_id, worker, reference_name, files = trusted_files(task.name)
+    task_id, worker, reference_name, files = trusted_files(task.name, args.shape)
     runtime = sandbox_runtime()
     evaluator = CheckedEvaluator(output / 'evaluations', default_image(runtime, task.name),
-                                 os.environ['TIRX_KCORAL_URL'], task=task.name, execution_runtime=runtime)
+                                 os.environ['TIRX_KCORAL_URL'], size=args.shape, task=task.name,
+                                 execution_runtime=runtime)
     (output / 'evaluations').mkdir(exist_ok=True)
-    result = {'status': 'running', 'task': task.name, 'task_id': task_id, 'kernel': str(kernel),
+    result = {'status': 'running', 'task': task.name, 'shape': shape.label, 'task_id': task_id, 'kernel': str(kernel),
               'source_sha256': digest(source), 'reference': args.reference, 'reports': [], 'triples': []}
     try:
         for i in range(REQUESTS):

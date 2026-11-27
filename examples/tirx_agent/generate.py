@@ -24,7 +24,7 @@ from .core import evaluate_messages, run_episode, tool_result
 from .credit import resolve as resolve_credit
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
                           open_sandbox, sandbox_runtime)
-from .task_registry import command_timeout, get_task, require_runnable, task_ids, task_prompt
+from .task_registry import command_timeout, get_task, require_runnable, row_shape, task_ids, task_prompt
 from .training import UngradedEpisode, excluded_episode, exclusion_causes, export_episode
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
@@ -178,9 +178,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
     if not context or context != config['context_tokens']:
         raise ValueError('Trainer/rollout context must match the pinned configuration')
     task = sample.metadata['task']
-    if sample.metadata['task_id'] != require_runnable(task).task_id:
+    # A row of a non-default shape (GEMM 1024) names it; the default shape's rows do not.
+    shape = row_shape(sample.metadata)
+    if sample.metadata['task_id'] != require_runnable(task, shape).task_id:
         raise ValueError('Dataset task and evaluator identity disagree')
-    expected_prompt = task_prompt(task, None, config['episode_turns'], context)
+    expected_prompt = task_prompt(task, shape, config['episode_turns'], context)
     if sample.prompt != expected_prompt:
         raise ValueError('Dataset prompt differs from the pinned kernel task')
     identity = sample.rollout_id if sample.rollout_id is not None else sample.index
@@ -229,7 +231,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
             raise ValueError('Initial smoke episode must finish under one frozen policy')
         return output
 
-    checked = CheckedEvaluator(directory / 'evaluations', image, config['judge_url'], task=task,
+    checked = CheckedEvaluator(directory / 'evaluations', image, config['judge_url'], size=shape, task=task,
                                execution_runtime=execution_runtime)
 
     tracker = SandboxTracker()

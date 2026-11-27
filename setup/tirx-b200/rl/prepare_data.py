@@ -2,14 +2,15 @@
 
 Writes one file per active registry task, and tasks.jsonl with all of their rows in registry order
 (GEMM, then attention) for a run of several groups: slime's data source takes one row per group in
-order, a new epoch after the last. CPU-only registry tasks get no rows until they can run."""
+order, a new epoch after the last. CPU-only tasks and non-default shapes get files of their own
+(shape_rows) but no tasks.jsonl rows: a run refuses them until they are active and calibrated."""
 import json
 from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
-from examples.tirx_agent.task_registry import task_ids, task_prompt
+from examples.tirx_agent.task_registry import task_ids, task_prompt, tasks
 
 
 def rows(config):
@@ -20,8 +21,25 @@ def rows(config):
             for task, task_id in task_ids().items()}
 
 
+def shape_rows(config):
+    """{file stem: JSONL row} for every row rows() leaves out: a CPU-only task's default shape
+    (<task>.jsonl) and each non-default shape of any task (<task>_<shape>.jsonl, whose metadata
+    names the shape: task_registry.row_shape)."""
+    out = {}
+    for name, task in tasks().items():
+        for label, shape in task.shapes.items():
+            default = label == task.default_shape
+            if default and task.status == 'active':
+                continue
+            metadata = {'task': name, 'task_id': shape.task_id, **({} if default else {'shape': label})}
+            prompt = task_prompt(name, label, config['episode_turns'], config['context_tokens'])
+            out[name if default else f'{name}_{label}'] = json.dumps({'prompt': prompt, 'metadata': metadata}) + '\n'
+    return out
+
+
 if __name__ == '__main__':
-    output = rows(json.loads(Path(__file__).with_name('config.json').read_text()))
-    for task, row in output.items():
-        Path(__file__).with_name(task + '.jsonl').write_text(row)
+    config = json.loads(Path(__file__).with_name('config.json').read_text())
+    output = rows(config)
+    for stem, row in {**output, **shape_rows(config)}.items():
+        Path(__file__).with_name(stem + '.jsonl').write_text(row)
     Path(__file__).with_name('tasks.jsonl').write_text(''.join(output.values()))
