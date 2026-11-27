@@ -365,7 +365,9 @@ class TaskMountTests(unittest.TestCase):
             spec = task_registry.get_task(task)
             guide = (BASE / 'docs' / spec.sandbox['docs']).read_text()
             self.assertIn(f"`{spec.entry}({', '.join(spec.parameters)})`", guide)
-            self.assertNotIn('attention', guide.lower())
+            # Not a copy of the legacy attention task's guide.
+            self.assertNotIn('`attention(Q, K, V, O)`', guide)
+            self.assertNotIn('max(0,i-16)', guide)
 
 
 if __name__ == '__main__':

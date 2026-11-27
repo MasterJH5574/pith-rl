@@ -1,0 +1,34 @@
+{
+  "name": "gqa_causal_prefill",
+  "status": "cpu_only",
+  "summary": "Causal GQA prefill attention, head dimension 128: BF16 Q [1024, 32, 128] and K, V [1024, 8, 128] (query head h reads KV head h // 4), BF16 O.",
+  "entry": "gqa_causal_prefill",
+  "parameters": ["Q", "K", "V", "O"],
+  "prompt": "gqa-causal-prefill.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "gqa_causal_prefill", "docs": "GQA_CAUSAL_PREFILL.md"},
+  "cpu_gate": {
+    "seconds": 600,
+    "reference_seconds": null,
+    "reference_evidence": null,
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "gqa_causal_prefill_reference.numsim_case (random), assessed by gqa_causal_prefill_reference.assess"
+  },
+  "oracle": {
+    "module": "gqa_causal_prefill_reference.py",
+    "cases": ["random", "random_peaked", "random_large", "oldest_key_dominates", "newest_key_dominates", "uniform_window_mean", "head_scales", "negative_scores"],
+    "tolerance": "abs(O - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 [sum p_j eta_j (|v_j| + |o|) + 2 gamma_n sum p_j |v_j|] / l + 2^-126 n max|v|, eta_j = (1 + 2^-8) expm1(e_j) + 2^-8, e_j = 2 gamma_D c sum|q k_j| + 4u (|s_j| + |m|) + 2^-11 (u = 2^-24); inputs bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "attention_oracle.py", "gqa_causal_prefill_reference.py"],
+  "default_shape": "s1024_hq32_hkv8_d128",
+  "shapes": {
+    "s1024_hq32_hkv8_d128": {
+      "task_id": "gqa_causal_prefill_bf16_b200_1024_32_8_128_v1",
+      "prompt_fields": {},
+      "worker": "gqa_causal_prefill_worker.py",
+      "reference": "gqa_causal_prefill_reference.py",
+      "generated_files": {"gqa_causal_prefill_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('gqa_causal_prefill_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

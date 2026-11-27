@@ -1,0 +1,257 @@
+"""CPU oracles of the attention registry tasks: cases, tolerance, Torch agreement and wrong kernels.
+
+The stand-in kernels are float32 NumPy flash attention (key tiles, a running maximum and sum, exp2
+of log2e-scaled scores, BF16 weights before the P.V product), run through task_worker.check_cases
+like the judge's measure step runs the real candidate. Switches select one deviation each.
+"""
+import unittest
+
+import ml_dtypes
+import numpy as np
+
+from .test_task_oracles import OracleContract, mutate, worker
+
+BF16 = ml_dtypes.bfloat16
+F32 = np.float32
+LOG2E = 1.4426950408889634
+
+
+def round_weights(p, mode):
+    if mode == 'bf16':
+        return p.astype(BF16).astype(F32)
+    if mode == 'bf16_truncate':
+        return (p.view('uint32') & np.uint32(0xFFFF0000)).view(F32)
+    if mode == 'fp16':
+        return p.astype(np.float16).astype(F32)
+    return p
+
+
+def flash_numpy(q, k, v, lo, hi, scale, *, tile=128, rows_per_block=128, weights='bf16', sum_rounded=False,
+                bf16_scores=False, bf16_scaled_q=False, max_init_zero=False, exp_error=0.0, rng=None):
+    """Float32 online-softmax attention of rows q [R, D] over k, v [T, D]; row r attends [lo[r], hi[r])."""
+    q, k, v = (np.asarray(x, dtype=F32) for x in (q, k, v))
+    lo, hi = np.asarray(lo), np.asarray(hi)
+    factor = F32(scale * LOG2E)
+    if bf16_scaled_q:
+        q = (q * F32(scale)).astype(BF16).astype(F32)
+        factor = F32(LOG2E)
+    out = np.empty((q.shape[0], v.shape[1]), dtype=F32)
+    for start in range(0, q.shape[0], rows_per_block):
+        rows = slice(start, min(start + rows_per_block, q.shape[0]))
+        count = rows.stop - rows.start
+        m = np.full(count, 0.0 if max_init_zero else -np.inf, dtype=F32)
+        total = np.zeros(count, dtype=F32)
+        acc = np.zeros((count, v.shape[1]), dtype=F32)
+        first = int(lo[rows].min()) // tile * tile
+        for t0 in range(first, int(hi[rows].max()), tile):
+            keys = np.arange(t0, min(t0 + tile, k.shape[0]))
+            s = (q[rows] @ k[keys].T) * factor
+            if bf16_scores:
+                s = s.astype(BF16).astype(F32)
+            allowed = (keys[None, :] >= lo[rows, None]) & (keys[None, :] < hi[rows, None])
+            s = np.where(allowed, s, -np.inf).astype(F32)
+            m_new = np.maximum(m, s.max(axis=1))
+            safe = np.where(np.isfinite(m_new), m_new, 0).astype(F32)
+            with np.errstate(invalid='ignore', over='ignore'):
+                alpha = np.where(np.isfinite(m_new), np.exp2(m - safe), 1).astype(F32)
+                p = np.exp2(s - safe[:, None]).astype(F32)
+            if exp_error:
+                p = (p * (1 + exp_error * rng.choice([-1.0, 1.0], size=p.shape))).astype(F32)
+            rounded = round_weights(p, weights)
+            total = total * alpha + (rounded if sum_rounded else p).sum(axis=1, dtype=F32)
+            acc = acc * alpha[:, None] + rounded @ v[keys]
+            m = m_new
+        with np.errstate(invalid='ignore', divide='ignore'):
+            out[rows] = acc / total[:, None]
+    return out
+
+
+class AttentionContract(OracleContract):
+    """Shared checks of the attention tasks; subclasses define kernel(**options)."""
+    ACCEPTED = {'bf16_weights': {}, 'fp32_weights': {'weights': 'fp32'},
+                'truncated_bf16_weights': {'weights': 'bf16_truncate'},
+                'sum_of_rounded_weights': {'sum_rounded': True}, 'key_tiles_of_64': {'tile': 64},
+                'approximate_exp2': {'exp_error': 2.0**-12}}
+    REJECTED = {'bf16_scores': ({'bf16_scores': True}, None),
+                'bf16_scaled_q': ({'bf16_scaled_q': True}, None),
+                'running_max_from_zero': ({'max_init_zero': True}, ['negative_scores']),
+                'scale_one_eighth': ({'scale': 1 / 8}, None),
+                'unscaled': ({'scale': 1.0}, None)}
+    tolerance_use = {}
+
+    def test_float32_flash_kernels_are_accepted(self):
+        for name, options in self.ACCEPTED.items():
+            with self.subTest(kernel=name):
+                rng = np.random.default_rng(0)
+                reports, failure, _ = self.kernel_result(self.kernel(rng=rng, **options))
+                self.assertIsNone(failure)
+                self.assertEqual(len(reports), len(self.task.oracle['cases']))
+                type(self).tolerance_use[name] = max(r['max_error_to_bound'] for r in reports)
+
+    def test_wrong_kernels_are_rejected(self):
+        for name, (options, cases) in self.REJECTED.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(self.kernel(**options), cases=cases)
+
+    def test_untouched_memory_must_be_preserved(self):
+        output = self.oracle.BUFFERS[-1][0]
+
+        def last_row_missing(before, after):
+            after[output] = after[output].copy()
+            after[output].reshape(after[output].shape[0], -1)[-1] = before[output].reshape(
+                before[output].shape[0], -1)[-1]
+            return after
+
+        def input_written(before, after):
+            name = self.oracle.INPUTS[-1]
+            after[name] = after[name].copy()
+            after[name].reshape(-1)[0] = np.array(123.0, dtype=after[name].dtype)
+            return after
+        for name, change in (('last_row_missing', last_row_missing), ('input_written', input_written)):
+            with self.subTest(kernel=name):
+                self.assert_rejected(mutate(self.oracle, change), cases=self.task.oracle['cases'])
+
+
+class PrefillContract(AttentionContract):
+    """Prefill tasks: Q, O [S, HQ, D], K, V [S, HKV, D], row i attends max(0, i - W + 1) .. i."""
+    REJECTED = {**AttentionContract.REJECTED,
+                'first_key_skipped': ({'start_offset': 1}, ['oldest_key_dominates']),
+                'next_key_visible': ({'lookahead': 1}, ['newest_key_dominates']),
+                'kv_head_modulo': ({'head_map': 'modulo'}, ['random', 'head_scales'])}
+
+    def kernel(self, *, window=None, start_offset=0, lookahead=0, head_map='group', scale=None, **options):
+        o = self.oracle
+        w = window or o.W
+
+        def run(state):
+            q, k, v = (state[n].astype(F32) for n in ('Q', 'K', 'V'))
+            rows = np.arange(o.S)
+            lo = np.minimum(rows, np.maximum(0, rows - w + 1) + start_offset)
+            hi = np.minimum(o.S, rows + 1 + lookahead)
+            out = np.empty((o.S, o.HQ, o.D), dtype=F32)
+            for h in range(o.HQ):
+                g = h // o.GROUP if head_map == 'group' else h % o.HKV
+                out[:, h] = flash_numpy(q[:, h], k[:, g], v[:, g], lo, hi, o.SCALE if scale is None else scale,
+                                        **options)
+            return {**state, 'O': out.astype(BF16)}
+        return run
+
+    def test_reference_semantics_on_known_cases(self):
+        o = self.oracle
+        cases = dict(o.cases(0))
+        uniform = cases['uniform_window_mean']
+        expected = o.reference(uniform)['O']
+        v = uniform['V'].astype('float64')
+        for i in sorted({i for i in (0, 1, 100, 255, 256, 700, 1023, 5000) if i < o.S} | {o.S - 1}):
+            window = v[max(0, i - o.W + 1):i + 1].mean(axis=0)
+            for h in range(o.HQ):
+                self.assertTrue(np.allclose(expected[i, h], window[h // o.GROUP], rtol=1e-12, atol=1e-12))
+        # The ramp restarts every PERIOD positions; rows whose window (and, for the oldest key, the
+        # position just before it) stays inside one period follow the ramp.
+        rows = np.arange(o.S)
+        first = np.maximum(0, rows - o.W + 1)
+        phase = rows % o.PERIOD
+        for name, keys, inside in (('oldest_key_dominates', first, (rows < o.W) | (phase >= o.W)),
+                                   ('newest_key_dominates', rows, (rows < o.W) | (phase >= o.W - 1))):
+            case = cases[name]
+            expected = o.reference(case)['O']
+            v = case['V'].astype('float64')
+            self.assertGreater(inside.mean(), 0.45)
+            for h in range(o.HQ):
+                with self.subTest(case=name, head=h):
+                    self.assertLess(np.abs(expected[inside, h] - v[keys[inside], h // o.GROUP]).max(), 0.05)
+
+
+class GqaWindowAttentionTests(PrefillContract, unittest.TestCase):
+    TASK = 'gqa_window_attention'
+    REJECTED = {**PrefillContract.REJECTED,
+                'window_one_longer': ({'window': 257}, ['oldest_key_dominates']),
+                'window_one_shorter': ({'window': 255}, ['oldest_key_dominates']),
+                'full_causal': ({'window': 8192}, ['oldest_key_dominates', 'random_peaked'])}
+
+
+class GqaCausalPrefillTests(PrefillContract, unittest.TestCase):
+    TASK = 'gqa_causal_prefill'
+    REJECTED = {**PrefillContract.REJECTED,
+                'sliding_window_512': ({'window': 512}, ['oldest_key_dominates', 'random_peaked'])}
+
+
+class GqaPrefillD256Tests(PrefillContract, unittest.TestCase):
+    TASK = 'gqa_prefill_d256'
+    # 1/sqrt(256) is a power of two: Q * scale is exact in BF16, so that rounding is not a mistake here.
+    REJECTED = {**{k: v for k, v in PrefillContract.REJECTED.items() if k != 'bf16_scaled_q'},
+                'scale_of_d128': ({'scale': 128 ** -0.5}, None)}
+
+
+class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
+    TASK = 'paged_gqa_decode'
+    REJECTED = {**{k: v for k, v in AttentionContract.REJECTED.items() if k != 'bf16_scaled_q'},
+                'last_key_dropped': ({'end_offset': -1}, ['newest_key_dominates']),
+                'whole_last_page': ({'whole_pages': True}, ['random', 'length_extremes']),
+                'pages_assumed_contiguous': ({'contiguous_pages': True}, ['random']),
+                'kv_head_modulo': ({'head_map': 'modulo'}, ['random', 'head_scales'])}
+
+    def kernel(self, *, end_offset=0, whole_pages=False, contiguous_pages=False, head_map='group', scale=None,
+               **options):
+        o = self.oracle
+
+        def run(state):
+            q = state['Q'].astype(F32)
+            out = np.empty((o.B, o.HQ, o.D), dtype=F32)
+            for b in range(o.B):
+                n = int(state['KV_LEN'][b])
+                count = -(-n // o.PAGE)
+                pages = state['PAGE_TABLE'][b, :count]
+                if contiguous_pages:
+                    pages = (pages[0] + np.arange(count)) % o.P
+                k = state['K_CACHE'][pages].reshape(-1, o.HKV, o.D).astype(F32)
+                v = state['V_CACHE'][pages].reshape(-1, o.HKV, o.D).astype(F32)
+                end = count * o.PAGE if whole_pages else n + end_offset
+                for h in range(o.HQ):
+                    g = h // o.GROUP if head_map == 'group' else h % o.HKV
+                    out[b, h] = flash_numpy(q[b, h:h + 1], k[:, g], v[:, g], [0], [end],
+                                            o.SCALE if scale is None else scale, **options)[0]
+            return {**state, 'O': out.astype(BF16)}
+        return run
+
+    def test_reference_semantics_on_known_cases(self):
+        o = self.oracle
+        cases = dict(o.cases(0))
+        uniform = cases['uniform_mean']
+        expected = o.reference(uniform)['O']
+        for b in range(o.B):
+            n = int(uniform['KV_LEN'][b])
+            v = o.gather(uniform['V_CACHE'], uniform['PAGE_TABLE'][b], n).astype('float64').mean(axis=0)
+            for h in range(o.HQ):
+                self.assertTrue(np.allclose(expected[b, h], v[h // o.GROUP], rtol=1e-12, atol=1e-12))
+        for name, inputs in cases.items():
+            with self.subTest(case=name):
+                used = o.check_layout(inputs['PAGE_TABLE'], inputs['KV_LEN'])
+                tail = []
+                for b in range(o.B):
+                    n = int(inputs['KV_LEN'][b])
+                    last = inputs['PAGE_TABLE'][b, (n - 1) // o.PAGE]
+                    tail.append(inputs['K_CACHE'][last, n % o.PAGE:].astype('float64') if n % o.PAGE else np.zeros(0))
+                self.assertTrue(all((np.abs(t) == o.GARBAGE).all() for t in tail))
+                self.assertEqual(int(used.sum()), sum(-(-int(n) // o.PAGE) for n in inputs['KV_LEN']))
+
+    def test_layout_contract_is_enforced(self):
+        o = self.oracle
+        name, good = next(iter(o.cases(0)))
+        broken = {
+            'too_short': lambda x: x['KV_LEN'].__setitem__(0, 255),
+            'too_long': lambda x: x['KV_LEN'].__setitem__(0, 4097),
+            'repeated_page': lambda x: x['PAGE_TABLE'].__setitem__((1, 0), x['PAGE_TABLE'][0, 0]),
+            'page_out_of_range': lambda x: x['PAGE_TABLE'].__setitem__((0, 0), o.P),
+            'unused_slot_set': lambda x: x['PAGE_TABLE'].__setitem__((0, o.MAXP - 1), 0)
+            if x['KV_LEN'][0] <= (o.MAXP - 1) * o.PAGE else x['KV_LEN'].__setitem__(0, 255),
+        }
+        for label, change in broken.items():
+            inputs = {k: v.copy() for k, v in good.items()}
+            change(inputs)
+            with self.subTest(contract=label), self.assertRaises(ValueError):
+                o.reference(inputs)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -8,5 +8,5 @@
     "CPU-gate budget: rl/measure_cpu_gate_budget.sh on the control; record reference_seconds, reference_evidence and seconds",
     "Calibration: rl/calibrate_registry_task.sh on the B200 judge (docs: rl/REGISTRY_TASKS.md); move the harness-calibration.json pending entry into tasks, then set status active"
   ],
-  "tasks": ["gemm", "attention", "silu_and_mul", "add_rmsnorm", "mxfp8_quantize", "nvfp4_quantize", "gdn_decode", "grouped_fp8_gemm"]
+  "tasks": ["gemm", "attention", "silu_and_mul", "add_rmsnorm", "mxfp8_quantize", "nvfp4_quantize", "gdn_decode", "grouped_fp8_gemm", "gqa_window_attention", "gqa_causal_prefill", "gqa_prefill_d256", "paged_gqa_decode"]
 }
