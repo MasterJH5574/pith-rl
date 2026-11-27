@@ -1025,6 +1025,101 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(cpu_limit_kill(137, False, None, 220))
         self.assertFalse(cpu_limit_kill(137, False, 300.0, None))
 
+    def probe_environment(self, probe_results):
+        """A sandbox whose commands write their text to kernel.py; the probe command returns the next
+        of probe_results (a sandbox result) and changes nothing."""
+        from .core import KERNEL_PROBE_COMMAND
+
+        class ProbedEnvironment(Environment):
+            probes = []
+
+            async def run(self, command):
+                if command == KERNEL_PROBE_COMMAND:
+                    self.probes.append(command)
+                    return probe_results.pop(0)
+                self.commands.append(command)
+                if command.startswith('write '):
+                    self.source = command.removeprefix('write ')
+                return {'exit_code': 0, 'timed_out': False, 'truncated': False, 'output': ''}
+        return ProbedEnvironment()
+
+    @staticmethod
+    def probe_output(result, **extra):
+        return {'exit_code': 0, 'timed_out': False, 'truncated': False,
+                'output': 'warning text\nkernel-probe ' + json.dumps(result) + '\n', **extra}
+
+    async def test_kernel_probe_reports_the_contract_and_trace_stages_on_a_kernel_change(self):
+        from .core import KERNEL_PROBE_COMMAND
+        failed = {'status': 'failed', 'stage': 'source_contract', 'failure_kind': 'source_contract',
+                  'error': 'line 9: `NKB = K // BK`: module-level assignments must be literal constants\nmore'}
+        traced = {'status': 'failed', 'stage': 'trace_error', 'failure_kind': 'trace_error',
+                  'error': "line 10: `t[0] = 1`: 'Var' object does not support item assignment\nRule: ..."}
+        env = self.probe_environment([self.probe_output(failed), self.probe_output(traced),
+                                      self.probe_output({'status': 'passed'})])
+        actions = ['{"name":"run_command","arguments":{"command":"write a"}}',
+                   '{"name":"run_command","arguments":{"command":"ls"}}',  # kernel.py unchanged
+                   '{"name":"run_command","arguments":{"command":"write a"}}',  # same bytes
+                   '{"name":"run_command","arguments":{"command":"write b"}}',
+                   '{"name":"run_command","arguments":{"command":"write c"}}',
+                   '{"name":"submit","arguments":{}}']
+        result, _, _, requests = await self.episode(actions, environment=env, kernel_probe=True, max_turns=6)
+        shown = [e['observation'].get('kernel_probe') for e in result.metadata['tirx_events'][:5]]
+        self.assertEqual(shown, [
+            'kernel.py changed: the source_contract stage of harness_check probe failed: line 9: `NKB = K // BK`: '
+            'module-level assignments must be literal constants',
+            None, None,
+            "kernel.py changed: the trace stage of harness_check probe failed: line 10: `t[0] = 1`: 'Var' object "
+            'does not support item assignment',
+            'kernel.py changed: the source_contract and trace stages of harness_check probe passed.'])
+        self.assertEqual(len(env.probes), 3)
+        self.assertEqual(env.commands, ['write a', 'ls', 'write a', 'write b', 'write c'])
+        self.assertEqual(result.metadata['tirx_events'][0]['kernel_probe'], failed)
+        self.assertIn('module-level assignments must be literal constants', bytes(requests[1]).decode())
+        # The probe is not a model turn and no candidate.
+        self.assertEqual(len(result.metadata['tirx_events']), 6)
+        self.assertEqual(result.metadata['tirx_candidates'], [])
+        self.assertIn("harness_check as h", KERNEL_PROBE_COMMAND)
+        self.assertTrue(KERNEL_PROBE_COMMAND.startswith('timeout -k 2 60 python -I -B -c '))
+
+    async def test_kernel_probe_is_off_by_default(self):
+        env = self.probe_environment([])
+        result, _, _, _ = await self.episode(['{"name":"run_command","arguments":{"command":"write a"}}',
+                                              '{"name":"submit","arguments":{}}'], environment=env)
+        self.assertEqual(env.probes, [])
+        self.assertNotIn('kernel_probe', result.metadata['tirx_events'][0]['observation'])
+
+    async def test_kernel_probe_that_does_not_complete_says_only_that(self):
+        incomplete = 'kernel.py changed: the source_contract and trace stages of harness_check probe did not complete.'
+        for probe in ({'exit_code': 124, 'timed_out': False, 'truncated': False, 'output': ''},
+                      {'exit_code': -9, 'timed_out': True, 'truncated': False, 'output': ''},
+                      {'exit_code': 1, 'timed_out': False, 'truncated': False, 'output': 'kernel-probe {broken'},
+                      self.probe_output({'status': 'failed', 'stage': 'checker_execution', 'error': 'x'}),
+                      self.probe_output({'status': 'failed', 'stage': 'source_contract', 'error': ''})):
+            env = self.probe_environment([probe])
+            result, _, _, _ = await self.episode(['{"name":"run_command","arguments":{"command":"write a"}}',
+                                                  '{"name":"submit","arguments":{}}'], environment=env, kernel_probe=True)
+            self.assertEqual(result.metadata['tirx_events'][0]['observation']['kernel_probe'], incomplete)
+
+    async def test_kernel_probe_follows_edit_file(self):
+        class EditEnvironment(Environment):
+            probes = []
+
+            async def run(self, command):
+                from .core import KERNEL_PROBE_COMMAND
+                if command == KERNEL_PROBE_COMMAND:
+                    self.probes.append(command)
+                    return CoreTests.probe_output({'status': 'passed'})
+                self.source = 'edited'
+                return {'exit_code': 0, 'timed_out': False, 'truncated': False,
+                        'output': json.dumps({'ok': True, 'message': 'Replaced 1 occurrence.'})}
+        env = EditEnvironment()
+        result, _, _, _ = await self.episode(['{"name":"edit_file","arguments":{"path":"/workspace/kernel.py",'
+                                              '"old_string":"a","new_string":"b"}}', '{"name":"submit","arguments":{}}'],
+                                             environment=env, kernel_probe=True, edit_tool=True)
+        self.assertEqual(len(env.probes), 1)
+        self.assertEqual(result.metadata['tirx_events'][0]['observation']['kernel_probe'],
+                         'kernel.py changed: the source_contract and trace stages of harness_check probe passed.')
+
     def test_schema_and_reward_validation(self):
         for text in ('[]', '{"name":"delete","arguments":{}}', '{"name":"run_command","arguments":{}}'):
             with self.assertRaises(ValueError):

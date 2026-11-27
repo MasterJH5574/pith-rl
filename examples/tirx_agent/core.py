@@ -5,6 +5,7 @@ import json
 import math
 import hashlib
 import re
+import shlex
 import time
 from copy import deepcopy
 
@@ -71,6 +72,73 @@ CPU_LIMIT_EXITS = frozenset({128 + 9, 128 + 24, -9, -24})
 # The killed process alone used the whole limit, so its command's processes used at least that much;
 # the margin absorbs rounding. The same signal with less CPU time is another kill (e.g. memory).
 CPU_LIMIT_FRACTION = .95
+
+
+# "kernel_probe": true (generate.py; off by default) runs the first two stages of the model's own
+# `harness_check.py probe`, source_contract and trace, after a turn whose tool call changed
+# /workspace/kernel.py, and appends one line with the outcome to that turn's observation. The script
+# calls harness_check's own functions in the probe's order (validate, then load_kernel; explain and
+# failure word a failure), so it adds no check and writes no report into the workspace. It runs as an
+# ordinary sandbox command under the sandbox's limits, bounded further by KERNEL_PROBE_SECONDS; it is
+# not a model turn and changes no verdict, reward or evaluation.
+KERNEL_PROBE_SECONDS = 60
+KERNEL_PROBE_SCRIPT = r"""
+import hashlib, json, os, sys
+sys.path.insert(0, '/opt')
+import harness_check as h
+path = '/workspace/kernel.py'
+spec = h.registry_task()
+if spec is not None:
+    entry, parameters = spec['entry'], tuple(spec['parameters'])
+elif os.environ.get('TIRX_TASK') == 'attention':
+    entry, parameters = 'attention', ('Q', 'K', 'V', 'O')
+else:
+    entry, parameters = 'gemm', ('A', 'B', 'C')
+source = open(path).read()
+stage = 'source_contract'
+try:
+    h.validate(source, entry=entry, parameters=parameters)
+    stage = 'trace_error'
+    h.load_kernel(path, entry=entry, parameters=parameters)
+    result = {'status': 'passed'}
+except Exception as exc:
+    # The identity of the probe's first step (check(path, 'dump')), which these stages belong to.
+    identity = {'source_sha256': hashlib.sha256(source.encode()).hexdigest(), 'tool': 'dump'}
+    failed = h.failure(identity, stage, exc, h.explain(source, entry, parameters, stage, exc, path=path))
+    result = {'status': 'failed', 'stage': failed['stage'], 'failure_kind': failed['failure_kind'],
+              'error': failed['error']}
+print('kernel-probe ' + json.dumps(result))
+"""
+KERNEL_PROBE_COMMAND = (f'timeout -k 2 {KERNEL_PROBE_SECONDS} python -I -B -c '
+                        f'{shlex.quote(KERNEL_PROBE_SCRIPT)} 2>/dev/null')
+KERNEL_PROBE_STAGES = {'source_contract': 'source_contract', 'trace_error': 'trace'}
+KERNEL_PROBE_PASSED = 'kernel.py changed: the source_contract and trace stages of harness_check probe passed.'
+KERNEL_PROBE_FAILED = 'kernel.py changed: the {stage} stage of harness_check probe failed: {error}'
+KERNEL_PROBE_INCOMPLETE = 'kernel.py changed: the source_contract and trace stages of harness_check probe did not complete.'
+KERNEL_PROBE_ERROR_CHARS = 400
+
+
+def kernel_probe_result(result):
+    """(the line appended to the observation, the parsed probe result or None) for the sandbox result
+    of KERNEL_PROBE_COMMAND."""
+    parsed = None
+    if not result.get('timed_out') and isinstance(result.get('output'), str):
+        for line in reversed(result['output'].splitlines()):
+            if line.startswith('kernel-probe '):
+                try:
+                    parsed = json.loads(line.removeprefix('kernel-probe '))
+                except ValueError:
+                    pass
+                break
+    if not isinstance(parsed, dict):
+        return KERNEL_PROBE_INCOMPLETE, None
+    if parsed.get('status') == 'passed':
+        return KERNEL_PROBE_PASSED, parsed
+    stage = KERNEL_PROBE_STAGES.get(parsed.get('stage'))
+    error = next((line.strip() for line in str(parsed.get('error', '')).splitlines() if line.strip()), '')
+    if parsed.get('status') != 'failed' or stage is None or not error:
+        return KERNEL_PROBE_INCOMPLETE, parsed
+    return KERNEL_PROBE_FAILED.format(stage=stage, error=_clip(error, KERNEL_PROBE_ERROR_CHARS)), parsed
 
 
 def episode_messages(config):
@@ -473,7 +541,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       max_generated_tokens=None, compaction=None, low_context_tokens=None,
                       max_turn_tokens=None, turn_closer='', max_output_lines=None, deadline=None,
                       edit_tool=False, drop_cut_turns=False, cut_turn_keep_tokens=256,
-                      evaluate_messages='v9', episode_messages='v10'):
+                      evaluate_messages='v9', episode_messages='v10', kernel_probe=False):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -503,6 +571,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     (budget_warning) on whichever of context and generated tokens has less left, and notes the
     limit and its value on a command the sandbox stopped (environment.last_run); the caller states
     the budget in the instructions and prompt (budget_instructions, budget_prompt).
+    kernel_probe appends the source_contract and trace stages of harness_check probe
+    (KERNEL_PROBE_COMMAND) to the observation of a tool call that changed /workspace/kernel.py.
     """
     prompt = sample.prompt if isinstance(sample.prompt, str) else json.dumps(sample.prompt)
     instructions = INSTRUCTIONS if instruction_text is None else instruction_text
@@ -627,14 +697,31 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         return tool_result(report, record["id"], best, messages=evaluate_messages)
 
     async def record_draft(event):
-        """Keep the workspace kernel after a tool that may have changed it."""
+        """Keep the workspace kernel after a tool that may have changed it; its digest, or None."""
         try:
             source = await environment.artifact()
         except FileNotFoundError:
-            return
+            return None
         digest = hashlib.sha256(source.encode()).hexdigest()
         event['artifact_sha256'] = digest
         sample.metadata['tirx_drafts'].setdefault(digest, {'source': source, **costs()})
+        return digest
+
+    # The kernel's bytes after the last tool call (also of an earlier segment), to tell a change.
+    kernel_digest = next((e['artifact_sha256'] for e in reversed(sample.metadata['tirx_events'])
+                          if 'artifact_sha256' in e), None)
+
+    async def probe_if_changed(event, observation):
+        """With kernel_probe, the observation plus the probe line when this call changed kernel.py."""
+        nonlocal kernel_digest
+        digest = await record_draft(event)
+        changed = digest is not None and digest != kernel_digest
+        kernel_digest = digest
+        if not (kernel_probe and changed):
+            return observation
+        line, parsed = kernel_probe_result(await environment.run(KERNEL_PROBE_COMMAND))
+        event['kernel_probe'] = parsed
+        return {**observation, 'kernel_probe': line}
 
     async def finalize(reason, status):
         if evaluate_final_candidate:
@@ -797,7 +884,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             elif name == 'edit_file':
                 from .edit_tool import edit_file
                 observation = await edit_file(environment, parameters)
-                await record_draft(event)
+                observation = await probe_if_changed(event, observation)
             elif "\0" in parameters["command"]:
                 # A NUL byte can't be passed in a process argument, so the command never reaches
                 # bash. That's the model's error, not the sandbox's: report it like a failed command.
@@ -823,7 +910,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     observation = {**observation, "note": CPU_LIMIT_NOTE.format(limit=limit)}
                 if max_output_lines is not None and isinstance(observation.get('output'), str):
                     observation = {**observation, 'output': limit_lines(observation['output'], max_output_lines)}
-                await record_draft(event)
+                observation = await probe_if_changed(event, observation)
 
         def encode(observation):
             """The observation's token IDs, capped at max_observation_tokens."""

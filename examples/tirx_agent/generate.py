@@ -300,9 +300,15 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # "evaluate_messages": "v10" names the operation a CPU checker could not analyze and its line in
     # evaluate results (core.tool_result); absent or "v9" keeps the v9 wording.
     messages = evaluate_messages(config)
+    # "kernel_probe": true appends the source_contract and trace stages of harness_check probe to the
+    # observation of a tool call that changed /workspace/kernel.py (core.KERNEL_PROBE_COMMAND); off
+    # by default.
+    kernel_probe = config.get('kernel_probe', False)
+    if not isinstance(kernel_probe, bool):
+        raise ValueError('kernel_probe must be true or false')
     phase_options = dict(max_context=context, max_observation_tokens=4096,
         format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,
-        evaluate_messages=messages, episode_messages=limits,
+        evaluate_messages=messages, episode_messages=limits, kernel_probe=kernel_probe,
         enable_thinking=True, include_progress=True, evaluate_final_candidate=True,
         instruction_text=instructions, compaction=checkpoint,
         low_context_tokens=config['low_context_tokens'],
