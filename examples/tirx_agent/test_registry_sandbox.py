@@ -286,11 +286,26 @@ class TaskMountTests(unittest.TestCase):
         worker = self.worker()
         self.assertEqual(worker.GATE_FILES, task_registry.GATE_FILES)
         pins = task_registry.gate_file_pins()
-        self.assertEqual(set(pins), {'/opt/cpu_gate.py', '/opt/checker_compat.py', '/opt/harness_check.py'})
+        self.assertEqual(set(pins), {'/opt/cpu_gate.py', '/opt/checker_compat.py', '/opt/harness_check.py',
+                                     '/opt/factory_contract.py', '/opt/exploration_contract.py'})
         self.assertEqual(worker.gate_files(pins, root=BASE),
                          {path: (BASE / pin['source']).read_bytes() for path, pin in pins.items()})
         # An executor promoted before gate pins keeps the image's copies.
         self.assertEqual(worker.gate_files({}, root=BASE), {})
+        # One promoted before the contracts were pinned mounts its three files; the contracts stay
+        # the image's.
+        legacy = {path: pin for path, pin in pins.items() if path.removeprefix('/opt/') in worker.LEGACY_GATE_FILES}
+        self.assertEqual(set(legacy), {'/opt/cpu_gate.py', '/opt/checker_compat.py', '/opt/harness_check.py'})
+        self.assertEqual(set(worker.gate_files(legacy, root=BASE)), set(legacy))
+
+    def test_the_pinned_contracts_are_the_image_v10_copies(self):
+        # sha256 of /opt/factory_contract.py and /opt/exploration_contract.py in the v10 image
+        # (tirx-cca4f2736e1b...sqsh, read with unsquashfs -cat): pinning them changes no behaviour.
+        pins = task_registry.gate_file_pins()
+        self.assertEqual(pins['/opt/factory_contract.py']['sha256'],
+                         '77cff555b2d66d2388e8d5a012ca3af86741d50962b92007089b0a82e63dfa14')
+        self.assertEqual(pins['/opt/exploration_contract.py']['sha256'],
+                         'a0e2a3f665ceb962d788d26a1180d4b74a406af207f6ece55da598048d34615a')
 
     def test_worker_refuses_tampered_or_incomplete_gate_pins(self):
         worker = self.worker()
@@ -311,8 +326,10 @@ class TaskMountTests(unittest.TestCase):
             with self.assertRaises((RuntimeError, OSError)):
                 worker.gate_files(pins, root=root)
         missing = {k: v for k, v in pins.items() if k != '/opt/checker_compat.py'}
-        extra = {**pins, '/opt/factory_contract.py': {'source': 'factory_contract.py', 'sha256': '0' * 64}}
-        for bad in (missing, extra, None, []):
+        extra = {**pins, '/opt/zoo_reference.py': {'source': 'zoo_reference.py', 'sha256': '0' * 64}}
+        # The legacy three plus one contract is neither set.
+        partial = {k: v for k, v in pins.items() if k != '/opt/exploration_contract.py'}
+        for bad in (missing, extra, partial, None, []):
             with self.subTest(pins=bad), self.assertRaisesRegex(RuntimeError, 'exactly the gate files'):
                 worker.gate_files(bad, root=BASE)
         moved = {**pins, '/opt/cpu_gate.py': {**pins['/opt/cpu_gate.py'], 'source': 'checker_compat.py'}}

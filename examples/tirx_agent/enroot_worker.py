@@ -184,19 +184,25 @@ def sandbox_mounts(spec_mounts):
 
 # The trusted CPU gate's files (task_registry.GATE_FILES): the executor pins exactly these
 # (executor.json gate_files: task_registry.gate_file_pins), and the worker mounts this checkout's
-# verified copies over the image's, for every task, as it mounts a task specification. An executor
-# promoted before gate pins existed pins none, and its sandboxes keep the image's copies.
-GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py')
+# verified copies over the image's, for every task, as it mounts a task specification. The source
+# contract (factory_contract.py and the exploration_contract.py it imports) is pinned with them, so a
+# contract message can change by re-promoting an executor instead of rebuilding the image. An
+# executor promoted before gate pins existed pins none, and one promoted before the contracts were
+# pinned pins only LEGACY_GATE_FILES; their sandboxes keep the image's copies of the rest.
+GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py', 'factory_contract.py',
+              'exploration_contract.py')
+LEGACY_GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py')
 
 
 def gate_files(pins, root=SPEC_ROOT):
     """{sandbox path: verified bytes} of the pinned gate files; empty when the executor pins none."""
     if pins == {}:
         return {}
-    expected = {f'/opt/{name}': name for name in GATE_FILES}
-    if not isinstance(pins, dict) or set(pins) != set(expected):
-        raise RuntimeError(f'The executor must pin exactly the gate files {sorted(expected)}; '
-                           're-validate and re-promote it')
+    accepted = [{f'/opt/{name}': name for name in names} for names in (GATE_FILES, LEGACY_GATE_FILES)]
+    expected = next((names for names in accepted if isinstance(pins, dict) and set(pins) == set(names)), None)
+    if expected is None:
+        raise RuntimeError(f'The executor must pin exactly the gate files {sorted(accepted[0])} '
+                           f'(or, promoted earlier, {sorted(accepted[1])}); re-validate and re-promote it')
     files = {}
     for destination, source in expected.items():
         pin = pins[destination]
