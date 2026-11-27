@@ -489,8 +489,9 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('details', tool_result(report, 3, None))
         self.assertEqual(evaluate_messages({}), 'v9')
         self.assertEqual(evaluate_messages({'evaluate_messages': 'v10'}), 'v10')
+        self.assertEqual(evaluate_messages({'evaluate_messages': 'v11'}), 'v11')
         with self.assertRaises(ValueError):
-            evaluate_messages({'evaluate_messages': 'v11'})
+            evaluate_messages({'evaluate_messages': 'v12'})
 
     def test_v10_keeps_the_checker_error_when_no_finding_names_an_operation(self):
         unsupported = self.failed_check('racecheck', failure_kind='checker_unsupported', status='unsupported',
@@ -518,6 +519,66 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('The kernel was not graded.', shown['message'])
         shown = tool_result({'correct': False, 'failure_kind': 'gpu_timeout', 'evaluated_by': 'gpu'}, 9, None)
         self.assertIn('The cause may be the kernel or the evaluation service', shown['message'])
+
+    def cpu_killed_gate(self, **kill):
+        return {'correct': False, 'eligible': False, 'numerically_correct': None, 'evaluated_by': 'cpu_gate',
+                'failure_kind': 'cpu_check_execution', 'exit_code': 137, 'error': 'Killed\n', **kill}
+
+    def test_v11_names_the_cpu_time_limit_that_stopped_the_gate(self):
+        # claude-grouped_fp8_gemm-1, preflight-001: killed (137) after 209.6 s of wall time on a 600 s
+        # budget, so not the wall-clock budget; its CPU time had reached RLIMIT_CPU.
+        killed = self.cpu_killed_gate(cpu_limit_kill={'exit_code': 137, 'cpu_seconds': 600.4, 'limit_seconds': 600})
+        old = ('The CPU safety checker stopped before finishing. This is a limit of the evaluation system, not '
+               'a defect found in the kernel. The kernel was not graded.')
+        for messages in ('v9', 'v10'):
+            self.assertEqual(tool_result(killed, 2, None, messages=messages)['message'], old)
+        self.assertEqual(tool_result(killed, 2, None, messages='v11'), {
+            'candidate': 2, 'status': 'not_graded', 'stage': 'cpu_check',
+            'message': 'The CPU safety checks reached their per-process CPU-time limit of 600 s and were stopped. '
+                       'This is a limit of the evaluation system, not a defect found in the kernel. The kernel '
+                       'was not graded.', 'best': None})
+        # Without the evidence (another kill), v11 keeps the v10 message; other kinds are unchanged.
+        self.assertEqual(tool_result(self.cpu_killed_gate(), 2, None, messages='v11')['message'], old)
+        overrun = {'correct': False, 'eligible': False, 'evaluated_by': 'cpu_gate', 'budget_seconds': 600,
+                   'failure_kind': 'cpu_check_budget_exceeded', 'stage': 'cpu_analysis'}
+        self.assertEqual(tool_result(overrun, 6, None, messages='v11'), tool_result(overrun, 6, None))
+
+    def test_v11_keeps_the_v10_unsupported_operation_wording(self):
+        for finding in (self.FRONTEND, self.UNBOUND):
+            report = self.unsupported_report(finding)
+            self.assertEqual(tool_result(report, 3, None, messages='v11'), tool_result(report, 3, None, messages='v10'))
+
+    def test_episode_messages_default_and_validation(self):
+        from .core import episode_messages
+        self.assertEqual(episode_messages({}), 'v10')
+        self.assertEqual(episode_messages({'episode_messages': 'v11'}), 'v11')
+        with self.assertRaises(ValueError):
+            episode_messages({'episode_messages': 'v12'})
+
+    def test_v11_states_the_generated_budget_in_the_system_text_and_prompt(self):
+        from pathlib import Path
+        from .core import BUDGET_PARAGRAPH, budget_instructions, budget_prompt
+        from .task_registry import task_prompt
+        profile = json.loads((Path(__file__).resolve().parents[2]
+                              / 'setup/tirx-b200/profiles/provider-neutral-coding.json').read_text())
+        instructions = '\n'.join(item['text'] for item in profile['content'])
+        self.assertTrue(instructions.endswith(BUDGET_PARAGRAPH))
+        stated = budget_instructions(instructions, 112, 32768, 98304)
+        self.assertEqual(stated, instructions.removesuffix(BUDGET_PARAGRAPH) + (
+            'Budget\n'
+            '- The episode has 112 turns, 32768 context tokens and 98304 generated tokens.\n'
+            '  Generated tokens are all tokens you produce over the episode, including reasoning and any\n'
+            '  summaries of earlier conversation. Every tool result reports what remains of each. The\n'
+            '  episode ends when any of them runs out, and is scored as above.'))
+        prompt = task_prompt('gdn_decode', None, 112, 32768)
+        self.assertTrue(prompt.endswith('\n\nBudget: 112 turns, 32768 context tokens.\n'))
+        self.assertEqual(budget_prompt(prompt, 112, 32768, 98304), prompt.replace(
+            'Budget: 112 turns, 32768 context tokens.', 'Budget: 112 turns, 32768 context tokens, 98304 generated tokens.'))
+        # A profile or prompt without the v10 statement is refused, not passed through unchanged.
+        with self.assertRaises(ValueError):
+            budget_instructions(stated, 112, 32768, 98304)
+        with self.assertRaises(ValueError):
+            budget_prompt(prompt, 48, 32768, 98304)
 
     def test_limit_lines_keeps_head_and_tail(self):
         output = ''.join(f'line {n}\n' for n in range(1, 301))
@@ -630,6 +691,53 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(progress[2]["context_tokens_remaining"], 4700)
         self.assertEqual(progress[2]["context_tokens_remaining"], 8000 - len(requests[3]))
         self.assertIn('write /workspace/kernel.py now and call evaluate', bytes(requests[3]).decode())
+
+    async def test_v11_reports_generated_tokens_in_every_progress(self):
+        actions = ['{"name":"run_command","arguments":{"command":"write kernel"}}',
+                   '{"name":"run_command","arguments":{"command":"write again"}}', '{"name":"submit","arguments":{}}']
+        result, _, _, requests = await self.episode(list(actions), include_progress=True, max_turns=5, max_context=3000,
+                                                    max_generated_tokens=100000, episode_messages='v11')
+        used = 0
+        for turn, (event, action, request) in enumerate(zip(result.metadata['tirx_events'], actions, requests[1:])):
+            used += len(action)
+            self.assertEqual(event['observation']['episode_progress'], {
+                'turns_remaining': 4 - turn, 'context_tokens_remaining': 3000 - len(request),
+                'generated_tokens_remaining': 100000 - used})
+            self.assertIn('"generated_tokens_remaining": %d' % (100000 - used), bytes(request).decode())
+        # Without a generated budget there is nothing to report.
+        result, _, _, _ = await self.episode(list(actions), include_progress=True, max_turns=5, episode_messages='v11')
+        self.assertNotIn('generated_tokens_remaining', result.metadata['tirx_events'][0]['observation']['episode_progress'])
+
+    async def test_v11_warns_on_the_generated_budget_when_it_is_lower(self):
+        action = '{"name":"run_command","arguments":{"command":"%s"}}' % ('x' * 200)
+        result, _, _, requests = await self.episode([action] * 3, include_progress=True, max_turns=3,
+            max_context=100000, max_generated_tokens=3 * len(action) + 100, low_context_tokens=200,
+            report={'correct': False}, episode_messages='v11')
+        progress = [e['observation']['episode_progress'] for e in result.metadata['tirx_events']]
+        self.assertEqual([p.get('budget_warning') for p in progress], [None, None, (
+            'The generated-token budget is nearly exhausted and no candidate has been evaluated: '
+            'write /workspace/kernel.py now and call evaluate.')])
+        self.assertEqual(progress[2]['generated_tokens_remaining'], 100)
+        self.assertTrue(all('context_warning' not in p for p in progress))
+
+    async def test_v11_warns_on_context_when_it_is_lower(self):
+        from .core import LOW_CONTEXT
+        actions = ['{"name":"run_command","arguments":{"command":"%s"}}' % ('x' * 400)] * 3 + [
+            '{"name":"evaluate","arguments":{}}', '{"name":"run_command","arguments":{"command":"y"}}']
+        result, _, _, requests = await self.episode(actions, include_progress=True, max_turns=5, max_context=8000,
+            max_generated_tokens=100000, low_context_tokens=4700, report={"correct": False}, episode_messages='v11')
+        progress = [e['observation']['episode_progress'] for e in result.metadata['tirx_events']]
+        self.assertEqual([p.get('budget_warning') for p in progress], [None, None, LOW_CONTEXT, None, None])
+        self.assertTrue(all('context_warning' not in p and 'generated_tokens_remaining' in p for p in progress))
+
+    def test_continuation_reports_generated_tokens_with_v11(self):
+        from .generate import continuation_observation
+        length = lambda observation: len(json.dumps(observation))
+        result = {'candidate': 2, 'status': 'passed', 'latency_ms': 1., 'best': {'candidate': 2, 'latency_ms': 1.}}
+        observation = continuation_observation(result, 64, 20000, length, generated_left=5000)
+        self.assertEqual(observation, {'episode_progress': {'turns_remaining': 64,
+                         'context_tokens_remaining': 20000 - length(observation), 'generated_tokens_remaining': 5000},
+                         'tool_result': result})
 
     def test_continuation_is_the_first_pass_with_the_usual_progress(self):
         from .generate import continuation_observation
@@ -862,6 +970,60 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             '{"name":"submit","arguments":{}}',
         ], environment=TimedOutEnvironment())
         self.assertIn("per-command time limit", Tokenizer().decode(requests[1]))
+
+    def cpu_environment(self, exit_code, cpu_seconds, timed_out=False):
+        class LimitedEnvironment(Environment):
+            # The Enroot sandbox's report of the last run (enroot_environment.EnrootEnvironment.last_run).
+            async def run(self, command):
+                await super().run(command)
+                self.last_run = {'cpu_seconds': cpu_seconds, 'time_limit_seconds': 220}
+                return {'exit_code': exit_code, 'timed_out': timed_out, 'truncated': False, 'output': 'Killed\n'}
+        return LimitedEnvironment()
+
+    async def test_v11_notes_a_command_killed_at_the_cpu_time_limit(self):
+        # claude-grouped_fp8_gemm-1: harness_check killed (137) by the sandbox's 220 s RLIMIT_CPU.
+        note = ("A process of this command reached the sandbox's per-process CPU-time limit of 220 s (the CPU "
+                "time of all its threads) and was killed; the output shows only what it printed before then.")
+        actions = ['{"name":"run_command","arguments":{"command":"python harness_check.py probe"}}',
+                   '{"name":"submit","arguments":{}}']
+        for exit_code in (137, -9, 152, -24):
+            result, _, _, _ = await self.episode(list(actions), environment=self.cpu_environment(exit_code, 220.4),
+                                                 episode_messages='v11')
+            event = result.metadata['tirx_events'][0]
+            self.assertEqual(event['observation']['note'], note)
+            self.assertEqual(event['command_cpu'], {'cpu_seconds': 220.4, 'time_limit_seconds': 220})
+        # v10 keeps the bare result; so does v11 for a kill with little CPU time or another exit.
+        for exit_code, cpu, messages in ((137, 220.4, 'v10'), (137, 30., 'v11'), (1, 220.4, 'v11')):
+            result, _, _, _ = await self.episode(list(actions), environment=self.cpu_environment(exit_code, cpu),
+                                                 episode_messages=messages)
+            self.assertEqual(result.metadata['tirx_events'][0]['observation'],
+                             {'exit_code': exit_code, 'timed_out': False, 'truncated': False, 'output': 'Killed\n'})
+        # A backend without CPU accounting (Docker) gets no note.
+        result, _, _, _ = await self.episode(list(actions), environment=Environment(), episode_messages='v11')
+        self.assertNotIn('note', result.metadata['tirx_events'][0]['observation'])
+
+    async def test_v11_timeout_note_names_the_limit(self):
+        actions = ['{"name":"run_command","arguments":{"command":"racecheck kernel.py"}}',
+                   '{"name":"submit","arguments":{}}']
+        result, _, _, _ = await self.episode(list(actions), environment=self.cpu_environment(-9, 300., True),
+                                             episode_messages='v11')
+        self.assertEqual(result.metadata['tirx_events'][0]['observation']['note'],
+                         "The command reached the sandbox's per-command time limit of 220 s (wall clock) and was "
+                         "stopped; the output shows only what it printed before then.")
+        result, _, _, _ = await self.episode(list(actions), environment=self.cpu_environment(-9, 300., True))
+        self.assertEqual(result.metadata['tirx_events'][0]['observation']['note'],
+                         "The command reached the sandbox's per-command time limit and was stopped; the output "
+                         "shows only what it printed before then.")
+
+    def test_cpu_limit_kill_needs_a_kill_signal_and_the_limit_in_cpu_time(self):
+        from .core import cpu_limit_kill
+        self.assertTrue(cpu_limit_kill(137, False, 220.0, 220))
+        self.assertTrue(cpu_limit_kill(-24, False, 209.5, 220))
+        self.assertFalse(cpu_limit_kill(137, True, 300.0, 220))  # the wall-clock limit
+        self.assertFalse(cpu_limit_kill(137, False, 200.0, 220))  # e.g. the memory limit
+        self.assertFalse(cpu_limit_kill(139, False, 300.0, 220))  # a crash
+        self.assertFalse(cpu_limit_kill(137, False, None, 220))
+        self.assertFalse(cpu_limit_kill(137, False, 300.0, None))
 
     def test_schema_and_reward_validation(self):
         for text in ('[]', '{"name":"delete","arguments":{}}', '{"name":"run_command","arguments":{}}'):

@@ -20,7 +20,7 @@ from pathlib import Path
 import time
 
 from .compaction import Checkpoint, prompt_version
-from .core import evaluate_messages, run_episode, tool_result
+from .core import budget_instructions, budget_prompt, episode_messages, evaluate_messages, run_episode, tool_result
 from .credit import resolve as resolve_credit
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
                           open_sandbox, sandbox_runtime)
@@ -134,12 +134,15 @@ def optimization_follows(metadata):
     return False
 
 
-def continuation_observation(result, turns, context_left, length):
+def continuation_observation(result, turns, context_left, length, generated_left=None):
     """The observation that continues the episode after its first passing evaluate: exactly what
     that evaluate returns (its tool_result) with the usual episode_progress, so the model sees one
     seamless episode. turns is what the episode's turn budget has left; the context left is counted after
-    the observation itself (`length(observation)` tokens), as core.run_episode counts it."""
+    the observation itself (`length(observation)` tokens), as core.run_episode counts it.
+    generated_left (episode_messages v11) also reports the generated tokens left."""
     progress = {'turns_remaining': turns, 'context_tokens_remaining': context_left}
+    if generated_left is not None:
+        progress['generated_tokens_remaining'] = generated_left
     observation = {'episode_progress': progress, 'tool_result': result}
     for _ in range(3):
         left = max(0, context_left - length(observation))
@@ -181,6 +184,16 @@ async def generate(args, sample, sampling_params, evaluation=False):
     if sample.metadata['task_id'] != require_runnable(task).task_id:
         raise ValueError('Dataset task and evaluator identity disagree')
     expected_prompt = task_prompt(task, None, config['episode_turns'], context)
+    # "episode_messages": "v11" also states the generated-token budget in the instructions and the
+    # prompt's budget line (core.budget_instructions, core.budget_prompt), reports it in every
+    # episode_progress and names the limit that stopped a command; absent or "v10" keeps v10's.
+    limits = episode_messages(config)
+    if limits == 'v11':
+        stated = budget_prompt(expected_prompt, config['episode_turns'], context, config['episode_generated_tokens'])
+        # The dataset row is the v10 prompt; a sample generated again already shows v11's.
+        if sample.prompt == expected_prompt:
+            sample.prompt = stated
+        expected_prompt = stated
     if sample.prompt != expected_prompt:
         raise ValueError('Dataset prompt differs from the pinned kernel task')
     identity = sample.rollout_id if sample.rollout_id is not None else sample.index
@@ -197,6 +210,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
         instructions = '\n'.join(item['text'] for item in instructions)
     # "edit_tool": true adds the edit_file tool (edit_tool.py) and its instructions; an A/B arm.
     edit_tool, tools, instructions = edit.configure(config, TOOLS, instructions)
+    if limits == 'v11':
+        instructions = budget_instructions(instructions, config['episode_turns'], context,
+                                           config['episode_generated_tokens'])
     image = runtime['images'][get_task(task).sandbox['image']]
     execution_runtime = sandbox_runtime()
     if runtime.get('image_format') == 'enroot-squashfs' and execution_runtime['backend'] != 'enroot':
@@ -286,7 +302,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     messages = evaluate_messages(config)
     phase_options = dict(max_context=context, max_observation_tokens=4096,
         format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,
-        evaluate_messages=messages,
+        evaluate_messages=messages, episode_messages=limits,
         enable_thinking=True, include_progress=True, evaluate_final_candidate=True,
         instruction_text=instructions, compaction=checkpoint,
         low_context_tokens=config['low_context_tokens'],
@@ -318,7 +334,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 initial = continuation_observation(tool_result(best['report'], best['id'], best, messages=messages),
                     turns_left, context - len(sample.tokens),
                     lambda observation: len(tokenizer.encode(phase_options['format_observation'](observation),
-                                                             add_special_tokens=False)))
+                                                             add_special_tokens=False)),
+                    generated_left=generated_left if limits == 'v11' else None)
                 observation_ids = tokenizer.encode(phase_options['format_observation'](initial), add_special_tokens=False)
                 if len(observation_ids) > 4096:
                     raise ValueError('Continuation observation exceeds the fixed observation cap')

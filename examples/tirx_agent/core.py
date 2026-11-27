@@ -40,6 +40,75 @@ LOW_CONTEXT = ('Context is nearly exhausted and no candidate has been evaluated:
                'write /workspace/kernel.py now and call evaluate.')
 
 
+# The model-facing statement of the episode's limits: "episode_messages" in TIRX_RL_CONFIG
+# (generate.py). v10 (the default) states turns and context only, reports generated tokens in
+# episode_progress only once fewer remain than context, and warns on context alone. v11 also states
+# the generated-token budget in the system text and the prompt, reports it in every episode_progress,
+# bases the low-budget warning (budget_warning) on whichever of context and generated tokens has
+# less left, and names the limit and its value when the sandbox stops a command.
+EPISODE_MESSAGES = ('v10', 'v11')
+BUDGET_PARAGRAPH = ('Budget\n- Turns and context tokens are limited, and every tool result reports what remains. The\n'
+                    '  episode ends when either runs out, and is scored as above.')
+BUDGET_PARAGRAPH_V11 = (
+    'Budget\n- The episode has {turns} turns, {context} context tokens and {generated} generated tokens.\n'
+    '  Generated tokens are all tokens you produce over the episode, including reasoning and any\n'
+    '  summaries of earlier conversation. Every tool result reports what remains of each. The\n'
+    '  episode ends when any of them runs out, and is scored as above.')
+PROMPT_BUDGET = re.compile(r'^Budget: (\d+) turns, (\d+) context tokens\.$', re.MULTILINE)
+LOW_GENERATED = ('The generated-token budget is nearly exhausted and no candidate has been evaluated: '
+                 'write /workspace/kernel.py now and call evaluate.')
+TIMEOUT_NOTE = ("The command reached the sandbox's per-command time limit and was stopped; the output "
+                "shows only what it printed before then.")
+TIMEOUT_NOTE_V11 = ("The command reached the sandbox's per-command time limit of {limit} s (wall clock) and was "
+                    "stopped; the output shows only what it printed before then.")
+CPU_LIMIT_NOTE = ("A process of this command reached the sandbox's per-process CPU-time limit of {limit} s "
+                  "(the CPU time of all its threads) and was killed; the output shows only what it printed "
+                  "before then.")
+# Exit statuses of a process the CPU-time limit ended: the sandbox sets RLIMIT_CPU with soft = hard
+# (enroot_entry.py), so the kernel sends SIGKILL (SIGXCPU if the soft signal lands first); a shell
+# reports 128 + the signal, a directly executed program the negative signal.
+CPU_LIMIT_EXITS = frozenset({128 + 9, 128 + 24, -9, -24})
+# The killed process alone used the whole limit, so its command's processes used at least that much;
+# the margin absorbs rounding. The same signal with less CPU time is another kill (e.g. memory).
+CPU_LIMIT_FRACTION = .95
+
+
+def episode_messages(config):
+    """The episode_messages version of an RL config: v10 when absent."""
+    version = config.get('episode_messages', 'v10')
+    if version not in EPISODE_MESSAGES:
+        raise ValueError(f'episode_messages must be one of {list(EPISODE_MESSAGES)}, not {version!r}')
+    return version
+
+
+def budget_instructions(instructions, turns, context, generated):
+    """The instructions of episode_messages v11: the system text's Budget paragraph also states the
+    generated-token budget. Refuses text without exactly one v10 Budget paragraph, so a changed
+    profile cannot silently keep the v10 statement."""
+    if instructions.count(BUDGET_PARAGRAPH) != 1:
+        raise ValueError('The instructions lack the Budget paragraph that episode_messages v11 restates')
+    return instructions.replace(BUDGET_PARAGRAPH, BUDGET_PARAGRAPH_V11.format(
+        turns=turns, context=context, generated=generated))
+
+
+def budget_prompt(prompt, turns, context, generated):
+    """The prompt of episode_messages v11: its budget line also states the generated-token budget.
+    Refuses a prompt without exactly one v10 budget line of these turns and context tokens."""
+    if PROMPT_BUDGET.findall(prompt) != [(str(turns), str(context))]:
+        raise ValueError(f'The prompt lacks the budget line "Budget: {turns} turns, {context} context tokens."')
+    return PROMPT_BUDGET.sub(f'Budget: {turns} turns, {context} context tokens, {generated} generated tokens.',
+                             prompt)
+
+
+def cpu_limit_kill(exit_code, timed_out, cpu_seconds, limit_seconds):
+    """Whether the per-process CPU-time limit (RLIMIT_CPU, limit_seconds) ended a sandbox command
+    or CPU gate: it ended by SIGKILL or SIGXCPU before the wall-clock limit, and its processes used
+    at least that much CPU time (the worker's RUSAGE_CHILDREN)."""
+    return (exit_code in CPU_LIMIT_EXITS and not timed_out
+            and isinstance(cpu_seconds, (int, float)) and isinstance(limit_seconds, (int, float))
+            and limit_seconds > 0 and cpu_seconds >= CPU_LIMIT_FRACTION * limit_seconds)
+
+
 # The model sees one small result per evaluation, built here and only here (tool_result) from the
 # evaluator's full report, which training and the logs keep unchanged. It states what happened and
 # where, with the tool's own error text; it gives no advice. A report field this code does not copy
@@ -136,7 +205,10 @@ def verified_incumbent(result):
 # The model-facing wording of evaluate results: "evaluate_messages" in TIRX_RL_CONFIG (generate.py).
 # v9 (the default) is the wording above. v10 also names the operation a CPU checker could not analyze
 # and its kernel line (unsupported_operation), which the checker's findings record.
-EVALUATE_MESSAGES = ('v9', 'v10')
+# v11 is v10 and also names the CPU-time limit and its value when it stopped the CPU gate
+# (report['cpu_limit_kill'], checked_evaluator); the failure_kind and grade are unchanged.
+EVALUATE_MESSAGES = ('v9', 'v10', 'v11')
+CPU_GATE_KILLED = 'The CPU safety checks reached their per-process CPU-time limit of {limit} s and were stopped.'
 UNSUPPORTED = 'The CPU safety checker cannot analyze {operation}{where}{reason}.'
 COMPILE_FAILED = ' Compiling the kernel also failed (see details.compile_error). The kernel was not graded.'
 
@@ -202,7 +274,11 @@ def tool_result(report, candidate_id, best, messages='v9'):
             else:
                 budget = f"{report['budget_seconds']} s" if report.get('budget_seconds') else 'time'
                 shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + NOT_GRADED
-            unsupported = unsupported_operation(check) if messages == 'v10' and kind == 'checker_unsupported' else None
+            kill = report.get('cpu_limit_kill') or {}
+            if messages == 'v11' and kind == 'cpu_check_execution' and kill.get('limit_seconds'):
+                shown['message'] = CPU_GATE_KILLED.format(limit=kill['limit_seconds']) + NOT_GRADED
+            unsupported = (unsupported_operation(check) if messages in ('v10', 'v11') and kind == 'checker_unsupported'
+                           else None)
             if unsupported:
                 shown['message'] = UNSUPPORTED.format(
                     operation=f"`{unsupported['operation']}`" if unsupported.get('operation') else 'an operation',
@@ -213,7 +289,7 @@ def tool_result(report, candidate_id, best, messages='v9'):
             # compile_diagnostic). A compile failure is evidence of a defect, so the message says so
             # instead of the not-a-defect sentence; the grade stays not_graded.
             diagnostic = check.get('compile_diagnostic') or {}
-            if (messages == 'v10' and kind == 'checker_unsupported'
+            if (messages in ('v10', 'v11') and kind == 'checker_unsupported'
                     and diagnostic.get('failure_kind') == 'compile_error'):
                 shown['message'] = shown['message'].removesuffix(NOT_GRADED) + COMPILE_FAILED
                 details['compile_error'] = _clip(diagnostic.get('error') or 'compile_error')
@@ -397,7 +473,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       max_generated_tokens=None, compaction=None, low_context_tokens=None,
                       max_turn_tokens=None, turn_closer='', max_output_lines=None, deadline=None,
                       edit_tool=False, drop_cut_turns=False, cut_turn_keep_tokens=256,
-                      evaluate_messages='v9'):
+                      evaluate_messages='v9', episode_messages='v10'):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -422,12 +498,19 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     context at once: the context up to and including the cut turn closes as an execution segment,
     trained as sampled, and the next context keeps only the turn's first cut_turn_keep_tokens
     tokens before the observation that reports the cut.
-    evaluate_messages is the tool_result wording version (EVALUATE_MESSAGES).
+    evaluate_messages is the tool_result wording version (EVALUATE_MESSAGES). episode_messages
+    (EPISODE_MESSAGES) v11 reports generated_tokens_remaining in every episode_progress, warns
+    (budget_warning) on whichever of context and generated tokens has less left, and notes the
+    limit and its value on a command the sandbox stopped (environment.last_run); the caller states
+    the budget in the instructions and prompt (budget_instructions, budget_prompt).
     """
     prompt = sample.prompt if isinstance(sample.prompt, str) else json.dumps(sample.prompt)
     instructions = INSTRUCTIONS if instruction_text is None else instruction_text
     if not isinstance(instructions, str) or not instructions.strip():
         raise ValueError('Instruction text must be a nonempty string')
+    if episode_messages not in EPISODE_MESSAGES:
+        raise ValueError(f'episode_messages must be one of {list(EPISODE_MESSAGES)}')
+    v11 = episode_messages == 'v11'
     if compaction is not None:
         if max_generated_tokens is None:
             raise ValueError('Pilot compaction requires one explicit generation budget')
@@ -723,12 +806,21 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                                          "which cannot appear in a shell command. Nothing ran."}
             else:
                 observation = await environment.run(parameters["command"])
+                # The run's CPU seconds and limits (the Enroot sandbox; None elsewhere): logs only.
+                used = getattr(environment, 'last_run', None)
+                used = used if isinstance(used, dict) else {}
+                if used:
+                    event['command_cpu'] = used
+                limit = used.get('time_limit_seconds')
                 if observation.get("timed_out"):
                     # The sandbox killed the command at its time limit; say so in words, since a
                     # bare exit code with partial or empty output reads like a crash.
-                    observation = {**observation, "note": "The command reached the sandbox's per-command "
-                                   "time limit and was stopped; the output shows only what it printed "
-                                   "before then."}
+                    observation = {**observation, "note": TIMEOUT_NOTE_V11.format(limit=limit)
+                                   if v11 and limit else TIMEOUT_NOTE}
+                elif v11 and cpu_limit_kill(observation.get('exit_code'), False, used.get('cpu_seconds'), limit):
+                    # Each process may use `limit` seconds of CPU time (RLIMIT_CPU), counted over all its
+                    # threads, so a multithreaded checker meets it before the wall-clock limit.
+                    observation = {**observation, "note": CPU_LIMIT_NOTE.format(limit=limit)}
                 if max_output_lines is not None and isinstance(observation.get('output'), str):
                     observation = {**observation, 'output': limit_lines(observation['output'], max_output_lines)}
                 await record_draft(event)
@@ -774,6 +866,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                                    max_generated_tokens - (generated_count() - generated_before))
             progress = {'turns_remaining': max_turns - turn - 1,
                         'context_tokens_remaining': max_context - len(sample.tokens)}
+            if v11 and generated_remaining is not None:
+                progress['generated_tokens_remaining'] = generated_remaining
             windows = compaction is not None and compaction.report_windows
             if windows:
                 progress['compactions_remaining'] = compaction.max_compactions - compaction.attempts
@@ -787,6 +881,16 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     settled = observation_ids, complete
                     break
                 progress['context_tokens_remaining'] = left
+                if v11:
+                    # Warn on the budget with less left. Compaction refills context, not generated
+                    # tokens, so the report_windows hold applies to the context warning only.
+                    generated_lower = generated_remaining is not None and generated_remaining < left
+                    lowest = generated_remaining if generated_lower else left
+                    if (low_context_tokens is not None and lowest < low_context_tokens
+                            and not sample.metadata['tirx_candidates']
+                            and (generated_lower or not (windows and compaction.available))):
+                        progress['budget_warning'] = LOW_GENERATED if generated_lower else LOW_CONTEXT
+                    continue
                 if (low_context_tokens is not None and left < low_context_tokens
                         and not sample.metadata['tirx_candidates']
                         and not (windows and compaction.available)):

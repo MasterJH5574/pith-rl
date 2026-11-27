@@ -54,6 +54,9 @@ class EnrootEnvironment:
         if self.log_dir:
             self.log_dir.mkdir(parents=True, exist_ok=True)
         self.command_count = 0
+        # The last run's CPU seconds and the limits it ran under (wall clock and per-process CPU
+        # time, both self.timeout), for core.run_episode's notes; never part of the run's result.
+        self.last_run = None
         # Wall-clock marks (time.time()) for timing logs; never part of any report.
         self.timing = {}
         self.ready = None
@@ -143,7 +146,12 @@ class EnrootEnvironment:
 
     async def run(self, command):
         self.command_count += 1
+        self.last_run = None
         result = await self.request('run', command=command)
+        cpu = result.get('worker_cpu_seconds')
+        if isinstance(cpu, dict):
+            self.last_run = {'cpu_seconds': round(cpu.get('user', 0) + cpu.get('system', 0), 3),
+                             'time_limit_seconds': self.timeout}
         output = result['stdout'].decode(errors='replace') + result['stderr']
         if self.log_dir:
             stem = self.log_dir / f'command-{self.command_count:03d}'

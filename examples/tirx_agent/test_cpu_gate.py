@@ -319,10 +319,11 @@ class OverflowDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('details', shown)
 
 
-def killed_gate(exit_code=137, checks_seconds=599.76, clean=False):
+def killed_gate(exit_code=137, checks_seconds=599.76, clean=False, cpu_seconds=None):
     """An Enroot gate as the 2026-11-24 step-9 episode's: RLIMIT_CPU (enroot_entry.py) killed the
     checker at its budget; the shell exited 128 + SIGKILL and printed "Killed"; the worker's own
-    wall-clock limit did not fire (timed_out False). clean: a gate that passed instead."""
+    wall-clock limit did not fire (timed_out False). clean: a gate that passed instead. cpu_seconds:
+    the CPU time the worker reports for the gate's processes (none: a worker without it)."""
     start = 1_700_000_000.0
     marks = (f'tirx-gate-timing registry_copy_start {start - 0.2}\ntirx-gate-timing registry_copy_done {start - 0.1}\n'
              f'tirx-gate-timing python_start {start}\n')
@@ -347,8 +348,9 @@ def killed_gate(exit_code=137, checks_seconds=599.76, clean=False):
                 return {'exit_code': 0, 'timed_out': False, 'truncated': False,
                         'stdout': json.dumps(checks).encode(),
                         'stderr': marks + f'tirx-gate-timing python_done {start + 300}\n'}
+            used = {} if cpu_seconds is None else {'worker_cpu_seconds': {'user': cpu_seconds - 2., 'system': 2.}}
             return {'exit_code': exit_code, 'timed_out': False, 'truncated': False, 'stdout': b'',
-                    'stderr': marks + f'Killed\ntirx-gate-timing python_done {start + checks_seconds}\n'}
+                    'stderr': marks + f'Killed\ntirx-gate-timing python_done {start + checks_seconds}\n', **used}
     return Gate()
 
 
@@ -391,6 +393,27 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((report['failure_kind'], report['exit_code'], gates), ('cpu_check_execution', 137, 1))
         self.assertNotIn('cpu_check_timeouts', report)
         gpu.assert_not_called()
+
+    async def test_early_kill_at_the_cpu_time_limit_keeps_its_kind_and_records_the_limit(self):
+        # claude-grouped_fp8_gemm-1, preflight-001: killed (137) after 209.6 s of wall time on the
+        # 600 s budget; RLIMIT_CPU counts every thread, so the checker had used its 600 s of CPU time.
+        from .core import tool_result
+        from .performance_reward import failure_credit
+        report, gates, gpu, timing = await self.evaluate(killed_gate(checks_seconds=209.6, cpu_seconds=612.5))
+        self.assertEqual((report['failure_kind'], report['exit_code'], gates), ('cpu_check_execution', 137, 1))
+        self.assertIsNone(failure_credit(report))
+        self.assertEqual(report['cpu_limit_kill'], {'exit_code': 137, 'cpu_seconds': 612.5, 'limit_seconds': 600})
+        self.assertEqual(timing['cpu_limit_kill'], report['cpu_limit_kill'])
+        self.assertNotIn('cpu_check_timeouts', report)
+        gpu.assert_not_called()
+        self.assertIn('stopped before finishing', tool_result(report, 1, None, messages='v10')['message'])
+        self.assertIn('per-process CPU-time limit of 600 s', tool_result(report, 1, None, messages='v11')['message'])
+        # The same early kill with little CPU time (e.g. the memory limit), or from a worker that does
+        # not report CPU time, records no CPU-time limit.
+        for gate in (killed_gate(checks_seconds=30., cpu_seconds=80.), killed_gate(checks_seconds=209.6)):
+            report, _, _, _ = await self.evaluate(gate)
+            self.assertEqual(report['failure_kind'], 'cpu_check_execution')
+            self.assertNotIn('cpu_limit_kill', report)
 
     async def test_checker_crashing_twice_is_ungraded(self):
         # The 2026-11-24 six-task step-1 candidate: NumSim aborted (exit 134) after 244 s.

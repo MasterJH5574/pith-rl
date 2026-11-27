@@ -342,6 +342,46 @@ class TaskMountTests(unittest.TestCase):
         cmd = list(captured['cmd'])
         self.assertEqual(json.loads(cmd[cmd.index('--gate-files') + 1]), runtime['gate_files'])
 
+    def test_enroot_environment_keeps_the_run_cpu_time_out_of_the_result(self):
+        # The worker reports each request's CPU time; run() keeps it beside the result (last_run)
+        # with the command limit, so the model's observation keeps exactly its fields.
+        from .enroot_environment import EnrootEnvironment
+        import asyncio
+        runtime = {'validated': True, 'runtime_id': 'x', 'tasks': {'gemm': {'source_image': 'img', 'rootfs': '/r'}}}
+        env = EnrootEnvironment('img', task='gemm', runtime=runtime, command_timeout=220)
+        replies = [{'exit_code': 137, 'timed_out': False, 'truncated': False, 'stdout': b'', 'stderr': 'Killed\n',
+                    'numsim_cache': {}, 'worker_cpu_seconds': {'user': 214.25, 'system': 6.5}},
+                   {'exit_code': 0, 'timed_out': False, 'truncated': False, 'stdout': b'ok', 'stderr': ''}]
+
+        async def request(method, **kwargs):
+            return replies.pop(0)
+        env.request = request
+        self.assertEqual(asyncio.run(env.run('python harness_check.py probe')),
+                         {'exit_code': 137, 'timed_out': False, 'truncated': False, 'output': 'Killed\n'})
+        self.assertEqual(env.last_run, {'cpu_seconds': 220.75, 'time_limit_seconds': 220})
+        asyncio.run(env.run('true'))
+        self.assertIsNone(env.last_run)  # a worker reply without CPU time
+
+    def test_a_cpu_time_limit_kill_shows_in_the_exit_and_the_children_cpu_time(self):
+        # What the worker measures around a request (RUSAGE_CHILDREN) and core.cpu_limit_kill reads:
+        # a process at RLIMIT_CPU (soft = hard, as enroot_entry.py sets it) is killed, and the CPU time
+        # of the reaped processes reaches the limit, whether bash runs the program directly or forks.
+        import resource
+        from . import enroot_worker
+        from .core import cpu_limit_kill
+        limit = 1
+        script = ('import os, resource, sys; resource.setrlimit(resource.RLIMIT_CPU, (%d, %d)); '
+                  'os.execv("/bin/bash", ["bash", "-c", sys.argv[1]])' % (limit, limit))
+        spin = f'{sys.executable} -c "while True: pass"'
+        for command in (spin, f'cd / && {spin}; exit $?'):
+            with self.subTest(command=command):
+                before = resource.getrusage(resource.RUSAGE_CHILDREN)
+                result = enroot_worker.execute([sys.executable, '-c', script, command], timeout=60, limit=16000)
+                after = resource.getrusage(resource.RUSAGE_CHILDREN)
+                cpu = after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime
+                self.assertIn(result['exit_code'], {-9, 137})
+                self.assertTrue(cpu_limit_kill(result['exit_code'], result['timed_out'], cpu, limit), cpu)
+
     def test_enroot_environment_refuses_a_task_the_executor_lacks_or_does_not_pin(self):
         from .enroot_environment import EnrootEnvironment
         from .environment import SandboxInfrastructureError
