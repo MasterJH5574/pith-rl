@@ -26,7 +26,7 @@ import time
 # including the registry tasks' (REGISTRY_ENTRIES, REGISTRY_FILES there).
 REGISTRY_ENTRIES = {'silu_and_mul_worker.py', 'add_rmsnorm_worker.py', 'mxfp8_quantize_worker.py',
                     'nvfp4_quantize_worker.py', 'gdn_decode_worker.py', 'grouped_fp8_gemm_worker.py',
-                    'gdn_verify_worker.py'}
+                    'gdn_verify_worker.py', 'gdn_prefill_worker.py'}
 JUDGE_ENTRIES = {'b200_worker.py', 'factory_worker.py', 'attention_worker.py'} | REGISTRY_ENTRIES
 JUDGE_FILES = {'b200_worker.py', 'native_reference.py', 'harness_benchmark_common.py', 'kernel.py',
                'gpu_timing.py', 'factory_worker.py', 'factory_contract.py', 'zoo_reference.py',
@@ -34,7 +34,7 @@ JUDGE_FILES = {'b200_worker.py', 'native_reference.py', 'harness_benchmark_commo
                'task_worker.py', 'oracle_common.py', 'quant_formats.py', 'silu_mul_reference.py',
                'add_rmsnorm_reference.py', 'mxfp8_reference.py', 'nvfp4_reference.py',
                'gdn_decode_reference.py', 'grouped_fp8_gemm_reference.py',
-               'gdn_verify_reference.py'} | REGISTRY_ENTRIES
+               'gdn_verify_reference.py', 'gdn_prefill_reference.py'} | REGISTRY_ENTRIES
 # What a prepare step exports for the judge's measure step (remote_executor.ARTIFACTS).
 JUDGE_ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
 JUDGE_ARTIFACT_LIMIT = 64 * 1024**2

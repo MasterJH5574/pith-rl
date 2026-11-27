@@ -21,10 +21,11 @@ LOADED = _time.monotonic()
 # spelled out; test_registry_sandbox.py requires them to match the registry.
 REGISTRY_ENTRIES = {'silu_and_mul_worker.py', 'add_rmsnorm_worker.py', 'mxfp8_quantize_worker.py',
                     'nvfp4_quantize_worker.py', 'gdn_decode_worker.py', 'grouped_fp8_gemm_worker.py',
-                    'gdn_verify_worker.py'}
+                    'gdn_verify_worker.py', 'gdn_prefill_worker.py'}
 REGISTRY_FILES = {'task_worker.py', 'oracle_common.py', 'quant_formats.py', 'silu_mul_reference.py',
                   'add_rmsnorm_reference.py', 'mxfp8_reference.py', 'nvfp4_reference.py', 'gdn_decode_reference.py',
-                  'grouped_fp8_gemm_reference.py', 'gdn_verify_reference.py'}
+                  'grouped_fp8_gemm_reference.py', 'gdn_verify_reference.py',
+                  'gdn_prefill_reference.py'}
 ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'attention_worker.py'} | REGISTRY_ENTRIES
 # Runs an entry's measure step in the split measure; never an entry itself.
 LAUNCHER = 'measure_launcher.py'

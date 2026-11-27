@@ -29,7 +29,8 @@ TRUSTED = '/opt/trusted'
 # The worker entries with a measure step (remote_executor.ENTRIES, with its registry task entries).
 ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'attention_worker.py',
            'silu_and_mul_worker.py', 'add_rmsnorm_worker.py', 'mxfp8_quantize_worker.py', 'nvfp4_quantize_worker.py',
-           'gdn_decode_worker.py', 'grouped_fp8_gemm_worker.py', 'gdn_verify_worker.py'}
+           'gdn_decode_worker.py', 'grouped_fp8_gemm_worker.py', 'gdn_verify_worker.py',
+           'gdn_prefill_worker.py'}
 # What the measure steps import, in their order; none of these initializes CUDA on import.
 PRELOAD = ('numpy', 'ml_dtypes', 'torch', 'tvm_ffi', 'tvm_tirx', 'tvm_tirx.tirx', 'tvm_tirx.codegen',
            'harness_benchmark_common', 'gpu_timing', 'factory_contract', 'attention_reference')

@@ -43,5 +43,10 @@
     "sha256": "8455e505655f647de799fc6ef03899e310f4bafd20715ea435a3db5d8ca1b4f4",
     "source": "tirx_kernels 0.1.3 ported/flashinfer/gdn_decode/gdn_decode_fp32_mtp_warp.py (FP32 state, T=4, use_qk_l2norm, num_heads = num_v_heads, tile_v 32, ILP_ROWS 4, intermediate states cached, state update disabled), adapted to the task contract",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "gdn_prefill": {
+    "sha256": "db3bdd142fbb21896e8490f750a0cf122e0a3b22e45f5e63806fcfb48791ef49",
+    "source": "tirx_kernels 0.1.3 ported/flashinfer/gdn_prefill/gdn_prefill_sm100.py and ported/cudnn/linear_attention/gdn_prefill_f16.py: their chunked algorithm (64-token chunks, UT transform, BF16-operand products with FP32 accumulation, FP32 state) rewritten as one mma.sync kernel for the task contract",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   }
 }
