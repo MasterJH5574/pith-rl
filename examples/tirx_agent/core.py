@@ -138,6 +138,7 @@ def verified_incumbent(result):
 # and its kernel line (unsupported_operation), which the checker's findings record.
 EVALUATE_MESSAGES = ('v9', 'v10')
 UNSUPPORTED = 'The CPU safety checker cannot analyze {operation}{where}{reason}.'
+COMPILE_FAILED = ' Compiling the kernel also failed (see details.compile_error). The kernel was not graded.'
 
 
 def evaluate_messages(config):
@@ -208,6 +209,14 @@ def tool_result(report, candidate_id, best, messages='v9'):
                     where=f" at {unsupported['line']}" if unsupported.get('line') else '',
                     reason=f" ({unsupported['reason']})" if unsupported.get('reason') else '') + NOT_GRADED
                 details['unsupported'] = unsupported
+            # v10: the CPU gate compiles a kernel whose check was unsupported (cpu_gate.preflight's
+            # compile_diagnostic). A compile failure is evidence of a defect, so the message says so
+            # instead of the not-a-defect sentence; the grade stays not_graded.
+            diagnostic = check.get('compile_diagnostic') or {}
+            if (messages == 'v10' and kind == 'checker_unsupported'
+                    and diagnostic.get('failure_kind') == 'compile_error'):
+                shown['message'] = shown['message'].removesuffix(NOT_GRADED) + COMPILE_FAILED
+                details['compile_error'] = _clip(diagnostic.get('error') or 'compile_error')
             if kind in ('checker_unsupported', 'checker_execution', 'gpu_environment_error',
                         'gpu_execution_unconfirmed') and error:
                 details['error'] = _clip(error)

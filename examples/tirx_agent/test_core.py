@@ -459,6 +459,26 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                           'reason': 'integer_address_without_binding'})
         self.assertLessEqual(len(shown['details']['unsupported']['finding']), 400)
 
+    def test_v10_shows_the_compile_failure_of_an_unsupported_kernel(self):
+        from .performance_reward import failure_credit
+        report = self.unsupported_report(self.UNBOUND)
+        report['cpu_checks']['synccheck']['compile_diagnostic'] = {
+            'status': 'failed', 'stage': 'compile_error', 'failure_kind': 'compile_error',
+            'error': "ptxas error: Arguments mismatch for instruction 'st'"}
+        shown = tool_result(report, 4, None, messages='v10')
+        self.assertEqual(shown['status'], 'not_graded')
+        self.assertEqual(shown['message'], 'The CPU safety checker cannot analyze `tirx.ptx.ld_vec` at kernel.py:66 '
+                                           '(integer_address_without_binding). Compiling the kernel also failed '
+                                           '(see details.compile_error). The kernel was not graded.')
+        self.assertNotIn('not a defect', shown['message'])
+        self.assertEqual(shown['details']['compile_error'], "ptxas error: Arguments mismatch for instruction 'st'")
+        self.assertIsNone(failure_credit(report))
+        # A passing compile, and the v9 wording, keep the earlier message.
+        report['cpu_checks']['synccheck']['compile_diagnostic'] = {'status': 'passed', 'failure_kind': None}
+        self.assertIn('not a defect found in the kernel', tool_result(report, 4, None, messages='v10')['message'])
+        report['cpu_checks']['synccheck']['compile_diagnostic'] = {'failure_kind': 'compile_error', 'error': 'x'}
+        self.assertNotIn('compile_error', tool_result(report, 4, None).get('details', {}))
+
     def test_v9_wording_is_unchanged_by_default(self):
         for finding in (self.FRONTEND, self.UNBOUND):
             report = self.unsupported_report(finding)
