@@ -942,5 +942,240 @@ class GroupedFp8GemmTests(OracleContract, unittest.TestCase):
                 self.oracle.reference(broken)
 
 
+def bf16_gemm_numpy(a, b, *, k_chunk=None, acc_dtype='float32', drop_last_k=0, truncate_output=False):
+    """C = A @ B.T from BF16 operands, written from the spec, with switchable mistakes: per-chunk
+    FP32 partial sums added in order (k_chunk; None is one FP32 matmul), a narrower accumulator,
+    dropped trailing K columns, or truncation instead of round-to-nearest."""
+    a = np.asarray(a).astype('float32')
+    b = np.asarray(b).astype('float32')
+    k = a.shape[1] - drop_last_k
+    if k_chunk is None and acc_dtype == 'float32':
+        out = a[:, :k] @ b[:, :k].T
+    else:
+        chunk = k_chunk or 64
+        out = np.zeros((a.shape[0], b.shape[0]), dtype=acc_dtype)
+        for start in range(0, k, chunk):
+            part = a[:, start:min(start + chunk, k)] @ b[:, start:min(start + chunk, k)].T
+            out = (out.astype('float32') + part).astype(acc_dtype)
+        out = out.astype('float32')
+    if truncate_output:
+        return ((out.view('uint32') & np.uint32(0xFFFF0000)) >> 16).astype('uint16').view(BF16)
+    return out.astype(BF16)
+
+
+class GemmMlpTests(OracleContract, unittest.TestCase):
+    TASK = 'gemm_mlp'
+
+    def kernel(self, **options):
+        return lambda state: {**state, 'C': bf16_gemm_numpy(state['A'], state['B'], **options)}
+
+    def test_reference_values_and_exact_elements(self):
+        o = self.oracle
+        a = np.zeros((o.M, o.K), BF16)
+        b = np.zeros((o.N, o.K), BF16)
+        a[0, :] = 1.0
+        b[3, :] = 1.0  # C[0, 3] = 4096, exact in FP32
+        a[1, 0], b[5, 0] = 3.0, 0.1  # one product: exact
+        a[2, :] = 0.1  # 4096 products of 0.1 * 1: multiples of 2^-11 below 2^13, exact in FP32
+        a[4, 0], a[4, 1] = 1.0, 2.0**-30  # 1 + 2^-30 needs 31 bits: not exact
+        expected = o.reference({'A': a, 'B': b})
+        self.assertEqual(expected['C'][0, 3], 4096.0)
+        self.assertEqual(expected['sumabs'][0, 3], 4096.0)
+        self.assertTrue(expected['exact'][0, 3] and expected['exact'][1, 5] and expected['exact'][7, 7])
+        self.assertTrue(expected['exact'][2, 3])
+        self.assertFalse(expected['exact'][4, 3])
+
+    def test_fp32_accumulation_orders_are_accepted_far_inside_the_bound(self):
+        for options in ({}, {'k_chunk': 64}, {'k_chunk': 1024}):
+            with self.subTest(**options):
+                _, failure, _ = self.kernel_result(self.kernel(**options))
+                self.assertIsNone(failure)
+        # Before the final rounding, FP32 sums sit far below gamma_K sum|products| (the bound
+        # allows twice that): the measured fraction is printed for the task report.
+        o = self.oracle
+        for name, inputs in o.cases(0):
+            if name not in ('random_1', 'scaled_rows', 'cancellation'):
+                continue
+            expected = o.reference(inputs)
+            a, b = inputs['A'].astype('float32'), inputs['B'].astype('float32')
+            for label, out in (('matmul', a @ b.T), ('chunks', np.sum([a[:, k:k + 64] @ b[:, k:k + 64].T
+                                                                      for k in range(0, o.K, 64)], axis=0, dtype='float32'))):
+                ratio = np.max(np.abs(out - expected['C']) / (o.GAMMA_K * expected['sumabs'] + 2.0**-126))
+                print(f'gemm_mlp {name} {label}: max FP32 error / (gamma_K sum|p|) = {ratio:.3g}')
+                self.assertLess(ratio, 0.1)
+
+    def test_wrong_kernels_are_rejected(self):
+        wrong = {
+            'bf16_accumulator': ({'acc_dtype': BF16}, ['cancellation']),
+            'fp16_accumulator': ({'acc_dtype': 'float16'}, ['cancellation']),
+            'last_k_block_dropped': ({'drop_last_k': 64}, None),
+        }
+        for name, (options, cases) in wrong.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(self.kernel(**options), cases=cases)
+
+        def last_row_missing(before, after):
+            after['C'] = after['C'].copy()
+            after['C'][-1] = before['C'][-1]
+            return after
+
+        def input_written(before, after):
+            after['B'] = after['B'].copy()
+            after['B'][0, 0] = np.array(7.0, dtype=BF16)
+            return after
+        for name, change in (('last_row_missing', last_row_missing), ('input_written', input_written)):
+            with self.subTest(kernel=name):
+                self.assert_rejected(mutate(self.oracle, change), cases=self.task.oracle['cases'])
+
+
+def fp8_gemm_numpy(o, state, *, flush_fp8_subnormals=False, sfa_first_k_block=False, sfb_first_n_block=False,
+                   drop_last_k_block=False, bf16_partials=False, k_block_partials=True):
+    """The dense FP8 blockwise GEMM from the spec in float32 (per-128-K partial products scaled by
+    SFA * SFB and summed in FP32, or one FP32 matmul of the scaled operands), with mistakes."""
+    a = qf.e4m3_decode(state['A']).astype('float32')
+    b = qf.e4m3_decode(state['B']).astype('float32')
+    if flush_fp8_subnormals:
+        a = np.where(np.abs(a) < 2.0**-6, 0, a).astype('float32')
+    sfa = state['SFA'][:, :1].repeat(o.KB, axis=1) if sfa_first_k_block else state['SFA']
+    sfb = state['SFB'][:1].repeat(o.NB, axis=0) if sfb_first_n_block else state['SFB']
+    sb = np.repeat(sfb, o.BLOCK, axis=0)  # [N, KB]
+    if not k_block_partials:
+        out = (a * np.repeat(sfa, o.BLOCK, axis=1)) @ (b * np.repeat(sb, o.BLOCK, axis=1)).T
+    else:
+        out = np.zeros((o.M, o.N), dtype='float32')
+        for kb in range(o.KB - 1 if drop_last_k_block else o.KB):
+            k = slice(kb * o.BLOCK, (kb + 1) * o.BLOCK)
+            out = out + (a[:, k] @ b[:, k].T) * (sfa[:, kb][:, None] * sb[:, kb][None, :])
+            if bf16_partials:
+                out = out.astype(BF16).astype('float32')
+    return {**state, 'D': out.astype(BF16)}
+
+
+class Fp8BlockwiseGemmTests(OracleContract, unittest.TestCase):
+    TASK = 'fp8_blockwise_gemm'
+
+    def kernel(self, **options):
+        return lambda state: fp8_gemm_numpy(self.oracle, state, **options)
+
+    def test_reference_values(self):
+        o = self.oracle
+        inputs = {'A': np.zeros((o.M, o.K), 'uint8'), 'SFA': np.ones((o.M, o.KB), 'float32'),
+                  'B': np.zeros((o.N, o.K), 'uint8'), 'SFB': np.ones((o.NB, o.KB), 'float32')}
+        inputs['A'][0, 0], inputs['SFA'][0, 0] = 0x40, 8.0  # 2.0 * 8
+        inputs['B'][5, 0], inputs['SFB'][0, 0] = 0x38, 0.5  # 1.0 * 0.5: D[0, 5] = 8
+        inputs['A'][3, 1000], inputs['SFA'][3, 7] = 0x01, 2.0**-3  # E4M3 subnormal 2^-9 * 2^-3
+        inputs['B'][300, 1000], inputs['SFB'][2, 7] = 0xFE, 4.0  # -448 * 4
+        expected = o.reference(inputs)
+        self.assertEqual(expected['D'][0, 5], 8.0)
+        self.assertEqual(expected['D'][3, 300], 2.0**-12 * -448 * 4)
+        self.assertEqual(expected['sumabs'][3, 300], 2.0**-12 * 448 * 4)
+        self.assertEqual(np.count_nonzero(expected['D']), 2)
+
+    def test_accumulation_orders_are_accepted(self):
+        for options in ({}, {'k_block_partials': False}):
+            with self.subTest(**options):
+                _, failure, _ = self.kernel_result(self.kernel(**options))
+                self.assertIsNone(failure)
+
+    def test_wrong_kernels_are_rejected(self):
+        wrong = {
+            'flushed_e4m3_subnormals': ({'flush_fp8_subnormals': True}, ['e4m3_subnormal_codes']),
+            'first_k_block_scale_of_a': ({'sfa_first_k_block': True}, ['independent_scales', 'k_block_scales']),
+            'first_n_block_scale_of_b': ({'sfb_first_n_block': True}, ['scaled_rows_and_blocks', 'independent_scales']),
+            'last_k_block_dropped': ({'drop_last_k_block': True}, None),
+            'bf16_accumulator': ({'bf16_partials': True}, ['cancellation']),
+        }
+        for name, (options, cases) in wrong.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(self.kernel(**options), cases=cases)
+
+    def test_scale_contract_is_enforced(self):
+        o = self.oracle
+        good = {'A': np.zeros((o.M, o.K), 'uint8'), 'SFA': np.ones((o.M, o.KB), 'float32'),
+                'B': np.zeros((o.N, o.K), 'uint8'), 'SFB': np.ones((o.NB, o.KB), 'float32')}
+        broken = {
+            'scale_not_a_power_of_two': lambda x: x['SFA'].__setitem__((3, 1), 3.0),
+            'scale_out_of_range': lambda x: x['SFB'].__setitem__((1, 2), 2.0**41),
+            'scale_product_out_of_range': lambda x: (x['SFA'].__setitem__((0, 0), 2.0**40),
+                                                     x['SFB'].__setitem__((1, 0), 2.0**21)),
+            'e4m3_nan_code': lambda x: x['B'].__setitem__((0, 0), 0xFF),
+            'non_finite_scale': lambda x: x['SFA'].__setitem__((0, 0), np.inf),
+        }
+        o.reference(good)
+        for name, change in broken.items():
+            inputs = {k: v.copy() for k, v in good.items()}
+            change(inputs)
+            with self.subTest(contract=name), self.assertRaises(ValueError):
+                o.reference(inputs)
+
+    def test_non_finite_inputs_are_outside_the_contract(self):
+        pass  # the scale and code checks above cover the float inputs and NaN codes
+
+
+def swiglu_numpy(o, state, *, acc_dtype='float32', round_gu=False, swap_gate_up=False, approximate=False,
+                 ftz_sigmoid=False):
+    """The fused GEMM + SwiGLU from the spec in float32, with switchable mistakes: a narrower
+    accumulator, g and u rounded to BF16 before the epilogue, gate and up swapped; or accepted
+    variants: approximate exp/reciprocal (perturbed by 2^-22) and a sigmoid flushed below 2^-126."""
+    x, w = state['X'].astype('float32'), state['W'].astype('float32')
+    if acc_dtype == 'float32':
+        gu = x @ w.T
+    else:
+        gu = np.zeros((o.M, 2 * o.N), dtype=acc_dtype)
+        for k in range(0, o.K, 128):
+            gu = (gu.astype('float32') + x[:, k:k + 128] @ w[:, k:k + 128].T).astype(acc_dtype)
+        gu = gu.astype('float32')
+    if round_gu:
+        gu = gu.astype(BF16).astype('float32')
+    g, u = gu[:, :o.N], gu[:, o.N:]
+    if swap_gate_up:
+        g, u = u, g
+    with np.errstate(over='ignore'):
+        e = np.exp2((g * np.float32(-1.4426950408889634)).astype('float32'))
+        if approximate:
+            e = (e * np.float32(1 + 2.0**-22)).astype('float32')
+        r = (np.float32(1) / (np.float32(1) + e)).astype('float32')
+    if approximate:
+        r = (r * np.float32(1 - 2.0**-22)).astype('float32')
+    if ftz_sigmoid:
+        r = np.where(r < 2.0**-126, 0, r).astype('float32')
+    return {**state, 'Y': (u * g * r).astype(BF16)}
+
+
+class GemmSwigluTests(OracleContract, unittest.TestCase):
+    TASK = 'gemm_swiglu'
+
+    def kernel(self, **options):
+        return lambda state: swiglu_numpy(self.oracle, state, **options)
+
+    def test_silu_reference_values(self):
+        o = self.oracle
+        self.assertEqual(o.silu(np.array([0.0]))[0], 0.0)
+        np.testing.assert_allclose(o.silu(np.array([1.0, -1.0, 30.0, -800.0])),
+                                   [1 / (1 + np.exp(-1)), -1 / (1 + np.exp(1)), 30 / (1 + np.exp(-30)), 0.0])
+        x = np.zeros((o.M, o.K), BF16)
+        w = np.zeros((2 * o.N, o.K), BF16)
+        x[0, 0], w[3, 0], w[o.N + 3, 0] = 2.0, 1.0, 3.0  # g = 2, u = 6
+        expected = o.reference({'X': x, 'W': w})
+        self.assertAlmostEqual(expected['Y'][0, 3], 6 * o.silu(np.array([2.0]))[0])
+        self.assertEqual(expected['Y'][1, 3], 0.0)
+
+    def test_fp32_and_approximate_epilogues_are_accepted(self):
+        for options in ({}, {'approximate': True}, {'ftz_sigmoid': True}):
+            with self.subTest(**options):
+                _, failure, _ = self.kernel_result(self.kernel(**options))
+                self.assertIsNone(failure)
+
+    def test_wrong_kernels_are_rejected(self):
+        wrong = {
+            'bf16_accumulator': ({'acc_dtype': BF16}, ['cancellation']),
+            'gate_and_up_swapped': ({'swap_gate_up': True}, ['gate_up_asymmetric']),
+            'gate_and_up_rounded_to_bf16': ({'round_gu': True}, ['positive_sums']),
+        }
+        for name, (options, cases) in wrong.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(self.kernel(**options), cases=cases)
+
+
 if __name__ == '__main__':
     unittest.main()
