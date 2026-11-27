@@ -1,4 +1,4 @@
-# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode, grouped FP8 GEMM)
+# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode, grouped FP8 GEMM, GQA attention)
 
 A registry task (`setup/tirx-b200/tasks/<task>.json`, status `cpu_only`) has its prompt, CPU
 oracle, judge worker and guide in this checkout. A run refuses it until the steps below are done
@@ -36,6 +36,16 @@ M-grouped FP8 GEMM (`grouped_fp8_gemm`, November 24, `cpu_only`): 4 groups, M 16
 contiguous layout, 128-row blocks), N 512, K 1024, E4M3 with power-of-two 1x128 / 128x128 scales.
 Steps 1–3 are done: its control (a tcgen05 block-scaled port of DeepGEMM's kernel) is clean, its
 warm gate is 109.8 s (3727406.98), so the budget is 600 s. Step 5 remains; step 4 does not apply.
+
+GQA attention (November 27, `cpu_only`): `gqa_window_attention` (8192 × 8 query / 2 KV heads, d 128,
+window 256), `gqa_causal_prefill` (1024 × 32 / 8 heads, d 128), `gqa_prefill_d256` (the same with
+d 256) and `paged_gqa_decode` (16 sequences × 16 / 4 heads, d 256, 64-position pages, lengths
+256..4096). Steps 1–3 are done; step 4 does not apply. The three prefill controls are tcgen05
+kernels after the FlashAttention-4 port, the decode control a CUDA-core TIRx-lite kernel. Their
+warm gate medians (3999117.1222 and .1224 on fs-mbz-gpu-225) are 120.9, 90.3, 145.6 and 15.9 s, so
+every budget is 600 s. They were measured with a hand-built executor over the v9 image (the controls
+of the two prefill rows differ from the measured bytes only in their docstrings), so measure them
+again on v10 before step 5.
 
 ## 1. Task specifications and promotion (CPU)
 

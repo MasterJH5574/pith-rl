@@ -8,8 +8,8 @@
   "sandbox": {"image": "gemm", "tirx_task": "gqa_causal_prefill", "docs": "GQA_CAUSAL_PREFILL.md"},
   "cpu_gate": {
     "seconds": 600,
-    "reference_seconds": null,
-    "reference_evidence": null,
+    "reference_seconds": 90.3,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/task-attention/workspace/cpu-gate-budget/3999117.1224-gqa_causal_prefill",
     "checks": ["synccheck", "racecheck"],
     "numsim": "gqa_causal_prefill_reference.numsim_case (random), assessed by gqa_causal_prefill_reference.assess"
   },
