@@ -459,6 +459,14 @@ def seed_from_image(rootfs, workspace):
     return seed_build_cache(seed, expected, workspace)
 
 
+def seed_from_layer(cache, expected_sha256, workspace):
+    """A prebuilt cache built for this node's CPU beside the image (prebuild_numsim_layer.py), pinned
+    by the SHA-256 of its manifest that the controller read from the layer's layer.json."""
+    if not isinstance(expected_sha256, str) or len(expected_sha256) != 64:
+        return {'seeded': False, 'reason': 'The NumSim layer has no manifest pin', 'seconds': 0}
+    return {**seed_build_cache(cache, expected_sha256, workspace), 'layer': str(cache)}
+
+
 def dependency_builds(workspace):
     """Identity of each NumSim dependency build present (inode and mtime of its manifest)."""
     root = Path(workspace) / BUILD_CACHE / 'dependencies'
@@ -685,6 +693,10 @@ def main():
     parser.add_argument('--loader', required=True, help='JSON {library name: path in the rootfs}')
     # Validation only: leave the image's prebuilt NumSim cache unused (a cold build, as before).
     parser.add_argument('--cold-numsim', action='store_true')
+    # A cache built for this node's CPU beside the image (prebuild_numsim_layer.py), used instead of
+    # the image's: its directory and the SHA-256 of its manifest.
+    parser.add_argument('--numsim-layer')
+    parser.add_argument('--numsim-layer-sha256')
     args = parser.parse_args()
     started = time.time()
     if not os.environ.get('SLURM_STEP_ID') or step_memory_limit() > args.memory:
@@ -711,8 +723,12 @@ def main():
                    check=True)
     os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:args.cpus])
     # Trusted setup in the empty tmpfs, before any candidate request.
-    seed = ({'seeded': False, 'reason': 'disabled (--cold-numsim)', 'seconds': 0} if args.cold_numsim
-            else seed_from_image(rootfs, workspace))
+    if args.cold_numsim:
+        seed = {'seeded': False, 'reason': 'disabled (--cold-numsim)', 'seconds': 0}
+    elif args.numsim_layer:
+        seed = seed_from_layer(args.numsim_layer, args.numsim_layer_sha256, workspace)
+    else:
+        seed = seed_from_image(rootfs, workspace)
     print('numsim_prebuilt ' + json.dumps(seed), file=sys.stderr, flush=True)
     builds = dependency_builds(workspace)
     system = state / 'system'
