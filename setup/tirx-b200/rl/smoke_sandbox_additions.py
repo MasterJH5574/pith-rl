@@ -91,6 +91,13 @@ async def main():
                                      log_dir=output / task, memory='8g', workspace_size='2g',
                                      command_timeout=300) as env:
             for name, command in ([*checks(record, spec), task_checks[1]] if task == 'gemm' else task_checks):
+                seed = (env.ready or {}).get('numsim_prebuilt') or {}
+                if name == 'numsim-prebuilt' and not seed.get('seeded') and 'different CPU' in seed.get('reason', ''):
+                    # The image was prebuilt on another CPU model (an AMD cpuonly build checked on an
+                    # Intel node): the worker skips the seed by design and the workspace builds cold.
+                    # Only the image's export is checked; prebuild_numsim_layer.py serves such nodes.
+                    print(f"{task}/{name}: seed skipped on this CPU ({seed['reason']})", flush=True)
+                    command = 'test -f /opt/tirx-numsim-build/manifest.json'
                 result = await env.run(command)
                 ok = result['exit_code'] == 0 and not result['timed_out']
                 passed &= ok
