@@ -55,6 +55,17 @@ fi
 # check that the installed one is the wheel's and behaves as the patched source (accepts a 10x10 CTA
 # and a bare-tensor CTA reduction scratch).
 python /input/rl/check_numsim_frontend.py /opt/wheels/tirx_harness-*.whl
+# dir(txl.ptx) and dir(txl.cuda) list the instruction names (patch_tirx_lite.py), patched before the
+# knowledge base copies the package below.
+python /input/rl/patch_tirx_lite.py /opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite/__init__.py \
+  /opt/tirx-lite-patch.json
+/opt/venv/bin/python -c "
+import tirx_kernels.tirx_lite as txl
+ptx, cuda = set(dir(txl.ptx)), set(dir(txl.cuda))
+assert {'addr', 'and', 'ld', 'st', 'mov', 'cvt', 'shfl_sync'} <= ptx, sorted(ptx)[:40]
+assert 'func_call' in cuda and 'ldg' not in cuda, sorted(cuda)[:40]
+assert {'b32', 'global_'} <= set(dir(txl.ptx.ld)), sorted(dir(txl.ptx.ld))[:40]
+print('dir(txl.ptx) lists', len(ptx), 'names; dir(txl.cuda)', len(cuda))"
 mkdir -p /opt/tirx-docs /workspace
 chmod 1777 /workspace
 tirx-harness skills install --dest /opt/tirx-docs --no-fetch --force
