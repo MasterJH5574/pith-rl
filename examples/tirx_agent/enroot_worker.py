@@ -172,13 +172,45 @@ def task_specification(task, pins, root=SPEC_ROOT):
     return files, guide
 
 
-def sandbox_mounts(spec_mounts):
-    """enroot --mount arguments for the verified copies [(copy, sandbox path)]: each file once, at its
-    own path. A task's guide is therefore shown only under its own name (/opt/tirx-docs/<docs>),
-    as GEMM's and attention's guides are in the image; no file is aliased under a generic name."""
-    mounts = []
+DOCS = '/opt/tirx-docs'
+
+
+def sandbox_mounts(spec_mounts, docs=()):
+    """enroot --mount arguments: `docs` (docs_mounts) first, then the verified copies [(copy, sandbox
+    path)] outside DOCS, each once at its own path. A task's guide lives in the private DOCS view, so it
+    is shown only under its own name (/opt/tirx-docs/<docs>); no file is aliased under a generic name."""
+    mounts = list(docs)
     for copy, destination in spec_mounts:
-        mounts += ['--mount', f'{copy}:{destination}:none:bind,ro,nosuid,nodev,x-create=file']
+        if not destination.startswith(DOCS + '/'):
+            mounts += ['--mount', f'{copy}:{destination}:none:bind,ro,nosuid,nodev,x-create=file']
+    return mounts
+
+
+def docs_mounts(image_docs, view, guides):
+    """enroot --mount arguments for a private /opt/tirx-docs: the `view` directory (on the worker's
+    private tmpfs) holds the task's verified guides {name: bytes} and one placeholder per entry of the
+    image's /opt/tirx-docs, each bind-mounted read-only from the image. Sandboxes of several tasks share
+    one node-local extraction, and a file mount with x-create used to leave an empty mount point there
+    for every task's guide, so `ls /opt/tirx-docs` listed the other tasks' guide names. Empty regular
+    files in the image's directory are such leftovers and are not shown; nothing is created in the
+    extraction."""
+    view.mkdir()
+    mounts = ['--mount', f'{view}:{DOCS}:none:bind,ro,nosuid,nodev']
+    for name, data in sorted(guides.items()):
+        guide = view / name
+        guide.write_bytes(data)
+        guide.chmod(0o444)
+    for entry in sorted(Path(image_docs).iterdir()):
+        if entry.name in guides or entry.is_symlink():
+            continue
+        target = view / entry.name
+        if entry.is_dir():
+            target.mkdir()
+            mounts += ['--mount', f'{entry}:{DOCS}/{entry.name}:none:rbind,ro,nosuid,nodev']
+        elif entry.is_file() and entry.stat().st_size > 0:
+            target.touch()
+            mounts += ['--mount', f'{entry}:{DOCS}/{entry.name}:none:bind,ro,nosuid,nodev']
+    view.chmod(0o555)
     return mounts
 
 
@@ -701,7 +733,10 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
         '/usr/bin/python3', '/opt/tirx-exec.py', str(max(args.memory, SANDBOX_ADDRESS_SPACE)),
         str(args.workspace_size), str(args.timeout)]
     position = base.index(rootfs.name)
-    base[position:position] = sandbox_mounts(spec_mounts)
+    guides = {destination.rsplit('/', 1)[1]: data for destination, data in spec_files.items()
+              if destination.startswith(DOCS + '/')}
+    docs = docs_mounts(rootfs / DOCS.lstrip('/'), specs / 'tirx-docs', guides)
+    base[position:position] = sandbox_mounts(spec_mounts, docs)
     startup = execute(base + ['/bin/true'], timeout=15, limit=16000, env=environment)
     if startup['exit_code'] or startup['timed_out']:
         raise RuntimeError(f'Enroot startup failed: {startup}')
