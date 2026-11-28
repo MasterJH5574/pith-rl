@@ -176,6 +176,9 @@ DOCS = '/opt/tirx-docs'
 OPT = '/opt'
 # Directories of /opt where tasks' files are mounted: always private views, whatever the task.
 VIEW_DIRECTORIES = ('tirx-docs', 'tirx-tasks')
+# Names of the files mounted into sandboxes (task files, oracles, guides, the entry script): an empty
+# one in the image is another sandbox's leftover mount point. Other empty files (markers) are shown.
+LEFTOVER_SUFFIXES = ('.py', '.json', '.md')
 
 
 def opt_view(image_opt, view, files, binds=None):
@@ -186,8 +189,8 @@ def opt_view(image_opt, view, files, binds=None):
 
     Sandboxes of several tasks share one node-local extraction, and a file mount with x-create used
     to leave an empty mount point there for every task's file, so `ls /opt`, `ls /opt/tirx-tasks` and
-    `ls /opt/tirx-docs` listed the other tasks' oracle, task and guide names. Empty regular files in
-    the image's directories are such leftovers and are not shown; VIEW_DIRECTORIES and directories
+    `ls /opt/tirx-docs` listed the other tasks' oracle, task and guide names. Empty .py, .json and .md
+    files in the image's directories are such leftovers and are not shown; VIEW_DIRECTORIES and directories
     holding a verified file are views themselves, and nothing is created in the extraction."""
     image_opt, view, binds = Path(image_opt), Path(view), binds or {}
     view.mkdir()
@@ -222,7 +225,7 @@ def opt_view(image_opt, view, files, binds=None):
             elif entry.is_dir():
                 target.mkdir()
                 mounts.extend(['--mount', f'{entry}:{sandbox}/{entry.name}:none:rbind,ro,nosuid,nodev'])
-            elif entry.is_file() and entry.stat().st_size > 0:
+            elif entry.is_file() and (entry.stat().st_size > 0 or not entry.name.endswith(LEFTOVER_SUFFIXES)):
                 target.touch()
                 mounts.extend(['--mount', f'{entry}:{sandbox}/{entry.name}:none:bind,ro,nosuid,nodev'])
 
@@ -766,8 +769,12 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
         '/usr/bin/python3', '/opt/tirx-exec.py', str(max(args.memory, SANDBOX_ADDRESS_SPACE)),
         str(args.workspace_size), str(args.timeout)]
     position = base.index(rootfs.name)
-    base[position:position] = opt_view(rootfs / OPT.lstrip('/'), specs / 'opt', spec_files,
-                                       {'tirx-exec.py': entry})
+    # The image's /opt through a mount of its own: enroot mounts the view over <rootfs>/opt before the
+    # image entries, and a source path under <rootfs>/opt would then resolve to the view's placeholder.
+    image_opt = state / 'image-opt'
+    image_opt.mkdir()
+    subprocess.run(['mount', '--bind', str(rootfs / OPT.lstrip('/')), str(image_opt)], check=True)
+    base[position:position] = opt_view(image_opt, specs / 'opt', spec_files, {'tirx-exec.py': entry})
     startup = execute(base + ['/bin/true'], timeout=15, limit=16000, env=environment)
     if startup['exit_code'] or startup['timed_out']:
         raise RuntimeError(f'Enroot startup failed: {startup}')
@@ -831,6 +838,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
     finally:
         subprocess.run(['umount', str(workspace)], check=True)
         subprocess.run(['umount', str(specs)], check=True)
+        subprocess.run(['umount', str(image_opt)], check=True)
 
 
 if __name__ == '__main__':
