@@ -225,13 +225,46 @@ class TaskMountTests(unittest.TestCase):
             pins = task_registry.task_file_pins([task])[task]
             files, guide = worker.task_specification(task, pins, root=BASE)
             copies = [(Path('/specs') / f'{n:02d}', destination) for n, destination in enumerate(sorted(files))]
-            mounts = worker.sandbox_mounts(copies)
+            with tempfile.TemporaryDirectory() as directory:
+                image_docs = Path(directory) / 'image-docs'
+                image_docs.mkdir()
+                docs = worker.docs_mounts(image_docs, Path(directory) / 'view',
+                                          {guide.rsplit('/', 1)[1]: files[guide]})
+                mounts = worker.sandbox_mounts(copies, docs)
+                self.assertEqual(sorted(p.name for p in (Path(directory) / 'view').iterdir()),
+                                 [guide.rsplit('/', 1)[1]])
+                self.assertEqual((Path(directory) / 'view' / guide.rsplit('/', 1)[1]).read_bytes(), files[guide])
+                os.chmod(Path(directory) / 'view', 0o755)
             targets = [m.split(':')[1] for m in mounts if m != '--mount']
-            self.assertEqual(sorted(targets), sorted(files))
-            self.assertEqual(targets.count(guide), 1)
+            self.assertEqual(sorted(targets), sorted([*(d for d in files if d != guide), worker.DOCS]))
+            self.assertNotIn(guide, targets)
             self.assertNotIn(worker.GENERIC_GUIDE, targets)
             self.assertIn(f"/opt/tirx-docs/{task_registry.get_task(task).sandbox['docs']}", task_registry.task_prompt(task))
         self.assertEqual(worker.sandbox_mounts([]), [])
+
+    def test_docs_view_hides_other_tasks_guide_mount_points(self):
+        """A shared node-local extraction carries empty mount points for other tasks' guides; the
+        private /opt/tirx-docs view shows the image's real entries and this task's guide only."""
+        worker = self.worker()
+        with tempfile.TemporaryDirectory() as directory:
+            image_docs = Path(directory) / 'image-docs'
+            (image_docs / 'tirx-wiki').mkdir(parents=True)
+            (image_docs / 'GEMM.md').write_text('# GEMM guide\n')
+            (image_docs / 'ADD_RMSNORM.md').touch()      # another task's leftover mount point
+            (image_docs / 'MXFP8_QUANTIZE.md').touch()   # this task's own leftover mount point
+            (image_docs / 'link.md').symlink_to('GEMM.md')
+            view = Path(directory) / 'view'
+            mounts = worker.docs_mounts(image_docs, view, {'MXFP8_QUANTIZE.md': b'# MXFP8 guide\n'})
+            self.assertEqual(sorted(p.name for p in view.iterdir()), ['GEMM.md', 'MXFP8_QUANTIZE.md', 'tirx-wiki'])
+            self.assertEqual((view / 'MXFP8_QUANTIZE.md').read_bytes(), b'# MXFP8 guide\n')
+            self.assertEqual(mounts, [
+                '--mount', f'{view}:/opt/tirx-docs:none:bind,ro,nosuid,nodev',
+                '--mount', f'{image_docs}/GEMM.md:/opt/tirx-docs/GEMM.md:none:bind,ro,nosuid,nodev',
+                '--mount', f'{image_docs}/tirx-wiki:/opt/tirx-docs/tirx-wiki:none:rbind,ro,nosuid,nodev'])
+            self.assertFalse(any('x-create' in m for m in mounts))
+            self.assertEqual(sorted(p.name for p in image_docs.iterdir()),
+                             ['ADD_RMSNORM.md', 'GEMM.md', 'MXFP8_QUANTIZE.md', 'link.md', 'tirx-wiki'])
+            os.chmod(view, 0o755)
 
     def copy_specification(self, directory, task):
         root = Path(directory) / 'checkout'

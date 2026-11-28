@@ -74,9 +74,13 @@ async def main():
     for task in executor['tasks']:
         guide = get_task(task).sandbox['docs']
         digest = hashlib.sha256((Path(__file__).resolve().parents[1] / 'docs' / guide).read_bytes()).hexdigest()
+        # The other registry tasks' guides are not even listed: the tasks share one node-local
+        # extraction, and the worker shows a private /opt/tirx-docs view (enroot_worker.docs_mounts).
+        others = sorted({get_task(t).sandbox['docs'] for t in executor['tasks']} - {guide, 'GEMM.md', 'ATTENTION.md'})
+        hidden = ' && '.join(f'test ! -e /opt/tirx-docs/{name}' for name in others) or 'true'
         task_checks = [('startup', 'true'),
                        ('guide', f'echo "{digest}  /opt/tirx-docs/{guide}" | sha256sum -c - && '
-                                 'test ! -e /opt/tirx-docs/EXPLORATION.md')]
+                                 f'test ! -e /opt/tirx-docs/EXPLORATION.md && {hidden}')]
         async with EnrootEnvironment(executor['tasks'][task]['source_image'], task=task, runtime=executor,
                                      log_dir=output / task, memory='8g', workspace_size='2g',
                                      command_timeout=300) as env:
