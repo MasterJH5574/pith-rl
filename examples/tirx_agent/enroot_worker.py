@@ -173,44 +173,67 @@ def task_specification(task, pins, root=SPEC_ROOT):
 
 
 DOCS = '/opt/tirx-docs'
+OPT = '/opt'
+# Directories of /opt where tasks' files are mounted: always private views, whatever the task.
+VIEW_DIRECTORIES = ('tirx-docs', 'tirx-tasks')
 
 
-def sandbox_mounts(spec_mounts, docs=()):
-    """enroot --mount arguments: `docs` (docs_mounts) first, then the verified copies [(copy, sandbox
-    path)] outside DOCS, each once at its own path. A task's guide lives in the private DOCS view, so it
-    is shown only under its own name (/opt/tirx-docs/<docs>); no file is aliased under a generic name."""
-    mounts = list(docs)
-    for copy, destination in spec_mounts:
-        if not destination.startswith(DOCS + '/'):
-            mounts += ['--mount', f'{copy}:{destination}:none:bind,ro,nosuid,nodev,x-create=file']
-    return mounts
+def opt_view(image_opt, view, files, binds=None):
+    """enroot --mount arguments for a private /opt: the `view` directory (on the worker's private
+    tmpfs) holds the verified files {sandbox path under /opt: bytes} (task file, oracle, guide, gate
+    files) and one placeholder per image entry, each bind-mounted read-only from the image; `binds`
+    {name: host path} are mounted read-only at /opt/<name> over placeholders.
 
-
-def docs_mounts(image_docs, view, guides):
-    """enroot --mount arguments for a private /opt/tirx-docs: the `view` directory (on the worker's
-    private tmpfs) holds the task's verified guides {name: bytes} and one placeholder per entry of the
-    image's /opt/tirx-docs, each bind-mounted read-only from the image. Sandboxes of several tasks share
-    one node-local extraction, and a file mount with x-create used to leave an empty mount point there
-    for every task's guide, so `ls /opt/tirx-docs` listed the other tasks' guide names. Empty regular
-    files in the image's directory are such leftovers and are not shown; nothing is created in the
-    extraction."""
+    Sandboxes of several tasks share one node-local extraction, and a file mount with x-create used
+    to leave an empty mount point there for every task's file, so `ls /opt`, `ls /opt/tirx-tasks` and
+    `ls /opt/tirx-docs` listed the other tasks' oracle, task and guide names. Empty regular files in
+    the image's directories are such leftovers and are not shown; VIEW_DIRECTORIES and directories
+    holding a verified file are views themselves, and nothing is created in the extraction."""
+    image_opt, view, binds = Path(image_opt), Path(view), binds or {}
     view.mkdir()
-    mounts = ['--mount', f'{view}:{DOCS}:none:bind,ro,nosuid,nodev']
-    for name, data in sorted(guides.items()):
-        guide = view / name
-        guide.write_bytes(data)
-        guide.chmod(0o444)
-    for entry in sorted(Path(image_docs).iterdir()):
-        if entry.name in guides or entry.is_symlink():
-            continue
-        target = view / entry.name
-        if entry.is_dir():
-            target.mkdir()
-            mounts += ['--mount', f'{entry}:{DOCS}/{entry.name}:none:rbind,ro,nosuid,nodev']
-        elif entry.is_file() and entry.stat().st_size > 0:
-            target.touch()
-            mounts += ['--mount', f'{entry}:{DOCS}/{entry.name}:none:bind,ro,nosuid,nodev']
-    view.chmod(0o555)
+    for destination, data in sorted(files.items()):
+        relative = Path(destination).relative_to(OPT) if destination.startswith(OPT + '/') else None
+        if relative is None or any(part in ('', '.', '..') for part in relative.parts):
+            raise RuntimeError(f'A sandbox file outside {OPT}: {destination!r}')
+        (view / relative.parent).mkdir(parents=True, exist_ok=True)
+        (view / relative).write_bytes(data)
+    for name in binds:
+        if '/' in name or name in ('', '.', '..') or (view / name).exists():
+            raise RuntimeError(f'Invalid {OPT} bind: {name!r}')
+        (view / name).touch()
+    for name in VIEW_DIRECTORIES:
+        if (image_opt / name).is_dir() and not (image_opt / name).is_symlink():
+            (view / name).mkdir(exist_ok=True)
+    mounts = ['--mount', f'{view}:{OPT}:none:bind,ro,nosuid,nodev']
+
+    def mirror(image, here, sandbox):
+        if not image.is_dir() or image.is_symlink():
+            return
+        for entry in sorted(image.iterdir()):
+            target = here / entry.name
+            if target.is_dir() and not target.is_symlink():
+                if entry.is_dir() and not entry.is_symlink():
+                    mirror(entry, target, f'{sandbox}/{entry.name}')
+                continue
+            if os.path.lexists(target):
+                continue
+            if entry.is_symlink():
+                os.symlink(os.readlink(entry), target)
+            elif entry.is_dir():
+                target.mkdir()
+                mounts.extend(['--mount', f'{entry}:{sandbox}/{entry.name}:none:rbind,ro,nosuid,nodev'])
+            elif entry.is_file() and entry.stat().st_size > 0:
+                target.touch()
+                mounts.extend(['--mount', f'{entry}:{sandbox}/{entry.name}:none:bind,ro,nosuid,nodev'])
+
+    mirror(image_opt, view, OPT)
+    for name, source in sorted(binds.items()):
+        mounts += ['--mount', f'{source}:{OPT}/{name}:none:bind,ro,nosuid,nodev']
+    for directory, dirnames, filenames in os.walk(view, topdown=False):
+        for name in filenames:
+            if not os.path.islink(os.path.join(directory, name)):
+                os.chmod(os.path.join(directory, name), 0o444)
+        os.chmod(directory, 0o555)
     return mounts
 
 
@@ -686,12 +709,6 @@ def main():
     specs.mkdir()
     subprocess.run(['mount', '-t', 'tmpfs', '-o', 'size=16m,mode=0755,nosuid,nodev,noexec', 'tmpfs', str(specs)],
                    check=True)
-    spec_mounts = []
-    for number, (destination, data) in enumerate(sorted(spec_files.items())):
-        copy = specs / f'{number:02d}-{destination.rsplit("/", 1)[1]}'
-        copy.write_bytes(data)
-        copy.chmod(0o444)
-        spec_mounts.append((copy, destination))
     os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:args.cpus])
     # Trusted setup in the empty tmpfs, before any candidate request.
     seed = ({'seeded': False, 'reason': 'disabled (--cold-numsim)', 'seconds': 0} if args.cold_numsim
@@ -726,17 +743,15 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
         'ENROOT_RUNTIME_PATH': str(state / 'runtime'), 'ENROOT_DATA_PATH': str(rootfs.parent),
         'ENROOT_MOUNT_HOME': 'no', 'ENROOT_LOGIN_SHELL': 'no', 'ENROOT_ROOTFS_WRITABLE': 'no',
         'NVIDIA_VISIBLE_DEVICES': 'void', 'CUDA_VISIBLE_DEVICES': ''}
+    # The private /opt view (opt_view) carries the entry script's mount point too.
     base = ['unshare', '--mount', '--pid', '--mount-proc', '--fork', '--kill-child',
-        '--net', '--ipc', '--uts', args.enroot, 'start', '--root', '--rc', str(rc),
-        '--mount', f'{entry}:/opt/tirx-exec.py:none:bind,ro,nosuid,nodev,x-create=file', rootfs.name,
+        '--net', '--ipc', '--uts', args.enroot, 'start', '--root', '--rc', str(rc), rootfs.name,
         '/usr/bin/env', '-i', *sandbox_environment(args.task, args.cpus),
         '/usr/bin/python3', '/opt/tirx-exec.py', str(max(args.memory, SANDBOX_ADDRESS_SPACE)),
         str(args.workspace_size), str(args.timeout)]
     position = base.index(rootfs.name)
-    guides = {destination.rsplit('/', 1)[1]: data for destination, data in spec_files.items()
-              if destination.startswith(DOCS + '/')}
-    docs = docs_mounts(rootfs / DOCS.lstrip('/'), specs / 'tirx-docs', guides)
-    base[position:position] = sandbox_mounts(spec_mounts, docs)
+    base[position:position] = opt_view(rootfs / OPT.lstrip('/'), specs / 'opt', spec_files,
+                                       {'tirx-exec.py': entry})
     startup = execute(base + ['/bin/true'], timeout=15, limit=16000, env=environment)
     if startup['exit_code'] or startup['timed_out']:
         raise RuntimeError(f'Enroot startup failed: {startup}')
