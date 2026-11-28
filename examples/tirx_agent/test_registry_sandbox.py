@@ -254,6 +254,7 @@ class TaskMountTests(unittest.TestCase):
             (image / 'cpu_gate.py').write_text('# image gate\n')
             (image / 'gemm_oracle.py').write_text('# image oracle\n')
             (image / 'python').symlink_to('venv/bin/python')
+            (image / 'harness-installed').touch()  # an empty marker, not a mount point
             for leftover in ('tirx-docs/ADD_RMSNORM.md', 'tirx-docs/MXFP8_QUANTIZE.md', 'tirx-tasks/add_rmsnorm.json',
                              'tirx-tasks/mxfp8_quantize.json', 'add_rmsnorm_reference.py', 'mxfp8_reference.py',
                              'tirx-exec.py'):
@@ -263,7 +264,7 @@ class TaskMountTests(unittest.TestCase):
             view = Path(directory) / 'view'
             mounts = worker.opt_view(image, view, files, {'tirx-exec.py': '/entry.py'})
             self.assertEqual(sorted(p.name for p in view.iterdir()),
-                             ['cpu_gate.py', 'gemm_oracle.py', 'mxfp8_reference.py', 'python', 'tirx-docs',
+                             ['cpu_gate.py', 'gemm_oracle.py', 'harness-installed', 'mxfp8_reference.py', 'python', 'tirx-docs',
                               'tirx-exec.py', 'tirx-tasks', 'venv'])
             self.assertEqual(sorted(p.name for p in (view / 'tirx-docs').iterdir()),
                              ['GEMM.md', 'MXFP8_QUANTIZE.md', 'tirx-wiki'])
@@ -273,6 +274,7 @@ class TaskMountTests(unittest.TestCase):
             self.assertEqual(mounts, [
                 '--mount', f'{view}:/opt:none:bind,ro,nosuid,nodev',
                 '--mount', f'{image}/gemm_oracle.py:/opt/gemm_oracle.py:none:bind,ro,nosuid,nodev',
+                '--mount', f'{image}/harness-installed:/opt/harness-installed:none:bind,ro,nosuid,nodev',
                 '--mount', f'{image}/tirx-docs/GEMM.md:/opt/tirx-docs/GEMM.md:none:bind,ro,nosuid,nodev',
                 '--mount', f'{image}/tirx-docs/tirx-wiki:/opt/tirx-docs/tirx-wiki:none:rbind,ro,nosuid,nodev',
                 '--mount', f'{image}/venv:/opt/venv:none:rbind,ro,nosuid,nodev',
