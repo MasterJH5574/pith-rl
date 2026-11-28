@@ -1,0 +1,21 @@
+Implement causal grouped-query attention prefill on B200 (sm_100a).
+Q and output O are contiguous BF16 [1024,32,128] (position, query head, dim); K and
+V are contiguous BF16 [1024,8,128] (position, key/value head, dim). Query head h
+uses key/value head g = h // 4. Row i of head h attends only to j <= i, with
+scores s_j = dot(Q[i,h],K[j,g]) / sqrt(128), a softmax over the allowed j, and
+O[i,h] = sum_j softmax(s)_j * V[j,g]. Accumulate in FP32 and store BF16.
+Preserve the inputs and write every output element.
+The independent evaluator compares O with a float64 reference, allowing
+|O - ref| <= 0.5 BF16 ULP(|ref|+E) + E, where E = 2 [sum_j p_j eta_j (|V_j|+|ref|)
++ 2 gamma_n sum_j p_j |V_j|] / sum_j p_j + 2^-126 n max|V| over the n allowed keys,
+p_j = exp(s_j - max s), eta_j = (1+2^-8) expm1(e_j) + 2^-8,
+e_j = 2 gamma_128 sum_d|Q_d K_jd|/sqrt(128) + 4u(|s_j|+|max s|) + 2^-11,
+gamma_n = n u/(1-n u), u = 2^-24. FP32 scores,
+weights rounded to BF16 before multiplying V, and approximate exp2 pass;
+rounding the scores or Q*scale to BF16 does not. Choose instructions freely.
+
+Write /workspace/kernel.py exporting gqa_causal_prefill(Q,K,V,O) in one of the accepted forms described in
+/opt/tirx-docs/GQA_CAUSAL_PREFILL.md. That guide also describes the knowledge base and the checking
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+
+Budget: {max_turns} turns, {max_context} context tokens.

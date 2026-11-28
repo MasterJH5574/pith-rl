@@ -1,0 +1,34 @@
+{
+  "name": "gqa_prefill_d256",
+  "status": "cpu_only",
+  "summary": "Causal GQA prefill attention, head dimension 256: BF16 Q [1024, 32, 256] and K, V [1024, 8, 256] (query head h reads KV head h // 4), BF16 O.",
+  "entry": "gqa_prefill_d256",
+  "parameters": ["Q", "K", "V", "O"],
+  "prompt": "gqa-prefill-d256.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "gqa_prefill_d256", "docs": "GQA_PREFILL_D256.md"},
+  "cpu_gate": {
+    "seconds": 600,
+    "reference_seconds": 145.6,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/task-attention/workspace/cpu-gate-budget/3999117.1224-gqa_prefill_d256",
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "gqa_prefill_d256_reference.numsim_case (random), assessed by gqa_prefill_d256_reference.assess"
+  },
+  "oracle": {
+    "module": "gqa_prefill_d256_reference.py",
+    "cases": ["random", "random_peaked", "random_large", "oldest_key_dominates", "newest_key_dominates", "uniform_window_mean", "head_scales", "negative_scores"],
+    "tolerance": "abs(O - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 [sum p_j eta_j (|v_j| + |o|) + 2 gamma_n sum p_j |v_j|] / l + 2^-126 n max|v|, eta_j = (1 + 2^-8) expm1(e_j) + 2^-8, e_j = 2 gamma_D c sum|q k_j| + 4u (|s_j| + |m|) + 2^-11 (u = 2^-24); inputs bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "attention_oracle.py", "gqa_prefill_d256_reference.py"],
+  "default_shape": "s1024_hq32_hkv8_d256",
+  "shapes": {
+    "s1024_hq32_hkv8_d256": {
+      "task_id": "gqa_prefill_d256_bf16_b200_1024_32_8_256_v1",
+      "prompt_fields": {},
+      "worker": "gqa_prefill_d256_worker.py",
+      "reference": "gqa_prefill_d256_reference.py",
+      "generated_files": {"gqa_prefill_d256_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('gqa_prefill_d256_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}
