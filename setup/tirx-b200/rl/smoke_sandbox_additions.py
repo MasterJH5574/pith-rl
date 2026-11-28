@@ -15,7 +15,7 @@ import sys
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 from examples.tirx_agent.enroot_environment import EnrootEnvironment
-from examples.tirx_agent.task_registry import get_task
+from examples.tirx_agent.task_registry import get_task, task_mounts
 
 WIKI = '/opt/tirx-docs/tirx-wiki/references'
 
@@ -74,10 +74,16 @@ async def main():
     for task in executor['tasks']:
         guide = get_task(task).sandbox['docs']
         digest = hashlib.sha256((Path(__file__).resolve().parents[1] / 'docs' / guide).read_bytes()).hexdigest()
-        # The other registry tasks' guides are not even listed: the tasks share one node-local
-        # extraction, and the worker shows a private /opt/tirx-docs view (enroot_worker.docs_mounts).
-        others = sorted({get_task(t).sandbox['docs'] for t in executor['tasks']} - {guide, 'GEMM.md', 'ATTENTION.md'})
-        hidden = ' && '.join(f'test ! -e /opt/tirx-docs/{name}' for name in others) or 'true'
+        # The other registry tasks' guides, task files and oracles are not even listed: the tasks
+        # share one node-local extraction, and the worker shows a private /opt view
+        # (enroot_worker.opt_view). Files the image itself carries (GEMM.md, ATTENTION.md, a helper
+        # several tasks pin) are left out.
+        image = {path for t in executor['tasks'] for path in task_mounts(t)
+                 if (rootfs / path.lstrip('/')).is_file() and (rootfs / path.lstrip('/')).stat().st_size > 0}
+        others = sorted({path for t in executor['tasks'] for path in task_mounts(t)}
+                        - set(task_mounts(task)) - image)
+        hidden = ' && '.join([*(f'test -s {path}' for path in sorted(task_mounts(task))),
+                              *(f'test ! -e {path}' for path in others)]) or 'true'
         task_checks = [('startup', 'true'),
                        ('guide', f'echo "{digest}  /opt/tirx-docs/{guide}" | sha256sum -c - && '
                                  f'test ! -e /opt/tirx-docs/EXPLORATION.md && {hidden}')]
