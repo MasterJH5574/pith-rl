@@ -21,7 +21,8 @@ build_sandbox_image.sh on the stopped build container, after the additions are i
    /opt/task-provenance.json, which promotion and localization verify against the image digest.
 
 Generated code uses target-cpu=native. A sandbox on a node whose CPU differs from this build node
-skips the prebuilt cache (the worker compares the CPU identity) and builds cold, as before.
+skips the prebuilt cache (the worker compares the CPU identity) and builds cold, as before, unless
+its arm was given a layer built on such a node (prebuild_numsim_layer.py, TIRX_NUMSIM_LAYER).
 
 usage: prebuild_numsim_cache.py <enroot container name> <container rootfs dir> <scratch dir>
 """
@@ -82,11 +83,11 @@ def reference():
     return source, provenance['sha256']
 
 
-def main():
-    container, rootfs, scratch = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
-    destination = rootfs / worker.PREBUILT
-    if destination.exists():
-        raise RuntimeError(f'{destination} already exists')
+def reference_build(container, rootfs, scratch):
+    """Steps 1 and the checks of this module's docstring, in the read-only container: returns the
+    workspace's NumSim build cache (three dependency builds) and the run's record. The image build
+    exports it into the image (main); prebuild_numsim_layer.py exports it beside a staged image."""
+    rootfs, scratch = Path(rootfs), Path(scratch)
     workspace, temporary = scratch / 'workspace', scratch / 'tmp'
     workspace.mkdir(mode=0o700, parents=True)
     temporary.mkdir()
@@ -157,6 +158,20 @@ def main():
     keys = sorted(os.listdir(build / 'dependencies'))
     if len(keys) != 3:  # one dependency build per feature set: analysis-core, analysis, numsim
         raise RuntimeError(f'Expected three NumSim dependency builds, found {keys}; numsim: {numsim_result}')
+    record = {'build_node': socket.gethostname(),
+              'reference': 'setup/tirx-b200/rl/controls/gemm.py', 'reference_sha256': digest,
+              'gate_seconds': seconds, 'numsim_seconds': numsim_seconds,
+              'numsim_status': {k: numsim_result.get(k) for k in ('status', 'failure_kind')},
+              'environment': worker.sandbox_environment('gemm', cpus)}
+    return build, record, before
+
+
+def main():
+    container, rootfs, scratch = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+    destination = rootfs / worker.PREBUILT
+    if destination.exists():
+        raise RuntimeError(f'{destination} already exists')
+    build, run, before = reference_build(container, rootfs, scratch)
     exported = worker.export_build_cache(build, destination)
     # Only the export dir is new.
     after = listing(rootfs)
@@ -168,11 +183,7 @@ def main():
     record_path = rootfs / 'opt/sandbox-additions.json'
     record = json.loads(record_path.read_text())
     record['numsim_prebuild'] = {
-        'path': '/' + str(worker.PREBUILT), **exported, 'build_node': socket.gethostname(),
-        'reference': 'setup/tirx-b200/rl/controls/gemm.py', 'reference_sha256': digest,
-        'gate_seconds': seconds, 'numsim_seconds': numsim_seconds,
-        'numsim_status': {k: numsim_result.get(k) for k in ('status', 'failure_kind')},
-        'environment': worker.sandbox_environment('gemm', cpus),
+        'path': '/' + str(worker.PREBUILT), **exported, **run,
         'note': 'Seeded into every sandbox workspace only on nodes with this CPU identity; others build cold.'}
     record_path.write_text(json.dumps(record, indent=2) + '\n')
     provenance_path = rootfs / 'opt/task-provenance.json'
@@ -187,8 +198,8 @@ def main():
                and path != str(worker.PREBUILT) and not path.startswith(str(worker.PREBUILT) + os.sep)]
     if changed:
         raise RuntimeError(f'The prebuild changed paths outside {worker.PREBUILT} and its records: {changed[:20]}')
-    shutil.rmtree(workspace, ignore_errors=True)  # build_sandbox_image.sh removes any remainder
-    shutil.rmtree(temporary, ignore_errors=True)
+    shutil.rmtree(scratch / 'workspace', ignore_errors=True)  # build_sandbox_image.sh removes any remainder
+    shutil.rmtree(scratch / 'tmp', ignore_errors=True)
     print(json.dumps({k: v for k, v in record['numsim_prebuild'].items() if k != 'environment'}))
 
 

@@ -29,6 +29,21 @@ def size_bytes(value):
     return int(value)
 
 
+def numsim_layer(runtime, task):
+    """The NumSim layer built for the rollout nodes' CPU beside the image (prebuild_numsim_layer.py):
+    {'cache': directory, 'manifest_sha256': pin} from the layer.json that the runtime's numsim_layer
+    or TIRX_NUMSIM_LAYER names, or None. A layer of another image is refused; the worker seeds from
+    it only on a node with its CPU identity and otherwise builds cold."""
+    path = runtime.get('numsim_layer') or os.environ.get('TIRX_NUMSIM_LAYER')
+    if not path:
+        return None
+    record = json.loads(Path(path).read_text())
+    image = runtime['tasks'][task]['source_image']
+    if record.get('format') != 1 or record.get('image_sha256') != image:
+        raise SandboxInfrastructureError(f'NumSim layer {path} is not for image {image}')
+    return {'cache': str(Path(path).parent / record['cache']), 'manifest_sha256': record['manifest_sha256']}
+
+
 class EnrootEnvironment:
     def __init__(self, image, *, task, runtime, log_dir=None, memory='16g',
                  workspace_size='4g', command_timeout=600):
@@ -94,6 +109,8 @@ class EnrootEnvironment:
         # runtime may set numsim_prebuilt: false to compare against cold builds.
         if self.runtime.get('numsim_prebuilt', True) is False:
             cmd.append('--cold-numsim')
+        elif layer := numsim_layer(self.runtime, self.task):
+            cmd += ['--numsim-layer', layer['cache'], '--numsim-layer-sha256', layer['manifest_sha256']]
         if self.prepared.get('node'):
             cmd.insert(cmd.index('unshare'), '--nodelist=' + self.prepared['node'])
         # Reserve distinct CPUs: overlapping workers otherwise compete with each

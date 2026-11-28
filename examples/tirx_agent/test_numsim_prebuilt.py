@@ -10,7 +10,8 @@ from unittest.mock import AsyncMock, patch
 
 from . import enroot_worker as worker
 from .checked_evaluator import CheckedEvaluator, split_gate_timing
-from .enroot_environment import EnrootEnvironment
+from .enroot_environment import EnrootEnvironment, numsim_layer
+from .environment import SandboxInfrastructureError
 
 
 def fake_build(root):
@@ -68,6 +69,15 @@ class PrebuiltSeedTests(unittest.TestCase):
             self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
         probe = seeded / 'cargo-target' / ('a' * 64) / 'release' / 'deps' / 'libpyo3-2.rlib'
         self.assertTrue(os.access(probe, os.W_OK))
+
+    def test_layer_seed_is_pinned_by_its_manifest_hash(self):
+        seed = worker.seed_from_layer(self.root / 'seed', self.exported['manifest_sha256'], self.workspace)
+        self.assertTrue(seed['seeded'], seed)
+        self.assertEqual(seed['layer'], str(self.root / 'seed'))
+
+    def test_layer_without_pin_or_with_another_pin_fails_closed(self):
+        self.assertCold(worker.seed_from_layer(self.root / 'seed', None, self.workspace))
+        self.assertCold(worker.seed_from_layer(self.root / 'seed', '0' * 64, self.workspace))
 
     def assertCold(self, seed):
         self.assertFalse(seed['seeded'])
@@ -222,6 +232,23 @@ class GateEnvironmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('--cold-numsim', await self.argv())
         self.assertNotIn('--cold-numsim', await self.argv(numsim_prebuilt=True))
         self.assertEqual((await self.argv(numsim_prebuilt=False))[-1], '--cold-numsim')
+
+    async def test_numsim_layer_replaces_the_image_seed_for_its_image_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            layer = Path(directory) / 'layer.json'
+            layer.write_text(json.dumps({'format': 1, 'image_sha256': 'img', 'cache': 'cache',
+                                         'manifest_sha256': 'f' * 64}))
+            argv = await self.argv(numsim_layer=str(layer))
+            self.assertEqual(argv[-4:], ['--numsim-layer', f'{directory}/cache', '--numsim-layer-sha256', 'f' * 64])
+            with patch.dict(os.environ, {'TIRX_NUMSIM_LAYER': str(layer)}):
+                self.assertEqual((await self.argv())[-4:], argv[-4:])
+                # Validation's cold variant stays cold.
+                self.assertEqual((await self.argv(numsim_prebuilt=False))[-1], '--cold-numsim')
+            layer.write_text(json.dumps({'format': 1, 'image_sha256': 'other', 'cache': 'cache',
+                                         'manifest_sha256': 'f' * 64}))
+            with self.assertRaisesRegex(SandboxInfrastructureError, 'not for image img'):
+                numsim_layer({'numsim_layer': str(layer), 'tasks': {'gemm': {'source_image': 'img'}}}, 'gemm')
+            self.assertIsNone(numsim_layer({'tasks': {}}, 'gemm'))
 
     def test_sandbox_environment_is_the_documented_one(self):
         environment = dict(item.split('=', 1) for item in worker.sandbox_environment('attention', 4))
