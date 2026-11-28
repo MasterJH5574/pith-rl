@@ -1,10 +1,10 @@
 {
-  "runtime_id": "cuda134-v10",
+  "runtime_id": "cuda134-v11",
   "compiler": "0.1.0",
   "ffi": "0.1.16",
-  "harness_commit": "caf917921c9b373c0634756b4d9e9a61c032e248",
+  "harness_commit": "b6383dfa91bfa01e9cf68818665dd0a0d2d4d033",
   "harness_fork": "https://github.com/MasterJH5574/tirx-harness.git",
-  "harness_commit_note": "Upstream mlc-ai/tirx-harness main 2584833 (#68, the racecheck CTA-scaling fix of image v9) plus four commits on the fork's branch ruihang/checker-gaps (caf9179): a bare shared tensor is accepted as the CTA reduction scratch; a global access through address_of(G[...]) is checked against G (out of bounds instead of integer_address_without_binding); uninitialized-read advisories are capped at 4096 per payload; racecheck keeps at most 4096 global findings and stops once an error finding was dropped at that cap. Verdicts are unchanged except that the two former coverage gaps now decide. build_tirx_enroot.sh fetches it from harness_fork when origin lacks it. The Rust frontend changed without a new identity string, so install_tirx_runtime.sh runs check_numsim_frontend.py, which probes both frontend changes.",
+  "harness_commit_note": "Upstream mlc-ai/tirx-harness main 2584833 (#68) plus the fork's branch ruihang/image-v11 (b6383df): the four checker-gaps commits of image v10 (caf9179: bare shared tensor as CTA reduction scratch; global address_of(G[...]) checked against G; uninitialized-read advisories capped; racecheck findings capped with an early stop), 2d53a1c from ruihang/checker-gaps (address_of resolved relative to the declared view and bound by parameter only, so indexing a view past its extent is no longer rejected; canonical review counts with an advisory cap of 65536; upstream b34aa43, PR #71, is the same change), and 61d3319 and e50f18b from ruihang/checker-memory (only running warps keep private backings; plain-only protocol words in a compact record). Verdicts are unchanged except for the address_of fix. build_tirx_enroot.sh fetches it from harness_fork when origin lacks it. The Rust frontend changed without a new identity string, so install_tirx_runtime.sh runs check_numsim_frontend.py.",
   "cuda": {
     "version": "13.4",
     "image": "nvidia/cuda:sha256:a3f014424ccc86cf66c84d700d2896491424205dd9457e3116ed4f0e96381311",
