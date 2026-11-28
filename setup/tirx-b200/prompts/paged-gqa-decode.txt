@@ -1,0 +1,26 @@
+Implement paged grouped-query attention decode on B200 (sm_100a). 16 sequences b
+each decode one token. Q is contiguous BF16 [16,16,256] (sequence, query head, dim).
+The KV cache is paged: K_CACHE and V_CACHE are contiguous BF16 [576,64,4,256]
+(page, row in page, key/value head, dim). PAGE_TABLE is int32 [16,64] and KV_LEN is
+int32 [16]: position j < KV_LEN[b] of sequence b is row j % 64 of page
+PAGE_TABLE[b, j // 64]. 256 <= KV_LEN[b] <= 4096 and the lengths sum to at most
+32768; the pages are distinct and in any order, and PAGE_TABLE entries past a
+sequence's last page are -1. Rows past KV_LEN in a last partial page and unused
+pages hold arbitrary finite values. Query head h uses key/value head g = h // 4:
+s_j = dot(Q[b,h],K[j,g]) / sqrt(256) over 0 <= j < KV_LEN[b], a softmax over j, and
+O[b,h] = sum_j softmax(s)_j * V[j,g], with O contiguous BF16 [16,16,256].
+Accumulate in FP32 and store BF16. Preserve the inputs and write every output element.
+The independent evaluator compares O with a float64 reference, allowing
+|O - ref| <= 0.5 BF16 ULP(|ref|+E) + E, where E = 2 [sum_j p_j eta_j (|V_j|+|ref|)
++ 2 gamma_n sum_j p_j |V_j|] / sum_j p_j + 2^-126 n max|V| over the n = KV_LEN[b] keys,
+p_j = exp(s_j - max s), eta_j = (1+2^-8) expm1(e_j) + 2^-8,
+e_j = 2 gamma_256 sum_d|Q_d K_jd|/sqrt(256) + 4u(|s_j|+|max s|) + 2^-11,
+gamma_n = n u/(1-n u), u = 2^-24. FP32 scores,
+weights rounded to BF16 before multiplying V, and approximate exp2 pass;
+rounding the scores to BF16 does not. Choose instructions freely.
+
+Write /workspace/kernel.py exporting paged_gqa_decode(Q,K_CACHE,V_CACHE,PAGE_TABLE,KV_LEN,O) in one of the accepted forms described in
+/opt/tirx-docs/PAGED_GQA_DECODE.md. That guide also describes the knowledge base and the checking
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+
+Budget: {max_turns} turns, {max_context} context tokens.

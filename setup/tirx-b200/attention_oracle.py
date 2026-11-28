@@ -1,0 +1,208 @@
+"""Float64 softmax attention and its accepted error, shared by the attention registry task oracles.
+
+For one query row q and the keys k_j it may attend (a contiguous range [lo, hi)), with scale c:
+
+    s_j = c q.k_j     m = max_j s_j     p_j = exp(s_j - m)     l = sum_j p_j     o = sum_j p_j v_j / l
+
+computed in float64 (exact for every practical purpose: no catastrophic step).
+
+Accepted error, per output element (rule ``TOLERANCE``):
+
+    |O - o| <= 0.5 BF16 ULP(|o| + E) + E,
+    E = 2 [ sum_j p_j eta_j (|v_j| + |o|) + 2 gamma_n sum_j p_j |v_j| ] / l + 2^-126 n max|v|
+
+with n the number of attended keys, gamma_n = n u / (1 - n u), u = 2^-24, and eta_j the relative
+error a float32 kernel may make in each weight p_j:
+
+    eta_j = (1 + 2^-8) expm1(e_j) + 2^-8,   e_j = 2 gamma_D c sum_d |q_d k_jd| + 4 u (|s_j| + |m|) + 2^-11.
+
+- 2^-8 is BF16 rounding of the weights before the P.V product (the usual tensor-core path); the
+  normalizer may use the rounded or the unrounded weights (the |o| term).
+- e_j bounds the error in the exponent s_j - m: a float32 dot product of BF16 q and k (exact
+  products, any summation order, GEMM's 2 gamma_D), the float32 rounding of the scaled score and
+  of the subtraction, and 2^-11 for an approximate exp/exp2 (MUFU or a polynomial) and the
+  rescaling of running maxima and sums in an online softmax.
+- 2 gamma_n is the float32 accumulation of the P.V products and of l over the n keys, and
+  2^-126 per key the weights a kernel may flush to zero below the float32 normal range.
+- The leading factor 2 is GEMM's margin over a first-order worst case; the final BF16 rounding of
+  O adds 0.5 ULP.
+
+A kernel that rounds the scores, q, k or the scale to BF16 before the softmax exceeds this on the
+peaked cases (the exponent error grows with |s|); FP32 weights pass. FP16 weights are not covered:
+their subnormal range (below 2^-14) loses the relative accuracy the bound assumes.
+"""
+import numpy as np
+
+from oracle_common import BF16, MIN_NORMAL, bf16_ulp, finite, same_bits
+
+UNIT = 2.0**-24
+WEIGHT_ROUNDING = 2.0**-8
+EXP_ERROR = 2.0**-11
+FACTOR = 2.0
+ROW_BLOCK = 128
+TOLERANCE_RULE = ('abs(O - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 [sum p_j eta_j (|v_j| + |o|) + '
+                  '2 gamma_n sum p_j |v_j|] / l + 2^-126 n max|v|, eta_j = (1 + 2^-8) expm1(e_j) + 2^-8, '
+                  'e_j = 2 gamma_D c sum|q k_j| + 4u (|s_j| + |m|) + 2^-11 (u = 2^-24)')
+
+
+def gamma(n):
+    return n * UNIT / (1 - n * UNIT)
+
+
+def attend(q, k, v, lo, hi, scale):
+    """Softmax attention of query rows q [R, D] over k, v [T, D], row r attending keys [lo[r], hi[r]).
+
+    Returns float64 (o [R, D], bound [R, D]): the reference output and E above. Every row must
+    attend at least one key. Rows are processed in blocks to keep the score matrix small.
+    """
+    q, k, v = (np.asarray(x, dtype='float64') for x in (q, k, v))
+    lo, hi = np.asarray(lo, dtype='int64'), np.asarray(hi, dtype='int64')
+    rows, dim = q.shape
+    if not ((0 <= lo) & (lo < hi) & (hi <= k.shape[0])).all():
+        raise ValueError('Every query row must attend a nonempty key range')
+    out = np.empty((rows, v.shape[1]), dtype='float64')
+    bound = np.empty_like(out)
+    gamma_d = gamma(dim)
+    for start in range(0, rows, ROW_BLOCK):
+        block = slice(start, min(start + ROW_BLOCK, rows))
+        first, last = int(lo[block].min()), int(hi[block].max())
+        keys = np.arange(first, last)
+        allowed = (keys[None, :] >= lo[block, None]) & (keys[None, :] < hi[block, None])
+        kb, vb = k[first:last], v[first:last]
+        s = (q[block] @ kb.T) * scale
+        s = np.where(allowed, s, -np.inf)
+        m = s.max(axis=1, keepdims=True)
+        p = np.exp(s - m)
+        total = p.sum(axis=1, keepdims=True)
+        o = (p @ vb) / total
+        magnitude = (np.abs(q[block]) @ np.abs(kb).T) * scale
+        exponent = 2 * gamma_d * magnitude + 4 * UNIT * (np.abs(np.where(allowed, s, 0)) + np.abs(m)) + EXP_ERROR
+        eta = np.where(allowed, (1 + WEIGHT_ROUNDING) * np.expm1(exponent) + WEIGHT_ROUNDING, 0.0)
+        abs_v = np.abs(vb)
+        count = allowed.sum(axis=1, keepdims=True)
+        weighted = p * eta
+        error = (weighted @ abs_v + weighted.sum(axis=1, keepdims=True) * np.abs(o)
+                 + 2 * gamma(count) * (p @ abs_v)) / total
+        flushed = MIN_NORMAL * count * abs_v.max(axis=0, initial=0.0)[None, :]
+        out[block] = o
+        bound[block] = FACTOR * error + flushed
+    return out, bound
+
+
+def output_check(actual, expected, bound):
+    """{ok mask, max abs error, max error / E} of BF16 outputs against attend()'s o and E."""
+    actual = np.asarray(actual, dtype='float64')
+    error = np.abs(actual - expected)
+    allowed = 0.5 * bf16_ulp(np.abs(expected) + bound) + bound
+    ok = np.isfinite(actual) & (error <= allowed)
+    finite_error = np.isfinite(error).all()
+    return ok, {
+        'max_abs_error': float(error.max()) if finite_error else None,
+        'max_error_to_allowed': float((error / allowed).max()) if finite_error else None,
+        'max_error_to_bound': float((error / np.maximum(bound, MIN_NORMAL)).max()) if finite_error else None,
+    }
+
+
+def bf16_inputs(*arrays):
+    """BF16 copies (float32 then nearest-even BF16) of finite float arrays."""
+    return tuple(np.ascontiguousarray(np.asarray(a, dtype='float64').astype('float32').astype(BF16)) for a in arrays)
+
+
+def check_inputs(inputs, names):
+    arrays = [np.asarray(inputs[name], dtype='float64') for name in names]
+    finite(*arrays)
+    return arrays
+
+
+def unchanged(before, after, names):
+    return all(same_bits(after[name], before[name]) for name in names)
+
+
+# ---- prefill tasks: Q, O [S, HQ, D] and K, V [S, HKV, D] (NHD), query head h reads KV head
+# h // (HQ / HKV), row i attends max(0, i - W + 1) <= j <= i (W = S: plain causal attention).
+
+def prefill_reference(inputs, shape):
+    """{'O': float64 [S, HQ, D], 'bound': E} of a prefill shape (S, HQ, HKV, D, W)."""
+    S, HQ, HKV, D, W = shape
+    q, k, v = check_inputs(inputs, ('Q', 'K', 'V'))
+    rows = np.arange(S)
+    lo, hi = np.maximum(0, rows - W + 1), rows + 1
+    out = np.empty((S, HQ, D))
+    bound = np.empty((S, HQ, D))
+    for h in range(HQ):
+        g = h // (HQ // HKV)
+        out[:, h], bound[:, h] = attend(q[:, h], k[:, g], v[:, g], lo, hi, D ** -0.5)
+    return {'O': out, 'bound': bound}
+
+
+def ramp_scores(shape, period, oldest):
+    """Q and K with exact BF16 scores s(i, j) = -/+ slope (j mod period), slope = 64 sqrt(D) / 128
+    (5.66 at D = 128, 8 at D = 256): inside one period the oldest (oldest=True) or the newest
+    attended key holds over 99.6% of the weight. j mod period = 32 hi + lo is split over two
+    dimensions so every value is an exact BF16 integer (period <= 8192); other dimensions are 0."""
+    S, HQ, HKV, D, W = shape
+    j = np.arange(S) % period
+    sign = 1.0 if oldest else -1.0
+    q = np.zeros((S, HQ, D))
+    k = np.zeros((S, HKV, D))
+    beta = 64.0 * D / 128
+    q[:, :, 0], q[:, :, 1] = -sign * 32 * beta, -sign * beta
+    k[:, :, 0], k[:, :, 1] = (j // 32)[:, None], (j % 32)[:, None]
+    return q, k
+
+
+def prefill_cases(seed, shape, period):
+    """(name, {Q, K, V}) of a prefill task in a fixed order; random values come from `seed`."""
+    S, HQ, HKV, D, W = shape
+    rng = np.random.default_rng(seed)
+    normal = lambda *dims: rng.normal(size=dims)
+    case = lambda q, k, v: dict(zip(('Q', 'K', 'V'), bf16_inputs(q, k, v)))
+    yield 'random', case(normal(S, HQ, D), normal(S, HKV, D), normal(S, HKV, D))
+    # Peaked softmax and large score magnitudes (score deviations 16 and 64 at D = 128).
+    yield 'random_peaked', case(normal(S, HQ, D) * 4, normal(S, HKV, D) * 4, normal(S, HKV, D))
+    yield 'random_large', case(normal(S, HQ, D) * 8, normal(S, HKV, D) * 8, normal(S, HKV, D) * 8)
+    # The oldest attended key dominates and an earlier key would dominate even more: a window that
+    # starts one position off fails.
+    yield 'oldest_key_dominates', case(*ramp_scores(shape, period, True), normal(S, HKV, D))
+    # The current key dominates (the causal diagonal): a kernel that lets row i see i + 1 fails.
+    yield 'newest_key_dominates', case(*ramp_scores(shape, period, False), normal(S, HKV, D))
+    # Equal scores: O is the mean of V over the attended keys; V holds its position and KV head.
+    position = np.broadcast_to((np.arange(S, dtype='float64') % 1024)[:, None, None] / 64, (S, HKV, D))
+    head = np.arange(HKV)[None, :, None] * (64.0 / HKV) + np.arange(D)[None, None, :] * (8.0 / D)
+    yield 'uniform_window_mean', case(np.zeros((S, HQ, D)), np.zeros((S, HKV, D)), position + head)
+    # Each KV head and each query head its own scale: the head mapping and the per-head softmax.
+    q_scales = np.logspace(-2, 1, HQ)[rng.permutation(HQ)][None, :, None]
+    kv_scales = np.logspace(np.log10(0.25), np.log10(3.0), HKV)[None, :, None]
+    yield 'head_scales', case(normal(S, HQ, D) * q_scales, normal(S, HKV, D) * kv_scales,
+                              normal(S, HKV, D) * kv_scales * 4)
+    # Every score near -16 sqrt(D): a running maximum that starts at 0 instead of -inf underflows.
+    yield 'negative_scores', case(4 + normal(S, HQ, D) / 2, -4 - normal(S, HKV, D) / 2, normal(S, HKV, D))
+
+
+def prefill_assess(before, after, expected):
+    ok, report = output_check(after['O'], expected['O'], expected['bound'])
+    inputs_unchanged = unchanged(before, after, ('Q', 'K', 'V'))
+    return {'ok': bool(ok.all() and inputs_unchanged), 'failed_elements': int((~ok).sum()),
+            'finite_complete': bool(np.isfinite(np.asarray(after['O'], dtype='float64')).all()),
+            'inputs_unchanged': inputs_unchanged, **report}
+
+
+def prefill_torch(Q, K, V, shape, rows_per_block=1024):
+    """Torch float32 masked attention over blocks of query rows, BF16 output (the timing baseline
+    and the cross-check)."""
+    import torch
+    S, HQ, HKV, D, W = shape
+    q = Q.float().permute(1, 0, 2)  # [HQ, S, D]
+    k = K.float().permute(1, 0, 2).repeat_interleave(HQ // HKV, dim=0)
+    v = V.float().permute(1, 0, 2).repeat_interleave(HQ // HKV, dim=0)
+    out = torch.empty((HQ, S, D), dtype=torch.float32, device=Q.device)
+    for start in range(0, S, rows_per_block):
+        stop = min(S, start + rows_per_block)
+        first = max(0, start - W + 1)
+        rows = torch.arange(start, stop, device=Q.device)[:, None]
+        cols = torch.arange(first, stop, device=Q.device)[None, :]
+        allowed = (cols <= rows) & (cols > rows - W)
+        scores = (q[:, start:stop] @ k[:, first:stop].transpose(1, 2)) * D ** -0.5
+        weights = torch.softmax(scores.masked_fill(~allowed, float('-inf')), dim=-1)
+        out[:, start:stop] = weights @ v[:, first:stop]
+    return {'O': out.permute(1, 0, 2).contiguous().to(torch.bfloat16)}

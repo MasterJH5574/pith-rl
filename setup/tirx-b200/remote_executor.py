@@ -20,10 +20,13 @@ LOADED = _time.monotonic()
 # files. This file is uploaded with every request and imports nothing of ours, so the lists are
 # spelled out; test_registry_sandbox.py requires them to match the registry.
 REGISTRY_ENTRIES = {'silu_and_mul_worker.py', 'add_rmsnorm_worker.py', 'mxfp8_quantize_worker.py',
-                    'nvfp4_quantize_worker.py', 'gdn_decode_worker.py', 'grouped_fp8_gemm_worker.py'}
+                    'nvfp4_quantize_worker.py', 'gdn_decode_worker.py', 'grouped_fp8_gemm_worker.py',
+                    'gqa_window_attention_worker.py', 'gqa_causal_prefill_worker.py',
+                    'gqa_prefill_d256_worker.py', 'paged_gqa_decode_worker.py'}
 REGISTRY_FILES = {'task_worker.py', 'oracle_common.py', 'quant_formats.py', 'silu_mul_reference.py',
                   'add_rmsnorm_reference.py', 'mxfp8_reference.py', 'nvfp4_reference.py', 'gdn_decode_reference.py',
-                  'grouped_fp8_gemm_reference.py'}
+                  'grouped_fp8_gemm_reference.py', 'attention_oracle.py', 'gqa_window_attention_reference.py',
+                  'gqa_causal_prefill_reference.py', 'gqa_prefill_d256_reference.py', 'paged_gqa_decode_reference.py'}
 ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'attention_worker.py'} | REGISTRY_ENTRIES
 # Runs an entry's measure step in the split measure; never an entry itself.
 LAUNCHER = 'measure_launcher.py'

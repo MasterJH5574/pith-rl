@@ -38,5 +38,25 @@
     "sha256": "b48aa904dccd04fb75d7362505547bb03165596f30f7a1cbeb3c5a8ca44d7113",
     "source": "tirx_kernels 0.1.3 ported/deepgemm/m_grouped_fp8_gemm_contiguous.py and _sm100_fp8_fp4_gemm_1d1d/kernel.py (TMA, UTCCP scale copies, tcgen05.mma kind::mxf8f6f4.block_scale, tcgen05.ld epilogue), adapted to the task contract: one CTA per 128x128 tile without swap-AB, multicast or persistence, float32 power-of-two scales staged as UE8M0 words",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "gqa_window_attention": {
+    "sha256": "1e7f3cf813e1e7be4e30ba08d169cb60ab1778f558818896dc38854132cb9ba4",
+    "source": "written for the task (no tirx_kernels source for this row) after the instruction sequence of tirx_kernels 0.1.3 ported/flashattention/flash_attention4.py: 3-D 128B-swizzled TMA maps of Q/K/V, tcgen05.mma kind::f16 S = Q K^T into tensor memory, one softmax thread per TMEM lane (tcgen05.ld 32x32b, ex2.approx), BF16 P stored to TMEM and used as the ts-form A operand of O += P V (V MN-major), O corrected in TMEM; simplified: one CTA per (128 rows, query head), QK^T of a tile waits for the previous P, three key tiles per query tile for the 256 window",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "gqa_causal_prefill": {
+    "sha256": "8a15b7e2e45700c9ece241c7894b0e44c5a1a18b429624fafabf380d79cadd0f",
+    "source": "written for the task (no tirx_kernels source for this row) after the instruction sequence of tirx_kernels 0.1.3 ported/flashattention/flash_attention4.py, as gqa_window_attention's control: 3-D 128B-swizzled TMA maps of Q/K/V, tcgen05.mma kind::f16 S = Q K^T into tensor memory, one softmax thread per TMEM lane (tcgen05.ld 32x32b, ex2.approx), BF16 P stored to TMEM and used as the ts-form A operand of O += P V (V MN-major), O corrected in TMEM; simplified: one CTA per (128 rows, query head), QK^T of a tile waits for the previous P, key tiles 0..t of query tile t for the causal mask",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "gqa_prefill_d256": {
+    "sha256": "1dd95594a1cf5edc97f0700b9453de1a92819a4d6b146add1b3bb175dea6906d",
+    "source": "written for the task (no tirx_kernels source for this row) after the instruction sequence of tirx_kernels 0.1.3 ported/flashattention/flash_attention4.py, as gqa_window_attention's control: 3-D 128B-swizzled TMA maps of Q/K/V, tcgen05.mma kind::f16 S = Q K^T into tensor memory, one softmax thread per TMEM lane (tcgen05.ld 32x32b, ex2.approx), BF16 P stored to TMEM and used as the ts-form A operand of O += P V (V MN-major), O corrected in TMEM; simplified: one CTA per (128 rows, query head), QK^T of a tile waits for the previous P, key tiles 0..t of query tile t for the causal mask; head dimension 256 (four 64-element TMA pieces, PV N = 256, one K/V stage)",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "paged_gqa_decode": {
+    "sha256": "ace685a9c627b9e88698fb274fe0eab161a9982aa93c5d68f953f5dca36bd10a",
+    "source": "written for the task in TIRx-lite (no tirx_kernels source for this row; FlashInfer's batch decode with a paged KV cache, include/flashinfer/attention/decode.cuh, defines the math, not the code): one CTA per (sequence, KV head) for its four query heads, 16 warps over the positions of each page read through PAGE_TABLE, 8 dims per lane, butterfly-shuffle scores and an FP32 online softmax, partial states merged through shared memory; no split over the KV length, no tensor cores",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   }
 }
