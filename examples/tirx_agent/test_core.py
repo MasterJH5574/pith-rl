@@ -1412,6 +1412,32 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         self.assert_exact(result)
 
 
+class CompactionTriggerTests(unittest.TestCase):
+    def test_trigger_leaves_room_for_a_whole_turn(self):
+        # min(0.8 x context, context - turn cap): a 6144-token cap keeps the 0.8 trigger of every
+        # existing config; a 12288-token cap compacts at 20480 so a turn still fits in 32768.
+        self.assertEqual(Checkpoint(turn_tokens=6144).trigger(32768), .8 * 32768)
+        self.assertEqual(Checkpoint(turn_tokens=12288).trigger(32768), 20480)
+        self.assertEqual(Checkpoint().trigger(32768), .8 * 32768)
+        with self.assertRaises(ValueError):
+            Checkpoint(turn_tokens=0)
+
+    def test_window_above_the_derived_trigger_compacts(self):
+        async def infer(ids, budget):
+            raise AssertionError('reached the summary request')
+        checkpoint = Checkpoint(turn_tokens=12288)
+        checkpoint.exchanges = 3
+        sample = Sample()
+        sample.tokens = [1] * 21000
+        # Below 0.8 x 32768 but above 32768 - 12288: the exchange compacts (here, starts the summary).
+        with self.assertRaises(Exception):
+            asyncio.run(checkpoint.after_exchange(sample, 0, infer, Tokenizer(), [], {}, 32768, 98304))
+        quiet = Checkpoint(turn_tokens=6144)
+        quiet.exchanges = 3
+        asyncio.run(quiet.after_exchange(sample, 0, infer, Tokenizer(), [], {}, 32768, 98304))
+        self.assertEqual(quiet.attempts, 0)
+
+
 class CompactionPromptTests(unittest.TestCase):
     def test_config_selects_the_prompt(self):
         self.assertEqual(prompt_version({}), 'v2')

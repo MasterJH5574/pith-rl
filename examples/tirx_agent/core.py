@@ -766,7 +766,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         return sample
 
     if (compaction and compaction.available and continuation_observation is not None and not expired()
-            and (not compaction.attempted or len(sample.tokens) >= compaction.fraction * max_context)):
+            and (not compaction.attempted or len(sample.tokens) >= compaction.trigger(max_context))):
         # The archived first-correct sample stopped immediately after evaluate.
         # Its matching tool result/objective has just been appended above.
         # The optimization phase starts from a summary unless acquisition already compacted
