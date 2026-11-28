@@ -32,7 +32,7 @@ ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'gemm_2048_
            'gdn_decode_worker.py', 'grouped_fp8_gemm_worker.py', 'gqa_window_attention_worker.py',
            'gqa_causal_prefill_worker.py', 'gqa_prefill_d256_worker.py', 'paged_gqa_decode_worker.py',
            'gemm_mlp_worker.py', 'fp8_blockwise_gemm_worker.py', 'gemm_swiglu_worker.py', 'gemv_decode_worker.py',
-           'grouped_gemm_worker.py'}
+           'grouped_gemm_worker.py', 'gdn_verify_worker.py', 'gdn_prefill_worker.py'}
 # What the measure steps import, in their order; none of these initializes CUDA on import.
 PRELOAD = ('numpy', 'ml_dtypes', 'torch', 'tvm_ffi', 'tvm_tirx', 'tvm_tirx.tirx', 'tvm_tirx.codegen',
            'harness_benchmark_common', 'gpu_timing', 'factory_contract', 'attention_reference')

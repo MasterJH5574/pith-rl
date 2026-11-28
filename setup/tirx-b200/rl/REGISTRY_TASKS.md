@@ -1,4 +1,4 @@
-# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode, grouped FP8 GEMM, GQA attention)
+# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode/verify/prefill, grouped FP8 GEMM, GEMM family, GQA attention)
 
 A registry task (`setup/tirx-b200/tasks/<task>.json`, status `cpu_only`) has its prompt, CPU
 oracle, judge worker and guide in this checkout. A run refuses it until the steps below are done
@@ -64,6 +64,46 @@ warm gate medians (3999117.1222 and .1224 on fs-mbz-gpu-225) are 120.9, 90.3, 14
 every budget is 600 s. They were measured with a hand-built executor over the v9 image (the controls
 of the two prefill rows differ from the measured bytes only in their docstrings), so measure them
 again on v10 before step 5.
+
+GDN multi-token verify (`gdn_verify`, `gdn_verify_fp32_b200_16_4_16_128_v1`, November 27, `cpu_only`):
+16 sequences x T = 4 tokens x 16 heads, q/k/v dimension 128. BF16 inputs [16,4,16,...] and a read-only
+FP32 initial state S0 [16,16,128,128]. The intermediate state after each token, with its output in a
+spare column, goes to S [16,4,16,128,132]; S0 is not written, as in FlashInfer's verify mode with the
+state update disabled. The task-set row says "as gdn_decode" (32 sequences). At 32, the CPU checkers
+need 16.4-17.8 GiB, above the agent's 16 GiB sandbox, so the row uses 16 sequences. The control
+needs 8.3-8.9 GiB there, and a 2048-CTA variant 9.9-11.1 GiB; the estimated optimum is ~11 us (87 MB).
+Tolerance: gdn_decode's 2^-14 x forward bound, carried through the tokens (the previous token's
+error is decayed and propagated; a flushable decay's absolute allowance is carried separately).
+Against it, over seeds 0-2 and every case:
+- Torch float32 reaches 1.8e-7.
+- Butterfly, 16-lane and sequential reductions reach 5.5e-7.
+- With every exp/log/rsqrt/reciprocal perturbed by 2^-21, they reach 1.2e-6, a margin of at least 49x.
+The control, a port of tirx_kernels' FlashInfer FP32 MTP warp kernel at tile_v 32, uses 0.8% of the
+allowed state error under NumSim. Its warm gate is 84.2 / 92.8 / 86.9 s (3999117.1284, hand-built
+executor over the v5 image f88de8880414 on fs-mbz-gpu-225, since no v10 image is staged), so the
+budget is 600 s. The judge's oracle work is ~6 s per request. Step 5 remains: re-measure the gate on
+v10 and promote.
+
+GDN chunked prefill (`gdn_prefill`, `gdn_prefill_fp32_b200_3_4096_16_128_v1`, November 27, `cpu_only`):
+The math is the tirx-harness evolve GDN prefill task's (FlashInfer chunk_gated_delta_rule without
+q/k normalization), at 3 sequences of 1000, 2048 and 1048 tokens (TT = 4096), 16 heads, d 128.
+Inputs are BF16 q/k/v/a/b, FP32 A_log/dt_bias, int32 CU_SEQLENS and FP32 S0 [3,16,128,128]. OUT is
+one byte buffer: BF16 outputs [4096,16,128], then FP32 final states.
+
+Tolerance: 2^-6 x a forward bound on row 2-norms that relies on the contraction of each token's map
+for beta |k|^2 <= 2 (every case keeps it), + half a BF16 ULP on outputs. Measured against it:
+- Implementations with BF16 matmul operands and FP32 accumulation (the ports' precision) use at most
+  13.7% of it.
+- float32 chunked and sequential implementations use 0.2%.
+- Wrong kernels (no reset, no initial state, output before update, misplaced decay, l2-normalized
+  q/k, skipped token, state dropped between chunks) exceed it 10x to 10^6x.
+
+The control is a single-kernel mma.sync version of the ports' chunked algorithm: the ports'
+host-prologue/TensorMap/workspace pipelines do not fit the one-writable-buffer contract or the 100 KB
+source limit. It is clean, uses 11% of the tolerance under NumSim, and needs at most 2.4 GiB in the
+checkers. Its warm gate is 116.3 / 114.0 / 115.2 s (3999117.1298, same hand-built executor), so the
+budget is 600 s. The judge's oracle work is ~15 s CPU per request at 2 BLAS threads (21.6 s with
+Torch on the CPU standing in for the GPU). Step 5 remains.
 
 ## 1. Task specifications and promotion (CPU)
 

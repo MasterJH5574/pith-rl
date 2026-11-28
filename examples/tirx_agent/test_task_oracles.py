@@ -801,6 +801,261 @@ class GdnDecodeTests(OracleContract, unittest.TestCase):
         self.assert_rejected(mutate(o, last_state_row_missing))
 
 
+class GdnVerifyTests(OracleContract, unittest.TestCase):
+    TASK = 'gdn_verify'
+
+    def kernel(self, rng=None, *, l2norm=True, eps_inside=True, decay=True, beta=True, chained=True,
+               token_order=None, output_from_updated=True, token_head_swapped=False, last_state_everywhere=False,
+               round_state=False, round_output=False, approx=0.0, ftz_decay=False, softplus='exact'):
+        """A float32 stand-in kernel; the keywords select one deviation from the task's update."""
+        o = self.oracle
+        f32 = np.float32
+
+        def perturb(x):
+            if not approx:
+                return np.asarray(x, dtype=f32)
+            return (x * (1 + approx * rng.choice([-1.0, 1.0], size=np.shape(x)))).astype(f32)
+
+        def normalize(x, factor):
+            square = np.sum(x * x, axis=-1, keepdims=True, dtype=f32)
+            if not l2norm:
+                return x * f32(factor)
+            root = 1 / np.sqrt(square + f32(o.EPS)) if eps_inside else 1 / (np.sqrt(square) + f32(o.EPS))
+            return x * (perturb(root) * f32(factor))
+
+        def run(state):
+            q = normalize(state['Q'].astype(f32), o.SCALE)
+            k = normalize(state['K'].astype(f32), 1.0)
+            v = state['V'].astype(f32)
+            x = state['A'].astype(f32) + state['DT_BIAS']
+            if softplus == 'exact':
+                sp = np.where(x > 20, x, np.log1p(np.exp(np.minimum(x, 20))))
+            else:
+                sp = np.logaddexp(f32(0), x)
+            g = perturb(np.exp((-perturb(np.exp(state['A_LOG'])) * sp).astype(f32))) if decay else np.ones_like(x)
+            if ftz_decay:
+                g = np.where(g < 2.0**-126, 0, g).astype(f32)
+            gate = perturb(1 / (1 + np.exp(-state['B'].astype(f32)))) if beta else np.ones_like(x)
+            s = state['S'].copy()
+            initial = state['S0'].astype(f32)
+            h = initial
+            for t in (token_order or range(o.T)):
+                start = h if chained else initial
+                decayed = (start * g[:, t, :, None, None]).astype(f32)
+                u = np.einsum('nhvk,nhk->nhv', decayed, k[:, t])
+                h = decayed + (gate[:, t, :, None] * (v[:, t] - u))[..., None] * k[:, t, :, None, :]
+                out = np.einsum('nhvk,nhk->nhv', h if output_from_updated else decayed, q[:, t])
+                if round_state:
+                    h = h.astype(BF16).astype(f32)
+                if round_output:
+                    out = out.astype(BF16).astype(f32)
+                if token_head_swapped:
+                    view = s.reshape(o.N, o.H, o.T, o.D, o.ROW)
+                    view[:, :, t, :, :o.D], view[:, :, t, :, o.OUT] = h, out
+                else:
+                    s[:, t, ..., :o.D], s[:, t, ..., o.OUT] = h, out
+            if last_state_everywhere:
+                for t in range(o.T):
+                    s[:, t, ..., :o.D] = h
+            return {**state, 'S': s}
+        return run
+
+    def test_reference_semantics_on_known_cases(self):
+        o = self.oracle
+        cases = dict(o.cases(0))
+        # g = 1, beta = 1, one key over the tokens: each intermediate state maps k to that token's v.
+        full = cases['repeated_key_full_write']
+        expected = o.reference(full)
+        k = full['K'].astype('float64')
+        k = k / np.sqrt(np.sum(k * k, axis=-1, keepdims=True) + o.EPS)
+        recalled = np.einsum('nthvk,nthk->nthv', expected['state'], k)
+        self.assertTrue(np.allclose(recalled, full['V'].astype('float64'), rtol=1e-5, atol=1e-5))
+        # The tokens chain: token 1 of a one-token update from token 0's state equals token 1 here.
+        rand = cases['random']
+        expected = o.reference(rand)
+        shifted = {**rand, 'S0': expected['state'][:, 0].astype('float32')}
+        for name in ('Q', 'K', 'V', 'A', 'B'):
+            shifted[name] = np.ascontiguousarray(np.roll(rand[name], -1, axis=1))
+        again = o.reference(shifted)
+        self.assertTrue(np.allclose(again['state'][:, 0], expected['state'][:, 1], rtol=1e-6, atol=1e-6))
+        # beta = 0 (B = -40) keeps only the decayed state of the token before.
+        beta = cases['beta_extremes']
+        expected = o.reference(beta)
+        closed = beta['B'].astype('float64') == -40
+        self.assertTrue(closed[:, 1:].any())
+        n, t, h = np.nonzero(closed[:, 1:])
+        previous, current = expected['state'][n, t, h], expected['state'][n, t + 1, h]
+        ratio = current / np.where(previous == 0, 1, previous)
+        self.assertTrue(np.allclose(ratio, ratio[:, :1, :1], rtol=1e-9))
+        # Decay spans 1 to 0 and softplus is taken on both sides of 20.
+        extremes = cases['decay_extremes']
+        x = extremes['A'].astype('float64') + extremes['DT_BIAS']
+        self.assertTrue((x < -20).any() and (x > 20).any())
+        _, _, _, _, exponent, _ = o._terms(extremes)
+        self.assertGreater(exponent.max(), -1e-6)
+        self.assertLess(exponent.min(), -200)
+        # The outputs start as NaN and the padding holds NaN and infinity.
+        for inputs in cases.values():
+            s = inputs['S']
+            self.assertTrue(np.isnan(s[..., :o.OUT + 1]).all())
+            self.assertTrue(np.isinf(s[..., o.OUT + 1]).all() and np.isnan(s[..., o.OUT + 2]).all())
+
+    def test_float32_and_approximate_kernels_are_accepted(self):
+        rng = np.random.default_rng(0)
+        for name, run in (('float32', self.kernel()),
+                          ('approximate_2^-20', self.kernel(rng, approx=2.0**-20)),
+                          ('ftz_decay', self.kernel(ftz_decay=True)),
+                          ('threshold_free_softplus', self.kernel(softplus='no_threshold'))):
+            with self.subTest(kernel=name):
+                reports, failure, _ = self.kernel_result(run)
+                self.assertIsNone(failure)
+                self.assertEqual(len(reports), len(self.task.oracle['cases']))
+
+    def test_wrong_kernels_are_rejected(self):
+        wrong = {
+            'no_l2norm': dict(l2norm=False), 'no_decay': dict(decay=False), 'no_beta': dict(beta=False),
+            'tokens_from_the_initial_state': dict(chained=False), 'reversed_tokens': dict(token_order=(3, 2, 1, 0)),
+            'output_from_decayed_state': dict(output_from_updated=False),
+            'head_major_outputs': dict(token_head_swapped=True), 'final_state_in_every_slot': dict(last_state_everywhere=True),
+            'bf16_state': dict(round_state=True), 'bf16_output': dict(round_output=True),
+        }
+        for name, options in wrong.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(self.kernel(**options))
+        # eps matters only where sum(k*k) is near it: the small_qk case alone catches it.
+        self.assert_rejected(self.kernel(eps_inside=False), cases=['small_qk'])
+
+    def test_untouched_memory_must_be_preserved(self):
+        o = self.oracle
+
+        def padding_zeroed(before, after):
+            after['S'] = after['S'].copy()
+            after['S'][..., o.OUT + 1:] = 0
+            return after
+
+        def last_token_output_missing(before, after):
+            after['S'] = after['S'].copy()
+            after['S'][-1, -1, -1, -1, o.OUT] = before['S'][-1, -1, -1, -1, o.OUT]
+            return after
+
+        def first_token_state_row_missing(before, after):
+            after['S'] = after['S'].copy()
+            after['S'][0, 0, 0, 0, :o.D] = before['S'][0, 0, 0, 0, :o.D]
+            return after
+
+        def initial_state_committed(before, after):
+            after['S0'] = after['S'][:, -1, ..., :o.D].copy()
+            return after
+
+        def input_written(before, after):
+            after['V'] = after['V'].copy()
+            after['V'][0, 0, 0, 0] = np.array(123.0, dtype=BF16)
+            return after
+        for name, change in (('padding_zeroed', padding_zeroed), ('last_token_output_missing', last_token_output_missing),
+                             ('first_token_state_row_missing', first_token_state_row_missing),
+                             ('initial_state_committed', initial_state_committed), ('input_written', input_written)):
+            with self.subTest(kernel=name):
+                self.assert_rejected(mutate(o, change), cases=self.task.oracle['cases'])
+
+
+def gdn_prefill_numpy(o, state, *, dtype='float32', reset=True, initial=True, u_from_decayed=True,
+                      output_after_update=True, decay_first=True, l2norm=False, skip_last=False, round_state=None):
+    """A token-by-token stand-in kernel for gdn_prefill; the keywords select one deviation."""
+    q, k, v = (state[n].astype(dtype) for n in ('Q', 'K', 'V'))
+    if l2norm:
+        q = q / np.sqrt(np.sum(q * q, -1, keepdims=True) + 1e-6)
+        k = k / np.sqrt(np.sum(k * k, -1, keepdims=True) + 1e-6)
+    x = state['A'].astype(dtype) + state['DT_BIAS']
+    softplus = np.where(x > 20, x, np.log1p(np.exp(np.minimum(x, 20))))
+    g = np.exp(-np.exp(state['A_LOG'].astype(dtype)) * softplus).astype(dtype)
+    beta = (1 / (1 + np.exp(-state['B'].astype(dtype)))).astype(dtype)
+    out = np.empty((o.TT, o.H, o.D), dtype)
+    final = np.empty((o.NS, o.H, o.D, o.D), dtype)
+    h = None
+    for n in range(o.NS):
+        if reset or h is None:
+            h = state['S0'][n].astype(dtype) if initial else np.zeros((o.H, o.D, o.D), dtype)
+        for t in range(o.CU[n], o.CU[n + 1]):
+            if skip_last and t == o.CU[n + 1] - 1:
+                out[t] = o.SCALE * np.einsum('hvk,hk->hv', h, q[t])
+                continue
+            decayed = g[t][:, None, None] * h if decay_first else h
+            u = np.einsum('hvk,hk->hv', decayed if u_from_decayed else h, k[t])
+            new = decayed + (beta[t][:, None] * (v[t] - u))[..., None] * k[t][:, None, :]
+            if not decay_first:
+                new = g[t][:, None, None] * new
+            out[t] = o.SCALE * np.einsum('hvk,hk->hv', new if output_after_update else decayed, q[t])
+            h = new.astype(dtype)
+        final[n] = h
+    if round_state is not None:
+        final = final.astype(round_state).astype(dtype)
+    return {**state, 'OUT': o.join(out.astype(BF16), final)}
+
+
+class GdnPrefillTests(OracleContract, unittest.TestCase):
+    TASK = 'gdn_prefill'
+
+    def test_chunked_reference_matches_the_recurrence(self):
+        o = self.oracle
+        for name, inputs in o.cases(0):
+            if name not in ('random', 'decay_extremes', 'repeated_keys'):
+                continue
+            expected = o.reference(inputs)
+            exact = gdn_prefill_numpy(o, inputs, dtype='float64')
+            q, k, v, log_g, beta, s0 = o._terms(inputs)
+            # float64 recurrence, compared before the BF16 output rounding.
+            worst = 0.0
+            for n in range(o.NS):
+                h = s0[n].copy()
+                for t in range(o.CU[n], o.CU[n + 1]):
+                    h = np.exp(log_g[t])[:, None, None] * h
+                    u = np.einsum('hvk,hk->hv', h, k[t])
+                    h = h + (beta[t][:, None] * (v[t] - u))[..., None] * k[t][:, None, :]
+                    o_t = o.SCALE * np.einsum('hvk,hk->hv', h, q[t])
+                    worst = max(worst, float(np.max(np.abs(o_t - expected['output'][t]) / (expected['output_bound'][t] + 1e-300))))
+                worst = max(worst, float(np.max(np.abs(h - expected['state'][n]) / expected['state_bound'][n])))
+            with self.subTest(case=name):
+                self.assertLess(worst, 1e-9)
+                self.assertTrue(o.assess(inputs | o.initial_outputs(inputs, expected), exact, expected)['ok'])
+
+    def test_float32_and_bf16_state_kernels_are_accepted(self):
+        for name, run in (('float32_recurrence', lambda s: gdn_prefill_numpy(self.oracle, s)),
+                          ('bf16_final_state', lambda s: gdn_prefill_numpy(self.oracle, s, round_state=BF16))):
+            with self.subTest(kernel=name):
+                reports, failure, _ = self.kernel_result(run)
+                self.assertIsNone(failure)
+
+    def test_wrong_kernels_are_rejected(self):
+        wrong = {'state_carried_across_sequences': dict(reset=False), 'no_initial_state': dict(initial=False),
+                 'u_from_undecayed_state': dict(u_from_decayed=False), 'output_before_update': dict(output_after_update=False),
+                 'decay_after_update': dict(decay_first=False), 'l2_normalized_qk': dict(l2norm=True)}
+        for name, options in wrong.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(lambda s, options=options: gdn_prefill_numpy(self.oracle, s, **options))
+
+    def test_layout_and_contract_are_enforced(self):
+        o = self.oracle
+        name, inputs = o.numsim_case()
+        expected = o.reference(inputs)
+        before = worker.initial_state(o, inputs, expected)
+        good = gdn_prefill_numpy(o, before)
+        self.assertTrue(o.assess(before, good, expected)['ok'])
+        out, final = (np.array(x) for x in o.split(good['OUT']))
+        swapped = {**good, 'OUT': o.join(out, np.swapaxes(final, -1, -2))}
+        self.assertFalse(o.assess(before, swapped, expected)['ok'])
+        moved = {**good, 'OUT': o.join(np.roll(out, 1, axis=0), final)}
+        self.assertFalse(o.assess(before, moved, expected)['ok'])
+        written = {**good, 'S0': good['S0'].copy()}
+        written['S0'][0, 0, 0, 0] += 1
+        self.assertFalse(o.assess(before, written, expected)['ok'])
+        for bad in (np.array([0, 1024, 3072, 4096], dtype='int32'), np.array([0, 1000, 3048, 4096], dtype='int64')):
+            with self.subTest(cu=bad), self.assertRaises(ValueError):
+                o.reference({**inputs, 'CU_SEQLENS': bad})
+        steep = {**inputs, 'K': (inputs['K'].astype('float32') * 3).astype(BF16), 'B': np.full_like(inputs['B'], 40)}
+        with self.assertRaisesRegex(ValueError, 'beta'):
+            o.reference(steep)
+
+
 def grouped_gemm_numpy(o, state, *, groups='per_block', flush_fp8_subnormals=False, sfa_first_k_block=False,
                        sfb_first_n_block=False, drop_last_k_block=False, bf16_partials=False,
                        truncate_output=False, skip_padding=False, k_block_partials=True):
