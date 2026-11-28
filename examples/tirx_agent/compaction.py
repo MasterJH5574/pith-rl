@@ -50,8 +50,9 @@ class Checkpoint:
     request.
     """
     def __init__(self, trigger_fraction=.8, *, max_compactions=2, summary_tokens=2048, tail_tokens=1536,
-                 prompt='v2', edit_tool=False, report_windows=False):
+                 prompt='v2', edit_tool=False, report_windows=False, turn_tokens=None):
         if not 0 < trigger_fraction < 1: raise ValueError('Invalid compaction trigger')
+        if turn_tokens is not None and turn_tokens < 1: raise ValueError('Invalid turn token limit')
         if max_compactions < 1 or summary_tokens < 1 or tail_tokens < 0:
             raise ValueError('Invalid compaction limits')
         if prompt not in VERSIONS:
@@ -60,6 +61,7 @@ class Checkpoint:
         self.edit_tool = edit_tool
         self.report_windows = report_windows
         self.fraction = trigger_fraction
+        self.turn_tokens = turn_tokens
         self.max_compactions = max_compactions
         self.summary_tokens = summary_tokens
         self.tail_tokens = tail_tokens
@@ -68,6 +70,14 @@ class Checkpoint:
         self.exchanges = 0
         self.verified = None
         self.prior_generated = self.prior_observations = 0
+
+    def trigger(self, context_limit):
+        """The window length from which an exchange compacts: trigger_fraction of the context, and
+        early enough that a whole turn of turn_tokens (the per-turn generation cap) still fits in
+        the context after a window just below it."""
+        if self.turn_tokens is None:
+            return self.fraction * context_limit
+        return min(self.fraction * context_limit, context_limit - self.turn_tokens)
 
     @property
     def attempted(self):
@@ -114,7 +124,7 @@ class Checkpoint:
         if verified:
             self.verified=verified
         self.tail = (self.tail + [sample.tokens[start:]])[-4:]
-        if not self.available or budget < 2 or (not force and (self.exchanges<=2 or len(sample.tokens)<self.fraction*context_limit)):
+        if not self.available or budget < 2 or (not force and (self.exchanges<=2 or len(sample.tokens)<self.trigger(context_limit))):
             return
         def render(msgs, generation, **overrides):
             return list(tokenizer.apply_chat_template(msgs, tokenize=True, return_dict=False,

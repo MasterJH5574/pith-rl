@@ -295,7 +295,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
     summary_prompt = prompt_version(config)
     checkpoint = (Checkpoint(prompt=summary_prompt, edit_tool=edit_tool,
                              max_compactions=config.get('max_compactions', 2),
-                             report_windows=config.get('report_windows', False))
+                             report_windows=config.get('report_windows', False),
+                             turn_tokens=config['turn_generation_tokens'])
                   if config['compaction'] else None)
     # "evaluate_messages": "v10" names the operation a CPU checker could not analyze and its line in
     # evaluate results (core.tool_result); absent or "v9" keeps the v9 wording.
