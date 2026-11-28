@@ -1,0 +1,19 @@
+Implement a BF16 GEMM with a fused SwiGLU epilogue on B200 (sm_100a), with M=4096,
+N=1024, K=2048. Inputs (contiguous, row-major): X bfloat16 [4096,2048] (M,K); W
+bfloat16 [2048,2048] (2N,K), K contiguous, whose rows 0..1023 are the gate weights and
+rows 1024..2047 the up weights. Write bfloat16 Y [4096,1024] (M,N):
+  g = sum_k X[m,k]*W[n,k],  u = sum_k X[m,k]*W[1024+n,k]   (FP32 accumulation, any order)
+  Y[m,n] = bf16( silu(g) * u ),  silu(g) = g / (1 + exp(-g)),  evaluated in FP32
+The independent evaluator compares Y with a float64 reference, allowing
+0.5 BF16 ULP(|ref|+E) + E with
+  E = 1.1 Eg (|u|+Eu) + (|silu(g)|+1.1 Eg) Eu + 2^-20 (1+|g|) |silu(g) u| + 2^-126 (1+|g u|),
+Eg, Eu = 2 gamma_K sum_k|products| of g and u (gamma_K = K eps/(1-K eps), eps = 2^-24,
+K = 2048): FP32 accumulation and an FP32 epilogue with approximate exp and
+reciprocal pass. Preserve the inputs and write every element of Y.
+Choose instructions freely.
+
+Write /workspace/kernel.py exporting gemm_swiglu(X,W,Y) in one of the accepted forms described in
+/opt/tirx-docs/GEMM_SWIGLU.md. That guide also describes the knowledge base and the checking
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+
+Budget: {max_turns} turns, {max_context} context tokens.

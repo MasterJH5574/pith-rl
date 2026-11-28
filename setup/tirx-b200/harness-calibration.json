@@ -257,6 +257,36 @@
       "worker": "paged_gqa_decode_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
+    },
+    "gemm_bf16_b200_open_nt_2048_stable_harness_v11": {
+      "worker": "gemm_2048_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): the eval-set GEMM 2048 shape; calibrate with calibrate_registry_task.sh gemm --shape 2048 (control rl/controls/gemm_2048.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
+    },
+    "gemm_mlp_bf16_b200_256_8192_4096_v1": {
+      "worker": "gemm_mlp_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
+    },
+    "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v1": {
+      "worker": "fp8_blockwise_gemm_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
+    },
+    "gemm_swiglu_bf16_b200_4096_1024_2048_v1": {
+      "worker": "gemm_swiglu_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
+    },
+    "gemv_decode_bf16_b200_16_16384_4096_v1": {
+      "worker": "gemv_decode_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
+    },
+    "grouped_gemm_bf16_b200_4_4096_2048_2048_v1": {
+      "worker": "grouped_gemm_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
     }
   }
 }
