@@ -61,6 +61,7 @@ def main():
     name = layer_name(image_sha256, worker.cpu_identity())
     final, partial = output / name, output / f'{name}.partial-{socket.gethostname()}-{os.getpid()}'
     try:
+        partial.mkdir()
         exported = worker.export_build_cache(build, partial / 'cache')
         record = {'format': 1, 'image_sha256': image_sha256, 'cpu': worker.cpu_identity(),
                   'cpu_model': worker.cpu_model(), 'cache': 'cache', **exported, **run,
