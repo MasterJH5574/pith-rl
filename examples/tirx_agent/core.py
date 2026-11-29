@@ -134,6 +134,13 @@ KERNEL_PROBE_INCOMPLETE = 'kernel.py changed: the source_contract and trace stag
 # (explain_syntax: up to 160 characters of the line plus about 340 of rule), so it is never cut.
 KERNEL_PROBE_ERROR_CHARS = 600
 
+# "thinking_budget" (generate.py; off by default) caps the reasoning of a turn: a turn whose thinking
+# has not closed after thinking_budget sampled tokens gets THINK_CLOSE appended by the controller
+# (not sampled: loss mask 0 and no rollout log-probs, as an observation's tokens), and the same
+# assistant turn continues for its action, up to max_turn_tokens sampled tokens in all. Matches the
+# boundary the model samples itself ('...\n</think>\n\n'), as summary_thinking's close does.
+THINK_CLOSE = '\n</think>\n\n'
+
 
 def kernel_probe_result(result):
     """(the line appended to the observation, the parsed probe result or None) for the sandbox result
@@ -559,7 +566,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       max_turn_tokens=None, turn_closer='', max_output_lines=None, deadline=None,
                       edit_tool=False, drop_cut_turns=False, cut_turn_keep_tokens=256,
                       evaluate_messages='v9', episode_messages='v10', kernel_probe=False,
-                      cut_turn_note=False, warning_forecast=False):
+                      cut_turn_note=False, warning_forecast=False, thinking_budget=None,
+                      think_close=THINK_CLOSE):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -596,6 +604,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     words and times the low-budget warning by the budget that will end the episode (FORECAST_*).
     With compaction.tail_bound, an observation that does not fit the window is shortened to fit, and
     the compaction that follows at once keeps the full one in the resumed tail.
+    thinking_budget (requires enable_thinking, below max_turn_tokens) closes a turn's thinking that
+    is still open after that many sampled tokens with think_close, inserted as untrained tokens, and
+    continues the same turn for its action; the event records the inserted count
+    (thinking_closed_by_controller).
     """
     prompt = sample.prompt if isinstance(sample.prompt, str) else json.dumps(sample.prompt)
     instructions = INSTRUCTIONS if instruction_text is None else instruction_text
@@ -636,6 +648,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         raise ValueError('Generated-token budget must be positive')
     if max_turn_tokens is not None and max_turn_tokens < 1:
         raise ValueError('Per-turn token cap must be positive')
+    if thinking_budget is not None:
+        if not enable_thinking or thinking_budget < 1 or (max_turn_tokens is not None
+                                                          and thinking_budget >= max_turn_tokens):
+            raise ValueError('thinking_budget needs thinking on and a positive value below the per-turn cap')
+        close_ids = tokenizer.encode(think_close, add_special_tokens=False)
     if continuation_observation is None:
         sample.tokens = list(rendered)
         sample.response = ""
@@ -814,7 +831,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         starts = []
         for e in events:
             generated = e['costs']['generated_tokens']
-            starts.append(context_prefix + e['response_end'] - (generated-previous))
+            starts.append(context_prefix + e['response_end'] - (generated-previous)
+                          - e.get('thinking_closed_by_controller', 0))
             previous = generated
         if not starts or events[-1].get('action',{}).get('name') not in ('evaluate','submit'):
             raise ValueError('Expected a complete acquisition/evaluation boundary')
@@ -834,9 +852,20 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         # Continue the exact token prefix without inserting a tool observation,
         # up to max_turn_tokens for the whole turn.
         turn_start = len(sample.tokens)
-        turn_ids = []
+        turn_ids = []       # the tokens sampled in this turn
+        turn_tokens = []    # the turn as the context holds it: sampled tokens and any inserted close
+        thinking = thinking_budget is not None
+        inserted = 0
         cut = False
         while True:
+            if thinking and len(turn_ids) >= thinking_budget:
+                # The thinking budget is spent with the thinking still open: close it (untrained, as
+                # an observation's tokens are) and let the same turn continue with its action.
+                thinking = False
+                if max_context - len(sample.tokens) > len(close_ids):
+                    sample.append_response_tokens(args, tokens=close_ids, trainable=False)
+                    turn_tokens.extend(close_ids)
+                    inserted = len(close_ids)
             budget = max_context - len(sample.tokens)
             if budget <= 0:
                 return await finalize("context_limit", sample.Status.TRUNCATED)
@@ -850,6 +879,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     cut = True
                     break
                 budget = min(budget, max_turn_tokens - len(turn_ids))
+            if thinking:
+                budget = min(budget, thinking_budget - len(turn_ids))
             output = await infer(list(sample.tokens), budget)
             meta = output["meta_info"]
             pairs = meta.get("output_token_logprobs")
@@ -860,6 +891,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 raise RuntimeError("Invalid inference token budget/log probabilities.")
             sample.append_response_tokens(args, tokens=ids, log_probs=logps, trainable=True, meta_info=meta)
             turn_ids.extend(ids)
+            turn_tokens.extend(ids)
+            if thinking and '</think>' in tokenizer.decode(turn_ids, skip_special_tokens=False):
+                thinking = False  # The model closed its thinking itself.
             reason = meta["finish_reason"]["type"]
             sample.metadata["tirx_generations"].append({"model_turn": turn + 1,
                 "finish_reason": reason, "chunk_tokens": len(ids), **costs()})
@@ -867,11 +901,13 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 return finish("inference_abort", sample.Status.ABORTED, None)
             if reason != "length":
                 break
-        ids = turn_ids
+        ids = turn_tokens
 
         # Parsing is text-only; training data always uses the original ids.
         text = tokenizer.decode(ids, skip_special_tokens=action_parser is None)
         event = {"assistant_text": text, "response_end": sample.response_length, "costs": costs()}
+        if inserted:
+            event['thinking_closed_by_controller'] = inserted
         sample.metadata["tirx_events"].append(event)
         if cut and drop_cut_turns and compaction is not None:
             # Close the context with the cut turn in it (trained as sampled), then continue from the
