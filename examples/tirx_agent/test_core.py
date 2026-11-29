@@ -7,7 +7,7 @@ import time
 import unittest
 from types import SimpleNamespace
 
-from .compaction import (EDIT_TOOL_NOTE, FACTS, NOTE_TRUNCATED, NOTICE, PROMPT, STATE_FIRST, REASONING_DROPPED, RETRY_SYSTEM, STATE_NOTICE,
+from .compaction import (EDIT_TOOL_NOTE, FACTS, LEDGER_HEADER, REWRITE, THINK_CLOSE, ledger_entries, tool_history, verify_tags, NOTE_TRUNCATED, NOTICE, PROMPT, STATE_FIRST, REASONING_DROPPED, RETRY_SYSTEM, STATE_NOTICE,
                          STATE_RESUME, STATE_TRUNCATED, TRUNCATED, VERSIONS, Checkpoint, bound_exchange,
                          fallback_note, prompt_version, state_block)
 from .core import (CUT_TURN_NOTE, FORECAST_CONTEXT, FORECAST_GENERATED, FORECAST_WRITE, LOW_CONTEXT,
@@ -1838,6 +1838,177 @@ class ControllerFixTests(unittest.IsolatedAsyncioTestCase):
         expected = {k: v for k, v in fixes.items() if k != 'summary_order'}
         expected.update(summary_template='facts', resume_wording='window')
         self.assertEqual(facts, expected)
+
+    # Round 3: no cut summaries, summary thinking, verified facts and the ledger.
+
+    async def test_shorten_rewrites_an_overlong_summary_instead_of_cutting_it(self):
+        long = '1. kernel.py\n- not written\n6. Next action\n- probe ' + 'plan ' * 400
+        notes = [(long, 'length'), ('1. kernel.py\n- not written\n6. Next action\n- write kernel.py', 'stop')]
+        checkpoint = Checkpoint(.5, max_compactions=1, summary_overflow='shorten', summary_tokens=600)
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'), lambda n: notes[n], checkpoint,
+                                    max_turns=6)
+        rewrite = self.summaries[1][0]
+        self.assertTrue(rewrite.startswith('<|im_start|>system\n' + self.SUMMARY))
+        self.assertIn('The checkpoint below exceeded its length limit. Rewrite it in at most ', rewrite)
+        self.assertIn('Checkpoint:\n1. kernel.py\n- not written\n6. Next action\n- probe plan plan', rewrite)
+        self.assertNotIn('step 0', rewrite)  # the rewrite sees the note, not the dialogue
+        kinds = [(s['kind'], s.get('landed')) for s in result.metadata['tirx_closed_segments']]
+        self.assertEqual(kinds, [('execution', None), ('summary', False), ('summary', True)])
+        text = self.tokenizer.decode(result.tokens)
+        self.assertIn('- write kernel.py\nVerified incumbent', text)
+        self.assertNotIn(TRUNCATED, text)
+        self.assertNotIn('plan plan', text)
+
+    async def test_shorten_falls_back_when_the_rewrite_overflows_too(self):
+        long = '1. kernel.py\n- not written\n' + 'plan ' * 400
+        checkpoint = Checkpoint(.6, max_compactions=1, summary_overflow='shorten', summary_tokens=600, state=True)
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'), lambda n: (long, 'length'), checkpoint,
+                                    max_turns=14, max_context=9000)
+        self.assertEqual([r.get('rewrite') for r in result.metadata['tirx_closed_segments'][1:]], [None, True])
+        compaction, = result.metadata['tirx_compactions']
+        self.assertTrue(compaction['fallback'] and compaction['landed'])
+        self.assertEqual(compaction['problem'], 'it reached the length limit twice')
+        text = self.tokenizer.decode(result.tokens)
+        self.assertIn('(it reached the length limit twice)', text)
+        self.assertIn('Controller record of this episode', text)
+        self.assertNotIn('plan plan', text)
+        for marker in (TRUNCATED, NOTE_TRUNCATED, STATE_TRUNCATED):
+            self.assertNotIn(marker, text)
+
+    async def test_without_shorten_an_overlong_summary_is_cut_as_before(self):
+        long = '1. kernel.py\n- not written\n' + 'plan ' * 400
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'), lambda n: (long, 'length'),
+                                    Checkpoint(.5, max_compactions=1, summary_tokens=600), max_turns=6)
+        self.assertEqual(len(self.summaries), 1)
+        self.assertIn('1. kernel.py\n- not written\n' + TRUNCATED, self.tokenizer.decode(result.tokens))
+
+    async def test_summary_thinking_keeps_only_the_text_after_think(self):
+        body = '<think>deliberate: ' + 'design ' * 50 + '</think>\n1. kernel.py\n- not written yet at all'
+        checkpoint = Checkpoint(.5, max_compactions=1, thinking=True, think_tokens=500, summary_tokens=300)
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'), lambda n: (body, 'stop'), checkpoint,
+                                    max_turns=6)
+        summary = result.metadata['tirx_closed_segments'][1]
+        self.assertTrue(summary['landed'])
+        self.assertEqual(summary['note'], '1. kernel.py\n- not written yet at all')
+        self.assertFalse(summary['think_closed_by_controller'])
+        self.assertEqual(self.summaries[0][1], 500)  # the first call is capped at the think budget
+        self.assertNotIn('design design', self.tokenizer.decode(result.tokens))
+
+    async def test_summary_thinking_is_bounded_and_closed_by_the_controller(self):
+        bodies = [('t' * 5000, 'length'), ('1. kernel.py\n- not written; next: write it', 'stop')]
+        checkpoint = Checkpoint(.5, max_compactions=1, thinking=True, think_tokens=300, summary_tokens=500)
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'), lambda n: bodies[n], checkpoint,
+                                    max_turns=6)
+        summary = result.metadata['tirx_closed_segments'][1]
+        self.assertTrue(summary['think_closed_by_controller'])
+        self.assertEqual(summary['think_tokens'], 300 + len(THINK_CLOSE))
+        # The inserted close is not trained; the note call continues after it with the note cap.
+        close = len(THINK_CLOSE)
+        self.assertEqual(summary['loss_mask'], [1] * 300 + [0] * close + [1] * (summary['response_length'] - 300 - close))
+        self.assertTrue(self.summaries[1][0].endswith('t' * 20 + THINK_CLOSE))
+        self.assertEqual(self.summaries[1][1], 500)
+        self.assertEqual(summary['note'], '1. kernel.py\n- not written; next: write it')
+
+    def ledger_events(self):
+        return [{'action': {'name': 'run_command', 'arguments': {'command': "python -c 'import m; print(m.cta_id())'"}},
+                 'observation': {'exit_code': 0, 'output': '3'}},
+                {'action': {'name': 'run_command', 'arguments': {'command': 'cat /opt/docs/README.md'}},
+                 'observation': {'exit_code': 0, 'output': 'm.block_idx(axis) returns the block index'}},
+                {'action': {'name': 'run_command', 'arguments': {'command': 'python /opt/harness_check.py probe'}},
+                 'observation': {'exit_code': 1, 'output': "line 4: module 'm' has no attribute 'thread_idx'"}}]
+
+    def test_ran_tags_need_executed_tool_history(self):
+        history = tool_history(self.ledger_events())
+        note = ('5. Facts\n- [ran] `m.cta_id()` returns the block index\n- [ran] `m.block_idx(axis)` takes an axis\n'
+                '- [read /opt/docs/README.md] `m.block_idx(axis)`\n- [ran] the kernel is fast')
+        checked, kept, downgraded = verify_tags(note, history)
+        self.assertEqual((kept, downgraded), (1, 2))
+        self.assertIn('- [ran] `m.cta_id()`', checked)
+        self.assertIn('- [unverified] `m.block_idx(axis)` takes an axis', checked)  # only read, never ran
+        self.assertIn('- [unverified] the kernel is fast', checked)
+        self.assertIn('- [read /opt/docs/README.md]', checked)
+
+    def test_ledger_keeps_only_entries_the_history_supports(self):
+        history = tool_history(self.ledger_events())
+        note = ("3. Errors already fixed\n- module 'm' has no attribute 'thread_idx' -> use m.cta_id (kernel.py)\n"
+                "- invented error text that never appeared -> something\n4. Dead ends\n"
+                "- reading /opt/docs/README.md for scalar ops -> none listed\n- a vague idea -> gave up\n- none\n"
+                "5. Facts\n- [ran] `m.cta_id()`")
+        entries = ledger_entries(note, history)
+        self.assertEqual(entries, [('fixed', "module 'm' has no attribute 'thread_idx' -> use m.cta_id (kernel.py)"),
+                                   ('dead end', 'reading /opt/docs/README.md for scalar ops -> none listed')])
+
+    async def test_ledger_carries_dropped_entries_across_compactions(self):
+        events = self.ledger_events()
+        first = ("1. kernel.py\n- written\n3. Errors already fixed\n- module 'm' has no attribute 'thread_idx' -> "
+                 "use m.cta_id\n4. Dead ends\n- python /opt/harness_check.py probe on a stub -> failed\n"
+                 "5. Facts\n- [ran] `m.nope()` works\n6. Next action\n- evaluate")
+        second = '1. kernel.py\n- written\n3. Errors already fixed\n- none\n6. Next action\n- evaluate it now'
+        notes = [(first, 'stop'), (second, 'stop')]
+
+        def action(n, remaining):
+            if n < 3:
+                event = events[n]['action']['arguments']['command']
+                return tool_call('run_command', command=event + ' #' + 'x' * 300), 'stop'
+            return self.command(n), 'stop'
+        outputs = iter([e['observation']['output'] for e in events] + ['file written'] * 20)
+        checkpoint = Checkpoint(.5, max_compactions=2, prompt='v3', summary_template='facts', ledger=True,
+                                tail_tokens=0, ledger_tokens=2000)
+
+        class Replay(Environment):
+            async def run(self, command):
+                return {'exit_code': 0, 'output': next(outputs)}
+        async def evaluate(source, metadata):
+            raise AssertionError('no evaluate')
+        async def infer(ids, remaining):
+            text = self.tokenizer.decode(ids)
+            if text.startswith('<|im_start|>system\n' + self.SUMMARY):
+                self.summaries.append((text, remaining))
+                body, reason = notes[len(self.summaries) - 1]
+            else:
+                body, reason = action(infer.turns, remaining)
+                infer.turns += 1
+            tokens = self.tokenizer.encode(body)[:remaining]
+            self.generated.extend(tokens)
+            return {'meta_info': {'output_token_logprobs': [[-0.5, t, None] for t in tokens],
+                                  'finish_reason': {'type': reason}, 'weight_version': '1'}}
+        infer.turns = 0
+        result = await run_episode(SimpleNamespace(), Sample(), self.tokenizer, infer, Replay(), evaluate,
+                                   max_context=5000, max_observation_tokens=1024, format_observation=qwen_observation,
+                                   tools=[{'type': 'function', 'function': {'name': 'run_command'}}],
+                                   instruction_text='Use tools.', compaction=checkpoint, max_generated_tokens=100000,
+                                   max_turns=12)
+        CompactionTests.assert_exact(self, result)
+        self.assertEqual(checkpoint.attempts, 2)
+        first_record, second_record = result.metadata['tirx_compactions']
+        self.assertEqual(first_record['tags'], {'ran_kept': 0, 'ran_downgraded': 1})
+        self.assertIn('- [unverified] `m.nope()` works', first_record['note'])
+        text = self.tokenizer.decode(result.tokens)
+        # The second note dropped both lines; the ledger still carries them.
+        self.assertIn('- evaluate it now\n\n' + LEDGER_HEADER + "\nErrors already fixed:\n- module 'm' has no "
+                      "attribute 'thread_idx' -> use m.cta_id\nDead ends:\n- python /opt/harness_check.py probe "
+                      'on a stub -> failed\nVerified incumbent', text)
+        with self.assertRaises(ValueError):
+            Checkpoint(ledger=True)
+
+    def test_ledger_is_capped_and_says_how_many_entries_it_dropped(self):
+        checkpoint = Checkpoint(prompt='v3', summary_template='facts', ledger=True)
+        checkpoint.record_ledger([('fixed', f'error number {n} with a long verbatim message text -> fixed in kernel.py')
+                                  for n in range(40)])
+        checkpoint.record_ledger([('fixed', 'error number 3 with a long verbatim message text -> fixed in kernel.py')])
+        self.assertEqual(len(checkpoint.ledger_lines), 40)  # deduplicated
+        text = checkpoint.ledger_text('', FourCharTokenizer())
+        self.assertLessEqual(len(FourCharTokenizer().encode(text)), 300)
+        self.assertGreater(checkpoint.ledger_dropped, 0)
+        self.assertIn(f'({checkpoint.ledger_dropped} older ledger entries dropped at the ledger limit.)', text)
+        self.assertIn('error number 39', text)
+        self.assertNotIn('error number 0 ', text)
+
+    def test_facts2_config_is_facts_plus_the_three_keys(self):
+        root = PROMPT.parents[1] / 'rl'
+        facts = json.loads((root / 'v11-edit-compaction-fixes-facts-config.json').read_text())
+        facts2 = json.loads((root / 'v11-edit-compaction-fixes-facts2-config.json').read_text())
+        self.assertEqual(facts2, {**facts, 'summary_overflow': 'shorten', 'summary_thinking': True, 'fact_ledger': True})
 
     # Fix 3: cut turns and warnings.
 
