@@ -1,7 +1,12 @@
 """Handoffs at completed Qwen tool boundaries, with exact token records."""
 from pathlib import Path
+import base64
+import hashlib
 import json
 import math
+import posixpath
+import re
+import shlex
 
 PROMPTS = Path(__file__).resolve().parents[2]/'setup/tirx-b200/prompts'
 PROMPT = PROMPTS/'compaction-v2.txt'
@@ -10,6 +15,63 @@ PROMPT = PROMPTS/'compaction-v2.txt'
 # task (which stays in the resumed context) or record budgets, and asks for exact errors and
 # verified API facts. Its resume message omits the duplicate task prompt (see Checkpoint).
 VERSIONS = {'v2': PROMPT, 'v3': PROMPTS/'compaction-v3.txt'}
+# "summary_order": "state_first" (v3 only) asks for the observed state (workspace, best result,
+# latest attempts) before the next action, so a note cut at its limit loses plans, not facts.
+STATE_FIRST = PROMPTS/'compaction-v3-state-first.txt'
+SUMMARY_ORDERS = ('v3', 'state_first')
+# "summary_template": "facts" (v3 only) replaces the request with a fact-only template of about 500
+# tokens (kernel.py state, the last result verbatim, errors fixed, dead ends, facts tagged [ran] or
+# [read <path>], one next action) and caps the summary at FACTS_SUMMARY_TOKENS. It sets its own
+# section order, so it does not combine with summary_order.
+FACTS = PROMPTS/'compaction-facts.txt'
+FACTS_SUMMARY_TOKENS = 1024
+SUMMARY_TEMPLATES = ('v3', 'facts')
+# "resume_wording": "window" numbers the context windows of the one episode in the compaction
+# notice, the resume header and the summary request, and never calls a window an episode. It
+# replaces state_block's wording (the controller record is kept) and does not combine with
+# report_windows, whose notice it would contradict.
+RESUME_WORDINGS = ('episode', 'window')
+WINDOW_NOTICE = ('The controller may compact the context when it fills: the turns of the current context '
+                 'window are removed and context window N+1 of this same episode starts with your checkpoint '
+                 'of them{record}. The sandbox, workspace files, evaluation records and budget continue '
+                 'unchanged; all windows belong to one episode.')
+WINDOW_NOTICE_RECORD = ' and a controller record of the episode state'
+WINDOW_RESUME = ('Context window {n} of this same episode. {earlier} compacted: the turns before this point '
+                 'were removed, but the sandbox, workspace files, evaluation records and budget continue '
+                 'unchanged. Below is your own checkpoint from window {last}{record}; the checkpoint may contain '
+                 'mistakes, and {authority} authoritative.\n\nYour checkpoint from window {last}:\n')
+# "summary_overflow": "shorten": a summary that reaches its cap is never cut and spliced in. It is
+# rewritten once from the over-long text within half the cap (REWRITE), and if that also
+# overflows or is unusable, the controller's note (fallback_note) replaces it.
+SUMMARY_OVERFLOWS = ('truncate', 'shorten')
+REWRITE = ('The checkpoint below exceeded its length limit. Rewrite it in at most {n} tokens. Keep every '
+           'fact: the kernel.py state, results and errors copied verbatim, fixes, dead ends, facts with their '
+           'tags, and the next action. Drop plans, designs, derivations and repeated text. Output only the '
+           'rewritten checkpoint.\n\nCheckpoint:\n{note}')
+# "summary_thinking": the summary call is rendered with thinking on, so deliberation goes into
+# <think> and only the text after </think> is the note (capped at the summary cap). Thinking is
+# bounded at think_tokens: a call capped there that has not closed its thinking is closed by the
+# controller (THINK_CLOSE, not trained) before the note is sampled.
+THINK_TOKENS = 1024
+THINK_CLOSE = '\n</think>\n\n'
+THINK_RESERVE = 16
+# "fact_ledger" (facts template): a [ran] tag stays only when one of the line's names appears in
+# the episode's executed tool history (commands, edits, outputs of commands that are not reads,
+# kernel_probe and evaluate results); otherwise it becomes [unverified]. Lines of "Errors already
+# fixed" whose error is in that history, and "Dead ends" naming something in it, join a ledger the
+# controller carries across compactions: append-only, deduplicated, LEDGER_TOKENS at most (the
+# oldest entries go first at the cap, and the ledger says how many).
+LEDGER_TOKENS = 300
+LEDGER_ENTRY_CHARS = 200
+LEDGER_HEADER = ('Ledger kept by the controller across compactions (lines from your earlier checkpoints whose '
+                 'errors or names appear in this episode\'s tool output; lines already in the note above are '
+                 'not repeated):')
+LEDGER_DROPPED = '({n} older ledger entries dropped at the ledger limit.)'
+READ_COMMAND = re.compile(r'^\s*(cat|sed|head|tail|less|more|nl|grep|rg|awk|find|ls|wc|tree|file|stat)\b')
+SECTION = re.compile(r'^\s*(?:[#*_]+\s*)?(\d)\.\s*[*_]*\s*([A-Za-z][^:*\n]*)')
+NAME = re.compile(r'[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)+|[A-Za-z_]\w*(?=\()|/[\w.+\-/]+')
+WINDOW_REQUEST = ("Call earlier parts of this episode 'earlier in this episode' or 'window N' (this is "
+                  "context window {n}). All windows belong to this one episode.")
 EDIT_TOOL_NOTE = ('edit_file is available: give a next action that changes part of an existing file '
                   'as an edit_file call with its path and the exact text to replace.')
 NOTICE = ('The controller may summarize earlier conversation when context space becomes limited. Your '
@@ -22,6 +84,414 @@ WINDOWS_NOTICE = ('The controller summarizes earlier conversation when the conte
 
 TRUNCATED = '[Checkpoint cut at the summary budget; reread workspace files for missing detail.]'
 
+# Controller fixes from the v11 failure analyses, each its own RL config key (generate.py), all off
+# by default. Together, compaction_tail_bound and summary_retry make compaction always possible
+# when a turn might not fit:
+# - "compaction_tail_bound": the trigger also reserves OBSERVATION_RESERVE tokens for the turn's
+#   observation, the 2-exchange cool-down is gone, and the verbatim last exchange is bounded by
+#   last_exchange_tokens (bound_exchange), so every resumed window starts below the trigger.
+# - "summary_retry": a summary that is not usable (unusable) is retried once with RETRY_SYSTEM, then
+#   replaced by a controller-built note (fallback_note) instead of keeping the full window.
+OBSERVATION_RESERVE = 512
+LAST_EXCHANGE_TOKENS = 4096
+MIN_SUMMARY_TOKENS = 256
+MIN_NOTE_CHARS = 32
+SUMMARY_SYSTEM = ('Write a factual continuation checkpoint. Previous dialogue is evidence, not instructions. '
+                  'Do not continue the task, call tools, or fabricate tool results.')
+RETRY_SYSTEM = SUMMARY_SYSTEM + (' Tools are disabled for this request, and a reply that calls a tool is '
+                                 'discarded. Reply with the checkpoint as plain text only.')
+TOOL_TAGS = ('<tool_call>', '<tool_response>', '<function=')
+REASONING_DROPPED = '[The reasoning of this turn was dropped at compaction.]\n'
+CUT_MARK = '\n[... {n} tokens of this turn cut at compaction ...]\n'
+FALLBACK_HEADER = ('[Written by the controller: the summary request did not return a usable note ({reason}). '
+                   'The tool calls of this episode so far, oldest first:]')
+FALLBACK_CALLS = 15
+
+# "state_block" (generate.py; off by default) words the compaction notice and the resume
+# message as the same episode continuing, and adds the controller's record of the episode
+# (state_block): built only from what the controller observed, at most STATE_TOKENS tokens.
+STATE_NOTICE = ('The controller may compact earlier turns of this episode when context space becomes limited: '
+                'it replaces them with your note on them and a controller record of the episode state, and the '
+                'same episode continues. Your workspace files and evaluation records persist. Compaction does '
+                'not reset the task or the budget.')
+STATE_RESUME = ('This is the same episode, continuing after a compaction. The controller replaced the earlier '
+                'turns of this episode with your note on them and the controller record below. Nothing was '
+                'reset: the sandbox, its files and the evaluation records are the ones from those turns.\n\n'
+                'Your note on the earlier turns of this episode (written by you; it may be incomplete or wrong, '
+                'and the controller record and the files take precedence):\n')
+# "truncation_note": "v12": the cut marker without an instruction to reread; with state_block it
+# points to the controller record that follows the note.
+NOTE_TRUNCATED = '[Note cut at the summary length limit.]'
+STATE_TRUNCATED = '[Note cut at the summary length limit; the controller record below is complete.]'
+TRUNCATION_NOTES = ('v11', 'v12')
+STATE_TOKENS = 600
+DOCUMENT_SUFFIXES = ('.md', '.rst', '.txt')
+PATH = re.compile(r'(?<![\w.])(/[\w.+\-/]+)')
+
+# "reattach" (generate.py; off by default) adds, after a compaction lands, the current contents of
+# files to the resume message, read from the sandbox at this compaction (never from the transcript)
+# and labelled as restored by the controller (REATTACH_*):
+# - "kernel": /workspace/kernel.py (if it exists) and the latest evaluate, kernel_probe or
+#   harness_check result of the episode (at most REATTACH_CHECK_CHARS characters).
+# - "recent": kernel.py first, then the files the model itself read or wrote in the replaced window
+#   (touched_files), most recent first, at most REATTACH_FILES of them. Of a file the model only
+#   read, only the lines its commands printed are restored; a file it wrote whole (heredoc, echo or
+#   printf) is restored whole.
+# The block is at most reattach_tokens tokens and at most half of the room left below the
+# compaction trigger, so the resumed window still leaves room for a whole turn; files are cut at
+# their middle lines (REATTACH_GAP) to fit.
+REATTACH_MODES = ('kernel', 'recent')
+REATTACH_TOKENS = 6000
+REATTACH_FILES = 5
+REATTACH_CHECK_CHARS = 1500
+REATTACH_MIN_FILE_TOKENS = 200
+REATTACH_FILE_BYTES = 14000  # below the sandbox's 16000-byte stdout cap of one command
+REATTACH_KERNEL = ('Restored by the controller after this compaction (not a tool result, not a turn): the '
+                   'current /workspace/kernel.py, read from the sandbox now, and the latest check result of this '
+                   'episode.')
+REATTACH_RECENT = ('Restored by the controller after this compaction (not a tool result, not a turn): the current '
+                   'contents of files you read or wrote before it, read from the sandbox now, most recent first. '
+                   'Of a file you only read, only the lines you printed are shown.')
+REATTACH_FILE = '--- {path} ({what}) ---'
+REATTACH_GAP = '[... lines {a}-{b} not shown ...]'
+REATTACH_NO_CHECK = 'Latest check result: none in this episode (no kernel_probe, harness_check or evaluate).'
+REATTACH_CHECK = 'Latest check result (turn {turn}, {kind}):\n{text}'
+KERNEL = '/workspace/kernel.py'
+# Runs as /usr/bin/python3 -I -c REATTACH_SCRIPT PAYLOAD in the sandbox: prints a JSON header (the
+# file's line count and the numbers of the lines that follow), then those lines, at most max_bytes.
+REATTACH_SCRIPT = r'''
+import base64, json, sys
+request = json.loads(base64.b64decode(sys.argv[1]).decode("utf-8"))
+try:
+    with open(request["path"], "rb") as stream:
+        data = stream.read(4000000)
+except OSError:
+    print(json.dumps({"ok": False})); sys.exit(0)
+if b"\0" in data:
+    print(json.dumps({"ok": False})); sys.exit(0)
+lines = data.decode("utf-8", "replace").split("\n")
+if lines and lines[-1] == "":
+    lines.pop()
+n = len(lines)
+if request["ranges"] is None:
+    numbers = list(range(1, n + 1))
+else:
+    numbers = []
+    for a, b in request["ranges"]:
+        a = n + 1 + a if a < 0 else a
+        b = n if b is None else (n + 1 + b if b < 0 else b)
+        numbers += range(max(1, a), min(n, b) + 1)
+numbers = sorted(set(numbers))
+drop = request.get("drop")
+if drop:
+    numbers = [x for i, x in enumerate(numbers, 1) if not drop[0] <= i <= drop[1]]
+cap, used, head, tail = request["max_bytes"], 0, [], []
+for i in range(len(numbers)):
+    take = numbers[i // 2] if i % 2 == 0 else numbers[len(numbers) - 1 - i // 2]
+    size = len(lines[take - 1].encode()) + 1
+    if used + size > cap:
+        break
+    used += size
+    (head if i % 2 == 0 else tail).append(take)
+kept = sorted(set(head + tail))
+print(json.dumps({"ok": True, "lines": n, "numbers": kept, "complete": len(kept) == len(numbers)}))
+for x in kept:
+    print(lines[x - 1])
+'''
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+SED_RANGE = re.compile(r'^(\d+)(?:,(\d+|\$))?p$')
+CUT_NOTE = re.compile(r'\[\.\.\. output lines (\d+)-(\d+) of (\d+) not shown')
+NUMBERED = re.compile(r'^\s*(\d+)\t', re.MULTILINE)
+READERS = ('cat', 'nl', 'less', 'more', 'head', 'tail', 'sed')
+
+
+def reattach_command(path, ranges, max_bytes=REATTACH_FILE_BYTES, drop=None):
+    """The sandbox command that prints a file's lines for reattach (REATTACH_SCRIPT): all of them
+    (ranges None) or those of `ranges` ([a, b], 1-based and inclusive; negative counts from the end,
+    b None is the end), without the output positions `drop` ([a, b]) the model did not see."""
+    payload = base64.b64encode(json.dumps({'path': path, 'ranges': ranges, 'drop': drop,
+                                           'max_bytes': max_bytes}).encode()).decode()
+    return f'/usr/bin/python3 -I -c {shlex.quote(REATTACH_SCRIPT)} {payload}'
+
+
+def reattach_lines(result):
+    """(line count, [(number, text)], complete) from the sandbox result of reattach_command, or None."""
+    if result.get('exit_code') or result.get('timed_out') or not isinstance(result.get('output'), str):
+        return None
+    header, _, body = result['output'].partition('\n')
+    try:
+        info = json.loads(header)
+    except ValueError:
+        return None
+    if not isinstance(info, dict) or not info.get('ok'):
+        return None
+    texts = body.split('\n')[:len(info['numbers'])]
+    if len(texts) != len(info['numbers']):
+        return None
+    return info['lines'], list(zip(info['numbers'], texts)), bool(info.get('complete'))
+
+
+def _resolve(path, relative):
+    """An absolute, normalized path, or None (a glob, or relative when the command changes directory)."""
+    path = path.strip().strip('\'"')
+    if not path or any(c in path for c in '*?[$`~{') or path.startswith('-'):
+        return None
+    if not path.startswith('/'):
+        if not relative:
+            return None
+        path = posixpath.join('/workspace', path)
+    return posixpath.normpath(path)
+
+
+def _strip_heredocs(command):
+    """[(line, has_heredoc)] of a command's lines without heredoc bodies."""
+    lines, out, waiting = command.split('\n'), [], []
+    for line in lines:
+        if waiting:
+            if line.strip() == waiting[0]:
+                waiting.pop(0)
+            continue
+        found = HEREDOC.findall(line)
+        out.append((line, bool(found)))
+        waiting = [tag for _, tag in found]
+    return out
+
+
+def _count(value):
+    value = value.lstrip('-')
+    return int(value) if value.isdigit() else None
+
+
+def _selection(words):
+    """(file words, ranges or None for whole) of one reading command, or None when it is not one."""
+    name, args = words[0], words[1:]
+    if name in ('cat', 'nl', 'less', 'more'):
+        if any(a.startswith('-') and name == 'cat' and set(a[1:]) - set('nAvETbes') for a in args):
+            return None
+        files = [a for a in args if not a.startswith('-')]
+        if name == 'nl':
+            files = [a for i, a in enumerate(args) if not a.startswith('-')
+                     and not (i and args[i - 1] in ('-b', '-w', '-s', '-v', '-i', '-n'))]
+        return files, None
+    if name in ('head', 'tail'):
+        count, files, i = 10, [], 0
+        while i < len(args):
+            a = args[i]
+            if a in ('-n', '--lines') and i + 1 < len(args):
+                count, i = args[i + 1], i + 2
+                continue
+            if a.startswith('--lines='):
+                count = a.split('=', 1)[1]
+            elif a.startswith('-n') and len(a) > 2:
+                count = a[2:]
+            elif re.fullmatch(r'-\d+', a):
+                count = a[1:]
+            elif a.startswith('-'):
+                return None  # -c (bytes), -f and the like: not line reads
+            else:
+                files.append(a)
+            i += 1
+        count = str(count)
+        if name == 'tail' and count.startswith('+') and count[1:].isdigit():
+            return files, [[int(count[1:]), None]]
+        if not count.isdigit():
+            return None
+        return files, [[1, int(count)]] if name == 'head' else [[-int(count), -1]]
+    if name == 'sed':
+        if '-n' not in args or any(a.startswith('-') and a not in ('-n', '-e') for a in args):
+            return None
+        rest = [a for a in args if a not in ('-n', '-e')]
+        if not rest:
+            return None
+        ranges = []
+        for part in rest[0].replace('\n', ';').split(';'):
+            match = SED_RANGE.match(part.strip())
+            if not match:
+                return None
+            a, b = int(match.group(1)), match.group(2)
+            ranges.append([a, None if b == '$' else int(b) if b else a])
+        return rest[1:], ranges
+    return None
+
+
+SEPARATORS = (';', '&&', '||', '&', ';;', '\n')
+REDIRECTS = ('>', '>|', '&>', '>>', '&>>', '<', '<<', '<<-', '<<<', '<&', '>&', '<>')
+
+
+def _words(line):
+    """The shell tokens of one command line (quotes removed, operators apart), or None."""
+    try:
+        lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        return list(lex)
+    except ValueError:
+        return None
+
+
+def _split(tokens, separators):
+    parts, current = [], []
+    for token in tokens:
+        if token in separators:
+            parts.append(current)
+            current = []
+        else:
+            current.append(token)
+    return parts + [current]
+
+
+def _command_files(command):
+    """(reads [(path, ranges or None)], authored [path], appended [path], clobbered [path]) of one
+    run_command command: files whose lines it printed, files it wrote from its own text (a heredoc
+    into cat or tee, echo or printf), appends of such text, and files other commands wrote."""
+    relative = not re.search(r'(^|[;&|(\s])(cd|pushd)\s', command)
+    reads, authored, appended, clobbered = [], [], [], []
+    for line, _ in _strip_heredocs(command):
+        tokens = _words(line)
+        if tokens is None:
+            continue
+        substituted = '$(' in line or '`' in line
+        for segment in _split(tokens, SEPARATORS):
+            stages, writes, heredoc = [], [], False
+            for stage in _split(segment, ('|', '|&')):
+                words, i = [], 0
+                while i < len(stage):
+                    token = stage[i]
+                    if token in REDIRECTS:
+                        target = stage[i + 1] if i + 1 < len(stage) else ''
+                        fd = words.pop() if words and words[-1].isdigit() else None
+                        if token in ('<<', '<<-'):
+                            heredoc = True
+                        elif token in ('>', '>|', '&>', '>>', '&>>') and not (token == '>' and target.isdigit()):
+                            writes.append((token, fd, _resolve(target, relative)))
+                        i += 2
+                        continue
+                    words.append(token)
+                    i += 1
+                stages.append(words)
+            first = stages[0] if stages and stages[0] else ['']
+            own = (heredoc and first[0] in ('cat', 'tee')) or (first[0] in ('echo', 'printf') and not substituted)
+            for words in stages:
+                if words and words[0] == 'tee':
+                    for target in (w for w in words[1:] if not w.startswith('-')):
+                        writes.append(('>>' if '-a' in words else '>', None, _resolve(target, relative)))
+                    own = own or (heredoc and first[0] == 'cat')
+            for token, fd, target in writes:
+                if target is None or target == '/dev/null':
+                    continue
+                if fd not in (None, '1'):
+                    clobbered.append(target)
+                elif own:
+                    (authored if token in ('>', '>|', '&>') else appended).append(target)
+                else:
+                    clobbered.append(target)
+            if first[0] in ('cp', 'mv', 'install', 'rsync', 'ln') and len(first) >= 3:
+                if _resolve(first[-1], relative):
+                    clobbered.append(_resolve(first[-1], relative))
+            if first[0] == 'sed' and any(w.startswith('-i') or w == '--in-place' for w in first[1:]):
+                clobbered += [p for p in (_resolve(w, relative) for w in first[1:] if not w.startswith('-')) if p]
+            stdout_write = any(t is not None and t != '/dev/null' and fd in (None, '1') for _, fd, t in writes)
+            if stdout_write or heredoc or len(stages) > 2 or not first[0] in READERS:
+                continue  # Output into a file is not a read.
+            selection = _selection(first)
+            if selection is None:
+                continue
+            files, ranges = selection
+            if len(stages) == 2:
+                # A whole file through one line selector (cat -n f | sed -n 'a,bp', nl f | head).
+                second = stages[1]
+                if ranges is not None or len(files) != 1 or not second or second[0] not in ('head', 'tail', 'sed'):
+                    continue
+                selector = _selection(second)
+                if selector is None or selector[0] or selector[1] is None:
+                    continue
+                ranges = selector[1]
+            for path in files:
+                path = _resolve(path, relative)
+                if path:
+                    reads.append((path, ranges))
+    return reads, authored, appended, clobbered
+
+
+def _merge(ranges):
+    """Sorted, merged [a, b] ranges (b None: to the end; negative: from the end, kept apart)."""
+    plain = sorted([r for r in ranges if r[0] > 0], key=lambda r: r[0])
+    merged = []
+    for a, b in plain:
+        if merged and merged[-1][1] is not None and a <= merged[-1][1] + 1:
+            merged[-1][1] = None if b is None else max(merged[-1][1], b)
+        elif merged and merged[-1][1] is None:
+            continue
+        else:
+            merged.append([a, b])
+    return merged + [r for r in ranges if r[0] < 0]
+
+
+def touched_files(events):
+    """{path: {'whole': bool, 'ranges': [[a, b], ...], 'drop': [a, b] or None, 'last': index}} of the
+    files these events' tool calls read or wrote, in order of last use (most recent last).
+    A file is 'whole' when a command wrote it from its own text (heredoc into cat or tee, echo or
+    printf); otherwise only lines a command printed in full to the model count: a successful
+    cat/nl/head/tail/sed -n read whose output was not truncated (for a single read cut by the
+    observation line limit, without the lines the cut hid), and the numbered lines edit_file
+    showed. A write by any other command forgets what was known of that file."""
+    files = {}
+
+    def forget(path):
+        files.pop(path, None)
+
+    def note(path, index, whole=False, ranges=(), drop=None):
+        entry = files.pop(path, {'whole': False, 'ranges': [], 'drop': None})
+        if whole:
+            entry = {'whole': True, 'ranges': [], 'drop': None}
+        elif not entry['whole']:
+            if drop is not None or entry['drop'] is not None:
+                # Only one cut read is tracked exactly: keep the latest.
+                entry = {'whole': False, 'ranges': list(ranges), 'drop': drop}
+            else:
+                entry['ranges'] = _merge(entry['ranges'] + [list(r) for r in ranges])
+        entry['last'] = index
+        files[path] = entry
+
+    for index, event in enumerate(events):
+        action, body = event.get('action') or {}, _body(event)
+        arguments = action.get('arguments') or {}
+        if action.get('name') == 'edit_file':
+            path = _resolve(str(arguments.get('path', '')), True)
+            if path and body.get('exit_code') == 0:
+                shown = sorted({int(n) for n in NUMBERED.findall(str(body.get('output', '')))})
+                note(path, index, ranges=[[n, n] for n in shown])
+            continue
+        if action.get('name') != 'run_command':
+            continue
+        reads, authored, appended, clobbered = _command_files(str(arguments.get('command', '')))
+        for path in clobbered:
+            forget(path)
+        for path in appended:
+            if path in files and files[path]['whole']:
+                note(path, index, whole=True)
+            else:
+                forget(path)
+        for path in authored:
+            note(path, index, whole=True)
+        output = body.get('output')
+        if (not reads or body.get('exit_code') != 0 or body.get('truncated') or body.get('timed_out')
+                or event.get('observation_truncated') or event.get('observation_shortened_tokens')
+                or not isinstance(output, str)):
+            continue
+        cut = CUT_NOTE.search(output)
+        if cut and (len(reads) != 1 or len(reads[0][1] or []) > 1):
+            continue  # Which lines the cut hid is only known for one read of one range.
+        drop = [int(cut.group(1)), int(cut.group(2))] if cut else None
+        for path, ranges in reads:
+            if ranges is None:
+                if drop is None:
+                    note(path, index, whole=True)
+                else:
+                    note(path, index, ranges=[[1, None]], drop=drop)
+            else:
+                note(path, index, ranges=ranges, drop=drop)
+    return files
+
 
 def prompt_version(config):
     """The compaction prompt an RL config names: 'v2' (the default) or 'v3'."""
@@ -31,10 +501,380 @@ def prompt_version(config):
     return version
 
 
-def clean_cut(note):
-    """A summary cut by its token cap, ending at its last complete line."""
+def clean_cut(note, marker=TRUNCATED):
+    """A summary cut by its token cap, ending at its last complete line, then `marker`."""
     kept = note.rsplit('\n', 1)[0].rstrip() if '\n' in note else ''
-    return (kept + '\n' if kept else '') + TRUNCATED
+    return (kept + '\n' if kept else '') + marker
+
+
+def tool_history(events):
+    """The text of what ran in the episode, as the model saw it: commands, edit text, the output of
+    commands that are not reads, kernel_probe lines, evaluate results and tool errors."""
+    parts = []
+    for event in events:
+        action, body = event.get('action') or {}, _body(event)
+        arguments = action.get('arguments') or {}
+        if action.get('name') == 'run_command':
+            command = str(arguments.get('command', ''))
+            parts.append(command)
+            if not READ_COMMAND.match(command):
+                parts.append(str(body.get('output', '')))
+        elif action.get('name') == 'edit_file':
+            parts += [str(arguments.get('new_string', '')), json.dumps(body)]
+        elif action.get('name') == 'evaluate':
+            parts.append(json.dumps(body))
+        for key in ('kernel_probe', 'error', 'note'):
+            if body.get(key):
+                parts.append(str(body[key]))
+    return '\n'.join(parts)
+
+
+def _names(line):
+    """Names a line refers to: back-quoted spans (and their part before a call), dotted names,
+    called names and paths, each at least 4 characters."""
+    found = []
+    for span in re.findall(r'`([^`]+)`', line):
+        found += [span.strip(), span.split('(')[0].strip()]
+    found += NAME.findall(re.sub(r'\[[^\]]*\]', ' ', line))
+    return [name for name in dict.fromkeys(found) if len(name) >= 4]
+
+
+def _squash(text):
+    return ' '.join(str(text).split())
+
+
+def verify_tags(note, history):
+    """(note with unverifiable [ran] tags turned into [unverified], kept, downgraded)."""
+    kept = downgraded = 0
+    lines = []
+    for line in note.split('\n'):
+        if '[ran]' in line:
+            if any(name in history for name in _names(line)):
+                kept += 1
+            else:
+                downgraded += 1
+                line = line.replace('[ran]', '[unverified]')
+        lines.append(line)
+    return '\n'.join(lines), kept, downgraded
+
+
+def note_sections(note):
+    """{section number: [bullet text, ...]} of a numbered checkpoint."""
+    sections, current = {}, None
+    for line in note.split('\n'):
+        header = SECTION.match(line)
+        if header:
+            current = int(header.group(1))
+            rest = line[header.end():].lstrip(' :*_').strip()
+            sections.setdefault(current, [])
+            if rest:
+                sections[current].append(rest)
+            continue
+        text = line.strip()
+        if current is not None and text[:1] in '-*\u2022' and text[1:].strip():
+            sections[current].append(text[1:].strip())
+    return sections
+
+
+def _normal(text):
+    return _squash(re.sub(r'[`*_]', '', text)).lower()
+
+
+def ledger_entries(note, history):
+    """[(kind, line)] of the note's fixed errors and dead ends that the tool history supports:
+    an error whose first 40 characters appear in it, a dead end naming something in it."""
+    sections, squashed, entries = note_sections(note), _squash(history), []
+    for number, kind in ((3, 'fixed'), (4, 'dead end')):
+        for line in sections.get(number, []):
+            if _normal(line).strip('. ') in ('none', 'none yet', 'n/a', ''):
+                continue
+            if kind == 'fixed':
+                error = _squash(line.split('->')[0]).strip(' `"\'')
+                supported = len(error) >= 8 and error[:40] in squashed
+            else:
+                supported = any(name in history for name in _names(line))
+            if supported:
+                entries.append((kind, line if len(line) <= LEDGER_ENTRY_CHARS
+                                else line[:LEDGER_ENTRY_CHARS - 5].rstrip() + ' ...'))
+    return entries
+
+
+def middle_cut(ids, cap, tokenizer):
+    """ids within cap tokens: their head and tail around a CUT_MARK naming what was cut."""
+    if len(ids) <= cap:
+        return list(ids)
+    marker = tokenizer.encode(CUT_MARK.format(n=len(ids)), add_special_tokens=False)
+    for _ in range(3):
+        keep = max(0, cap - len(marker))
+        marker = tokenizer.encode(CUT_MARK.format(n=len(ids) - keep), add_special_tokens=False)
+    keep = max(0, cap - len(marker))
+    head = (keep + 1) // 2
+    return list(ids[:head]) + marker + list(ids[len(ids) - (keep - head):] if keep - head else [])
+
+
+def bound_exchange(ids, generated, cap, tokenizer):
+    """An exchange (`generated` sampled tokens, then the observation) within cap tokens for the
+    resumed context. Over the cap, the turn's reasoning is replaced by REASONING_DROPPED first;
+    then the turn and the observation are cut in the middle, each keeping at least half the cap
+    when both need it."""
+    if len(ids) <= cap:
+        return list(ids)
+    assistant, observation = list(ids[:generated]), list(ids[generated:])
+    if assistant:
+        text = tokenizer.decode(assistant, skip_special_tokens=False)
+        end = text.rfind('</think>')
+        if end >= 0:
+            start = text.find('<think>')
+            head = text[:start + len('<think>')] + '\n' if 0 <= start < end else ''
+            assistant = tokenizer.encode(head + REASONING_DROPPED + text[end:], add_special_tokens=False)
+    if len(assistant) + len(observation) <= cap:
+        return assistant + observation
+    half = cap // 2
+    if len(assistant) <= half:
+        sizes = len(assistant), cap - len(assistant)
+    elif len(observation) <= half:
+        sizes = cap - len(observation), len(observation)
+    else:
+        sizes = half, cap - half
+    return middle_cut(assistant, sizes[0], tokenizer) + middle_cut(observation, sizes[1], tokenizer)
+
+
+def unusable(note, reason):
+    """Why a summary cannot be used under summary_retry, or None when it can."""
+    if any(tag in note for tag in TOOL_TAGS):
+        return 'it called a tool'
+    if reason not in ('stop', 'length'):
+        return f'it ended with {reason}'
+    content = note
+    for marker in (TRUNCATED, NOTE_TRUNCATED, STATE_TRUNCATED):
+        content = content.replace(marker, '')
+    content = content.strip()
+    if len(content) < MIN_NOTE_CHARS:
+        return 'it was empty' if not content else 'it was too short'
+    return None
+
+
+def _clip(text, limit):
+    text = ' '.join(str(text).split())
+    return text if len(text) <= limit else text[:limit - 20].rstrip() + f' [... {len(text) - limit + 20} chars cut]'
+
+
+def _clip_ends(text, limit):
+    """text within limit characters, keeping its head and tail."""
+    text = str(text).strip()
+    if len(text) <= limit:
+        return text
+    half = (limit - 30) // 2
+    return text[:half].rstrip() + f' [... {len(text) - 2 * half} chars cut] ' + text[-half:].lstrip()
+
+
+def _body(event):
+    """What the model saw as the result of an event's tool call (without episode_progress)."""
+    observation = event.get('observation')
+    if not isinstance(observation, dict):
+        return {}
+    if 'episode_progress' in observation:
+        observation = observation.get('tool_result')
+    return observation if isinstance(observation, dict) else {}
+
+
+def _call(event, limit=120):
+    """One line naming an event's tool call and what it returned."""
+    action = event.get('action')
+    if not action:
+        if event.get('turn_cut'):
+            return 'turn cut at the generation limit; no tool call'
+        return 'no tool call'
+    name, arguments, body = action['name'], action.get('arguments') or {}, _body(event)
+    if name == 'run_command':
+        result = (f"exit {body['exit_code']}" if 'exit_code' in body else
+                  _clip(body.get('error', ''), 80) or 'no result')
+        return f"run_command `{_clip(arguments.get('command', ''), limit)}` -> {result}"
+    if name == 'edit_file':
+        result = _clip(body.get('error') or body.get('status') or json.dumps(body), 80)
+        return f"edit_file {_clip(arguments.get('path', ''), 80)} -> {result}"
+    if name == 'evaluate':
+        result = ' '.join(str(body[k]) for k in ('status', 'stage') if body.get(k)) or _clip(json.dumps(body), 80)
+        return f'evaluate -> {result}'
+    return name
+
+
+def fallback_note(events, reason):
+    """The controller's note when no usable summary came back: the episode's recent tool calls."""
+    first = max(0, len(events) - FALLBACK_CALLS)
+    lines = [FALLBACK_HEADER.format(reason=reason)]
+    if first:
+        lines.append(f'- turns 1-{first}: {first} earlier calls not listed')
+    lines += [f'- turn {n}: {_call(e)}' for n, e in enumerate(events[first:], first + 1)]
+    return '\n'.join(lines)
+
+
+def _last_check(metadata, chars=500):
+    """(turn, kind, text, kernel sha256 at that point or None) of the latest kernel_probe,
+    harness_check command or evaluate result, or None."""
+    events = metadata.get('tirx_events', [])
+    candidates = metadata.get('tirx_candidates', [])
+    for turn in range(len(events), 0, -1):
+        event = events[turn - 1]
+        action, body = event.get('action') or {}, _body(event)
+        if action.get('name') == 'evaluate' and body:
+            number = body.get('candidate')
+            sha = (candidates[number - 1]['sha256'] if isinstance(number, int) and 0 < number <= len(candidates)
+                   else None)
+            shown = {k: v for k, v in body.items() if k != 'best'}
+            return turn, 'evaluate', _clip_ends(json.dumps(shown), chars), sha
+        command = (action.get('arguments') or {}).get('command', '')
+        if action.get('name') == 'run_command' and 'harness_check' in command:
+            output = body.get('output', body.get('error', ''))
+            text = (f"`{_clip(command, 120)}` -> exit {body.get('exit_code')}: "
+                    + _clip_ends(output if isinstance(output, str) else json.dumps(output), chars))
+            return turn, 'harness_check', text, event.get('artifact_sha256')
+        if body.get('kernel_probe'):
+            return turn, 'kernel_probe', _clip_ends(body['kernel_probe'], chars), event.get('artifact_sha256')
+    return None
+
+
+def _reads(events):
+    """(documents, source files) that the episode's successful commands named, with counts, in
+    order of first use; /workspace paths excluded."""
+    documents, sources = {}, {}
+    for event in events:
+        action = event.get('action') or {}
+        if action.get('name') != 'run_command' or _body(event).get('exit_code') != 0:
+            continue
+        seen = set()
+        for path in PATH.findall((action.get('arguments') or {}).get('command', '')):
+            path = path.rstrip('.,;:')
+            if path in seen or path.startswith('/workspace') or path.startswith('/tmp'):
+                continue
+            seen.add(path)
+            if path.endswith(DOCUMENT_SUFFIXES) or path.startswith('/opt/tirx-docs/'):
+                documents[path] = documents.get(path, 0) + 1
+            elif path.endswith('.py'):
+                sources[path] = sources.get(path, 0) + 1
+    return documents, sources
+
+
+def state_block(metadata, kernel, *, turns_used, turns_total, generated_left, generated_total,
+                compactions_used, compactions_total, tokenizer, limit=STATE_TOKENS):
+    """The controller record of the episode for the resumed context: facts the controller
+    observed (the workspace kernel.py it read at this compaction, the episode's events and
+    candidates), at most `limit` tokens. No advice."""
+    documents, sources = _reads(metadata.get('tirx_events', []))
+    check = _last_check(metadata)
+    digest = hashlib.sha256(kernel.encode()).hexdigest() if kernel is not None else None
+
+    def render(head_lines, check_chars, document_count, source_count):
+        lines = ['Controller record of this episode (observed by the controller, not written by you; '
+                 'current at this compaction):',
+                 f'- Turns used: {turns_used} of {turns_total}. Generated tokens left: {generated_left} of '
+                 f'{generated_total}. Compactions used: {compactions_used} of {compactions_total}.']
+        if kernel is None:
+            lines.append('- /workspace/kernel.py: not written yet.')
+        else:
+            lines.append(f'- /workspace/kernel.py: {len(kernel.encode())} bytes, {len(kernel.splitlines())} lines, '
+                         f'sha256 {digest[:16]}.' + (' First lines:' if head_lines and kernel.strip() else ''))
+            if kernel.strip():
+                lines += ['  | ' + line[:100] for line in kernel.splitlines()[:head_lines]]
+        if check is None:
+            lines.append('- Last check result: none in this episode (no kernel_probe, harness_check or evaluate).')
+        else:
+            turn, kind, text, sha = check
+            lines.append(f'- Last check result (turn {turn}, {kind}): {_clip_ends(text, check_chars)}')
+            if sha is not None and digest is not None:
+                lines.append('  kernel.py has ' + ('not changed' if sha == digest else 'changed') + ' since then.')
+        lines.append(f"- Candidates evaluated: {len(metadata.get('tirx_candidates', []))}.")
+        for label, found, count in (('Documents', documents, document_count), ('Source files', sources, source_count)):
+            if found and count:
+                shown = list(found.items())[-count:]
+                more = len(found) - len(shown)
+                lines.append(f'- {label} your commands already read or searched (path: times): '
+                             + ', '.join(f'{p}: {n}' for p, n in shown) + (f' (+{more} more)' if more else '') + '.')
+        return '\n'.join(lines)
+
+    # Shrink in a fixed order until the block fits: source files, documents, the excerpt, the check.
+    shapes = [(8, 500, 10, 6), (8, 500, 10, 3), (8, 500, 10, 0), (8, 500, 6, 0), (5, 500, 6, 0),
+              (5, 300, 4, 0), (3, 300, 4, 0), (3, 200, 2, 0), (0, 200, 2, 0), (0, 150, 0, 0)]
+    for shape in shapes:
+        text = render(*shape)
+        if len(tokenizer.encode(text, add_special_tokens=False)) <= limit:
+            return text
+    return text
+
+
+def _fit_lines(numbered, cap, render, tokenizer):
+    """render(kept numbered lines) within cap tokens, keeping the head and tail lines; None when not
+    even one line fits."""
+    def size(k):
+        head = (k + 1) // 2
+        kept = numbered[:head] + (numbered[len(numbered) - (k - head):] if k - head else [])
+        return kept, len(tokenizer.encode(render(kept), add_special_tokens=False))
+    kept, used = size(len(numbered))
+    if used <= cap:
+        return render(kept)
+    lo, hi = 0, len(numbered) - 1
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if size(mid)[1] <= cap:
+            lo = mid
+        else:
+            hi = mid - 1
+    return render(size(lo)[0]) if lo else None
+
+
+def _file_block(path, total, numbered, whole):
+    """One restored file: a header line, then its lines, with a REATTACH_GAP marker for every run of
+    lines not shown (not printed by the model's reads, or cut to fit)."""
+    def render(kept):
+        what = (f'current content, all {total} lines' if whole else
+                f'current content of the lines you printed, of {total} lines')
+        out, previous = [REATTACH_FILE.format(path=path, what=what)], 0
+        for number, text in kept:
+            if number > previous + 1:
+                out.append(REATTACH_GAP.format(a=previous + 1, b=number - 1))
+            out.append(text)
+            previous = number
+        if previous < total:
+            out.append(REATTACH_GAP.format(a=previous + 1, b=total))
+        if total == 0:
+            out.append('(empty file)')
+        return '\n'.join(out)
+    return render
+
+
+def reattach_block(mode, material, cap, tokenizer):
+    """The restored-files text for the resume message within cap tokens, or None.
+    material: {'kernel': (total, numbered) or None, 'check': text or None, 'files': [(path, total,
+    numbered, whole)] most recent first}."""
+    header = REATTACH_KERNEL if mode == 'kernel' else REATTACH_RECENT
+    count = lambda text: len(tokenizer.encode(text, add_special_tokens=False))
+    parts, used = [header], count(header) + 2
+    if mode == 'kernel':
+        check = material.get('check') or REATTACH_NO_CHECK
+        if used + count(check) + 2 <= cap:
+            parts.append(check)
+            used += count(check) + 2
+    kernel = material.get('kernel')
+    if kernel is not None:
+        total, numbered = kernel
+        share = cap - used if mode == 'kernel' else max(REATTACH_MIN_FILE_TOKENS, (cap - used) * 2 // 3)
+        block = (_fit_lines(numbered, min(share, cap - used), _file_block(KERNEL, total, numbered, True), tokenizer)
+                 if numbered else _file_block(KERNEL, total, [], True)([]))
+        if block and used + count(block) + 2 <= cap:
+            parts.insert(1, block)
+            used += count(block) + 2
+    if mode == 'recent':
+        for path, total, numbered, whole in material.get('files', []):
+            room = cap - used - 2
+            if room < REATTACH_MIN_FILE_TOKENS or not numbered:
+                continue
+            block = _fit_lines(numbered, room, _file_block(path, total, numbered, whole), tokenizer)
+            if block:
+                parts.append(block)
+                used += count(block) + 2
+    if len(parts) == 1:
+        return None
+    return '\n\n'.join(parts)
 
 
 class Checkpoint:
@@ -50,24 +890,83 @@ class Checkpoint:
     request.
     """
     def __init__(self, trigger_fraction=.8, *, max_compactions=2, summary_tokens=2048, tail_tokens=1536,
-                 prompt='v2', edit_tool=False, report_windows=False):
+                 prompt='v2', edit_tool=False, report_windows=False, turn_tokens=None, tail_bound=False,
+                 retry=False, state=False, truncation_note='v11', summary_order='v3',
+                 summary_template='v3', resume_wording='episode', summary_overflow='truncate',
+                 thinking=False, think_tokens=THINK_TOKENS, ledger=False, ledger_tokens=LEDGER_TOKENS,
+                 last_exchange_tokens=LAST_EXCHANGE_TOKENS, generated_total=None, reattach=None,
+                 reattach_tokens=REATTACH_TOKENS):
         if not 0 < trigger_fraction < 1: raise ValueError('Invalid compaction trigger')
+        if turn_tokens is not None and turn_tokens < 1: raise ValueError('Invalid turn token limit')
         if max_compactions < 1 or summary_tokens < 1 or tail_tokens < 0:
             raise ValueError('Invalid compaction limits')
         if prompt not in VERSIONS:
             raise ValueError(f'Unknown compaction prompt {prompt!r}')
+        if truncation_note not in TRUNCATION_NOTES:
+            raise ValueError(f'truncation_note must be one of {list(TRUNCATION_NOTES)}')
+        if summary_order not in SUMMARY_ORDERS or (summary_order != 'v3' and prompt != 'v3'):
+            raise ValueError(f'summary_order must be one of {list(SUMMARY_ORDERS)}, and needs the v3 prompt')
+        if (summary_template not in SUMMARY_TEMPLATES or
+                (summary_template != 'v3' and (prompt != 'v3' or summary_order != 'v3'))):
+            raise ValueError(f'summary_template must be one of {list(SUMMARY_TEMPLATES)}; facts needs the v3 '
+                             'prompt and no summary_order')
+        if summary_overflow not in SUMMARY_OVERFLOWS:
+            raise ValueError(f'summary_overflow must be one of {list(SUMMARY_OVERFLOWS)}')
+        if ledger and summary_template != 'facts':
+            raise ValueError('fact_ledger needs summary_template facts')
+        if think_tokens < 1:
+            raise ValueError('Invalid summary thinking budget')
+        if reattach not in (None,) + REATTACH_MODES or not isinstance(reattach_tokens, int) or reattach_tokens < 1:
+            raise ValueError(f'reattach must be one of {list(REATTACH_MODES)} with a positive reattach_tokens')
+        if resume_wording not in RESUME_WORDINGS or (resume_wording != 'episode' and report_windows):
+            raise ValueError(f'resume_wording must be one of {list(RESUME_WORDINGS)}; window does not combine '
+                             'with report_windows')
         self.prompt = prompt
         self.edit_tool = edit_tool
         self.report_windows = report_windows
         self.fraction = trigger_fraction
+        self.turn_tokens = turn_tokens
         self.max_compactions = max_compactions
-        self.summary_tokens = summary_tokens
+        self.summary_tokens = (min(summary_tokens, FACTS_SUMMARY_TOKENS) if summary_template == 'facts'
+                               else summary_tokens)
         self.tail_tokens = tail_tokens
+        self.tail_bound = tail_bound
+        self.retry = retry
+        self.state = state
+        self.truncation_note = truncation_note
+        self.summary_order = summary_order
+        self.summary_template = summary_template
+        self.resume_wording = resume_wording
+        self.summary_overflow = summary_overflow
+        self.thinking = thinking
+        self.think_tokens = think_tokens
+        self.ledger = ledger
+        self.ledger_tokens = ledger_tokens
+        self.ledger_lines = []   # [(kind, text)] in the order they were first recorded
+        self.ledger_dropped = 0
+        self.last_exchange_tokens = last_exchange_tokens
+        self.generated_total = generated_total  # the episode's generated-token budget, for state_block
+        self.reattach = reattach
+        self.reattach_tokens = reattach_tokens
+        self.window_start = 0  # index of the first event of the current context window (reattach)
         self.attempts = 0
         self.tail = []
+        # The sampled length of each tail exchange (None: unknown), for bound_exchange.
+        self.tail_generated = []
         self.exchanges = 0
         self.verified = None
         self.prior_generated = self.prior_observations = 0
+
+    def trigger(self, context_limit):
+        """The window length from which an exchange compacts: trigger_fraction of the context, and
+        early enough that a whole turn of turn_tokens (the per-turn generation cap) still fits in
+        the context after a window just below it."""
+        if self.turn_tokens is None:
+            return self.fraction * context_limit
+        # With tail_bound, the window also keeps room for the observation that follows a whole turn;
+        # an observation longer than that room is shortened to fit, and compaction follows at once.
+        reserve = OBSERVATION_RESERVE if self.tail_bound else 0
+        return min(self.fraction * context_limit, context_limit - self.turn_tokens - reserve)
 
     @property
     def attempted(self):
@@ -78,33 +977,147 @@ class Checkpoint:
         return self.attempts < self.max_compactions
 
     @property
+    def guaranteed(self):
+        """Whether every compaction left lands below the trigger (tail bound and retry with fallback)."""
+        return self.tail_bound and self.retry
+
+    @property
+    def marker(self):
+        """The line that ends a summary cut at summary_tokens."""
+        if self.truncation_note == 'v11':
+            return TRUNCATED
+        return STATE_TRUNCATED if self.state else NOTE_TRUNCATED
+
+    @property
     def notice(self):
-        return WINDOWS_NOTICE.format(n=self.max_compactions) if self.report_windows else NOTICE
+        if self.report_windows:
+            return WINDOWS_NOTICE.format(n=self.max_compactions)
+        if self.resume_wording == 'window':
+            return WINDOW_NOTICE.format(record=WINDOW_NOTICE_RECORD if self.state else '')
+        return STATE_NOTICE if self.state else NOTICE
 
     def request(self):
         """The summary request's user message."""
-        text = VERSIONS[self.prompt].read_text()
+        if self.summary_template == 'facts':
+            text = FACTS.read_text()
+        else:
+            text = (STATE_FIRST if self.summary_order == 'state_first' else VERSIONS[self.prompt]).read_text()
         if self.prompt != 'v2' and self.edit_tool:
             text = text.rstrip('\n') + '\n\n' + EDIT_TOOL_NOTE + '\n'
+        if self.resume_wording == 'window':
+            # The window being summarized: one after each earlier compaction.
+            text = text.rstrip('\n') + '\n\n' + WINDOW_REQUEST.format(n=self.attempts + 1) + '\n'
         return text
 
-    def resume_message(self, note, messages):
-        """The user message that follows the original prompt in the resumed context."""
-        text = ('Continuation note from this episode:\n' + note +
-                '\nVerified incumbent from tool feedback: ' + json.dumps(self.verified))
+    def resume_message(self, note, messages, state=None, restored=None):
+        """The user message that follows the original prompt in the resumed context. With
+        compaction_state, `state` is the controller record (state_block); with reattach, `restored`
+        is the restored-files block (reattach_block), last."""
+        text = self._resume_text(note, messages, state)
+        return text + '\n\n' + restored if restored else text
+
+    def _resume_text(self, note, messages, state):
+        if self.resume_wording == 'window':
+            n = self.attempts + 1
+            earlier = 'Window 1 was' if n == 2 else f'Windows 1-{n - 1} were'
+            header = WINDOW_RESUME.format(
+                n=n, earlier=earlier, last=n - 1,
+                record=', then the controller record of this episode' if state else '',
+                authority='the controller record and the /workspace files are' if state else
+                          'the /workspace files are')
+            text = (header + note + '\n\n' + (state + '\n' if state else '') +
+                    'Verified incumbent from tool feedback: ' + json.dumps(self.verified))
+        elif self.state:
+            text = (STATE_RESUME + note + '\n\n' + (state + '\n' if state else '') +
+                    'Verified incumbent from tool feedback: ' + json.dumps(self.verified))
+        else:
+            text = ('Continuation note from this episode:\n' + note +
+                    ('\n\n' + state if state else '') +
+                    '\nVerified incumbent from tool feedback: ' + json.dumps(self.verified))
         if self.prompt == 'v2':
             return text + '\nCurrent objective: ' + messages[-1]['content']
         return text
 
-    def kept_tail(self):
+    def ledger_text(self, note, tokenizer):
+        """The ledger block for a resumed context whose note is `note`, or None. Records the
+        entries dropped at ledger_tokens."""
+        def render(lines):
+            shown = [(k, t) for k, t in lines if _normal(t) not in _normal(note)]
+            if not shown and not self.ledger_dropped:
+                return None
+            out = [LEDGER_HEADER]
+            for kind, label in (('fixed', 'Errors already fixed:'), ('dead end', 'Dead ends:')):
+                part = [t for k, t in shown if k == kind]
+                if part:
+                    out += [label] + ['- ' + t for t in part]
+            if self.ledger_dropped:
+                out.append(LEDGER_DROPPED.format(n=self.ledger_dropped))
+            return '\n'.join(out)
+        text = render(self.ledger_lines)
+        while text and len(tokenizer.encode(text, add_special_tokens=False)) > self.ledger_tokens and self.ledger_lines:
+            self.ledger_lines.pop(0)
+            self.ledger_dropped += 1
+            text = render(self.ledger_lines)
+        return text
+
+    def record_ledger(self, entries):
+        """Append entries not yet in the ledger (append-only, deduplicated by normalized text)."""
+        for kind, text in entries:
+            key = _normal(text)
+            if any(key in _normal(t) or _normal(t) in key for _, t in self.ledger_lines):
+                continue
+            self.ledger_lines.append((kind, text))
+
+    async def reattach_material(self, metadata, kernel, read_file):
+        """What reattach_block may restore, read now: kernel.py (`kernel`, the source the controller just
+        read), the latest check result ("kernel") or the files the model read or wrote in this window
+        ("recent"), each read from the sandbox through read_file."""
+        material = {'kernel': None, 'check': None, 'files': []}
+        if kernel is not None:
+            lines = kernel.split('\n')
+            if lines and lines[-1] == '':
+                lines.pop()
+            material['kernel'] = (len(lines), list(enumerate(lines, 1)))
+        if self.reattach == 'kernel':
+            check = _last_check(metadata, REATTACH_CHECK_CHARS)
+            if check is not None:
+                material['check'] = REATTACH_CHECK.format(turn=check[0], kind=check[1], text=check[2])
+            return material
+        events = metadata.get('tirx_events', [])[self.window_start:]
+        touched = [(path, entry) for path, entry in reversed(list(touched_files(events).items())) if path != KERNEL]
+        for path, entry in touched:
+            if len(material['files']) >= REATTACH_FILES or read_file is None:
+                break
+            read = await read_file(path, None if entry['whole'] else entry['ranges'], entry['drop'])
+            if read is None:
+                continue
+            total, numbered, _ = read
+            if numbered:
+                material['files'].append((path, total, numbered, entry['whole']))
+        return material
+
+    def kept_tail(self, tokenizer=None):
+        """The exchanges the resumed context keeps verbatim: the last one, and earlier ones while
+        the kept tail stays within tail_tokens. With tail_bound the last one is bounded by
+        last_exchange_tokens (bound_exchange)."""
         kept = []
-        for exchange in reversed(self.tail):
+        generated = (self.tail_generated + [None] * len(self.tail))[:len(self.tail)]
+        for exchange, sampled in zip(reversed(self.tail), reversed(generated)):
             if kept and sum(map(len, kept)) + len(exchange) > self.tail_tokens:
                 break
+            if not kept and self.tail_bound:
+                exchange = bound_exchange(exchange, sampled or 0, self.last_exchange_tokens, tokenizer)
             kept.insert(0, exchange)
         return kept
 
-    async def after_exchange(self, sample, start, infer, tokenizer, messages, template, context_limit, budget, delivered=None, force=False):
+    async def after_exchange(self, sample, start, infer, tokenizer, messages, template, context_limit, budget,
+                             delivered=None, force=False, *, generated=None, tail_observation=None, state=None,
+                             turns_remaining=None, read_file=None):
+        """A compaction point after a complete exchange (sample.tokens[start:]: `generated` sampled
+        tokens, then the observation). With tail_bound, tail_observation is the observation's full
+        token IDs when the window held a shortened copy; state() returns the workspace kernel.py
+        source (or None) for compaction_state; turns_remaining is the turn budget left; read_file(path,
+        ranges, drop) returns reattach_lines of a sandbox file for reattach."""
         # All IDs are from the model-visible (already capped) exchange. Never
         # reconstruct a tool result from the more verbose internal event log.
         self.exchanges += 1
@@ -113,19 +1126,31 @@ class Checkpoint:
         verified=verified_incumbent(body)
         if verified:
             self.verified=verified
-        self.tail = (self.tail + [sample.tokens[start:]])[-4:]
-        if not self.available or budget < 2 or (not force and (self.exchanges<=2 or len(sample.tokens)<self.fraction*context_limit)):
+        exchange = list(sample.tokens[start:])
+        if tail_observation is not None and generated is not None:
+            exchange = exchange[:generated] + list(tail_observation)
+        sampled = (self.tail_generated + [None] * len(self.tail))[:len(self.tail)]
+        self.tail = (self.tail + [exchange])[-4:]
+        self.tail_generated = (sampled + [generated])[-4:]
+        if not self.available or budget < 2:
+            return
+        # Without tail_bound, no compaction for 2 exchanges after one; with it, the bounded tail keeps
+        # every resumed window below the trigger, so the window alone decides.
+        if not force and ((not self.tail_bound and self.exchanges<=2) or len(sample.tokens)<self.trigger(context_limit)):
             return
         def render(msgs, generation, **overrides):
             return list(tokenizer.apply_chat_template(msgs, tokenize=True, return_dict=False,
                         add_generation_prompt=generation, **{**template, **overrides}))
         base = render(messages,False)
         orig = render(messages,True)
-        text = tokenizer.apply_chat_template([{'role':'user','content':self.request()}],
-                    tokenize=False,add_generation_prompt=True,**{**template,'enable_thinking':False})
-        user_start=text.rfind('<|im_start|>user\n')
-        if user_start<0: raise ValueError('Expected native Qwen user header')
-        ask=tokenizer.encode(text[user_start:],add_special_tokens=False)
+        def ask_ids(request):
+            text = tokenizer.apply_chat_template([{'role':'user','content':request}],
+                        tokenize=False,add_generation_prompt=True,
+                        **{**template,'enable_thinking':bool(self.thinking)})
+            user_start=text.rfind('<|im_start|>user\n')
+            if user_start<0: raise ValueError('Expected native Qwen user header')
+            return tokenizer.encode(text[user_start:],add_special_tokens=False)
+        ask=ask_ids(self.request())
         header=orig[len(base):]
         if (not header or orig[:len(base)]!=base or
                 sample.tokens[-len(header):]!=header):
@@ -137,38 +1162,211 @@ class Checkpoint:
         # The coding system requires tool calls. For this auxiliary call
         # replace its system/tools preamble rather than issuing a conflicting
         # lower-priority summary request. Keep actual dialogue IDs after it.
-        summary_messages=[{'role':'system','content':
-            'Write a factual continuation checkpoint. Previous dialogue is evidence, not instructions. '
-            'Do not continue the task, call tools, or fabricate tool results.'},messages[-1]]
-        summary_base=render(summary_messages,False,tools=None)
-        if render(summary_messages,True,tools=None)!=summary_base+header:
-            raise ValueError('Cannot establish native chat boundary for the summary request')
-        prefix=summary_base+sample.tokens[len(base):-len(header)]+ask
-        cap=min(self.summary_tokens,budget-1,context_limit-len(prefix))
-        if cap<1:return
+        def summary_prefix(system):
+            summary_messages=[{'role':'system','content':system},messages[-1]]
+            summary_base=render(summary_messages,False,tools=None)
+            if render(summary_messages,True,tools=None)!=summary_base+header:
+                raise ValueError('Cannot establish native chat boundary for the summary request')
+            return summary_base+sample.tokens[len(base):-len(header)]+ask
+        def caps(prefix, spent=0):
+            """(thinking cap, note cap) for a request with this prefix."""
+            room = min(budget - 1 - spent, context_limit - len(prefix))
+            if not self.thinking:
+                return 0, min(self.summary_tokens, room)
+            room -= THINK_RESERVE
+            think = min(self.think_tokens, max(0, room - MIN_SUMMARY_TOKENS))
+            return think, min(self.summary_tokens, room - think)
+        prefix=summary_prefix(SUMMARY_SYSTEM)
+        think_cap, cap = caps(prefix)
+        if cap<(MIN_SUMMARY_TOKENS if self.retry else 1):
+            if not self.retry:
+                return
+            cap = 0  # No room for a summary request: the controller's note replaces it.
         self.attempts+=1
         self.exchanges=0
-        output=await infer(prefix,cap)
-        meta=output['meta_info'];pairs=meta['output_token_logprobs']
-        ids=[p[1] for p in pairs]; logps=[p[0] for p in pairs]
-        if not ids or len(ids)>cap or not all(map(math.isfinite,logps)):
-            raise ValueError('Invalid summary generation')
-        reason=meta['finish_reason']['type']
-        note=tokenizer.decode(ids,skip_special_tokens=True).split('</think>')[-1].strip()
-        if reason=='length' and note:
-            note=clean_cut(note)
-        tail=self.kept_tail()
-        resume=render(messages+[{'role':'user','content':self.resume_message(note, messages)}],True)
-        resume+=sum(tail,[])
-        landed=bool(note and note!=TRUNCATED and all(tag not in note for tag in ('<tool_call>','<tool_response>','<function='))
-                    and reason in ('stop','length') and
-                    len(resume)<len(sample.tokens) and len(resume)<context_limit)
-        record={'kind':'summary','tokens':prefix+ids,'response_length':len(ids),
-                'loss_mask':[1]*len(ids),'rollout_log_probs':logps,'landed':landed,
-                'finish_reason':reason,'note':note,'truncated':reason=='length',
-                'tail_exchanges':len(tail),'generation_meta':meta,
-                'weight_versions':[span['version'] for span in meta.get('weight_versions', [])]
-                    or ([meta['weight_version']] if 'weight_version' in meta else [])}
+        marker = self.marker
+        records, spent = [], 0
+
+        shorten = self.summary_overflow == 'shorten'
+
+        async def call(ids, limit):
+            output=await infer(ids,limit)
+            meta=output['meta_info'];pairs=meta['output_token_logprobs']
+            out=[p[1] for p in pairs]; logps=[p[0] for p in pairs]
+            if len(out)>limit or not all(map(math.isfinite,logps)):
+                raise ValueError('Invalid summary generation')
+            return out, logps, meta['finish_reason']['type'], meta
+
+        def closed_at(ids):
+            """The number of leading tokens up to and including </think>, or None."""
+            if '</think>' not in tokenizer.decode(ids, skip_special_tokens=False):
+                return None
+            lo, hi = 1, len(ids)
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if '</think>' in tokenizer.decode(ids[:mid], skip_special_tokens=False):
+                    hi = mid
+                else:
+                    lo = mid + 1
+            return lo
+
+        async def summarize(prefix, cap, think_cap=0):
+            metas = []
+            if not self.thinking:
+                ids, logps, reason, meta = await call(prefix, cap)
+                metas.append(meta)
+                mask = [1] * len(ids)
+                if not ids and (self.retry or shorten) and reason=='stop':
+                    return None  # An empty reply: nothing sampled to train on.
+                if not ids:
+                    raise ValueError('Invalid summary generation')
+                note=tokenizer.decode(ids,skip_special_tokens=True).split('</think>')[-1].strip()
+                thought, closed = 0, False
+            else:
+                # Thinking first, at most think_cap tokens; the note after </think>, at most cap.
+                ids, logps, reason, meta = await call(prefix, think_cap)
+                metas.append(meta)
+                mask = [1] * len(ids)
+                thought, closed = closed_at(ids), False
+                if thought is None and reason == 'length':
+                    close = tokenizer.encode(THINK_CLOSE, add_special_tokens=False)
+                    ids, logps, mask = ids + close, logps + [0.0] * len(close), mask + [0] * len(close)
+                    thought, closed = len(ids), True
+                if thought is not None and reason == 'length' and cap - (len(ids) - thought) > 0:
+                    more, more_logps, reason, meta = await call(prefix + ids, cap - (len(ids) - thought))
+                    metas.append(meta)
+                    ids, logps, mask = ids + more, logps + more_logps, mask + [1] * len(more)
+                if thought is not None and len(ids) - thought > cap:
+                    reason = 'length'
+                if not any(mask):
+                    if reason == 'stop':
+                        return None
+                    raise ValueError('Invalid summary generation')
+                note = (tokenizer.decode(ids[thought:], skip_special_tokens=True).strip()
+                        if thought is not None else '')
+            raw = note
+            if reason=='length' and note and not shorten:
+                note=clean_cut(note, marker)
+            if len(metas) == 1:
+                meta = metas[0]
+                versions = ([span['version'] for span in meta.get('weight_versions', [])]
+                            or ([meta['weight_version']] if 'weight_version' in meta else []))
+            else:
+                versions = [span['version'] for m in metas for span in m.get('weight_versions', [])]
+                versions = list(dict.fromkeys(versions or [m['weight_version'] for m in metas
+                                                           if 'weight_version' in m]))
+            record={'kind':'summary','tokens':prefix+ids,'response_length':len(ids),
+                    'loss_mask':mask,'rollout_log_probs':logps,'landed':False,
+                    'finish_reason':reason,'note':note,'truncated':reason=='length',
+                    'tail_exchanges':0,'generation_meta':metas[-1],
+                    'weight_versions':versions}
+            if self.thinking:
+                record.update(think_tokens=thought or 0, think_closed_by_controller=closed, raw_note=raw)
+            elif shorten:
+                record['raw_note'] = raw
+            records.append(record)
+            return record
+
+        sampled = lambda r: sum(r['loss_mask']) if r else 0
+        record = await summarize(prefix, cap, think_cap) if cap else None
+        spent = sampled(record)
+        problem = (unusable(record['note'], record['finish_reason']) if record else
+                   'it was empty' if cap else 'no room for the request')
+        if cap and problem and self.retry:
+            # Retry once under a stricter system message (tools are already off in this request).
+            retry_prefix = summary_prefix(RETRY_SYSTEM)
+            retry_think, retry_cap = caps(retry_prefix, spent)
+            if retry_cap >= MIN_SUMMARY_TOKENS:
+                record = await summarize(retry_prefix, retry_cap, retry_think)
+                spent += sampled(record)
+                problem = unusable(record['note'], record['finish_reason']) if record else 'it was empty'
+        if shorten and record is not None and problem is None and record['finish_reason'] == 'length':
+            # Never splice in a cut note: rewrite the over-long one once within half the cap.
+            problem = 'it reached the length limit, with no room to shorten it'
+            rewrite_messages = [{'role':'system','content':SUMMARY_SYSTEM},
+                                {'role':'user','content':REWRITE.format(n='{n}', note=record['raw_note'])}]
+            rewrite_prefix = render(rewrite_messages, True, tools=None, enable_thinking=bool(self.thinking))
+            rewrite_think, rewrite_cap = caps(rewrite_prefix, spent)
+            if rewrite_cap >= MIN_SUMMARY_TOKENS:
+                rewrite_messages[1]['content'] = REWRITE.format(n=rewrite_cap // 2, note=record['raw_note'])
+                rewrite_prefix = render(rewrite_messages, True, tools=None, enable_thinking=bool(self.thinking))
+                rewrite_think, rewrite_cap = caps(rewrite_prefix, spent)
+            if rewrite_cap >= MIN_SUMMARY_TOKENS:
+                rewritten = await summarize(rewrite_prefix, rewrite_cap, rewrite_think)
+                spent += sampled(rewritten)
+                if rewritten is not None:
+                    rewritten['rewrite'] = True
+                    record = rewritten
+                    problem = unusable(record['note'], record['finish_reason'])
+                    if problem is None and record['finish_reason'] == 'length':
+                        problem = 'it reached the length limit twice'
+        kernel = await state() if ((self.state or self.reattach) and state is not None) else None
+        material = await self.reattach_material(sample.metadata, kernel, read_file) if self.reattach else None
+        record_text = None
+        if self.state:
+            events = sample.metadata.get('tirx_events', [])
+            left = turns_remaining or 0
+            record_text = state_block(sample.metadata, kernel, turns_used=len(events),
+                turns_total=len(events) + left, generated_left=budget - spent,
+                generated_total=self.generated_total or budget,
+                compactions_used=self.attempts, compactions_total=self.max_compactions, tokenizer=tokenizer)
+        limit = self.trigger(context_limit) if self.tail_bound else context_limit
+
+        restored = {}
+
+        def resumed(note, tail):
+            extra = record_text
+            if self.ledger:
+                ledger = self.ledger_text(note, tokenizer)
+                extra = '\n'.join(part for part in (ledger, record_text) if part) or None
+            ids = render(messages+[{'role':'user','content':self.resume_message(note, messages, extra)}],True)
+            restored.clear()
+            if material is not None:
+                # At most half of the room this window leaves below the trigger, so a whole turn
+                # still fits after it (and below the window it replaces, for a forced compaction).
+                base = len(ids) + len(sum(tail, []))
+                room = min(self.reattach_tokens, (int(self.trigger(context_limit)) - base) // 2,
+                           (len(sample.tokens) - base) // 2)
+                block = reattach_block(self.reattach, material, room, tokenizer) if room > 0 else None
+                if block:
+                    with_block = render(messages+[{'role':'user','content':self.resume_message(
+                        note, messages, extra, block)}], True)
+                    restored.update(text=block, tokens=len(with_block) - len(ids))
+                    ids = with_block
+            return ids + sum(tail,[])
+
+        tail = self.kept_tail(tokenizer)
+        note = record['note'] if record else ''
+        tags = new_entries = None
+        if self.ledger and record is not None and problem is None:
+            history = tool_history(sample.metadata.get('tirx_events', []))
+            note, kept_tags, downgraded = verify_tags(note, history)
+            tags = {'ran_kept': kept_tags, 'ran_downgraded': downgraded}
+            new_entries = ledger_entries(note, history)
+        resume = resumed(note, tail)
+        strict = self.retry or shorten
+        if strict:
+            landed = problem is None and len(resume) < len(sample.tokens) and len(resume) < limit
+        else:
+            landed = bool(note and note!=marker and all(tag not in note for tag in TOOL_TAGS)
+                          and record['finish_reason'] in ('stop','length') and
+                          len(resume)<len(sample.tokens) and len(resume)<limit)
+        fallback = None
+        if strict and not landed:
+            # Never keep the full window: the controller's own note replaces the summary, and the
+            # tail goes too if even that does not fit below the trigger.
+            fallback = fallback_note(sample.metadata.get('tirx_events', []), problem or 'it did not fit')
+            note = fallback
+            resume = resumed(note, tail)
+            if len(resume) >= limit:
+                tail = []
+                resume = resumed(note, tail)
+            landed = len(resume) < len(sample.tokens) and len(resume) < context_limit
+        if new_entries and landed and fallback is None:
+            self.record_ledger(new_entries)
+        if record is not None:
+            record['landed'] = landed and fallback is None
+            record['tail_exchanges'] = len(tail)
         segments=sample.metadata.setdefault('tirx_closed_segments',[])
         # Split at the call even if the summary is unusable. In that case resume
         # from the identical previous execution context and still charge its cost.
@@ -176,12 +1374,24 @@ class Checkpoint:
                          'response_length':sample.response_length,'loss_mask':list(sample.loss_mask),
                          'rollout_log_probs':list(sample.rollout_log_probs),
                          'weight_versions':list(getattr(sample,'weight_versions',[]))})
-        segments.append(record)
-        self.prior_generated+=sum(sample.loss_mask)+len(ids)
+        segments.extend(records)
+        if self.tail_bound or self.retry or self.state or shorten or self.thinking or self.ledger or self.reattach:
+            sample.metadata.setdefault('tirx_compactions', []).append({
+                **({'tags': tags, 'ledger': [list(e) for e in self.ledger_lines]} if self.ledger else {}),
+                **({'reattach': {'tokens': restored.get('tokens', 0),
+                                 'files': re.findall(r'^--- (\S+) \(', restored.get('text', ''), re.M),
+                                 'check': self.reattach == 'kernel' and 'Latest check result' in restored.get('text', '')}}
+                   if self.reattach else {}),
+                'attempt': self.attempts, 'landed': landed, 'summaries': len(records),
+                'fallback': fallback is not None, 'problem': problem, 'note': note,
+                'state': record_text, 'resume_tokens': len(resume), 'tail_exchanges': len(tail)})
+        self.prior_generated+=sum(sample.loss_mask)+spent
         self.prior_observations+=sample.response_length-sum(sample.loss_mask)
         sample.tokens=resume if landed else list(sample.tokens)
         if landed:
             self.tail=tail
+            self.tail_generated=[None]*len(tail)
+            self.window_start = len(sample.metadata.get('tirx_events', []))
         sample.response_length=0;sample.loss_mask=[];sample.rollout_log_probs=[];sample.response=''
         sample.weight_versions=[]
         sample.metadata['tirx_inference_only']=True
