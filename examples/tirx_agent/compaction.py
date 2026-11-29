@@ -37,6 +37,36 @@ WINDOW_RESUME = ('Context window {n} of this same episode. {earlier} compacted: 
                  'were removed, but the sandbox, workspace files, evaluation records and budget continue '
                  'unchanged. Below is your own checkpoint from window {last}{record}; the checkpoint may contain '
                  'mistakes, and {authority} authoritative.\n\nYour checkpoint from window {last}:\n')
+# "summary_overflow": "shorten": a summary that reaches its cap is never cut and spliced in. It is
+# rewritten once from the over-long text within half the cap (REWRITE), and if that also
+# overflows or is unusable, the controller's note (fallback_note) replaces it.
+SUMMARY_OVERFLOWS = ('truncate', 'shorten')
+REWRITE = ('The checkpoint below exceeded its length limit. Rewrite it in at most {n} tokens. Keep every '
+           'fact: the kernel.py state, results and errors copied verbatim, fixes, dead ends, facts with their '
+           'tags, and the next action. Drop plans, designs, derivations and repeated text. Output only the '
+           'rewritten checkpoint.\n\nCheckpoint:\n{note}')
+# "summary_thinking": the summary call is rendered with thinking on, so deliberation goes into
+# <think> and only the text after </think> is the note (capped at the summary cap). Thinking is
+# bounded at think_tokens: a call capped there that has not closed its thinking is closed by the
+# controller (THINK_CLOSE, not trained) before the note is sampled.
+THINK_TOKENS = 1024
+THINK_CLOSE = '\n</think>\n\n'
+THINK_RESERVE = 16
+# "fact_ledger" (facts template): a [ran] tag stays only when one of the line's names appears in
+# the episode's executed tool history (commands, edits, outputs of commands that are not reads,
+# kernel_probe and evaluate results); otherwise it becomes [unverified]. Lines of "Errors already
+# fixed" whose error is in that history, and "Dead ends" naming something in it, join a ledger the
+# controller carries across compactions: append-only, deduplicated, LEDGER_TOKENS at most (the
+# oldest entries go first at the cap, and the ledger says how many).
+LEDGER_TOKENS = 300
+LEDGER_ENTRY_CHARS = 200
+LEDGER_HEADER = ('Ledger kept by the controller across compactions (lines from your earlier checkpoints whose '
+                 'errors or names appear in this episode\'s tool output; lines already in the note above are '
+                 'not repeated):')
+LEDGER_DROPPED = '({n} older ledger entries dropped at the ledger limit.)'
+READ_COMMAND = re.compile(r'^\s*(cat|sed|head|tail|less|more|nl|grep|rg|awk|find|ls|wc|tree|file|stat)\b')
+SECTION = re.compile(r'^\s*(?:[#*_]+\s*)?(\d)\.\s*[*_]*\s*([A-Za-z][^:*\n]*)')
+NAME = re.compile(r'[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)+|[A-Za-z_]\w*(?=\()|/[\w.+\-/]+')
 WINDOW_REQUEST = ("Call earlier parts of this episode 'earlier in this episode' or 'window N' (this is "
                   "context window {n}). All windows belong to this one episode.")
 EDIT_TOOL_NOTE = ('edit_file is available: give a next action that changes part of an existing file '
@@ -108,6 +138,98 @@ def clean_cut(note, marker=TRUNCATED):
     """A summary cut by its token cap, ending at its last complete line, then `marker`."""
     kept = note.rsplit('\n', 1)[0].rstrip() if '\n' in note else ''
     return (kept + '\n' if kept else '') + marker
+
+
+def tool_history(events):
+    """The text of what ran in the episode, as the model saw it: commands, edit text, the output of
+    commands that are not reads, kernel_probe lines, evaluate results and tool errors."""
+    parts = []
+    for event in events:
+        action, body = event.get('action') or {}, _body(event)
+        arguments = action.get('arguments') or {}
+        if action.get('name') == 'run_command':
+            command = str(arguments.get('command', ''))
+            parts.append(command)
+            if not READ_COMMAND.match(command):
+                parts.append(str(body.get('output', '')))
+        elif action.get('name') == 'edit_file':
+            parts += [str(arguments.get('new_string', '')), json.dumps(body)]
+        elif action.get('name') == 'evaluate':
+            parts.append(json.dumps(body))
+        for key in ('kernel_probe', 'error', 'note'):
+            if body.get(key):
+                parts.append(str(body[key]))
+    return '\n'.join(parts)
+
+
+def _names(line):
+    """Names a line refers to: back-quoted spans (and their part before a call), dotted names,
+    called names and paths, each at least 4 characters."""
+    found = []
+    for span in re.findall(r'`([^`]+)`', line):
+        found += [span.strip(), span.split('(')[0].strip()]
+    found += NAME.findall(re.sub(r'\[[^\]]*\]', ' ', line))
+    return [name for name in dict.fromkeys(found) if len(name) >= 4]
+
+
+def _squash(text):
+    return ' '.join(str(text).split())
+
+
+def verify_tags(note, history):
+    """(note with unverifiable [ran] tags turned into [unverified], kept, downgraded)."""
+    kept = downgraded = 0
+    lines = []
+    for line in note.split('\n'):
+        if '[ran]' in line:
+            if any(name in history for name in _names(line)):
+                kept += 1
+            else:
+                downgraded += 1
+                line = line.replace('[ran]', '[unverified]')
+        lines.append(line)
+    return '\n'.join(lines), kept, downgraded
+
+
+def note_sections(note):
+    """{section number: [bullet text, ...]} of a numbered checkpoint."""
+    sections, current = {}, None
+    for line in note.split('\n'):
+        header = SECTION.match(line)
+        if header:
+            current = int(header.group(1))
+            rest = line[header.end():].lstrip(' :*_').strip()
+            sections.setdefault(current, [])
+            if rest:
+                sections[current].append(rest)
+            continue
+        text = line.strip()
+        if current is not None and text[:1] in '-*\u2022' and text[1:].strip():
+            sections[current].append(text[1:].strip())
+    return sections
+
+
+def _normal(text):
+    return _squash(re.sub(r'[`*_]', '', text)).lower()
+
+
+def ledger_entries(note, history):
+    """[(kind, line)] of the note's fixed errors and dead ends that the tool history supports:
+    an error whose first 40 characters appear in it, a dead end naming something in it."""
+    sections, squashed, entries = note_sections(note), _squash(history), []
+    for number, kind in ((3, 'fixed'), (4, 'dead end')):
+        for line in sections.get(number, []):
+            if _normal(line).strip('. ') in ('none', 'none yet', 'n/a', ''):
+                continue
+            if kind == 'fixed':
+                error = _squash(line.split('->')[0]).strip(' `"\'')
+                supported = len(error) >= 8 and error[:40] in squashed
+            else:
+                supported = any(name in history for name in _names(line))
+            if supported:
+                entries.append((kind, line if len(line) <= LEDGER_ENTRY_CHARS
+                                else line[:LEDGER_ENTRY_CHARS - 5].rstrip() + ' ...'))
+    return entries
 
 
 def middle_cut(ids, cap, tokenizer):
@@ -328,7 +450,8 @@ class Checkpoint:
     def __init__(self, trigger_fraction=.8, *, max_compactions=2, summary_tokens=2048, tail_tokens=1536,
                  prompt='v2', edit_tool=False, report_windows=False, turn_tokens=None, tail_bound=False,
                  retry=False, state=False, truncation_note='v11', summary_order='v3',
-                 summary_template='v3', resume_wording='episode',
+                 summary_template='v3', resume_wording='episode', summary_overflow='truncate',
+                 thinking=False, think_tokens=THINK_TOKENS, ledger=False, ledger_tokens=LEDGER_TOKENS,
                  last_exchange_tokens=LAST_EXCHANGE_TOKENS, generated_total=None):
         if not 0 < trigger_fraction < 1: raise ValueError('Invalid compaction trigger')
         if turn_tokens is not None and turn_tokens < 1: raise ValueError('Invalid turn token limit')
@@ -344,6 +467,12 @@ class Checkpoint:
                 (summary_template != 'v3' and (prompt != 'v3' or summary_order != 'v3'))):
             raise ValueError(f'summary_template must be one of {list(SUMMARY_TEMPLATES)}; facts needs the v3 '
                              'prompt and no summary_order')
+        if summary_overflow not in SUMMARY_OVERFLOWS:
+            raise ValueError(f'summary_overflow must be one of {list(SUMMARY_OVERFLOWS)}')
+        if ledger and summary_template != 'facts':
+            raise ValueError('fact_ledger needs summary_template facts')
+        if think_tokens < 1:
+            raise ValueError('Invalid summary thinking budget')
         if resume_wording not in RESUME_WORDINGS or (resume_wording != 'episode' and report_windows):
             raise ValueError(f'resume_wording must be one of {list(RESUME_WORDINGS)}; window does not combine '
                              'with report_windows')
@@ -363,6 +492,13 @@ class Checkpoint:
         self.summary_order = summary_order
         self.summary_template = summary_template
         self.resume_wording = resume_wording
+        self.summary_overflow = summary_overflow
+        self.thinking = thinking
+        self.think_tokens = think_tokens
+        self.ledger = ledger
+        self.ledger_tokens = ledger_tokens
+        self.ledger_lines = []   # [(kind, text)] in the order they were first recorded
+        self.ledger_dropped = 0
         self.last_exchange_tokens = last_exchange_tokens
         self.generated_total = generated_total  # the episode's generated-token budget, for state_block
         self.attempts = 0
@@ -443,10 +579,41 @@ class Checkpoint:
                     'Verified incumbent from tool feedback: ' + json.dumps(self.verified))
         else:
             text = ('Continuation note from this episode:\n' + note +
+                    ('\n\n' + state if state else '') +
                     '\nVerified incumbent from tool feedback: ' + json.dumps(self.verified))
         if self.prompt == 'v2':
             return text + '\nCurrent objective: ' + messages[-1]['content']
         return text
+
+    def ledger_text(self, note, tokenizer):
+        """The ledger block for a resumed context whose note is `note`, or None. Records the
+        entries dropped at ledger_tokens."""
+        def render(lines):
+            shown = [(k, t) for k, t in lines if _normal(t) not in _normal(note)]
+            if not shown and not self.ledger_dropped:
+                return None
+            out = [LEDGER_HEADER]
+            for kind, label in (('fixed', 'Errors already fixed:'), ('dead end', 'Dead ends:')):
+                part = [t for k, t in shown if k == kind]
+                if part:
+                    out += [label] + ['- ' + t for t in part]
+            if self.ledger_dropped:
+                out.append(LEDGER_DROPPED.format(n=self.ledger_dropped))
+            return '\n'.join(out)
+        text = render(self.ledger_lines)
+        while text and len(tokenizer.encode(text, add_special_tokens=False)) > self.ledger_tokens and self.ledger_lines:
+            self.ledger_lines.pop(0)
+            self.ledger_dropped += 1
+            text = render(self.ledger_lines)
+        return text
+
+    def record_ledger(self, entries):
+        """Append entries not yet in the ledger (append-only, deduplicated by normalized text)."""
+        for kind, text in entries:
+            key = _normal(text)
+            if any(key in _normal(t) or _normal(t) in key for _, t in self.ledger_lines):
+                continue
+            self.ledger_lines.append((kind, text))
 
     def kept_tail(self, tokenizer=None):
         """The exchanges the resumed context keeps verbatim: the last one, and earlier ones while
@@ -496,7 +663,8 @@ class Checkpoint:
         orig = render(messages,True)
         def ask_ids(request):
             text = tokenizer.apply_chat_template([{'role':'user','content':request}],
-                        tokenize=False,add_generation_prompt=True,**{**template,'enable_thinking':False})
+                        tokenize=False,add_generation_prompt=True,
+                        **{**template,'enable_thinking':bool(self.thinking)})
             user_start=text.rfind('<|im_start|>user\n')
             if user_start<0: raise ValueError('Expected native Qwen user header')
             return tokenizer.encode(text[user_start:],add_special_tokens=False)
@@ -518,8 +686,16 @@ class Checkpoint:
             if render(summary_messages,True,tools=None)!=summary_base+header:
                 raise ValueError('Cannot establish native chat boundary for the summary request')
             return summary_base+sample.tokens[len(base):-len(header)]+ask
+        def caps(prefix, spent=0):
+            """(thinking cap, note cap) for a request with this prefix."""
+            room = min(budget - 1 - spent, context_limit - len(prefix))
+            if not self.thinking:
+                return 0, min(self.summary_tokens, room)
+            room -= THINK_RESERVE
+            think = min(self.think_tokens, max(0, room - MIN_SUMMARY_TOKENS))
+            return think, min(self.summary_tokens, room - think)
         prefix=summary_prefix(SUMMARY_SYSTEM)
-        cap=min(self.summary_tokens,budget-1,context_limit-len(prefix))
+        think_cap, cap = caps(prefix)
         if cap<(MIN_SUMMARY_TOKENS if self.retry else 1):
             if not self.retry:
                 return
@@ -529,39 +705,119 @@ class Checkpoint:
         marker = self.marker
         records, spent = [], 0
 
-        async def summarize(prefix, cap):
-            output=await infer(prefix,cap)
+        shorten = self.summary_overflow == 'shorten'
+
+        async def call(ids, limit):
+            output=await infer(ids,limit)
             meta=output['meta_info'];pairs=meta['output_token_logprobs']
-            ids=[p[1] for p in pairs]; logps=[p[0] for p in pairs]
-            if not ids and self.retry and meta.get('finish_reason',{}).get('type')=='stop':
-                return None  # An empty reply: nothing sampled to train on.
-            if not ids or len(ids)>cap or not all(map(math.isfinite,logps)):
+            out=[p[1] for p in pairs]; logps=[p[0] for p in pairs]
+            if len(out)>limit or not all(map(math.isfinite,logps)):
                 raise ValueError('Invalid summary generation')
-            reason=meta['finish_reason']['type']
-            note=tokenizer.decode(ids,skip_special_tokens=True).split('</think>')[-1].strip()
-            if reason=='length' and note:
+            return out, logps, meta['finish_reason']['type'], meta
+
+        def closed_at(ids):
+            """The number of leading tokens up to and including </think>, or None."""
+            if '</think>' not in tokenizer.decode(ids, skip_special_tokens=False):
+                return None
+            lo, hi = 1, len(ids)
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if '</think>' in tokenizer.decode(ids[:mid], skip_special_tokens=False):
+                    hi = mid
+                else:
+                    lo = mid + 1
+            return lo
+
+        async def summarize(prefix, cap, think_cap=0):
+            metas = []
+            if not self.thinking:
+                ids, logps, reason, meta = await call(prefix, cap)
+                metas.append(meta)
+                mask = [1] * len(ids)
+                if not ids and (self.retry or shorten) and reason=='stop':
+                    return None  # An empty reply: nothing sampled to train on.
+                if not ids:
+                    raise ValueError('Invalid summary generation')
+                note=tokenizer.decode(ids,skip_special_tokens=True).split('</think>')[-1].strip()
+                thought, closed = 0, False
+            else:
+                # Thinking first, at most think_cap tokens; the note after </think>, at most cap.
+                ids, logps, reason, meta = await call(prefix, think_cap)
+                metas.append(meta)
+                mask = [1] * len(ids)
+                thought, closed = closed_at(ids), False
+                if thought is None and reason == 'length':
+                    close = tokenizer.encode(THINK_CLOSE, add_special_tokens=False)
+                    ids, logps, mask = ids + close, logps + [0.0] * len(close), mask + [0] * len(close)
+                    thought, closed = len(ids), True
+                if thought is not None and reason == 'length' and cap - (len(ids) - thought) > 0:
+                    more, more_logps, reason, meta = await call(prefix + ids, cap - (len(ids) - thought))
+                    metas.append(meta)
+                    ids, logps, mask = ids + more, logps + more_logps, mask + [1] * len(more)
+                if thought is not None and len(ids) - thought > cap:
+                    reason = 'length'
+                if not any(mask):
+                    if reason == 'stop':
+                        return None
+                    raise ValueError('Invalid summary generation')
+                note = (tokenizer.decode(ids[thought:], skip_special_tokens=True).strip()
+                        if thought is not None else '')
+            raw = note
+            if reason=='length' and note and not shorten:
                 note=clean_cut(note, marker)
+            if len(metas) == 1:
+                meta = metas[0]
+                versions = ([span['version'] for span in meta.get('weight_versions', [])]
+                            or ([meta['weight_version']] if 'weight_version' in meta else []))
+            else:
+                versions = [span['version'] for m in metas for span in m.get('weight_versions', [])]
+                versions = list(dict.fromkeys(versions or [m['weight_version'] for m in metas
+                                                           if 'weight_version' in m]))
             record={'kind':'summary','tokens':prefix+ids,'response_length':len(ids),
-                    'loss_mask':[1]*len(ids),'rollout_log_probs':logps,'landed':False,
+                    'loss_mask':mask,'rollout_log_probs':logps,'landed':False,
                     'finish_reason':reason,'note':note,'truncated':reason=='length',
-                    'tail_exchanges':0,'generation_meta':meta,
-                    'weight_versions':[span['version'] for span in meta.get('weight_versions', [])]
-                        or ([meta['weight_version']] if 'weight_version' in meta else [])}
+                    'tail_exchanges':0,'generation_meta':metas[-1],
+                    'weight_versions':versions}
+            if self.thinking:
+                record.update(think_tokens=thought or 0, think_closed_by_controller=closed, raw_note=raw)
+            elif shorten:
+                record['raw_note'] = raw
             records.append(record)
             return record
 
-        record = await summarize(prefix, cap) if cap else None
-        spent = record['response_length'] if record else 0
+        sampled = lambda r: sum(r['loss_mask']) if r else 0
+        record = await summarize(prefix, cap, think_cap) if cap else None
+        spent = sampled(record)
         problem = (unusable(record['note'], record['finish_reason']) if record else
                    'it was empty' if cap else 'no room for the request')
         if cap and problem and self.retry:
             # Retry once under a stricter system message (tools are already off in this request).
             retry_prefix = summary_prefix(RETRY_SYSTEM)
-            retry_cap = min(self.summary_tokens, budget - 1 - spent, context_limit - len(retry_prefix))
+            retry_think, retry_cap = caps(retry_prefix, spent)
             if retry_cap >= MIN_SUMMARY_TOKENS:
-                record = await summarize(retry_prefix, retry_cap)
-                spent += record['response_length'] if record else 0
+                record = await summarize(retry_prefix, retry_cap, retry_think)
+                spent += sampled(record)
                 problem = unusable(record['note'], record['finish_reason']) if record else 'it was empty'
+        if shorten and record is not None and problem is None and record['finish_reason'] == 'length':
+            # Never splice in a cut note: rewrite the over-long one once within half the cap.
+            problem = 'it reached the length limit, with no room to shorten it'
+            rewrite_messages = [{'role':'system','content':SUMMARY_SYSTEM},
+                                {'role':'user','content':REWRITE.format(n='{n}', note=record['raw_note'])}]
+            rewrite_prefix = render(rewrite_messages, True, tools=None, enable_thinking=bool(self.thinking))
+            rewrite_think, rewrite_cap = caps(rewrite_prefix, spent)
+            if rewrite_cap >= MIN_SUMMARY_TOKENS:
+                rewrite_messages[1]['content'] = REWRITE.format(n=rewrite_cap // 2, note=record['raw_note'])
+                rewrite_prefix = render(rewrite_messages, True, tools=None, enable_thinking=bool(self.thinking))
+                rewrite_think, rewrite_cap = caps(rewrite_prefix, spent)
+            if rewrite_cap >= MIN_SUMMARY_TOKENS:
+                rewritten = await summarize(rewrite_prefix, rewrite_cap, rewrite_think)
+                spent += sampled(rewritten)
+                if rewritten is not None:
+                    rewritten['rewrite'] = True
+                    record = rewritten
+                    problem = unusable(record['note'], record['finish_reason'])
+                    if problem is None and record['finish_reason'] == 'length':
+                        problem = 'it reached the length limit twice'
         kernel = await state() if (self.state and state is not None) else None
         record_text = None
         if self.state:
@@ -574,20 +830,31 @@ class Checkpoint:
         limit = self.trigger(context_limit) if self.tail_bound else context_limit
 
         def resumed(note, tail):
-            ids = render(messages+[{'role':'user','content':self.resume_message(note, messages, record_text)}],True)
+            extra = record_text
+            if self.ledger:
+                ledger = self.ledger_text(note, tokenizer)
+                extra = '\n'.join(part for part in (ledger, record_text) if part) or None
+            ids = render(messages+[{'role':'user','content':self.resume_message(note, messages, extra)}],True)
             return ids + sum(tail,[])
 
         tail = self.kept_tail(tokenizer)
         note = record['note'] if record else ''
+        tags = new_entries = None
+        if self.ledger and record is not None and problem is None:
+            history = tool_history(sample.metadata.get('tirx_events', []))
+            note, kept_tags, downgraded = verify_tags(note, history)
+            tags = {'ran_kept': kept_tags, 'ran_downgraded': downgraded}
+            new_entries = ledger_entries(note, history)
         resume = resumed(note, tail)
-        if self.retry:
+        strict = self.retry or shorten
+        if strict:
             landed = problem is None and len(resume) < len(sample.tokens) and len(resume) < limit
         else:
             landed = bool(note and note!=marker and all(tag not in note for tag in TOOL_TAGS)
                           and record['finish_reason'] in ('stop','length') and
                           len(resume)<len(sample.tokens) and len(resume)<limit)
         fallback = None
-        if self.retry and not landed:
+        if strict and not landed:
             # Never keep the full window: the controller's own note replaces the summary, and the
             # tail goes too if even that does not fit below the trigger.
             fallback = fallback_note(sample.metadata.get('tirx_events', []), problem or 'it did not fit')
@@ -597,6 +864,8 @@ class Checkpoint:
                 tail = []
                 resume = resumed(note, tail)
             landed = len(resume) < len(sample.tokens) and len(resume) < context_limit
+        if new_entries and landed and fallback is None:
+            self.record_ledger(new_entries)
         if record is not None:
             record['landed'] = landed and fallback is None
             record['tail_exchanges'] = len(tail)
@@ -608,8 +877,9 @@ class Checkpoint:
                          'rollout_log_probs':list(sample.rollout_log_probs),
                          'weight_versions':list(getattr(sample,'weight_versions',[]))})
         segments.extend(records)
-        if self.tail_bound or self.retry or self.state:
+        if self.tail_bound or self.retry or self.state or shorten or self.thinking or self.ledger:
             sample.metadata.setdefault('tirx_compactions', []).append({
+                **({'tags': tags, 'ledger': [list(e) for e in self.ledger_lines]} if self.ledger else {}),
                 'attempt': self.attempts, 'landed': landed, 'summaries': len(records),
                 'fallback': fallback is not None, 'problem': problem, 'note': note,
                 'state': record_text, 'resume_tokens': len(resume), 'tail_exchanges': len(tail)})

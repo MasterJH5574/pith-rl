@@ -302,9 +302,13 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # "cut_turn_note" drops a cut turn's text from the context; "warning_forecast" warns only on the
     # budget that will end the episode; "summary_template": "facts" (v3 prompt, no summary_order)
     # asks for a fact-only note of about 500 tokens capped at 1024; "resume_wording": "window"
-    # numbers the context windows of the one episode (compaction.py, core.py).
+    # numbers the context windows of the one episode; "summary_overflow": "shorten" rewrites a summary
+    # that reaches its cap instead of cutting it; "summary_thinking" lets the summary call think (at
+    # most 1024 tokens) before the note; "fact_ledger" (facts template) checks [ran] tags against the
+    # tool history and carries fixed errors and dead ends across compactions (compaction.py, core.py).
     switches = {key: config.get(key, False) for key in
-                ('compaction_tail_bound', 'summary_retry', 'state_block', 'cut_turn_note', 'warning_forecast')}
+                ('compaction_tail_bound', 'summary_retry', 'state_block', 'cut_turn_note', 'warning_forecast',
+                 'summary_thinking', 'fact_ledger')}
     for key, value in switches.items():
         if not isinstance(value, bool):
             raise ValueError(f'{key} must be true or false')
@@ -321,6 +325,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                              summary_order=config.get('summary_order', 'v3'),
                              summary_template=config.get('summary_template', 'v3'),
                              resume_wording=config.get('resume_wording', 'episode'),
+                             summary_overflow=config.get('summary_overflow', 'truncate'),
+                             thinking=switches['summary_thinking'], ledger=switches['fact_ledger'],
                              generated_total=config['episode_generated_tokens'])
                   if config['compaction'] else None)
     # "evaluate_messages": "v10" names the operation a CPU checker could not analyze and its line in
