@@ -8,8 +8,8 @@
   "sandbox": {"image": "gemm", "tirx_task": "kda_prefill", "docs": "KDA_PREFILL.md"},
   "cpu_gate": {
     "seconds": 600,
-    "reference_seconds": null,
-    "reference_evidence": null,
+    "reference_seconds": 145.4,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-kda/repo/workspace/cpu-gate-budget/4171480.2266-kda_prefill",
     "checks": ["synccheck", "racecheck"],
     "numsim": "kda_prefill_reference.numsim_case (random), assessed by kda_prefill_reference.assess"
   },
