@@ -1,0 +1,20 @@
+Write a checkpoint update for this episode, so that the episode can continue from it.
+Do not execute tools, modify files, or attempt further task work.
+
+The controller keeps your previous checkpoint (the one at the start of this context
+window, if there is one) verbatim and appends this update after it. Write only what is
+new or changed since that checkpoint; do not repeat lines that still hold. If there is no
+earlier checkpoint, write the full checkpoint.
+
+Use these sections in this order, with short bullets; leave out a section with nothing new.
+1. Next action: the one tool call to run first (a command or an edit), with exact paths.
+   If kernel.py changed after its last check, the action checks it.
+2. kernel.py now: whether /workspace/kernel.py exists, what it implements in one line, and
+   whether it changed after its last check.
+3. New results, newest first: <call> -> <verbatim error, or status and stage, or latency>.
+4. New facts seen in tool output: exact names, signatures, paths and values as they appear.
+5. Superseded: lines of the earlier checkpoint that are now wrong, each with its correction.
+
+Record facts, not plans. Copy file paths, names, numbers and error messages exactly. Do not
+restate the task prompt or record remaining context, tokens, turns or time.
+Output only the update, at most about 400 tokens.

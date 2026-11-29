@@ -1,0 +1,14 @@
+{
+  "baseline": {"note": "the fixes arm as configured: v3 state_first request, 2048-token cap, no thinking"},
+  "facts": {"base": "v11-edit-compaction-fixes-facts-config.json",
+            "note": "the factsfix arm request: facts template, window wording, 1024-token cap"},
+  "next_first": {"prompt_file": "next-first.txt",
+                 "note": "next action and kernel state first, six short fixed fields, about 450 tokens, 2048 cap"},
+  "budget3072": {"summary_tokens": 3072, "note": "baseline request with a 3072-token cap"},
+  "delta": {"prompt_file": "delta.txt", "delta": true,
+            "note": "only what changed since the previous checkpoint; the controller lands previous note + update"},
+  "verbatim": {"append": "Copy error messages, file paths, function names and numbers character for character from the tool output above; do not paraphrase, abbreviate or reconstruct them. Write a name or value only if it appears in this context; if you are unsure of an exact name, say so instead of guessing.",
+               "note": "baseline request plus an explicit copy-exactly instruction"},
+  "next_first_think": {"prompt_file": "next-first.txt", "thinking": true, "think_tokens": 512,
+                       "note": "next_first with summary thinking bounded at 512 tokens"}
+}
