@@ -145,6 +145,31 @@ class MessageTests(unittest.TestCase):
         for key in ('status', 'stage', 'failure_kind', 'source_sha256'):
             self.assertEqual(result.get(key), plain.get(key), key)
 
+    def test_kernel_probe_returns_the_whole_keyword_attribute_message(self):
+        """kernel_probe (core.KERNEL_PROBE_SCRIPT, run here against this harness_check) reports the
+        keyword-attribute parse error with its rule uncut, also for a long line."""
+        import contextlib as context
+        import io
+        import json
+        from .core import KERNEL_PROBE_FAILED, KERNEL_PROBE_SCRIPT, kernel_probe_result
+        body = ('    txl.ptx.ld.global.v4.b32(' + ', '.join(f'value_{n}' for n in range(30)) + ')\n')
+        source = GOOD.replace(BODY, body + BODY)
+        with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
+            kernel = Path(directory) / 'kernel.py'
+            kernel.write_text(source)
+            script = KERNEL_PROBE_SCRIPT.replace("'/workspace/kernel.py'", repr(str(kernel)))
+            self.assertNotEqual(script, KERNEL_PROBE_SCRIPT)
+            out = io.StringIO()
+            with mock.patch.dict(sys.modules, {'harness_check': tool}), context.redirect_stdout(out):
+                exec(compile(script, 'kernel_probe', 'exec'), {'__name__': '__main__'})
+        line, parsed = kernel_probe_result({'exit_code': 0, 'timed_out': False, 'output': out.getvalue()})
+        self.assertEqual(parsed['stage'], 'source_contract')
+        error = parsed['error']
+        self.assertIn('`global` is a Python keyword, so `.global` cannot be an attribute name', error)
+        self.assertTrue(error.endswith('keywords as written.'), error)
+        self.assertGreater(len(error), 400)
+        self.assertEqual(line, KERNEL_PROBE_FAILED.format(stage='source_contract', error=error))
+
     def test_good_source_passes(self):
         result, plain = self.run_check(GOOD)
         self.assertEqual(result['status'], 'passed', result)

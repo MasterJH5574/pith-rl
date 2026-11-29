@@ -17,8 +17,8 @@ from .task_registry import UncalibratedTask
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = Path(__file__).with_name('testdata') / 'task_registry_golden.json'
 LEGACY = ('gemm', 'attention')
-# GEMM v11 (no public-factory submissions) waits for its B200 calibration; v10 keeps its entry.
-CALIBRATED_LEGACY = ('attention',)
+# GEMM v11 (no public-factory submissions) has its own B200 calibration; v10 keeps its entry.
+CALIBRATED_LEGACY = ('gemm', 'attention')
 
 
 def digest(text):
@@ -231,10 +231,10 @@ class RegistryRefusalTests(unittest.TestCase):
             task_registry.require_runnable('gemm', 1024)
         for task in CALIBRATED_LEGACY:
             self.assertEqual(task_registry.require_runnable(task).task_id, generate.TASK_IDS[task])
-        # GEMM v11 is a pending placeholder: no real run scores it against v10's calibration.
-        with self.assertRaisesRegex(UncalibratedTask, 'TODO\\(B200\\)'):
-            task_registry.require_runnable('gemm')
-        self.assertIn(generate.TASK_IDS['gemm'], json.loads(task_registry.HARNESS_CALIBRATION.read_text())['pending'])
+        # GEMM v11 is timed on its own (image v11), not scored against v10's calibration.
+        calibration = json.loads(task_registry.HARNESS_CALIBRATION.read_text())
+        self.assertIn(generate.TASK_IDS['gemm'], calibration['tasks'])
+        self.assertNotIn(generate.TASK_IDS['gemm'], calibration['pending'])
 
     def test_placeholder_or_invalid_calibration_is_refused(self):
         data = json.loads(task_registry.HARNESS_CALIBRATION.read_text())

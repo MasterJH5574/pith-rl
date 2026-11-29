@@ -66,6 +66,12 @@
    "a4893a8e78a1c775c0db50be804fde64a567d3ca231335753e0b6c7a2a020d99",
    "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce"
   ],
+  "gemm_bf16_b200_open_nt_128_stable_harness_v11": [
+   0.039808,
+   "b200_worker.py",
+   "4cf83145249cd29f1119fb20113743d3110e07e69a1bf5a446705d4db73a3d29",
+   "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce"
+  ],
   "gemm_bf16_b200_open_nt_128_stable_harness_v8": [
    0.03984,
    "b200_worker.py",
@@ -157,6 +163,7 @@
   "gemm_bf16_b200_open_nt_128_rc0_v5": "20fb25d88701d838fd0112fc6e099cc3c85f7bcc787b07963115b4c3f54bf664",
   "gemm_bf16_b200_open_nt_128_rc2_v6": "e8eaeff76915da8d922d5010da97affc936057b1a47a170394f74cee68b74337",
   "gemm_bf16_b200_open_nt_128_stable_harness_v10": "bcbcdfc6682da162efea49312f4cdaa088cbe8180dc9a99b564cd7718cdba29e",
+  "gemm_bf16_b200_open_nt_128_stable_harness_v11": "55f1fbda80ff268770b16bc9d6a245ec1f4448f90f4af1c8a031da734a5b6036",
   "gemm_bf16_b200_open_nt_128_stable_harness_v8": "9cae2c2965fd93d86a82edc3b266b20a810c08de355a599d16de0ae1172c2174",
   "gemm_bf16_b200_open_nt_128_stable_harness_v9": "9a6292a66b7c67e2b3c928207683191bd9f87e15ce63ed8d6ad53e4dfb9add6e",
   "gemm_bf16_b200_open_nt_128_stable_v7": "50fe87e3119ad52c871b6c187a3339f522da316440d16b42c6672342c484ab47",
@@ -206,6 +213,7 @@
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v7",
   "gdn_decode_fp32_b200_32_16_128_v1",
   "gemm_bf16_b200_open_nt_128_stable_harness_v10",
+  "gemm_bf16_b200_open_nt_128_stable_harness_v11",
   "gemm_bf16_b200_open_nt_128_stable_harness_v8",
   "gemm_bf16_b200_open_nt_128_stable_harness_v9",
   "gemma_add_rmsnorm_bf16_b200_1536_4096_v2",

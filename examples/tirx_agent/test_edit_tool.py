@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from .core import bounded_process, parse_action, run_episode
-from .edit_tool import (EDIT_TOOL, INSTRUCTIONS, MAX_COMMAND_BYTES, configure, edit_command, edit_file,
+from .edit_tool import (EDIT_TOOL, INSTRUCTIONS, WORKFLOW_NOTE, MAX_COMMAND_BYTES, configure, edit_command, edit_file,
                         edit_observation)
 from .test_core import Environment, Sample, Tokenizer
 from .tool_grammar import harmony_structure
@@ -257,6 +257,21 @@ class EditEpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(TOOLS), 3)
         with self.assertRaises(ValueError):
             configure({'edit_tool': 'yes'}, TOOLS, 'base')
+
+    def test_workflow_note_only_with_its_switch(self):
+        plain = configure({'edit_tool': True}, TOOLS, 'base')
+        for config in ({'edit_tool': True, 'workflow_note': False}, {'edit_tool': True}):
+            self.assertEqual(configure(config, TOOLS, 'base'), plain)
+            self.assertNotIn(WORKFLOW_NOTE, configure(config, TOOLS, 'base')[2])
+        enabled, tools, instructions = configure({'edit_tool': True, 'workflow_note': True}, TOOLS, 'base')
+        self.assertEqual((enabled, tools), plain[:2])
+        self.assertEqual(instructions, 'base\n\n' + INSTRUCTIONS + '\n\n' + WORKFLOW_NOTE)
+        self.assertEqual(instructions.count(WORKFLOW_NOTE), 1)
+        for config in ({'workflow_note': True}, {'edit_tool': False, 'workflow_note': True},
+                       {'edit_tool': True, 'workflow_note': 'yes'}, {'edit_tool': True, 'workflow_note': 1}):
+            with self.assertRaises(ValueError):
+                configure(config, TOOLS, 'base')
+        self.assertEqual(configure({'workflow_note': False}, TOOLS, 'base'), (False, TOOLS, 'base'))
 
     async def episode(self, actions, environment, **kwargs):
         sample, tokenizer, generated, requests = Sample(), Tokenizer(), [], []

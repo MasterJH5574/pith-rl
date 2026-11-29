@@ -230,14 +230,23 @@
         "cupti",
         "cupti"
       ]
+    },
+    "gemm_bf16_b200_open_nt_128_stable_harness_v11": {
+      "reference_ms": 0.039808,
+      "worker": "b200_worker.py",
+      "worker_sha256": "4cf83145249cd29f1119fb20113743d3110e07e69a1bf5a446705d4db73a3d29",
+      "reference_sha256": "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
   },
   "pending": {
-    "gemm_bf16_b200_open_nt_128_stable_harness_v11": {
-      "worker": "b200_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): v11 retires the public-factory submission path (factory_contract.py) and needs a sandbox image carrying that contract and the generic EXPLORATION.md; then time the unchanged native_reference.py with the pinned harness timer, record worker_sha256/reference_sha256 and timing_backends, and move this entry into tasks"
-    },
     "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v1": {
       "worker": "gqa_window_attention_worker.py",
       "reference_ms": null,

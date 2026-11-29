@@ -19,7 +19,7 @@ import os
 from pathlib import Path
 import time
 
-from .compaction import Checkpoint, prompt_version
+from .compaction import REATTACH_MODES, REATTACH_TOKENS, Checkpoint, prompt_version
 from .core import budget_instructions, budget_prompt, episode_messages, evaluate_messages, run_episode, tool_result
 from .credit import resolve as resolve_credit
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
@@ -211,6 +211,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     if not isinstance(instructions, str):
         instructions = '\n'.join(item['text'] for item in instructions)
     # "edit_tool": true adds the edit_file tool (edit_tool.py) and its instructions; an A/B arm.
+    # "workflow_note": true (requires edit_tool) adds edit_tool.WORKFLOW_NOTE after those instructions.
     edit_tool, tools, instructions = edit.configure(config, TOOLS, instructions)
     if limits == 'v11':
         instructions = budget_instructions(instructions, config['episode_turns'], context,
@@ -294,10 +295,54 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # "max_compactions" (default 2) caps the summaries per episode; past it a full context ends the
     # episode (context_limit). "report_windows" states that cap in the compaction notice, counts the
     # compactions left in episode_progress and holds the low-context warning while one remains.
+    # Controller fixes from the v11 failure analyses, each off by default so it can be ablated:
+    # "compaction_tail_bound" bounds the resumed tail and replaces the 2-exchange cool-down with a
+    # trigger that leaves room for a whole turn and its observation; "summary_retry" retries an
+    # unusable summary once, then replaces it with a controller-built note; "state_block" adds the
+    # controller record of the episode to every resumed context and words compaction as the same
+    # episode continuing; "truncation_note": "v12" ends a cut summary without asking to reread;
+    # "summary_order": "state_first" (v3 prompt) asks for the observed state before the next action;
+    # "cut_turn_note" drops a cut turn's text from the context; "warning_forecast" warns only on the
+    # budget that will end the episode; "summary_template": "facts" (v3 prompt, no summary_order)
+    # asks for a fact-only note of about 500 tokens capped at 1024; "resume_wording": "window"
+    # numbers the context windows of the one episode; "summary_overflow": "shorten" rewrites a summary
+    # that reaches its cap instead of cutting it; "summary_thinking" lets the summary call think (at
+    # most 1024 tokens) before the note; "fact_ledger" (facts template) checks [ran] tags against the
+    # tool history and carries fixed errors and dead ends across compactions (compaction.py, core.py).
+    switches = {key: config.get(key, False) for key in
+                ('compaction_tail_bound', 'summary_retry', 'state_block', 'cut_turn_note', 'warning_forecast',
+                 'summary_thinking', 'fact_ledger')}
+    for key, value in switches.items():
+        if not isinstance(value, bool):
+            raise ValueError(f'{key} must be true or false')
+        if value and key != 'warning_forecast' and not config['compaction']:
+            raise ValueError(f'{key} requires compaction')
+    # "reattach": "kernel" | "recent" (with "reattach_tokens", default 6000) restores current file
+    # contents after each compaction that lands (compaction.reattach_block); off when absent.
+    reattach = config.get('reattach')
+    reattach_tokens = config.get('reattach_tokens', REATTACH_TOKENS)
+    if reattach is not None:
+        if reattach not in REATTACH_MODES:
+            raise ValueError(f'reattach must be one of {list(REATTACH_MODES)}')
+        if not isinstance(reattach_tokens, int) or isinstance(reattach_tokens, bool) or reattach_tokens < 1:
+            raise ValueError('reattach_tokens must be a positive integer')
+        if not config['compaction']:
+            raise ValueError('reattach requires compaction')
     summary_prompt = prompt_version(config)
     checkpoint = (Checkpoint(prompt=summary_prompt, edit_tool=edit_tool,
                              max_compactions=config.get('max_compactions', 2),
-                             report_windows=config.get('report_windows', False))
+                             report_windows=config.get('report_windows', False),
+                             turn_tokens=config['turn_generation_tokens'],
+                             tail_bound=switches['compaction_tail_bound'], retry=switches['summary_retry'],
+                             state=switches['state_block'],
+                             truncation_note=config.get('truncation_note', 'v11'),
+                             summary_order=config.get('summary_order', 'v3'),
+                             summary_template=config.get('summary_template', 'v3'),
+                             resume_wording=config.get('resume_wording', 'episode'),
+                             summary_overflow=config.get('summary_overflow', 'truncate'),
+                             thinking=switches['summary_thinking'], ledger=switches['fact_ledger'],
+                             generated_total=config['episode_generated_tokens'],
+                             reattach=reattach, reattach_tokens=reattach_tokens)
                   if config['compaction'] else None)
     # "evaluate_messages": "v10" names the operation a CPU checker could not analyze and its line in
     # evaluate results (core.tool_result); absent or "v9" keeps the v9 wording.
@@ -308,6 +353,13 @@ async def generate(args, sample, sampling_params, evaluation=False):
     kernel_probe = config.get('kernel_probe', False)
     if not isinstance(kernel_probe, bool):
         raise ValueError('kernel_probe must be true or false')
+    # "thinking_budget": N closes a turn's thinking after N sampled tokens (core.THINK_CLOSE, inserted
+    # untrained) and continues the same turn for its action, within turn_generation_tokens; off when
+    # absent.
+    thinking_budget = config.get('thinking_budget')
+    if thinking_budget is not None and (not isinstance(thinking_budget, int) or isinstance(thinking_budget, bool)
+                                        or not 0 < thinking_budget < config['turn_generation_tokens']):
+        raise ValueError('thinking_budget must be a positive integer below turn_generation_tokens')
     phase_options = dict(max_context=context, max_observation_tokens=4096,
         format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,
         evaluate_messages=messages, episode_messages=limits, kernel_probe=kernel_probe,
@@ -316,7 +368,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
         low_context_tokens=config['low_context_tokens'],
         max_turn_tokens=config['turn_generation_tokens'], turn_closer=assistant_turn_end(tokenizer, True),
         max_output_lines=config['observation_lines'], deadline=deadline,
-        drop_cut_turns=config.get('drop_cut_turns', False))
+        drop_cut_turns=config.get('drop_cut_turns', False),
+        cut_turn_note=switches['cut_turn_note'], warning_forecast=switches['warning_forecast'],
+        thinking_budget=thinking_budget)
     try:
         async with open_sandbox(lambda: make_environment(image, task=task, runtime=execution_runtime,
                                     log_dir=directory / 'commands', memory='16g', workspace_size='4g',
