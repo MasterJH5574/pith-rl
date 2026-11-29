@@ -2070,6 +2070,161 @@ class ControllerFixTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all('budget_warning' not in p for p in progress))
 
 
+class ThinkingBudgetTests(unittest.IsolatedAsyncioTestCase):
+    """thinking_budget: the controller closes thinking that outlives its budget (core.THINK_CLOSE)."""
+
+    def setUp(self):
+        self.tokenizer = QwenTokenizer()
+        self.generated = []
+        self.requests = []
+
+    async def episode(self, chunks, **kwargs):
+        """chunks(n, ids_text, remaining) -> (text, finish reason) of the n-th inference call."""
+        calls = [0]
+
+        async def infer(ids, remaining):
+            self.requests.append((self.tokenizer.decode(ids), remaining))
+            body, reason = chunks(calls[0], self.tokenizer.decode(ids), remaining)
+            calls[0] += 1
+            tokens = self.tokenizer.encode(body)[:remaining]
+            self.generated.extend(tokens)
+            return {'meta_info': {'output_token_logprobs': [[-0.5, t, None] for t in tokens],
+                                  'finish_reason': {'type': reason}, 'weight_version': '1'}}
+
+        async def evaluate(source, metadata):
+            return {'correct': True, 'eligible': True, 'baseline_ms': 2., 'latency_ms': 1.,
+                    'task_id': 'smoke', 'sha256': 'abc'}
+        options = dict(max_context=20000, max_observation_tokens=1024, format_observation=qwen_observation,
+                       tools=[{'type': 'function', 'function': {'name': 'run_command'}}], enable_thinking=True,
+                       instruction_text='Use tools.', max_generated_tokens=100000, turn_closer='<|im_end|>',
+                       max_turns=2, max_turn_tokens=1000, thinking_budget=300)
+        self.env = Environment()
+        result = await run_episode(SimpleNamespace(), Sample(), self.tokenizer, infer, self.env, evaluate,
+                                   **{**options, **kwargs})
+        CompactionTests.assert_exact(self, result)
+        return result
+
+    def response(self, result):
+        return result.tokens[len(result.tokens) - result.response_length:]
+
+    async def test_open_thinking_is_closed_untrained_and_the_turn_continues(self):
+        call = tool_call('run_command', command='write')
+
+        def chunks(n, text, remaining):
+            if n == 0:
+                return 'r' * remaining, 'length'
+            if n == 1:
+                return call, 'stop'
+            return tool_call('submit'), 'stop'
+        result = await self.episode(chunks)
+        from .core import THINK_CLOSE
+        self.assertEqual(THINK_CLOSE, '\n</think>\n\n')
+        self.assertEqual(self.requests[0][1], 300)              # thinking is capped at its budget
+        self.assertTrue(self.requests[1][0].endswith('r' * 300 + THINK_CLOSE))
+        self.assertEqual(self.requests[1][1], 1000 - 300)       # the rest of the turn cap
+        event = result.metadata['tirx_events'][0]
+        self.assertEqual(event['thinking_closed_by_controller'], len(THINK_CLOSE))
+        self.assertEqual(event['action'], {'name': 'run_command', 'arguments': {'command': 'write'}})
+        self.assertEqual(self.env.commands, ['write'])
+        response, mask, logps = self.response(result), result.loss_mask, result.rollout_log_probs
+        close = self.tokenizer.encode(THINK_CLOSE)
+        self.assertEqual(response[300:300 + len(close)], close)
+        self.assertEqual(mask[:300], [1] * 300)
+        self.assertEqual(mask[300:300 + len(close)], [0] * len(close))
+        self.assertEqual(logps[300:300 + len(close)], [0.0] * len(close))
+        self.assertEqual(mask[300 + len(close):300 + len(close) + len(self.tokenizer.encode(call))],
+                         [1] * len(self.tokenizer.encode(call)))
+        # Only sampled tokens count against the episode budget.
+        self.assertEqual(result.metadata['tirx_token_costs']['generated_tokens'], len(self.generated))
+
+    async def test_thinking_that_closes_itself_is_left_alone(self):
+        whole = 'r' * 200 + '</think>\n\n' + tool_call('run_command', command='write ' + 'x' * 300)
+
+        def chunks(n, text, remaining):
+            if n == 0:
+                return whole[:remaining], 'length'  # closed at 200, the action runs past the budget
+            if n == 1:
+                return whole[300:], 'stop'
+            return tool_call('submit'), 'stop'
+        result = await self.episode(chunks)
+        event = result.metadata['tirx_events'][0]
+        self.assertNotIn('thinking_closed_by_controller', event)
+        self.assertEqual(event['action']['arguments']['command'], 'write ' + 'x' * 300)
+        self.assertEqual(self.requests[1][1], 1000 - 300)
+        self.assertNotIn('</think>\n\n</think>', self.tokenizer.decode(result.tokens))
+        self.assertTrue(all(result.loss_mask[:len(self.tokenizer.encode(whole))]))
+
+    async def test_without_a_thinking_budget_the_first_call_gets_the_whole_turn(self):
+        result = await self.episode(lambda n, text, r: ((tool_call('run_command', command='write'), 'stop')
+                                                        if n == 0 else (tool_call('submit'), 'stop')),
+                                    thinking_budget=None)
+        self.assertEqual(self.requests[0][1], 1000)
+        self.assertNotIn('thinking_closed_by_controller', result.metadata['tirx_events'][0])
+
+    async def test_the_turn_cap_still_cuts_an_action_after_the_close(self):
+        def chunks(n, text, remaining):
+            return ('r' * remaining, 'length') if n < 3 else (tool_call('submit'), 'stop')
+        result = await self.episode(chunks)
+        event = result.metadata['tirx_events'][0]
+        self.assertTrue(event['turn_cut'])
+        from .core import THINK_CLOSE
+        self.assertEqual(event['thinking_closed_by_controller'], len(THINK_CLOSE))
+        # 1000 sampled tokens in the turn, the inserted close on top.
+        self.assertEqual(sum(result.loss_mask[:1000 + len(THINK_CLOSE)]), 1000)
+        self.assertIn('1000-token generation limit', self.tokenizer.decode(result.tokens))
+
+    async def test_thinking_budget_must_be_below_the_turn_cap_and_needs_thinking(self):
+        for options in ({'thinking_budget': 1000}, {'thinking_budget': 0}, {'enable_thinking': False}):
+            with self.subTest(**options), self.assertRaisesRegex(ValueError, 'thinking_budget'):
+                await self.episode(lambda n, text, r: (tool_call('submit'), 'stop'), **options)
+
+    async def test_a_resumed_tail_starts_at_its_turn_despite_inserted_tokens(self):
+        """The optimization phase locates the turns of the acquisition context from response_end and
+        the sampled count; an inserted close sits inside a turn and must not shift that."""
+        sample = Sample()
+        checkpoint = Checkpoint(.9, tail_tokens=0, max_compactions=2)
+
+        def chunks(n, text, remaining):
+            if text.startswith('<|im_start|>system\nWrite a factual'):
+                return 'Checkpoint text.', 'stop'
+            if n in (0, 2):
+                return 'r' * remaining, 'length'
+            if n == 1:
+                return tool_call('run_command', command='write'), 'stop'
+            if n == 3:
+                return tool_call('evaluate'), 'stop'
+            return tool_call('submit'), 'stop'
+        calls = [0]
+
+        async def infer(ids, remaining):
+            body, reason = chunks(calls[0], self.tokenizer.decode(ids), remaining)
+            calls[0] += 1
+            tokens = self.tokenizer.encode(body)[:remaining]
+            self.generated.extend(tokens)
+            return {'meta_info': {'output_token_logprobs': [[-0.5, t, None] for t in tokens],
+                                  'finish_reason': {'type': reason}, 'weight_version': '1'}}
+
+        async def evaluate(source, metadata):
+            return {'correct': True, 'eligible': True, 'baseline_ms': 2., 'latency_ms': 1.,
+                    'task_id': 'smoke', 'sha256': 'abc'}
+        options = dict(max_context=20000, max_observation_tokens=1024, format_observation=qwen_observation,
+                       tools=[{'type': 'function', 'function': {'name': 'run_command'}}], enable_thinking=True,
+                       instruction_text='Use tools.', max_generated_tokens=100000, turn_closer='<|im_end|>',
+                       max_turn_tokens=1000, thinking_budget=300, compaction=checkpoint)
+        env = Environment()
+        await run_episode(SimpleNamespace(), sample, self.tokenizer, infer, env, evaluate, max_turns=5,
+                          stop_on_correct=True, **options)
+        self.assertEqual(sample.metadata['tirx_termination'], 'first_correct')
+        notice = {'tool_result': {'candidate': 1, 'status': 'passed', 'latency_ms': 1.,
+                                  'best': {'candidate': 1, 'latency_ms': 1.}}}
+        await run_episode(SimpleNamespace(), sample, self.tokenizer, infer, env, evaluate, max_turns=1,
+                          continuation_observation=notice, **options)
+        from .core import THINK_CLOSE
+        # The kept exchange is the evaluate turn: it starts with its thinking and holds the close.
+        tail = self.tokenizer.decode(checkpoint.tail[-1])
+        self.assertTrue(tail.startswith('r' * 300 + THINK_CLOSE + '<tool_call>'), tail[:80])
+
+
 class KernelProbeMessageTests(unittest.TestCase):
     def test_a_long_keyword_attribute_message_is_not_cut(self):
         from .core import KERNEL_PROBE_FAILED, kernel_probe_result

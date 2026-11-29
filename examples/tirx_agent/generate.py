@@ -338,6 +338,13 @@ async def generate(args, sample, sampling_params, evaluation=False):
     kernel_probe = config.get('kernel_probe', False)
     if not isinstance(kernel_probe, bool):
         raise ValueError('kernel_probe must be true or false')
+    # "thinking_budget": N closes a turn's thinking after N sampled tokens (core.THINK_CLOSE, inserted
+    # untrained) and continues the same turn for its action, within turn_generation_tokens; off when
+    # absent.
+    thinking_budget = config.get('thinking_budget')
+    if thinking_budget is not None and (not isinstance(thinking_budget, int) or isinstance(thinking_budget, bool)
+                                        or not 0 < thinking_budget < config['turn_generation_tokens']):
+        raise ValueError('thinking_budget must be a positive integer below turn_generation_tokens')
     phase_options = dict(max_context=context, max_observation_tokens=4096,
         format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,
         evaluate_messages=messages, episode_messages=limits, kernel_probe=kernel_probe,
@@ -347,7 +354,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         max_turn_tokens=config['turn_generation_tokens'], turn_closer=assistant_turn_end(tokenizer, True),
         max_output_lines=config['observation_lines'], deadline=deadline,
         drop_cut_turns=config.get('drop_cut_turns', False),
-        cut_turn_note=switches['cut_turn_note'], warning_forecast=switches['warning_forecast'])
+        cut_turn_note=switches['cut_turn_note'], warning_forecast=switches['warning_forecast'],
+        thinking_budget=thinking_budget)
     try:
         async with open_sandbox(lambda: make_environment(image, task=task, runtime=execution_runtime,
                                     log_dir=directory / 'commands', memory='16g', workspace_size='4g',
