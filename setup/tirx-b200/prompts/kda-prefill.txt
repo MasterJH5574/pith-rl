@@ -1,0 +1,37 @@
+Implement Kimi Delta Attention (KDA) prefill over variable-length sequences on
+B200 (sm_100a): the gated delta rule with one decay per key channel, as Kimi
+Linear's KDA layer with in-kernel q/k L2 normalization. There are 3 sequences n
+of 1000, 2048 and 1048 tokens packed into 4096 tokens t (CU_SEQLENS = [0, 1000,
+3048, 4096]) and 16 heads h of dimension 128. Inputs: contiguous BF16 Q, K, V
+[4096,16,128]; BF16 A [4096,16,128] (the per-channel gate input a); BF16 B
+[4096,16] (the beta input b); FP32 A_LOG [16]; FP32 DT_BIAS [16,128]; INT32
+CU_SEQLENS [4]; FP32 S0 [3,16,128,128], each sequence's initial state:
+S0[n,h,v,0:128] is row v of the state matrix (index k contiguous). OUT is a
+contiguous uint8 [19922944] output buffer: its first 16777216 bytes hold the
+BF16 outputs O [4096,16,128], the remaining bytes the FP32 final states
+[3,16,128,128] in the layout of S0. For each sequence n and head h, in FP32,
+start from state = S0[n,h]; then for each token t of the sequence in order:
+  q = Q[t,h] * rsqrt(sum(Q[t,h]^2) + 1e-6) / sqrt(128)
+  k = K[t,h] * rsqrt(sum(K[t,h]^2) + 1e-6)
+  g[k] = exp(-exp(A_LOG[h]) * softplus(A[t,h,k] + DT_BIAS[h,k])),  beta = sigmoid(B[t,h])
+  state[v,k] = g[k] * state[v,k];  u[v] = sum_k state[v,k] * k[k]
+  state[v,k] += beta * (V[t,h,v] - u[v]) * k[k]
+  O[t,h,v] = bf16(sum_k state[v,k] * q[k])
+and the final state is sequence n's final state. softplus(x) = log(1 + exp(x))
+(x itself above 20 is fine). Preserve the inputs; write every output and
+final-state element.
+The independent evaluator compares the outputs and final states with a
+float64 reference, allowing 2^-8 times a forward error bound built from the
+2-norms of the terms (|g*state|, beta*|V|*|k|, ...) carried through the tokens
+(the largest channel decay, errors of different tokens added in quadrature),
+plus half a BF16 ULP for the outputs and 2^-126: FP32 arithmetic, approximate
+exp/log/rsqrt and intermediate operands rounded to BF16 with FP32 accumulation
+pass; a state carried across sequences, a missing initial state, a decay
+applied per row v instead of per channel k or a missing token does not.
+Choose instructions freely.
+
+Write /workspace/kernel.py exporting kda_prefill(Q,K,V,A,B,A_LOG,DT_BIAS,CU_SEQLENS,S0,OUT) in one of the accepted forms described in
+/opt/tirx-docs/KDA_PREFILL.md. That guide also describes the knowledge base and the checking
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+
+Budget: {max_turns} turns, {max_context} context tokens.

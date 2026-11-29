@@ -1,0 +1,34 @@
+{
+  "name": "kda_prefill",
+  "status": "cpu_only",
+  "summary": "Chunked Kimi Delta Attention prefill over 3 variable-length sequences (1000, 2048, 1048 tokens): L2-normalized BF16 q, k, v [4096, 16, 128], per-channel gates from a [4096, 16, 128], A_log and dt_bias, beta from b, an FP32 initial state per sequence; BF16 outputs and FP32 final states in one byte buffer.",
+  "entry": "kda_prefill",
+  "parameters": ["Q", "K", "V", "A", "B", "A_LOG", "DT_BIAS", "CU_SEQLENS", "S0", "OUT"],
+  "prompt": "kda-prefill.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "kda_prefill", "docs": "KDA_PREFILL.md"},
+  "cpu_gate": {
+    "seconds": 600,
+    "reference_seconds": null,
+    "reference_evidence": null,
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "kda_prefill_reference.numsim_case (random), assessed by kda_prefill_reference.assess"
+  },
+  "oracle": {
+    "module": "kda_prefill_reference.py",
+    "cases": ["random", "random_scaled", "no_decay_full_write", "decay_extremes", "split_channel_decay", "beta_extremes", "repeated_keys", "state_row_scales"],
+    "tolerance": "output and final-state abs error <= 2^-8 x a forward error bound of the recurrence (row 2-norms of the terms, restarted from the exact state every 16 tokens; contraction by the largest channel decay, beta |k|^2 < 1 after L2 normalization; errors of different tokens added in quadrature) + half a BF16 ULP (outputs) + 2^-126 against float64; inputs bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "kda_prefill_reference.py"],
+  "default_shape": "ns3_t4096_h16_d128",
+  "shapes": {
+    "ns3_t4096_h16_d128": {
+      "task_id": "kda_prefill_fp32_b200_3_4096_16_128_v1",
+      "prompt_fields": {},
+      "worker": "kda_prefill_worker.py",
+      "reference": "kda_prefill_reference.py",
+      "generated_files": {"kda_prefill_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('kda_prefill_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

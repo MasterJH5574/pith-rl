@@ -1056,6 +1056,277 @@ class GdnPrefillTests(OracleContract, unittest.TestCase):
             o.reference(steep)
 
 
+class KdaDecodeTests(OracleContract, unittest.TestCase):
+    TASK = 'kda_decode'
+
+    def kernel(self, rng=None, *, l2norm=True, eps_inside=True, scale=True, decay=True, exp_a_log=True,
+               softplus='exact', beta=True, u_from_decayed=True, output_from_updated=True, transpose=False,
+               gate_on_v=False, scalar_gate=False, head_dt_bias=False, round_k=False, round_state=False,
+               round_output=False, approx=0.0, ftz_decay=False):
+        """A float32 stand-in kernel; the keywords select one deviation from the task's update."""
+        o = self.oracle
+        f32 = np.float32
+
+        def perturb(x):
+            if not approx:
+                return np.asarray(x, dtype=f32)
+            return (x * (1 + approx * rng.choice([-1.0, 1.0], size=np.shape(x)))).astype(f32)
+
+        def normalize(x, factor):
+            square = np.sum(x * x, axis=-1, keepdims=True, dtype=f32)
+            if not l2norm:
+                return x * f32(factor)
+            root = 1 / np.sqrt(square + f32(o.EPS)) if eps_inside else 1 / (np.sqrt(square) + f32(o.EPS))
+            return x * (perturb(root) * f32(factor))
+
+        def run(state):
+            q, k, v = (state[n].astype(f32) for n in ('Q', 'K', 'V'))
+            a, b = state['A'].astype(f32), state['B'].astype(f32)
+            q = normalize(q, o.SCALE if scale else 1.0)
+            k = normalize(k, 1.0)
+            if round_k:
+                k = k.astype(BF16).astype(f32)
+            dt_bias = np.repeat(state['DT_BIAS'][:, :1], o.D, axis=1) if head_dt_bias else state['DT_BIAS']
+            x = a + dt_bias
+            if softplus == 'exact':
+                sp = np.where(x > 20, x, np.log1p(np.exp(np.minimum(x, 20))))
+            elif softplus == 'no_threshold':
+                sp = np.logaddexp(f32(0), x)
+            else:
+                sp = np.maximum(x, 0)
+            rate = perturb(np.exp(state['A_LOG'])) if exp_a_log else state['A_LOG']
+            exponent = (-rate[:, None] * sp).astype(f32)
+            if scalar_gate:
+                exponent = np.repeat(exponent.mean(axis=-1, keepdims=True), o.D, axis=-1)
+            g = perturb(np.exp(exponent)) if decay else np.ones_like(x)
+            if ftz_decay:
+                g = np.where(g < 2.0**-126, 0, g).astype(f32)
+            gate = perturb(1 / (1 + np.exp(-b))) if beta else np.ones_like(b)
+            s = state['S'].copy()
+            h = s[..., :o.D].astype(f32)
+            if transpose:
+                h = np.swapaxes(h, -1, -2)
+            decayed = (h * (g[..., :, None] if gate_on_v else g[..., None, :])).astype(f32)
+            u = np.einsum('nhvk,nhk->nhv', decayed if u_from_decayed else h, k)
+            new = decayed + (gate[..., None] * (v - u))[..., None] * k[..., None, :]
+            out = np.einsum('nhvk,nhk->nhv', new if output_from_updated else decayed, q)
+            if transpose:
+                new = np.swapaxes(new, -1, -2)
+            if round_state:
+                new = new.astype(BF16).astype(f32)
+            if round_output:
+                out = out.astype(BF16).astype(f32)
+            s[..., :o.D] = new
+            s[..., o.OUT] = out
+            return {**state, 'S': s}
+        return run
+
+    def test_reference_semantics_on_known_cases(self):
+        o = self.oracle
+        cases = dict(o.cases(0))
+        # g = 1, beta = 1: the delta rule makes the updated state map k to v (up to k.k = 1 - eps/|K|^2).
+        full = cases['no_decay_full_write']
+        expected = o.reference(full)
+        k = full['K'].astype('float64')
+        k = k / np.sqrt(np.sum(k * k, axis=-1, keepdims=True) + o.EPS)
+        self.assertTrue(np.allclose(np.einsum('nhvk,nhk->nhv', expected['state'], k), full['V'].astype('float64'),
+                                    rtol=1e-6, atol=1e-6))
+        # beta = 0 (B = -40) keeps only the decayed state: every column k is scaled by its own g[k].
+        beta = cases['beta_extremes']
+        state = o.reference(beta)['state']
+        closed = beta['B'].astype('float64') == -40
+        s = beta['S'][..., :o.D].astype('float64')
+        _, _, _, _, exponent, _ = o._terms(beta)
+        self.assertTrue(closed.any())
+        self.assertTrue(np.allclose(state[closed], s[closed] * np.exp(exponent[closed])[:, None, :], rtol=1e-12))
+        # The gates differ across the channels of one head: a scalar gate is not a KDA gate.
+        _, _, _, _, exponent, _ = o._terms(cases['random'])
+        self.assertGreater(float(np.min(exponent.max(-1) - exponent.min(-1))), 1e-3)
+        # Within one head some channels keep the state and others erase it; softplus on both sides of 20.
+        extremes = cases['decay_extremes']
+        x = extremes['A'].astype('float64') + extremes['DT_BIAS']
+        self.assertTrue((x < -20).any() and (x > 20).any())
+        _, _, _, _, exponent, _ = o._terms(extremes)
+        self.assertTrue(((exponent.max(-1) > -1e-6) & (exponent.min(-1) < -100)).any())
+        small = cases['small_qk']
+        reference = o.reference(small)
+        zero_q = ~small['Q'].astype('float64').any(axis=-1)
+        self.assertTrue(zero_q.any() and (reference['output'][zero_q] == 0).all())
+        # The output column starts as NaN and the padding holds NaN and infinity.
+        for inputs in cases.values():
+            s = inputs['S']
+            self.assertTrue(np.isnan(s[..., o.OUT]).all())
+            self.assertTrue(np.isnan(s[..., o.OUT + 2]).all() and np.isinf(s[..., o.OUT + 1]).all())
+
+    def test_float32_and_approximate_kernels_are_accepted(self):
+        rng = np.random.default_rng(0)
+        for name, run in (('float32', self.kernel()),
+                          ('approximate_2^-20', self.kernel(rng, approx=2.0**-20)),
+                          ('ftz_decay', self.kernel(ftz_decay=True)),
+                          ('threshold_free_softplus', self.kernel(softplus='no_threshold'))):
+            with self.subTest(kernel=name):
+                reports, failure, _ = self.kernel_result(run)
+                self.assertIsNone(failure)
+                self.assertEqual(len(reports), len(self.task.oracle['cases']))
+
+    def test_wrong_kernels_are_rejected(self):
+        wrong = {
+            'no_l2norm': dict(l2norm=False), 'eps_outside_root': dict(eps_inside=False),
+            'unscaled_q': dict(scale=False), 'no_decay': dict(decay=False), 'a_log_not_exponentiated': dict(exp_a_log=False),
+            'relu_softplus': dict(softplus='relu'), 'no_beta': dict(beta=False),
+            'u_from_undecayed_state': dict(u_from_decayed=False), 'output_from_decayed_state': dict(output_from_updated=False),
+            'transposed_state': dict(transpose=True), 'gate_on_rows_v': dict(gate_on_v=True),
+            'scalar_mean_gate': dict(scalar_gate=True), 'per_head_dt_bias': dict(head_dt_bias=True),
+            'bf16_normalized_k': dict(round_k=True), 'bf16_state': dict(round_state=True),
+            'bf16_output': dict(round_output=True),
+        }
+        for name, options in wrong.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(self.kernel(**options))
+        # eps matters only where sum(k*k) is near it: the small_qk case alone catches it.
+        self.assert_rejected(self.kernel(eps_inside=False), cases=['small_qk'])
+        # The realistic case alone catches a gate that is not per channel.
+        for options in (dict(gate_on_v=True), dict(scalar_gate=True)):
+            self.assert_rejected(self.kernel(**options), cases=['random'])
+
+    def test_untouched_memory_must_be_preserved(self):
+        o = self.oracle
+
+        def padding_zeroed(before, after):
+            after['S'] = after['S'].copy()
+            after['S'][..., o.OUT + 1:] = 0
+            return after
+
+        def last_output_missing(before, after):
+            after['S'] = after['S'].copy()
+            after['S'][-1, -1, -1, o.OUT] = before['S'][-1, -1, -1, o.OUT]
+            return after
+
+        def last_state_row_missing(before, after):
+            after['S'] = after['S'].copy()
+            after['S'][-1, -1, -1, :o.D] = before['S'][-1, -1, -1, :o.D]
+            return after
+
+        def input_written(before, after):
+            after['A'] = after['A'].copy()
+            after['A'][0, 0, 0] = np.array(123.0, dtype=BF16)
+            return after
+
+        def gate_parameter_written(before, after):
+            after['DT_BIAS'] = after['DT_BIAS'].copy()
+            after['DT_BIAS'][0, 0] = 0.5
+            return after
+        for name, change in (('padding_zeroed', padding_zeroed), ('last_output_missing', last_output_missing),
+                             ('input_written', input_written), ('gate_parameter_written', gate_parameter_written)):
+            with self.subTest(kernel=name):
+                self.assert_rejected(mutate(o, change), cases=self.task.oracle['cases'])
+        self.assert_rejected(mutate(o, last_state_row_missing))
+
+
+def kda_prefill_numpy(o, state, *, dtype='float32', reset=True, initial=True, u_from_decayed=True,
+                      output_after_update=True, decay_first=True, l2norm=True, gate_on_v=False, scalar_gate=False,
+                      skip_last=False, round_state=None, transpose_state=False):
+    """A token-by-token stand-in kernel for kda_prefill; the keywords select one deviation."""
+    q, k, v = (state[n].astype(dtype) for n in ('Q', 'K', 'V'))
+    if l2norm:
+        q = q / np.sqrt(np.sum(q * q, -1, keepdims=True) + o.EPS)
+        k = k / np.sqrt(np.sum(k * k, -1, keepdims=True) + o.EPS)
+    q = q * o.SCALE
+    x = state['A'].astype(dtype) + state['DT_BIAS']
+    softplus = np.where(x > 20, x, np.log1p(np.exp(np.minimum(x, 20))))
+    log_g = -np.exp(state['A_LOG'].astype(dtype))[:, None] * softplus
+    if scalar_gate:
+        log_g = np.repeat(log_g.mean(-1, keepdims=True), o.D, axis=-1)
+    g = np.exp(log_g).astype(dtype)
+    beta = (1 / (1 + np.exp(-state['B'].astype(dtype)))).astype(dtype)
+    out = np.empty((o.TT, o.H, o.D), dtype)
+    final = np.empty((o.NS, o.H, o.D, o.D), dtype)
+    h = None
+    for n in range(o.NS):
+        if reset or h is None:
+            h = state['S0'][n].astype(dtype) if initial else np.zeros((o.H, o.D, o.D), dtype)
+        for t in range(o.CU[n], o.CU[n + 1]):
+            if skip_last and t == o.CU[n + 1] - 1:
+                out[t] = np.einsum('hvk,hk->hv', h, q[t])
+                continue
+            gate = g[t][:, :, None] if gate_on_v else g[t][:, None, :]
+            decayed = gate * h if decay_first else h
+            u = np.einsum('hvk,hk->hv', decayed if u_from_decayed else h, k[t])
+            new = decayed + (beta[t][:, None] * (v[t] - u))[..., None] * k[t][:, None, :]
+            if not decay_first:
+                new = gate * new
+            out[t] = np.einsum('hvk,hk->hv', new if output_after_update else decayed, q[t])
+            h = new.astype(dtype)
+        final[n] = h
+    if round_state is not None:
+        final = final.astype(round_state).astype(dtype)
+    if transpose_state:
+        final = np.swapaxes(final, -1, -2)
+    return {**state, 'OUT': o.join(out.astype(BF16), final)}
+
+
+class KdaPrefillTests(OracleContract, unittest.TestCase):
+    TASK = 'kda_prefill'
+
+    def test_chunked_reference_matches_the_recurrence(self):
+        o = self.oracle
+        for name, inputs in o.cases(0):
+            if name not in ('random', 'decay_extremes', 'split_channel_decay'):
+                continue
+            expected = o.reference(inputs)
+            q, k, v, log_g, beta, s0 = o._terms(inputs)
+            worst = 0.0
+            for n in range(o.NS):
+                h = s0[n].copy()
+                for t in range(o.CU[n], o.CU[n + 1]):
+                    h = np.exp(log_g[t])[:, None, :] * h
+                    u = np.einsum('hvk,hk->hv', h, k[t])
+                    h = h + (beta[t][:, None] * (v[t] - u))[..., None] * k[t][:, None, :]
+                    o_t = np.einsum('hvk,hk->hv', h, q[t])
+                    worst = max(worst, float(np.max(np.abs(o_t - expected['output'][t]) / (expected['output_bound'][t] + 1e-300))))
+                worst = max(worst, float(np.max(np.abs(h - expected['state'][n]) / expected['state_bound'][n])))
+            with self.subTest(case=name):
+                self.assertLess(worst, 1e-9)
+                exact = kda_prefill_numpy(o, inputs, dtype='float64')
+                self.assertTrue(o.assess(inputs | o.initial_outputs(inputs, expected), exact, expected)['ok'])
+
+    def test_float32_and_bf16_state_kernels_are_accepted(self):
+        for name, run in (('float32_recurrence', lambda s: kda_prefill_numpy(self.oracle, s)),
+                          ('bf16_final_state', lambda s: kda_prefill_numpy(self.oracle, s, round_state=BF16))):
+            with self.subTest(kernel=name):
+                reports, failure, _ = self.kernel_result(run)
+                self.assertIsNone(failure)
+
+    def test_wrong_kernels_are_rejected(self):
+        wrong = {'state_carried_across_sequences': dict(reset=False), 'no_initial_state': dict(initial=False),
+                 'u_from_undecayed_state': dict(u_from_decayed=False), 'output_before_update': dict(output_after_update=False),
+                 'decay_after_update': dict(decay_first=False), 'no_l2norm': dict(l2norm=False),
+                 'gate_on_rows_v': dict(gate_on_v=True), 'scalar_mean_gate': dict(scalar_gate=True),
+                 'skipped_last_token': dict(skip_last=True), 'transposed_final_state': dict(transpose_state=True)}
+        for name, options in wrong.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(lambda s, options=options: kda_prefill_numpy(self.oracle, s, **options))
+
+    def test_layout_and_contract_are_enforced(self):
+        o = self.oracle
+        name, inputs = o.numsim_case()
+        expected = o.reference(inputs)
+        before = worker.initial_state(o, inputs, expected)
+        good = kda_prefill_numpy(o, before)
+        self.assertTrue(o.assess(before, good, expected)['ok'])
+        out, final = (np.array(x) for x in o.split(good['OUT']))
+        swapped = {**good, 'OUT': o.join(out, np.swapaxes(final, -1, -2))}
+        self.assertFalse(o.assess(before, swapped, expected)['ok'])
+        moved = {**good, 'OUT': o.join(np.roll(out, 1, axis=0), final)}
+        self.assertFalse(o.assess(before, moved, expected)['ok'])
+        written = {**good, 'S0': good['S0'].copy()}
+        written['S0'][0, 0, 0, 0] += 1
+        self.assertFalse(o.assess(before, written, expected)['ok'])
+        for bad in (np.array([0, 1024, 3072, 4096], dtype='int32'), np.array([0, 1000, 3048, 4096], dtype='int64')):
+            with self.subTest(cu=bad), self.assertRaises(ValueError):
+                o.reference({**inputs, 'CU_SEQLENS': bad})
+
+
 def grouped_gemm_numpy(o, state, *, groups='per_block', flush_fp8_subnormals=False, sfa_first_k_block=False,
                        sfb_first_n_block=False, drop_last_k_block=False, bf16_partials=False,
                        truncate_output=False, skip_padding=False, k_block_partials=True):
