@@ -7,8 +7,11 @@ import time
 import unittest
 from types import SimpleNamespace
 
-from .compaction import EDIT_TOOL_NOTE, PROMPT, TRUNCATED, VERSIONS, Checkpoint, prompt_version
-from .core import (bounded_process, compute_reward, evaluate_messages, limit_lines, parse_action, run_episode,
+from .compaction import (EDIT_TOOL_NOTE, NOTE_TRUNCATED, NOTICE, PROMPT, STATE_FIRST, REASONING_DROPPED, RETRY_SYSTEM, STATE_NOTICE,
+                         STATE_RESUME, STATE_TRUNCATED, TRUNCATED, VERSIONS, Checkpoint, bound_exchange,
+                         fallback_note, prompt_version, state_block)
+from .core import (CUT_TURN_NOTE, FORECAST_CONTEXT, FORECAST_GENERATED, FORECAST_WRITE, LOW_CONTEXT,
+                   bounded_process, compute_reward, evaluate_messages, limit_lines, parse_action, run_episode,
                    tool_result)
 
 
@@ -1465,6 +1468,370 @@ class CompactionPromptTests(unittest.TestCase):
         self.assertIn('Copy error messages verbatim', text)
         self.assertIn('at most about 800 tokens', text)
         self.assertNotIn('Objective', text)
+
+
+class FourCharTokenizer(Tokenizer):
+    """About four characters per token, like a BPE tokenizer on English and code."""
+    def encode(self, text, **_):
+        return [hash(text[i:i + 4]) % 50000 for i in range(0, len(text), 4)]
+
+
+class ControllerFixTests(unittest.IsolatedAsyncioTestCase):
+    """compaction_repair, compaction_state, cut_turn_note and warning_forecast (all off by default)."""
+    SUMMARY = 'Write a factual continuation checkpoint'
+
+    def setUp(self):
+        self.tokenizer = QwenTokenizer()
+        self.generated = []
+        self.summaries = []
+
+    async def episode(self, action, summary, checkpoint, *, output='file written', **kwargs):
+        """Run an episode where action(n, remaining) gives the n-th turn chunk (text, finish reason)
+        and summary(n) the n-th summary request's (text, finish reason)."""
+        turns, requests = [0], [0]
+
+        async def infer(ids, remaining):
+            text = self.tokenizer.decode(ids)
+            if text.startswith('<|im_start|>system\n' + self.SUMMARY):
+                self.summaries.append((text, remaining))
+                body, reason = summary(requests[0])
+                requests[0] += 1
+            else:
+                body, reason = action(turns[0], remaining)
+                turns[0] += 1
+            tokens = self.tokenizer.encode(body)[:remaining]
+            self.generated.extend(tokens)
+            return {'meta_info': {'output_token_logprobs': [[-0.5, t, None] for t in tokens],
+                                  'finish_reason': {'type': reason}, 'weight_version': '1'}}
+
+        class Workspace(Environment):
+            async def run(self, command):
+                self.commands.append(command)
+                if 'kernel' in command:
+                    self.source = 'import tirx\n# draft\n'
+                return {'exit_code': 0, 'output': output}
+
+        async def evaluate(source, metadata):
+            return {'correct': False, 'eligible': True, 'baseline_ms': 2., 'latency_ms': 1.,
+                    'task_id': 'smoke', 'sha256': 'abc', 'failure_kind': 'correctness'}
+        options = dict(max_context=5000, max_observation_tokens=1024, format_observation=qwen_observation,
+                       tools=[{'type': 'function', 'function': {'name': 'run_command'}}],
+                       instruction_text='Use tools.', compaction=checkpoint, max_generated_tokens=100000,
+                       turn_closer='<|im_end|>', max_turns=20)
+        result = await run_episode(SimpleNamespace(), Sample(), self.tokenizer, infer, Workspace(), evaluate,
+                                   **{**options, **kwargs})
+        CompactionTests.assert_exact(self, result)
+        return result
+
+    def command(self, n, size=300):
+        return tool_call('run_command', command='step %d ' % n + 'x' * size)
+
+    # Fix 1: no overflow with 12288-token turns.
+
+    def overflow_script(self):
+        """Turns of a full 12288 tokens, cut or with a tool call, and long observations; summaries that
+        call a tool, come back with no complete line, or land."""
+        def action(n, remaining):
+            if n % 3 == 0:
+                return 'w' * remaining, 'length'  # sampled to the cap in chunks: a cut turn
+            call = tool_call('run_command', command='cat > /workspace/kernel.py <<EOF\n' + 'k' * 11000 + '\nEOF')
+            return ('<think>' + 'r' * max(0, 12288 - len(call) - 20) + '</think>' + call), 'stop'
+
+        def summary(n):
+            return [(tool_call('run_command', command='ls'), 'stop'), ('x' * 5000, 'length'),
+                    ('1. Next action\n- check kernel.py\n2. Workspace\n- kernel.py drafted', 'stop')][n % 3]
+        return action, summary
+
+    async def test_repair_never_ends_at_the_context_limit_with_12288_token_turns(self):
+        action, summary = self.overflow_script()
+        checkpoint = Checkpoint(turn_tokens=12288, max_compactions=60, tail_bound=True, retry=True, tail_tokens=1536)
+        result = await self.episode(action, summary, checkpoint, output='o' * 30000, max_context=32768,
+                                    max_observation_tokens=4096, max_turn_tokens=12288,
+                                    max_generated_tokens=98304 * 4, max_turns=25, include_progress=True)
+        self.assertEqual(result.metadata['tirx_termination'], 'turn_limit')
+        self.assertEqual(checkpoint.trigger(32768), 32768 - 12288 - 512)
+        compactions = result.metadata['tirx_compactions']
+        self.assertTrue(all(c['landed'] for c in compactions))
+        self.assertTrue(any(c['fallback'] for c in compactions))
+        self.assertTrue(all(c['resume_tokens'] < checkpoint.trigger(32768) for c in compactions))
+        # Every turn started with room for a whole turn and an observation.
+        for generation in result.metadata['tirx_generations']:
+            self.assertLess(generation['active_context_tokens'], 32768)
+        self.assertTrue(any('observation_shortened_tokens' in e for e in result.metadata['tirx_events']))
+
+    async def test_without_repair_the_same_script_ends_at_the_context_limit(self):
+        action, summary = self.overflow_script()
+        result = await self.episode(action, summary, Checkpoint(turn_tokens=12288, max_compactions=60),
+                                    output='o' * 30000, max_context=32768, max_observation_tokens=4096,
+                                    max_turn_tokens=12288, max_generated_tokens=98304 * 4, max_turns=25,
+                                    include_progress=True)
+        self.assertEqual(result.metadata['tirx_termination'], 'context_limit')
+        self.assertNotIn('tirx_compactions', result.metadata)
+
+    def test_the_kept_last_exchange_is_bounded(self):
+        tokenizer = QwenTokenizer()
+        assistant = tokenizer.encode('<think>' + 'r' * 6000 + '</think>' + tool_call('run_command', command='c' * 3000))
+        observation = tokenizer.encode(qwen_observation({'output': 'o' * 5000}))
+        bounded = bound_exchange(assistant + observation, len(assistant), 4096, tokenizer)
+        text = tokenizer.decode(bounded)
+        self.assertLessEqual(len(bounded), 4096)
+        self.assertIn(REASONING_DROPPED, text)
+        self.assertNotIn('rrrr', text)
+        self.assertIn('tokens of this turn cut at compaction', text)
+        # Both ends survive, so the chat framing does.
+        self.assertTrue(text.startswith('<think>'))
+        self.assertTrue(text.endswith('<|im_end|>\n<|im_start|>assistant\n'))
+        self.assertIn('</tool_call><|im_end|>', text)
+        small = assistant[:100]
+        self.assertEqual(bound_exchange(small, 100, 4096, tokenizer), small)
+
+    def test_repair_drops_the_cool_down_but_keeps_the_trigger(self):
+        self.assertEqual(Checkpoint(turn_tokens=12288).trigger(32768), 20480)
+        self.assertEqual(Checkpoint(turn_tokens=12288, tail_bound=True).trigger(32768), 19968)
+        self.assertEqual(Checkpoint(turn_tokens=6144, tail_bound=True).trigger(32768), 32768 - 6144 - 512)
+        self.assertEqual(Checkpoint(turn_tokens=12288, retry=True).trigger(32768), 20480)
+
+    # Fix 1: summary retry and fallback.
+
+    async def test_a_summary_that_calls_a_tool_is_retried_under_a_stricter_system_message(self):
+        notes = [(tool_call('write_file', path='/workspace/kernel.py'), 'stop'),
+                 ('1. Next action\n- run the probe on kernel.py', 'stop')]
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'), lambda n: notes[n],
+                                    Checkpoint(.5, max_compactions=1, tail_bound=True, retry=True), max_turns=6)
+        kinds = [(s['kind'], s.get('landed')) for s in result.metadata['tirx_closed_segments']]
+        self.assertEqual(kinds, [('execution', None), ('summary', False), ('summary', True)])
+        self.assertNotIn('Tools are disabled', self.summaries[0][0])
+        self.assertTrue(self.summaries[1][0].startswith('<|im_start|>system\n' + RETRY_SYSTEM))
+        compaction, = result.metadata['tirx_compactions']
+        self.assertEqual((compaction['landed'], compaction['fallback'], compaction['summaries']), (True, False, 2))
+        self.assertIn('run the probe on kernel.py', self.tokenizer.decode(result.tokens))
+
+    async def test_two_unusable_summaries_fall_back_to_the_controller_note(self):
+        notes = [(tool_call('run_command', command='ls'), 'stop'), ('\n\n', 'stop')]
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'), lambda n: notes[n],
+                                    Checkpoint(.5, max_compactions=1, tail_bound=True, retry=True), max_turns=6)
+        compaction, = result.metadata['tirx_compactions']
+        self.assertTrue(compaction['landed'] and compaction['fallback'])
+        self.assertEqual(compaction['problem'], 'it was empty')
+        resumed = self.tokenizer.decode(result.tokens)
+        self.assertIn('[Written by the controller: the summary request did not return a usable note (it was empty).', resumed)
+        self.assertIn('- turn 1: run_command `step 0 ', resumed)
+        self.assertIn('-> exit 0', resumed)
+        # The window shrank: the old tool calls are gone except the bounded last exchange.
+        self.assertNotIn('"step 1 ', resumed)
+
+    async def test_without_repair_an_unusable_summary_keeps_the_window(self):
+        notes = [(tool_call('run_command', command='ls'), 'stop')]
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'), lambda n: notes[n],
+                                    Checkpoint(.5, max_compactions=1), max_turns=6)
+        self.assertEqual([s.get('landed') for s in result.metadata['tirx_closed_segments']], [None, False])
+        self.assertEqual(len(self.summaries), 1)
+
+    def test_fallback_lists_the_latest_calls(self):
+        events = [{'action': {'name': 'run_command', 'arguments': {'command': f'cmd {n}'}},
+                   'observation': {'exit_code': n % 2, 'output': ''}} for n in range(20)]
+        events.append({'turn_cut': True})
+        events.append({'action': {'name': 'evaluate', 'arguments': {}},
+                       'observation': {'episode_progress': {}, 'tool_result': {'status': 'failed', 'stage': 'trace'}}})
+        note = fallback_note(events, 'it called a tool')
+        self.assertIn('- turns 1-7: 7 earlier calls not listed', note)
+        self.assertIn('- turn 8: run_command `cmd 7` -> exit 1', note)
+        self.assertIn('- turn 21: turn cut at the generation limit; no tool call', note)
+        self.assertIn('- turn 22: evaluate -> failed trace', note)
+
+    # Fix 2: the controller record.
+
+    def metadata(self, docs=3, check='kernel_probe'):
+        events = [{'action': {'name': 'run_command', 'arguments': {'command': f"sed -n '1,80p' /opt/tirx-docs/G{n % docs}.md"}},
+                   'observation': {'exit_code': 0, 'output': 'text'}} for n in range(7)]
+        events.append({'action': {'name': 'run_command', 'arguments': {'command': 'cat /nonexistent/x.md'}},
+                       'observation': {'exit_code': 1, 'output': 'No such file'}})
+        events.append({'action': {'name': 'run_command', 'arguments': {'command': 'cat /opt/pkg/ports/a_port.py | head'}},
+                       'observation': {'exit_code': 0, 'output': ''}})
+        source = 'import tirx_kernels.tirx_lite as txl\n' + 'x = 1\n' * 50
+        sha = __import__('hashlib').sha256(source.encode()).hexdigest()
+        events.append({'action': {'name': 'run_command', 'arguments': {'command': 'cat > /workspace/kernel.py'}},
+                       'artifact_sha256': sha,
+                       'observation': {'episode_progress': {}, 'tool_result': {
+                           'exit_code': 0, 'output': '',
+                           'kernel_probe': 'kernel.py changed: the trace stage of harness_check probe failed: line 3: boom'}}})
+        return {'tirx_events': events, 'tirx_candidates': []}, source
+
+    def test_state_block_reports_observed_facts(self):
+        metadata, source = self.metadata()
+        block = state_block(metadata, source, turns_used=10, turns_total=112, generated_left=50000,
+                            generated_total=98304, compactions_used=2, compactions_total=8, tokenizer=FourCharTokenizer())
+        self.assertTrue(block.startswith('Controller record of this episode (observed by the controller, not written by you'))
+        self.assertIn('Turns used: 10 of 112. Generated tokens left: 50000 of 98304. Compactions used: 2 of 8.', block)
+        sha = __import__('hashlib').sha256(source.encode()).hexdigest()
+        self.assertIn(f'/workspace/kernel.py: {len(source)} bytes, 51 lines, sha256 {sha[:16]}. First lines:', block)
+        self.assertIn('  | import tirx_kernels.tirx_lite as txl', block)
+        self.assertIn('Last check result (turn 10, kernel_probe): kernel.py changed: the trace stage of harness_check '
+                      'probe failed: line 3: boom', block)
+        self.assertIn('kernel.py has not changed since then.', block)
+        self.assertIn('/opt/tirx-docs/G0.md: 3, /opt/tirx-docs/G1.md: 2, /opt/tirx-docs/G2.md: 2', block)
+        self.assertIn('/opt/pkg/ports/a_port.py: 1', block)
+        self.assertNotIn('nonexistent', block)  # a failed command read nothing
+        self.assertIn('Candidates evaluated: 0.', block)
+        changed = state_block(metadata, source + '#', turns_used=10, turns_total=112, generated_left=1,
+                              generated_total=98304, compactions_used=2, compactions_total=8, tokenizer=FourCharTokenizer())
+        self.assertIn('kernel.py has changed since then.', changed)
+        missing = state_block({'tirx_events': [], 'tirx_candidates': []}, None, turns_used=0, turns_total=112,
+                              generated_left=1, generated_total=98304, compactions_used=1, compactions_total=8,
+                              tokenizer=FourCharTokenizer())
+        self.assertIn('/workspace/kernel.py: not written yet.', missing)
+        self.assertIn('Last check result: none in this episode', missing)
+
+    def test_state_block_stays_within_600_tokens(self):
+        metadata, _ = self.metadata(docs=7)
+        for n in range(40):
+            metadata['tirx_events'].insert(0, {'action': {'name': 'run_command', 'arguments': {
+                'command': f'cat /opt/tirx-wiki/references/repos/tirx-kernels/very/long/path/number_{n}/README.md '
+                           f'/opt/tirx-wiki/references/repos/tirx-kernels/src/ports/port_{n}.py'}},
+                'observation': {'exit_code': 0, 'output': ''}})
+        metadata['tirx_events'].append({'action': {'name': 'run_command', 'arguments': {
+            'command': 'python /opt/harness_check.py probe /workspace/kernel.py'}},
+            'observation': {'exit_code': 1, 'output': 'E' * 5000}})
+        source = '\n'.join('y' * 300 for _ in range(400))
+        tokenizer = FourCharTokenizer()
+        block = state_block(metadata, source, turns_used=60, turns_total=112, generated_left=1000,
+                            generated_total=98304, compactions_used=7, compactions_total=8, tokenizer=tokenizer)
+        self.assertLessEqual(len(tokenizer.encode(block)), 600)
+        self.assertIn('harness_check', block)
+        self.assertIn('chars cut', block)
+        self.assertIn('/workspace/kernel.py: ', block)
+
+    async def test_resume_carries_the_record_and_same_episode_framing(self):
+        notes = [('1. Next action\n- write kernel.py\n2. Workspace\n- nothing yet and more', 'length')]
+        checkpoint = Checkpoint(.5, max_compactions=1, prompt='v3', state=True, truncation_note='v12',
+                                summary_tokens=50, generated_total=100000)
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'), lambda n: notes[n], checkpoint,
+                                    max_turns=6)
+        text = self.tokenizer.decode(result.tokens)
+        self.assertIn(STATE_NOTICE, text)
+        self.assertNotIn(NOTICE, text)
+        self.assertIn(STATE_RESUME + '1. Next action\n- write kernel.py\n2. Workspace\n' + STATE_TRUNCATED + '\n\n'
+                      'Controller record of this episode', text)
+        self.assertNotIn('reread', text)
+        self.assertIn('- /workspace/kernel.py: not written yet.', text)
+        self.assertIn('Turns used: 5 of 6. Generated tokens left: ', text)
+        self.assertIn('of 100000. Compactions used: 1 of 1.', text)
+        self.assertIn('\nVerified incumbent from tool feedback: null<|im_end|>', text)
+        self.assertNotIn('Continuation note', text)
+        compaction, = result.metadata['tirx_compactions']
+        self.assertIn('Turns used: ', compaction['state'])
+
+    async def test_without_state_the_resume_text_is_unchanged(self):
+        notes = [('1. Next action\n- write kernel.py', 'stop')]
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'), lambda n: notes[n],
+                                    Checkpoint(.5, max_compactions=1, prompt='v3'), max_turns=6)
+        text = self.tokenizer.decode(result.tokens)
+        self.assertIn('Continuation note from this episode:\n1. Next action', text)
+        self.assertNotIn('Controller record', text)
+        self.assertNotIn('tirx_compactions', result.metadata)
+
+    async def test_truncation_note_v12_drops_the_reread_instruction(self):
+        notes = [('1. Workspace\n- kernel.py not written\n2. Best verified result\n- none so far at all', 'length')]
+        checkpoint = Checkpoint(.5, max_compactions=1, prompt='v3', truncation_note='v12',
+                                summary_order='state_first', summary_tokens=60)
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'), lambda n: notes[n], checkpoint,
+                                    max_turns=6)
+        text = self.tokenizer.decode(result.tokens)
+        self.assertIn('Continuation note from this episode:\n1. Workspace\n- kernel.py not written\n'
+                      + NOTE_TRUNCATED + '\nVerified incumbent', text)
+        self.assertNotIn('reread', text)
+        self.assertTrue(self.summaries[0][0].endswith('<|im_start|>user\n' + STATE_FIRST.read_text()
+                                                      + '<|im_end|>\n<|im_start|>assistant\n'))
+
+    def test_state_first_reorders_only_the_sections(self):
+        v3, first = VERSIONS['v3'].read_text(), STATE_FIRST.read_text()
+        sections = ['1. Workspace', '2. Best verified result', '3. Attempts', '4. Next action',
+                    '5. Verified API facts', '6. Constraints', '7. References']
+        positions = [first.index(section) for section in sections]
+        self.assertEqual(positions, sorted(positions))
+        # The same lines, renumbered, apart from the sentence that says why the order is as it is.
+        renumber = lambda text: sorted(line.lstrip('1234567. ') for line in text.splitlines())
+        self.assertEqual(set(renumber(v3)) ^ set(renumber(first)), {
+            'Use these sections in this order, with short bullets. The most important',
+            'come first, so a checkpoint cut at its length limit loses only the last ones.',
+            'Use these sections in this order, with short bullets. The observed state',
+            'comes first, so a checkpoint cut at its length limit loses only the last ones.'})
+        for bad in ({'truncation_note': 'v13'}, {'summary_order': 'state_first'}, {'summary_order': 'x', 'prompt': 'v3'}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                Checkpoint(**bad)
+
+    def test_fix_configs_differ_from_base_v11_only_in_their_keys(self):
+        root = PROMPT.parents[1] / 'rl'
+        base = json.loads((root / 'v11-edit-compaction-config.json').read_text())
+        fixes = json.loads((root / 'v11-edit-compaction-fixes-config.json').read_text())
+        note = json.loads((root / 'v11-edit-compaction-note-config.json').read_text())
+        self.assertEqual({k: v for k, v in fixes.items() if k not in base}, {
+            'compaction_tail_bound': True, 'summary_retry': True, 'state_block': True, 'truncation_note': 'v12',
+            'summary_order': 'state_first', 'cut_turn_note': True, 'warning_forecast': True})
+        self.assertEqual({k: v for k, v in note.items() if k not in base},
+                         {'truncation_note': 'v12', 'summary_order': 'state_first'})
+        for config in (fixes, note):
+            self.assertEqual({k: v for k, v in config.items() if k in base}, base)
+
+    # Fix 3: cut turns and warnings.
+
+    async def test_cut_turn_note_drops_the_whole_cut_turn(self):
+        def action(n, remaining):
+            if n == 1:
+                return 'thinking ' * 300, 'length'
+            return (tool_call('submit') if n >= 3 else self.command(n)), 'stop'
+        result = await self.episode(action, lambda n: ('Checkpoint text that is long enough.', 'stop'),
+                                    Checkpoint(.9, max_compactions=1), max_turn_tokens=1000, cut_turn_note=True,
+                                    max_context=20000)
+        cut = result.metadata['tirx_events'][1]
+        self.assertTrue(cut['turn_cut'])
+        self.assertEqual(cut['cut_dropped_tokens'], 1000)
+        self.assertIn('thinking ' * 50, self.tokenizer.decode(result.metadata['tirx_closed_segments'][0]['tokens']))
+        live = self.tokenizer.decode(result.tokens)
+        self.assertNotIn('thinking', live)
+        self.assertIn(CUT_TURN_NOTE.format(cap=1000), live)
+        self.assertIn('Keep reasoning short: decide the next single step and call one tool.', live)
+        self.assertEqual(result.metadata['tirx_termination'], 'submitted')
+
+    def warnings(self, result):
+        return [e['observation']['episode_progress'].get('budget_warning') for e in result.metadata['tirx_events']]
+
+    async def test_forecast_holds_the_context_warning_while_compaction_refills(self):
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'),
+                                    lambda n: ('1. Next action\n- write kernel.py now', 'stop'),
+                                    Checkpoint(.5, max_compactions=1, tail_bound=True, retry=True), max_turns=12,
+                                    include_progress=True, low_context_tokens=4900, warning_forecast=True)
+        progress = [e['observation']['episode_progress'] for e in result.metadata['tirx_events']]
+        compacted_at = next(i for i, e in enumerate(result.metadata['tirx_events'])
+                            if e['costs']['context_segment'] > 0)
+        # Before the only compaction, low context does not warn; after it, it does, and says why.
+        self.assertTrue(all('budget_warning' not in p for p in progress[:compacted_at]))
+        later = [w for w in self.warnings(result)[compacted_at:] if w]
+        self.assertTrue(later)
+        left = int(later[0].split()[0])
+        self.assertEqual(later[0], FORECAST_CONTEXT.format(left=left, action=FORECAST_WRITE))
+        self.assertTrue(all('context_warning' not in p for p in progress))
+
+    async def test_forecast_warns_on_generated_tokens_compaction_cannot_restore(self):
+        result = await self.episode(lambda n, r: (self.command(n, 100), 'stop'), lambda n: ('x', 'stop'),
+                                    Checkpoint(.9, max_compactions=1, tail_bound=True, retry=True), max_turns=12,
+                                    max_context=20000, max_generated_tokens=1300, include_progress=True,
+                                    low_context_tokens=900, warning_forecast=True)
+        warnings = [w for w in self.warnings(result) if w]
+        self.assertTrue(warnings)
+        left = int(warnings[0].split()[0])
+        self.assertTrue(256 <= left < 900)
+        self.assertEqual(warnings[0], FORECAST_GENERATED.format(left=left, action=FORECAST_WRITE))
+        self.assertEqual(result.metadata['tirx_termination'], 'generated_token_limit')
+
+    async def test_v10_warning_is_unchanged_without_forecast(self):
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'), lambda n: ('x', 'stop'),
+                                    Checkpoint(.9, max_compactions=1), max_turns=6, max_context=3400,
+                                    include_progress=True, low_context_tokens=3000)
+        progress = [e['observation']['episode_progress'] for e in result.metadata['tirx_events']]
+        self.assertTrue(any(p.get('context_warning') == LOW_CONTEXT for p in progress))
+        self.assertTrue(all('budget_warning' not in p for p in progress))
+
 
 if __name__ == "__main__":
     unittest.main()
