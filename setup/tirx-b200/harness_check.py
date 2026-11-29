@@ -186,7 +186,8 @@ def explain_syntax(source, exc):
     return None
 
 
-# Rules behind DSL errors that name no kernel line (explain_trace), each matched on the error text.
+# Rules behind DSL errors that name no kernel line (explain_trace), each matched on the error text
+# (a key, or every key of a tuple, is a substring of it; a key starting with ^ begins it).
 TRACE_RULES = (
     ("'Var' object does not support item assignment",
      'the indexed object is a TIRx Var (txl tensors from txl.alloc_* and txl scalars are bound to Vars), and '
@@ -201,7 +202,42 @@ TRACE_RULES = (
     ('stmt within If frame should be either in ThenFrame or ElseFrame',
      'inside `with txl.if_(cond):` (or T.If), statements must be inside its `with txl.then_():` or '
      '`with txl.else_():` frame; this line emits a statement directly in the if_ frame.'),
+    ("'ForFrame' object is not iterable",
+     'txl.serial(...) (like the other loop builders, such as T.serial) returns a loop frame for a `with` '
+     'statement, not an iterable: `with txl.serial(n) as i:` emits a runtime loop. A Python '
+     '`for i in range(n):` runs while the kernel is traced and repeats its body n times.'),
+    ('^kernel() takes 0 positional arguments but 1 was given',
+     'txl.kernel takes only keyword options and returns the decorator, so the entry is decorated with '
+     '`@txl.kernel()`, with parentheses.'),
+    ('needs an annotation',
+     'every parameter of a @txl.kernel entry is annotated with its type, which defines the entry ABI: '
+     '`name: txl.Tensor(shape, dtype)` for a buffer (shape a tuple of sizes, dtype a string such as '
+     '"float32"), or txl.Ptr(...) or a scalar type.'),
+    ('does not support subscript',
+     '`x[...]` reads an element of a tensor; the subscripted value here is a scalar expression (its type '
+     'is a primitive type such as int32 or float32), which has no elements to index.'),
+    ('Expected an IR type or primitive dtype',
+     'this argument is a type: a dtype string such as "float32" or a type such as txl.float32; the value '
+     'passed is not a type.'),
+    (('Cannot convert from type', 'ir.Location'),
+     'the call received more positional arguments than the operation takes, and the extra one reached its '
+     'trailing source-location parameter (loc); check the parameters of the called operation.'),
+    ('void sentinel type',
+     'an argument is the result of a call that produces no value: an instruction such as txl.ptx.* writes '
+     'its destination operand and returns nothing. Pass a value (e.g. the destination after the '
+     'instruction) instead.'),
+    ('ir.Call[ty=ir.MissingType]',
+     'an argument is the result of a call that produces no value: an instruction such as txl.ptx.* writes '
+     'its destination operand and returns nothing. Pass a value (e.g. the destination after the '
+     'instruction) instead.'),
 )
+# A logical operation (txl.and_/or_/not_, T.And/Or/Not) on a non-boolean operand fails a native
+# kDLBool type check whose text names neither the operation nor the operand.
+BOOL_CHECK = 'MatchesCode(DLDataTypeCode::kDLBool)'
+LOGICAL_RULE = ('txl.and_, txl.or_ and txl.not_ (T.And, T.Or, T.Not) are logical operations, and their scalar '
+                'operands must be booleans such as comparisons; bitwise operations on integers are '
+                'txl.bitwise_and, txl.bitwise_or, txl.bitwise_xor and txl.bitwise_not.')
+BOOL_RULE = 'an operand of this operation must be a boolean (a comparison or condition), and it is not.'
 LOW_LEVEL_IR_RULE = ('Rule: a txl kernel may not read or write a tensor in global or shared memory by element '
                      'indexing (the buffer_load / buffer_store above); element reads and writes apply to local '
                      'tensors, and .ptr_to([...]) of a global or shared tensor is an address, not a read.')
@@ -238,13 +274,26 @@ def explain_trace(source, exc, path):
     if not frames or re.search(r'\bline \d+|kernel\.py:\d+', message):
         return None
     line = frames[-1][0]
-    rule = next((text for key, text in TRACE_RULES if key in message), None)
+    rule = trace_rule(exc, message)
     try:
         hint = suggestion(exc, message, code(line), path)
     except Exception:
         hint = None
     return (f'line {line}: `{code(line)}`: {message}' + (f'\n{hint}' if hint else '')
             + (f'\nRule: {rule}' if rule else ''))
+
+
+def trace_rule(exc, message):
+    """The rule behind a DSL error (TRACE_RULES, or the logical-operation kDLBool check), or None."""
+    for key, text in TRACE_RULES:
+        if all(message.startswith(k[1:]) if k.startswith('^') else k in message
+               for k in (key if isinstance(key, tuple) else (key,))):
+            return text
+    if BOOL_CHECK in message:
+        # The native frames name the IR node whose constructor checked the operand.
+        names = ' '.join(f.name or '' for f in traceback.extract_tb(exc.__traceback__))
+        return LOGICAL_RULE if re.search(r'::(And|Or|Not)::(And|Or|Not)\b', names) else BOOL_RULE
+    return None
 
 
 # Did-you-mean for an unknown DSL name: close names (difflib) from the namespace the kernel line used,
@@ -688,7 +737,9 @@ def explain_violation(source, entry, parameters, message, display=None, located=
             seen.add(n.name)
         return None
     if message.startswith('Use @T.function or @txl.kernel') and fn:
-        return at(fn, f'{entry} must be decorated with exactly one of @txl.kernel() or @T.function.')
+        found = ', '.join('@' + ast.unparse(d) for d in fn.decorator_list) or 'none'
+        return at(fn, f'{entry} must be decorated with exactly one of @txl.kernel() or @T.function '
+                      f'(found: {found}).')
     if message.startswith('Expected exactly') and fn:
         return at(fn, f'the entry must be def {signature}: exactly these parameters, in this order, with no '
                       'defaults, *args or **kwargs.')

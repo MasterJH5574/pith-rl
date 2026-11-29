@@ -269,6 +269,17 @@ class MessageTests(unittest.TestCase):
                 self.assertTrue(first.startswith(f'line {source.count(chr(10))}: `{body.strip()}`: '), message)
                 self.assertEqual(second, hint)
 
+    def test_common_dsl_misuses_state_their_rule(self):
+        for raised, rule in (("TypeError(\"'ForFrame' object is not iterable\")", 'Rule: txl.serial(...)'),
+                             ('TypeError("kernel() takes 0 positional arguments but 1 was given")',
+                              'Rule: txl.kernel takes only keyword options'),
+                             ('TypeError("kernel parameter \'X\' needs an annotation")',
+                              'Rule: every parameter of a @txl.kernel entry is annotated')):
+            with self.subTest(raised=raised):
+                source, message = self.trace_failure(f'raise {raised}\n')
+                self.assertTrue(message.startswith('line 6: '), message)
+                self.assertIn('\n' + rule, message)
+
     def test_trace_errors_that_already_name_a_line_or_no_kernel_frame_are_unchanged(self):
         with self.tool() as tool:
             exc = ValueError('Parameter X has a symbolic size in dimension 0')
