@@ -2225,6 +2225,263 @@ class ThinkingBudgetTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(tail.startswith('r' * 300 + THINK_CLOSE + '<tool_call>'), tail[:80])
 
 
+class ReattachTests(unittest.IsolatedAsyncioTestCase):
+    """reattach: current file contents after a compaction (compaction.reattach_block)."""
+
+    def setUp(self):
+        self.tokenizer = QwenTokenizer()
+        self.generated = []
+        self.summaries = []
+
+    @staticmethod
+    def event(command, output='', exit_code=0, **extra):
+        return {'action': {'name': 'run_command', 'arguments': {'command': command}},
+                'observation': {'episode_progress': {}, 'tool_result': {'exit_code': exit_code, 'output': output}},
+                **extra}
+
+    def test_touched_files_counts_only_what_the_model_printed_or_wrote(self):
+        from .compaction import touched_files
+        events = [
+            self.event("cat > /workspace/notes.md <<'EOF'\nplan\nEOF"),
+            self.event("sed -n '10,20p' /opt/tirx-docs/GUIDE.md", 'x\n' * 11),
+            self.event("cat -n /opt/lib/mod.py | sed -n '5,8p'", 'x\n' * 4),
+            self.event('head -n 30 /opt/a.md && tail -n 5 /opt/b.md 2>/dev/null', 'x\n' * 35),
+            self.event("rg -n 'pattern' /opt/tirx-docs/SEARCHED.md", 'hit'),
+            self.event('cat /opt/failed.md', 'No such file', exit_code=1),
+            self.event('cat /opt/truncated.md', 'x', observation_truncated=True),
+            self.event('cd /opt && cat relative.md', 'x'),
+            self.event('cat scratch.txt', 'x'),
+            self.event('python3 gen.py > /workspace/out.txt', ''),
+            self.event('cat /opt/big.md', 'x\n' * 100 + "[... output lines 101-480 of 500 not shown. Read ...]\n"
+                       + 'x\n' * 20),
+            {'action': {'name': 'edit_file', 'arguments': {'path': '/workspace/helper.py', 'old_string': 'a',
+                                                           'new_string': 'b'}},
+             'observation': {'episode_progress': {}, 'tool_result': {'exit_code': 0, 'output': 'Edited /workspace/helper.py at line 7; '
+                                             'the file now has 20 lines. Edited region:\n     5\tx\n     6\ty\n'
+                                             '     7\tb\n'}}},
+        ]
+        files = touched_files(events)
+        self.assertEqual(files['/workspace/notes.md']['whole'], True)
+        self.assertEqual(files['/opt/tirx-docs/GUIDE.md']['ranges'], [[10, 20]])
+        self.assertEqual(files['/opt/lib/mod.py']['ranges'], [[5, 8]])
+        self.assertEqual(files['/opt/a.md']['ranges'], [[1, 30]])
+        self.assertEqual(files['/opt/b.md']['ranges'], [[-5, -1]])
+        self.assertEqual(files['/workspace/scratch.txt']['whole'], True)
+        self.assertEqual(files['/opt/big.md'], {'whole': False, 'ranges': [[1, None]], 'drop': [101, 480],
+                                                'last': 10})
+        self.assertEqual(files['/workspace/helper.py']['ranges'], [[5, 7]])
+        for path in ('/opt/tirx-docs/SEARCHED.md', '/opt/failed.md', '/opt/truncated.md', '/opt/relative.md',
+                     '/workspace/out.txt'):
+            self.assertNotIn(path, files)
+        # Most recent last.
+        self.assertEqual(list(files)[-1], '/workspace/helper.py')
+        # A write by another program forgets a file the model had written itself.
+        files = touched_files([self.event("cat > /workspace/n.md <<'EOF'\nplan\nEOF"),
+                               self.event('cp /opt/x.md /workspace/n.md')])
+        self.assertNotIn('/workspace/n.md', files)
+        files = touched_files([self.event("echo hi > /workspace/e.txt"), self.event("echo $(date) > /workspace/d.txt")])
+        self.assertEqual(list(files), ['/workspace/e.txt'])
+
+    def test_the_sandbox_script_prints_exactly_the_requested_lines(self):
+        import subprocess
+        import tempfile
+        from .compaction import reattach_command, reattach_lines
+        with tempfile.NamedTemporaryFile('w', suffix='.md', delete=False) as stream:
+            stream.write(''.join(f'line {n}\n' for n in range(1, 501)))
+        def read(ranges, drop=None, max_bytes=14000):
+            command = reattach_command(stream.name, ranges, max_bytes, drop).replace('/usr/bin/python3', sys.executable, 1)
+            done = subprocess.run(['bash', '-c', command], capture_output=True, text=True, timeout=30)
+            return reattach_lines({'exit_code': done.returncode, 'output': done.stdout})
+        total, numbered, complete = read([[10, 12], [-2, -1]])
+        self.assertEqual((total, complete), (500, True))
+        self.assertEqual(numbered, [(10, 'line 10'), (11, 'line 11'), (12, 'line 12'), (499, 'line 499'),
+                                    (500, 'line 500')])
+        _, numbered, _ = read([[1, None]], drop=[101, 480])
+        self.assertEqual([n for n, _ in numbered], list(range(1, 101)) + list(range(481, 501)))
+        _, numbered, complete = read(None, max_bytes=100)
+        self.assertFalse(complete)
+        self.assertEqual(numbered[0], (1, 'line 1'))
+        self.assertEqual(numbered[-1], (500, 'line 500'))
+        self.assertLessEqual(sum(len(t) + 1 for _, t in numbered), 100)
+        self.assertIsNone(read([[1, 2]]) if False else reattach_lines({'exit_code': 0, 'output': '{"ok": false}\n'}))
+
+    def test_the_block_fits_its_cap_and_marks_every_gap(self):
+        from .compaction import REATTACH_GAP, REATTACH_KERNEL, REATTACH_RECENT, reattach_block
+        kernel = [(n, f'kernel line {n}') for n in range(1, 401)]
+        material = {'kernel': (400, kernel), 'check': 'Latest check result (turn 3, evaluate):\n{"status": "failed"}',
+                    'files': [('/opt/doc.md', 300, [(n, f'doc {n}') for n in range(10, 21)], False)]}
+        for mode, header in (('kernel', REATTACH_KERNEL), ('recent', REATTACH_RECENT)):
+            with self.subTest(mode=mode):
+                for cap in (6000, 1500):
+                    text = reattach_block(mode, material, cap, self.tokenizer)
+                    self.assertLessEqual(len(self.tokenizer.encode(text)), cap)
+                    self.assertTrue(text.startswith(header))
+                    self.assertIn('--- /workspace/kernel.py (current content, all 400 lines) ---\nkernel line 1\n', text)
+                    if cap == 1500:
+                        self.assertRegex(text, r'kernel line \d+\n\[\.\.\. lines \d+-\d+ not shown \.\.\.\]\nkernel line')
+                    self.assertIn('kernel line 400\n', text)
+                self.assertEqual('Latest check result' in text, mode == 'kernel')
+                self.assertEqual('/opt/doc.md' in text, mode == 'recent')
+        text = reattach_block('recent', material, 6000, self.tokenizer)
+        self.assertIn('--- /opt/doc.md (current content of the lines you printed, of 300 lines) ---\n'
+                      + REATTACH_GAP.format(a=1, b=9) + '\ndoc 10\n', text)
+        self.assertTrue(text.endswith('doc 20\n' + REATTACH_GAP.format(a=21, b=300)))
+        self.assertIsNone(reattach_block('recent', {'kernel': None, 'files': []}, 6000, self.tokenizer))
+
+    async def episode(self, actions, checkpoint, files, **kwargs):
+        """An episode whose sandbox holds `files` ({path: text}); the reattach script runs for real
+        on copies of them."""
+        import base64 as b64
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from .compaction import REATTACH_SCRIPT
+        directory = tempfile.mkdtemp()
+        tokenizer, generated, summaries = self.tokenizer, self.generated, self.summaries
+        turns = [0]
+
+        async def infer(ids, remaining):
+            text = tokenizer.decode(ids)
+            if text.startswith('<|im_start|>system\nWrite a factual'):
+                summaries.append(text)
+                body, reason = 'Checkpoint: kernel.py drafted; keep going.', 'stop'
+            else:
+                body, reason = actions(turns[0]), 'stop'
+                turns[0] += 1
+            tokens = tokenizer.encode(body)[:remaining]
+            generated.extend(tokens)
+            return {'meta_info': {'output_token_logprobs': [[-0.5, t, None] for t in tokens],
+                                  'finish_reason': {'type': reason}, 'weight_version': '1'}}
+
+        class Sandbox(Environment):
+            def __init__(self):
+                super().__init__()
+                self.files = dict(files)
+
+            async def run(self, command):
+                if REATTACH_SCRIPT in command:
+                    payload = json.loads(b64.b64decode(command.rsplit(' ', 1)[1]))
+                    if payload['path'] not in self.files:
+                        return {'exit_code': 0, 'output': '{"ok": false}\n'}
+                    local = directory + '/' + payload['path'].replace('/', '_')
+                    Path(local).write_text(self.files[payload['path']])
+                    payload['path'] = local
+                    done = subprocess.run([sys.executable, '-I', '-c', REATTACH_SCRIPT,
+                                           b64.b64encode(json.dumps(payload).encode()).decode()],
+                                          capture_output=True, text=True, timeout=30)
+                    return {'exit_code': done.returncode, 'output': done.stdout}
+                self.commands.append(command)
+                if command.startswith('cat > /workspace/kernel.py'):
+                    self.files['/workspace/kernel.py'] = command.split('\n', 1)[1].rsplit('\nEOF', 1)[0] + '\n'
+                if command.startswith('sed -n'):
+                    a, b = map(int, command.split("'")[1][:-1].split(','))
+                    lines = self.files[command.split()[-1]].splitlines()
+                    return {'exit_code': 0, 'output': '\n'.join(lines[a - 1:b]) + '\n'}
+                return {'exit_code': 0, 'output': 'ok'}
+
+            async def artifact(self):
+                if '/workspace/kernel.py' not in self.files:
+                    raise FileNotFoundError()
+                return self.files['/workspace/kernel.py']
+
+        async def evaluate(source, metadata):
+            return {'correct': False, 'eligible': True, 'baseline_ms': 2., 'latency_ms': 1.,
+                    'task_id': 'smoke', 'sha256': 'abc', 'failure_kind': 'correctness'}
+        options = dict(max_context=9000, max_observation_tokens=1024, format_observation=qwen_observation,
+                       tools=[{'type': 'function', 'function': {'name': 'run_command'}}],
+                       instruction_text='Use tools.', compaction=checkpoint, max_generated_tokens=100000,
+                       turn_closer='<|im_end|>', max_turns=12, max_turn_tokens=1500)
+        self.sandbox = Sandbox()
+        result = await run_episode(SimpleNamespace(), Sample(), tokenizer, infer, self.sandbox, evaluate,
+                                   **{**options, **kwargs})
+        CompactionTests.assert_exact(self, result)
+        return result
+
+    def script(self, n):
+        if n == 0:
+            return tool_call('run_command', command="cat > /workspace/kernel.py <<'EOF'\n" + 'KERNEL BODY\n' * 40 + 'EOF')
+        if n == 1:
+            return tool_call('run_command', command="sed -n '3,5p' /opt/tirx-docs/GUIDE.md")
+        if n == 2:
+            return tool_call('evaluate')
+        return tool_call('run_command', command='echo step %d ' % n + 'x' * 900)
+
+    FILES = {'/opt/tirx-docs/GUIDE.md': ''.join(f'guide line {n}\n' for n in range(1, 50)),
+             '/opt/tirx-docs/UNREAD.md': 'never read by the model\n'}
+
+    def live_resume(self, result):
+        text = self.tokenizer.decode(result.tokens)
+        return text[text.index('Checkpoint: kernel.py drafted'):]
+
+    async def test_recent_restores_kernel_and_printed_lines_only(self):
+        from .compaction import REATTACH_RECENT
+        checkpoint = Checkpoint(turn_tokens=1500, max_compactions=1, tail_bound=True, retry=True, reattach='recent')
+        result = await self.episode(self.script, checkpoint, self.FILES)
+        compaction = result.metadata['tirx_compactions'][0]
+        self.assertTrue(compaction['landed'])
+        live = self.live_resume(result)
+        self.assertIn(REATTACH_RECENT, live)
+        self.assertIn('--- /workspace/kernel.py (current content, all 40 lines) ---\n' + 'KERNEL BODY\n' * 39
+                      + 'KERNEL BODY', live)
+        self.assertIn('--- /opt/tirx-docs/GUIDE.md (current content of the lines you printed, of 49 lines) ---\n'
+                      '[... lines 1-2 not shown ...]\nguide line 3\nguide line 4\nguide line 5\n'
+                      '[... lines 6-49 not shown ...]', live)
+        self.assertNotIn('guide line 6', live)
+        self.assertNotIn('never read', live)
+        self.assertEqual(compaction['reattach']['files'], ['/workspace/kernel.py', '/opt/tirx-docs/GUIDE.md'])
+        # The resumed window, restored files included, still leaves room for a whole turn.
+        self.assertLess(compaction['resume_tokens'], checkpoint.trigger(9000))
+        self.assertGreater(compaction['reattach']['tokens'], 0)
+
+    async def test_kernel_restores_kernel_and_the_latest_check(self):
+        checkpoint = Checkpoint(turn_tokens=1500, max_compactions=1, tail_bound=True, retry=True, reattach='kernel')
+        result = await self.episode(self.script, checkpoint, self.FILES)
+        live = self.live_resume(result)
+        self.assertIn('Latest check result (turn 3, evaluate):\n{"candidate": 1', live)
+        self.assertIn('--- /workspace/kernel.py (current content, all 40 lines) ---', live)
+        self.assertNotIn('guide line', live)
+        self.assertTrue(result.metadata['tirx_compactions'][0]['reattach']['check'])
+
+    async def test_the_block_takes_at_most_half_the_room_below_the_trigger(self):
+        files = {**self.FILES, '/opt/tirx-docs/GUIDE.md': ''.join(f'guide line {n} ' + 'g' * 80 + '\n'
+                                                                  for n in range(1, 50))}
+
+        def script(n):
+            if n == 1:
+                return tool_call('run_command', command="sed -n '1,45p' /opt/tirx-docs/GUIDE.md")
+            if n == 0:
+                return tool_call('run_command', command="cat > /workspace/kernel.py <<'EOF'\n"
+                                 + 'KERNEL BODY LINE OF CODE\n' * 50 + 'EOF')
+            return self.script(n)
+        checkpoint = Checkpoint(turn_tokens=1500, max_compactions=1, tail_bound=True, retry=True,
+                                reattach='recent', reattach_tokens=100000)
+        result = await self.episode(script, checkpoint, files)
+        compaction = result.metadata['tirx_compactions'][0]
+        trigger = checkpoint.trigger(9000)
+        without = compaction['resume_tokens'] - compaction['reattach']['tokens']
+        self.assertGreater(compaction['reattach']['tokens'], 0)
+        self.assertLessEqual(compaction['reattach']['tokens'], (trigger - without) // 2 + 50)
+        self.assertLess(compaction['resume_tokens'], trigger)
+        live = self.live_resume(result)
+        self.assertTrue('guide line 45' not in live or 'not shown ...]' in live)
+        # After the resumed window, the next turn still had room for a whole turn and its observation.
+        later = [g for g in result.metadata['tirx_generations'] if g['context_segment'] > 0]
+        self.assertTrue(later)
+        self.assertLessEqual(later[0]['active_context_tokens'], 9000)
+
+    async def test_off_by_default(self):
+        result = await self.episode(self.script, Checkpoint(turn_tokens=1500, max_compactions=1, tail_bound=True,
+                                                            retry=True), self.FILES)
+        self.assertNotIn('Restored by the controller', self.tokenizer.decode(result.tokens))
+        self.assertNotIn('reattach', result.metadata['tirx_compactions'][0])
+        self.assertFalse(any('REATTACH' in c or 'request = json.loads' in c for c in self.sandbox.commands))
+
+    def test_invalid_reattach_is_refused(self):
+        for options in ({'reattach': 'all'}, {'reattach': 'recent', 'reattach_tokens': 0}):
+            with self.subTest(**options), self.assertRaises(ValueError):
+                Checkpoint(**options)
+
+
 class KernelProbeMessageTests(unittest.TestCase):
     def test_a_long_keyword_attribute_message_is_not_cut(self):
         from .core import KERNEL_PROBE_FAILED, kernel_probe_result

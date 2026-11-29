@@ -19,7 +19,7 @@ import os
 from pathlib import Path
 import time
 
-from .compaction import Checkpoint, prompt_version
+from .compaction import REATTACH_MODES, REATTACH_TOKENS, Checkpoint, prompt_version
 from .core import budget_instructions, budget_prompt, episode_messages, evaluate_messages, run_episode, tool_result
 from .credit import resolve as resolve_credit
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
@@ -314,6 +314,17 @@ async def generate(args, sample, sampling_params, evaluation=False):
             raise ValueError(f'{key} must be true or false')
         if value and key != 'warning_forecast' and not config['compaction']:
             raise ValueError(f'{key} requires compaction')
+    # "reattach": "kernel" | "recent" (with "reattach_tokens", default 6000) restores current file
+    # contents after each compaction that lands (compaction.reattach_block); off when absent.
+    reattach = config.get('reattach')
+    reattach_tokens = config.get('reattach_tokens', REATTACH_TOKENS)
+    if reattach is not None:
+        if reattach not in REATTACH_MODES:
+            raise ValueError(f'reattach must be one of {list(REATTACH_MODES)}')
+        if not isinstance(reattach_tokens, int) or isinstance(reattach_tokens, bool) or reattach_tokens < 1:
+            raise ValueError('reattach_tokens must be a positive integer')
+        if not config['compaction']:
+            raise ValueError('reattach requires compaction')
     summary_prompt = prompt_version(config)
     checkpoint = (Checkpoint(prompt=summary_prompt, edit_tool=edit_tool,
                              max_compactions=config.get('max_compactions', 2),
@@ -327,7 +338,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                              resume_wording=config.get('resume_wording', 'episode'),
                              summary_overflow=config.get('summary_overflow', 'truncate'),
                              thinking=switches['summary_thinking'], ledger=switches['fact_ledger'],
-                             generated_total=config['episode_generated_tokens'])
+                             generated_total=config['episode_generated_tokens'],
+                             reattach=reattach, reattach_tokens=reattach_tokens)
                   if config['compaction'] else None)
     # "evaluate_messages": "v10" names the operation a CPU checker could not analyze and its line in
     # evaluate results (core.tool_result); absent or "v9" keeps the v9 wording.
