@@ -7,9 +7,9 @@
   "prompt": "gemm-mlp.txt",
   "sandbox": {"image": "gemm", "tirx_task": "gemm_mlp", "docs": "GEMM_MLP.md"},
   "cpu_gate": {
-    "seconds": 857,
-    "reference_seconds": 214.2,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/task-gemm/workspace/cpu-gate-budget/3999117.1226-gemm_mlp",
+    "seconds": 600,
+    "reference_seconds": 116.7,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-v11-budget/repo/workspace/cpu-gate-budget/4165892.186-gemm_mlp",
     "checks": ["synccheck", "racecheck"],
     "numsim": "gemm_mlp_reference.numsim_case (random_1), assessed by gemm_mlp_reference.assess"
   },

@@ -8,8 +8,8 @@
   "sandbox": {"image": "gemm", "tirx_task": "paged_gqa_decode", "docs": "PAGED_GQA_DECODE.md"},
   "cpu_gate": {
     "seconds": 600,
-    "reference_seconds": 15.9,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/task-attention/workspace/cpu-gate-budget/3999117.1224-paged_gqa_decode",
+    "reference_seconds": 16.8,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-v11-budget/repo/workspace/cpu-gate-budget/4165892.157-paged_gqa_decode",
     "checks": ["synccheck", "racecheck"],
     "numsim": "paged_gqa_decode_reference.numsim_case (random), assessed by paged_gqa_decode_reference.assess"
   },

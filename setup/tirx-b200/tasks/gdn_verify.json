@@ -8,8 +8,8 @@
   "sandbox": {"image": "gemm", "tirx_task": "gdn_verify", "docs": "GDN_VERIFY.md"},
   "cpu_gate": {
     "seconds": 600,
-    "reference_seconds": 86.9,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-gdn/workspace/cpu-gate-budget/3999117.1284-gdn_verify",
+    "reference_seconds": 75.5,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-v11-budget/repo/workspace/cpu-gate-budget/4165892.160-gdn_verify",
     "checks": ["synccheck", "racecheck"],
     "numsim": "gdn_verify_reference.numsim_case (random), assessed by gdn_verify_reference.assess"
   },

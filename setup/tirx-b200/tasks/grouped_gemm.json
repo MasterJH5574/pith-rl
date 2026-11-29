@@ -8,8 +8,8 @@
   "sandbox": {"image": "gemm", "tirx_task": "grouped_gemm", "docs": "GROUPED_GEMM.md"},
   "cpu_gate": {
     "seconds": 600,
-    "reference_seconds": 33.7,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/task-gemm/workspace/cpu-gate-budget/3999117.1267-grouped_gemm",
+    "reference_seconds": 18.1,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-v11-budget/repo/workspace/cpu-gate-budget/4165892.158-grouped_gemm",
     "checks": ["synccheck", "racecheck"],
     "numsim": "grouped_gemm_reference.numsim_case (random_groups), assessed by grouped_gemm_reference.assess"
   },
