@@ -16,6 +16,29 @@ VERSIONS = {'v2': PROMPT, 'v3': PROMPTS/'compaction-v3.txt'}
 # latest attempts) before the next action, so a note cut at its limit loses plans, not facts.
 STATE_FIRST = PROMPTS/'compaction-v3-state-first.txt'
 SUMMARY_ORDERS = ('v3', 'state_first')
+# "summary_template": "facts" (v3 only) replaces the request with a fact-only template of about 500
+# tokens (kernel.py state, the last result verbatim, errors fixed, dead ends, facts tagged [ran] or
+# [read <path>], one next action) and caps the summary at FACTS_SUMMARY_TOKENS. It sets its own
+# section order, so it does not combine with summary_order.
+FACTS = PROMPTS/'compaction-facts.txt'
+FACTS_SUMMARY_TOKENS = 1024
+SUMMARY_TEMPLATES = ('v3', 'facts')
+# "resume_wording": "window" numbers the context windows of the one episode in the compaction
+# notice, the resume header and the summary request, and never calls a window an episode. It
+# replaces state_block's wording (the controller record is kept) and does not combine with
+# report_windows, whose notice it would contradict.
+RESUME_WORDINGS = ('episode', 'window')
+WINDOW_NOTICE = ('The controller may compact the context when it fills: the turns of the current context '
+                 'window are removed and context window N+1 of this same episode starts with your checkpoint '
+                 'of them{record}. The sandbox, workspace files, evaluation records and budget continue '
+                 'unchanged; all windows belong to one episode.')
+WINDOW_NOTICE_RECORD = ' and a controller record of the episode state'
+WINDOW_RESUME = ('Context window {n} of this same episode. {earlier} compacted: the turns before this point '
+                 'were removed, but the sandbox, workspace files, evaluation records and budget continue '
+                 'unchanged. Below is your own checkpoint from window {last}{record}; the checkpoint may contain '
+                 'mistakes, and {authority} authoritative.\n\nYour checkpoint from window {last}:\n')
+WINDOW_REQUEST = ("Call earlier parts of this episode 'earlier in this episode' or 'window N' (this is "
+                  "context window {n}). All windows belong to this one episode.")
 EDIT_TOOL_NOTE = ('edit_file is available: give a next action that changes part of an existing file '
                   'as an edit_file call with its path and the exact text to replace.')
 NOTICE = ('The controller may summarize earlier conversation when context space becomes limited. Your '
@@ -305,6 +328,7 @@ class Checkpoint:
     def __init__(self, trigger_fraction=.8, *, max_compactions=2, summary_tokens=2048, tail_tokens=1536,
                  prompt='v2', edit_tool=False, report_windows=False, turn_tokens=None, tail_bound=False,
                  retry=False, state=False, truncation_note='v11', summary_order='v3',
+                 summary_template='v3', resume_wording='episode',
                  last_exchange_tokens=LAST_EXCHANGE_TOKENS, generated_total=None):
         if not 0 < trigger_fraction < 1: raise ValueError('Invalid compaction trigger')
         if turn_tokens is not None and turn_tokens < 1: raise ValueError('Invalid turn token limit')
@@ -316,19 +340,29 @@ class Checkpoint:
             raise ValueError(f'truncation_note must be one of {list(TRUNCATION_NOTES)}')
         if summary_order not in SUMMARY_ORDERS or (summary_order != 'v3' and prompt != 'v3'):
             raise ValueError(f'summary_order must be one of {list(SUMMARY_ORDERS)}, and needs the v3 prompt')
+        if (summary_template not in SUMMARY_TEMPLATES or
+                (summary_template != 'v3' and (prompt != 'v3' or summary_order != 'v3'))):
+            raise ValueError(f'summary_template must be one of {list(SUMMARY_TEMPLATES)}; facts needs the v3 '
+                             'prompt and no summary_order')
+        if resume_wording not in RESUME_WORDINGS or (resume_wording != 'episode' and report_windows):
+            raise ValueError(f'resume_wording must be one of {list(RESUME_WORDINGS)}; window does not combine '
+                             'with report_windows')
         self.prompt = prompt
         self.edit_tool = edit_tool
         self.report_windows = report_windows
         self.fraction = trigger_fraction
         self.turn_tokens = turn_tokens
         self.max_compactions = max_compactions
-        self.summary_tokens = summary_tokens
+        self.summary_tokens = (min(summary_tokens, FACTS_SUMMARY_TOKENS) if summary_template == 'facts'
+                               else summary_tokens)
         self.tail_tokens = tail_tokens
         self.tail_bound = tail_bound
         self.retry = retry
         self.state = state
         self.truncation_note = truncation_note
         self.summary_order = summary_order
+        self.summary_template = summary_template
+        self.resume_wording = resume_wording
         self.last_exchange_tokens = last_exchange_tokens
         self.generated_total = generated_total  # the episode's generated-token budget, for state_block
         self.attempts = 0
@@ -374,19 +408,37 @@ class Checkpoint:
     def notice(self):
         if self.report_windows:
             return WINDOWS_NOTICE.format(n=self.max_compactions)
+        if self.resume_wording == 'window':
+            return WINDOW_NOTICE.format(record=WINDOW_NOTICE_RECORD if self.state else '')
         return STATE_NOTICE if self.state else NOTICE
 
     def request(self):
         """The summary request's user message."""
-        text = (STATE_FIRST if self.summary_order == 'state_first' else VERSIONS[self.prompt]).read_text()
+        if self.summary_template == 'facts':
+            text = FACTS.read_text()
+        else:
+            text = (STATE_FIRST if self.summary_order == 'state_first' else VERSIONS[self.prompt]).read_text()
         if self.prompt != 'v2' and self.edit_tool:
             text = text.rstrip('\n') + '\n\n' + EDIT_TOOL_NOTE + '\n'
+        if self.resume_wording == 'window':
+            # The window being summarized: one after each earlier compaction.
+            text = text.rstrip('\n') + '\n\n' + WINDOW_REQUEST.format(n=self.attempts + 1) + '\n'
         return text
 
     def resume_message(self, note, messages, state=None):
         """The user message that follows the original prompt in the resumed context. With
         compaction_state, `state` is the controller record (state_block)."""
-        if self.state:
+        if self.resume_wording == 'window':
+            n = self.attempts + 1
+            earlier = 'Window 1 was' if n == 2 else f'Windows 1-{n - 1} were'
+            header = WINDOW_RESUME.format(
+                n=n, earlier=earlier, last=n - 1,
+                record=', then the controller record of this episode' if state else '',
+                authority='the controller record and the /workspace files are' if state else
+                          'the /workspace files are')
+            text = (header + note + '\n\n' + (state + '\n' if state else '') +
+                    'Verified incumbent from tool feedback: ' + json.dumps(self.verified))
+        elif self.state:
             text = (STATE_RESUME + note + '\n\n' + (state + '\n' if state else '') +
                     'Verified incumbent from tool feedback: ' + json.dumps(self.verified))
         else:
