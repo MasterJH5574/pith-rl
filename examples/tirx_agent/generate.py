@@ -292,11 +292,32 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # "max_compactions" (default 2) caps the summaries per episode; past it a full context ends the
     # episode (context_limit). "report_windows" states that cap in the compaction notice, counts the
     # compactions left in episode_progress and holds the low-context warning while one remains.
+    # Controller fixes from the v11 failure analyses, each off by default so it can be ablated:
+    # "compaction_tail_bound" bounds the resumed tail and replaces the 2-exchange cool-down with a
+    # trigger that leaves room for a whole turn and its observation; "summary_retry" retries an
+    # unusable summary once, then replaces it with a controller-built note; "state_block" adds the
+    # controller record of the episode to every resumed context and words compaction as the same
+    # episode continuing; "truncation_note": "v12" ends a cut summary without asking to reread;
+    # "summary_order": "state_first" (v3 prompt) asks for the observed state before the next action;
+    # "cut_turn_note" drops a cut turn's text from the context; "warning_forecast" warns only on the
+    # budget that will end the episode (compaction.py, core.py).
+    switches = {key: config.get(key, False) for key in
+                ('compaction_tail_bound', 'summary_retry', 'state_block', 'cut_turn_note', 'warning_forecast')}
+    for key, value in switches.items():
+        if not isinstance(value, bool):
+            raise ValueError(f'{key} must be true or false')
+        if value and key != 'warning_forecast' and not config['compaction']:
+            raise ValueError(f'{key} requires compaction')
     summary_prompt = prompt_version(config)
     checkpoint = (Checkpoint(prompt=summary_prompt, edit_tool=edit_tool,
                              max_compactions=config.get('max_compactions', 2),
                              report_windows=config.get('report_windows', False),
-                             turn_tokens=config['turn_generation_tokens'])
+                             turn_tokens=config['turn_generation_tokens'],
+                             tail_bound=switches['compaction_tail_bound'], retry=switches['summary_retry'],
+                             state=switches['state_block'],
+                             truncation_note=config.get('truncation_note', 'v11'),
+                             summary_order=config.get('summary_order', 'v3'),
+                             generated_total=config['episode_generated_tokens'])
                   if config['compaction'] else None)
     # "evaluate_messages": "v10" names the operation a CPU checker could not analyze and its line in
     # evaluate results (core.tool_result); absent or "v9" keeps the v9 wording.
@@ -315,7 +336,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         low_context_tokens=config['low_context_tokens'],
         max_turn_tokens=config['turn_generation_tokens'], turn_closer=assistant_turn_end(tokenizer, True),
         max_output_lines=config['observation_lines'], deadline=deadline,
-        drop_cut_turns=config.get('drop_cut_turns', False))
+        drop_cut_turns=config.get('drop_cut_turns', False),
+        cut_turn_note=switches['cut_turn_note'], warning_forecast=switches['warning_forecast'])
     try:
         async with open_sandbox(lambda: make_environment(image, task=task, runtime=execution_runtime,
                                     log_dir=directory / 'commands', memory='16g', workspace_size='4g',

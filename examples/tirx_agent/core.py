@@ -58,6 +58,21 @@ BUDGET_PARAGRAPH_V11 = (
 PROMPT_BUDGET = re.compile(r'^Budget: (\d+) turns, (\d+) context tokens\.$', re.MULTILINE)
 LOW_GENERATED = ('The generated-token budget is nearly exhausted and no candidate has been evaluated: '
                  'write /workspace/kernel.py now and call evaluate.')
+# "warning_forecast" (generate.py; off by default): the low-budget warning (budget_warning) follows
+# the budget that will really end the episode. Context counts only once no compaction can refill it
+# (compaction_tail_bound with summary_retry guarantees one while any is left); generated tokens always count, since
+# compaction does not restore them. It is held below WARNING_FLOOR tokens, where no tool call fits.
+WARNING_FLOOR = 256
+FORECAST_GENERATED = ('{left} generated tokens remain in this episode; compaction does not restore them, and the '
+                      'episode ends when they run out. No candidate has been evaluated yet: {action}')
+FORECAST_CONTEXT = ('{left} context tokens remain and no compaction is left, so the episode ends when the '
+                    'context fills. No candidate has been evaluated yet: {action}')
+FORECAST_EVALUATE = '/workspace/kernel.py exists; call evaluate to check and record it.'
+FORECAST_WRITE = '/workspace/kernel.py does not exist; write it and call evaluate.'
+# "cut_turn_note" (generate.py; off by default) drops all of a turn cut at the per-turn cap from the
+# live context (drop_cut_turns keeping no tokens) and says so in the cut-turn error.
+CUT_TURN = 'The turn reached the {cap}-token generation limit before a complete tool call; nothing was run.'
+CUT_TURN_NOTE = CUT_TURN + " The controller removed the turn's text from the context."
 TIMEOUT_NOTE = ("The command reached the sandbox's per-command time limit and was stopped; the output "
                 "shows only what it printed before then.")
 TIMEOUT_NOTE_V11 = ("The command reached the sandbox's per-command time limit of {limit} s (wall clock) and was "
@@ -541,7 +556,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       max_generated_tokens=None, compaction=None, low_context_tokens=None,
                       max_turn_tokens=None, turn_closer='', max_output_lines=None, deadline=None,
                       edit_tool=False, drop_cut_turns=False, cut_turn_keep_tokens=256,
-                      evaluate_messages='v9', episode_messages='v10', kernel_probe=False):
+                      evaluate_messages='v9', episode_messages='v10', kernel_probe=False,
+                      cut_turn_note=False, warning_forecast=False):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -573,6 +589,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     the budget in the instructions and prompt (budget_instructions, budget_prompt).
     kernel_probe appends the source_contract and trace stages of harness_check probe
     (KERNEL_PROBE_COMMAND) to the observation of a tool call that changed /workspace/kernel.py.
+    cut_turn_note (requires compaction) drops a cut turn's whole text from the live context, as
+    drop_cut_turns with no kept tokens, and the error says so (CUT_TURN_NOTE). warning_forecast
+    words and times the low-budget warning by the budget that will end the episode (FORECAST_*).
+    With compaction.tail_bound, an observation that does not fit the window is shortened to fit, and
+    the compaction that follows at once keeps the full one in the resumed tail.
     """
     prompt = sample.prompt if isinstance(sample.prompt, str) else json.dumps(sample.prompt)
     instructions = INSTRUCTIONS if instruction_text is None else instruction_text
@@ -581,6 +602,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     if episode_messages not in EPISODE_MESSAGES:
         raise ValueError(f'episode_messages must be one of {list(EPISODE_MESSAGES)}')
     v11 = episode_messages == 'v11'
+    if cut_turn_note:
+        if compaction is None:
+            raise ValueError('cut_turn_note requires compaction')
+        drop_cut_turns, cut_turn_keep_tokens = True, 0
     if compaction is not None:
         if max_generated_tokens is None:
             raise ValueError('Pilot compaction requires one explicit generation budget')
@@ -765,6 +790,13 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         sample.response = tokenizer.decode(sample.tokens[-sample.response_length:]) if sample.response_length else ""
         return sample
 
+    async def workspace_kernel():
+        """The workspace kernel.py as the controller reads it now, or None (compaction_state)."""
+        try:
+            return await environment.artifact()
+        except FileNotFoundError:
+            return None
+
     if (compaction and compaction.available and continuation_observation is not None and not expired()
             and (not compaction.attempted or len(sample.tokens) >= compaction.trigger(max_context))):
         # The archived first-correct sample stopped immediately after evaluate.
@@ -785,11 +817,13 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         if not starts or events[-1].get('action',{}).get('name') not in ('evaluate','submit'):
             raise ValueError('Expected a complete acquisition/evaluation boundary')
         compaction.tail = [sample.tokens[a:b] for a, b in zip(starts, starts[1:])]
+        compaction.tail_generated = [None] * len(compaction.tail)
         compaction.exchanges=len(starts)-1
         compaction.verified = verified_incumbent(continuation_observation.get('tool_result') or {})
         await compaction.after_exchange(sample, starts[-1], infer, tokenizer,
             [{'role':'system','content':instructions},{'role':'user','content':prompt}],
-            template_args,max_context,max_generated_tokens,force=True)
+            template_args,max_context,max_generated_tokens,force=True,
+            state=workspace_kernel, turns_remaining=max_turns)
 
     for turn in range(max_turns):
         if expired():
@@ -856,8 +890,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         try:
             if cut:
                 event['turn_cut'] = True
-                raise ValueError(f'The turn reached the {max_turn_tokens}-token generation limit '
-                                 'before a complete tool call; nothing was run.')
+                raise ValueError((CUT_TURN_NOTE if cut_turn_note else CUT_TURN).format(cap=max_turn_tokens))
             name, parameters = (action_parser(text) if action_parser else parse_action(text, edit_tool))
         except (ValueError, TypeError) as exc:
             hint = ("Use exactly one supplied native function: run_command(command), evaluate(), or submit(). Do not return a code listing or multiple calls."
@@ -912,7 +945,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     observation = {**observation, 'output': limit_lines(observation['output'], max_output_lines)}
                 observation = await probe_if_changed(event, observation)
 
-        def encode(observation):
+        def encode(observation, max_observation_tokens=max_observation_tokens):
             """The observation's token IDs, capped at max_observation_tokens."""
             # Deliberately simple continuation protocol, NOT native chat/tool formatting.
             suffix = (format_observation(observation) if format_observation else
@@ -947,6 +980,21 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 observation_ids = observation_ids[:max_observation_tokens - len(marker)] + marker
             return closer + observation_ids, False
 
+        def forecast_warning(context_left, generated_left):
+            """The warning_forecast text for these counts, or None."""
+            if low_context_tokens is None or sample.metadata['tirx_candidates']:
+                return None
+            refilled = compaction is not None and compaction.guaranteed and compaction.available
+            ending = [(generated_left, FORECAST_GENERATED)] if generated_left is not None else []
+            if not refilled:
+                ending.append((context_left, FORECAST_CONTEXT))
+            if not ending:
+                return None
+            left, text = min(ending, key=lambda item: item[0])
+            if not WARNING_FLOOR <= left < low_context_tokens:
+                return None
+            return text.format(left=left, action=FORECAST_EVALUATE if kernel_digest is not None else FORECAST_WRITE)
+
         settled = None
         if include_progress:
             generated_remaining = (None if max_generated_tokens is None else
@@ -968,6 +1016,18 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     settled = observation_ids, complete
                     break
                 progress['context_tokens_remaining'] = left
+                if warning_forecast:
+                    warning = forecast_warning(left, generated_remaining)
+                    if warning:
+                        progress['budget_warning'] = warning
+                    else:
+                        progress.pop('budget_warning', None)
+                    if not v11:
+                        if generated_remaining is not None and generated_remaining < left:
+                            progress['generated_tokens_remaining'] = generated_remaining
+                        else:
+                            progress.pop('generated_tokens_remaining', None)
+                    continue
                 if v11:
                     # Warn on the budget with less left. Compaction refills context, not generated
                     # tokens, so the report_windows hold applies to the context warning only.
@@ -990,6 +1050,14 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         observation_ids, complete = settled or encode(observation)
         delivered = observation if complete else None
         remaining = max(0, max_context - len(sample.tokens))
+        full_observation = None
+        if (compaction is not None and compaction.tail_bound and compaction.available and len(observation_ids) >= remaining
+                and remaining > WARNING_FLOOR and turn + 1 < max_turns and not expired()):
+            # The window is past the trigger and compaction follows this exchange: shorten the
+            # observation to fit this window, and keep the full one for the resumed tail.
+            full_observation = observation_ids
+            observation_ids, _ = encode(observation, remaining - 1)
+            event['observation_shortened_tokens'] = len(full_observation) - len(observation_ids)
         observation_ids = observation_ids[:remaining]
         sample.append_response_tokens(args, tokens=observation_ids, trainable=False)
         if len(observation_ids) >= remaining:
@@ -1003,7 +1071,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             exchange_start = turn_start if 'action' in event else len(sample.tokens)
             await compaction.after_exchange(sample, exchange_start, infer, tokenizer,
                 [{'role':'system','content':instructions},{'role':'user','content':prompt}],
-                template_args, max_context, max_generated_tokens-(generated_count()-generated_before), delivered)
+                template_args, max_context, max_generated_tokens-(generated_count()-generated_before), delivered,
+                generated=len(ids) if 'action' in event else 0, tail_observation=full_observation,
+                state=workspace_kernel, turns_remaining=max_turns - turn - 1)
     return await finalize("turn_limit", sample.Status.TRUNCATED)
 
 
