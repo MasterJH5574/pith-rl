@@ -272,6 +272,20 @@ class MessageTests(unittest.TestCase):
         self.assertTrue(message.startswith(str(error)), message)
         self.assertIn('Rule: a txl kernel may not read or write a tensor in global or shared memory', message)
 
+    def test_numsim_mismatches_are_located_in_the_output_shape(self):
+        import numpy as np
+        from attention_reference import assess
+        with self.tool() as tool:
+            expected = np.linspace(-1, 1, 128 * 64, dtype='float32').reshape(128, 64)
+            actual = expected.copy()
+            actual[3, 5:8] += 0.5
+            actual[9, 0] = np.nan
+            actual[10, 1] += 1e-4  # within the tolerance: not a mismatch
+            examples = tool.locate_attention_mismatches(actual, expected, assess)
+        self.assertEqual([e['index'] for e in examples], [[3, 5], [3, 6], [3, 7], [9, 0]])
+        self.assertEqual(examples[3]['actual'], 'nan')
+        self.assertAlmostEqual(examples[0]['actual'] - examples[0]['expected'], 0.5, places=5)
+
     def test_results_carry_no_next_step_advice(self):
         with self.tool() as tool:
             for result in ({'tool': 'numsim', 'report': {'ok': False}}, {'tool': 'dump', 'report': {'ok': False}},

@@ -562,6 +562,133 @@ def explain_contract(source, entry, parameters, message):
     return None
 
 
+# Where a NumSim result fails. The oracle's assess() judges whole buffers and states only counts, so
+# the first failing elements are found by bisection with assess() itself: a buffer that holds the
+# kernel's values at some positions and a passing reference's elsewhere fails exactly when one of
+# those positions fails (for the oracles' element- and block-wise tolerances). Only positions whose
+# bits differ from the reference are searched. The report gains `mismatch_examples`: each element's
+# buffer, index in the buffer's shape, the kernel's value and the reference's value, which the
+# existing max_abs_error and failed counts already bound. Bounded in time; omitted when the reference
+# is unavailable or does not pass.
+MISMATCH_EXAMPLES = 5
+LOCATE_SECONDS = 30
+# Localization is skipped when less CPU time than this remains under the sandbox's RLIMIT_CPU.
+LOCATE_CPU_RESERVE = 120
+
+
+def cpu_seconds_left():
+    """Seconds of CPU time this process may still use under RLIMIT_CPU, or None when unlimited."""
+    import resource
+    soft, _ = resource.getrlimit(resource.RLIMIT_CPU)
+    if soft == resource.RLIM_INFINITY:
+        return None
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    return soft - usage.ru_utime - usage.ru_stime
+
+
+def element(value):
+    """A JSON value for one buffer element (non-finite floats as text)."""
+    import numpy as np
+    value = np.asarray(value)
+    if value.dtype.kind in 'iub':
+        return int(value)
+    value = float(value.astype('float64'))
+    return value if np.isfinite(value) else str(value)
+
+
+def first_failures(buffers, fails, deadline):
+    """[(buffer, flat index)] of up to MISMATCH_EXAMPLES failing elements, in buffer and index order.
+    `buffers` is [(name, flat indices that may fail)]; fails(name, indices) says whether the kernel's
+    values at those indices alone fail."""
+    import time
+    found = []
+
+    def search(name, candidates):
+        # candidates fail together; keep the leftmost failing ones
+        if len(found) >= MISMATCH_EXAMPLES or time.monotonic() > deadline:
+            return
+        if len(candidates) == 1:
+            found.append((name, int(candidates[0])))
+            return
+        half = len(candidates) // 2
+        left = fails(name, candidates[:half])
+        if left:
+            search(name, candidates[:half])
+        if len(found) < MISMATCH_EXAMPLES and time.monotonic() <= deadline and fails(name, candidates[half:]):
+            search(name, candidates[half:])
+
+    for name, candidates in buffers:
+        if len(candidates) and len(found) < MISMATCH_EXAMPLES and fails(name, candidates):
+            search(name, candidates)
+    return found
+
+
+def differing(actual, expected):
+    """Flat indices where two arrays of one dtype differ bitwise."""
+    import numpy as np
+    width = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}[actual.dtype.itemsize]
+    return np.flatnonzero(np.ascontiguousarray(actual).reshape(-1).view(width)
+                          != np.ascontiguousarray(expected).reshape(-1).view(width))
+
+
+def locate_registry_mismatches(oracle, before, after, expected):
+    """mismatch_examples for a failed registry NumSim case, or None (see first_failures)."""
+    import time
+    import numpy as np
+    from task_worker import from_torch, to_torch
+    left = cpu_seconds_left()
+    if left is not None and left < LOCATE_CPU_RESERVE:
+        return None
+    start = time.monotonic()
+    dtypes = {name: dtype for name, _, dtype, _ in oracle.BUFFERS}
+    names = [name for name, *_ in oracle.BUFFERS]
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        tensors = [to_torch(before[name], 'cpu') for name in names]
+        reference = {**before, **{name: from_torch(value, dtypes[name])
+                                  for name, value in oracle.torch_reference(*tensors).items()}}
+        if not oracle.assess(before, reference, expected)['ok']:
+            return None
+    written = [name for name, _, _, role in oracle.BUFFERS if role != 'input']
+    flat = {name: np.ascontiguousarray(reference[name]).reshape(-1).copy() for name in written}
+    got = {name: np.ascontiguousarray(after[name]).reshape(-1) for name in written}
+
+    def fails(name, indices):
+        mixed = flat[name]
+        mixed[indices] = got[name][indices]
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', RuntimeWarning)
+                state = {**reference, name: mixed.reshape(reference[name].shape)}
+                return not oracle.assess(before, state, expected)['ok']
+        finally:
+            mixed[indices] = np.ascontiguousarray(reference[name]).reshape(-1)[indices]
+
+    deadline = start + LOCATE_SECONDS
+    found = first_failures([(name, differing(got[name], flat[name])) for name in written], fails, deadline)
+    shapes = {name: shape for name, shape, *_ in oracle.BUFFERS}
+    return [{'buffer': name, 'index': [int(i) for i in np.unravel_index(index, shapes[name])],
+             'actual': element(got[name][index]), 'expected': element(flat[name][index])}
+            for name, index in found]
+
+
+def locate_attention_mismatches(actual, expected, assess):
+    """mismatch_examples for the attention NumSim case: its reference output passes by definition."""
+    import time
+    import numpy as np
+    expected = np.asarray(expected, dtype='float32')
+    flat, got = expected.reshape(-1).copy(), np.asarray(actual, dtype='float32').reshape(-1)
+
+    def fails(name, indices):
+        mixed = flat.copy()
+        mixed[indices] = got[indices]
+        return not assess(mixed.reshape(expected.shape), expected)['ok']
+
+    found = first_failures([('O', differing(got, flat))], fails, time.monotonic() + LOCATE_SECONDS)
+    return [{'buffer': name, 'index': [int(i) for i in np.unravel_index(index, expected.shape)],
+             'actual': element(got[index]), 'expected': element(flat[index])} for name, index in found]
+
+
 def registry_numsim(spec, func, normalized, inputs):
     """Run the task oracle's numsim_case() and assess the kernel's outputs with the oracle.
 
@@ -595,7 +722,15 @@ def registry_numsim(spec, func, normalized, inputs):
             after[buffer] = out.view(before[buffer].dtype).reshape(before[buffer].shape)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', RuntimeWarning)
-        return {**oracle.assess(before, after, expected), 'case': case}
+        report = {**oracle.assess(before, after, expected), 'case': case}
+    if not report.get('ok'):
+        try:
+            examples = locate_registry_mismatches(oracle, before, after, expected)
+        except Exception:
+            examples = None
+        if examples:
+            report['mismatch_examples'] = examples
+    return report
 
 
 def check_registry_task(path, mode, spec):
@@ -715,8 +850,11 @@ def check(path, mode):
                     inputs[name] = np.ascontiguousarray(value.astype(ml_dtypes.bfloat16)).view('uint16').reshape(inputs[name].shape)
                 result = Engine().run(transpile(normalized),inputs,outputs=[names[-1]])
                 actual = np.asarray(result.outputs[names[-1]]).view(ml_dtypes.bfloat16).astype('float32').reshape(SIZE,DIM)
-                report = {**assess(actual,reference(a,a,v)), 'case':'uniform_window_boundary',
+                expected = reference(a,a,v)
+                report = {**assess(actual,expected), 'case':'uniform_window_boundary',
                           'analysis_normalization':normalization}
+                if not report['ok']:
+                    report['mismatch_examples'] = locate_attention_mismatches(actual, expected, assess)
             else:
                 size = int(np.sqrt(inputs[names[0]].size))
                 a = ((np.arange(size*size).reshape(size,size) % 31)-15).astype('float32') / 8
