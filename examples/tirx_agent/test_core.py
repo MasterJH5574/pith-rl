@@ -2247,6 +2247,9 @@ class ReattachTests(unittest.IsolatedAsyncioTestCase):
             self.event("cat -n /opt/lib/mod.py | sed -n '5,8p'", 'x\n' * 4),
             self.event('head -n 30 /opt/a.md && tail -n 5 /opt/b.md 2>/dev/null', 'x\n' * 35),
             self.event("rg -n 'pattern' /opt/tirx-docs/SEARCHED.md", 'hit'),
+            self.event("sed -n '1,5p;9,12p' /opt/multi.md && cat -n /opt/c.py 2>&1 | sed -n 5,8p", 'x\n' * 13),
+            self.event('cat <<EOF | tee /workspace/teed.txt\nhi\nEOF', 'hi'),
+            self.event('cat /opt/a.md | grep x', 'x'),
             self.event('cat /opt/failed.md', 'No such file', exit_code=1),
             self.event('cat /opt/truncated.md', 'x', observation_truncated=True),
             self.event('cd /opt && cat relative.md', 'x'),
@@ -2267,8 +2270,11 @@ class ReattachTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(files['/opt/a.md']['ranges'], [[1, 30]])
         self.assertEqual(files['/opt/b.md']['ranges'], [[-5, -1]])
         self.assertEqual(files['/workspace/scratch.txt']['whole'], True)
+        self.assertEqual(files['/opt/multi.md']['ranges'], [[1, 5], [9, 12]])
+        self.assertEqual(files['/opt/c.py']['ranges'], [[5, 8]])
+        self.assertEqual(files['/workspace/teed.txt']['whole'], True)
         self.assertEqual(files['/opt/big.md'], {'whole': False, 'ranges': [[1, None]], 'drop': [101, 480],
-                                                'last': 10})
+                                                'last': 13})
         self.assertEqual(files['/workspace/helper.py']['ranges'], [[5, 7]])
         for path in ('/opt/tirx-docs/SEARCHED.md', '/opt/failed.md', '/opt/truncated.md', '/opt/relative.md',
                      '/workspace/out.txt'):

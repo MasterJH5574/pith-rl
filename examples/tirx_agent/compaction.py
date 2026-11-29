@@ -199,7 +199,6 @@ for x in kept:
     print(lines[x - 1])
 '''
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
-REDIRECT = re.compile(r'(?<![<>&\d])(>>?)(?!&)\s*([^\s;&|<>]+)')
 SED_RANGE = re.compile(r'^(\d+)(?:,(\d+|\$))?p$')
 CUT_NOTE = re.compile(r'\[\.\.\. output lines (\d+)-(\d+) of (\d+) not shown')
 NUMBERED = re.compile(r'^\s*(\d+)\t', re.MULTILINE)
@@ -315,56 +314,94 @@ def _selection(words):
     return None
 
 
+SEPARATORS = (';', '&&', '||', '&', ';;', '\n')
+REDIRECTS = ('>', '>|', '&>', '>>', '&>>', '<', '<<', '<<-', '<<<', '<&', '>&', '<>')
+
+
+def _words(line):
+    """The shell tokens of one command line (quotes removed, operators apart), or None."""
+    try:
+        lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        return list(lex)
+    except ValueError:
+        return None
+
+
+def _split(tokens, separators):
+    parts, current = [], []
+    for token in tokens:
+        if token in separators:
+            parts.append(current)
+            current = []
+        else:
+            current.append(token)
+    return parts + [current]
+
+
 def _command_files(command):
     """(reads [(path, ranges or None)], authored [path], appended [path], clobbered [path]) of one
     run_command command: files whose lines it printed, files it wrote from its own text (a heredoc
     into cat or tee, echo or printf), appends of such text, and files other commands wrote."""
     relative = not re.search(r'(^|[;&|(\s])(cd|pushd)\s', command)
     reads, authored, appended, clobbered = [], [], [], []
-    for line, heredoc in _strip_heredocs(command):
-        for segment in re.split(r'&&|\|\||;', line):
-            stages = [s for s in re.split(r'(?<!\|)\|(?!\|)', segment)]
-            first = stages[0].strip()
-            targets = [(op, _resolve(t, relative)) for op, t in REDIRECT.findall(segment)]
-            word = first.split()[0] if first.split() else ''
-            own = ((heredoc and word in ('cat', 'tee')) or
-                   (word in ('echo', 'printf') and '$(' not in segment and '`' not in segment))
-            tee = re.findall(r'\btee\s+(?:-a\s+)?([^\s;&|<>]+)', segment)
-            for op, target in targets + [('>', _resolve(t, relative)) for t in tee]:
+    for line, _ in _strip_heredocs(command):
+        tokens = _words(line)
+        if tokens is None:
+            continue
+        substituted = '$(' in line or '`' in line
+        for segment in _split(tokens, SEPARATORS):
+            stages, writes, heredoc = [], [], False
+            for stage in _split(segment, ('|', '|&')):
+                words, i = [], 0
+                while i < len(stage):
+                    token = stage[i]
+                    if token in REDIRECTS:
+                        target = stage[i + 1] if i + 1 < len(stage) else ''
+                        fd = words.pop() if words and words[-1].isdigit() else None
+                        if token in ('<<', '<<-'):
+                            heredoc = True
+                        elif token in ('>', '>|', '&>', '>>', '&>>') and not (token == '>' and target.isdigit()):
+                            writes.append((token, fd, _resolve(target, relative)))
+                        i += 2
+                        continue
+                    words.append(token)
+                    i += 1
+                stages.append(words)
+            first = stages[0] if stages and stages[0] else ['']
+            own = (heredoc and first[0] in ('cat', 'tee')) or (first[0] in ('echo', 'printf') and not substituted)
+            for words in stages:
+                if words and words[0] == 'tee':
+                    for target in (w for w in words[1:] if not w.startswith('-')):
+                        writes.append(('>>' if '-a' in words else '>', None, _resolve(target, relative)))
+                    own = own or (heredoc and first[0] == 'cat')
+            for token, fd, target in writes:
                 if target is None or target == '/dev/null':
                     continue
-                (authored if own and op == '>' else appended if own else clobbered).append(target)
-            if re.match(r'(cp|mv|install|rsync|ln)\b', first):
-                try:
-                    words = shlex.split(first)
-                except ValueError:
-                    words = []
-                if len(words) >= 3 and _resolve(words[-1], relative):
-                    clobbered.append(_resolve(words[-1], relative))
-            if re.match(r'sed\b', first) and re.search(r'\s-i', first):
-                try:
-                    clobbered += [p for p in (_resolve(w, relative) for w in shlex.split(first)[1:]
-                                              if not w.startswith('-')) if p]
-                except ValueError:
-                    pass
-            if targets or heredoc:
+                if fd not in (None, '1'):
+                    clobbered.append(target)
+                elif own:
+                    (authored if token in ('>', '>|', '&>') else appended).append(target)
+                else:
+                    clobbered.append(target)
+            if first[0] in ('cp', 'mv', 'install', 'rsync', 'ln') and len(first) >= 3:
+                if _resolve(first[-1], relative):
+                    clobbered.append(_resolve(first[-1], relative))
+            if first[0] == 'sed' and any(w.startswith('-i') or w == '--in-place' for w in first[1:]):
+                clobbered += [p for p in (_resolve(w, relative) for w in first[1:] if not w.startswith('-')) if p]
+            stdout_write = any(t is not None and t != '/dev/null' and fd in (None, '1') for _, fd, t in writes)
+            if stdout_write or heredoc or len(stages) > 2 or not first[0] in READERS:
                 continue  # Output into a file is not a read.
-            try:
-                parsed = [[w for w in shlex.split(stage) if not re.fullmatch(r'\d?>&?\d?\S*|\d>&\d', w)]
-                          for stage in stages]
-            except ValueError:
-                continue
-            if not parsed or not parsed[0] or parsed[0][0] not in READERS or len(parsed) > 2:
-                continue
-            selection = _selection(parsed[0])
+            selection = _selection(first)
             if selection is None:
                 continue
             files, ranges = selection
-            if len(parsed) == 2:
+            if len(stages) == 2:
                 # A whole file through one line selector (cat -n f | sed -n 'a,bp', nl f | head).
-                if ranges is not None or len(files) != 1 or not parsed[1] or parsed[1][0] not in ('head', 'tail', 'sed'):
+                second = stages[1]
+                if ranges is not None or len(files) != 1 or not second or second[0] not in ('head', 'tail', 'sed'):
                     continue
-                selector = _selection(parsed[1])
+                selector = _selection(second)
                 if selector is None or selector[0] or selector[1] is None:
                     continue
                 ranges = selector[1]
@@ -1286,8 +1323,10 @@ class Checkpoint:
             restored.clear()
             if material is not None:
                 # At most half of the room this window leaves below the trigger, so a whole turn
-                # still fits after it.
-                room = min(self.reattach_tokens, (int(self.trigger(context_limit)) - len(ids) - len(sum(tail, []))) // 2)
+                # still fits after it (and below the window it replaces, for a forced compaction).
+                base = len(ids) + len(sum(tail, []))
+                room = min(self.reattach_tokens, (int(self.trigger(context_limit)) - base) // 2,
+                           (len(sample.tokens) - base) // 2)
                 block = reattach_block(self.reattach, material, room, tokenizer) if room > 0 else None
                 if block:
                     with_block = render(messages+[{'role':'user','content':self.resume_message(
