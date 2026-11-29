@@ -7,7 +7,7 @@ import time
 import unittest
 from types import SimpleNamespace
 
-from .compaction import (EDIT_TOOL_NOTE, NOTE_TRUNCATED, NOTICE, PROMPT, STATE_FIRST, REASONING_DROPPED, RETRY_SYSTEM, STATE_NOTICE,
+from .compaction import (EDIT_TOOL_NOTE, FACTS, NOTE_TRUNCATED, NOTICE, PROMPT, STATE_FIRST, REASONING_DROPPED, RETRY_SYSTEM, STATE_NOTICE,
                          STATE_RESUME, STATE_TRUNCATED, TRUNCATED, VERSIONS, Checkpoint, bound_exchange,
                          fallback_note, prompt_version, state_block)
 from .core import (CUT_TURN_NOTE, FORECAST_CONTEXT, FORECAST_GENERATED, FORECAST_WRITE, LOW_CONTEXT,
@@ -1772,6 +1772,72 @@ class ControllerFixTests(unittest.IsolatedAsyncioTestCase):
                          {'truncation_note': 'v12', 'summary_order': 'state_first'})
         for config in (fixes, note):
             self.assertEqual({k: v for k, v in config.items() if k in base}, base)
+
+    async def test_facts_template_replaces_the_request_and_caps_the_summary(self):
+        notes = [('1. kernel.py\n- not written\n6. Next action\n- write kernel.py and probe it', 'stop')]
+        checkpoint = Checkpoint(.5, max_compactions=1, prompt='v3', summary_template='facts', edit_tool=True)
+        self.assertEqual(checkpoint.summary_tokens, 1024)
+        await self.episode(lambda n, r: (self.command(n, 3000), 'stop'), lambda n: notes[n], checkpoint,
+                           max_turns=6, max_context=20000)
+        request, cap = self.summaries[0]
+        self.assertTrue(request.endswith('<|im_start|>user\n' + FACTS.read_text().rstrip('\n') + '\n\n'
+                                         + EDIT_TOOL_NOTE + '\n<|im_end|>\n<|im_start|>assistant\n'))
+        self.assertEqual(cap, 1024)
+        text = FACTS.read_text()
+        sections = ['1. kernel.py', '2. Last result', '3. Errors already fixed', '4. Dead ends', '5. Facts',
+                    '6. Next action']
+        self.assertEqual([text.index(x) for x in sections], sorted(text.index(x) for x in sections))
+        self.assertIn('[ran]', text)
+        self.assertIn('[read <path>]', text)
+        self.assertIn('at most about 500 tokens', text)
+        self.assertEqual(Checkpoint(prompt='v3', summary_template='facts', summary_tokens=600).summary_tokens, 600)
+        for bad in ({'summary_template': 'facts'}, {'summary_template': 'facts', 'prompt': 'v3', 'summary_order': 'state_first'},
+                    {'summary_template': 'short', 'prompt': 'v3'}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                Checkpoint(**bad)
+
+    async def test_window_wording_numbers_the_windows_of_one_episode(self):
+        notes = lambda n: (f'1. kernel.py\n- not written (checkpoint {n + 1} of this episode)', 'stop')
+        checkpoint = Checkpoint(.5, max_compactions=2, prompt='v3', resume_wording='window', tail_tokens=0)
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'), notes, checkpoint, max_turns=12)
+        self.assertEqual(checkpoint.attempts, 2)
+        text = self.tokenizer.decode(result.tokens)
+        self.assertIn('The controller may compact the context when it fills: the turns of the current context '
+                      'window are removed and context window N+1 of this same episode starts with your checkpoint '
+                      'of them. The sandbox,', text)
+        self.assertIn('Context window 3 of this same episode. Windows 1-2 were compacted: the turns before this '
+                      'point were removed', text)
+        self.assertIn('Below is your own checkpoint from window 2; the checkpoint may contain mistakes, and the '
+                      '/workspace files are authoritative.\n\nYour checkpoint from window 2:\n1. kernel.py', text)
+        self.assertIn("'window N' (this is context window 1).", self.summaries[0][0])
+        self.assertIn("'window N' (this is context window 2).", self.summaries[1][0])
+        self.assertIn('Context window 2 of this same episode. Window 1 was compacted', self.summaries[1][0])
+        for shown in [text] + [request for request, _ in self.summaries]:
+            for phrase in ('previous episode', 'prior episode', 'earlier episode', 'Continuation note'):
+                self.assertNotIn(phrase, shown)
+        with self.assertRaises(ValueError):
+            Checkpoint(resume_wording='window', report_windows=True)
+
+    async def test_window_wording_keeps_the_controller_record(self):
+        notes = [('1. kernel.py\n- not written yet, nothing checked', 'stop')]
+        checkpoint = Checkpoint(.5, max_compactions=1, prompt='v3', resume_wording='window', state=True)
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'), lambda n: notes[n], checkpoint, max_turns=6)
+        text = self.tokenizer.decode(result.tokens)
+        self.assertIn('starts with your checkpoint of them and a controller record of the episode state.', text)
+        self.assertIn('Below is your own checkpoint from window 1, then the controller record of this episode; the '
+                      'checkpoint may contain mistakes, and the controller record and the /workspace files are '
+                      'authoritative.', text)
+        self.assertIn('nothing checked\n\nController record of this episode', text)
+        self.assertNotIn(STATE_RESUME, text)
+        self.assertNotIn(STATE_NOTICE, text)
+
+    def test_facts_config_is_the_fixes_config_with_the_facts_template_and_window_wording(self):
+        root = PROMPT.parents[1] / 'rl'
+        fixes = json.loads((root / 'v11-edit-compaction-fixes-config.json').read_text())
+        facts = json.loads((root / 'v11-edit-compaction-fixes-facts-config.json').read_text())
+        expected = {k: v for k, v in fixes.items() if k != 'summary_order'}
+        expected.update(summary_template='facts', resume_wording='window')
+        self.assertEqual(facts, expected)
 
     # Fix 3: cut turns and warnings.
 

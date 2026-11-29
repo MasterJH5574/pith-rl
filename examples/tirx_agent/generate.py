@@ -300,7 +300,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # episode continuing; "truncation_note": "v12" ends a cut summary without asking to reread;
     # "summary_order": "state_first" (v3 prompt) asks for the observed state before the next action;
     # "cut_turn_note" drops a cut turn's text from the context; "warning_forecast" warns only on the
-    # budget that will end the episode (compaction.py, core.py).
+    # budget that will end the episode; "summary_template": "facts" (v3 prompt, no summary_order)
+    # asks for a fact-only note of about 500 tokens capped at 1024; "resume_wording": "window"
+    # numbers the context windows of the one episode (compaction.py, core.py).
     switches = {key: config.get(key, False) for key in
                 ('compaction_tail_bound', 'summary_retry', 'state_block', 'cut_turn_note', 'warning_forecast')}
     for key, value in switches.items():
@@ -317,6 +319,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                              state=switches['state_block'],
                              truncation_note=config.get('truncation_note', 'v11'),
                              summary_order=config.get('summary_order', 'v3'),
+                             summary_template=config.get('summary_template', 'v3'),
+                             resume_wording=config.get('resume_wording', 'episode'),
                              generated_total=config['episode_generated_tokens'])
                   if config['compaction'] else None)
     # "evaluate_messages": "v10" names the operation a CPU checker could not analyze and its line in
