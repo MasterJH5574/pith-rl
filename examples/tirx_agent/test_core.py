@@ -1,6 +1,7 @@
 """CPU-only checks: python3 -m unittest examples.tirx_agent.test_core -v."""
 
 import asyncio
+import hashlib
 import json
 import sys
 import time
@@ -1080,6 +1081,38 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.metadata['tirx_candidates'], [])
         self.assertIn("harness_check as h", KERNEL_PROBE_COMMAND)
         self.assertTrue(KERNEL_PROBE_COMMAND.startswith('timeout -k 2 60 python -I -B -c '))
+
+    def test_kernel_probe_marks_reports_of_an_earlier_kernel_stale(self):
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+        from .core import KERNEL_PROBE_SCRIPT
+        base = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory).resolve()
+            kernel = work / 'kernel.py'
+            kernel.write_text('x = 1\n')  # fails the source contract without the DSL
+            reports = {'probe': {'path': str(kernel), 'source_sha256': 'a' * 64, 'status': 'passed'},
+                       'synccheck': {'path': str(work / 'scratch.py'), 'source_sha256': 'b' * 64},
+                       'numsim': {'path': str(kernel), 'source_sha256': hashlib.sha256(b'x = 1\n').hexdigest()}}
+            for mode, report in reports.items():
+                (work / f'{mode}-report.json').write_text(json.dumps(report))
+            # The checkers' package is not installed here; only its exception type is used on this path.
+            stub = ("import sys, types\nnumsim = types.ModuleType('tirx_harness.numsim')\n"
+                    "numsim.UnsupportedTIRxError = type('UnsupportedTIRxError', (Exception,), {})\n"
+                    "sys.modules.update({'tirx_harness': types.ModuleType('tirx_harness'), "
+                    "'tirx_harness.numsim': numsim})\n")
+            script = stub + KERNEL_PROBE_SCRIPT.replace('/workspace', str(work)).replace("'/opt'", repr(str(base)))
+            output = subprocess.run([sys.executable, '-I', '-B', '-c', script], capture_output=True, text=True,
+                                    env={'TIRX_TASK': 'gemm'}, check=True).stdout
+            self.assertIn('"stage": "source_contract"', output)
+            stale = json.loads((work / 'probe-report.json').read_text())
+            self.assertEqual((stale['stale'], stale['source_sha256'], stale['path']), (True, 'a' * 64, str(kernel)))
+            self.assertIn(f'This report described an earlier {kernel} (source_sha256 aaaaaaaaaaaa...)', stale['note'])
+            self.assertIn('Run python /opt/harness_check.py probe for a current report.', stale['note'])
+            for mode in ('synccheck', 'numsim'):  # another file's report, and a current one
+                self.assertEqual(json.loads((work / f'{mode}-report.json').read_text()), reports[mode])
 
     async def test_kernel_probe_is_off_by_default(self):
         env = self.probe_environment([])

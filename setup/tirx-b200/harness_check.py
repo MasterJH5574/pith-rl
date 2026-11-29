@@ -745,7 +745,9 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     parser.add_argument('mode', choices=['probe', 'synccheck', 'racecheck', 'dump', 'numsim'])
     parser.add_argument('path', nargs='?', default='/workspace/kernel.py')
     options = parser.parse_args(argv)
-    result = check(options.path, options.mode)
+    # The file a report describes: the reports' names do not say, and a later change to that file makes
+    # its report stale (the controller's kernel_probe marks /workspace/kernel.py's).
+    result = {**check(options.path, options.mode), 'path': os.path.realpath(options.path)}
     report = result.get('report', {})
     failed = 'error' in result or (report.get('verdict', 'clean') != 'clean') or report.get('ok') is False
     result = with_facts(result)

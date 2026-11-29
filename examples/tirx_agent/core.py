@@ -78,9 +78,11 @@ CPU_LIMIT_FRACTION = .95
 # `harness_check.py probe`, source_contract and trace, after a turn whose tool call changed
 # /workspace/kernel.py, and appends one line with the outcome to that turn's observation. The script
 # calls harness_check's own functions in the probe's order (validate, then load_kernel; explain and
-# failure word a failure), so it adds no check and writes no report into the workspace. It runs as an
-# ordinary sandbox command under the sandbox's limits, bounded further by KERNEL_PROBE_SECONDS; it is
-# not a model turn and changes no verdict, reward or evaluation.
+# failure word a failure), so it adds no check and writes no report of its own. It replaces a report
+# harness_check.py saved for an earlier kernel.py (/workspace/<mode>-report.json) with a note that the
+# report is stale, so files and the probe line never disagree. It runs as an ordinary sandbox command
+# under the sandbox's limits, bounded further by KERNEL_PROBE_SECONDS; it is not a model turn and
+# changes no verdict, reward or evaluation.
 KERNEL_PROBE_SECONDS = 60
 KERNEL_PROBE_SCRIPT = r"""
 import hashlib, json, os, sys
@@ -107,6 +109,27 @@ except Exception as exc:
     failed = h.failure(identity, stage, exc, h.explain(source, entry, parameters, stage, exc, path=path))
     result = {'status': 'failed', 'stage': failed['stage'], 'failure_kind': failed['failure_kind'],
               'error': failed['error']}
+# A report harness_check saved for an earlier kernel.py no longer describes the file: it is replaced
+# by a note saying so (the report itself stays in harness-reports/, named by its source digest).
+digest = hashlib.sha256(source.encode()).hexdigest()
+for mode in ('probe', 'dump', 'synccheck', 'racecheck', 'numsim'):
+    saved = f'/workspace/{mode}-report.json'
+    try:
+        with open(saved) as file:
+            old = json.load(file)
+        if (not isinstance(old, dict) or old.get('stale') or old.get('path') != os.path.realpath(path)
+                or old.get('source_sha256') in (None, digest)):
+            continue
+        archived = f"/workspace/harness-reports/{mode}-{old['source_sha256']}.json"
+        kept = f' The earlier report is kept at {archived}.' if os.path.exists(archived) else ''
+        note = (f"This report described an earlier {path} (source_sha256 {old['source_sha256'][:12]}...); the "
+                f'file has changed since (now {digest[:12]}...). Run python /opt/harness_check.py {mode} for a '
+                f'current report.{kept}')
+        with open(saved, 'w') as file:
+            json.dump({'stale': True, 'tool': mode, 'path': old['path'], 'source_sha256': old['source_sha256'],
+                       'note': note}, file)
+    except Exception:
+        pass
 print('kernel-probe ' + json.dumps(result))
 """
 KERNEL_PROBE_COMMAND = (f'timeout -k 2 {KERNEL_PROBE_SECONDS} python -I -B -c '
