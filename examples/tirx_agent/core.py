@@ -809,6 +809,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         sample.response = tokenizer.decode(sample.tokens[-sample.response_length:]) if sample.response_length else ""
         return sample
 
+    async def read_file(path, ranges, drop):
+        """Lines of a sandbox file as the controller reads them now (compaction reattach)."""
+        from .compaction import reattach_command, reattach_lines
+        return reattach_lines(await environment.run(reattach_command(path, ranges, drop=drop)))
+
     async def workspace_kernel():
         """The workspace kernel.py as the controller reads it now, or None (compaction_state)."""
         try:
@@ -843,7 +848,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         await compaction.after_exchange(sample, starts[-1], infer, tokenizer,
             [{'role':'system','content':instructions},{'role':'user','content':prompt}],
             template_args,max_context,max_generated_tokens,force=True,
-            state=workspace_kernel, turns_remaining=max_turns)
+            state=workspace_kernel, turns_remaining=max_turns, read_file=read_file)
 
     for turn in range(max_turns):
         if expired():
@@ -1087,6 +1092,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         event["observation"] = observation
         observation_ids, complete = settled or encode(observation)
         delivered = observation if complete else None
+        if not complete:
+            event['observation_truncated'] = True  # The model saw an excerpt (reattach reads count on it).
         remaining = max(0, max_context - len(sample.tokens))
         full_observation = None
         if (compaction is not None and compaction.tail_bound and compaction.available and len(observation_ids) >= remaining
@@ -1111,7 +1118,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 [{'role':'system','content':instructions},{'role':'user','content':prompt}],
                 template_args, max_context, max_generated_tokens-(generated_count()-generated_before), delivered,
                 generated=len(ids) if 'action' in event else 0, tail_observation=full_observation,
-                state=workspace_kernel, turns_remaining=max_turns - turn - 1)
+                state=workspace_kernel, turns_remaining=max_turns - turn - 1, read_file=read_file)
     return await finalize("turn_limit", sample.Status.TRUNCATED)
 
 
