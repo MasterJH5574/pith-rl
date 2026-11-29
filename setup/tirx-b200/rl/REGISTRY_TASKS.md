@@ -48,10 +48,10 @@ work stays under about 25 s, keeping each row's op, dtypes, layout and scale sch
 - `grouped_gemm`: BF16, 4 variable-size row segments (M_INDPTR), 4096×2048×2048.
 - gemm's eval shape `2048` (row 2's 1024³ doubled): judge entry `gemm_2048_worker.py`, timed against
   the TK zoo kernel like 1024, control `rl/controls/gemm_2048.py`.
-Warm gate times on fs-mbz-gpu-225 (3999117.1226/.1229/.1230/.1231/.1267/.1296, a measurement-only
-executor on a private f88de extraction): gemm_mlp 214.2 s, gemm 2048 212.6 s, fp8_blockwise_gemm
-157.5 s, gemm_swiglu 396.3 s, gemv_decode 291.1 s, grouped_gemm 33.7 s. gemm keeps 600 s: it is one
-budget for every shape. A
+Warm gate times were first measured on fs-mbz-gpu-225 (3999117.1226/.1229/.1230/.1231/.1267/.1296,
+a measurement-only executor on a private f88de extraction) and re-measured on the v11 runtime (see
+"v11 budget re-measurement" below). gemm_swiglu keeps its first budget (1586 s, 396.3 s) because
+its v11 measurement was refused. gemm keeps 600 s: it is one budget for every shape. A
 dataset row of a non-default shape carries `metadata.shape` (`prepare_data.shape_rows`, e.g.
 `gemm_2048.jsonl`). Calibrate that shape with `calibrate_registry_task.sh gemm --shape 2048`.
 
@@ -60,10 +60,8 @@ window 256), `gqa_causal_prefill` (1024 × 32 / 8 heads, d 128), `gqa_prefill_d2
 d 256) and `paged_gqa_decode` (16 sequences × 16 / 4 heads, d 256, 64-position pages, lengths
 256..4096). Steps 1–3 are done; step 4 does not apply. The three prefill controls are tcgen05
 kernels after the FlashAttention-4 port, the decode control a CUDA-core TIRx-lite kernel. Their
-warm gate medians (3999117.1222 and .1224 on fs-mbz-gpu-225) are 120.9, 90.3, 145.6 and 15.9 s, so
-every budget is 600 s. They were measured with a hand-built executor over the v9 image (the controls
-of the two prefill rows differ from the measured bytes only in their docstrings), so measure them
-again on v10 before step 5.
+warm gate medians, first measured with a hand-built executor over the v9 image (3999117.1222 and
+.1224), were re-measured on the v11 runtime (see "v11 budget re-measurement" below).
 
 GDN multi-token verify (`gdn_verify`, `gdn_verify_fp32_b200_16_4_16_128_v1`, November 27, `cpu_only`):
 16 sequences x T = 4 tokens x 16 heads, q/k/v dimension 128. BF16 inputs [16,4,16,...] and a read-only
@@ -79,10 +77,9 @@ Against it, over seeds 0-2 and every case:
 - Butterfly, 16-lane and sequential reductions reach 5.5e-7.
 - With every exp/log/rsqrt/reciprocal perturbed by 2^-21, they reach 1.2e-6, a margin of at least 49x.
 The control, a port of tirx_kernels' FlashInfer FP32 MTP warp kernel at tile_v 32, uses 0.8% of the
-allowed state error under NumSim. Its warm gate is 84.2 / 92.8 / 86.9 s (3999117.1284, hand-built
-executor over the v5 image f88de8880414 on fs-mbz-gpu-225, since no v10 image is staged), so the
-budget is 600 s. The judge's oracle work is ~6 s per request. Step 5 remains: re-measure the gate on
-v10 and promote.
+allowed state error under NumSim. Its warm gate, first 86.9 s on a hand-built v5 executor
+(3999117.1284), is 75.5 s on the v11 runtime (see "v11 budget re-measurement" below), so the budget
+is 600 s. The judge's oracle work is ~6 s per request. Step 5 remains: promote.
 
 GDN chunked prefill (`gdn_prefill`, `gdn_prefill_fp32_b200_3_4096_16_128_v1`, November 27, `cpu_only`):
 The math is the tirx-harness evolve GDN prefill task's (FlashInfer chunk_gated_delta_rule without
@@ -101,9 +98,32 @@ for beta |k|^2 <= 2 (every case keeps it), + half a BF16 ULP on outputs. Measure
 The control is a single-kernel mma.sync version of the ports' chunked algorithm: the ports'
 host-prologue/TensorMap/workspace pipelines do not fit the one-writable-buffer contract or the 100 KB
 source limit. It is clean, uses 11% of the tolerance under NumSim, and needs at most 2.4 GiB in the
-checkers. Its warm gate is 116.3 / 114.0 / 115.2 s (3999117.1298, same hand-built executor), so the
-budget is 600 s. The judge's oracle work is ~15 s CPU per request at 2 BLAS threads (21.6 s with
-Torch on the CPU standing in for the GPU). Step 5 remains.
+checkers. Its warm gate, first 115.2 s on the same hand-built executor (3999117.1298), is 118.3 s on
+the v11 runtime (see below), so the budget is 600 s. The judge's oracle work is ~15 s CPU per
+request at 2 BLAS threads (21.6 s with Torch on the CPU standing in for the GPU). Step 5 remains.
+
+v11 budget re-measurement (November 29): `measure_cpu_gate_budget.sh` over the staged v11 runtime
+`v11-budget-dbbc160aebd3` (source 91e46566) on fs-mbz-gpu-103, 4 sandbox CPUs, three warm runs per
+control, evidence `/mnt/weka/home/hao.kang/pith-rl/tasks-v11-budget/repo/workspace/cpu-gate-budget/`
+`<step>-<task>`. The gate is clamp(⌈4 × median⌉, 600, 1800) s and the sandbox command limit
+clamp(⌈2 × median⌉, 180, 600) s.
+
+| Task | Median s | Gate s | Command s | Step |
+|---|---|---|---|---|
+| gqa_causal_prefill | 97.8 | 600 | 196 | 4165892.157 |
+| paged_gqa_decode | 16.8 | 600 | 180 | 4165892.157 |
+| gemv_decode | 138.9 | 600 | 278 | 4165892.158 |
+| gqa_window_attention | 126.3 | 600 | 253 | 4165892.158 |
+| grouped_gemm | 18.1 | 600 | 180 | 4165892.158 |
+| gdn_verify | 75.5 | 600 | 180 | 4165892.160 |
+| gqa_prefill_d256 | 162.3 | 650 | 325 | 4165892.160 |
+| fp8_blockwise_gemm | 86.1 | 600 | 180 | 4165892.186 |
+| gdn_prefill | 118.3 | 600 | 237 | 4165892.186 |
+| gemm_mlp | 116.7 | 600 | 234 | 4165892.186 |
+
+gemm_swiglu (4165892.157) was refused: run 2 returned racecheck verdict `incomplete` (runs 225.1,
+225.7, 210.5 s), so its budget is unchanged and it needs another measurement. gemm (control
+`gemm_2048.py`, 4165892.160, median 122.6 s) keeps 600 s with no recorded reference.
 
 ## 1. Task specifications and promotion (CPU)
 

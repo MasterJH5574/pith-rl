@@ -7,9 +7,9 @@
   "prompt": "gemv-decode.txt",
   "sandbox": {"image": "gemm", "tirx_task": "gemv_decode", "docs": "GEMV_DECODE.md"},
   "cpu_gate": {
-    "seconds": 1165,
-    "reference_seconds": 291.1,
-    "reference_evidence": "toothless:/home/ruihangl/Workspace/pith-rl-analysis/work/tasks-gemm/3999117.1296-gemv_decode-summary.json",
+    "seconds": 600,
+    "reference_seconds": 138.9,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-v11-budget/repo/workspace/cpu-gate-budget/4165892.158-gemv_decode",
     "checks": ["synccheck", "racecheck"],
     "numsim": "gemv_decode_reference.numsim_case (random_1), assessed by gemv_decode_reference.assess"
   },

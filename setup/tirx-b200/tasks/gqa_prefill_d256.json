@@ -7,9 +7,9 @@
   "prompt": "gqa-prefill-d256.txt",
   "sandbox": {"image": "gemm", "tirx_task": "gqa_prefill_d256", "docs": "GQA_PREFILL_D256.md"},
   "cpu_gate": {
-    "seconds": 600,
-    "reference_seconds": 145.6,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/task-attention/workspace/cpu-gate-budget/3999117.1224-gqa_prefill_d256",
+    "seconds": 650,
+    "reference_seconds": 162.3,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-v11-budget/repo/workspace/cpu-gate-budget/4165892.160-gqa_prefill_d256",
     "checks": ["synccheck", "racecheck"],
     "numsim": "gqa_prefill_d256_reference.numsim_case (random), assessed by gqa_prefill_d256_reference.assess"
   },

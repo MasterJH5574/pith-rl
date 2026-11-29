@@ -8,8 +8,8 @@
   "sandbox": {"image": "gemm", "tirx_task": "gdn_prefill", "docs": "GDN_PREFILL.md"},
   "cpu_gate": {
     "seconds": 600,
-    "reference_seconds": 115.2,
-    "reference_evidence": "fs-mbz-gpu-225:/tmp/pith-rl-gdn-evidence/3999117.1298/3999117.1298-gdn_prefill",
+    "reference_seconds": 118.3,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-v11-budget/repo/workspace/cpu-gate-budget/4165892.186-gdn_prefill",
     "checks": ["synccheck", "racecheck"],
     "numsim": "gdn_prefill_reference.numsim_case (random), assessed by gdn_prefill_reference.assess"
   },
