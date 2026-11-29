@@ -130,7 +130,9 @@ KERNEL_PROBE_STAGES = {'source_contract': 'source_contract', 'trace_error': 'tra
 KERNEL_PROBE_PASSED = 'kernel.py changed: the source_contract and trace stages of harness_check probe passed.'
 KERNEL_PROBE_FAILED = 'kernel.py changed: the {stage} stage of harness_check probe failed: {error}'
 KERNEL_PROBE_INCOMPLETE = 'kernel.py changed: the source_contract and trace stages of harness_check probe did not complete.'
-KERNEL_PROBE_ERROR_CHARS = 400
+# 600 holds harness_check's longest one-line source_contract message, the keyword-attribute parse error
+# (explain_syntax: up to 160 characters of the line plus about 340 of rule), so it is never cut.
+KERNEL_PROBE_ERROR_CHARS = 600
 
 
 def kernel_probe_result(result):
