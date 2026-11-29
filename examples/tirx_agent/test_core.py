@@ -2483,6 +2483,17 @@ class ReattachTests(unittest.IsolatedAsyncioTestCase):
 
 
 class KernelProbeMessageTests(unittest.TestCase):
+    def test_ctl2_configs_are_the_fixes_configs_plus_one_key(self):
+        root = PROMPT.parents[1] / 'rl'
+        load = lambda name: json.loads((root / f'{name}-config.json').read_text())  # noqa: E731
+        fixes, six = load('v11-edit-compaction-fixes'), load('v11-edit-compaction-fixes-6k')
+        self.assertEqual(six, {**fixes, 'turn_generation_tokens': 6144})
+        self.assertEqual(load('v11-ctl2-think'), {**fixes, 'thinking_budget': 6144})
+        self.assertEqual(fixes['turn_generation_tokens'], 12288)
+        self.assertEqual(load('v11-ctl2-reattach-kernel'), {**six, 'reattach': 'kernel'})
+        self.assertEqual(load('v11-ctl2-reattach-recent'), {**six, 'reattach': 'recent'})
+        self.assertEqual(load('v11-ctl2-parse'), {**six, 'kernel_probe': True})
+
     def test_a_long_keyword_attribute_message_is_not_cut(self):
         from .core import KERNEL_PROBE_FAILED, kernel_probe_result
         line = 'value = txl.ptx.ld.global.v4.b32(' + ', '.join(f'operand_{n}' for n in range(14)) + ')'
