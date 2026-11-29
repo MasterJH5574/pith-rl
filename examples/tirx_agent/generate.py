@@ -24,6 +24,8 @@ from .core import budget_instructions, budget_prompt, episode_messages, evaluate
 from .credit import resolve as resolve_credit
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
                           open_sandbox, sandbox_runtime)
+from .sampling import (TRAINING_REFUSAL, configured as configured_sampling, effective as effective_sampling,
+                       request_params, validate as validate_sampling)
 from .task_registry import command_timeout, get_task, require_runnable, task_ids, task_prompt
 from .training import UngradedEpisode, excluded_episode, exclusion_causes, export_episode
 
@@ -37,16 +39,6 @@ def save(path, value):
     temporary = path.with_suffix(path.suffix + '.tmp')
     temporary.write_text(json.dumps(value, indent=2))
     temporary.replace(path)
-
-
-def validate_sampling(params):
-    if (params.get('temperature', 1) != 1 or params.get('top_p', 1) != 1
-            or params.get('top_k', -1) not in (-1, 0)
-            or params.get('min_p', 0) != 0
-            or params.get('frequency_penalty', 0) != 0
-            or params.get('presence_penalty', 0) != 0
-            or params.get('repetition_penalty', 1) != 1):
-        raise ValueError('Initial RL requires temperature=1 and unmodified full-support sampling')
 
 
 def policy_versions(meta, allow_crossing=False):
@@ -165,9 +157,13 @@ async def generate(args, sample, sampling_params, evaluation=False):
     if any(getattr(args, flag, False) for flag in
            ('partial_rollout', 'group_rm', 'use_rollout_routing_replay', 'use_score_centering')):
         raise ValueError('Initial TIRx integration does not support partial rollout, group RM, R3 or score centering')
-    validate_sampling(sampling_params)
     started = time.monotonic()
     config = json.loads(Path(os.environ['TIRX_RL_CONFIG']).read_text())
+    # "rollout_sampling" (sampling.py) selects truncated top-p/top-k sampling, rollout-only.
+    rollout_sampling = configured_sampling(config)
+    if rollout_sampling is not None and not getattr(args, 'debug_rollout_only', False):
+        raise ValueError(TRAINING_REFUSAL)
+    validate_sampling(sampling_params, rollout_sampling)
     # Past episode_seconds of wall time from here, the episode ends before its next turn as the turn
     # limit ends it ('wall_clock'): the final evaluation grades it; it is never excluded.
     deadline = started + config['episode_seconds']
@@ -203,6 +199,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
     directory.mkdir(parents=True, exist_ok=False)
     sample.metadata['tirx_trace_directory'] = str(directory.resolve())
     sample.metadata['tirx_policy_versions'] = []
+    if rollout_sampling is not None:
+        sample.metadata['tirx_sampling'] = effective_sampling(rollout_sampling)
     state = GenerateState(args)
     tokenizer = state.tokenizer
     instructions = json.loads((BASE / 'profiles/provider-neutral-coding.json').read_text())['content']
@@ -219,7 +217,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         raise ValueError('The selected task runtime requires the Enroot execution backend')
     save(directory / 'manifest.json', {'config':config, 'runtime':runtime, 'image':image,
          'sandbox_runtime': execution_runtime,
-         'sampling':sampling_params, 'prompt':sample.prompt, 'instructions':instructions})
+         'sampling':sampling_params, 'prompt':sample.prompt, 'instructions':instructions,
+         **({'rollout_sampling':sample.metadata['tirx_sampling']} if rollout_sampling is not None else {})})
     generation = 0
     versions = set()
     # Under in-place weight syncs (the asynchronous run) an episode may continue under the next
@@ -230,7 +229,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     async def infer(ids, remaining):
         nonlocal generation
         generation += 1
-        params = {**sampling_params, 'max_new_tokens':min(config['turn_generation_tokens'], remaining), 'top_k':-1}
+        params = request_params(sampling_params, rollout_sampling, min(config['turn_generation_tokens'], remaining))
         headers = ({'X-SMG-Routing-Key':sample.session_id} if sample.session_id
                    and getattr(args, 'router_policy', None) == 'consistent_hashing' else None)
         request = {'input_ids':ids, 'sampling_params':params, 'return_logprob':True}

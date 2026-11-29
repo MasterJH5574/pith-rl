@@ -15,6 +15,9 @@ if startup_only:
     sys.argv.remove('--startup-only')
 if check_only:
     sys.argv.remove('--check-only')
+# Truncated rollout sampling ("rollout_sampling") is a rollout-only arm; no training path takes it.
+from examples.tirx_agent.sampling import load as load_config, refuse_training
+refuse_training(load_config(os.environ.get('TIRX_RL_CONFIG')))
 args, restore = parse_args(return_restore_plan=True)
 output = Path(os.environ['TIRX_RL_OUTPUT'])
 async_steps = int(os.environ['TIRX_ASYNC_STEPS']) if os.environ.get('TIRX_ASYNC_STEPS') else None
