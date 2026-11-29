@@ -237,6 +237,24 @@ class MessageTests(unittest.TestCase):
         self.assertTrue(message.startswith('line 6: '), message)
         self.assertNotIn('Rule:', message)
 
+    def test_unknown_names_suggest_existing_names_of_the_dsl_namespaces(self):
+        prelude = ('import types\ntxl = types.ModuleType("tirx_kernels.tirx_lite")\n'
+                   'txl.thread_id = txl.lane_id = txl.cta_id = len\n'
+                   'txl.cuda = types.SimpleNamespace(block_idx=len, thread_idx=len)\n'
+                   # the PTX namespace lives outside the kernel file, as in the DSL
+                   'dsl = {}\nexec(compile("class Ptx:\\n    def __getattr__(self, name):\\n        raise '
+                   'AttributeError(repr(name) + \' is not a ptx instruction; known families: abs, add, mul, mul24, '
+                   'sub\')", "dsl.py", "exec"), dsl)\n'
+                   'txl.ptx = dsl["Ptx"]()\n')
+        for body, hint in (('txl.block_idx("x")\n', 'Did you mean: `txl.cuda.block_idx`?'),
+                           ('txl.cuda.thread_id()\n', 'Did you mean: `txl.cuda.thread_idx`, `txl.thread_id`?'),
+                           ('txl.ptx.mull.f32(1)\n', 'Did you mean: `txl.ptx.mul`, `txl.ptx.mul24`?')):
+            with self.subTest(body=body):
+                source, message = self.trace_failure(prelude + body)
+                first, second = message.splitlines()[:2]
+                self.assertTrue(first.startswith(f'line {source.count(chr(10))}: `{body.strip()}`: '), message)
+                self.assertEqual(second, hint)
+
     def test_trace_errors_that_already_name_a_line_or_no_kernel_frame_are_unchanged(self):
         with self.tool() as tool:
             exc = ValueError('Parameter X has a symbolic size in dimension 0')

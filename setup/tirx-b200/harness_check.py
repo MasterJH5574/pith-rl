@@ -239,7 +239,116 @@ def explain_trace(source, exc, path):
         return None
     line = frames[-1][0]
     rule = next((text for key, text in TRACE_RULES if key in message), None)
-    return f'line {line}: `{code(line)}`: {message}' + (f'\nRule: {rule}' if rule else '')
+    try:
+        hint = suggestion(exc, message, code(line), path)
+    except Exception:
+        hint = None
+    return (f'line {line}: `{code(line)}`: {message}' + (f'\n{hint}' if hint else '')
+            + (f'\nRule: {rule}' if rule else ''))
+
+
+# Did-you-mean for an unknown DSL name: close names (difflib) from the namespace the kernel line used,
+# and the same name where it exists in another DSL namespace of the kernel (txl, T and their .cuda),
+# both read from the live objects, so only names the sandbox's API has are suggested.
+SUGGESTIONS_KEPT = 3
+NAMESPACE_MODULES = {'tirx_kernels.tirx_lite', 'tvm_tirx.script.tirx'}
+
+
+def kernel_namespace(exc, path):
+    """(locals, globals) of the innermost traceback frame running in the kernel file, or None."""
+    target = os.path.realpath(str(path))
+    found = None
+    tb = exc.__traceback__
+    while tb is not None:
+        if os.path.realpath(tb.tb_frame.f_code.co_filename) == target:
+            found = (tb.tb_frame.f_locals, tb.tb_frame.f_globals)
+        tb = tb.tb_next
+    return found
+
+
+def resolve(dotted, namespace):
+    """The object a dotted name (`txl.cuda`) denotes in a kernel frame, or None."""
+    local, global_ = namespace
+    head, *rest = dotted.split('.')
+    if head in local:
+        value = local[head]
+    elif head in global_:
+        value = global_[head]
+    else:
+        return None
+    for part in rest:
+        value = getattr(value, part)
+    return value
+
+
+def public_names(value):
+    """The public attribute names of a DSL object. txl forwards names it does not define to the T
+    namespace (tirx_lite.__getattr__), so its names include T's that it resolves."""
+    names = set(dir(value))
+    if getattr(value, '__name__', None) == 'tirx_kernels.tirx_lite':
+        try:
+            import tvm_tirx.script.tirx as T
+            names |= set(dir(T))
+        except ImportError:
+            pass
+    return sorted(n for n in names if not n.startswith('_'))
+
+
+def has_public(value, name):
+    try:
+        getattr(value, name)
+        return True
+    except Exception:
+        return False
+
+
+def suggestion(exc, message, code, path):
+    """'Did you mean: ...?' for an unknown attribute, PTX family or keyword argument used on this line;
+    None when no existing name is close."""
+    import difflib
+    family = re.match(r"'(\w+)' is not a ptx instruction; known families: ([\w, ]+)", message)
+    if family:
+        spelled = re.search(r'([\w.]+)\.' + re.escape(family[1]) + r'\b', code)
+        prefix = spelled[1] + '.' if spelled else ''
+        close = difflib.get_close_matches(family[1], [f.strip() for f in family[2].split(',')],
+                                          n=SUGGESTIONS_KEPT, cutoff=0.6)
+        return close and 'Did you mean: ' + ', '.join(f'`{prefix}{c}`' for c in close) + '?'
+    namespace = kernel_namespace(exc, path)
+    if namespace is None:
+        return None
+    keyword = re.search(r"(\w+)(?:\.__init__)?\(\) got an unexpected keyword argument '(\w+)'", message)
+    if keyword:
+        import inspect
+        call = re.search(r'([\w.]*\b' + re.escape(keyword[1]) + r')\s*\(', code)
+        if not call:
+            return None
+        parameters = [p.name for p in inspect.signature(resolve(call[1], namespace)).parameters.values()
+                      if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.name != 'self']
+        close = difflib.get_close_matches(keyword[2], parameters, n=SUGGESTIONS_KEPT, cutoff=0.6)
+        return (f'{call[1]} accepts the keyword arguments: {", ".join(parameters)}.'
+                + (' Did you mean: ' + ', '.join(f'`{c}`' for c in close) + '?' if close else ''))
+    missing = re.search(r"has no attribute '(\w+)'", message)
+    if not missing or missing[1].startswith('_'):
+        return None
+    name = missing[1]
+    spelled = re.search(r'((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*)\s*\.\s*' + re.escape(name) + r'\b', code)
+    if not spelled:
+        return None
+    prefix = spelled[1]
+    value = resolve(prefix, namespace)
+    if value is None:
+        return None
+    found = [f'{prefix}.{c}' for c in difflib.get_close_matches(name, public_names(value), n=SUGGESTIONS_KEPT,
+                                                                cutoff=0.6) if has_public(value, c)]
+    local, global_ = namespace
+    roots = [(key, item) for key, item in global_.items()
+             if getattr(item, '__name__', None) in NAMESPACE_MODULES and not key.startswith('_')]
+    for key, root in roots:
+        for spelling, other in ((key, root), (f'{key}.cuda', getattr(root, 'cuda', None))):
+            if other is not None and other is not value and spelling != prefix and has_public(other, name):
+                found.append(f'{spelling}.{name}')
+    found = list(dict.fromkeys(found))[:SUGGESTIONS_KEPT + 2]
+    return found and 'Did you mean: ' + ', '.join(f'`{f}`' for f in found) + '?'
 
 
 def low_level_ir_lines(exc, path):
