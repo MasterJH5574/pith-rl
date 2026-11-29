@@ -1067,10 +1067,10 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         shown = [e['observation'].get('kernel_probe') for e in result.metadata['tirx_events'][:5]]
         self.assertEqual(shown, [
             'kernel.py changed: the source_contract stage of harness_check probe failed: line 9: `NKB = K // BK`: '
-            'module-level assignments must be literal constants',
+            'module-level assignments must be literal constants\nmore',
             None, None,
             "kernel.py changed: the trace stage of harness_check probe failed: line 10: `t[0] = 1`: 'Var' object "
-            'does not support item assignment',
+            'does not support item assignment\nRule: ...',
             'kernel.py changed: the source_contract and trace stages of harness_check probe passed.'])
         self.assertEqual(len(env.probes), 3)
         self.assertEqual(env.commands, ['write a', 'ls', 'write a', 'write b', 'write c'])

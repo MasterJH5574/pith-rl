@@ -76,7 +76,7 @@ CPU_LIMIT_FRACTION = .95
 
 # "kernel_probe": true (generate.py; off by default) runs the first two stages of the model's own
 # `harness_check.py probe`, source_contract and trace, after a turn whose tool call changed
-# /workspace/kernel.py, and appends one line with the outcome to that turn's observation. The script
+# /workspace/kernel.py, and appends the outcome to that turn's observation. The script
 # calls harness_check's own functions in the probe's order (validate, then load_kernel; explain and
 # failure word a failure), so it adds no check and writes no report of its own. It replaces a report
 # harness_check.py saved for an earlier kernel.py (/workspace/<mode>-report.json) with a note that the
@@ -138,7 +138,10 @@ KERNEL_PROBE_STAGES = {'source_contract': 'source_contract', 'trace_error': 'tra
 KERNEL_PROBE_PASSED = 'kernel.py changed: the source_contract and trace stages of harness_check probe passed.'
 KERNEL_PROBE_FAILED = 'kernel.py changed: the {stage} stage of harness_check probe failed: {error}'
 KERNEL_PROBE_INCOMPLETE = 'kernel.py changed: the source_contract and trace stages of harness_check probe did not complete.'
+# Each line of the probe's error (a further source-contract violation, a rule, a suggestion) is cut at
+# KERNEL_PROBE_ERROR_CHARS, and all of them together at KERNEL_PROBE_TOTAL_CHARS.
 KERNEL_PROBE_ERROR_CHARS = 400
+KERNEL_PROBE_TOTAL_CHARS = 1600
 
 
 def kernel_probe_result(result):
@@ -158,10 +161,11 @@ def kernel_probe_result(result):
     if parsed.get('status') == 'passed':
         return KERNEL_PROBE_PASSED, parsed
     stage = KERNEL_PROBE_STAGES.get(parsed.get('stage'))
-    error = next((line.strip() for line in str(parsed.get('error', '')).splitlines() if line.strip()), '')
+    error = '\n'.join(_clip(line.strip(), KERNEL_PROBE_ERROR_CHARS)
+                      for line in str(parsed.get('error', '')).splitlines() if line.strip())
     if parsed.get('status') != 'failed' or stage is None or not error:
         return KERNEL_PROBE_INCOMPLETE, parsed
-    return KERNEL_PROBE_FAILED.format(stage=stage, error=_clip(error, KERNEL_PROBE_ERROR_CHARS)), parsed
+    return KERNEL_PROBE_FAILED.format(stage=stage, error=_clip(error, KERNEL_PROBE_TOTAL_CHARS)), parsed
 
 
 def episode_messages(config):

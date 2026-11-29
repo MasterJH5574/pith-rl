@@ -420,17 +420,152 @@ def low_level_ir_lines(exc, path):
     return found
 
 
+# The contract stops at its first violation. To name every violation, the statement or expression
+# behind each located message is neutralized in a copy of the source (same line numbers) and the
+# contract runs again, until it passes, a message cannot be located or neutralized, or it names a
+# line already reported. At most CONTRACT_VIOLATIONS_KEPT are listed.
+CONTRACT_VIOLATIONS_KEPT = 10
+
+
 def explain_contract(source, entry, parameters, message):
+    """The contract's failure reworded (explain_violation), followed by every further violation the
+    contract finds once the earlier ones are neutralized, one per line, sorted by line; None when the
+    first message is not recognized."""
+    display = source.splitlines()
+    located = []
+    text = explain_violation(source, entry, parameters, message, located=located)
+    if text is None:
+        return None
+    found, done, current = [(located[-1].lineno if located else 0, text)], set(), source
+    more = False
+    if sum(isinstance(n, ast.FunctionDef) and n.name == entry for n in ast.parse(source).body) != 1:
+        return text  # checked as a native factory export, or the entry is defined twice
+    while located:
+        node = located[-1]
+        if isinstance(node, ast.FunctionDef) and not message.startswith('Use @T.function or @txl.kernel'):
+            break  # the entry's signature: nothing to neutralize on its lines
+        current, span = neutralize(current, node, entry)
+        if current is None:
+            break
+        done |= span
+        try:
+            validate(current, entry=entry, parameters=parameters)
+            break
+        except SyntaxError:
+            break
+        except Exception as exc:
+            located, message = [], str(exc)
+            try:
+                text = explain_violation(current, entry, parameters, message, display=display, located=located)
+            except Exception:
+                text = None
+            if text is None or not located or located[-1].lineno in done or text in (t for _, t in found):
+                break
+            if len(found) == CONTRACT_VIOLATIONS_KEPT:
+                more = True
+                break
+            found.append((located[-1].lineno, text))
+    if len(found) == 1:
+        return found[0][1]
+    return ('\n'.join(t for _, t in sorted(found, key=lambda f: f[0]))
+            + (f'\nOnly the first {CONTRACT_VIOLATIONS_KEPT} source-contract violations are listed.' if more else ''))
+
+
+def neutralize(source, node, entry):
+    """(source with the construct at `node` replaced by an inert one on the same lines, the replaced line
+    numbers), or (None, None) when it cannot be replaced that way. A module-level statement becomes a
+    string, a statement in a function `pass`, a compound statement's header `if 0:`, a decorator a blank
+    line (the entry's decorators `@txl.kernel()`), an argument or name a fresh name, another expression
+    `(0)` (the whole call when it is a call's function)."""
+    tree = ast.parse(source)
+    lines = source.splitlines()
+    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    # The nodes of the copy: `node` belongs to the tree explain_violation parsed from the same text.
+    match = next((n for n in ast.walk(tree) if type(n) is type(node) and getattr(n, 'lineno', None) == node.lineno
+                  and getattr(n, 'col_offset', None) == node.col_offset
+                  and getattr(n, 'end_col_offset', None) == getattr(node, 'end_col_offset', None)), None)
+    if match is None:
+        return None, None
+    node = match
+    parent = parents.get(node)
+    if isinstance(parent, ast.Call) and parent.func is node:
+        node, parent = parent, parents.get(parent)
+    first, last = node.lineno, getattr(node, 'end_lineno', node.lineno) or node.lineno
+
+    def clean(before, after):
+        return not before.strip() and (not after.strip() or after.strip().startswith('#'))
+
+    def blank(start, stop, head):
+        for i in range(start, stop + 1):
+            lines[i - 1] = ''
+        lines[start - 1] = head
+        return '\n'.join(lines) + '\n', set(range(start, stop + 1))
+
+    indent = lines[first - 1][:len(lines[first - 1]) - len(lines[first - 1].lstrip())]
+    entries = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == entry]
+    if isinstance(node, ast.FunctionDef):
+        # Only the entry's decorators can be put right in place: `@txl.kernel()` on the first decorator
+        # line, or on the blank line above an undecorated def.
+        if len(entries) != 1 or node is not entries[0]:
+            return None, None
+        if node.decorator_list:
+            start = node.decorator_list[0].lineno
+            return blank(start, node.lineno - 1, indent + '@txl.kernel()')
+        if node.lineno > 1 and not lines[node.lineno - 2].strip():
+            return blank(node.lineno - 1, node.lineno - 1, indent + '@txl.kernel()')
+        return None, None
+    if isinstance(node, ast.expr) and isinstance(parent, ast.FunctionDef) and node in parent.decorator_list:
+        before, after = lines[first - 1][:node.col_offset - 1], lines[last - 1][node.end_col_offset:]
+        return blank(first, last, '') if clean(before, after) else (None, None)
+    if isinstance(node, ast.stmt):
+        before, after = lines[first - 1][:node.col_offset], lines[last - 1][node.end_col_offset:]
+        if not clean(before, after):
+            return None, None
+        if node in tree.body:
+            return blank(first, last, indent + "''")
+        body = getattr(node, 'body', None)
+        if isinstance(body, list) and body:
+            if body[0].lineno <= first:
+                return None, None
+            return blank(first, body[0].lineno - 1, indent + 'if 0:')
+        return blank(first, last, indent + 'pass')
+    if isinstance(node, (ast.arg, ast.Name)) and first == last:
+        name = node.arg if isinstance(node, ast.arg) else node.id
+        start = node.col_offset
+        text = lines[first - 1]
+        if text[start:start + len(name)] != name:
+            return None, None
+        lines[first - 1] = text[:start] + f'neutral{first}' + text[start + len(name):]
+        return '\n'.join(lines) + '\n', {first}
+    if isinstance(node, ast.expr):
+        head, tail = lines[first - 1][:node.col_offset], lines[last - 1][node.end_col_offset:]
+        for i in range(first, last + 1):
+            lines[i - 1] = ''
+        lines[first - 1] = head + ('(0' if last > first else '(0)')
+        if last > first:
+            lines[last - 1] = ')' + tail
+        else:
+            lines[first - 1] += tail
+        return '\n'.join(lines) + '\n', set(range(first, last + 1))
+    return None, None
+
+
+def explain_violation(source, entry, parameters, message, display=None, located=None):
+    """One contract message reworded with its line and rule, or None. `display` holds the lines to
+    quote (the original file's, when `source` has earlier violations neutralized); the node the
+    message names is appended to `located`."""
     import re
     from exploration_contract import FORBIDDEN, IMPORTS, METHODS
     tree = ast.parse(source)
-    lines = source.splitlines()
+    lines = display or source.splitlines()
     signature = f"{entry}({', '.join(parameters)})"
     imports = '; '.join(sorted(IMPORTS))
     calls = ('T.* and txl.* calls (txl.ptx.* included), helpers defined in this file, '
              'range/min/max/int/float/len, and the methods .' + ', .'.join(sorted(METHODS)))
 
     def at(node, text):
+        if located is not None:
+            located.append(node)
         code = lines[node.lineno - 1].strip() if 0 < node.lineno <= len(lines) else ''
         return f'line {node.lineno}: `{code[:160]}`: {text}'
 

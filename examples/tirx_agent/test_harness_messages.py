@@ -237,6 +237,20 @@ class MessageTests(unittest.TestCase):
         self.assertTrue(message.startswith('line 6: '), message)
         self.assertNotIn('Rule:', message)
 
+    def test_every_contract_violation_is_listed_with_its_line(self):
+        source = (GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nimport torch\n')
+                  .replace('def helper(x):', '@txl.kernel()\ndef helper(x):')
+                  .replace(BODY, '    xs = [v]\n    xs.append(v)\n' + BODY))
+        result, plain = self.run_check(source)
+        self.assert_same_verdict(result, plain)
+        lines = result['error'].splitlines()
+        at = [next(i for i, text in enumerate(source.splitlines(), 1) if text.strip() == code)
+              for code in ('import torch', '@txl.kernel()', 'xs.append(v)')]
+        self.assertEqual([line.split(':')[0] for line in lines], [f'line {i}' for i in at], result['error'])
+        self.assertIn('this import is not allowed', lines[0])
+        self.assertIn('helper helper is decorated', lines[1])
+        self.assertIn('call xs.append(...) is not allowed', lines[2])
+
     def test_unknown_names_suggest_existing_names_of_the_dsl_namespaces(self):
         prelude = ('import types\ntxl = types.ModuleType("tirx_kernels.tirx_lite")\n'
                    'txl.thread_id = txl.lane_id = txl.cta_id = len\n'
