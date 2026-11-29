@@ -209,6 +209,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     if not isinstance(instructions, str):
         instructions = '\n'.join(item['text'] for item in instructions)
     # "edit_tool": true adds the edit_file tool (edit_tool.py) and its instructions; an A/B arm.
+    # "workflow_note": true (requires edit_tool) adds edit_tool.WORKFLOW_NOTE after those instructions.
     edit_tool, tools, instructions = edit.configure(config, TOOLS, instructions)
     if limits == 'v11':
         instructions = budget_instructions(instructions, config['episode_turns'], context,

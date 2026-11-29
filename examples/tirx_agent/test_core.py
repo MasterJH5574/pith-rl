@@ -2499,6 +2499,7 @@ class KernelProbeMessageTests(unittest.TestCase):
         self.assertEqual(load('v11-ctl2-reattach-kernel'), {**six, 'reattach': 'kernel'})
         self.assertEqual(load('v11-ctl2-reattach-recent'), {**six, 'reattach': 'recent'})
         self.assertEqual(load('v11-ctl2-parse'), {**six, 'kernel_probe': True})
+        self.assertEqual(load('v11-ctl3-workflow'), {**six, 'workflow_note': True})
 
     def test_a_long_keyword_attribute_message_is_not_cut(self):
         from .core import KERNEL_PROBE_FAILED, kernel_probe_result
