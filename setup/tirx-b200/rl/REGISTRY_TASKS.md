@@ -1,4 +1,4 @@
-# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode/verify/prefill, grouped FP8 GEMM, GEMM family, GQA attention)
+# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode/verify/prefill, KDA decode/prefill, grouped FP8 GEMM, GEMM family, GQA attention)
 
 A registry task (`setup/tirx-b200/tasks/<task>.json`, status `cpu_only`) has its prompt, CPU
 oracle, judge worker and guide in this checkout. A run refuses it until the steps below are done
@@ -100,6 +100,48 @@ source limit. It is clean, uses 11% of the tolerance under NumSim, and needs at 
 checkers. Its warm gate, first 115.2 s on the same hand-built executor (3999117.1298), is 118.3 s on
 the v11 runtime (see below), so the budget is 600 s. The judge's oracle work is ~15 s CPU per
 request at 2 BLAS threads (21.6 s with Torch on the CPU standing in for the GPU). Step 5 remains.
+
+KDA decode and prefill (`kda_decode`, `kda_decode_fp32_b200_32_16_128_v1`; `kda_prefill`,
+`kda_prefill_fp32_b200_3_4096_16_128_v1`; November 29, `cpu_only`, hard probe tasks): Kimi Delta
+Attention, the gated delta rule with one decay per key channel, g[k] = exp(-exp(A_LOG[h]) *
+softplus(A[.., h, k] + DT_BIAS[h, k])), with q/k L2-normalized in the kernel and beta = sigmoid(B),
+as Kimi Linear's KDA layer calls it (arXiv 2510.26692; flash-linear-attention fla/ops/kda naive.py
+and gate.py, Kimi Linear's softplus gate). The shapes are gdn_decode's and gdn_prefill's: decode
+32 sequences x 16 heads, d 128, FP32 state [32,16,128,132] in place (output column 128, canaries
+129..131); prefill 3 sequences of 1000, 2048 and 1048 tokens, 16 heads, d 128, BF16 outputs then
+FP32 final states in OUT. The gate input A is BF16 per channel ([32,16,128], [4096,16,128]) and
+DT_BIAS FP32 [16,128]. Unlike gdn_prefill, the prefill normalizes q and k (as Kimi Linear does),
+which also gives beta |k|^2 < 1 for every input. The knowledge base (tirx_kernels 0.1.3) carries
+KDA kernels: FlashInfer decode ports (`ported/flashinfer/kda/recurrent_kda_decode_{one_warp,grouped}.py`),
+native `kda/kda_decode_multishape.py`, a native packed-varlen forward `kda/kda_forward_portfolio_multishape.py`
+(Kimi K3 lower-bound gate) and a cuDNN backward port; their contracts differ from the tasks'.
+
+Decode tolerance: gdn_decode's 2^-14 x forward bound with the decay term per channel (factor
+1 + |ln g[k]| each). Against it (seeds 0-2, every case), Torch and NumPy float32 use 0.3% of it,
+sequential float32 reductions 0.5%, and with every exp/log/rsqrt/reciprocal perturbed by 2^-21
+1.9%, a margin of 51x; BF16 q/k, state or output, a gate per row v, a per-head mean gate or a
+per-head dt_bias are rejected. Prefill tolerance: gdn_prefill's row 2-norm bound with the largest
+channel decay as the contraction, the row norm restarted from the exact state every 16 tokens and
+the per-token errors added in quadrature: KDA's slowest channels keep gmax near 1, and the
+worst-case linear sum over 2048 tokens is then larger than the state itself (the first version,
+with gdn_prefill's linear sum and 2^-6, accepted any final state). RELATIVE = 2^-8. Share of it
+used (seeds 0-2, 8 cases): float32 sequential 2.3e-6 (2^-21-perturbed 1.8e-5), Torch chunked-32
+1.4e-4, BF16-operand chunked implementations (16- or 64-token chunks, also with a BF16 final state)
+0.14 (margin 7.2x). Wrong kernels need at least: state carried across sequences 2700x, next token's
+beta 50x, no initial state 32x, output before update 28x, gate per row v 23x, per-head mean gate
+20x, decay after update 7.7x, transposed final state 3.8x, skipped last token 1.8x, u from the
+undecayed state 1.5x; unnormalized q/k overflow. The judge's oracle work per request at 2 BLAS threads
+is ~1 s for decode and ~14 s of NumPy for prefill (1.8 s per case; 25 s with Torch on the CPU
+standing in for the GPU).
+
+Controls: decode is the gdn_decode control with every thread computing its channel's gate
+(clean; NumSim uses 0.6% of the allowed state error). Prefill is a single-kernel mma.sync
+chunked version in 16-token chunks: intra-chunk decays element by element in FP32, FP32 forward
+substitution, BF16-operand products with FP32 accumulation, FP32 state (clean; NumSim uses 10.5% of the output and 1.1% of the state allowance, in line with its BF16 operands).
+Warm gates on the v11 runtime (step 4171480.2266, fs-mbz-gpu-103, 4 sandbox CPUs, all clean with the
+NumSim cache hit; evidence `/mnt/weka/home/hao.kang/pith-rl/tasks-kda/repo/workspace/cpu-gate-budget/`
+`4171480.2266-<task>`): decode 52.1, 51.9, 51.8 s (median 51.9: gate 600 s, command 180 s), prefill
+149.7, 143.1, 145.4 s (median 145.4: gate 600 s, command 291 s). Step 5 (calibration on the B200) remains for both, then promotion.
 
 v11 budget re-measurement (November 29): `measure_cpu_gate_budget.sh` over the staged v11 runtime
 `v11-budget-dbbc160aebd3` (source 91e46566) on fs-mbz-gpu-103, 4 sandbox CPUs, three warm runs per
