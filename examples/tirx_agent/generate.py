@@ -306,10 +306,13 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # numbers the context windows of the one episode; "summary_overflow": "shorten" rewrites a summary
     # that reaches its cap instead of cutting it; "summary_thinking" lets the summary call think (at
     # most 1024 tokens) before the note; "fact_ledger" (facts template) checks [ran] tags against the
-    # tool history and carries fixed errors and dead ends across compactions (compaction.py, core.py).
+    # tool history and carries fixed errors and dead ends across compactions (compaction.py, core.py);
+    # "summary_template": "next_first" (v3 prompt) asks for a six-field note of about 450 tokens with
+    # the next action and kernel.py state first, in place of summary_order's request;
+    # "summary_verbatim" appends a copy-exactly sentence to the summary request.
     switches = {key: config.get(key, False) for key in
                 ('compaction_tail_bound', 'summary_retry', 'state_block', 'cut_turn_note', 'warning_forecast',
-                 'summary_thinking', 'fact_ledger')}
+                 'summary_thinking', 'fact_ledger', 'summary_verbatim')}
     for key, value in switches.items():
         if not isinstance(value, bool):
             raise ValueError(f'{key} must be true or false')
@@ -338,6 +341,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                              summary_template=config.get('summary_template', 'v3'),
                              resume_wording=config.get('resume_wording', 'episode'),
                              summary_overflow=config.get('summary_overflow', 'truncate'),
+                             summary_verbatim=switches['summary_verbatim'],
                              thinking=switches['summary_thinking'], ledger=switches['fact_ledger'],
                              generated_total=config['episode_generated_tokens'],
                              reattach=reattach, reattach_tokens=reattach_tokens)

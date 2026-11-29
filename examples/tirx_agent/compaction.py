@@ -25,7 +25,17 @@ SUMMARY_ORDERS = ('v3', 'state_first')
 # section order, so it does not combine with summary_order.
 FACTS = PROMPTS/'compaction-facts.txt'
 FACTS_SUMMARY_TOKENS = 1024
-SUMMARY_TEMPLATES = ('v3', 'facts')
+# "summary_template": "next_first" (v3 only) replaces the request with a six-field template of about
+# 450 tokens that puts the next action and the kernel.py state first (the summary replay bench's
+# next_first variant). It keeps summary_tokens and replaces whichever summary_order is set.
+NEXT_FIRST = PROMPTS/'compaction-next-first.txt'
+SUMMARY_TEMPLATES = ('v3', 'facts', 'next_first')
+# "summary_verbatim" appends VERBATIM_REQUEST after the rest of the summary request (the summary
+# replay bench's verbatim variant).
+VERBATIM_REQUEST = ('Copy error messages, file paths, function names and numbers character for character from '
+                    'the tool output above; do not paraphrase, abbreviate or reconstruct them. Write a name or '
+                    'value only if it appears in this context; if you are unsure of an exact name, say so instead '
+                    'of guessing.')
 # "resume_wording": "window" numbers the context windows of the one episode in the compaction
 # notice, the resume header and the summary request, and never calls a window an episode. It
 # replaces state_block's wording (the controller record is kept) and does not combine with
@@ -893,7 +903,8 @@ class Checkpoint:
                  prompt='v2', edit_tool=False, report_windows=False, turn_tokens=None, tail_bound=False,
                  retry=False, state=False, truncation_note='v11', summary_order='v3',
                  summary_template='v3', resume_wording='episode', summary_overflow='truncate',
-                 thinking=False, think_tokens=THINK_TOKENS, ledger=False, ledger_tokens=LEDGER_TOKENS,
+                 summary_verbatim=False, thinking=False, think_tokens=THINK_TOKENS, ledger=False,
+                 ledger_tokens=LEDGER_TOKENS,
                  last_exchange_tokens=LAST_EXCHANGE_TOKENS, generated_total=None, reattach=None,
                  reattach_tokens=REATTACH_TOKENS):
         if not 0 < trigger_fraction < 1: raise ValueError('Invalid compaction trigger')
@@ -906,10 +917,12 @@ class Checkpoint:
             raise ValueError(f'truncation_note must be one of {list(TRUNCATION_NOTES)}')
         if summary_order not in SUMMARY_ORDERS or (summary_order != 'v3' and prompt != 'v3'):
             raise ValueError(f'summary_order must be one of {list(SUMMARY_ORDERS)}, and needs the v3 prompt')
-        if (summary_template not in SUMMARY_TEMPLATES or
-                (summary_template != 'v3' and (prompt != 'v3' or summary_order != 'v3'))):
-            raise ValueError(f'summary_template must be one of {list(SUMMARY_TEMPLATES)}; facts needs the v3 '
-                             'prompt and no summary_order')
+        if (summary_template not in SUMMARY_TEMPLATES or (summary_template != 'v3' and prompt != 'v3') or
+                (summary_template == 'facts' and summary_order != 'v3')):
+            raise ValueError(f'summary_template must be one of {list(SUMMARY_TEMPLATES)}; facts and next_first '
+                             'need the v3 prompt, and facts needs no summary_order')
+        if not isinstance(summary_verbatim, bool):
+            raise ValueError('summary_verbatim must be true or false')
         if summary_overflow not in SUMMARY_OVERFLOWS:
             raise ValueError(f'summary_overflow must be one of {list(SUMMARY_OVERFLOWS)}')
         if ledger and summary_template != 'facts':
@@ -936,6 +949,7 @@ class Checkpoint:
         self.truncation_note = truncation_note
         self.summary_order = summary_order
         self.summary_template = summary_template
+        self.summary_verbatim = summary_verbatim
         self.resume_wording = resume_wording
         self.summary_overflow = summary_overflow
         self.thinking = thinking
@@ -1000,6 +1014,8 @@ class Checkpoint:
         """The summary request's user message."""
         if self.summary_template == 'facts':
             text = FACTS.read_text()
+        elif self.summary_template == 'next_first':
+            text = NEXT_FIRST.read_text()
         else:
             text = (STATE_FIRST if self.summary_order == 'state_first' else VERSIONS[self.prompt]).read_text()
         if self.prompt != 'v2' and self.edit_tool:
@@ -1007,6 +1023,8 @@ class Checkpoint:
         if self.resume_wording == 'window':
             # The window being summarized: one after each earlier compaction.
             text = text.rstrip('\n') + '\n\n' + WINDOW_REQUEST.format(n=self.attempts + 1) + '\n'
+        if self.summary_verbatim:
+            text = text.rstrip('\n') + '\n\n' + VERBATIM_REQUEST + '\n'
         return text
 
     def resume_message(self, note, messages, state=None, restored=None):

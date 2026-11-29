@@ -7,7 +7,7 @@ import time
 import unittest
 from types import SimpleNamespace
 
-from .compaction import (EDIT_TOOL_NOTE, FACTS, LEDGER_HEADER, REWRITE, THINK_CLOSE, ledger_entries, tool_history, verify_tags, NOTE_TRUNCATED, NOTICE, PROMPT, STATE_FIRST, REASONING_DROPPED, RETRY_SYSTEM, STATE_NOTICE,
+from .compaction import (EDIT_TOOL_NOTE, FACTS, NEXT_FIRST, VERBATIM_REQUEST, WINDOW_REQUEST, LEDGER_HEADER, REWRITE, THINK_CLOSE, ledger_entries, tool_history, verify_tags, NOTE_TRUNCATED, NOTICE, PROMPT, STATE_FIRST, REASONING_DROPPED, RETRY_SYSTEM, STATE_NOTICE,
                          STATE_RESUME, STATE_TRUNCATED, TRUNCATED, VERSIONS, Checkpoint, bound_exchange,
                          fallback_note, prompt_version, state_block)
 from .core import (CUT_TURN_NOTE, FORECAST_CONTEXT, FORECAST_GENERATED, FORECAST_WRITE, LOW_CONTEXT,
@@ -1830,6 +1830,65 @@ class ControllerFixTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('nothing checked\n\nController record of this episode', text)
         self.assertNotIn(STATE_RESUME, text)
         self.assertNotIn(STATE_NOTICE, text)
+
+    # The summary replay bench's next_first and verbatim variants (setup/tirx-b200/summary_replay on
+    # ruihang/summary-replay): the variant's prompt file replaces the request text, the edit-tool and
+    # window lines follow, then the appended sentence, each after a blank line.
+
+    def test_next_first_request_is_the_bench_variant(self):
+        text = NEXT_FIRST.read_text()
+        self.assertTrue(text.startswith('Write a checkpoint of this episode so far, so that the episode can '
+                                        'continue from it.\n'))
+        self.assertTrue(text.endswith('Output only the checkpoint, at most about 450 tokens.\n'))
+        fields = ['1. Next action:', '2. kernel.py:', '3. Last result:', '4. Attempts, newest first,',
+                  '5. Facts seen in tool output', '6. Dead ends and open questions']
+        self.assertEqual([text.index(x) for x in fields], sorted(text.index(x) for x in fields))
+        self.assertEqual(VERBATIM_REQUEST,
+                         'Copy error messages, file paths, function names and numbers character for character '
+                         'from the tool output above; do not paraphrase, abbreviate or reconstruct them. Write a '
+                         'name or value only if it appears in this context; if you are unsure of an exact name, '
+                         'say so instead of guessing.')
+        fixes = dict(prompt='v3', edit_tool=True, summary_order='state_first', max_compactions=8)
+        note = '\n\n' + EDIT_TOOL_NOTE + '\n'
+        checkpoint = Checkpoint(**fixes, summary_template='next_first')
+        self.assertEqual(checkpoint.request(), text.rstrip('\n') + note)
+        self.assertEqual(checkpoint.summary_tokens, 2048)
+        verbatim = Checkpoint(**fixes, summary_template='next_first', summary_verbatim=True)
+        self.assertEqual(verbatim.request(), text.rstrip('\n') + note.rstrip('\n') + '\n\n' + VERBATIM_REQUEST + '\n')
+        window = Checkpoint(**fixes, summary_template='next_first', summary_verbatim=True, resume_wording='window')
+        window.attempts = 2
+        self.assertEqual(window.request(), text.rstrip('\n') + '\n\n' + EDIT_TOOL_NOTE + '\n\n'
+                         + WINDOW_REQUEST.format(n=3) + '\n\n' + VERBATIM_REQUEST + '\n')
+        self.assertEqual(Checkpoint(prompt='v3', summary_template='next_first').request(), text)
+        self.assertEqual(Checkpoint(prompt='v3', summary_verbatim=True).request(),
+                         PROMPT.with_name('compaction-v3.txt').read_text().rstrip('\n') + '\n\n'
+                         + VERBATIM_REQUEST + '\n')
+        for bad in ({'summary_template': 'next_first'}, {'summary_template': 'next_first', 'prompt': 'v2'},
+                    {'prompt': 'v3', 'summary_verbatim': 1}, {'prompt': 'v3', 'summary_verbatim': 'yes'}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                Checkpoint(**bad)
+
+    def test_default_request_is_unchanged_without_the_new_switches(self):
+        fixes = dict(prompt='v3', edit_tool=True, summary_order='state_first')
+        expected = STATE_FIRST.read_text().rstrip('\n') + '\n\n' + EDIT_TOOL_NOTE + '\n'
+        for extra in ({}, {'summary_template': 'v3'}, {'summary_verbatim': False},
+                      {'summary_template': 'v3', 'summary_verbatim': False}):
+            with self.subTest(extra=extra):
+                self.assertEqual(Checkpoint(**fixes, **extra).request(), expected)
+        self.assertEqual(Checkpoint().request(), PROMPT.read_text())
+        self.assertNotIn(VERBATIM_REQUEST, Checkpoint(**fixes).request())
+
+    async def test_next_first_verbatim_request_reaches_the_summary_prompt(self):
+        notes = [('1. Next action: write kernel.py\n2. kernel.py: does not exist', 'stop')]
+        checkpoint = Checkpoint(.5, max_compactions=1, prompt='v3', edit_tool=True, summary_order='state_first',
+                                summary_template='next_first', summary_verbatim=True)
+        await self.episode(lambda n, r: (self.command(n, 3000), 'stop'), lambda n: notes[n], checkpoint,
+                           max_turns=6, max_context=20000)
+        request, cap = self.summaries[0]
+        self.assertTrue(request.endswith('<|im_start|>user\n' + NEXT_FIRST.read_text().rstrip('\n') + '\n\n'
+                                         + EDIT_TOOL_NOTE + '\n\n' + VERBATIM_REQUEST
+                                         + '\n<|im_end|>\n<|im_start|>assistant\n'))
+        self.assertLessEqual(cap, 2048)
 
     def test_facts_config_is_the_fixes_config_with_the_facts_template_and_window_wording(self):
         root = PROMPT.parents[1] / 'rl'

@@ -1,0 +1,24 @@
+Write a checkpoint of this episode so far, so that the episode can continue from it.
+Do not execute tools, modify files, or attempt further task work.
+
+The task prompt above stays in context: do not restate it. Do not record remaining
+context, tokens, turns or time; the controller reports them.
+
+Fill these fields in this order, keeping the field names. Every field is short.
+1. Next action: the one tool call to run first (a command or an edit), with exact paths,
+   in one or two lines. If kernel.py changed after its last check, the action checks it.
+2. kernel.py: whether /workspace/kernel.py exists, what it implements in one line, and
+   whether it changed after its last check.
+3. Last result: the last harness_check, kernel_probe or evaluate result, with the call
+   that produced it; the error line, or the status and stage, copied verbatim. Or none.
+4. Attempts, newest first, at most 6 lines: <what was tried> -> <verbatim error or result>.
+5. Facts seen in tool output in this episode, at most 8 lines: exact names, signatures,
+   paths and values as they appear there. Mark a fact only read in a document or source
+   file with (read <path>).
+6. Dead ends and open questions, at most 4 lines.
+
+Record what happened, not what you intend: no designs, derivations or plans beyond the
+next action; a design worth keeping belongs in a /workspace file. Copy file paths, names,
+numbers and error messages exactly; do not paraphrase them or reconstruct them from memory.
+If an earlier checkpoint exists, update it: keep what still holds and drop superseded lines.
+Output only the checkpoint, at most about 450 tokens.
