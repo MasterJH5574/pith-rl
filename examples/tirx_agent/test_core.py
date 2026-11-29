@@ -2070,5 +2070,20 @@ class ControllerFixTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all('budget_warning' not in p for p in progress))
 
 
+class KernelProbeMessageTests(unittest.TestCase):
+    def test_a_long_keyword_attribute_message_is_not_cut(self):
+        from .core import KERNEL_PROBE_FAILED, kernel_probe_result
+        line = 'value = txl.ptx.ld.global.v4.b32(' + ', '.join(f'operand_{n}' for n in range(14)) + ')'
+        message = (f'line 12: `{line[:160]}`: `global` is a Python keyword, so `.global` cannot be an attribute name '
+                   'and the file does not parse. In txl.ptx and T.ptx, a part of a PTX name that is a Python keyword '
+                   'is written with a trailing underscore (`.global_`); the subscript form '
+                   'txl.ptx["<family>.<modifiers>"] takes the parts as one dotted string, keywords as written.')
+        self.assertGreater(len(message), 500)
+        output = 'kernel-probe ' + json.dumps({'status': 'failed', 'stage': 'source_contract',
+                                               'failure_kind': 'source_contract', 'error': message})
+        text, _ = kernel_probe_result({'exit_code': 0, 'timed_out': False, 'output': output})
+        self.assertEqual(text, KERNEL_PROBE_FAILED.format(stage='source_contract', error=message))
+
+
 if __name__ == "__main__":
     unittest.main()
