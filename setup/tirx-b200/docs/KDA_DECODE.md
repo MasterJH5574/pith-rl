@@ -1,0 +1,139 @@
+# B200 single-token Kimi Delta Attention decode
+
+Write `/workspace/kernel.py` exporting `kda_decode(Q, K, V, A, B, A_LOG, DT_BIAS, S)`
+as a native Function or TIRx-lite Kernel, including supported native factory
+construction. Q, K, V are BF16 [32,16,128]; A is BF16 [32,16,128] (one gate input
+per key channel); B is BF16 [32,16]; A_LOG is FP32 [16]; DT_BIAS is FP32 [16,128].
+S is contiguous FP32 [32,16,128,132], updated in place: S[n,h,v,0:128] is state
+row v (k contiguous), column 128 receives o[v] and columns 129..131 are padding
+to leave untouched. Per (n,h), in FP32: L2-normalize q (times 1/sqrt(128)) and k
+with eps 1e-6 inside the root, g[k] = exp(-exp(A_LOG) * softplus(A[k] + DT_BIAS[k]))
+per key channel k, beta = sigmoid(B), decay state column k by g[k],
+u = state.k, state += beta * (V - u) outer k, o = state.q.
+Your task prompt states the exact semantics and the accepted error.
+Preserve inputs and write every output element. No instruction family or
+originality is required. There is no starter or designated example.
+
+## Knowledge base
+
+- `/opt/tirx-docs/tirx-wiki/SKILL.md` and its `references/INDEX.md`.
+- Actual PTX ISA: `/opt/tirx-docs/tirx-wiki/references/manuals/ptx_isa.rst`.
+- TIRx-lite guide and public kernel patterns:
+  `/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/`.
+- Installed, executable API source: `/opt/venv/lib/python3.12/site-packages/tirx_kernels/`.
+- Debug tools: `/opt/tirx-docs/tirx-debug-kernel/references/`.
+- B200 engineering articles: `/opt/tirx-docs/tirx-wiki/references/blogs/colfax/`.
+
+The TIRx-lite README
+(`/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/tirx_lite/README.md`)
+is the API reference for `txl`. The debug skill
+(`/opt/tirx-docs/tirx-debug-kernel/SKILL.md`) describes the check tools:
+synccheck, racecheck, NumSim and dump. The PTX ISA manual documents every PTX
+instruction, including the conversions between number formats. Installed
+kernels call a PTX instruction as `txl.ptx.<family>.<modifiers>`, one
+attribute per dot-separated part: a mnemonic of several words is one family
+joined by underscores (`st.bulk` is `st_bulk`), a Python keyword takes a
+trailing underscore (`and_`), and `::` is written `__` (`shared__cta`). The
+subscript form takes the PTX spelling: `txl.ptx["fence.proxy.async.shared::cta"]`.
+
+Search the actual source tree before following a module name from a benchmark
+result. `tirx_kernels/bench_suite/baseline.json` is historical performance data;
+its `tirx_kernels.basic.*` names are not importable modules in this checkout.
+
+No designated starter is preloaded in the workspace. If you use public source,
+record its path and your changes in source comments.
+
+## Explore and develop
+
+Choose your implementation approach. The public indexes and source are
+searchable. When using code from elsewhere, verify its dtype, physical layouts,
+supported shapes, entry interface and dependencies against the actual task.
+Successful importing or tracing at a different shape is not evidence of
+correctness for this task. Make targeted edits to existing files, for example
+with a short Python script, rather than regenerating hundreds of unchanged
+lines inside a JSON tool argument. Inspect changed lines and run a
+trace/compile check immediately after editing, before making further changes.
+CPU-only Torch is installed: use it in `run_command` for reference imports and
+small numerical models. There is no GPU in this development container. Do not
+install packages or substitute fake modules; report dependency failures.
+
+## Runnable tools
+
+Use `run_command` to invoke any of:
+
+```
+python /opt/harness_check.py synccheck /workspace/kernel.py
+python /opt/harness_check.py racecheck /workspace/kernel.py
+python /opt/harness_check.py dump /workspace/kernel.py
+python /opt/harness_check.py numsim /workspace/kernel.py
+```
+
+Read the returned findings and repair errors. `incomplete` is not `clean`.
+Dump writes `/workspace/kernel.cuda` and `/workspace/kernel.ptx`; inspect narrow
+sections with rg/sed. These commands have no GPU access. `evaluate` separately
+runs trusted CPU checks and, only when both are clean, the isolated kcoral GPU
+correctness/timing worker. Model-issued checks and evaluator checks are logged
+separately. Submit ends the episode; it does not evaluate.
+
+The authoring boundary accepts the imports `from tvm_tirx.script import tirx as T`,
+`from tvm_tirx.backend.cuda.layout import mma_shared_layout`,
+`from tvm_tirx.backend.cuda.lang import SMEMPool`, or
+`import tirx_kernels.tirx_lite as txl`; one decorated kda_decode; literal constants;
+declarative DSL calls, local buffer operations and undecorated DSL helpers.
+Module-level assignments must be literal constants (numbers, strings, or tuples
+and lists of literals). Kernel source may not use `while` statements, `lambda`,
+`class`, `try`/`raise`, `del`, `global`/`nonlocal`, set or dict comprehensions,
+generator expressions, names starting with `__` or attributes starting with `_`.
+Calls are limited to `T.*` and `txl.*` (including `txl.ptx[...]`), helpers
+defined in the file, `mma_shared_layout`, `SMEMPool`, `range`, `min`, `max`,
+`int`, `float`, `len`, the offset function returned by `.encode`, and the methods
+`.alloc`, `.arrive`, `.commit`, `.encode`, `.init`, `.mma_desc`, `.move_base_to`,
+`.ptr_to`, `.reinterpret`, `.reshape`, `.slice`, `.view` and `.wait`; other
+methods, such as a list's `.append`, are refused. Assignments may target new
+local names, tuples of them, and subscripts of the output or of local buffers:
+imports, parameters, the entry and helpers cannot be rebound, inputs cannot be
+written, and attributes cannot be assigned.
+For custom inline kernels, host I/O, arbitrary imports and external/packed calls
+are unsupported. Native factory submissions use the separate ABI below.
+
+
+## Submission ABI
+
+Export a native `kda_decode(Q,K,V,A,B,A_LOG,DT_BIAS,S)` or `kda_decode = native_factory(...)`.
+Supported imports are `from tvm_tirx.script import tirx as T`,
+`import tirx_kernels.tirx_lite as txl`, and the documented shared-layout helper.
+Literal constants and native DSL helpers are supported. The evaluator compiles
+one native kernel; production Python tensor computation and arbitrary host
+callbacks are unsupported. CPU Torch is available for diagnostic prototypes.
+
+Use `python /opt/harness_check.py synccheck`, `racecheck`, `dump`, or `numsim`
+with `/workspace/kernel.py`. NumSim checks one random case;
+GPU evaluation independently tests random, extreme, boundary and changed inputs.
+CPU checks must be clean before GPU evaluation. The numerical tolerance is the
+one your task prompt states, against an independent float64 CPU reference.
+
+## Diagnostic probe and failure feedback
+
+`python /opt/harness_check.py probe /workspace/kernel.py` runs dump/compilation,
+synccheck, racecheck, then one NumSim case, stopping at the first failure.
+Use a small standalone candidate to isolate an API or layout question. A passing
+probe is CPU evidence only; `evaluate` remains the full task GPU test.
+
+Unsupported CPU analysis does not establish a numerical failure. Full reports
+remain on disk.
+Use the installed rc0 APIs. Export `@T.function` with `T.Tensor` parameters,
+then declare launch geometry with `T.device_entry(launch=T.cuda.LaunchConfig(...))`.
+For TIRx-lite use `@txl.kernel()` with `txl.Tensor` parameters and an explicit
+`txl.device_entry` inside the body. The former `@T.prim_func`, `T.Buffer`,
+`txl.gptr` and launch arguments on `@txl.kernel` are removed in this version.
+Use documented `T.cuda.cta_sync()` / PTX barriers for synchronization.
+
+The native rc0 checker does not support vectorized For nodes yet. Our adapter
+scalarizes only simple, independent stores into ordinary contiguous tensors.
+It rejects opaque calls, unproved aliases and read/write overlap. Large literal
+loops are refolded only when fully expanding the result reproduces the original
+IR. GPU compilation always uses your original function. Unsupported analysis,
+engine failures and timeouts remain ungraded; compilation alone cannot establish
+safety. GPU numerical checks still require clean synchronization and race checks.
+GPU alignment faults return feedback. Other infrastructure errors remain distinct
+from an incorrect kernel. Check generated instruction widths and pointer alignment.

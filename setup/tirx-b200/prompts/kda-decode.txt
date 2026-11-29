@@ -1,0 +1,28 @@
+Implement single-token Kimi Delta Attention (KDA) decode on B200 (sm_100a): the
+gated delta rule with one decay per key channel, as Kimi Linear's KDA layer with
+L2-normalized q and k. There are 32 sequences n and 16 heads h of dimension 128.
+Inputs: contiguous BF16 Q, K, V [32,16,128]; BF16 A [32,16,128] (the per-channel
+gate input a); BF16 B [32,16] (the beta input b); FP32 A_LOG [16]; FP32 DT_BIAS
+[16,128]. S is a contiguous FP32 [32,16,128,132] buffer updated in place: for
+each (n,h), S[n,h,v,0:128] is row v of the state matrix (index k contiguous),
+column 128 receives the output o[v], and columns 129..131 are padding that holds
+arbitrary bits and must be left untouched. For each (n,h), in FP32:
+  q = Q[n,h] * rsqrt(sum(Q[n,h]^2) + 1e-6) / sqrt(128)
+  k = K[n,h] * rsqrt(sum(K[n,h]^2) + 1e-6)
+  g[k] = exp(-exp(A_LOG[h]) * softplus(A[n,h,k] + DT_BIAS[h,k])),  beta = sigmoid(B[n,h])
+  state[v,k] = g[k] * state[v,k];  u[v] = sum_k state[v,k] * k[k]
+  state[v,k] += beta * (V[n,h,v] - u[v]) * k[k]
+  o[v] = sum_k state[v,k] * q[k]   (the updated state; stored in S[n,h,v,128])
+with softplus(x) = log(1 + exp(x)) (x itself above 20 is fine). Preserve the
+inputs and the padding; write every state and output element.
+The independent evaluator compares the state and output with a float64
+reference, allowing 2^-14 times a forward error bound built from the
+magnitudes of the terms (|g[k]*state[v,k]|, |u|, |beta*(V-u)|, ...), plus
+2^-126: FP32 arithmetic and approximate exp/log/rsqrt pass; rounding the state,
+the output or q/k to BF16 does not. Choose instructions freely.
+
+Write /workspace/kernel.py exporting kda_decode(Q,K,V,A,B,A_LOG,DT_BIAS,S) in one of the accepted forms described in
+/opt/tirx-docs/KDA_DECODE.md. That guide also describes the knowledge base and the checking
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+
+Budget: {max_turns} turns, {max_context} context tokens.

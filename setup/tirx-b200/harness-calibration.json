@@ -297,6 +297,16 @@
       "worker": "gdn_prefill_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
+    },
+    "kda_decode_fp32_b200_32_16_128_v1": {
+      "worker": "kda_decode_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
+    },
+    "kda_prefill_fp32_b200_3_4096_16_128_v1": {
+      "worker": "kda_prefill_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
     }
   }
 }
