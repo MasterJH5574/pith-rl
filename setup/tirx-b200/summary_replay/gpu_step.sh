@@ -6,6 +6,8 @@
 # Outputs go to $REPLAY_ROOT (Weka; bound read-write into the container as TIRX_RUN_LOCAL).
 # usage (from submit.sh): gpu_step.sh <run name> <replay.py args...>
 set -euo pipefail
+# megatron_env.sh mounts uv from PATH (as cluster_rollout_bench.sh sets it).
+export PATH="$HOME/.local/bin:$PATH"
 : "${SLURM_JOB_ID:?run as a step of the allocation}"
 REPLAY_ROOT=${REPLAY_ROOT:-$HOME/pith-rl/summary-replay}
 CHECKOUT=${REPLAY_CHECKOUT:-$HOME/pith-rl/image-v11-fixes-checkout}
@@ -23,7 +25,7 @@ export TIRX_HF_CHECKPOINT=$(readlink -f workspace/models/Qwen3.8-27B)
 export TIRX_RUN_LOCAL=$REPLAY_ROOT
 export OMP_NUM_THREADS=8
 echo "summary-replay $run: step $SLURM_JOB_ID.$SLURM_STEP_ID on $(hostname) $(date -u +%FT%TZ)"
-if [[ -n $(nvidia-smi --query-compute-apps=pid --format=csv,noheader) ]]; then
+if [[ -n $(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>&1 || true) ]]; then
   echo "GPUs already in use on $(hostname); refusing"; exit 1
 fi
 bash setup/tirx-b200/rl/megatron_env.sh bash -c \
