@@ -7,9 +7,9 @@
   "prompt": "gemm-swiglu.txt",
   "sandbox": {"image": "gemm", "tirx_task": "gemm_swiglu", "docs": "GEMM_SWIGLU.md"},
   "cpu_gate": {
-    "seconds": 1586,
-    "reference_seconds": 396.3,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/task-gemm/workspace/cpu-gate-budget/3999117.1231-gemm_swiglu",
+    "seconds": 885,
+    "reference_seconds": 221.1,
+    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-v11-budget/repo/workspace/cpu-gate-budget/4171117.5-gemm_swiglu",
     "checks": ["synccheck", "racecheck"],
     "numsim": "gemm_swiglu_reference.numsim_case (random_0), assessed by gemm_swiglu_reference.assess"
   },

@@ -50,8 +50,7 @@ work stays under about 25 s, keeping each row's op, dtypes, layout and scale sch
   the TK zoo kernel like 1024, control `rl/controls/gemm_2048.py`.
 Warm gate times were first measured on fs-mbz-gpu-225 (3999117.1226/.1229/.1230/.1231/.1267/.1296,
 a measurement-only executor on a private f88de extraction) and re-measured on the v11 runtime (see
-"v11 budget re-measurement" below). gemm_swiglu keeps its first budget (1586 s, 396.3 s) because
-its v11 measurement was refused. gemm keeps 600 s: it is one budget for every shape. A
+"v11 budget re-measurement" below). gemm keeps 600 s: it is one budget for every shape. A
 dataset row of a non-default shape carries `metadata.shape` (`prepare_data.shape_rows`, e.g.
 `gemm_2048.jsonl`). Calibrate that shape with `calibrate_registry_task.sh gemm --shape 2048`.
 
@@ -120,9 +119,11 @@ clamp(⌈2 × median⌉, 180, 600) s.
 | fp8_blockwise_gemm | 86.1 | 600 | 180 | 4165892.186 |
 | gdn_prefill | 118.3 | 600 | 237 | 4165892.186 |
 | gemm_mlp | 116.7 | 600 | 234 | 4165892.186 |
+| gemm_swiglu | 221.1 | 885 | 443 | 4171117.5 |
 
-gemm_swiglu (4165892.157) was refused: run 2 returned racecheck verdict `incomplete` (runs 225.1,
-225.7, 210.5 s), so its budget is unchanged and it needs another measurement. gemm (control
+gemm_swiglu's first v11 measurement (4165892.157) was refused: run 2 returned racecheck verdict
+`incomplete` (runs 225.1, 225.7, 210.5 s). The re-measurement (4171117.5, fs-mbz-gpu-603, runs
+211.4, 221.3, 221.1 s, all verdicts complete) set its budget, down from 1586 s. gemm (control
 `gemm_2048.py`, 4165892.160, median 122.6 s) keeps 600 s with no recorded reference.
 
 ## 1. Task specifications and promotion (CPU)
