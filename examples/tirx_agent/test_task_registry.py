@@ -175,7 +175,7 @@ class CpuGateBudgetTests(unittest.TestCase):
                     'grouped_fp8_gemm': 220, 'gqa_window_attention': 253,
                     'gqa_causal_prefill': 196, 'gqa_prefill_d256': 325, 'paged_gqa_decode': 180,
                     'gemm_mlp': 234, 'fp8_blockwise_gemm': 180,
-                    'gemm_swiglu': 600, 'gemv_decode': 278, 'grouped_gemm': 180,
+                    'gemm_swiglu': 443, 'gemv_decode': 278, 'grouped_gemm': 180,
                     'gdn_verify': 180, 'gdn_prefill': 237}
         self.assertEqual({name: task_registry.command_timeout(name) for name in task_registry.tasks()}, expected)
         task = task_registry.get_task('silu_and_mul')
