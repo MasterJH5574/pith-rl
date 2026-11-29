@@ -45,6 +45,11 @@ INSTRUCTIONS = (
     "need to print the file again. Use run_command (for example a heredoc or cp) to create a new "
     "file or to replace most of one.")
 
+# With "workflow_note": true (needs edit_tool), the paragraph after INSTRUCTIONS; an A/B arm.
+WORKFLOW_NOTE = (
+    "A good way to work: write a complete first version of /workspace/kernel.py early in one write, "
+    "check it, then fix problems with small edit_file changes instead of rewriting the whole file.")
+
 # Runs as /usr/bin/python3 -I -c SCRIPT PAYLOAD inside the sandbox. Standard library only.
 SCRIPT = r'''
 import base64, json, os, sys, tempfile
@@ -124,13 +129,20 @@ done(True, "Edited %s at line %d; the file now has %d lines. Edited region:\n%s"
 
 def configure(config, tools, instructions):
     """(enabled, tools, instructions) for an RL config: unchanged unless "edit_tool" is true, which
-    lists edit_file after run_command and appends INSTRUCTIONS."""
+    lists edit_file after run_command and appends INSTRUCTIONS; "workflow_note": true (requires
+    edit_tool) appends WORKFLOW_NOTE as the paragraph right after them."""
     enabled = config.get('edit_tool', False)
     if not isinstance(enabled, bool):
         raise ValueError('edit_tool must be true or false')
+    workflow = config.get('workflow_note', False)
+    if not isinstance(workflow, bool):
+        raise ValueError('workflow_note must be true or false')
+    if workflow and not enabled:
+        raise ValueError('workflow_note requires edit_tool')
     if not enabled:
         return False, tools, instructions
-    return True, [tools[0], EDIT_TOOL, *tools[1:]], instructions + '\n\n' + INSTRUCTIONS
+    added = INSTRUCTIONS + ('\n\n' + WORKFLOW_NOTE if workflow else '')
+    return True, [tools[0], EDIT_TOOL, *tools[1:]], instructions + '\n\n' + added
 
 
 def refused(message):
