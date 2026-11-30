@@ -1324,6 +1324,7 @@ if runner == 0:
             report['envelope'] = executor.measure_prepared(prepared)
     except BaseException as error:
         report['error'] = type(error).__name__ + ': ' + str(error)[:300]
+        report['evidence'] = getattr(error, 'timeout_evidence', None)
     flag = ctypes.c_int(-1)
     ctypes.CDLL(None).prctl(37, ctypes.byref(flag), 0, 0, 0)
     report.update(program=list(getattr(launch, 'program', ())),
@@ -1397,6 +1398,12 @@ class SplitMeasureTests(unittest.TestCase):
  def test_failure_in_measure(self):
   report=self.run_split('hang_after_go')
   self.assertIn('TimeoutExpired',report['error'])
+  # Collected before the kill, from the live tree: the hung launcher sleeps, nothing in D state.
+  evidence=report['evidence']
+  self.assertEqual((evidence['source'],evidence['phase'],evidence['blocked']),('remote_executor','running',[]))
+  self.assertTrue(evidence['pids']);self.assertTrue(all(p['state']!='D' for p in evidence['pids']))
+  self.assertEqual(evidence['output_tail'],{'progress_file':''})
+  self.assertLess(evidence['collect_ms'],2500)
   report=self.run_split('crash_after_go')
   self.assertEqual((report['envelope']['exit_code'],report['envelope']['stderr']),(70,'importing\nboom\n'))
   report=self.run_split('ok','uuid_fails')

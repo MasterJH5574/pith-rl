@@ -306,6 +306,219 @@ def _stage_artifacts(entry, manifest):
     return artifacts, digests, large_compile
 
 
+# Timeout evidence for a measure that ran past its budget (measure_prepared), in the schema of
+# kcoral's timeout_evidence: collected here, by the trusted parent outside the sandbox, before
+# the kill, since kcoral never sees this timeout (the request's limit is far longer). Process
+# states and host pressure come from /proc as this process sees it; only the progress tail is
+# written by the sandbox. Each group of reads runs in its own daemon thread and all are bounded
+# together by EVIDENCE_SECONDS: a group that has not finished (a blocked /proc read) is null.
+EVIDENCE_SECONDS = 2.0
+EVIDENCE_TAG = '[tirx-timeout-evidence]'
+PROGRESS_TAIL_BYTES = 8192
+GPU_SAMPLES, GPU_SAMPLE_SECONDS = 3, 0.25
+
+
+def _read(path):
+    with open(path, errors='replace') as handle:
+        return handle.read()
+
+
+def _tree(root, proc='/proc'):
+    """root and its descendants (all threads' children files); a vanished PID is skipped."""
+    import os
+    seen, queue = [], [root]
+    while queue:
+        pid = queue.pop(0)
+        if pid in seen:
+            continue
+        try:
+            tasks = os.listdir(f'{proc}/{pid}/task')
+        except OSError:
+            continue
+        seen.append(pid)
+        for tid in tasks:
+            try:
+                queue.extend(int(child) for child in _read(f'{proc}/{pid}/task/{tid}/children').split())
+            except (OSError, ValueError):
+                pass
+    return seen
+
+
+def _process(pid, proc='/proc'):
+    """{pid, ppid, comm, state, wchan} from /proc/<pid>/stat and wchan, or None if it vanished."""
+    try:
+        stat = _read(f'{proc}/{pid}/stat')
+    except OSError:
+        return None
+    head, _, rest = stat.rpartition(')')
+    fields = rest.split()
+    if len(fields) < 2 or not fields[1].lstrip('-').isdigit():
+        return None
+    try:
+        wchan = _read(f'{proc}/{pid}/wchan').strip() or None
+    except OSError:
+        wchan = None
+    return {'pid': pid, 'ppid': int(fields[1]), 'comm': head.partition('(')[2], 'state': fields[0], 'wchan': wchan}
+
+
+def _evidence_pids(root, proc='/proc'):
+    return [found for found in (_process(pid, proc) for pid in _tree(root, proc)) if found is not None]
+
+
+def _holds_gpu(root, proc='/proc'):
+    """Whether a process of the tree has a GPU device (/dev/nvidia<N>) open; None if no
+    process's descriptors could be read."""
+    import os
+    readable = False
+    for pid in _tree(root, proc):
+        try:
+            fds = os.listdir(f'{proc}/{pid}/fd')
+        except OSError:
+            continue
+        readable = True
+        for fd in fds:
+            try:
+                target = os.readlink(f'{proc}/{pid}/fd/{fd}')
+            except OSError:
+                continue
+            if target.startswith('/dev/nvidia') and target[len('/dev/nvidia'):].isdigit():
+                return True
+    return False if readable else None
+
+
+def _nvml_utilization(samples=GPU_SAMPLES, spacing=GPU_SAMPLE_SECONDS):
+    """GPU utilization (%) of the leased device, ``samples`` NVML readings ``spacing`` s apart,
+    or None. The device is CUDA_VISIBLE_DEVICES' first entry: by UUID, or by index (NVML's
+    order, which matches CUDA's under CUDA_DEVICE_ORDER=PCI_BUS_ID)."""
+    import ctypes
+    import os
+    import time
+    try:
+        nvml = ctypes.CDLL('libnvidia-ml.so.1')
+    except OSError:
+        return None
+    if nvml.nvmlInit_v2():
+        return None
+    try:
+        handle = ctypes.c_void_p()
+        visible = os.environ.get('CUDA_VISIBLE_DEVICES', '0').split(',')[0].strip()
+        if visible.startswith('GPU-'):
+            status = nvml.nvmlDeviceGetHandleByUUID(visible.encode(), ctypes.byref(handle))
+        elif visible.isdigit():
+            status = nvml.nvmlDeviceGetHandleByIndex_v2(int(visible), ctypes.byref(handle))
+        else:
+            return None
+        if status:
+            return None
+
+        class Rates(ctypes.Structure):
+            _fields_ = [('gpu', ctypes.c_uint), ('memory', ctypes.c_uint)]
+        found = []
+        for index in range(samples):
+            rates = Rates()
+            if nvml.nvmlDeviceGetUtilizationRates(handle, ctypes.byref(rates)):
+                return None
+            found.append(rates.gpu)
+            if index + 1 < samples:
+                time.sleep(spacing)
+        return found
+    finally:
+        nvml.nvmlShutdown()
+
+
+def _pressure(resource, proc='/proc'):
+    """{'some': {'avg10': x}, 'full': {'avg10': y}} from /proc/pressure/<resource>, or None."""
+    try:
+        lines = _read(f'{proc}/pressure/{resource}').splitlines()
+    except OSError:
+        return None
+    found = {}
+    for line in lines:
+        kind, *fields = line.split() or ['']
+        for field in fields:
+            if field.startswith('avg10='):
+                try:
+                    found[kind] = {'avg10': float(field[len('avg10='):])}
+                except ValueError:
+                    pass
+    return found or None
+
+
+def _host(proc='/proc'):
+    """Host io and memory pressure and /proc/meminfo's Dirty and Writeback (kB)."""
+    meminfo = {}
+    try:
+        for line in _read(f'{proc}/meminfo').splitlines():
+            name, _, value = line.partition(':')
+            if name in ('Dirty', 'Writeback') and value.split() and value.split()[0].isdigit():
+                meminfo[name] = int(value.split()[0])
+    except OSError:
+        meminfo = None
+    return {'io': _pressure('io', proc), 'memory': _pressure('memory', proc), 'meminfo': meminfo}
+
+
+def _progress_tail(path=PROGRESS_FILE, size=PROGRESS_TAIL_BYTES):
+    """The last ``size`` bytes of the launcher's progress file, or None."""
+    import os
+    try:
+        with open(path, 'rb') as handle:
+            handle.seek(max(0, os.fstat(handle.fileno()).st_size - size))
+            return handle.read().decode(errors='replace')
+    except OSError:
+        return None
+
+
+def _bounded_groups(groups, seconds):
+    """Run each named reader in a daemon thread; return ({name: result or None}, [unfinished
+    names]) within ``seconds`` in all. An unfinished reader is abandoned, never waited for."""
+    import threading
+    results, threads = {}, []
+    for name, reader in groups.items():
+        def run(name=name, reader=reader):
+            try:
+                results[name] = reader()
+            except Exception:
+                results[name] = None
+        thread = threading.Thread(target=run, name='tirx-evidence-' + name, daemon=True)
+        thread.start()
+        threads.append((name, thread))
+    deadline = _time.monotonic() + seconds
+    for _, thread in threads:
+        thread.join(max(0.0, deadline - _time.monotonic()))
+    blocked = [name for name, thread in threads if thread.is_alive()]
+    return {name: (None if name in blocked else results.get(name)) for name in groups}, blocked
+
+
+def _timeout_evidence(root, *, proc='/proc', progress=PROGRESS_FILE, utilization=_nvml_utilization,
+                      seconds=EVIDENCE_SECONDS):
+    """kcoral-style timeout_evidence for the measure tree under ``root``, or None if collecting
+    it failed outright. Never takes much longer than ``seconds``."""
+    try:
+        started = _time.monotonic()
+        found, blocked = _bounded_groups({
+            'pids': lambda: _evidence_pids(root, proc), 'holds': lambda: _holds_gpu(root, proc),
+            'utilization': utilization, 'host': lambda: _host(proc),
+            'progress': lambda: _progress_tail(progress)}, seconds)
+        return {'source': 'remote_executor', 'phase': 'running', 'pids': found['pids'],
+                'gpu': {'tree_holds_gpu': found['holds'], 'utilization': found['utilization']},
+                'host': found['host'], 'output_tail': {'progress_file': found['progress']},
+                'blocked': blocked, 'collect_ms': round((_time.monotonic() - started) * 1000)}
+    except Exception:
+        return None
+
+
+def _with_evidence(expired, evidence):
+    """The same subprocess.TimeoutExpired (kcoral reports it as 'TimeoutExpired: <str>'), with
+    the evidence as compact JSON after EVIDENCE_TAG in its command text, so it survives any
+    pickling or formatting of the exception; kcoral_evaluator.executor_evidence reads it."""
+    import json
+    import subprocess
+    text = json.dumps(evidence, separators=(',', ':'), default=str)
+    error = subprocess.TimeoutExpired(f'{expired.cmd} {EVIDENCE_TAG} {text}', expired.timeout)
+    error.timeout_evidence = evidence
+    return error
+
+
 def _budget(large_compile):
     """Wall seconds a measure may run, matching its prlimit CPU budget."""
     return 875 if large_compile else 120
@@ -542,10 +755,14 @@ def measure_prepared(prepared):
             go = _time.monotonic()
             try:
                 out, err = prepared.proc.communicate(b'go\n', timeout=_budget(prepared.large_compile))
-            except subprocess.TimeoutExpired:
+            except subprocess.TimeoutExpired as expired:
+                # Evidence first (bounded by EVIDENCE_SECONDS), while the tree still runs; then the kill.
+                evidence = _timeout_evidence(prepared.proc.pid)
                 prepared.proc.kill()
                 prepared.proc.communicate()
-                raise
+                if evidence is None:
+                    raise
+                raise _with_evidence(expired, evidence) from None
             ended = _time.monotonic()
             prepared.reap()
             prepared.result = {'exit_code':prepared.proc.returncode, 'stdout':_text(prepared.stdout + out),

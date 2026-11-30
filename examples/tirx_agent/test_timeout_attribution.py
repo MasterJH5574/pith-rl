@@ -297,6 +297,121 @@ class TimeoutOutcomeTests(unittest.TestCase):
         self.assertEqual(calls, ['tirx-progress/phases.log'])
 
 
+def load_executor():
+    executor = types.ModuleType('remote_executor')
+    exec((BASE / 'remote_executor.py').read_text(), executor.__dict__)
+    return executor
+
+
+class ExecutorEvidenceTests(unittest.TestCase):
+    """remote_executor's own evidence for its budget kill, from a mocked /proc and NVML."""
+    def fake_proc(self, root, python_state='S', python_wchan='futex_wait_queue'):
+        proc = Path(root, 'proc')
+        tree = {100: ('bwrap', 'S', 'do_wait', 99, [101]), 101: ('bwrap', 'S', 'do_wait', 100, [102, 103]),
+                102: ('python3', python_state, python_wchan, 101, [])}
+        for pid, (comm, state, wchan, ppid, children) in tree.items():
+            task = proc / str(pid) / 'task' / str(pid)
+            task.mkdir(parents=True)
+            (task / 'children').write_text(' '.join(map(str, children)))
+            (proc / str(pid) / 'stat').write_text(f'{pid} ({comm}) {state} {ppid} 1 1 0 -1 4194560 0 0')
+            (proc / str(pid) / 'wchan').write_text(wchan)
+            (proc / str(pid) / 'fd').mkdir()
+        os.symlink('/dev/nvidia0', proc / '102' / 'fd' / '7')  # 103 vanished: listed, no directory
+        os.symlink('/dev/nvidiactl', proc / '101' / 'fd' / '3')
+        (proc / 'pressure').mkdir()
+        (proc / 'pressure' / 'io').write_text('some avg10=1.50 avg60=0.80 avg300=0.20 total=100\n'
+                                              'full avg10=0.40 avg60=0.10 avg300=0.00 total=50\n')
+        (proc / 'pressure' / 'memory').write_text('some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n'
+                                                  'full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n')
+        (proc / 'meminfo').write_text('MemTotal:       1000 kB\nDirty:          2048 kB\nWriteback:         0 kB\n')
+        progress = Path(root, 'phases.log')
+        progress.write_text('\n'.join([line('go'), line('sync', event='enter', target='candidate'), watchdog()]) + '\n')
+        return str(proc), str(progress)
+
+    def collect(self, root, **kwargs):
+        executor = load_executor()
+        proc, progress = self.fake_proc(root, **{k: kwargs.pop(k) for k in ('python_state', 'python_wchan')
+                                                  if k in kwargs})
+        kwargs.setdefault('utilization', lambda: [97, 98, 99])
+        return executor, executor._timeout_evidence(100, proc=proc, progress=progress, **kwargs)
+
+    def test_schema_matches_kcoral(self):
+        with tempfile.TemporaryDirectory() as root:
+            executor, found = self.collect(root)
+        self.assertEqual([(p['pid'], p['ppid'], p['comm'], p['state']) for p in found['pids']],
+                         [(100, 99, 'bwrap', 'S'), (101, 100, 'bwrap', 'S'), (102, 101, 'python3', 'S')])
+        self.assertEqual(found['gpu'], {'tree_holds_gpu': True, 'utilization': [97, 98, 99]})
+        self.assertEqual(found['host']['io'], {'some': {'avg10': 1.5}, 'full': {'avg10': 0.4}})
+        self.assertEqual(found['host']['meminfo'], {'Dirty': 2048, 'Writeback': 0})
+        self.assertEqual((found['phase'], found['blocked']), ('running', []))
+        self.assertIn('TIRX_PHASE', found['output_tail']['progress_file'])
+        self.assertEqual(evidence_verdict(found)['attribution'], 'kernel')
+
+    def test_d_state_from_the_trusted_parent_is_the_judge(self):
+        with tempfile.TemporaryDirectory() as root:
+            _, found = self.collect(root, python_state='D', python_wchan='folio_wait_bit_common')
+        verdict = evidence_verdict(found)
+        self.assertEqual(verdict['attribution'], 'judge')
+        self.assertIn('folio_wait_bit_common', verdict['reasons'][0])
+
+    def test_blocked_reads_are_null_within_the_bound(self):
+        with tempfile.TemporaryDirectory() as root:
+            executor = load_executor()
+            proc, progress = self.fake_proc(root)
+            release = threading.Event()
+            executor._host = lambda proc='/proc': release.wait(30)  # a stuck /proc read
+            started = time.monotonic()
+            found = executor._timeout_evidence(100, proc=proc, progress=progress,
+                                               utilization=lambda: release.wait(30))
+            elapsed = time.monotonic() - started
+            release.set()
+        self.assertLess(elapsed, 2.5)
+        self.assertGreaterEqual(elapsed, 1.9)
+        self.assertEqual(sorted(found['blocked']), ['host', 'utilization'])
+        self.assertIsNone(found['host'])
+        self.assertIsNone(found['gpu']['utilization'])
+        self.assertEqual(len(found['pids']), 3)
+        self.assertEqual(evidence_verdict(found)['attribution'], 'unknown')  # pressure unknown: not the kernel
+
+    def test_failed_nvml_and_vanished_tree(self):
+        with tempfile.TemporaryDirectory() as root:
+            executor = load_executor()
+            proc, progress = self.fake_proc(root)
+            found = executor._timeout_evidence(4242, proc=proc, progress=progress, utilization=lambda: 1 / 0)
+        self.assertEqual(found['pids'], [])
+        self.assertEqual(found['gpu'], {'tree_holds_gpu': None, 'utilization': None})
+
+    def test_evidence_rides_on_the_timeout_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            executor, found = self.collect(root)
+        expired = subprocess.TimeoutExpired(['/usr/bin/bwrap', '--die-with-parent'], 120)
+        error = executor._with_evidence(expired, found)
+        self.assertIs(type(error), subprocess.TimeoutExpired)
+        message = f'{type(error).__name__}: {error}'
+        self.assertTrue(module.judge_timed_out({'kind': 'engine', 'message': message}))
+        self.assertTrue(message.endswith('timed out after 120 seconds'))
+        self.assertEqual(module.executor_evidence({'kind': 'engine', 'message': message}), json.loads(json.dumps(found)))
+        self.assertIsNone(module.executor_evidence(HANG))
+        self.assertEqual(executor.EVIDENCE_TAG, module.EVIDENCE_TAG)
+        truncated = module.executor_evidence({'kind': 'engine', 'message': message[:300]})
+        self.assertIsInstance(truncated, str)
+        self.assertEqual(evidence_verdict(truncated)['attribution'], 'unknown')
+
+    def test_executor_evidence_attributes_the_common_hang_without_kcoral(self):
+        with tempfile.TemporaryDirectory() as root:
+            executor, found = self.collect(root)
+        error = executor._with_evidence(subprocess.TimeoutExpired(['/usr/bin/bwrap'], 120), found)
+        failure = Failed('FAILED', {}, 'r1', {'kind': 'engine', 'message': f'TimeoutExpired: {error}'}, 10., 121_000.)
+        with tempfile.TemporaryDirectory() as root:
+            harness = JudgeHarness(root, [failure])
+            with contextlib.redirect_stdout(io.StringIO()):
+                report = harness.run()
+            [record] = [json.loads(p.read_text()) for p in Path(root, 'gpu').glob('*.timeout.json')]
+        self.assertEqual((report['failure_kind'], report['timeout_cause']), ('gpu_timeout', 'gpu'))
+        self.assertEqual(harness.client.execute.call_count, 1)
+        self.assertEqual(record['timeout_evidence']['source'], 'remote_executor')
+
+
 class MarkerFormatTests(unittest.TestCase):
     def test_launcher_lines_parse(self):
         launcher = load_launcher()

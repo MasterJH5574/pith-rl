@@ -209,6 +209,28 @@ def timeout_evidence(*sources):
     return None
 
 
+# remote_executor's own evidence for a measure that ran past its budget (remote_executor.
+# _with_evidence): JSON after this tag in the TimeoutExpired text kcoral reports.
+EVIDENCE_TAG = '[tirx-timeout-evidence]'
+
+
+def executor_evidence(error):
+    """The evidence remote_executor attached to a measure timeout (a kcoral error dict, object or
+    text), or None. A tag whose JSON does not decode (e.g. a truncated message) returns the raw
+    text, which evidence_verdict treats as malformed."""
+    message = error.get('message') if isinstance(error, dict) else getattr(error, 'message', None)
+    text = str(message if message is not None else error or '')
+    at = text.find(EVIDENCE_TAG)
+    if at < 0:
+        return None
+    rest = text[at + len(EVIDENCE_TAG):].lstrip()
+    try:
+        found, _ = json.JSONDecoder().raw_decode(rest)
+    except ValueError:
+        return rest[:200]
+    return found
+
+
 def _avg10(host, resource, kind='full'):
     """avg10 of /proc/pressure/<resource>'s some or full line, from kcoral's host block:
     {resource: {kind: {'avg10': x}}}, {resource: {kind: x}} or {resource: {kind + '_avg10': x}}."""
@@ -889,7 +911,7 @@ class KcoralEvaluator:
                 return self._timed_out(client, 'measure', source, stem, large_compile, health, timing,
                                        request_id=result.request_id,
                                        lease_held_ms=getattr(result, 'lease_held_ms', None), detail=str(result.error),
-                                       evidence=timeout_evidence(result, result.error))
+                                       evidence=self._measure_evidence(result))
         if result.status!='COMPLETED':
             condition = no_verdict_condition(result.error)
             if condition is None:
@@ -948,6 +970,13 @@ class KcoralEvaluator:
                 f"({drift['relative']:+.1%}; limit {drift['limit']:.0%}); request {result.request_id}"))
         stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
         return report
+
+    @staticmethod
+    def _measure_evidence(result):
+        """A measure timeout's evidence: remote_executor's, collected before its kill, else any
+        timeout_evidence kcoral attached."""
+        found = executor_evidence(result.error)
+        return found if found is not None else timeout_evidence(result, result.error)
 
     def _timed_out(self, client, kind, source, stem, large_compile, health, timing, *, request_id, lease_held_ms,
                    detail, evidence=None):
