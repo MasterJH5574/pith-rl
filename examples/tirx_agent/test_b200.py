@@ -1294,9 +1294,9 @@ mode, action, digests = sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
 class Box:
     closed = 0
     def close(self): Box.closed += 1
-def launch(files, program, *, gpu, large_compile, artifacts=None):
+def launch(files, program, *, gpu, large_compile, artifacts=None, progress=None):
     assert gpu and os.path.isdir(artifacts)
-    launch.program, launch.artifacts = program, artifacts
+    launch.program, launch.artifacts, launch.progress = program, artifacts, progress
     if program == ('/opt/trusted/b200_worker.py', 'measure'):  # the single-run fallback
         return Box(), [sys.executable, '-c', 'print(\'{"single": true}\')'], {}, ['t']
     assert program[0] == '/opt/trusted/measure_launcher.py'
@@ -1326,6 +1326,8 @@ if runner == 0:
         report['error'] = type(error).__name__ + ': ' + str(error)[:300]
     flag = ctypes.c_int(-1)
     ctypes.CDLL(None).prctl(37, ctypes.byref(flag), 0, 0, 0)
+    report.update(program=list(getattr(launch, 'program', ())),
+                  progress=str(launch.progress) if getattr(launch, 'progress', None) else None)
     report.update(runner_children=sorted(executor._children()), subreaper_after=flag.value,
                   boxes_closed=Box.closed, staged_left=os.path.exists(getattr(launch, 'artifacts', '')))
     os.write(done_w, json.dumps(report).encode()); os.close(done_w)
@@ -1374,6 +1376,11 @@ class SplitMeasureTests(unittest.TestCase):
   self.assertLessEqual(marks['measure'][0],marks['go']);self.assertLessEqual(marks['go'],marks['measure'][1])
   self.assertEqual(marks['launcher'],{'import_seconds':0.1})
   self.assertEqual(set(envelope['worker_cpu_seconds']),{'user','system'})
+
+ def test_launcher_gets_the_budget_and_a_progress_file_from_the_request_workspace(self):
+  report=self.run_split('ok')
+  self.assertEqual(report['program'][1:],['b200_worker.py','7200','1','/opt/progress/phases.log'])
+  self.assertTrue(report['progress'].endswith('/tirx-progress'))
 
  def test_exit_before_ready_is_the_measure_result(self):
   # A CPU-limit kill during startup reaches the evaluator as it did from a single run.

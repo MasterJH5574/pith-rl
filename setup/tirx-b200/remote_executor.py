@@ -44,6 +44,14 @@ ISOLATION = 'fresh bubblewrap: unshared PID/network/user/mount; readonly runtime
 # runs, so this is far above any seen; a launcher gone before go falls back to a single run.
 READY_TIMEOUT = 120
 GO_TIMEOUT = 7200
+# Split measure: the launcher's phase lines (measure_launcher.Progress), for timeout attribution
+# only. The directory is made in the request workspace and bound writable into the sandbox, so
+# the file outlives a killed sandbox and kcoral can return its tail with a timeout (the request's
+# optional progress_file, PROGRESS_FILE here; kcoral_evaluator.PROGRESS_FILE matches it).
+PROGRESS_DIR = 'tirx-progress'
+PROGRESS_NAME = 'phases.log'
+PROGRESS_FILE = PROGRESS_DIR + '/' + PROGRESS_NAME
+SANDBOX_PROGRESS = '/opt/progress'
 
 
 def _check(files, entry):
@@ -157,11 +165,12 @@ def _run_reaped(cmd, env, timeout):
                            'system':round(after.ru_stime-before.ru_stime, 3)}
 
 
-def _sandbox_launch(files, program, *, gpu, large_compile, artifacts=None):
+def _sandbox_launch(files, program, *, gpu, large_compile, artifacts=None, progress=None):
     """A fresh sandbox holding ``files``, and the command that runs ``program`` in it.
 
-    The program runs as uid 65534 under prlimit, with the GPU when ``gpu``. Returns
-    (sandbox, command, environment, trusted_paths); the caller closes the sandbox.
+    The program runs as uid 65534 under prlimit, with the GPU when ``gpu``. ``progress``, a
+    directory, is bound writable at SANDBOX_PROGRESS. Returns (sandbox, command, environment,
+    trusted_paths); the caller closes the sandbox.
     """
     import os
     import sys
@@ -182,6 +191,8 @@ def _sandbox_launch(files, program, *, gpu, large_compile, artifacts=None):
         mounts = ['--ro-bind', str(trusted), '/opt/trusted']
         if artifacts is not None:
             mounts += ['--ro-bind', str(artifacts), '/opt/artifacts']
+        if progress is not None:
+            mounts += ['--bind', str(progress), SANDBOX_PROGRESS]
         cmd[end:end] = mounts
         # Inherit only CUDA selection and required loader paths, never credentials.
         env = {k:os.environ[k] for k in ('PATH','LD_LIBRARY_PATH','CUDA_VISIBLE_DEVICES') if k in os.environ}
@@ -298,6 +309,23 @@ def _stage_artifacts(entry, manifest):
 def _budget(large_compile):
     """Wall seconds a measure may run, matching its prlimit CPU budget."""
     return 875 if large_compile else 120
+
+
+def _progress_dir():
+    """A fresh PROGRESS_DIR in the request workspace, writable by the sandbox user; None if it
+    cannot be made (the measure then runs without phase lines)."""
+    import os
+    import pathlib
+    try:
+        directory = pathlib.Path(PROGRESS_DIR).resolve()
+        directory.mkdir(exist_ok=True)
+        os.chmod(directory, 0o777)
+        log = directory / PROGRESS_NAME
+        log.write_text('')
+        os.chmod(log, 0o666)
+        return directory
+    except OSError:
+        return None
 
 
 def _measure_envelope(files, digests, result, device_uuid, marks):
@@ -447,9 +475,12 @@ def prepare_measure(files, entry, manifest):
     prepared = _PreparedMeasure(files, entry, digests)
     prepared.artifacts, prepared.large_compile = artifacts, large_compile
     try:
+        progress = _progress_dir()
+        program = ('/opt/trusted/' + LAUNCHER, entry, str(GO_TIMEOUT))
+        if progress is not None:
+            program += (str(_budget(large_compile)), SANDBOX_PROGRESS + '/' + PROGRESS_NAME)
         prepared.box, cmd, env, prepared.trusted_paths = _sandbox_launch(
-            files, ('/opt/trusted/' + LAUNCHER, entry, str(GO_TIMEOUT)), gpu=True,
-            large_compile=large_compile, artifacts=artifacts)
+            files, program, gpu=True, large_compile=large_compile, artifacts=artifacts, progress=progress)
         prepared.cpu_before = resource.getrusage(resource.RUSAGE_CHILDREN)
         prepared.tree = _ReapedSandboxTree().__enter__()
         launched = _time.monotonic()
