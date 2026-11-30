@@ -233,7 +233,9 @@ UNGRADED = {
     'gpu_execution_unconfirmed': 'The GPU run raised an error that a second run did not reproduce.',
     'gpu_evaluator_error': "The GPU evaluator's own code raised an error while running the kernel.",
 }
-# A hang in the kernel and a stall of the service look the same, so this message names both.
+# A hang in the kernel and a stall of the service can look the same, so this message names both.
+# A timeout attributed to the judge never reaches it: kcoral_evaluator retries it, or the sample is
+# dropped as an infrastructure failure (KcoralEvaluator._timed_out).
 GPU_TIMEOUT = ('The GPU run did not finish within its time limit, so no verdict was reached. The cause may be '
                'the kernel or the evaluation service. The kernel was not graded.')
 # The CPU checks load the candidate as /workspace/kernel.py, the GPU build as kernel.py.
@@ -583,9 +585,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     sees (limit_lines). Candidates and command logs keep the full records.
     submit ends the episode without evaluating: with evaluate_final_candidate, the finalizer
     evaluates bytes saved since the last evaluation once, then grades the best candidate.
-    deadline (a time.monotonic() value) ends the episode as the turn limit does, termination
-    'wall_clock': checked before each turn, so the turn in flight (bounded by the sandbox command
-    timeout and the evaluator) completes, and the final evaluation grades the best candidate.
+    deadline (a time.monotonic() value, or a function returning the current one) ends the episode
+    as the turn limit does, termination 'wall_clock': checked before each turn, so the turn in
+    flight (bounded by the sandbox command timeout and the evaluator) completes, and the final
+    evaluation grades the best candidate. generate passes a function so that time spent on
+    retried evaluation attempts moves the deadline back (generate.evaluate_with_retries).
     edit_tool accepts and runs edit_file calls (edit_tool.py) with the default parser; the caller
     also lists edit_tool.EDIT_TOOL in tools and adds its instructions.
     drop_cut_turns (requires compaction) removes a turn cut at max_turn_tokens from the live
@@ -707,7 +711,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     generated_before = sum(sample.loss_mask) + (compaction.prior_generated if compaction else 0)
 
     def expired():
-        return deadline is not None and time.monotonic() >= deadline
+        if deadline is None:
+            return False
+        return time.monotonic() >= (deadline() if callable(deadline) else deadline)
 
     def generated_count():
         return sum(sample.loss_mask) + (compaction.prior_generated if compaction else 0)

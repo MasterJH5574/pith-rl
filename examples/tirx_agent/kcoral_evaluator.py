@@ -51,14 +51,88 @@ def judge_timed_out(error):
 
 
 class EvaluationInfrastructureError(RuntimeError):
-    pass
+    """The judge or our evaluation stack failed; no verdict about the kernel exists. Its text is
+    the condition (one of RETRYABLE_JUDGE_ERRORS when a resubmission is safe); `detail`, when
+    given, is what kcoral returned, for the logs only."""
+    def __init__(self, message, detail=None):
+        super().__init__(message)
+        self.detail = detail
 
 
 JUDGE_BUSY = 'kcoral is busy; retry when idle'
 JUDGE_DISCONNECTED = 'kcoral connection lost before a response; retry'
-# Conditions where the judge returned no result, so resubmitting the identical request is
-# safe: no verdict or timing was observed, so a retry cannot pick a better outcome.
-RETRYABLE_JUDGE_ERRORS = frozenset({JUDGE_BUSY, JUDGE_DISCONNECTED})
+# HTTP 504 or 499: the request ran past kcoral's limit (or the proxy gave up) before any result.
+JUDGE_EXECUTION_TIMEOUT = 'kcoral execution timed out before a verdict; retry'
+# HTTP 502: the proxy in front of kcoral had no answer from it (e.g. a restart).
+JUDGE_UNAVAILABLE = 'kcoral unavailable behind its proxy; retry'
+# The service's own cleanup check failed after the program: a stalled (D state) process of the
+# host, not the candidate, which runs and is reaped inside its own sandbox.
+JUDGE_LEFTOVER = 'kcoral program left background processes running; retry'
+# The GPU lease could not be taken or was lost (another tenant held it).
+JUDGE_LEASE = 'kcoral GPU lease unavailable; retry'
+# A measurement timeout that the evidence cannot attribute to the kernel or to the judge: one
+# more identical request decides (timeout_attribution, KcoralEvaluator._timed_out).
+JUDGE_TIMEOUT_UNCONFIRMED = 'kcoral measurement timed out; retry once to attribute it'
+# A measurement timeout attributed to the judge: kcoral was stalled, not the kernel.
+JUDGE_STALLED = 'kcoral stalled during the measurement; retry'
+# Conditions where the judge returned no verdict about the kernel, so resubmitting the identical
+# request is safe: no verdict or trusted timing was observed, so a retry cannot pick a better
+# outcome. generate.evaluate_with_retries resubmits them with backoff; once its attempts are
+# spent the error stands and the sample is dropped as an infrastructure failure.
+RETRYABLE_JUDGE_ERRORS = frozenset({JUDGE_BUSY, JUDGE_DISCONNECTED, JUDGE_EXECUTION_TIMEOUT, JUDGE_UNAVAILABLE,
+                                    JUDGE_LEFTOVER, JUDGE_LEASE, JUDGE_TIMEOUT_UNCONFIRMED, JUDGE_STALLED})
+# HTTP statuses with no verdict. 503 (no worker slot) is JUDGE_BUSY, with its own record.
+NO_VERDICT_STATUSES = {499: JUDGE_EXECUTION_TIMEOUT, 502: JUDGE_UNAVAILABLE, 504: JUDGE_EXECUTION_TIMEOUT}
+LEFTOVER_PATTERN = re.compile(r'background process', re.IGNORECASE)
+LEASE_PATTERN = re.compile(r'\blease\b.*\b(busy|unavailable|held|timed out|timeout|expired|lost)\b'
+                           r'|\b(busy|unavailable|timed out|timeout|expired|lost)\b.*\blease\b', re.IGNORECASE)
+
+
+def no_verdict_condition(message, status_code=None):
+    """The RETRYABLE_JUDGE_ERRORS condition of a kcoral failure (an HTTP error or a failed program's
+    error), or None when it is not a known no-verdict condition."""
+    if status_code in NO_VERDICT_STATUSES:
+        return NO_VERDICT_STATUSES[status_code]
+    text = str(message or '')
+    if LEFTOVER_PATTERN.search(text):
+        return JUDGE_LEFTOVER
+    if LEASE_PATTERN.search(text):
+        return JUDGE_LEASE
+    return None
+
+
+# The worker's wall budget for one measure from 'go' (remote_executor._budget), and kcoral's limit
+# for our whole request (KcoralEvaluator._measure), without and with a large compile.
+MEASURE_BUDGET_SECONDS = {False: 120, True: 875}
+REQUEST_SECONDS = {False: 600, True: 895}
+# Room in a request's limit beyond the measure budget that makes a request timeout the judge's:
+# the prepare step (remote_executor.READY_TIMEOUT) and the uploads fit well inside it.
+REQUEST_MARGIN_SECONDS = 300
+
+
+def timeout_attribution(kind, *, large_compile, lease_held_ms=None):
+    """'judge' when a timeout cannot be the kernel's own run, else 'unknown'.
+
+    kind 'request' is kcoral's HTTP 504/499: the whole request ran past its limit. kind 'measure'
+    is the worker's TimeoutExpired: the sandboxed measure ran past its budget. The worker stops a
+    kernel that never finishes once its budget from 'go' is spent (the lease wait is not counted)
+    and reports TimeoutExpired, so a request that times out with room for that budget and the
+    prepare step to spare (600 s against 120 s) lost its time to the judge: the slot queue, the
+    lease wait or a stalled host. With little room (a large compile: 895 s against 875 s), and for
+    the worker's own timeout, the kernel can only be the cause if the request held the GPU lease
+    for at least the budget; a shorter lease_held_ms, when kcoral reports one, rules it out."""
+    budget = MEASURE_BUDGET_SECONDS[bool(large_compile)]
+    if kind == 'request' and REQUEST_SECONDS[bool(large_compile)] - budget >= REQUEST_MARGIN_SECONDS:
+        return 'judge'
+    if isinstance(lease_held_ms, (int, float)) and lease_held_ms < budget * 1000:
+        return 'judge'
+    return 'unknown'
+
+
+# How generate.evaluate_with_retries' current evaluation has gone so far: the number of its earlier
+# attempts that ended in JUDGE_TIMEOUT_UNCONFIRMED. None outside that loop (a script calling the
+# evaluator directly), where a measurement timeout is the candidate's outcome as before.
+UNCONFIRMED_TIMEOUTS = contextvars.ContextVar('kcoral_unconfirmed_timeouts', default=None)
 
 
 # An exception while the worker runs the candidate (failure_kind 'execution') is classified by its
@@ -134,19 +208,40 @@ def record_busy(path, error, timing):
         pass  # a full quota must not replace the busy condition with a crash
 
 
+def record_no_verdict(path, error, condition, timing):
+    """Best-effort evidence for another HTTP error with no verdict (NO_VERDICT_STATUSES or a
+    no_verdict_condition message), with any lease timing kcoral attached."""
+    try:
+        path.write_text(json.dumps({'status_code': getattr(error, 'status_code', None), 'failed_at': time.time(),
+            'condition': condition, 'request_id': getattr(error, 'request_id', None),
+            'kind': getattr(error, 'kind', None), 'message': getattr(error, 'message', str(error)),
+            'lease_ms': {'wait': getattr(error, 'lease_wait_ms', None), 'held': getattr(error, 'lease_held_ms', None)},
+            'client_timing': timing}, indent=2))
+    except OSError:
+        pass  # evidence is best-effort; the retry condition must survive a full quota
+
+
 def execute_or_busy(client, program, timeout_seconds, busy_path=None, timing=None):
     """client.execute, with a 503 (no worker slot freed within the server's
     worker_wait_timeout; nothing ran, so resubmitting is safe) reported as the busy
-    condition generate() retries until its deadline. With busy_path, a 503 leaves a
-    .busy.json record first."""
+    condition generate.evaluate_with_retries retries. Other HTTP errors that carry no verdict
+    (no_verdict_condition: 504/499 execution timed out, 502, leftover background processes, an
+    unavailable lease) raise their own retryable condition, with kcoral's text as the detail.
+    With busy_path, a 503 leaves a .busy.json record first, the others a .noverdict.json."""
     try:
         return client.execute(program, timeout_seconds=timeout_seconds, output_limit_bytes=2000000)
     except KCoralError as error:
-        if getattr(error, 'status_code', None) == 503:
+        status = getattr(error, 'status_code', None)
+        if status == 503:
             if busy_path is not None:
                 record_busy(busy_path, error, timing)
-            raise EvaluationInfrastructureError(JUDGE_BUSY) from error
-        raise
+            raise EvaluationInfrastructureError(JUDGE_BUSY, detail=str(error)) from error
+        condition = no_verdict_condition(getattr(error, 'message', str(error)), status)
+        if condition is None:
+            raise
+        if busy_path is not None:
+            record_no_verdict(busy_path.with_suffix('').with_suffix('.noverdict.json'), error, condition, timing)
+        raise EvaluationInfrastructureError(condition, detail=str(error)) from error
     except TransportError as error:
         # The connection dropped before any response (e.g. the server or the SSH tunnel reset
         # it). No result reached us, so this is the same no-outcome condition as a 503.
@@ -157,7 +252,7 @@ def execute_or_busy(client, program, timeout_seconds, busy_path=None, timing=Non
                                             'client_timing': timing}, indent=2))
             except OSError:
                 pass  # evidence is best-effort; the retry condition must survive a full quota
-        raise EvaluationInfrastructureError(JUDGE_DISCONNECTED) from error
+        raise EvaluationInfrastructureError(JUDGE_DISCONNECTED, detail=str(error)) from error
 
 
 def _try_slot(directory):
@@ -281,6 +376,15 @@ def judge_wait_seconds():
     if value <= 0:
         raise ValueError('PITH_TIRX_JUDGE_WAIT_SECONDS must be positive')
     return value
+
+
+def judge_healthy(client):
+    """Whether the judge answers its health check now with the expected target and runtime."""
+    try:
+        health = check_judge(client)
+    except (EvaluationInfrastructureError, KCoralError, TransportError, OSError):
+        return False
+    return health.get('status', 'ok') == 'ok'
 
 
 def check_judge(client):
@@ -482,26 +586,30 @@ class KcoralEvaluator:
             try:
                 health = check_judge(client)
             except TransportError as error:  # e.g. the server is restarting
-                raise EvaluationInfrastructureError(JUDGE_DISCONNECTED) from error
+                raise EvaluationInfrastructureError(JUDGE_DISCONNECTED, detail=str(error)) from error
             timing['health_checked'] = time.time()
-            result=execute_or_busy(client,p,timeout_seconds=895 if large_compile else 600,
-                                   busy_path=stem.with_suffix('.busy.json'),timing=timing)
+            try:
+                result=execute_or_busy(client,p,timeout_seconds=REQUEST_SECONDS[bool(large_compile)],
+                                       busy_path=stem.with_suffix('.busy.json'),timing=timing)
+            except EvaluationInfrastructureError as error:
+                if str(error) != JUDGE_EXECUTION_TIMEOUT:
+                    raise
+                timing['execute_returned'] = time.time()
+                cause = error.__cause__
+                return self._timed_out(client, 'request', source, stem, large_compile, health, timing,
+                                       request_id=getattr(cause, 'request_id', None),
+                                       lease_held_ms=getattr(cause, 'lease_held_ms', None), detail=error.detail)
             timing['execute_returned'] = time.time()
-        stem.with_suffix('.service.json').write_text(json.dumps({'health':health,'result':asdict(result),'client_timing':timing},indent=2))
+            stem.with_suffix('.service.json').write_text(json.dumps({'health':health,'result':asdict(result),'client_timing':timing},indent=2))
+            if result.status!='COMPLETED' and judge_timed_out(result.error):
+                return self._timed_out(client, 'measure', source, stem, large_compile, health, timing,
+                                       request_id=result.request_id,
+                                       lease_held_ms=getattr(result, 'lease_held_ms', None), detail=str(result.error))
         if result.status!='COMPLETED':
-            if not judge_timed_out(result.error):
+            condition = no_verdict_condition(result.error)
+            if condition is None:
                 raise EvaluationInfrastructureError(str(result.error))
-            # No retry: a kernel that hangs would hold a shared judge slot for the whole limit again.
-            # Ungraded (performance_reward.failure_credit): no numerical verdict was reached.
-            report = {'correct': False, 'eligible': False, 'numerically_correct': None,
-                      'failure_kind': 'gpu_timeout', 'stage': 'gpu_execution',
-                      'sha256': hashlib.sha256(source.encode()).hexdigest(), 'task_id': self.task_id,
-                      'reference_sha256': self.hashes[self.reference_name],
-                      'service_request_id': result.request_id, 'service_instance_id': health['instance_id'],
-                      'error': 'The GPU evaluation did not finish within its time limit; no numerical verdict '
-                               'was reached.'}
-            stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
-            return report
+            raise EvaluationInfrastructureError(condition, detail=str(result.error))
         envelope=result.results['evaluation']
         stem.with_suffix('.stdout').write_text(envelope['stdout'])
         stem.with_suffix('.stderr').write_text(envelope['stderr'])
@@ -545,6 +653,58 @@ class KcoralEvaluator:
             if name not in {'reference_cuda','candidate_cuda','reference_ptx','candidate_ptx'}:
                 raise EvaluationInfrastructureError('Unexpected code label')
             stem.with_name(stem.name+'-'+name).with_suffix('.txt').write_text(code)
+        stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
+        return report
+
+    def _timed_out(self, client, kind, source, stem, large_compile, health, timing, *, request_id, lease_held_ms,
+                   detail):
+        """A request (HTTP 504/499) or measurement (TimeoutExpired) that timed out, with the slot and
+        the client still held. Never reported as the kernel's outcome when the judge stalled:
+
+        - attributed to the judge (timeout_attribution): JUDGE_STALLED, retried, never shown;
+        - unattributed, first time in this evaluation: JUDGE_TIMEOUT_UNCONFIRMED, retried once;
+        - unattributed again: the kernel's outcome (gpu_timeout, whose message is unchanged) only
+          if the judge passes a health check now; otherwise JUDGE_STALLED.
+
+        Outside generate.evaluate_with_retries (UNCONFIRMED_TIMEOUTS unset) nothing can retry, so a
+        measurement timeout is the kernel's outcome as before and a request timeout stays an
+        infrastructure error."""
+        unconfirmed = UNCONFIRMED_TIMEOUTS.get()
+        attribution = timeout_attribution(kind, large_compile=large_compile, lease_held_ms=lease_held_ms)
+        record = {'timeout': kind, 'attribution': attribution, 'request_id': request_id,
+                  'lease_held_ms': lease_held_ms, 'detail': detail, 'unconfirmed_before': unconfirmed,
+                  'client_timing': timing}
+
+        def keep(outcome, **extra):
+            try:
+                stem.with_suffix('.timeout.json').write_text(json.dumps({**record, 'outcome': outcome, **extra},
+                                                                        indent=2, default=str))
+            except OSError:
+                pass  # evidence is best-effort
+
+        if attribution == 'judge':
+            keep(JUDGE_STALLED)
+            raise EvaluationInfrastructureError(JUDGE_STALLED, detail=f'{kind} timeout: {detail}')
+        if unconfirmed is None:
+            if kind == 'request':
+                keep(JUDGE_EXECUTION_TIMEOUT)
+                raise EvaluationInfrastructureError(JUDGE_EXECUTION_TIMEOUT, detail=detail)
+        elif unconfirmed == 0:
+            keep(JUDGE_TIMEOUT_UNCONFIRMED)
+            raise EvaluationInfrastructureError(JUDGE_TIMEOUT_UNCONFIRMED, detail=f'{kind} timeout: {detail}')
+        elif not judge_healthy(client):
+            keep(JUDGE_STALLED, health='failed')
+            raise EvaluationInfrastructureError(JUDGE_STALLED, detail=f'{kind} timeout again and the judge '
+                                                f'failed its health check: {detail}')
+        keep('gpu_timeout')
+        # Ungraded (performance_reward.failure_credit): no numerical verdict was reached.
+        report = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                  'failure_kind': 'gpu_timeout', 'stage': 'gpu_execution',
+                  'sha256': hashlib.sha256(source.encode()).hexdigest(), 'task_id': self.task_id,
+                  'reference_sha256': self.hashes[self.reference_name],
+                  'service_request_id': request_id, 'service_instance_id': health['instance_id'],
+                  'error': 'The GPU evaluation did not finish within its time limit; no numerical verdict '
+                           'was reached.'}
         stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
         return report
 

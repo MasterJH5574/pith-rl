@@ -17,6 +17,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import random
 import time
 
 from .compaction import REATTACH_MODES, REATTACH_TOKENS, Checkpoint, prompt_version
@@ -107,6 +108,91 @@ def sandbox_failure_cause(evidence):
             'sandbox': evidence}
 
 
+# Resubmissions of an evaluation the judge gave no verdict on (kcoral_evaluator.RETRYABLE_JUDGE_ERRORS):
+# PITH_TIRX_JUDGE_ATTEMPTS attempts in all (default 4), each new one starting within the
+# judge_wait_seconds() window (default 900 s) of the first, after an exponential backoff with jitter.
+JUDGE_ATTEMPTS = 4
+JUDGE_BACKOFF_SECONDS = 15
+JUDGE_BACKOFF_CAP_SECONDS = 240
+
+
+def judge_attempts():
+    """Attempts per evaluation for no-verdict judge errors; PITH_TIRX_JUDGE_ATTEMPTS overrides 4."""
+    value = int(os.environ.get('PITH_TIRX_JUDGE_ATTEMPTS', str(JUDGE_ATTEMPTS)))
+    if value < 1:
+        raise ValueError('PITH_TIRX_JUDGE_ATTEMPTS must be at least 1')
+    return value
+
+
+def judge_backoff(retry, rng=random.random):
+    """Seconds before retry number `retry` (1, 2, ...): the exponential step, capped, half of it
+    fixed and half random, so concurrent episodes that failed together do not resubmit together."""
+    step = min(JUDGE_BACKOFF_CAP_SECONDS, JUDGE_BACKOFF_SECONDS * 2 ** (retry - 1))
+    return step / 2 + step / 2 * rng()
+
+
+async def evaluate_with_retries(checked, source, metadata, *, name, tracker=None, on_retried=None,
+                                sleep=asyncio.sleep, clock=time.monotonic, rng=random.random):
+    """checked(source, metadata), resubmitted while the judge gives no verdict.
+
+    Everything here happens before any result returns to the model: it sees one evaluate call
+    and one tool_result, whatever the retries. A retryable judge error (RETRYABLE_JUDGE_ERRORS) is
+    resubmitted up to judge_attempts() attempts in all, after judge_backoff(); no kcoral slot is
+    held while waiting (KcoralEvaluator takes one per request). Once the attempts or the window are
+    spent the last error is raised as before: an infrastructure error that drops the sample. A
+    failed evaluation sandbox (CPU gate, judge build) is retried SANDBOX_RETRIES times in a fresh
+    one. UNCONFIRMED_TIMEOUTS tells the evaluator how many unattributed measurement timeouts came
+    before (KcoralEvaluator._timed_out). on_retried(seconds) receives, once a report is returned,
+    the time from the first attempt to the start of the last: what the episode's clock excludes."""
+    from .kcoral_evaluator import (BUSY_RETRIES, JUDGE_TIMEOUT_UNCONFIRMED, RETRYABLE_JUDGE_ERRORS,
+                                   UNCONFIRMED_TIMEOUTS, EvaluationInfrastructureError, judge_wait_seconds)
+    started = clock()
+    deadline = started + judge_wait_seconds()
+    attempts = judge_attempts()
+    retries = sandbox_failures = unconfirmed = 0
+    while True:
+        # Each attempt's .service.json/.busy.json records how many retries preceded it.
+        tokens = BUSY_RETRIES.set(retries), UNCONFIRMED_TIMEOUTS.set(unconfirmed)
+        if tracker is not None:
+            tracker.call = 'evaluate'
+        attempt_started = clock()
+        try:
+            report = await checked(source, metadata)
+        except SandboxInfrastructureError as error:
+            # The CPU gate and judge build run in fresh sandboxes of their own: a retry is a
+            # fresh sandbox on the same bytes.
+            if sandbox_failures >= SANDBOX_RETRIES or candidate_driven(error):
+                raise
+            sandbox_failures += 1
+            print(f'{name}: evaluation sandbox failed: {error}; retry {sandbox_failures} '
+                  f'of {SANDBOX_RETRIES} in a fresh sandbox', flush=True)
+        except EvaluationInfrastructureError as error:
+            if str(error) not in RETRYABLE_JUDGE_ERRORS:
+                raise
+            detail = f' ({error.detail})' if getattr(error, 'detail', None) else ''
+            delay = judge_backoff(retries + 1, rng)
+            if retries + 1 >= attempts or clock() + delay >= deadline:
+                print(f'{name}: kcoral gave no verdict in {retries + 1} attempts over '
+                      f'{clock() - started:.0f}s; dropping the sample as an infrastructure failure: '
+                      f'{error}{detail}', flush=True)
+                raise
+            retries += 1
+            unconfirmed += str(error) == JUDGE_TIMEOUT_UNCONFIRMED
+            print(f'{name}: kcoral gave no verdict: {error}{detail}; attempt {retries + 1} of {attempts} '
+                  f'in {delay:.0f}s ({clock() - started:.0f}s after the first)', flush=True)
+            await sleep(delay)
+        else:
+            if retries or sandbox_failures:
+                print(f'{name}: evaluation completed after {retries} judge and {sandbox_failures} sandbox '
+                      f'retries, {clock() - started:.1f}s', flush=True)
+                if on_retried is not None:
+                    on_retried(attempt_started - started)
+            return report
+        finally:
+            BUSY_RETRIES.reset(tokens[0])
+            UNCONFIRMED_TIMEOUTS.reset(tokens[1])
+
+
 async def snapshot_workspace(env, directory, metadata):
     """Keep the workspace behind the verified first-correct kernel (workspace-first.tar), evidence
     only: nothing grades or resumes from it. A workspace the model filled past the snapshot's
@@ -159,7 +245,6 @@ async def generate(args, sample, sampling_params, evaluation=False):
     from .explore_b200 import assistant_turn_end, observation_formatter
     from .inference import TOOLS
     from . import edit_tool as edit
-    from .kcoral_evaluator import BUSY_RETRIES, RETRYABLE_JUDGE_ERRORS, EvaluationInfrastructureError, judge_wait_seconds
     from .async_steps import allows_policy_crossing
 
     if any(getattr(args, flag, False) for flag in
@@ -169,7 +254,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
     started = time.monotonic()
     config = json.loads(Path(os.environ['TIRX_RL_CONFIG']).read_text())
     # Past episode_seconds of wall time from here, the episode ends before its next turn as the turn
-    # limit ends it ('wall_clock'): the final evaluation grades it; it is never excluded.
+    # limit ends it ('wall_clock'): the final evaluation grades it; it is never excluded. Time spent
+    # on retried evaluation attempts does not count (retried_seconds below).
     deadline = started + config['episode_seconds']
     config['judge_url'] = os.environ.get('TIRX_KCORAL_URL', config['judge_url'])
     runtime = json.loads(Path(os.environ.get('TIRX_TASK_RUNTIME', BASE / 'runtime.json')).read_text())
@@ -251,42 +337,17 @@ async def generate(args, sample, sampling_params, evaluation=False):
 
     tracker = SandboxTracker()
 
+    # Seconds this episode spent on evaluation attempts that were retried (a judge that gave no
+    # verdict, an evaluation sandbox that failed) and their backoff. They are added to the wall-clock
+    # deadline, so a stalled judge never shortens the episode the model sees.
+    retried_seconds = [0.0]
+
+    def exclude(seconds):
+        retried_seconds[0] += seconds
+
     async def evaluate(source, metadata):
-        started = time.monotonic()
-        deadline = started + judge_wait_seconds()
-        retries = 0
-        sandbox_failures = 0
-        while True:
-            # Each attempt's .service.json/.busy.json records how many busy retries preceded it.
-            token = BUSY_RETRIES.set(retries)
-            tracker.call = 'evaluate'
-            try:
-                report = await checked(source, metadata)
-            except SandboxInfrastructureError as error:
-                # The CPU gate and judge build run in fresh sandboxes of their own: a retry is a
-                # fresh sandbox on the same bytes.
-                if sandbox_failures >= SANDBOX_RETRIES or candidate_driven(error):
-                    raise
-                sandbox_failures += 1
-                print(f'{directory.name}: evaluation sandbox failed: {error}; retry {sandbox_failures} '
-                      f'of {SANDBOX_RETRIES} in a fresh sandbox', flush=True)
-            except EvaluationInfrastructureError as error:
-                if str(error) not in RETRYABLE_JUDGE_ERRORS or time.monotonic() >= deadline:
-                    if retries:
-                        print(f'{directory.name}: evaluation failed after {retries} kcoral busy retries, '
-                              f'{time.monotonic() - started:.1f}s: {error}', flush=True)
-                    raise
-                retries += 1
-                print(f'{directory.name}: {error}; retry {retries} after '
-                      f'{time.monotonic() - started:.1f}s', flush=True)
-                await asyncio.sleep(5)
-            else:
-                if retries:
-                    print(f'{directory.name}: kcoral accepted after {retries} busy retries, '
-                          f'{time.monotonic() - started:.1f}s', flush=True)
-                return report
-            finally:
-                BUSY_RETRIES.reset(token)
+        return await evaluate_with_retries(checked, source, metadata, name=directory.name, tracker=tracker,
+                                           on_retried=exclude)
 
     # "compaction_prompt": "v3" selects the v3 summary request and resume message (compaction.py);
     # absent or "v2" keeps v2. With "edit_tool" the v3 request may name edit_file as the next action.
@@ -369,7 +430,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
         instruction_text=instructions, compaction=checkpoint,
         low_context_tokens=config['low_context_tokens'],
         max_turn_tokens=config['turn_generation_tokens'], turn_closer=assistant_turn_end(tokenizer, True),
-        max_output_lines=config['observation_lines'], deadline=deadline,
+        max_output_lines=config['observation_lines'], deadline=lambda: deadline + retried_seconds[0],
         drop_cut_turns=config.get('drop_cut_turns', False),
         cut_turn_note=switches['cut_turn_note'], warning_forecast=switches['warning_forecast'],
         thinking_budget=thinking_budget)
