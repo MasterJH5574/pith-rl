@@ -11,9 +11,9 @@ harness-calibration.json "pending" into "tasks":
 - reference_ms: the median latency of the reference kernel over the nine requests (as for GEMM and
   attention, whose reference_ms is their control's measured time). --reference baseline takes the
   median Torch baseline (baseline_ms) instead; choose one before activating the task.
-- baseline_ms: the median baseline time; rollouts refuse a judge whose baseline drifts more than 10%
-  from it (performance_reward.expected_baseline_ms). Calibration itself is refused when the judge's
-  baseline drifts more than 3% from a pinned one or across the nine requests.
+- Where the baseline is the trusted reference kernel, calibration is refused when the judge's
+  baseline drifts more than 3% from a pinned one or across the nine requests
+  (performance_reward.calibration_spread); a Torch baseline is not checked.
 - worker, worker_sha256, reference_sha256: the shape's judge entry and oracle module, as the judge
   hashed them; timing_backends: the timer's backends, identical in every report.
 Nothing is written into the registry; set the task's status to active by hand afterwards.
@@ -35,7 +35,8 @@ sys.path.insert(0, str(ROOT))
 from examples.tirx_agent.checked_evaluator import CheckedEvaluator  # noqa: E402
 from examples.tirx_agent.environment import sandbox_runtime  # noqa: E402
 from examples.tirx_agent.kcoral_evaluator import default_image  # noqa: E402
-from examples.tirx_agent.performance_reward import BASELINE_DRIFT_CALIBRATION, HARNESS_CALIBRATION  # noqa: E402
+from examples.tirx_agent.performance_reward import (BASELINE_DRIFT_CALIBRATION, HARNESS_CALIBRATION,  # noqa: E402
+                                                    calibration_spread)
 from examples.tirx_agent.task_registry import get_task, trusted_files  # noqa: E402
 
 REQUESTS = 9
@@ -60,20 +61,12 @@ def check_report(report, task_id, files, worker, reference_name):
     return None
 
 
-def baseline_spread(reports):
-    """The largest relative distance of a request's baseline_ms from their median. Past
-    BASELINE_DRIFT_CALIBRATION the judge's timing moved during the calibration, which is refused."""
-    middle = median(r['baseline_ms'] for r in reports)
-    return max(abs(r['baseline_ms'] / middle - 1) for r in reports)
-
-
 def entry(reports, worker, files, reference_name, reference):
     backends = {json.dumps(r['timing_backends']) for r in reports}
     if len(backends) != 1:
         raise RuntimeError(f'Timing backends differ between requests: {sorted(backends)}')
     field = 'latency_ms' if reference == 'control' else 'baseline_ms'
-    return {'reference_ms': median(r[field] for r in reports), 'baseline_ms': median(r['baseline_ms'] for r in reports),
-            'worker': worker,
+    return {'reference_ms': median(r[field] for r in reports), 'worker': worker,
             'worker_sha256': digest(files[worker]), 'reference_sha256': digest(files[reference_name]),
             'timing_backends': reports[0]['timing_backends']}
 
@@ -119,9 +112,9 @@ async def main():
             result['negative_control'] = bad
             if bad.get('correct') or bad.get('failure_kind') != 'correctness':
                 raise RuntimeError(f"Negative control was not rejected as incorrect: {bad.get('failure_kind')}")
-        spread = baseline_spread(result['reports'])
+        spread = calibration_spread(result['reports'])
         result['baseline_spread_relative'] = spread
-        if spread > BASELINE_DRIFT_CALIBRATION:
+        if spread is not None and spread > BASELINE_DRIFT_CALIBRATION:
             raise RuntimeError(f'The judge baseline varied by {spread:.1%} across the requests '
                                f'(limit {BASELINE_DRIFT_CALIBRATION:.0%}); not calibrating on a drifting judge')
         result['entry'] = entry(result['reports'], worker, files, reference_name, args.reference)

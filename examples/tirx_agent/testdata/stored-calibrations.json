@@ -1,0 +1,117 @@
+{
+ "source": "artifacts/tirx-b200/resume-20261117/harness-timing-2555920.67 (the harness-calibration.json evidence), reports trimmed to the timing fields",
+ "calibrations": {
+  "gemm": [
+   {
+    "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v8",
+    "baseline": "trusted TIRx native_reference.py",
+    "baseline_ms": 0.03984,
+    "latency_ms": 0.007056
+   },
+   {
+    "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v8",
+    "baseline": "trusted TIRx native_reference.py",
+    "baseline_ms": 0.03984,
+    "latency_ms": 0.007072
+   },
+   {
+    "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v8",
+    "baseline": "trusted TIRx native_reference.py",
+    "baseline_ms": 0.03984,
+    "latency_ms": 0.007072
+   },
+   {
+    "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v8",
+    "baseline": "trusted TIRx native_reference.py",
+    "baseline_ms": 0.0398075,
+    "latency_ms": 0.007104
+   },
+   {
+    "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v8",
+    "baseline": "trusted TIRx native_reference.py",
+    "baseline_ms": 0.039856,
+    "latency_ms": 0.007072
+   },
+   {
+    "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v8",
+    "baseline": "trusted TIRx native_reference.py",
+    "baseline_ms": 0.039888,
+    "latency_ms": 0.0071354999999999995
+   },
+   {
+    "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v8",
+    "baseline": "trusted TIRx native_reference.py",
+    "baseline_ms": 0.0398235,
+    "latency_ms": 0.0070880000000000006
+   },
+   {
+    "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v8",
+    "baseline": "trusted TIRx native_reference.py",
+    "baseline_ms": 0.03984,
+    "latency_ms": 0.007056
+   },
+   {
+    "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v8",
+    "baseline": "trusted TIRx native_reference.py",
+    "baseline_ms": 0.0398075,
+    "latency_ms": 0.007072
+   }
+  ],
+  "attention": [
+   {
+    "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5",
+    "baseline": "Torch FP32 masked attention, BF16 output; correctness independently checked on CPU",
+    "baseline_ms": 0.10608000000000001,
+    "latency_ms": 0.028752
+   },
+   {
+    "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5",
+    "baseline": "Torch FP32 masked attention, BF16 output; correctness independently checked on CPU",
+    "baseline_ms": 0.100928,
+    "latency_ms": 0.028608
+   },
+   {
+    "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5",
+    "baseline": "Torch FP32 masked attention, BF16 output; correctness independently checked on CPU",
+    "baseline_ms": 0.102352,
+    "latency_ms": 0.028608
+   },
+   {
+    "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5",
+    "baseline": "Torch FP32 masked attention, BF16 output; correctness independently checked on CPU",
+    "baseline_ms": 0.10124749999999999,
+    "latency_ms": 0.028576
+   },
+   {
+    "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5",
+    "baseline": "Torch FP32 masked attention, BF16 output; correctness independently checked on CPU",
+    "baseline_ms": 0.10872,
+    "latency_ms": 0.028607
+   },
+   {
+    "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5",
+    "baseline": "Torch FP32 masked attention, BF16 output; correctness independently checked on CPU",
+    "baseline_ms": 0.1024635,
+    "latency_ms": 0.028607
+   },
+   {
+    "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5",
+    "baseline": "Torch FP32 masked attention, BF16 output; correctness independently checked on CPU",
+    "baseline_ms": 0.1039995,
+    "latency_ms": 0.028608
+   },
+   {
+    "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5",
+    "baseline": "Torch FP32 masked attention, BF16 output; correctness independently checked on CPU",
+    "baseline_ms": 0.106272,
+    "latency_ms": 0.028607
+   },
+   {
+    "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5",
+    "baseline": "Torch FP32 masked attention, BF16 output; correctness independently checked on CPU",
+    "baseline_ms": 0.10710349999999999,
+    "latency_ms": 0.028607
+   }
+  ]
+ }
+}

@@ -40,25 +40,38 @@ for task, calibration in HARNESS_CALIBRATION['tasks'].items():
     CALIBRATION[task] = (calibration['reference_ms'], calibration['worker'],
                          calibration['worker_sha256'], calibration['reference_sha256'])
 
-# The judge times the trusted baseline in every passing request. When that time moves from its
-# calibration, the judge's timings are not comparable with reference_ms and must not be scored or
-# shown (kcoral_evaluator.JUDGE_BASELINE_DRIFT). Rollouts refuse past 10%; calibration past 3%, the
-# limit validate_lease_split.py holds two timing paths' baselines to.
+# Where the judge times the trusted reference kernel as its baseline in every passing request
+# (GEMM: 'trusted TIRx native_reference.py'), that time is what reference_ms calibrated. When it
+# moves from its calibration, the judge's timings are not comparable with reference_ms and must not
+# be scored or shown (kcoral_evaluator.JUDGE_BASELINE_DRIFT). Rollouts refuse past 10%; calibration
+# past 3%, the limit validate_lease_split.py holds two timing paths' baselines to. A Torch baseline
+# is never guarded: its own jitter (tens of percent on small tasks) says nothing about the judge,
+# and refusing on it would drop correct samples.
 BASELINE_DRIFT_ROLLOUT = 0.10
 BASELINE_DRIFT_CALIBRATION = 0.03
 
 
+def trusted_baseline(report):
+    """Whether this report's timed baseline is the trusted reference kernel, not Torch."""
+    return str(report.get('baseline', '')).startswith('trusted')
+
+
 def expected_baseline_ms(task, report):
-    """The calibrated time of the baseline this report timed, or None when none is pinned: a
-    harness entry's baseline_ms (calibrate_registry_task records it), else reference_ms where the
-    timed baseline is the trusted reference kernel itself (GEMM: 'trusted TIRx ...'), whose
-    calibrated time reference_ms is. A Torch baseline has no pinned time until its entry has one."""
-    harness = HARNESS_CALIBRATION['tasks'].get(task) or {}
-    if isinstance(harness.get('baseline_ms'), (int, float)) and harness['baseline_ms'] > 0:
-        return harness['baseline_ms']
-    if task in CALIBRATION and str(report.get('baseline', '')).startswith('trusted'):
+    """The calibrated time of this report's baseline: reference_ms where the timed baseline is the
+    trusted reference kernel itself; None otherwise (a Torch baseline, an uncalibrated task)."""
+    if task in CALIBRATION and trusted_baseline(report):
         return CALIBRATION[task][0]
     return None
+
+
+def calibration_spread(reports):
+    """The largest relative distance of a calibration request's trusted reference timing
+    (baseline_ms) from their median; None when the baseline is not the trusted reference kernel,
+    whose spread calibration does not check. Past BASELINE_DRIFT_CALIBRATION calibration refuses."""
+    if not reports or not all(trusted_baseline(r) for r in reports):
+        return None
+    middle = median(r['baseline_ms'] for r in reports)
+    return max(abs(r['baseline_ms'] / middle - 1) for r in reports)
 
 
 def baseline_drift(task, report, limit):

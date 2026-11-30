@@ -25,7 +25,8 @@ from .generate import evaluate_with_retries, judge_backoff
 from .kcoral_evaluator import (JUDGE_BASELINE_DRIFT, JUDGE_EXECUTION_TIMEOUT, JUDGE_LEASE, JUDGE_LEFTOVER,
                                JUDGE_STALLED, JUDGE_TIMEOUT_UNCONFIRMED, JUDGE_UNAVAILABLE, KCORAL_MAX_IN_FLIGHT,
                                EvaluationInfrastructureError, _try_slot, no_verdict_condition, timeout_attribution)
-from .performance_reward import BASELINE_DRIFT_CALIBRATION, CALIBRATION, baseline_drift
+from . import performance_reward
+from .performance_reward import BASELINE_DRIFT_CALIBRATION, CALIBRATION, baseline_drift, calibration_spread
 from .test_b200 import DIGESTS, judge_hashes, make_evaluator, ready_build
 from .test_core import Environment, Sample, Tokenizer
 
@@ -288,6 +289,38 @@ class BaselineDriftTests(unittest.TestCase):
                 report = harness.run()
         self.assertTrue(report['correct'])
         self.assertEqual(report['baseline_ms'], expected)
+
+    def test_a_torch_baseline_is_never_pinned(self):
+        # Even an entry that recorded a Torch baseline_ms is not guarded: Torch jitter is not drift.
+        task = next(iter(performance_reward.HARNESS_CALIBRATION['tasks']))
+        entry = {**performance_reward.HARNESS_CALIBRATION['tasks'][task], 'baseline_ms': 1.0}
+        with patch.dict(performance_reward.HARNESS_CALIBRATION['tasks'], {task: entry}):
+            self.assertIsNone(baseline_drift(task, {'correct': True, 'baseline': 'Torch reference',
+                                                    'baseline_ms': 5.0}, 0.1))
+
+    def test_stored_calibrations_pass_the_spread_check(self):
+        stored = json.loads((Path(__file__).with_name('testdata') / 'stored-calibrations.json').read_text())
+        found = dict(stored['calibrations'])
+        # Any calibration result.json present in this checkout too.
+        for path in ROOT.glob('artifacts/**/result.json'):
+            data = json.loads(path.read_text())
+            if isinstance(data, dict) and data.get('triples') and data.get('status') == 'completed':
+                found[str(path)] = data['reports']
+        for name, reports in found.items():
+            with self.subTest(calibration=name):
+                spread = calibration_spread(reports)
+                self.assertTrue(spread is None or spread <= BASELINE_DRIFT_CALIBRATION, spread)
+        # GEMM times the trusted reference kernel (checked); attention a Torch baseline (not).
+        self.assertLess(calibration_spread(stored['calibrations']['gemm']), 0.01)
+        self.assertIsNone(calibration_spread(stored['calibrations']['attention']))
+
+    def test_spread_check_applies_only_to_the_trusted_reference(self):
+        def reports(label, spread):
+            return [{'baseline': label, 'baseline_ms': 1.0 * (1 + spread * k)} for k in (-1, 0, 1)]
+        # Registry Torch-baseline spreads stored with calibrations in use: never refused.
+        for spread in (0.27, 0.64, 0.41, 0.045):
+            self.assertIsNone(calibration_spread(reports('Torch reference', spread)))
+        self.assertAlmostEqual(calibration_spread(reports('trusted TIRx native_reference.py', 0.05)), 0.05)
 
     def test_no_pinned_baseline_is_not_guarded(self):
         task = next(iter(CALIBRATION))
