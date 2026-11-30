@@ -14,6 +14,7 @@ import contextvars
 import errno
 import fcntl
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -76,6 +77,12 @@ JUDGE_LEASE = 'kcoral GPU lease unavailable; retry'
 JUDGE_TIMEOUT_UNCONFIRMED = 'kcoral measurement timed out; retry once to attribute it'
 # A measurement timeout attributed to the judge: kcoral was stalled, not the kernel.
 JUDGE_STALLED = 'kcoral stalled during the measurement; retry'
+# A measurement timeout that came with kcoral's timeout_evidence, which settled neither way
+# (timeout_verdict 'unknown'): one more identical request decides, as for JUDGE_TIMEOUT_UNCONFIRMED.
+JUDGE_TIMEOUT_UNCLEAR = 'kcoral measurement timed out with inconclusive evidence; retry once to attribute it'
+# Still unattributed after that retry: never shown, never retried; the sample is dropped as an
+# infrastructure failure.
+JUDGE_TIMEOUT_UNATTRIBUTED = 'kcoral measurement timeout stayed unattributed after a retry; dropping the sample'
 # The judge's own measurement of the trusted baseline drifted from its calibration, so none of
 # its timings can be scored or shown (performance_reward.baseline_drift).
 JUDGE_BASELINE_DRIFT = "kcoral's baseline timing drifted from its calibration; retry"
@@ -85,7 +92,7 @@ JUDGE_BASELINE_DRIFT = "kcoral's baseline timing drifted from its calibration; r
 # spent the error stands and the sample is dropped as an infrastructure failure.
 RETRYABLE_JUDGE_ERRORS = frozenset({JUDGE_BUSY, JUDGE_DISCONNECTED, JUDGE_EXECUTION_TIMEOUT, JUDGE_UNAVAILABLE,
                                     JUDGE_LEFTOVER, JUDGE_LEASE, JUDGE_TIMEOUT_UNCONFIRMED, JUDGE_STALLED,
-                                    JUDGE_BASELINE_DRIFT})
+                                    JUDGE_BASELINE_DRIFT, JUDGE_TIMEOUT_UNCLEAR})
 # HTTP statuses with no verdict. 503 (no worker slot) is JUDGE_BUSY, with its own record.
 NO_VERDICT_STATUSES = {499: JUDGE_EXECUTION_TIMEOUT, 502: JUDGE_UNAVAILABLE, 504: JUDGE_EXECUTION_TIMEOUT}
 LEFTOVER_PATTERN = re.compile(r'background process', re.IGNORECASE)
@@ -115,8 +122,18 @@ REQUEST_SECONDS = {False: 600, True: 895}
 REQUEST_MARGIN_SECONDS = 300
 
 
-def timeout_attribution(kind, *, large_compile, lease_held_ms=None):
-    """'judge' when a timeout cannot be the kernel's own run, else 'unknown'.
+def timeout_attribution(kind, *, large_compile, lease_held_ms=None, evidence=None):
+    """timeout_verdict's attribution: 'judge', 'kernel' (only with kcoral's evidence) or 'unknown'."""
+    return timeout_verdict(kind, large_compile=large_compile, lease_held_ms=lease_held_ms,
+                           evidence=evidence)['attribution']
+
+
+def timeout_verdict(kind, *, large_compile, lease_held_ms=None, evidence=None):
+    """Who a timeout belongs to: {'attribution', 'cause', 'reasons', ...}.
+
+    'judge' when a timeout cannot be the kernel's own run; then, only when kcoral returned its
+    timeout_evidence, evidence_verdict's 'judge', 'kernel' or 'unknown'; without evidence,
+    'unknown' as before.
 
     kind 'request' is kcoral's HTTP 504/499: the whole request ran past its limit. kind 'measure'
     is the worker's TimeoutExpired: the sandboxed measure ran past its budget. The worker stops a
@@ -128,16 +145,210 @@ def timeout_attribution(kind, *, large_compile, lease_held_ms=None):
     for at least the budget; a shorter lease_held_ms, when kcoral reports one, rules it out."""
     budget = MEASURE_BUDGET_SECONDS[bool(large_compile)]
     if kind == 'request' and REQUEST_SECONDS[bool(large_compile)] - budget >= REQUEST_MARGIN_SECONDS:
-        return 'judge'
-    if isinstance(lease_held_ms, (int, float)) and lease_held_ms < budget * 1000:
-        return 'judge'
-    return 'unknown'
+        return {'attribution': 'judge', 'cause': None,
+                'reasons': [f'request limit leaves room for the {budget} s measure budget']}
+    if lease_held_ms is None and isinstance(evidence, dict):
+        lease_held_ms = evidence.get('lease_held_ms')
+    if _is_number(lease_held_ms) and lease_held_ms < budget * 1000:
+        return {'attribution': 'judge', 'cause': None,
+                'reasons': [f'GPU lease held {lease_held_ms:.0f} ms, under the {budget} s budget']}
+    if evidence is None:
+        return {'attribution': 'unknown', 'cause': None, 'reasons': ['no timeout evidence']}
+    return evidence_verdict(evidence)
+
+
+# Attribution of a timeout from kcoral's timeout_evidence (evidence_verdict). Host pressure past
+# these limits means the host, not the kernel, stalled the measure. avg10 is the share of the
+# last 10 s (in %) in which every non-idle task was stalled on the resource ('full'); a host
+# running normally sits at 0 to a few %, and the 2026-11 writeback incident that put kcoral's
+# processes into D state ran far above 10.
+IO_FULL_AVG10_LIMIT = 10.0
+MEMORY_FULL_AVG10_LIMIT = 10.0
+# Pages under writeback (/proc/meminfo Writeback, kB): 1 GiB in flight is a host flushing far
+# more than a measure ever writes.
+WRITEBACK_KB_LIMIT = 1 << 20
+# kcoral's phase when it collected the evidence: anything but 'running' is the judge's own time
+# (queued, waiting for the lease, preparing the sandbox, or tearing it down after the program).
+KCORAL_JUDGE_PHASES = frozenset({'queued', 'waiting_lease', 'preparing', 'tearing_down'})
+# Our measure harness's phase lines (measure_launcher.Progress), in the file the request names
+# as its progress_file (remote_executor.PROGRESS_FILE) and returned in output_tail.
+PROGRESS_FILE = 'tirx-progress/phases.log'
+PHASE_MARKER = 'TIRX_PHASE'
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def parse_phase_markers(text):
+    """The harness's phase records in `text`, in order; other and malformed lines are skipped."""
+    markers = []
+    for line in str(text or '').splitlines():
+        if not line.startswith(PHASE_MARKER + ' '):
+            continue
+        try:
+            record = json.loads(line[len(PHASE_MARKER) + 1:])
+        except ValueError:
+            continue
+        if isinstance(record, dict) and isinstance(record.get('phase'), str):
+            markers.append(record)
+    return markers
+
+
+def timeout_evidence(*sources):
+    """kcoral's timeout_evidence from the first source carrying it (an exception, a result or a
+    dict), or None: the kcoral of the day returns none. A malformed value is returned as is."""
+    for source in sources:
+        if isinstance(source, dict):
+            if source.get('timeout_evidence') is not None:
+                return source['timeout_evidence']
+        elif source is not None:
+            value = getattr(source, 'timeout_evidence', None)
+            if value is not None:
+                return value
+    return None
+
+
+def _avg10(host, resource, kind='full'):
+    """avg10 of /proc/pressure/<resource>'s some or full line, from kcoral's host block:
+    {resource: {kind: {'avg10': x}}}, {resource: {kind: x}} or {resource: {kind + '_avg10': x}}."""
+    block = host.get(resource) if isinstance(host, dict) else None
+    if not isinstance(block, dict):
+        return None
+    value = block.get(kind)
+    if isinstance(value, dict):
+        value = value.get('avg10')
+    if value is None:
+        value = block.get(kind + '_avg10')
+    return float(value) if _is_number(value) else None
+
+
+def _kilobytes(host, name):
+    """A /proc/meminfo field in kB from kcoral's host block (a number, or text like '12 kB')."""
+    if not isinstance(host, dict):
+        return None
+    meminfo = host.get('meminfo') if isinstance(host.get('meminfo'), dict) else {}
+    value = next((v for v in (host.get(name), meminfo.get(name), host.get(name.lower() + '_kb')) if v is not None), None)
+    if isinstance(value, str):
+        match = re.match(r'\s*(\d+)', value)
+        value = int(match[1]) if match else None
+    return value if _is_number(value) else None
+
+
+def harness_state(markers):
+    """Where our measure harness was from its phase lines: the phases reached, and from its
+    watchdog line (written shortly before the budget ran out, if the measure still ran) the call
+    in progress (load, launch, sync or timing), its target (candidate, reference, baseline or
+    other), whether the GPU stream had pending work and the main thread's scheduler state."""
+    reached = []
+    for marker in markers:
+        if marker['phase'] not in reached:
+            reached.append(marker['phase'])
+    watchdog = next((m for m in reversed(markers) if m['phase'] == 'watchdog'), None)
+    state = {'reached': reached, 'watchdog': watchdog is not None}
+    if watchdog is not None:
+        busy = watchdog.get('stream_busy')
+        state.update(call=watchdog.get('call'), target=watchdog.get('target'),
+                     stream_busy=busy if isinstance(busy, bool) else None,
+                     main_state=watchdog.get('main_state'), main_wchan=watchdog.get('main_wchan'))
+    return state
+
+
+def _harness_markers(evidence):
+    tail = evidence.get('output_tail')
+    if isinstance(tail, str):
+        return parse_phase_markers(tail)
+    if not isinstance(tail, dict):
+        return []
+    # Our progress file first; the program's stdout and stderr carry no phase lines today.
+    for key in ('progress_file', 'progress', 'stdout', 'stderr'):
+        found = parse_phase_markers(tail.get(key)) if isinstance(tail.get(key), str) else []
+        if found:
+            return found
+    return []
+
+
+def _hang_cause(harness):
+    """'gpu' or 'cpu' when the harness's watchdog saw the candidate's own code still running at
+    the budget, else None. GPU-side: inside a launch, sync or timing of the candidate with its
+    stream busy (or, in a sync or timing call, unknown). CPU-side: inside the candidate library's
+    load, or inside a launch of it with no GPU work pending."""
+    if not harness.get('watchdog') or harness.get('target') != 'candidate':
+        return None
+    call, busy = harness.get('call'), harness.get('stream_busy')
+    if call == 'load':
+        return 'cpu'
+    if call == 'launch':
+        return 'gpu' if busy else 'cpu' if busy is False else None
+    if call in ('sync', 'timing'):
+        return None if busy is False else 'gpu'
+    return None
+
+
+def evidence_verdict(evidence):
+    """Attribute a timeout from kcoral's timeout_evidence; {'attribution', 'cause', 'reasons',
+    'harness', 'host'}.
+
+    judge: a process of the program's tree in D state (or our harness's main thread, from its
+    watchdog line); host io or memory pressure 'full' avg10 past IO_FULL_AVG10_LIMIT or
+    MEMORY_FULL_AVG10_LIMIT, or Writeback past WRITEBACK_KB_LIMIT; or kcoral's phase other than
+    'running' (KCORAL_JUDGE_PHASES).
+    kernel: none of those, with the tree's states and both pressures readable, kcoral 'running',
+    and our watchdog saw the candidate's own code still running (_hang_cause: 'gpu' when its
+    kernel kept the stream busy, 'cpu' when its code never handed work to the GPU).
+    unknown: anything else, including malformed or partial evidence."""
+    verdict = {'attribution': 'unknown', 'cause': None, 'reasons': []}
+    if not isinstance(evidence, dict):
+        verdict['reasons'].append('malformed timeout evidence')
+        return verdict
+    reasons = verdict['reasons']
+    pids = evidence.get('pids')
+    pids_ok = isinstance(pids, list) and all(isinstance(p, dict) and isinstance(p.get('state'), str) for p in pids)
+    stuck = [p for p in pids if p['state'] == 'D'] if pids_ok else []
+    host = evidence.get('host')
+    pressure = {'io_full_avg10': _avg10(host, 'io'), 'memory_full_avg10': _avg10(host, 'memory'),
+                'writeback_kb': _kilobytes(host, 'Writeback'), 'dirty_kb': _kilobytes(host, 'Dirty')}
+    harness = harness_state(_harness_markers(evidence))
+    phase = evidence.get('phase')
+    verdict.update(harness=harness, host=pressure, kcoral_phase=phase)
+    judge = []
+    if stuck:
+        judge.append('D state: ' + ', '.join(f"{p.get('comm')}[{p.get('pid')}] in {p.get('wchan')}" for p in stuck[:5]))
+    if harness.get('main_state') == 'D':
+        judge.append(f"harness main thread in D state ({harness.get('main_wchan')})")
+    for key, limit in (('io_full_avg10', IO_FULL_AVG10_LIMIT), ('memory_full_avg10', MEMORY_FULL_AVG10_LIMIT),
+                       ('writeback_kb', WRITEBACK_KB_LIMIT)):
+        if pressure[key] is not None and pressure[key] > limit:
+            judge.append(f'host {key} {pressure[key]:g} > {limit:g}')
+    if phase in KCORAL_JUDGE_PHASES:
+        judge.append(f'kcoral phase {phase}')
+    if judge:
+        verdict.update(attribution='judge', reasons=judge)
+        return verdict
+    if not pids_ok:
+        reasons.append('process states missing or malformed')
+    if pressure['io_full_avg10'] is None or pressure['memory_full_avg10'] is None:
+        reasons.append('host pressure missing or malformed')
+    if phase != 'running':
+        reasons.append(f'kcoral phase {phase!r}')
+    cause = _hang_cause(harness)
+    if cause is None:
+        reasons.append('the harness did not show the candidate still running' if harness['watchdog']
+                       else 'no harness watchdog line')
+    if not reasons:
+        verdict.update(attribution='kernel', cause=cause,
+                       reasons=[f"candidate {harness.get('call')} still running "
+                                f"(stream busy: {harness.get('stream_busy')}); no D state, normal pressure"])
+    return verdict
 
 
 # How generate.evaluate_with_retries' current evaluation has gone so far: the number of its earlier
 # attempts that ended in JUDGE_TIMEOUT_UNCONFIRMED. None outside that loop (a script calling the
 # evaluator directly), where a measurement timeout is the candidate's outcome as before.
 UNCONFIRMED_TIMEOUTS = contextvars.ContextVar('kcoral_unconfirmed_timeouts', default=None)
+# How many of those came with kcoral's timeout_evidence (JUDGE_TIMEOUT_UNCLEAR): after one, an
+# evaluation is attributed only from evidence, and what stays unclear is dropped.
+UNCLEAR_TIMEOUTS = contextvars.ContextVar('kcoral_unclear_timeouts', default=0)
 
 
 # An exception while the worker runs the candidate (failure_kind 'execution') is classified by its
@@ -226,15 +437,25 @@ def record_no_verdict(path, error, condition, timing):
         pass  # evidence is best-effort; the retry condition must survive a full quota
 
 
-def execute_or_busy(client, program, timeout_seconds, busy_path=None, timing=None):
+def accepts_progress_file(client):
+    """Whether this kcoral client takes a request's progress_file (named in its signature)."""
+    try:
+        return 'progress_file' in inspect.signature(client.execute).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def execute_or_busy(client, program, timeout_seconds, busy_path=None, timing=None, progress_file=None):
     """client.execute, with a 503 (no worker slot freed within the server's
     worker_wait_timeout; nothing ran, so resubmitting is safe) reported as the busy
     condition generate.evaluate_with_retries retries. Other HTTP errors that carry no verdict
     (no_verdict_condition: 504/499 execution timed out, 502, leftover background processes, an
     unavailable lease) raise their own retryable condition, with kcoral's text as the detail.
-    With busy_path, a 503 leaves a .busy.json record first, the others a .noverdict.json."""
+    With busy_path, a 503 leaves a .busy.json record first, the others a .noverdict.json.
+    progress_file, when given, names the harness's progress file for kcoral's timeout evidence."""
+    extra = {'progress_file': progress_file} if progress_file else {}
     try:
-        return client.execute(program, timeout_seconds=timeout_seconds, output_limit_bytes=2000000)
+        return client.execute(program, timeout_seconds=timeout_seconds, output_limit_bytes=2000000, **extra)
     except TransportError as error:
         # First, in case the client's TransportError is a KCoralError: a dropped connection must
         # never fall into the HTTP branch below and be re-raised without a retry.
@@ -493,6 +714,20 @@ class KcoralEvaluator:
         if report.get('failure_kind') == 'execution':
             report = await self._execution_verdict(report, source, stem, large_compile)
         if (UNCONFIRMED_TIMEOUTS.get() or 0) and report.get('failure_kind') != 'gpu_timeout':
+            if UNCLEAR_TIMEOUTS.get():
+                # With kcoral's evidence an unattributed timeout is never shown: still unclear
+                # after this retry, so the sample is dropped.
+                rerun = {'failure_kind': report.get('failure_kind'), 'correct': report.get('correct'),
+                         'service_request_id': report.get('service_request_id')}
+                try:
+                    stem.with_suffix('.timeout.json').write_text(json.dumps(
+                        {'timeout': None, 'attribution': 'unknown', 'outcome': JUDGE_TIMEOUT_UNATTRIBUTED,
+                         'unconfirmed_before': UNCONFIRMED_TIMEOUTS.get(), 'unclear_before': UNCLEAR_TIMEOUTS.get(),
+                         'timeout_rerun': rerun}, indent=2, default=str))
+                except OSError:
+                    pass  # evidence is best-effort
+                raise EvaluationInfrastructureError(JUDGE_TIMEOUT_UNATTRIBUTED, detail=(
+                    f"an earlier attempt timed out with inconclusive evidence; this one ended {rerun['failure_kind']}"))
             # An earlier attempt of this evaluation timed out with no attribution to the judge, and
             # this one reached another outcome: a kernel that hangs only sometimes. As in
             # _execution_verdict, an outcome a second run does not reproduce stays ungraded; a
@@ -507,7 +742,8 @@ class KcoralEvaluator:
 
     def _gpu_timeout(self, source, stem, request_id, instance_id, **extra):
         """The kernel's ungraded gpu_timeout report (performance_reward.failure_credit: no numerical
-        verdict was reached); the model sees core.GPU_TIMEOUT for it."""
+        verdict was reached). The model sees core.GPU_TIMEOUT for it, or, with a timeout_cause
+        from kcoral's evidence ('gpu' or 'cpu') and gpu_time_limit_seconds, core.GPU_TIMEOUT_CAUSES."""
         report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                   'failure_kind': 'gpu_timeout', 'stage': 'gpu_execution',
                   'sha256': hashlib.sha256(source.encode()).hexdigest(), 'task_id': self.task_id,
@@ -631,9 +867,13 @@ class KcoralEvaluator:
             except TransportError as error:  # e.g. the server is restarting
                 raise EvaluationInfrastructureError(JUDGE_DISCONNECTED, detail=str(error)) from error
             timing['health_checked'] = time.time()
+            # kcoral returns the tail of our harness's progress file with a timeout once it takes one.
+            progress_file = PROGRESS_FILE if split and accepts_progress_file(client) else None
+            timing['progress_file'] = progress_file
             try:
                 result=execute_or_busy(client,p,timeout_seconds=REQUEST_SECONDS[bool(large_compile)],
-                                       busy_path=stem.with_suffix('.busy.json'),timing=timing)
+                                       busy_path=stem.with_suffix('.busy.json'),timing=timing,
+                                       progress_file=progress_file)
             except EvaluationInfrastructureError as error:
                 if str(error) != JUDGE_EXECUTION_TIMEOUT:
                     raise
@@ -641,13 +881,15 @@ class KcoralEvaluator:
                 cause = error.__cause__
                 return self._timed_out(client, 'request', source, stem, large_compile, health, timing,
                                        request_id=getattr(cause, 'request_id', None),
-                                       lease_held_ms=getattr(cause, 'lease_held_ms', None), detail=error.detail)
+                                       lease_held_ms=getattr(cause, 'lease_held_ms', None), detail=error.detail,
+                                       evidence=timeout_evidence(cause))
             timing['execute_returned'] = time.time()
             stem.with_suffix('.service.json').write_text(json.dumps({'health':health,'result':asdict(result),'client_timing':timing},indent=2))
             if result.status!='COMPLETED' and judge_timed_out(result.error):
                 return self._timed_out(client, 'measure', source, stem, large_compile, health, timing,
                                        request_id=result.request_id,
-                                       lease_held_ms=getattr(result, 'lease_held_ms', None), detail=str(result.error))
+                                       lease_held_ms=getattr(result, 'lease_held_ms', None), detail=str(result.error),
+                                       evidence=timeout_evidence(result, result.error))
         if result.status!='COMPLETED':
             condition = no_verdict_condition(result.error)
             if condition is None:
@@ -708,7 +950,7 @@ class KcoralEvaluator:
         return report
 
     def _timed_out(self, client, kind, source, stem, large_compile, health, timing, *, request_id, lease_held_ms,
-                   detail):
+                   detail, evidence=None):
         """A request (HTTP 504/499) or measurement (TimeoutExpired) that timed out, with the slot and
         the client still held. Never reported as the kernel's outcome when the judge stalled:
 
@@ -721,12 +963,23 @@ class KcoralEvaluator:
 
         Outside generate.evaluate_with_retries (UNCONFIRMED_TIMEOUTS unset) nothing can retry, so a
         measurement timeout is the kernel's outcome as before and a request timeout stays an
-        infrastructure error."""
+        infrastructure error.
+
+        With kcoral's timeout_evidence (timeout_verdict), in this attempt or an earlier one
+        (UNCLEAR_TIMEOUTS), nothing unattributed is ever shown:
+        - attributed to the kernel: gpu_timeout with its timeout_cause, shown as a definite message;
+        - unknown, first time: JUDGE_TIMEOUT_UNCLEAR, retried once;
+        - unknown again, or outside the retry loop: JUDGE_TIMEOUT_UNATTRIBUTED, the sample dropped.
+        Every timeout leaves a .timeout.json with the evidence, the verdict and the outcome."""
         unconfirmed = UNCONFIRMED_TIMEOUTS.get()
-        attribution = timeout_attribution(kind, large_compile=large_compile, lease_held_ms=lease_held_ms)
+        unclear = UNCLEAR_TIMEOUTS.get() or 0
+        verdict = timeout_verdict(kind, large_compile=large_compile, lease_held_ms=lease_held_ms, evidence=evidence)
+        attribution = verdict['attribution']
         record = {'timeout': kind, 'attribution': attribution, 'request_id': request_id,
                   'lease_held_ms': lease_held_ms, 'detail': detail, 'unconfirmed_before': unconfirmed,
-                  'client_timing': timing}
+                  'client_timing': timing, 'evidence_present': evidence is not None}
+        if evidence is not None or unclear:
+            record.update(unclear_before=unclear, verdict=verdict, timeout_evidence=evidence)
 
         def keep(outcome, **extra):
             try:
@@ -738,6 +991,19 @@ class KcoralEvaluator:
         if attribution == 'judge':
             keep(JUDGE_STALLED)
             raise EvaluationInfrastructureError(JUDGE_STALLED, detail=f'{kind} timeout: {detail}')
+        if attribution == 'kernel':
+            keep('gpu_timeout', timeout_cause=verdict['cause'])
+            return self._gpu_timeout(source, stem, request_id, health['instance_id'], timeout_cause=verdict['cause'],
+                                     gpu_time_limit_seconds=MEASURE_BUDGET_SECONDS[bool(large_compile)],
+                                     timeout_reasons=verdict['reasons'])
+        if evidence is not None or unclear:
+            if unconfirmed == 0:
+                keep(JUDGE_TIMEOUT_UNCLEAR)
+                raise EvaluationInfrastructureError(JUDGE_TIMEOUT_UNCLEAR, detail=(
+                    f"{kind} timeout: {'; '.join(verdict['reasons'])}: {detail}"))
+            keep(JUDGE_TIMEOUT_UNATTRIBUTED)
+            raise EvaluationInfrastructureError(JUDGE_TIMEOUT_UNATTRIBUTED, detail=(
+                f"{kind} timeout: {'; '.join(verdict['reasons'])}: {detail}"))
         if unconfirmed is None:
             if kind == 'request':
                 keep(JUDGE_EXECUTION_TIMEOUT)

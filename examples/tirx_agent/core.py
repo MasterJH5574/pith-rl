@@ -235,9 +235,17 @@ UNGRADED = {
 }
 # A hang in the kernel and a stall of the service can look the same, so this message names both.
 # A timeout attributed to the judge never reaches it: kcoral_evaluator retries it, or the sample is
-# dropped as an infrastructure failure (KcoralEvaluator._timed_out).
+# dropped as an infrastructure failure (KcoralEvaluator._timed_out). It is shown only while kcoral
+# returns no timeout evidence; with evidence, a timeout reaches the model only once attributed to
+# the kernel, with GPU_TIMEOUT_CAUSES' message for its timeout_cause (kcoral_evaluator.evidence_verdict).
 GPU_TIMEOUT = ('The GPU run did not finish within its time limit, so no verdict was reached. The cause may be '
                'the kernel or the evaluation service. The kernel was not graded.')
+GPU_TIMEOUT_CAUSES = {
+    'gpu': ('The GPU run did not finish within its {limit} s time limit: your kernel was still running on the '
+            'GPU when the limit expired. It was stopped and not graded.'),
+    'cpu': ('The GPU run did not finish within its {limit} s time limit: your code was still running on the '
+            'CPU, with no GPU work pending, when the limit expired. It was stopped and not graded.'),
+}
 # The CPU checks load the candidate as /workspace/kernel.py, the GPU build as kernel.py.
 KERNEL_FRAME = re.compile(r'^  File "[^"]*kernel\.py", line (\d+), in [^\n]*\n(?:    ([^\n]*))?', re.MULTILINE)
 KERNEL_FAILURES = ('source_contract', 'trace_error', 'compile_error')
@@ -364,7 +372,8 @@ def tool_result(report, candidate_id, best, messages='v9'):
         details = {}
         if shown['status'] == 'not_graded':
             if kind == 'gpu_timeout':
-                shown['message'] = GPU_TIMEOUT
+                cause, limit = GPU_TIMEOUT_CAUSES.get(report.get('timeout_cause')), report.get('gpu_time_limit_seconds')
+                shown['message'] = cause.format(limit=limit) if cause and isinstance(limit, int) else GPU_TIMEOUT
             else:
                 budget = f"{report['budget_seconds']} s" if report.get('budget_seconds') else 'time'
                 shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + NOT_GRADED

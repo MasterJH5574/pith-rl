@@ -146,18 +146,19 @@ async def evaluate_with_retries(checked, source, metadata, *, name, tracker=None
     are spent the last error is raised as before: an infrastructure error that drops the sample. A
     failed evaluation sandbox (CPU gate, judge build) is retried SANDBOX_RETRIES times in a fresh
     one. UNCONFIRMED_TIMEOUTS tells the evaluator how many unattributed measurement timeouts came
-    before (KcoralEvaluator._timed_out). on_retried(seconds) receives, once a report is returned,
+    before (KcoralEvaluator._timed_out), and UNCLEAR_TIMEOUTS how many of them had kcoral's evidence. on_retried(seconds) receives, once a report is returned,
     the time from the first attempt to the start of the last: what the episode's clock excludes."""
-    from .kcoral_evaluator import (BUSY_RETRIES, JUDGE_TIMEOUT_UNCONFIRMED, RETRYABLE_JUDGE_ERRORS,
-                                   UNCONFIRMED_TIMEOUTS, EvaluationInfrastructureError, judge_wait_seconds)
+    from .kcoral_evaluator import (BUSY_RETRIES, JUDGE_TIMEOUT_UNCLEAR, JUDGE_TIMEOUT_UNCONFIRMED,
+                                   RETRYABLE_JUDGE_ERRORS, UNCLEAR_TIMEOUTS, UNCONFIRMED_TIMEOUTS,
+                                   EvaluationInfrastructureError, judge_wait_seconds)
     started = clock()
     window = judge_wait_seconds()
     attempts = judge_attempts()
-    retries = sandbox_failures = unconfirmed = 0
+    retries = sandbox_failures = unconfirmed = unclear = 0
     longest = 0.0
     while True:
         # Each attempt's .service.json/.busy.json records how many retries preceded it.
-        tokens = BUSY_RETRIES.set(retries), UNCONFIRMED_TIMEOUTS.set(unconfirmed)
+        tokens = BUSY_RETRIES.set(retries), UNCONFIRMED_TIMEOUTS.set(unconfirmed), UNCLEAR_TIMEOUTS.set(unclear)
         if tracker is not None:
             tracker.call = 'evaluate'
         attempt_started = clock()
@@ -183,7 +184,8 @@ async def evaluate_with_retries(checked, source, metadata, *, name, tracker=None
                       f'{error}{detail}', flush=True)
                 raise
             retries += 1
-            unconfirmed += str(error) == JUDGE_TIMEOUT_UNCONFIRMED
+            unconfirmed += str(error) in (JUDGE_TIMEOUT_UNCONFIRMED, JUDGE_TIMEOUT_UNCLEAR)
+            unclear += str(error) == JUDGE_TIMEOUT_UNCLEAR
             print(f'{name}: kcoral gave no verdict: {error}{detail}; attempt {retries + 1} of {attempts} '
                   f'in {delay:.0f}s ({clock() - started:.0f}s after the first)', flush=True)
             await sleep(delay)
@@ -197,6 +199,7 @@ async def evaluate_with_retries(checked, source, metadata, *, name, tracker=None
         finally:
             BUSY_RETRIES.reset(tokens[0])
             UNCONFIRMED_TIMEOUTS.reset(tokens[1])
+            UNCLEAR_TIMEOUTS.reset(tokens[2])
 
 
 async def snapshot_workspace(env, directory, metadata):
