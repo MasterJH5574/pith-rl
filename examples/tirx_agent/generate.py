@@ -20,6 +20,7 @@ from pathlib import Path
 import random
 import time
 
+from . import cancellation
 from .compaction import REATTACH_MODES, REATTACH_TOKENS, Checkpoint, prompt_version
 from .core import budget_instructions, budget_prompt, episode_messages, evaluate_messages, run_episode, tool_result
 from .credit import resolve as resolve_credit
@@ -434,6 +435,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
         drop_cut_turns=config.get('drop_cut_turns', False),
         cut_turn_note=switches['cut_turn_note'], warning_forecast=switches['warning_forecast'],
         thinking_budget=thinking_budget)
+    # SIGTERM (a Slurm cancel or preemption) cancels this episode so its sandboxes close first.
+    cancellation.install()
+    untrack = cancellation.track()
     try:
         async with open_sandbox(lambda: make_environment(image, task=task, runtime=execution_runtime,
                                     log_dir=directory / 'commands', memory='16g', workspace_size='4g',
@@ -496,4 +500,5 @@ async def generate(args, sample, sampling_params, evaluation=False):
         sample.metadata['tirx_sandbox_failure'] = evidence
         return [exclude_ungraded(sample, error, directory, causes=[sandbox_failure_cause(evidence)])]
     finally:
+        untrack()
         save(directory / 'episode.json', sample.to_dict())

@@ -1,5 +1,5 @@
-"""Judge resilience: no-verdict retries, timeout attribution and the baseline drift guard, with
-mocked kcoral responses. python3 -m unittest examples.tirx_agent.test_judge_resilience"""
+"""Judge resilience: no-verdict retries, timeout attribution, the baseline drift guard and SIGTERM
+cleanup, with mocked kcoral responses. python3 -m unittest examples.tirx_agent.test_judge_resilience"""
 import asyncio
 import contextlib
 import hashlib
@@ -7,7 +7,11 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
+import subprocess
+import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from dataclasses import make_dataclass
@@ -25,6 +29,7 @@ from .performance_reward import BASELINE_DRIFT_CALIBRATION, CALIBRATION, baselin
 from .test_b200 import DIGESTS, judge_hashes, make_evaluator, ready_build
 from .test_core import Environment, Sample, Tokenizer
 
+ROOT = Path(__file__).resolve().parents[2]
 Result = make_dataclass('Result', ['status', 'results', 'request_id', 'lease_wait_ms', 'lease_held_ms'])
 Failed = make_dataclass('Failed', ['status', 'results', 'request_id', 'error', 'lease_wait_ms', 'lease_held_ms'])
 HEALTH = {'status': 'ok', 'versions': {'tvm_tirx': '0.1.0'}, 'target': {'arch': 'sm_100a'}, 'instance_id': 'test'}
@@ -345,6 +350,86 @@ class TranscriptTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(retried.metadata['tirx_termination'], plain.metadata['tirx_termination'])
         self.assertNotEqual(plain.metadata['tirx_termination'], 'wall_clock')
         self.assertEqual(retried.reward, plain.reward)
+
+
+EPISODE_SCRIPT = textwrap.dedent('''
+    import asyncio, signal, sys, threading
+    from examples.tirx_agent import cancellation
+    mode, marker = sys.argv[1], sys.argv[2]
+
+    class Sandbox:
+        async def __aenter__(self):
+            self.proc = await asyncio.create_subprocess_exec('sleep', '60')
+            open(marker + '.child', 'w').write(str(self.proc.pid))
+            return self
+
+        async def __aexit__(self, kind, error, trace):
+            self.proc.terminate()
+            await self.proc.wait()
+            open(marker + '.closed', 'w').write(kind.__name__ if kind else 'none')
+
+    async def episode(ready):
+        release = cancellation.track()
+        try:
+            async with Sandbox():
+                ready.set()
+                await asyncio.sleep(60)
+        finally:
+            release()
+
+    if mode == 'chained':
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    cancellation.install()
+    ready = threading.Event()
+    if mode == 'main':
+        async def main():
+            task = asyncio.create_task(episode(ready))
+            while not ready.is_set():
+                await asyncio.sleep(0.01)
+            print('ready', flush=True)
+            await task
+        asyncio.run(main())
+    else:
+        loop = asyncio.new_event_loop()
+        threading.Thread(target=loop.run_forever, daemon=True).start()
+        future = asyncio.run_coroutine_threadsafe(episode(ready), loop)
+        ready.wait()
+        print('ready', flush=True)
+        future.result()
+''')
+
+
+class SigtermCleanupTests(unittest.TestCase):
+    def terminate(self, mode):
+        with tempfile.TemporaryDirectory() as directory:
+            script, marker = Path(directory, 'episode.py'), Path(directory, 'marker')
+            script.write_text(EPISODE_SCRIPT)
+            process = subprocess.Popen([sys.executable, str(script), mode, str(marker)], stdout=subprocess.PIPE,
+                                       text=True, cwd=directory, env={**os.environ, 'PYTHONPATH': str(ROOT)})
+            try:
+                self.assertEqual(process.stdout.readline().strip(), 'ready')
+                process.send_signal(signal.SIGTERM)
+                code = process.wait(timeout=20)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.stdout.close()
+            closed = Path(str(marker) + '.closed').read_text()
+            child = int(Path(str(marker) + '.child').read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)  # the sandbox's subprocess was stopped and reaped
+        return code, closed
+
+    def test_sigterm_closes_sandboxes_of_episodes_on_another_thread(self):
+        # As in the rollout actor: the handler is on the main thread, the episodes on a loop thread.
+        self.assertEqual(self.terminate('thread'), (-signal.SIGTERM, 'CancelledError'))
+
+    def test_sigterm_closes_sandboxes_of_episodes_on_the_main_loop(self):
+        self.assertEqual(self.terminate('main'), (-signal.SIGTERM, 'CancelledError'))
+
+    def test_sigterm_then_runs_the_previous_handler(self):
+        # one_step_driver's handler exits 143 (srun's 128 + SIGTERM) after the cleanup.
+        self.assertEqual(self.terminate('chained'), (143, 'CancelledError'))
 
 
 if __name__ == '__main__':

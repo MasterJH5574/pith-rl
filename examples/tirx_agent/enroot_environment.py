@@ -8,6 +8,7 @@ import shutil
 import tempfile
 import time
 
+from .cancellation import terminating
 from .environment import SandboxInfrastructureError
 
 # CUDA libraries on a sandbox's private read-only loader path (LD_LIBRARY_PATH); the worker links
@@ -204,17 +205,19 @@ class EnrootEnvironment:
         Path(destination).write_bytes(result['stdout'])
 
     async def __aexit__(self, *_):
+        # Under SIGTERM cleanup (cancellation.py) the waits are shorter, to fit its bound.
+        close_wait, terminate_wait = (5, 5) if terminating() else (10, 15)
         if self.proc and self.proc.returncode is None:
             try:
                 self.proc.stdin.write(b'{"method":"close"}\n')
                 await self.proc.stdin.drain()
-                await asyncio.wait_for(self.proc.wait(), 10)
+                await asyncio.wait_for(self.proc.wait(), close_wait)
             except (asyncio.TimeoutError, BrokenPipeError, ConnectionResetError):
                 # Terminating srun cancels its own step; never cancel an array
                 # or another user's step. Slurm owns descendant cleanup.
                 self.proc.terminate()
                 try:
-                    await asyncio.wait_for(self.proc.wait(), 15)
+                    await asyncio.wait_for(self.proc.wait(), terminate_wait)
                 except asyncio.TimeoutError:
                     self.proc.kill()
                     await self.proc.wait()

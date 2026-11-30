@@ -23,6 +23,10 @@ class BoundedGroupDataSource(RolloutDataSource):
         if self.dataset is None or not len(self.dataset):
             raise ValueError('TIRx training requires task prompts')
         from .generate import TASK_IDS
+        # Built on the rollout actor's main thread, the one place its SIGTERM handler can be
+        # installed: a cancel then closes the episodes' sandboxes before the process exits.
+        from . import cancellation
+        cancellation.install()
         for sample in self.dataset.samples:
             metadata = sample.metadata or {}
             if TASK_IDS.get(metadata.get('task')) != metadata.get('task_id'):
