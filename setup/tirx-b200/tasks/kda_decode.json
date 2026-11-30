@@ -1,6 +1,6 @@
 {
   "name": "kda_decode",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Single-token Kimi Delta Attention decode: L2-normalized BF16 q, k, v [N, H, 128], per-channel gates from a [N, H, 128], A_log and dt_bias, beta from b, FP32 state [N, H, 128, 128] updated in place with the output in a spare column.",
   "entry": "kda_decode",
   "parameters": ["Q", "K", "V", "A", "B", "A_LOG", "DT_BIAS", "S"],

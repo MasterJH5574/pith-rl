@@ -1,6 +1,6 @@
 {
   "name": "gdn_prefill",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Chunked gated delta net prefill over 3 variable-length sequences (1000, 2048, 1048 tokens): BF16 q, k, v [4096, 16, 128] without normalization, gates from a, b, A_log, dt_bias, an FP32 initial state per sequence; BF16 outputs and FP32 final states in one byte buffer.",
   "entry": "gdn_prefill",
   "parameters": ["Q", "K", "V", "A", "B", "A_LOG", "DT_BIAS", "CU_SEQLENS", "S0", "OUT"],
