@@ -110,8 +110,10 @@ def sandbox_failure_cause(evidence):
 
 
 # Resubmissions of an evaluation the judge gave no verdict on (kcoral_evaluator.RETRYABLE_JUDGE_ERRORS):
-# PITH_TIRX_JUDGE_ATTEMPTS attempts in all (default 4), each new one starting within the
-# judge_wait_seconds() window (default 900 s) of the first, after an exponential backoff with jitter.
+# PITH_TIRX_JUDGE_ATTEMPTS attempts in all (default 4), after an exponential backoff with jitter. A
+# new attempt must start within judge_wait_seconds() (default 900 s) plus the longest attempt so far
+# of the first one's start, so a task whose single attempt takes its whole limit (a large compile:
+# 895 s) still gets a second attempt.
 JUDGE_ATTEMPTS = 4
 JUDGE_BACKOFF_SECONDS = 15
 JUDGE_BACKOFF_CAP_SECONDS = 240
@@ -139,8 +141,9 @@ async def evaluate_with_retries(checked, source, metadata, *, name, tracker=None
     Everything here happens before any result returns to the model: it sees one evaluate call
     and one tool_result, whatever the retries. A retryable judge error (RETRYABLE_JUDGE_ERRORS) is
     resubmitted up to judge_attempts() attempts in all, after judge_backoff(); no kcoral slot is
-    held while waiting (KcoralEvaluator takes one per request). Once the attempts or the window are
-    spent the last error is raised as before: an infrastructure error that drops the sample. A
+    held while waiting (KcoralEvaluator takes one per request). The window for starting a new
+    attempt is judge_wait_seconds() plus the longest attempt so far. Once the attempts or the window
+    are spent the last error is raised as before: an infrastructure error that drops the sample. A
     failed evaluation sandbox (CPU gate, judge build) is retried SANDBOX_RETRIES times in a fresh
     one. UNCONFIRMED_TIMEOUTS tells the evaluator how many unattributed measurement timeouts came
     before (KcoralEvaluator._timed_out). on_retried(seconds) receives, once a report is returned,
@@ -148,9 +151,10 @@ async def evaluate_with_retries(checked, source, metadata, *, name, tracker=None
     from .kcoral_evaluator import (BUSY_RETRIES, JUDGE_TIMEOUT_UNCONFIRMED, RETRYABLE_JUDGE_ERRORS,
                                    UNCONFIRMED_TIMEOUTS, EvaluationInfrastructureError, judge_wait_seconds)
     started = clock()
-    deadline = started + judge_wait_seconds()
+    window = judge_wait_seconds()
     attempts = judge_attempts()
     retries = sandbox_failures = unconfirmed = 0
+    longest = 0.0
     while True:
         # Each attempt's .service.json/.busy.json records how many retries preceded it.
         tokens = BUSY_RETRIES.set(retries), UNCONFIRMED_TIMEOUTS.set(unconfirmed)
@@ -172,7 +176,8 @@ async def evaluate_with_retries(checked, source, metadata, *, name, tracker=None
                 raise
             detail = f' ({error.detail})' if getattr(error, 'detail', None) else ''
             delay = judge_backoff(retries + 1, rng)
-            if retries + 1 >= attempts or clock() + delay >= deadline:
+            longest = max(longest, clock() - attempt_started)
+            if retries + 1 >= attempts or clock() + delay >= started + window + longest:
                 print(f'{name}: kcoral gave no verdict in {retries + 1} attempts over '
                       f'{clock() - started:.0f}s; dropping the sample as an infrastructure failure: '
                       f'{error}{detail}', flush=True)

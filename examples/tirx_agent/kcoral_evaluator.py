@@ -235,6 +235,19 @@ def execute_or_busy(client, program, timeout_seconds, busy_path=None, timing=Non
     With busy_path, a 503 leaves a .busy.json record first, the others a .noverdict.json."""
     try:
         return client.execute(program, timeout_seconds=timeout_seconds, output_limit_bytes=2000000)
+    except TransportError as error:
+        # First, in case the client's TransportError is a KCoralError: a dropped connection must
+        # never fall into the HTTP branch below and be re-raised without a retry.
+        # The connection dropped before any response (e.g. the server or the SSH tunnel reset
+        # it). No result reached us, so this is the same no-outcome condition as a 503.
+        if busy_path is not None:
+            path = busy_path.with_suffix('').with_suffix('.disconnected.json')
+            try:
+                path.write_text(json.dumps({'disconnected_at': time.time(), 'error': str(error),
+                                            'client_timing': timing}, indent=2))
+            except OSError:
+                pass  # evidence is best-effort; the retry condition must survive a full quota
+        raise EvaluationInfrastructureError(JUDGE_DISCONNECTED, detail=str(error)) from error
     except KCoralError as error:
         status = getattr(error, 'status_code', None)
         if status == 503:
@@ -247,17 +260,6 @@ def execute_or_busy(client, program, timeout_seconds, busy_path=None, timing=Non
         if busy_path is not None:
             record_no_verdict(busy_path.with_suffix('').with_suffix('.noverdict.json'), error, condition, timing)
         raise EvaluationInfrastructureError(condition, detail=str(error)) from error
-    except TransportError as error:
-        # The connection dropped before any response (e.g. the server or the SSH tunnel reset
-        # it). No result reached us, so this is the same no-outcome condition as a 503.
-        if busy_path is not None:
-            path = busy_path.with_suffix('').with_suffix('.disconnected.json')
-            try:
-                path.write_text(json.dumps({'disconnected_at': time.time(), 'error': str(error),
-                                            'client_timing': timing}, indent=2))
-            except OSError:
-                pass  # evidence is best-effort; the retry condition must survive a full quota
-        raise EvaluationInfrastructureError(JUDGE_DISCONNECTED, detail=str(error)) from error
 
 
 def _try_slot(directory):
@@ -490,6 +492,30 @@ class KcoralEvaluator:
             report['worker_kill_retries'] = kills
         if report.get('failure_kind') == 'execution':
             report = await self._execution_verdict(report, source, stem, large_compile)
+        if (UNCONFIRMED_TIMEOUTS.get() or 0) and report.get('failure_kind') != 'gpu_timeout':
+            # An earlier attempt of this evaluation timed out with no attribution to the judge, and
+            # this one reached another outcome: a kernel that hangs only sometimes. As in
+            # _execution_verdict, an outcome a second run does not reproduce stays ungraded; a
+            # retry never turns it into a pass or a failure.
+            report = self._gpu_timeout(source, stem, report.get('service_request_id'),
+                                       report.get('service_instance_id'),
+                                       timeout_rerun={'failure_kind': report.get('failure_kind'),
+                                                      'correct': report.get('correct'),
+                                                      'latency_ms': report.get('latency_ms'),
+                                                      'service_request_id': report.get('service_request_id')})
+        return report
+
+    def _gpu_timeout(self, source, stem, request_id, instance_id, **extra):
+        """The kernel's ungraded gpu_timeout report (performance_reward.failure_credit: no numerical
+        verdict was reached); the model sees core.GPU_TIMEOUT for it."""
+        report = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                  'failure_kind': 'gpu_timeout', 'stage': 'gpu_execution',
+                  'sha256': hashlib.sha256(source.encode()).hexdigest(), 'task_id': self.task_id,
+                  'reference_sha256': self.hashes[self.reference_name],
+                  'service_request_id': request_id, 'service_instance_id': instance_id,
+                  'error': 'The GPU evaluation did not finish within its time limit; no numerical verdict '
+                           'was reached.', **extra}
+        stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
         return report
 
     async def _execution_verdict(self, report, source, stem, large_compile):
@@ -689,7 +715,9 @@ class KcoralEvaluator:
         - attributed to the judge (timeout_attribution): JUDGE_STALLED, retried, never shown;
         - unattributed, first time in this evaluation: JUDGE_TIMEOUT_UNCONFIRMED, retried once;
         - unattributed again: the kernel's outcome (gpu_timeout, whose message is unchanged) only
-          if the judge passes a health check now; otherwise JUDGE_STALLED.
+          if the judge passes a health check now; otherwise JUDGE_STALLED;
+        - any other outcome after an unattributed timeout is also gpu_timeout (_evaluate): a kernel
+          that hangs only sometimes stays ungraded.
 
         Outside generate.evaluate_with_retries (UNCONFIRMED_TIMEOUTS unset) nothing can retry, so a
         measurement timeout is the kernel's outcome as before and a request timeout stays an
@@ -722,16 +750,7 @@ class KcoralEvaluator:
             raise EvaluationInfrastructureError(JUDGE_STALLED, detail=f'{kind} timeout again and the judge '
                                                 f'failed its health check: {detail}')
         keep('gpu_timeout')
-        # Ungraded (performance_reward.failure_credit): no numerical verdict was reached.
-        report = {'correct': False, 'eligible': False, 'numerically_correct': None,
-                  'failure_kind': 'gpu_timeout', 'stage': 'gpu_execution',
-                  'sha256': hashlib.sha256(source.encode()).hexdigest(), 'task_id': self.task_id,
-                  'reference_sha256': self.hashes[self.reference_name],
-                  'service_request_id': request_id, 'service_instance_id': health['instance_id'],
-                  'error': 'The GPU evaluation did not finish within its time limit; no numerical verdict '
-                           'was reached.'}
-        stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
-        return report
+        return self._gpu_timeout(source, stem, request_id, health['instance_id'])
 
     def _check_identity(self, report, source):
         if report.get('sha256') != hashlib.sha256(source.encode()).hexdigest():

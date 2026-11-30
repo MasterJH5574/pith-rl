@@ -190,6 +190,17 @@ class NoVerdictRetryTests(unittest.TestCase):
                 harness.run()
             self.assertEqual(harness.client.execute.call_count, 1)
 
+    def test_a_transport_error_that_is_a_kcoral_error_is_still_retried(self):
+        class Dropped(KCoralError):
+            pass
+
+        class Client:
+            def execute(self, *args, **kwargs):
+                raise Dropped(None, 'connection reset')
+        with patch.object(module, 'TransportError', Dropped), self.assertRaises(EvaluationInfrastructureError) as caught:
+            module.execute_or_busy(Client(), None, 600)
+        self.assertEqual(str(caught.exception), module.JUDGE_DISCONNECTED)
+
     def test_conditions(self):
         self.assertEqual(no_verdict_condition('anything', 504), JUDGE_EXECUTION_TIMEOUT)
         self.assertEqual(no_verdict_condition('anything', 502), JUDGE_UNAVAILABLE)
@@ -248,11 +259,38 @@ class TimeoutAttributionTests(unittest.TestCase):
         self.assertEqual(str(caught.exception), JUDGE_STALLED)
         self.assertEqual(harness.client.execute.call_count, 4)
 
-    def test_stall_then_verdict(self):
+    def test_judge_stall_then_verdict(self):
+        # A timeout attributed to the judge (no lease held for the budget) may be retried into a pass.
         with tempfile.TemporaryDirectory() as root:
-            harness = JudgeHarness(root, [Failed('FAILED', {}, 'r', HANG, None, None), 'pass'])
+            harness = JudgeHarness(root, [Failed('FAILED', {}, 'r', HANG, 600_000., 4_000.), 'pass'])
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertTrue(harness.run()['correct'])
+
+    def test_intermittent_hang_is_never_retried_into_a_verdict(self):
+        # An unattributed timeout, then a pass or a failure: ungraded gpu_timeout, as before the
+        # retry existed, with the same model-visible result.
+        for second in ('pass', KCoralError(504, 'execution timed out')):
+            with self.subTest(second=repr(second)), tempfile.TemporaryDirectory() as root:
+                harness = JudgeHarness(root, [Failed('FAILED', {}, 'r1', HANG, 10., 121_000.), second, 'pass'])
+                with contextlib.redirect_stdout(io.StringIO()):
+                    report = harness.run()
+                self.assertEqual(report['failure_kind'], 'gpu_timeout')
+                self.assertTrue(report['timeout_rerun']['correct'])
+                self.assertEqual(tool_result({**report, 'evaluated_by': 'gpu'}, 1, None)['message'], GPU_TIMEOUT)
+
+    def test_large_compile_gets_a_second_attempt_in_the_window(self):
+        # Each attempt takes the whole 895 s large-compile limit; the 900 s window alone would
+        # allow only the first.
+        clock, calls = Clock(), []
+
+        async def checked(source, metadata):
+            calls.append(clock())
+            clock.now += 895
+            raise EvaluationInfrastructureError(JUDGE_STALLED)
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(EvaluationInfrastructureError):
+            asyncio.run(evaluate_with_retries(checked, 'candidate', {}, name='episode', sleep=clock.sleep,
+                                              clock=clock, rng=lambda: 1.0))
+        self.assertEqual(len(calls), 2)
 
 
 class BaselineDriftTests(unittest.TestCase):
