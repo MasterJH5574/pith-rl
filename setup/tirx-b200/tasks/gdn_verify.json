@@ -1,6 +1,6 @@
 {
   "name": "gdn_verify",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Multi-token (T = 4) gated delta net verify: L2-normalized BF16 q, k, v [N, T, H, 128], gates from a, b, A_log, dt_bias, a read-only FP32 initial state [N, H, 128, 128] and every token's FP32 intermediate state written with its output in a spare column.",
   "entry": "gdn_verify",
   "parameters": ["Q", "K", "V", "A", "B", "A_LOG", "DT_BIAS", "S0", "S"],

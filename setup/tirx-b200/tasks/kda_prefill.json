@@ -1,6 +1,6 @@
 {
   "name": "kda_prefill",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Chunked Kimi Delta Attention prefill over 3 variable-length sequences (1000, 2048, 1048 tokens): L2-normalized BF16 q, k, v [4096, 16, 128], per-channel gates from a [4096, 16, 128], A_log and dt_bias, beta from b, an FP32 initial state per sequence; BF16 outputs and FP32 final states in one byte buffer.",
   "entry": "kda_prefill",
   "parameters": ["Q", "K", "V", "A", "B", "A_LOG", "DT_BIAS", "CU_SEQLENS", "S0", "OUT"],

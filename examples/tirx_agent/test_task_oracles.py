@@ -803,6 +803,7 @@ class GdnDecodeTests(OracleContract, unittest.TestCase):
 
 class GdnVerifyTests(OracleContract, unittest.TestCase):
     TASK = 'gdn_verify'
+    ACTIVE = True
 
     def kernel(self, rng=None, *, l2norm=True, eps_inside=True, decay=True, beta=True, chained=True,
                token_order=None, output_from_updated=True, token_head_swapped=False, last_state_everywhere=False,
@@ -994,6 +995,7 @@ def gdn_prefill_numpy(o, state, *, dtype='float32', reset=True, initial=True, u_
 
 class GdnPrefillTests(OracleContract, unittest.TestCase):
     TASK = 'gdn_prefill'
+    ACTIVE = True
 
     def test_chunked_reference_matches_the_recurrence(self):
         o = self.oracle
@@ -1058,6 +1060,7 @@ class GdnPrefillTests(OracleContract, unittest.TestCase):
 
 class KdaDecodeTests(OracleContract, unittest.TestCase):
     TASK = 'kda_decode'
+    ACTIVE = True
 
     def kernel(self, rng=None, *, l2norm=True, eps_inside=True, scale=True, decay=True, exp_a_log=True,
                softplus='exact', beta=True, u_from_decayed=True, output_from_updated=True, transpose=False,
@@ -1267,6 +1270,7 @@ def kda_prefill_numpy(o, state, *, dtype='float32', reset=True, initial=True, u_
 
 class KdaPrefillTests(OracleContract, unittest.TestCase):
     TASK = 'kda_prefill'
+    ACTIVE = True
 
     def test_chunked_reference_matches_the_recurrence(self):
         o = self.oracle

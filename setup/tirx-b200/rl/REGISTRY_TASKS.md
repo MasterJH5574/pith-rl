@@ -62,7 +62,7 @@ kernels after the FlashAttention-4 port, the decode control a CUDA-core TIRx-lit
 warm gate medians, first measured with a hand-built executor over the v9 image (3999117.1222 and
 .1224), were re-measured on the v11 runtime (see "v11 budget re-measurement" below).
 
-GDN multi-token verify (`gdn_verify`, `gdn_verify_fp32_b200_16_4_16_128_v1`, November 27, `cpu_only`):
+GDN multi-token verify (`gdn_verify`, `gdn_verify_fp32_b200_16_4_16_128_v1`, November 27, active November 29):
 16 sequences x T = 4 tokens x 16 heads, q/k/v dimension 128. BF16 inputs [16,4,16,...] and a read-only
 FP32 initial state S0 [16,16,128,128]. The intermediate state after each token, with its output in a
 spare column, goes to S [16,4,16,128,132]; S0 is not written, as in FlashInfer's verify mode with the
@@ -78,9 +78,10 @@ Against it, over seeds 0-2 and every case:
 The control, a port of tirx_kernels' FlashInfer FP32 MTP warp kernel at tile_v 32, uses 0.8% of the
 allowed state error under NumSim. Its warm gate, first 86.9 s on a hand-built v5 executor
 (3999117.1284), is 75.5 s on the v11 runtime (see "v11 budget re-measurement" below), so the budget
-is 600 s. The judge's oracle work is ~6 s per request. Step 5 remains: promote.
+is 600 s. The judge's oracle work is ~6 s per request. Calibrated and active (see "GDN and KDA
+calibration" below).
 
-GDN chunked prefill (`gdn_prefill`, `gdn_prefill_fp32_b200_3_4096_16_128_v1`, November 27, `cpu_only`):
+GDN chunked prefill (`gdn_prefill`, `gdn_prefill_fp32_b200_3_4096_16_128_v1`, November 27, active November 29):
 The math is the tirx-harness evolve GDN prefill task's (FlashInfer chunk_gated_delta_rule without
 q/k normalization), at 3 sequences of 1000, 2048 and 1048 tokens (TT = 4096), 16 heads, d 128.
 Inputs are BF16 q/k/v/a/b, FP32 A_log/dt_bias, int32 CU_SEQLENS and FP32 S0 [3,16,128,128]. OUT is
@@ -99,10 +100,10 @@ host-prologue/TensorMap/workspace pipelines do not fit the one-writable-buffer c
 source limit. It is clean, uses 11% of the tolerance under NumSim, and needs at most 2.4 GiB in the
 checkers. Its warm gate, first 115.2 s on the same hand-built executor (3999117.1298), is 118.3 s on
 the v11 runtime (see below), so the budget is 600 s. The judge's oracle work is ~15 s CPU per
-request at 2 BLAS threads (21.6 s with Torch on the CPU standing in for the GPU). Step 5 remains.
+request at 2 BLAS threads (21.6 s with Torch on the CPU standing in for the GPU). Calibrated and active (see below).
 
 KDA decode and prefill (`kda_decode`, `kda_decode_fp32_b200_32_16_128_v1`; `kda_prefill`,
-`kda_prefill_fp32_b200_3_4096_16_128_v1`; November 29, `cpu_only`, hard probe tasks): Kimi Delta
+`kda_prefill_fp32_b200_3_4096_16_128_v1`; November 29, hard probe tasks, active November 29): Kimi Delta
 Attention, the gated delta rule with one decay per key channel, g[k] = exp(-exp(A_LOG[h]) *
 softplus(A[.., h, k] + DT_BIAS[h, k])), with q/k L2-normalized in the kernel and beta = sigmoid(B),
 as Kimi Linear's KDA layer calls it (arXiv 2510.26692; flash-linear-attention fla/ops/kda naive.py
@@ -141,7 +142,20 @@ substitution, BF16-operand products with FP32 accumulation, FP32 state (clean; N
 Warm gates on the v11 runtime (step 4171480.2266, fs-mbz-gpu-103, 4 sandbox CPUs, all clean with the
 NumSim cache hit; evidence `/mnt/weka/home/hao.kang/pith-rl/tasks-kda/repo/workspace/cpu-gate-budget/`
 `4171480.2266-<task>`): decode 52.1, 51.9, 51.8 s (median 51.9: gate 600 s, command 180 s), prefill
-149.7, 143.1, 145.4 s (median 145.4: gate 600 s, command 291 s). Step 5 (calibration on the B200) remains for both, then promotion.
+149.7, 143.1, 145.4 s (median 145.4: gate 600 s, command 291 s).
+
+GDN and KDA calibration (November 29, step 4171480.4104, control median, image v11 probe checkout;
+evidence `/mnt/weka/home/hao.kang/pith-rl/image-v11-probe-checkout/workspace/harness-timing/`
+`4171480.4104-<task>`: result.json, harness-calibration-entry.json, negative-control.py, console.log).
+The judge precheck passed before each task and after the last. All nine reports of each task were
+correct and each negative control was rejected; the four are active.
+
+| Task | reference_ms | Spread over 9 |
+|---|---|---|
+| gdn_verify | 0.02088 | 1.07% |
+| gdn_prefill | 3.056323 | 0.02% |
+| kda_decode | 0.018752 | 1.02% |
+| kda_prefill | 2.346743 | 0.2% |
 
 v11 budget re-measurement (November 29): `measure_cpu_gate_budget.sh` over the staged v11 runtime
 `v11-budget-dbbc160aebd3` (source 91e46566) on fs-mbz-gpu-103, 4 sandbox CPUs, three warm runs per
