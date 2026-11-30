@@ -40,6 +40,41 @@ for task, calibration in HARNESS_CALIBRATION['tasks'].items():
     CALIBRATION[task] = (calibration['reference_ms'], calibration['worker'],
                          calibration['worker_sha256'], calibration['reference_sha256'])
 
+# The judge times the trusted baseline in every passing request. When that time moves from its
+# calibration, the judge's timings are not comparable with reference_ms and must not be scored or
+# shown (kcoral_evaluator.JUDGE_BASELINE_DRIFT). Rollouts refuse past 10%; calibration past 3%, the
+# limit validate_lease_split.py holds two timing paths' baselines to.
+BASELINE_DRIFT_ROLLOUT = 0.10
+BASELINE_DRIFT_CALIBRATION = 0.03
+
+
+def expected_baseline_ms(task, report):
+    """The calibrated time of the baseline this report timed, or None when none is pinned: a
+    harness entry's baseline_ms (calibrate_registry_task records it), else reference_ms where the
+    timed baseline is the trusted reference kernel itself (GEMM: 'trusted TIRx ...'), whose
+    calibrated time reference_ms is. A Torch baseline has no pinned time until its entry has one."""
+    harness = HARNESS_CALIBRATION['tasks'].get(task) or {}
+    if isinstance(harness.get('baseline_ms'), (int, float)) and harness['baseline_ms'] > 0:
+        return harness['baseline_ms']
+    if task in CALIBRATION and str(report.get('baseline', '')).startswith('trusted'):
+        return CALIBRATION[task][0]
+    return None
+
+
+def baseline_drift(task, report, limit):
+    """{baseline_ms, expected_ms, relative, limit, exceeded} for a passing report with a timed
+    baseline and a pinned expectation (expected_baseline_ms); None otherwise."""
+    measured = report.get('baseline_ms')
+    if not report.get('correct') or not isinstance(measured, (int, float)) or isinstance(measured, bool):
+        return None
+    expected = expected_baseline_ms(task, report)
+    if expected is None:
+        return None
+    relative = measured / expected - 1 if math.isfinite(measured) and measured > 0 else math.inf
+    return {'baseline_ms': measured, 'expected_ms': expected, 'relative': relative, 'limit': limit,
+            'exceeded': not abs(relative) <= limit}
+
+
 # A recheck of an already-correct winner killed by the worker CPU-time limit
 # carries no numerical verdict. Repeat that slot; never retry on speed or verdict.
 INFRA_RETRY = {'gpu_worker_cpu_limit', 'gpu_worker_killed'}

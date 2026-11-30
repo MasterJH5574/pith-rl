@@ -1,5 +1,5 @@
-"""Judge resilience: no-verdict retries and timeout attribution, with mocked kcoral responses.
-python3 -m unittest examples.tirx_agent.test_judge_resilience"""
+"""Judge resilience: no-verdict retries, timeout attribution and the baseline drift guard, with
+mocked kcoral responses. python3 -m unittest examples.tirx_agent.test_judge_resilience"""
 import asyncio
 import contextlib
 import hashlib
@@ -18,10 +18,10 @@ from kcoral.errors import KCoralError, TransportError
 from . import kcoral_evaluator as module
 from .core import GPU_TIMEOUT, run_episode, tool_result
 from .generate import evaluate_with_retries, judge_backoff
-from .kcoral_evaluator import (JUDGE_EXECUTION_TIMEOUT, JUDGE_LEASE, JUDGE_LEFTOVER,
+from .kcoral_evaluator import (JUDGE_BASELINE_DRIFT, JUDGE_EXECUTION_TIMEOUT, JUDGE_LEASE, JUDGE_LEFTOVER,
                                JUDGE_STALLED, JUDGE_TIMEOUT_UNCONFIRMED, JUDGE_UNAVAILABLE, KCORAL_MAX_IN_FLIGHT,
                                EvaluationInfrastructureError, _try_slot, no_verdict_condition, timeout_attribution)
-from .performance_reward import CALIBRATION
+from .performance_reward import BASELINE_DRIFT_CALIBRATION, CALIBRATION, baseline_drift
 from .test_b200 import DIGESTS, judge_hashes, make_evaluator, ready_build
 from .test_core import Environment, Sample, Tokenizer
 
@@ -247,6 +247,51 @@ class TimeoutAttributionTests(unittest.TestCase):
             harness = JudgeHarness(root, [Failed('FAILED', {}, 'r', HANG, None, None), 'pass'])
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertTrue(harness.run()['correct'])
+
+
+class BaselineDriftTests(unittest.TestCase):
+    def test_drift_guard(self):
+        with tempfile.TemporaryDirectory() as root:
+            expected = CALIBRATION[make_evaluator(root + '/probe').task_id][0]
+        for factor, limit, refused in ((1.05, None, False), (0.95, None, False), (1.2, None, True),
+                                       (0.8, None, True), (1.05, BASELINE_DRIFT_CALIBRATION, True)):
+            with self.subTest(factor=factor, limit=limit), tempfile.TemporaryDirectory() as root, \
+                    patch.dict(os.environ, {'PITH_TIRX_JUDGE_ATTEMPTS': '1'}):
+                harness = JudgeHarness(root, ['pass'], baseline=expected * factor, baseline_drift=limit)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    if refused:
+                        with self.assertRaises(EvaluationInfrastructureError) as caught:
+                            harness.run()
+                        self.assertEqual(str(caught.exception), JUDGE_BASELINE_DRIFT)
+                        # Kept as evidence, never as the evaluation's report.
+                        self.assertTrue(list(Path(root, 'gpu').glob('*.drift.json')))
+                        self.assertFalse(list(Path(root, 'gpu').glob('evaluation-*[0-9].json')))
+                    else:
+                        self.assertTrue(harness.run()['correct'])
+
+    def test_drift_is_retried_like_a_no_verdict_error(self):
+        with tempfile.TemporaryDirectory() as root:
+            expected = CALIBRATION[make_evaluator(root + '/probe').task_id][0]
+            harness = JudgeHarness(root, ['pass', 'pass'], baseline=expected * 1.3)
+            original = harness.passing
+
+            def recovered(program):
+                harness.baseline = expected if harness.client.execute.call_count > 1 else expected * 1.3
+                return original(program)
+            harness.passing = recovered
+            with contextlib.redirect_stdout(io.StringIO()):
+                report = harness.run()
+        self.assertTrue(report['correct'])
+        self.assertEqual(report['baseline_ms'], expected)
+
+    def test_no_pinned_baseline_is_not_guarded(self):
+        task = next(iter(CALIBRATION))
+        torch = {'correct': True, 'baseline': 'Torch reference', 'baseline_ms': 99.0}
+        self.assertIsNone(baseline_drift(task, torch, 0.1))
+        self.assertIsNone(baseline_drift(task, {'correct': False}, 0.1))
+        drift = baseline_drift(task, {'correct': True, 'baseline': 'trusted', 'baseline_ms': CALIBRATION[task][0] * 1.5}, 0.1)
+        self.assertTrue(drift['exceeded'])
+        self.assertAlmostEqual(drift['relative'], 0.5)
 
 
 class TranscriptTests(unittest.IsolatedAsyncioTestCase):

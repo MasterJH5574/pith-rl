@@ -134,7 +134,7 @@ def _checker_crash(result):
 
 class CheckedEvaluator:
     """Recheck immutable bytes in a separate CPU sandbox before the GPU worker."""
-    def __init__(self, directory, image, url, *, size=None, task='gemm', execution_runtime=None):
+    def __init__(self, directory, image, url, *, size=None, task='gemm', execution_runtime=None, baseline_drift=None):
         self.directory = directory
         self.image = image
         self.count = 0
@@ -144,8 +144,10 @@ class CheckedEvaluator:
         self.cpu_gate_seconds = get_task(task).cpu_gate['seconds']
         self.execution_runtime = execution_runtime if execution_runtime is not None else sandbox_runtime()
         # The judge's prepare step runs in this backend's sandbox from the same pinned image.
+        # baseline_drift: the judge's baseline drift limit (KcoralEvaluator); None for the rollouts'.
         self.gpu = KcoralEvaluator(directory / 'gpu', url=url, size=size, task=task,
-                                   execution_runtime=self.execution_runtime, image=image)
+                                   execution_runtime=self.execution_runtime, image=image,
+                                   baseline_drift=baseline_drift)
 
     async def _evaluate_clean(self, source, metadata, checks):
         if any(item.get('report', {}).get('analysis_normalization', {}).get('verified_refolded_loops')

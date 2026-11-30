@@ -28,6 +28,7 @@ from kcoral.errors import KCoralError, TransportError
 
 from .environment import sandbox_runtime
 from .judge_build import build_judge_artifacts, describe
+from .performance_reward import BASELINE_DRIFT_ROLLOUT, baseline_drift
 from . import task_registry
 from .task_registry import get_task
 
@@ -75,12 +76,16 @@ JUDGE_LEASE = 'kcoral GPU lease unavailable; retry'
 JUDGE_TIMEOUT_UNCONFIRMED = 'kcoral measurement timed out; retry once to attribute it'
 # A measurement timeout attributed to the judge: kcoral was stalled, not the kernel.
 JUDGE_STALLED = 'kcoral stalled during the measurement; retry'
+# The judge's own measurement of the trusted baseline drifted from its calibration, so none of
+# its timings can be scored or shown (performance_reward.baseline_drift).
+JUDGE_BASELINE_DRIFT = "kcoral's baseline timing drifted from its calibration; retry"
 # Conditions where the judge returned no verdict about the kernel, so resubmitting the identical
 # request is safe: no verdict or trusted timing was observed, so a retry cannot pick a better
 # outcome. generate.evaluate_with_retries resubmits them with backoff; once its attempts are
 # spent the error stands and the sample is dropped as an infrastructure failure.
 RETRYABLE_JUDGE_ERRORS = frozenset({JUDGE_BUSY, JUDGE_DISCONNECTED, JUDGE_EXECUTION_TIMEOUT, JUDGE_UNAVAILABLE,
-                                    JUDGE_LEFTOVER, JUDGE_LEASE, JUDGE_TIMEOUT_UNCONFIRMED, JUDGE_STALLED})
+                                    JUDGE_LEFTOVER, JUDGE_LEASE, JUDGE_TIMEOUT_UNCONFIRMED, JUDGE_STALLED,
+                                    JUDGE_BASELINE_DRIFT})
 # HTTP statuses with no verdict. 503 (no worker slot) is JUDGE_BUSY, with its own record.
 NO_VERDICT_STATUSES = {499: JUDGE_EXECUTION_TIMEOUT, 502: JUDGE_UNAVAILABLE, 504: JUDGE_EXECUTION_TIMEOUT}
 LEFTOVER_PATTERN = re.compile(r'background process', re.IGNORECASE)
@@ -378,6 +383,15 @@ def judge_wait_seconds():
     return value
 
 
+def baseline_drift_limit():
+    """Relative drift of the judge's measured baseline from its calibration past which an
+    evaluation's timings are refused; PITH_TIRX_BASELINE_DRIFT overrides 0.10 (rollouts)."""
+    value = float(os.environ.get('PITH_TIRX_BASELINE_DRIFT', str(BASELINE_DRIFT_ROLLOUT)))
+    if not 0 < value < 1:
+        raise ValueError('PITH_TIRX_BASELINE_DRIFT must be a fraction between 0 and 1')
+    return value
+
+
 def judge_healthy(client):
     """Whether the judge answers its health check now with the expected target and runtime."""
     try:
@@ -417,8 +431,11 @@ def trusted_files(task, size=None):
 
 class KcoralEvaluator:
     def __init__(self, output_dir, *, url='http://127.0.0.1:8901', expected_device_uuid='aff76307-71d5-37df-fd90-83fe611b5e73', size=None, task='gemm',
-                 execution_runtime=None, image=None):
+                 execution_runtime=None, image=None, baseline_drift=None):
         self.directory = Path(output_dir)
+        # The relative baseline drift past which a judge's timings are refused (JUDGE_BASELINE_DRIFT):
+        # baseline_drift_limit() for rollouts; calibration passes its tighter limit.
+        self.baseline_drift = baseline_drift_limit() if baseline_drift is None else baseline_drift
         self.directory.mkdir(parents=True, exist_ok=True)
         self.url = url
         self.expected_device_uuid = expected_device_uuid
@@ -653,6 +670,14 @@ class KcoralEvaluator:
             if name not in {'reference_cuda','candidate_cuda','reference_ptx','candidate_ptx'}:
                 raise EvaluationInfrastructureError('Unexpected code label')
             stem.with_name(stem.name+'-'+name).with_suffix('.txt').write_text(code)
+        drift = baseline_drift(self.task_id, report, self.baseline_drift)
+        if drift is not None and drift['exceeded']:
+            # The judge's timings are off: never scored, never shown; retried, else the sample drops.
+            report['baseline_drift'] = drift
+            stem.with_suffix('.drift.json').write_text(json.dumps(report,indent=2))
+            raise EvaluationInfrastructureError(JUDGE_BASELINE_DRIFT, detail=(
+                f"baseline {drift['baseline_ms']:.6g} ms against the calibrated {drift['expected_ms']:.6g} ms "
+                f"({drift['relative']:+.1%}; limit {drift['limit']:.0%}); request {result.request_id}"))
         stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
         return report
 
