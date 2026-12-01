@@ -37,7 +37,7 @@ Cases contain finite inputs without subnormals; state values are finite.
 """
 import numpy as np
 
-from oracle_common import BF16, MIN_NORMAL, finite, same_bits
+from oracle_common import BF16, MIN_NORMAL, diagnosis, finite, same_bits, unchanged
 
 N, T, H, D = 16, 4, 16, 128
 ROW = D + 4
@@ -221,7 +221,7 @@ def assess(before, after, expected):
     output_ok = np.isfinite(output) & (output_error <= output_allowed)
     ratio = lambda error, allowed: float(np.max(error / allowed)) if np.isfinite(error).all() else None
     failed_tokens = [int((~state_ok[:, t]).sum() + (~output_ok[:, t]).sum()) for t in range(T)]
-    return {'ok': bool(state_ok.all() and output_ok.all() and inputs_unchanged and padding_unchanged),
+    report = {'ok': bool(state_ok.all() and output_ok.all() and inputs_unchanged and padding_unchanged),
             'failed_elements': int((~state_ok).sum() + (~output_ok).sum()),
             'failed_state_elements': int((~state_ok).sum()), 'failed_output_elements': int((~output_ok).sum()),
             'failed_elements_per_token': failed_tokens,
@@ -231,6 +231,15 @@ def assess(before, after, expected):
             'max_output_abs_error': float(np.max(output_error)) if np.isfinite(output_error).all() else None,
             'max_state_error_to_bound': ratio(state_error, state_allowed),
             'max_output_error_to_bound': ratio(output_error, output_allowed)}
+    if not report['ok']:
+        prior = np.asarray(before['S'])
+        report['diagnosis'] = diagnosis(
+            ('output', ('n', 't', 'h', 'v'), output, expected['output'], output_allowed, output_ok,
+             unchanged(s[..., OUT], prior[..., OUT])),
+            ('state', ('n', 't', 'h', 'v', 'k'), state, expected['state'], state_allowed, state_ok,
+             unchanged(s[..., :D], prior[..., :D])),
+            changed_inputs=[name for name in INPUTS if not same_bits(after[name], before[name])])
+    return report
 
 
 def torch_reference(Q, K, V, A, B, A_LOG, DT_BIAS, S0, S):
