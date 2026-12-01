@@ -102,7 +102,7 @@ class KernelStubTests(unittest.IsolatedAsyncioTestCase):
         prompt = task_registry.task_prompt('gemm', None, 112, 32768)
         for config in ({}, {'seed_kernel_stub': False}):
             self.assertEqual(kernel_stub.prepare(config, 'gemm', None, prompt), (None, prompt))
-        with self.assertRaisesRegex(ValueError, 'true, false or "placeholder"'):
+        with self.assertRaisesRegex(ValueError, 'true, false, "placeholder" or "txl"'):
             kernel_stub.prepare({'seed_kernel_stub': 'yes'}, 'gemm', None, prompt)
 
     def test_on_replaces_only_the_workspace_sentence(self):
@@ -119,6 +119,10 @@ class KernelStubTests(unittest.IsolatedAsyncioTestCase):
                                                             task_registry.require_runnable(task).task_id, prompt)
                 self.assertEqual(stated_p, stated)
                 self.assertEqual(placeholder, stub.replace('grid=1, block=1', 'grid=..., block=...'))
+                lite, stated_l = kernel_stub.prepare({'seed_kernel_stub': 'txl'}, task,
+                                                     task_registry.require_runnable(task).task_id, prompt)
+                self.assertEqual(stated_l, stated)
+                self.assertEqual(lite, kernel_stub.stub_source(task, style='txl'))
         with self.assertRaisesRegex(ValueError, 'exactly one'):
             kernel_stub.stub_prompt('Write a kernel.')
         with self.assertRaisesRegex(ValueError, 'describes'):
@@ -141,19 +145,23 @@ class KernelStubTests(unittest.IsolatedAsyncioTestCase):
             from exploration_contract import validate
         finally:
             sys.path.remove(str(BASE))
-        for (task, spec), launch in itertools.product(SPECS.items(), kernel_stub.LAUNCH):
-            with self.subTest(task=task, launch=launch):
-                source = kernel_stub.stub_source(task, launch=launch)
+        imports = {'T': 'from tvm_tirx.script import tirx as T', 'txl': 'import tirx_kernels.tirx_lite as txl'}
+        decorators = {'T': 'T.function', 'txl': 'txl.kernel()'}
+        for (task, spec), style in itertools.product(SPECS.items(), kernel_stub.STYLES):
+            with self.subTest(task=task, style=style):
+                form, launch = kernel_stub.STYLES[style]
+                source = kernel_stub.stub_source(task, style=style)
                 parameters = tuple(p[0] for p in spec['parameters'])
                 tree = validate(source, entry=task, parameters=parameters)
-                self.assertEqual([type(n) for n in tree.body], [ast.ImportFrom, ast.FunctionDef])
-                self.assertEqual(ast.unparse(tree.body[0]), 'from tvm_tirx.script import tirx as T')
+                self.assertEqual(len(tree.body), 2)
+                self.assertIsInstance(tree.body[1], ast.FunctionDef)
+                self.assertEqual(ast.unparse(tree.body[0]), imports[form])
                 fn = tree.body[1]
-                self.assertEqual([ast.unparse(d) for d in fn.decorator_list], ['T.function'])
+                self.assertEqual([ast.unparse(d) for d in fn.decorator_list], [decorators[form]])
                 self.assertEqual([ast.unparse(s) for s in fn.body],
-                                 [f'T.device_entry(launch=T.cuda.LaunchConfig({kernel_stub.LAUNCH[launch]}))'])
+                                 [f'{form}.device_entry(launch={form}.cuda.LaunchConfig({launch}))'])
                 for arg, (name, shape, dtype) in zip(fn.args.args, spec['parameters']):
-                    self.assertEqual(ast.unparse(arg.annotation), f'T.Tensor({tuple(shape)!r}, {dtype!r})')
+                    self.assertEqual(ast.unparse(arg.annotation), f'{form}.Tensor({tuple(shape)!r}, {dtype!r})')
                 # Nothing computes: no loops, arithmetic, indexing, assignments or comments.
                 banned = (ast.For, ast.While, ast.If, ast.With, ast.Assign, ast.AugAssign, ast.AnnAssign,
                           ast.BinOp, ast.UnaryOp, ast.Compare, ast.Subscript, ast.Return, ast.Lambda)
