@@ -121,7 +121,10 @@ def diagnose_tensor(name, axes, got, expected, allowed, ok, same):
 
     got/expected/allowed are float64 arrays of one shape with `axes` names, ok the elementwise
     verdict assess() computed, same where the kernel left the pre-kernel bits in place."""
-    failed = ~ok
+    # The oracles' bounds (and some references) broadcast over an axis, e.g. a per-row bound.
+    expected = np.broadcast_to(expected, got.shape)
+    allowed = np.broadcast_to(allowed, got.shape)
+    failed = np.broadcast_to(~ok, got.shape)
     count = int(failed.sum())
     if not count:
         return None
