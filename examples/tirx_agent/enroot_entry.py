@@ -7,7 +7,9 @@ import sys
 
 
 def main():
-    memory, storage, timeout = map(int, sys.argv[1:4])
+    # cpu_seconds is RLIMIT_CPU: the caller's per-process CPU-time cap (enroot_worker.cpu_time_limit for
+    # tool commands and CPU gates, the judge's own limit for its build), never a wall-clock limit.
+    memory, storage, cpu_seconds = map(int, sys.argv[1:4])
     program = sys.argv[4:]
     libc = ctypes.CDLL(None, use_errno=True)
     # Root is only a user-namespace mapping, but its namespace capabilities
@@ -36,7 +38,7 @@ def main():
         if any(int(fields[key], 16) for key in ('CapInh', 'CapPrm', 'CapEff', 'CapAmb')):
             raise PermissionError('Unprivileged sandbox user still holds capabilities')
     for kind, value in ((resource.RLIMIT_AS, memory), (resource.RLIMIT_NPROC, 128),
-                        (resource.RLIMIT_CPU, timeout), (resource.RLIMIT_FSIZE, storage),
+                        (resource.RLIMIT_CPU, cpu_seconds), (resource.RLIMIT_FSIZE, storage),
                         (resource.RLIMIT_NOFILE, 1024), (resource.RLIMIT_CORE, 0)):
         resource.setrlimit(kind, (value, value))
     lib = ctypes.CDLL('libseccomp.so.2', use_errno=True)

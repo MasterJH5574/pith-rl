@@ -69,8 +69,8 @@ class EnrootEnvironment:
         if self.log_dir:
             self.log_dir.mkdir(parents=True, exist_ok=True)
         self.command_count = 0
-        # The last run's CPU seconds and the limits it ran under (wall clock and per-process CPU
-        # time, both self.timeout), for core.run_episode's notes; never part of the run's result.
+        # The last run's CPU seconds and its time limit (self.timeout seconds of wall-clock time),
+        # for core.run_episode's notes and logs; never part of the run's result.
         self.last_run = None
         # Wall-clock marks (time.time()) for timing logs; never part of any report.
         self.timing = {}

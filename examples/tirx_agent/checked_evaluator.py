@@ -7,7 +7,6 @@ import re
 import subprocess
 import sys
 import time
-from .core import cpu_limit_kill
 from .kcoral_evaluator import KcoralEvaluator
 from .performance_reward import INVALID
 from .environment import SandboxInfrastructureError, make_environment, sandbox_runtime
@@ -54,46 +53,13 @@ def split_gate_timing(stderr):
     return ''.join(line for index, line in enumerate(lines) if index not in taken), marks
 
 
-# Exit statuses of a gate the CPU-time limit ended. The Enroot sandbox sets RLIMIT_CPU to the gate's
-# budget (enroot_entry.py, soft = hard), so the kernel kills the checker with SIGKILL (SIGXCPU if
-# the soft signal lands first); the gate's shell reports 128 + the signal and prints "Killed".
-BUDGET_KILL_EXITS = {128 + 9, 128 + 24, -9, -24}
-# A kill counts as the budget only when the checks ran for most of the budget: the same signal
-# earlier means something else killed them (e.g. the memory limit) and stays an execution error.
-# RLIMIT_CPU counts every thread's CPU time, so a multithreaded checker reaches it before the wall
-# clock does (the 2026-11-24 silu candidate was killed at 629 s of wall time on a 649 s budget).
-BUDGET_KILL_FRACTION = .9
-
-
 # The shell's 128 + SIGABRT / SIGSEGV: the checker process crashed (not a budget kill).
 CHECKER_CRASH_EXITS = frozenset({134, 139})
 
 
-def budget_kill(exit_code, timing, seconds):
-    """The evidence that the CPU-time limit, not another cause, ended this gate; None otherwise.
-
-    timing holds the gate's wall-clock marks (epoch seconds): python_start/python_done around the
-    checks, else request_sent/result_received around the whole request."""
-    if exit_code not in BUDGET_KILL_EXITS:
-        return None
-    for start, end in (('python_start', 'python_done'), ('request_sent', 'result_received')):
-        if isinstance(timing.get(start), (int, float)) and isinstance(timing.get(end), (int, float)):
-            elapsed = timing[end] - timing[start]
-            if elapsed >= BUDGET_KILL_FRACTION * seconds:
-                return {'exit_code': exit_code, 'elapsed_seconds': round(elapsed, 3),
-                        'elapsed_from': start, 'budget_seconds': seconds}
-            return None
-    return None
-
-
-def _killed(result):
-    kill = getattr(result, 'budget_kill', None)
-    return {'budget_kill': kill} if kill else {}
-
-
-def _cpu_limit(result):
-    kill = getattr(result, 'cpu_limit_kill', None)
-    return {'cpu_limit_kill': kill} if kill else {}
+def _wall_kill(result):
+    kill = getattr(result, 'wall_clock_kill', None)
+    return {'wall_clock_kill': kill} if kill else {}
 
 
 def _out_of_memory(result):
@@ -203,15 +169,16 @@ class CheckedEvaluator:
             return report
         result = await self._run_cpu_gate(source, stem)
         if result.returncode == 124:
-            # The bytes exceed the published CPU analysis budget. That is the checker's cost on
-            # this program, not a verdict on the kernel, so the candidate is not graded
-            # (performance_reward.INVALID leaves cpu_check_budget_exceeded out). The first timeout is
-            # final: contention no longer explains one, and a second run at the full budget would
-            # hold the episode for that budget again.
+            # The bytes exceed the published CPU analysis budget, a wall-clock limit: the sandbox
+            # stops the gate at that many seconds of elapsed time, whatever its CPU time. That is
+            # the checker's cost on this program, not a verdict on the kernel, so the candidate is
+            # not graded (performance_reward.INVALID leaves cpu_check_budget_exceeded out). The first
+            # timeout is final: contention no longer explains one, and a second run at the full
+            # budget would hold the episode for that budget again.
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'cpu_check_budget_exceeded', 'stage': 'cpu_analysis',
                       'exit_code': 124, 'sha256': source_hash, 'budget_seconds': self.cpu_gate_seconds,
-                      'cpu_check_timeouts': [{'attempt': stem.name, 'exit_code': 124, **_killed(result)}],
+                      'cpu_check_timeouts': [{'attempt': stem.name, 'exit_code': 124, **_wall_kill(result)}],
                       'error': f'CPU safety analysis exceeded its {self.cpu_gate_seconds} s budget '
                                'on these exact bytes; GPU numerical evaluation was not run.'}
             self.cpu_overruns[source_hash] = copy.deepcopy(report), stem.name
@@ -252,12 +219,10 @@ class CheckedEvaluator:
             raise SandboxInfrastructureError(
                 f'CPU evaluation sandbox could not start (exit {result.returncode}): {result.stderr[-2500:]}')
         if result.returncode:
-            # A kill at the per-process CPU-time limit before the wall clock reached the budget stays
-            # cpu_check_execution; cpu_limit_kill records the evidence, and evaluate_messages v11
-            # names the limit (core.tool_result).
+            # Any other kill or failure before the wall-clock budget (e.g. the memory limit).
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'cpu_check_execution', 'exit_code': result.returncode,
-                      'error': result.stderr[-2500:], **_cpu_limit(result)}
+                      'error': result.stderr[-2500:]}
         else:
             checks = json.loads(result.stdout)
             if any(checks[name].get('source_sha256') != source_hash or checks[name].get('tool') != name
@@ -310,27 +275,18 @@ class CheckedEvaluator:
                             checked['stdout'], checked['stderr'])
                     stderr, marks = split_gate_timing(checked['stderr'])
                     timing.update(marks)
-                    code = 124 if checked['timed_out'] else checked['exit_code']
-                    marks = getattr(env, 'timing', None)
-                    killed = budget_kill(code, {**(marks if isinstance(marks, dict) else {}), **timing},
-                                         self.cpu_gate_seconds)
-                    # The CPU-time limit ending the checks at the budget is a timeout, like the
-                    # wall-clock one: exit 124, which is cpu_check_budget_exceeded.
-                    result = subprocess.CompletedProcess([], 124 if killed else code,
+                    # The worker stops the gate at the budget's wall-clock seconds (timed_out, its
+                    # sandbox killed): exit 124, which is cpu_check_budget_exceeded. Its CPU time
+                    # (all threads) is recorded for the logs; it is not a limit (cpu_time_limit).
+                    cpu = checked.get('worker_cpu_seconds')
+                    if isinstance(cpu, dict):
+                        timing['cpu_seconds'] = round(cpu.get('user', 0) + cpu.get('system', 0), 3)
+                    result = subprocess.CompletedProcess([], 124 if checked['timed_out'] else checked['exit_code'],
                         checked['stdout'].decode(errors='replace'), stderr)
-                    if killed:
-                        result.budget_kill = killed
-                        timing['budget_kill'] = killed
-                    else:
-                        # RLIMIT_CPU is the budget too, counted over all threads of a process, so a
-                        # multithreaded check can meet it well before the wall clock does.
-                        cpu = checked.get('worker_cpu_seconds')
-                        cpu = (round(cpu.get('user', 0) + cpu.get('system', 0), 3)
-                               if isinstance(cpu, dict) else None)
-                        if cpu_limit_kill(code, checked['timed_out'], cpu, self.cpu_gate_seconds):
-                            result.cpu_limit_kill = {'exit_code': code, 'cpu_seconds': cpu,
-                                                     'limit_seconds': self.cpu_gate_seconds}
-                            timing['cpu_limit_kill'] = result.cpu_limit_kill
+                    if checked['timed_out']:
+                        result.wall_clock_kill = {'sandbox_exit_code': checked['exit_code'],
+                                                  'limit_seconds': self.cpu_gate_seconds}
+                        timing['wall_clock_kill'] = result.wall_clock_kill
                     raw_stderr = checked['stderr']
                 else:
                     result = await asyncio.to_thread(subprocess.run, argv, input=source, text=True,

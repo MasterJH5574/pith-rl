@@ -73,20 +73,12 @@ FORECAST_WRITE = '/workspace/kernel.py does not exist; write it and call evaluat
 # live context (drop_cut_turns keeping no tokens) and says so in the cut-turn error.
 CUT_TURN = 'The turn reached the {cap}-token generation limit before a complete tool call; nothing was run.'
 CUT_TURN_NOTE = CUT_TURN + " The controller removed the turn's text from the context."
+# A sandbox command's only time limit is wall-clock time (enroot_worker.cpu_time_limit): the note
+# on a command stopped there names the limit when the sandbox reports it (environment.last_run).
 TIMEOUT_NOTE = ("The command reached the sandbox's per-command time limit and was stopped; the output "
                 "shows only what it printed before then.")
-TIMEOUT_NOTE_V11 = ("The command reached the sandbox's per-command time limit of {limit} s (wall clock) and was "
-                    "stopped; the output shows only what it printed before then.")
-CPU_LIMIT_NOTE = ("A process of this command reached the sandbox's per-process CPU-time limit of {limit} s "
-                  "(the CPU time of all its threads) and was killed; the output shows only what it printed "
-                  "before then.")
-# Exit statuses of a process the CPU-time limit ended: the sandbox sets RLIMIT_CPU with soft = hard
-# (enroot_entry.py), so the kernel sends SIGKILL (SIGXCPU if the soft signal lands first); a shell
-# reports 128 + the signal, a directly executed program the negative signal.
-CPU_LIMIT_EXITS = frozenset({128 + 9, 128 + 24, -9, -24})
-# The killed process alone used the whole limit, so its command's processes used at least that much;
-# the margin absorbs rounding. The same signal with less CPU time is another kill (e.g. memory).
-CPU_LIMIT_FRACTION = .95
+TIMEOUT_LIMIT_NOTE = ("The command reached the sandbox's per-command time limit of {limit} s (wall clock) and "
+                      "was stopped; the output shows only what it printed before then.")
 
 
 # "kernel_probe": true (generate.py; off by default) runs the first two stages of the model's own
@@ -192,15 +184,6 @@ def budget_prompt(prompt, turns, context, generated):
                              prompt)
 
 
-def cpu_limit_kill(exit_code, timed_out, cpu_seconds, limit_seconds):
-    """Whether the per-process CPU-time limit (RLIMIT_CPU, limit_seconds) ended a sandbox command
-    or CPU gate: it ended by SIGKILL or SIGXCPU before the wall-clock limit, and its processes used
-    at least that much CPU time (the worker's RUSAGE_CHILDREN)."""
-    return (exit_code in CPU_LIMIT_EXITS and not timed_out
-            and isinstance(cpu_seconds, (int, float)) and isinstance(limit_seconds, (int, float))
-            and limit_seconds > 0 and cpu_seconds >= CPU_LIMIT_FRACTION * limit_seconds)
-
-
 # The model sees one small result per evaluation, built here and only here (tool_result) from the
 # evaluator's full report, which training and the logs keep unchanged. It states what happened and
 # where, with the tool's own error text; it gives no advice. A report field this code does not copy
@@ -219,7 +202,6 @@ CHECK_STAGES = {'synccheck': 'sync_check', 'racecheck': 'race_check'}
 NOT_GRADED = ' This is a limit of the evaluation system, not a defect found in the kernel. The kernel was not graded.'
 # What happened, for each way the evaluation system can end an evaluation without a verdict.
 UNGRADED = {
-    'cpu_check_budget_exceeded': 'The CPU safety checks did not finish within their {budget} limit.',
     'cpu_check_memory_exceeded': 'The CPU safety checks ran out of memory twice.',
     'cpu_check_crashed': 'The CPU safety checker crashed twice.',
     'cpu_check_execution': 'The CPU safety checker stopped before finishing.',
@@ -233,6 +215,11 @@ UNGRADED = {
     'gpu_execution_unconfirmed': 'The GPU run raised an error that a second run did not reproduce.',
     'gpu_evaluator_error': "The GPU evaluator's own code raised an error while running the kernel.",
 }
+# A CPU gate stopped at its budget, a wall-clock limit (cpu_check_budget_exceeded): what happened and
+# the limit, in every evaluate_messages version.
+CPU_GATE_TIME_LIMIT = 'The CPU safety checks reached their time limit of {limit} s (wall clock) and were stopped.'
+CPU_GATE_TIME_LIMIT_UNKNOWN = 'The CPU safety checks reached their time limit and were stopped.'
+KERNEL_NOT_GRADED = ' The kernel was not graded.'
 # A hang in the kernel and a stall of the service look the same, so this message names both.
 GPU_TIMEOUT = ('The GPU run did not finish within its time limit, so no verdict was reached. The cause may be '
                'the kernel or the evaluation service. The kernel was not graded.')
@@ -297,10 +284,9 @@ def verified_incumbent(result):
 # The model-facing wording of evaluate results: "evaluate_messages" in TIRX_RL_CONFIG (generate.py).
 # v9 (the default) is the wording above. v10 also names the operation a CPU checker could not analyze
 # and its kernel line (unsupported_operation), which the checker's findings record.
-# v11 is v10 and also names the CPU-time limit and its value when it stopped the CPU gate
-# (report['cpu_limit_kill'], checked_evaluator); the failure_kind and grade are unchanged.
+# v11 named the per-process CPU-time limit when it stopped the CPU gate; the gate's only limit is now
+# its wall-clock budget (CPU_GATE_TIME_LIMIT, every version), so v11 is the same as v10.
 EVALUATE_MESSAGES = ('v9', 'v10', 'v11')
-CPU_GATE_KILLED = 'The CPU safety checks reached their per-process CPU-time limit of {limit} s and were stopped.'
 UNSUPPORTED = 'The CPU safety checker cannot analyze {operation}{where}{reason}.'
 COMPILE_FAILED = ' Compiling the kernel also failed (see details.compile_error). The kernel was not graded.'
 
@@ -363,12 +349,11 @@ def tool_result(report, candidate_id, best, messages='v9'):
         if shown['status'] == 'not_graded':
             if kind == 'gpu_timeout':
                 shown['message'] = GPU_TIMEOUT
+            elif kind == 'cpu_check_budget_exceeded':
+                shown['message'] = (CPU_GATE_TIME_LIMIT.format(limit=report['budget_seconds'])
+                                    if report.get('budget_seconds') else CPU_GATE_TIME_LIMIT_UNKNOWN) + KERNEL_NOT_GRADED
             else:
-                budget = f"{report['budget_seconds']} s" if report.get('budget_seconds') else 'time'
-                shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + NOT_GRADED
-            kill = report.get('cpu_limit_kill') or {}
-            if messages == 'v11' and kind == 'cpu_check_execution' and kill.get('limit_seconds'):
-                shown['message'] = CPU_GATE_KILLED.format(limit=kill['limit_seconds']) + NOT_GRADED
+                shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.') + NOT_GRADED
             unsupported = (unsupported_operation(check) if messages in ('v10', 'v11') and kind == 'checker_unsupported'
                            else None)
             if unsupported:
@@ -594,9 +579,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     tokens before the observation that reports the cut.
     evaluate_messages is the tool_result wording version (EVALUATE_MESSAGES). episode_messages
     (EPISODE_MESSAGES) v11 reports generated_tokens_remaining in every episode_progress, warns
-    (budget_warning) on whichever of context and generated tokens has less left, and notes the
-    limit and its value on a command the sandbox stopped (environment.last_run); the caller states
-    the budget in the instructions and prompt (budget_instructions, budget_prompt).
+    (budget_warning) on whichever of context and generated tokens has less left; the caller states
+    the budget in the instructions and prompt (budget_instructions, budget_prompt). Every version
+    notes a command the sandbox stopped at its wall-clock limit, with the limit's value when the
+    sandbox reports it (environment.last_run).
     kernel_probe appends the source_contract and trace stages of harness_check probe
     (KERNEL_PROBE_COMMAND) to the observation of a tool call that changed /workspace/kernel.py.
     cut_turn_note (requires compaction) drops a cut turn's whole text from the live context, as
@@ -976,14 +962,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     event['command_cpu'] = used
                 limit = used.get('time_limit_seconds')
                 if observation.get("timed_out"):
-                    # The sandbox killed the command at its time limit; say so in words, since a
-                    # bare exit code with partial or empty output reads like a crash.
-                    observation = {**observation, "note": TIMEOUT_NOTE_V11.format(limit=limit)
-                                   if v11 and limit else TIMEOUT_NOTE}
-                elif v11 and cpu_limit_kill(observation.get('exit_code'), False, used.get('cpu_seconds'), limit):
-                    # Each process may use `limit` seconds of CPU time (RLIMIT_CPU), counted over all its
-                    # threads, so a multithreaded checker meets it before the wall-clock limit.
-                    observation = {**observation, "note": CPU_LIMIT_NOTE.format(limit=limit)}
+                    # The sandbox killed the command at its wall-clock limit; say so in words, since a
+                    # bare exit code with partial or empty output reads like a crash. timed_out is the
+                    # worker's own record, so the note does not depend on the exit code the model sees.
+                    observation = {**observation, "note": TIMEOUT_LIMIT_NOTE.format(limit=limit)
+                                   if limit else TIMEOUT_NOTE}
                 if max_output_lines is not None and isinstance(observation.get('output'), str):
                     observation = {**observation, 'output': limit_lines(observation['output'], max_output_lines)}
                 observation = await probe_if_changed(event, observation)

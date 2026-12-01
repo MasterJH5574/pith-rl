@@ -440,25 +440,29 @@ class TaskMountTests(unittest.TestCase):
         asyncio.run(env.run('true'))
         self.assertIsNone(env.last_run)  # a worker reply without CPU time
 
-    def test_a_cpu_time_limit_kill_shows_in_the_exit_and_the_children_cpu_time(self):
-        # What the worker measures around a request (RUSAGE_CHILDREN) and core.cpu_limit_kill reads:
-        # a process at RLIMIT_CPU (soft = hard, as enroot_entry.py sets it) is killed, and the CPU time
-        # of the reaped processes reaches the limit, whether bash runs the program directly or forks.
-        import resource
+    def test_the_cpu_time_limit_never_fires_before_the_wall_clock_limit(self):
+        # RLIMIT_CPU (enroot_entry.py) is a runaway backstop only: above the CPU time all of the
+        # sandbox's CPUs can give a process within the wall-clock limit.
+        from .enroot_worker import cpu_time_limit
+        for timeout, cpus in ((220, 2), (600, 4), (885, 4), (1800, 8)):
+            with self.subTest(timeout=timeout, cpus=cpus):
+                self.assertIsInstance(cpu_time_limit(timeout, cpus), int)
+                self.assertGreater(cpu_time_limit(timeout, cpus), timeout * cpus)
+        self.assertEqual(cpu_time_limit(600, 4), 3000)
+
+    def test_the_wall_clock_limit_stops_a_request_whatever_its_exit_status(self):
+        # The worker's time limit on a request is elapsed time (execute): it kills the request and
+        # records timed_out, also when the command's own status would hide the kill (`...; echo $?`).
+        import time
         from . import enroot_worker
-        from .core import cpu_limit_kill
-        limit = 1
-        script = ('import os, resource, sys; resource.setrlimit(resource.RLIMIT_CPU, (%d, %d)); '
-                  'os.execv("/bin/bash", ["bash", "-c", sys.argv[1]])' % (limit, limit))
-        spin = f'{sys.executable} -c "while True: pass"'
-        for command in (spin, f'cd / && {spin}; exit $?'):
+        for command in ('sleep 30', 'sleep 30; echo $?', 'echo partial; sleep 30; exit 0'):
             with self.subTest(command=command):
-                before = resource.getrusage(resource.RUSAGE_CHILDREN)
-                result = enroot_worker.execute([sys.executable, '-c', script, command], timeout=60, limit=16000)
-                after = resource.getrusage(resource.RUSAGE_CHILDREN)
-                cpu = after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime
-                self.assertIn(result['exit_code'], {-9, 137})
-                self.assertTrue(cpu_limit_kill(result['exit_code'], result['timed_out'], cpu, limit), cpu)
+                started = time.monotonic()
+                result = enroot_worker.execute(['/bin/bash', '-c', command], timeout=1, limit=16000)
+                self.assertLess(time.monotonic() - started, 10)
+                self.assertTrue(result['timed_out'])
+                self.assertEqual(result['exit_code'], -9)
+        self.assertEqual(result['stdout'], b'partial\n')
 
     def test_enroot_environment_refuses_a_task_the_executor_lacks_or_does_not_pin(self):
         from .enroot_environment import EnrootEnvironment

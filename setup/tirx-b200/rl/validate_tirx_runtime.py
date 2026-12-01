@@ -51,8 +51,8 @@ async def main():
         directory.mkdir(exist_ok=True)
         (directory / 'kernel.py').write_text(source)
         expected = expected or {mode: 'passed' for mode in modes}
-        # A control's CPU gate runs under its task's gate budget, as CheckedEvaluator runs it
-        # (RLIMIT_CPU = the command timeout); gemm_swiglu's 885 s gate needs more than 600 CPU s.
+        # A control's CPU gate runs under its task's gate budget (wall-clock seconds), as
+        # CheckedEvaluator runs it; gemm_swiglu's 885 s gate needs more than 600 s.
         timeout = max(600, get_task(task).cpu_gate['seconds']) if name in controls() else 600
         async with EnrootEnvironment('validation-only', task=task, runtime=runtime,
                 log_dir=directory / 'commands', memory='16g', workspace_size='2g', command_timeout=timeout) as env:

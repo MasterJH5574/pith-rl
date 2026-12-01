@@ -12,6 +12,7 @@ import argparse
 import base64
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import resource
@@ -59,6 +60,21 @@ SANDBOX_UID = 65534
 # one). RLIMIT_AS counts reservations, not use: rustc building a large generated checker failed an
 # allocation at a 16 GiB limit with 12.3 GiB resident, and reserves up to about 4x what it uses.
 SANDBOX_ADDRESS_SPACE = 64 * 1024**3
+# Each tool command and CPU gate is bounded by wall-clock time: execute() kills the request's whole
+# sandbox (its PID namespace) at --timeout seconds of elapsed time. RLIMIT_CPU (enroot_entry.py) is only
+# a backstop against a runaway process. A process's CPU time cannot exceed the worker's CPU count
+# times its elapsed time (main pins the worker's affinity to --cpus CPUs, its children inherit it and
+# seccomp denies sched_setaffinity in the sandbox), so a margin above that product never fires before
+# the wall-clock limit, however many threads a process runs.
+CPU_TIME_MARGIN = 1.25
+
+
+def cpu_time_limit(timeout, cpus):
+    """The per-process RLIMIT_CPU (whole seconds) of a sandbox whose requests have `timeout` wall-clock
+    seconds on `cpus` CPUs: above any CPU time a process can use before the wall-clock limit."""
+    return math.ceil(timeout * cpus * CPU_TIME_MARGIN)
+
+
 # The judge sandbox's private directories and environment (kcoral.support.sandbox).
 JUDGE_PRIVATE = '/work/.kcoral'
 JUDGE_PRIVATE_DIRECTORIES = ('home', 'tmp', 'cache', 'cuda', 'triton', 'extensions', 'shm')
@@ -778,7 +794,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
         '--net', '--ipc', '--uts', args.enroot, 'start', '--root', '--rc', str(rc), rootfs.name,
         '/usr/bin/env', '-i', *sandbox_environment(args.task, args.cpus),
         '/usr/bin/python3', '/opt/tirx-exec.py', str(max(args.memory, SANDBOX_ADDRESS_SPACE)),
-        str(args.workspace_size), str(args.timeout)]
+        str(args.workspace_size), str(cpu_time_limit(args.timeout, args.cpus))]
     position = base.index(rootfs.name)
     # The image's /opt through a mount of its own: enroot mounts the view over <rootfs>/opt before the
     # image entries, and a source path under <rootfs>/opt would then resolve to the view's placeholder.
@@ -825,9 +841,8 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
                 limit = 1_000_000
             else:
                 raise ValueError('Unknown RPC method')
-            # The CPU time of the request's processes, as judge_prepare reports it: each process runs
-            # under RLIMIT_CPU = --timeout (enroot_entry.py), so a kill at that limit is told apart
-            # from other kills by this time (core.cpu_limit_kill).
+            # The request's limit is --timeout seconds of wall-clock time (execute); its processes'
+            # CPU time, as judge_prepare reports it, is for the logs only.
             before = resource.getrusage(resource.RUSAGE_CHILDREN)
             result = execute(base + argv, timeout=args.timeout, limit=limit, env=environment,
                              input_bytes=request.get('source', '').encode())
