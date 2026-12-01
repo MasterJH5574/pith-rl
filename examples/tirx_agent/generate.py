@@ -22,6 +22,7 @@ import time
 from .compaction import REATTACH_MODES, REATTACH_TOKENS, Checkpoint, prompt_version
 from .core import budget_instructions, budget_prompt, episode_messages, evaluate_messages, run_episode, tool_result
 from .credit import resolve as resolve_credit
+from . import kernel_stub
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
                           open_sandbox, sandbox_runtime)
 from .task_registry import command_timeout, get_task, require_runnable, row_shape, task_ids, task_prompt
@@ -193,6 +194,14 @@ async def generate(args, sample, sampling_params, evaluation=False):
     if limits == 'v11':
         stated = budget_prompt(expected_prompt, config['episode_turns'], context, config['episode_generated_tokens'])
         # The dataset row is the v10 prompt; a sample generated again already shows v11's.
+        if sample.prompt == expected_prompt:
+            sample.prompt = stated
+        expected_prompt = stated
+    # "seed_kernel_stub": true starts the episode with /workspace/kernel.py holding only the task's
+    # entry interface and an empty body (kernel_stub.py) and says so in the prompt in place of
+    # "The workspace starts empty."; off by default.
+    stub, stated = kernel_stub.prepare(config, task, sample.metadata['task_id'], expected_prompt)
+    if stub is not None:
         if sample.prompt == expected_prompt:
             sample.prompt = stated
         expected_prompt = stated
@@ -371,6 +380,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         drop_cut_turns=config.get('drop_cut_turns', False),
         cut_turn_note=switches['cut_turn_note'], warning_forecast=switches['warning_forecast'],
         thinking_budget=thinking_budget)
+    if stub is not None:
+        phase_options['seeded_kernel'] = stub
     try:
         async with open_sandbox(lambda: make_environment(image, task=task, runtime=execution_runtime,
                                     log_dir=directory / 'commands', memory='16g', workspace_size='4g',
@@ -379,6 +390,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
             bootstrap = await env.run('mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && test -x /usr/local/bin/apply_patch && test ! -e /workspace/kernel.py')
             if bootstrap['exit_code'] or bootstrap['timed_out']:
                 raise RuntimeError('Empty-workspace bootstrap failed: ' + str(bootstrap))
+            if stub is not None:
+                await kernel_stub.seed(env, stub)
+                (directory / 'kernel-stub.py').write_text(stub)
             await run_episode(args, sample, tokenizer, infer, env, evaluate,
                 max_turns=config['episode_turns'], stop_on_correct=True,
                 max_generated_tokens=config['episode_generated_tokens'], **phase_options)
