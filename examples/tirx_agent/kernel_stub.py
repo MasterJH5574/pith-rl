@@ -1,7 +1,7 @@
 """The optional starter stub (config "seed_kernel_stub"; off by default), an A/B arm.
 
 When on, the episode starts with /workspace/kernel.py holding only the task's entry interface in
-the @T.function form the task guide documents: the allowlisted import, the decorated entry with
+the @T.function form the task guide documents (or, with "txl", its @txl.kernel() form with one block of 32 threads): the allowlisted import, the decorated entry with
 the prompt's parameter names, shapes and dtypes, and a launch declaration with one block of one
 thread, the least that form requires. The body computes nothing. The prompt's "The workspace
 starts empty." becomes STUB_SENTENCE. The interfaces live in setup/tirx-b200/rl/kernel-stubs.json
@@ -30,21 +30,29 @@ with open(path, "x") as handle:
 '''
 
 
-# The launch line of the stub: "minimal" fills the least values the form needs, "placeholder"
-# leaves them as Python's `...`, which parses but fails at trace time until the model sets them.
-LAUNCH = {'minimal': 'grid=1, block=1', 'placeholder': 'grid=..., block=...'}
+# The stub's style: its form and its launch line. "minimal" fills the least values the form needs,
+# "placeholder" leaves them as Python's `...`, which parses but fails at trace time until the model
+# sets them. "minimal" and "placeholder" use the @T.function form, "txl" the TIRx-lite
+# @txl.kernel() form with its least launch: one block of one warp, since tirx-lite requires a
+# block size that is a multiple of 32.
+STYLES = {'minimal': ('T', 'grid=1, block=1'), 'placeholder': ('T', 'grid=..., block=...'),
+          'txl': ('txl', 'grid=1, block=32')}
+FORMS = {
+    'T': ('from tvm_tirx.script import tirx as T\n\n\n@T.function\n', 'T'),
+    'txl': ('import tirx_kernels.tirx_lite as txl\n\n\n@txl.kernel()\n', 'txl'),
+}
 
 
 def enabled(config):
-    """The stub's launch style ("minimal" for true, or "placeholder"), or None when off."""
+    """The stub's style ("minimal" for true, "placeholder" or "txl"), or None when off."""
     value = config.get('seed_kernel_stub', False)
     if value is False:
         return None
     if value is True:
         return 'minimal'
-    if value == 'placeholder':
+    if value in ('placeholder', 'txl'):
         return value
-    raise ValueError('seed_kernel_stub must be true, false or "placeholder"')
+    raise ValueError('seed_kernel_stub must be true, false, "placeholder" or "txl"')
 
 
 def interface(task):
@@ -55,23 +63,23 @@ def interface(task):
     return specs[task]
 
 
-def stub_source(task, task_id=None, launch='minimal'):
+def stub_source(task, task_id=None, style='minimal'):
     """The stub kernel.py of a task. task_id, when given, must be the spec's (the shape it states);
-    launch is a LAUNCH style."""
+    style is a STYLES key."""
     spec = interface(task)
     if task_id is not None and task_id != spec['task_id']:
         raise ValueError(f'The kernel stub of {task} describes {spec["task_id"]}, not {task_id}')
+    form, launch = STYLES[style]
+    header, ns = FORMS[form]
     lines = []
     for name, shape, dtype in spec['parameters']:
         if not name.isidentifier() or dtype not in DTYPES or not shape or not all(
                 isinstance(n, int) and n > 0 for n in shape):
             raise ValueError(f'Bad kernel stub parameter for {task}: {name}, {shape}, {dtype}')
         dims = ', '.join(map(str, shape)) + (',' if len(shape) == 1 else '')
-        lines.append(f'    {name}: T.Tensor(({dims}), "{dtype}"),')
-    return ('from tvm_tirx.script import tirx as T\n\n\n'
-            '@T.function\n'
-            f'def {task}(\n' + '\n'.join(lines) + '\n):\n'
-            f'    T.device_entry(launch=T.cuda.LaunchConfig({LAUNCH[launch]}))\n')
+        lines.append(f'    {name}: {ns}.Tensor(({dims}), "{dtype}"),')
+    return (header + f'def {task}(\n' + '\n'.join(lines) + '\n):\n'
+            f'    {ns}.device_entry(launch={ns}.cuda.LaunchConfig({launch}))\n')
 
 
 def stub_prompt(prompt):
@@ -84,10 +92,10 @@ def stub_prompt(prompt):
 def prepare(config, task, task_id, prompt):
     """(stub source or None, prompt) for an RL config: (None, prompt) unchanged unless
     "seed_kernel_stub" is true."""
-    launch = enabled(config)
-    if launch is None:
+    style = enabled(config)
+    if style is None:
         return None, prompt
-    return stub_source(task, task_id, launch), stub_prompt(prompt)
+    return stub_source(task, task_id, style), stub_prompt(prompt)
 
 
 def write_command(source, path=KERNEL):
