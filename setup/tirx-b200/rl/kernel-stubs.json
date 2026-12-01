@@ -1,0 +1,68 @@
+{
+  "comment": "Entry interfaces for the seed_kernel_stub arm (examples/tirx_agent/kernel_stub.py): per task, the default shape's task_id and each parameter's name, shape and dtype exactly as the task prompt states them. test_kernel_stub.py checks them against the registry, the task controls and the oracle BUFFERS.",
+  "tasks": {
+    "gemm": {
+      "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v11",
+      "parameters": [["A", [128, 128], "bfloat16"], ["B", [128, 128], "bfloat16"], ["C", [128, 128], "bfloat16"]]
+    },
+    "attention": {
+      "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v7",
+      "parameters": [["Q", [128, 64], "bfloat16"], ["K", [128, 64], "bfloat16"], ["V", [128, 64], "bfloat16"],
+                     ["O", [128, 64], "bfloat16"]]
+    },
+    "silu_and_mul": {
+      "task_id": "silu_and_mul_bf16_b200_768_8192_v3",
+      "parameters": [["X", [768, 16384], "bfloat16"], ["Y", [768, 8192], "bfloat16"]]
+    },
+    "add_rmsnorm": {
+      "task_id": "gemma_add_rmsnorm_bf16_b200_1536_4096_v2",
+      "parameters": [["W", [4096], "bfloat16"], ["XR", [2, 1536, 4160], "bfloat16"]]
+    },
+    "mxfp8_quantize": {
+      "task_id": "mxfp8_quantize_bf16_b200_2048_4096_v2",
+      "parameters": [["X", [2048, 4096], "bfloat16"], ["Q", [8650752], "uint8"]]
+    },
+    "nvfp4_quantize": {
+      "task_id": "nvfp4_quantize_bf16_b200_512_4096_v1",
+      "parameters": [["X", [512, 4096], "bfloat16"], ["G", [1], "float32"], ["Q", [1179648], "uint8"]]
+    },
+    "gdn_decode": {
+      "task_id": "gdn_decode_fp32_b200_32_16_128_v1",
+      "parameters": [["Q", [32, 16, 128], "bfloat16"], ["K", [32, 16, 128], "bfloat16"],
+                     ["V", [32, 16, 128], "bfloat16"], ["A", [32, 16], "bfloat16"], ["B", [32, 16], "bfloat16"],
+                     ["A_LOG", [16], "float32"], ["DT_BIAS", [16], "float32"], ["S", [32, 16, 128, 132], "float32"]]
+    },
+    "grouped_fp8_gemm": {
+      "task_id": "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v1",
+      "parameters": [["A", [16384, 1024], "uint8"], ["SFA", [16384, 8], "float32"], ["B", [4, 512, 1024], "uint8"],
+                     ["SFB", [4, 4, 8], "float32"], ["M_INDICES", [16384], "int32"], ["D", [16384, 512], "bfloat16"]]
+    },
+    "gdn_verify": {
+      "task_id": "gdn_verify_fp32_b200_16_4_16_128_v1",
+      "parameters": [["Q", [16, 4, 16, 128], "bfloat16"], ["K", [16, 4, 16, 128], "bfloat16"],
+                     ["V", [16, 4, 16, 128], "bfloat16"], ["A", [16, 4, 16], "bfloat16"], ["B", [16, 4, 16], "bfloat16"],
+                     ["A_LOG", [16], "float32"], ["DT_BIAS", [16], "float32"], ["S0", [16, 16, 128, 128], "float32"],
+                     ["S", [16, 4, 16, 128, 132], "float32"]]
+    },
+    "gdn_prefill": {
+      "task_id": "gdn_prefill_fp32_b200_3_4096_16_128_v1",
+      "parameters": [["Q", [4096, 16, 128], "bfloat16"], ["K", [4096, 16, 128], "bfloat16"],
+                     ["V", [4096, 16, 128], "bfloat16"], ["A", [4096, 16], "bfloat16"], ["B", [4096, 16], "bfloat16"],
+                     ["A_LOG", [16], "float32"], ["DT_BIAS", [16], "float32"], ["CU_SEQLENS", [4], "int32"],
+                     ["S0", [3, 16, 128, 128], "float32"], ["OUT", [19922944], "uint8"]]
+    },
+    "kda_decode": {
+      "task_id": "kda_decode_fp32_b200_32_16_128_v1",
+      "parameters": [["Q", [32, 16, 128], "bfloat16"], ["K", [32, 16, 128], "bfloat16"],
+                     ["V", [32, 16, 128], "bfloat16"], ["A", [32, 16, 128], "bfloat16"], ["B", [32, 16], "bfloat16"],
+                     ["A_LOG", [16], "float32"], ["DT_BIAS", [16, 128], "float32"], ["S", [32, 16, 128, 132], "float32"]]
+    },
+    "kda_prefill": {
+      "task_id": "kda_prefill_fp32_b200_3_4096_16_128_v1",
+      "parameters": [["Q", [4096, 16, 128], "bfloat16"], ["K", [4096, 16, 128], "bfloat16"],
+                     ["V", [4096, 16, 128], "bfloat16"], ["A", [4096, 16, 128], "bfloat16"], ["B", [4096, 16], "bfloat16"],
+                     ["A_LOG", [16], "float32"], ["DT_BIAS", [16, 128], "float32"], ["CU_SEQLENS", [4], "int32"],
+                     ["S0", [3, 16, 128, 128], "float32"], ["OUT", [19922944], "uint8"]]
+    }
+  }
+}
