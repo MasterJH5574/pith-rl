@@ -1,4 +1,5 @@
 """CPU-only checks of the optional starter stub: python3 -m unittest examples.tirx_agent.test_kernel_stub."""
+import itertools
 
 import ast
 import asyncio
@@ -101,7 +102,7 @@ class KernelStubTests(unittest.IsolatedAsyncioTestCase):
         prompt = task_registry.task_prompt('gemm', None, 112, 32768)
         for config in ({}, {'seed_kernel_stub': False}):
             self.assertEqual(kernel_stub.prepare(config, 'gemm', None, prompt), (None, prompt))
-        with self.assertRaisesRegex(ValueError, 'true or false'):
+        with self.assertRaisesRegex(ValueError, 'true, false or "placeholder"'):
             kernel_stub.prepare({'seed_kernel_stub': 'yes'}, 'gemm', None, prompt)
 
     def test_on_replaces_only_the_workspace_sentence(self):
@@ -114,6 +115,10 @@ class KernelStubTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(kernel_stub.EMPTY_SENTENCE, stated)
                 self.assertEqual(stated.replace(kernel_stub.STUB_SENTENCE, kernel_stub.EMPTY_SENTENCE), prompt)
                 self.assertEqual(stub, kernel_stub.stub_source(task))
+                placeholder, stated_p = kernel_stub.prepare({'seed_kernel_stub': 'placeholder'}, task,
+                                                            task_registry.require_runnable(task).task_id, prompt)
+                self.assertEqual(stated_p, stated)
+                self.assertEqual(placeholder, stub.replace('grid=1, block=1', 'grid=..., block=...'))
         with self.assertRaisesRegex(ValueError, 'exactly one'):
             kernel_stub.stub_prompt('Write a kernel.')
         with self.assertRaisesRegex(ValueError, 'describes'):
@@ -136,9 +141,9 @@ class KernelStubTests(unittest.IsolatedAsyncioTestCase):
             from exploration_contract import validate
         finally:
             sys.path.remove(str(BASE))
-        for task, spec in SPECS.items():
-            with self.subTest(task=task):
-                source = kernel_stub.stub_source(task)
+        for (task, spec), launch in itertools.product(SPECS.items(), kernel_stub.LAUNCH):
+            with self.subTest(task=task, launch=launch):
+                source = kernel_stub.stub_source(task, launch=launch)
                 parameters = tuple(p[0] for p in spec['parameters'])
                 tree = validate(source, entry=task, parameters=parameters)
                 self.assertEqual([type(n) for n in tree.body], [ast.ImportFrom, ast.FunctionDef])
@@ -146,7 +151,7 @@ class KernelStubTests(unittest.IsolatedAsyncioTestCase):
                 fn = tree.body[1]
                 self.assertEqual([ast.unparse(d) for d in fn.decorator_list], ['T.function'])
                 self.assertEqual([ast.unparse(s) for s in fn.body],
-                                 ['T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=1))'])
+                                 [f'T.device_entry(launch=T.cuda.LaunchConfig({kernel_stub.LAUNCH[launch]}))'])
                 for arg, (name, shape, dtype) in zip(fn.args.args, spec['parameters']):
                     self.assertEqual(ast.unparse(arg.annotation), f'T.Tensor({tuple(shape)!r}, {dtype!r})')
                 # Nothing computes: no loops, arithmetic, indexing, assignments or comments.

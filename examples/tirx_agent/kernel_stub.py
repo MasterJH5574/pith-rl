@@ -30,11 +30,21 @@ with open(path, "x") as handle:
 '''
 
 
+# The launch line of the stub: "minimal" fills the least values the form needs, "placeholder"
+# leaves them as Python's `...`, which parses but fails at trace time until the model sets them.
+LAUNCH = {'minimal': 'grid=1, block=1', 'placeholder': 'grid=..., block=...'}
+
+
 def enabled(config):
+    """The stub's launch style ("minimal" for true, or "placeholder"), or None when off."""
     value = config.get('seed_kernel_stub', False)
-    if not isinstance(value, bool):
-        raise ValueError('seed_kernel_stub must be true or false')
-    return value
+    if value is False:
+        return None
+    if value is True:
+        return 'minimal'
+    if value == 'placeholder':
+        return value
+    raise ValueError('seed_kernel_stub must be true, false or "placeholder"')
 
 
 def interface(task):
@@ -45,8 +55,9 @@ def interface(task):
     return specs[task]
 
 
-def stub_source(task, task_id=None):
-    """The stub kernel.py of a task. task_id, when given, must be the spec's (the shape it states)."""
+def stub_source(task, task_id=None, launch='minimal'):
+    """The stub kernel.py of a task. task_id, when given, must be the spec's (the shape it states);
+    launch is a LAUNCH style."""
     spec = interface(task)
     if task_id is not None and task_id != spec['task_id']:
         raise ValueError(f'The kernel stub of {task} describes {spec["task_id"]}, not {task_id}')
@@ -60,7 +71,7 @@ def stub_source(task, task_id=None):
     return ('from tvm_tirx.script import tirx as T\n\n\n'
             '@T.function\n'
             f'def {task}(\n' + '\n'.join(lines) + '\n):\n'
-            '    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=1))\n')
+            f'    T.device_entry(launch=T.cuda.LaunchConfig({LAUNCH[launch]}))\n')
 
 
 def stub_prompt(prompt):
@@ -73,9 +84,10 @@ def stub_prompt(prompt):
 def prepare(config, task, task_id, prompt):
     """(stub source or None, prompt) for an RL config: (None, prompt) unchanged unless
     "seed_kernel_stub" is true."""
-    if not enabled(config):
+    launch = enabled(config)
+    if launch is None:
         return None, prompt
-    return stub_source(task, task_id), stub_prompt(prompt)
+    return stub_source(task, task_id, launch), stub_prompt(prompt)
 
 
 def write_command(source, path=KERNEL):
