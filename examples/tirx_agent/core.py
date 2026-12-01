@@ -69,6 +69,10 @@ FORECAST_CONTEXT = ('{left} context tokens remain and no compaction is left, so 
                     'context fills. No candidate has been evaluated yet: {action}')
 FORECAST_EVALUATE = '/workspace/kernel.py exists; call evaluate to check and record it.'
 FORECAST_WRITE = '/workspace/kernel.py does not exist; write it and call evaluate.'
+# "seed_kernel_stub" (generate.py, kernel_stub.py; off by default): the episode starts with a stub
+# kernel.py (seeded_kernel). The forecast tells those bytes apart, and the finalizer does not evaluate
+# them unchanged: they compute nothing.
+FORECAST_STUB = '/workspace/kernel.py holds only the starter interface; write the kernel and call evaluate.'
 # "cut_turn_note" (generate.py; off by default) drops all of a turn cut at the per-turn cap from the
 # live context (drop_cut_turns keeping no tokens) and says so in the cut-turn error.
 CUT_TURN = 'The turn reached the {cap}-token generation limit before a complete tool call; nothing was run.'
@@ -557,7 +561,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       max_turn_tokens=None, turn_closer='', max_output_lines=None, deadline=None,
                       edit_tool=False, drop_cut_turns=False, cut_turn_keep_tokens=256,
                       evaluate_messages='v9', episode_messages='v10', kernel_probe=False,
-                      cut_turn_note=False, warning_forecast=False):
+                      cut_turn_note=False, warning_forecast=False, seeded_kernel=None):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -594,6 +598,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     words and times the low-budget warning by the budget that will end the episode (FORECAST_*).
     With compaction.tail_bound, an observation that does not fit the window is shortened to fit, and
     the compaction that follows at once keeps the full one in the resumed tail.
+    seeded_kernel is the stub source the caller wrote to /workspace/kernel.py before the episode
+    (kernel_stub.py): those bytes count as unchanged for kernel_probe, the forecast words them as
+    FORECAST_STUB, and the finalizer does not evaluate them.
     """
     prompt = sample.prompt if isinstance(sample.prompt, str) else json.dumps(sample.prompt)
     instructions = INSTRUCTIONS if instruction_text is None else instruction_text
@@ -735,6 +742,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     # The kernel's bytes after the last tool call (also of an earlier segment), to tell a change.
     kernel_digest = next((e['artifact_sha256'] for e in reversed(sample.metadata['tirx_events'])
                           if 'artifact_sha256' in e), None)
+    seeded_digest = hashlib.sha256(seeded_kernel.encode()).hexdigest() if seeded_kernel is not None else None
+    if kernel_digest is None:
+        kernel_digest = seeded_digest
 
     async def probe_if_changed(event, observation):
         """With kernel_probe, the observation plus the probe line when this call changed kernel.py."""
@@ -756,7 +766,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 source = None
             # Judge newly saved bytes once, without giving the model another turn
             # or retrying an already failed candidate as a correctness lottery.
-            if source is not None:
+            if source is not None and source != seeded_kernel:
                 digest = hashlib.sha256(source.encode()).hexdigest()
                 if not any(candidate['sha256'] == digest for candidate in sample.metadata['tirx_candidates']):
                     sample.metadata['tirx_terminal_evaluation'] = await evaluate_candidate(source)
@@ -993,7 +1003,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             left, text = min(ending, key=lambda item: item[0])
             if not WARNING_FLOOR <= left < low_context_tokens:
                 return None
-            return text.format(left=left, action=FORECAST_EVALUATE if kernel_digest is not None else FORECAST_WRITE)
+            action = (FORECAST_WRITE if kernel_digest is None else
+                      FORECAST_STUB if kernel_digest == seeded_digest else FORECAST_EVALUATE)
+            return text.format(left=left, action=action)
 
         settled = None
         if include_progress:
