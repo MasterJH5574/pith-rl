@@ -1,6 +1,6 @@
 {
   "name": "gemm_mlp",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "BF16 C = A @ B.T at a small-M, wide-N shape: row-major A [256, 4096], B [8192, 4096], C [256, 8192], FP32 accumulation.",
   "entry": "gemm_mlp",
   "parameters": ["A", "B", "C"],

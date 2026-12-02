@@ -1,6 +1,6 @@
 {
   "name": "gemm_swiglu",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "BF16 GEMM with a fused SwiGLU epilogue: X [4096, 2048] times W [2048, 2048] (gate rows, then up rows), Y [4096, 1024] = silu(g) * u in FP32, BF16 out.",
   "entry": "gemm_swiglu",
   "parameters": ["X", "W", "Y"],

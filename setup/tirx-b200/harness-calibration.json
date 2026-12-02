@@ -300,24 +300,121 @@
         "cupti",
         "cupti"
       ]
+    },
+    "gemm_mlp_bf16_b200_256_8192_4096_v1": {
+      "reference_ms": 0.0326085,
+      "worker": "gemm_mlp_worker.py",
+      "worker_sha256": "1c65904b8efe01978faa48f24235a9b6f0ab3837cb746cc0fb69fdf870901b68",
+      "reference_sha256": "012c47887da82f17dd49277898492425f87d9c817c654f66c47001a41b63edc1",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemv_decode_bf16_b200_16_16384_4096_v1": {
+      "reference_ms": 0.1565595,
+      "worker": "gemv_decode_worker.py",
+      "worker_sha256": "1e5f8c89a2545c0efd1ee77da630353807ec8d92e7ed1421f50f814fc4301bd4",
+      "reference_sha256": "e2e8327ef0f819e1f06cd7267aa12bbd16119efd705a009542427a5add210323",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "grouped_gemm_bf16_b200_4_4096_2048_2048_v1": {
+      "reference_ms": 0.057168,
+      "worker": "grouped_gemm_worker.py",
+      "worker_sha256": "bddf3c83446126a8dfef18aea6f103a0c374b9b3f8ff86cf48c834c16513c2b0",
+      "reference_sha256": "f56380e253925d7d80d9330e3366a6ee6cff42fbfa2644e44b12fcc924fdd1cf",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v1": {
+      "reference_ms": 0.0336155,
+      "worker": "fp8_blockwise_gemm_worker.py",
+      "worker_sha256": "4c35b083c214606cd2e0862d8a03e4383d1f686452f6298217692b5e731344bc",
+      "reference_sha256": "6c00a0c4efa35514e3b39d51abca8ef8d34ee69ed76655f221a4589cf3608da3",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemm_swiglu_bf16_b200_4096_1024_2048_v1": {
+      "reference_ms": 0.0312,
+      "worker": "gemm_swiglu_worker.py",
+      "worker_sha256": "3908c94b9b25ba0f5909429029fd605f0d9484aa16bf4a5320b07a56b6a0cc8a",
+      "reference_sha256": "2577cb1ac37090d5078af95a27ecf3f66a1976b11ba983f67b780188de685852",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gqa_causal_prefill_bf16_b200_1024_32_8_128_v1": {
+      "reference_ms": 0.044687500000000005,
+      "worker": "gqa_causal_prefill_worker.py",
+      "worker_sha256": "191085e3ec3a9ae0953e6143fe063295c040bc28bf0ff8a51f1a20f0e9512a9c",
+      "reference_sha256": "abf427eccc190333a23fb916ec26eac57bae383c7ea7d18feec734142e9700f8",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gqa_prefill_d256_bf16_b200_1024_32_8_256_v1": {
+      "reference_ms": 0.0579515,
+      "worker": "gqa_prefill_d256_worker.py",
+      "worker_sha256": "5d3595e103d0cb177788cf0443bfe6dd63f7c3021f9183d7ebca2b1c96dd2356",
+      "reference_sha256": "a3ce32e71c49b0be2aac0134d7f0c0dbe1a63cef5051c70c9d831ef833d6bc3f",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v1": {
+      "reference_ms": 0.055071,
+      "worker": "gqa_window_attention_worker.py",
+      "worker_sha256": "4a68b72f9abbf6e04fba92ada3631f81c400abecad140b3278aa439900aa6662",
+      "reference_sha256": "80cd599c98d1066856d5e29dfcbac5cc3d2af7e6808c80fd54fe45af3ce5a517",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
   },
   "pending": {
-    "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v1": {
-      "worker": "gqa_window_attention_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
-    },
-    "gqa_causal_prefill_bf16_b200_1024_32_8_128_v1": {
-      "worker": "gqa_causal_prefill_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
-    },
-    "gqa_prefill_d256_bf16_b200_1024_32_8_256_v1": {
-      "worker": "gqa_prefill_d256_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
-    },
     "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1": {
       "worker": "paged_gqa_decode_worker.py",
       "reference_ms": null,
@@ -327,31 +424,6 @@
       "worker": "gemm_2048_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): the eval-set GEMM 2048 shape; calibrate with calibrate_registry_task.sh gemm --shape 2048 (control rl/controls/gemm_2048.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
-    },
-    "gemm_mlp_bf16_b200_256_8192_4096_v1": {
-      "worker": "gemm_mlp_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
-    },
-    "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v1": {
-      "worker": "fp8_blockwise_gemm_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
-    },
-    "gemm_swiglu_bf16_b200_4096_1024_2048_v1": {
-      "worker": "gemm_swiglu_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
-    },
-    "gemv_decode_bf16_b200_16_16384_4096_v1": {
-      "worker": "gemv_decode_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
-    },
-    "grouped_gemm_bf16_b200_4_4096_2048_2048_v1": {
-      "worker": "grouped_gemm_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
     }
   }
 }

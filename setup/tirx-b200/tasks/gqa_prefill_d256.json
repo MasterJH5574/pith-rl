@@ -1,6 +1,6 @@
 {
   "name": "gqa_prefill_d256",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Causal GQA prefill attention, head dimension 256: BF16 Q [1024, 32, 256] and K, V [1024, 8, 256] (query head h reads KV head h // 4), BF16 O.",
   "entry": "gqa_prefill_d256",
   "parameters": ["Q", "K", "V", "O"],

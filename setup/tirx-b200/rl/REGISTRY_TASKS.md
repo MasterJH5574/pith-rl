@@ -36,7 +36,7 @@ M-grouped FP8 GEMM (`grouped_fp8_gemm`, November 24, `cpu_only`): 4 groups, M 16
 contiguous layout, 128-row blocks), N 512, K 1024, E4M3 with power-of-two 1x128 / 128x128 scales.
 Steps 1–3 are done: its control (a tcgen05 block-scaled port of DeepGEMM's kernel) is clean, its
 warm gate is 109.8 s (3727406.98), so the budget is 600 s. Step 5 remains; step 4 does not apply.
-GEMM family (November 27, `cpu_only`, steps 1–3 done, step 5 pending). The timed shapes are scaled
+GEMM family (November 27; active December 2, see "GEMM-family and GQA calibration" below). The timed shapes are scaled
 from the task-set rows so that an optimal kernel takes about 10 µs or more and the judge's oracle
 work stays under about 25 s, keeping each row's op, dtypes, layout and scale scheme:
 - `gemm_mlp`: BF16 256×8192×4096 (row: M 128–256, N 1024–4096, K 4096).
@@ -54,7 +54,7 @@ a measurement-only executor on a private f88de extraction) and re-measured on th
 dataset row of a non-default shape carries `metadata.shape` (`prepare_data.shape_rows`, e.g.
 `gemm_2048.jsonl`). Calibrate that shape with `calibrate_registry_task.sh gemm --shape 2048`.
 
-GQA attention (November 27, `cpu_only`): `gqa_window_attention` (8192 × 8 query / 2 KV heads, d 128,
+GQA attention (November 27; the three prefill tasks active December 2, `paged_gqa_decode` still `cpu_only`): `gqa_window_attention` (8192 × 8 query / 2 KV heads, d 128,
 window 256), `gqa_causal_prefill` (1024 × 32 / 8 heads, d 128), `gqa_prefill_d256` (the same with
 d 256) and `paged_gqa_decode` (16 sequences × 16 / 4 heads, d 256, 64-position pages, lengths
 256..4096). Steps 1–3 are done; step 4 does not apply. The three prefill controls are tcgen05
@@ -156,6 +156,29 @@ correct and each negative control was rejected; the four are active.
 | gdn_prefill | 3.056323 | 0.02% |
 | kda_decode | 0.018752 | 1.02% |
 | kda_prefill | 2.346743 | 0.2% |
+
+GEMM-family and GQA calibration (December 2, control median, image v11 probe checkout, executor
+`arms/v11-probe-calib`, run as cpuonly batch jobs through `calib-cpu.sh`; evidence
+`/mnt/weka/home/hao.kang/pith-rl/image-v11-probe-checkout/workspace/harness-timing/<step>-<task>`).
+The judge precheck passed before each task. All nine reports of each task were correct and each
+sign-flip negative control (output negated in the epilogue) was rejected as incorrect.
+
+| Task | reference_ms | Spread over 9 | Torch median ms | Step |
+|---|---|---|---|---|
+| gemv_decode | 0.1565595 | 2.85% | 0.0302 | 4494042.0 |
+| grouped_gemm | 0.057168 | 1.46% | 0.7626 | 4494042.0 |
+| gemm_mlp | 0.0326085 | 0.44% | 0.0209 | 4494042.0 |
+| fp8_blockwise_gemm | 0.0336155 | 0.43% | 0.7458 | 4508912.0 |
+| gemm_swiglu | 0.0312 | 0.62% | 0.7008 | 4508912.0 |
+| gqa_causal_prefill | 0.0446875 | 0.25% | 0.8127 | 4508912.0 |
+| gqa_prefill_d256 | 0.0579515 | 0.22% | 1.1148 | 4508912.0 |
+| gqa_window_attention | 0.055071 | 0.55% | 2.0925 | 4508912.0 |
+
+The eight are active. `paged_gqa_decode` (4508912.0) was also correct nine times with its negative
+rejected, but its control spread 25% (211.7 to 269.2 µs, median 229.5 µs; Torch 3.17 to 3.71 ms),
+far above the other tasks, so it stays `cpu_only` and its entry stays pending until the spread is
+understood. An earlier fp8_blockwise_gemm attempt (4501241.0) stopped at request 2 with a judge
+`gpu_timeout` while six arm requests were in flight; the rerun was clean.
 
 v11 budget re-measurement (November 29): `measure_cpu_gate_budget.sh` over the staged v11 runtime
 `v11-budget-dbbc160aebd3` (source 91e46566) on fs-mbz-gpu-103, 4 sandbox CPUs, three warm runs per

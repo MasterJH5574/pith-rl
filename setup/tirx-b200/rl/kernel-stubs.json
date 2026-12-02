@@ -63,6 +63,50 @@
                      ["V", [4096, 16, 128], "bfloat16"], ["A", [4096, 16, 128], "bfloat16"], ["B", [4096, 16], "bfloat16"],
                      ["A_LOG", [16], "float32"], ["DT_BIAS", [16, 128], "float32"], ["CU_SEQLENS", [4], "int32"],
                      ["S0", [3, 16, 128, 128], "float32"], ["OUT", [19922944], "uint8"]]
+    },
+    "gemm_mlp": {
+      "task_id": "gemm_mlp_bf16_b200_256_8192_4096_v1",
+      "parameters": [["A", [256, 4096], "bfloat16"], ["B", [8192, 4096], "bfloat16"], ["C", [256, 8192], "bfloat16"]]
+    },
+    "fp8_blockwise_gemm": {
+      "task_id": "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v1",
+      "parameters": [["A", [4096, 2048], "uint8"], ["SFA", [4096, 16], "float32"], ["B", [2048, 2048], "uint8"],
+                     ["SFB", [16, 16], "float32"], ["D", [4096, 2048], "bfloat16"]]
+    },
+    "gemm_swiglu": {
+      "task_id": "gemm_swiglu_bf16_b200_4096_1024_2048_v1",
+      "parameters": [["X", [4096, 2048], "bfloat16"], ["W", [2048, 2048], "bfloat16"],
+                     ["Y", [4096, 1024], "bfloat16"]]
+    },
+    "gemv_decode": {
+      "task_id": "gemv_decode_bf16_b200_16_16384_4096_v1",
+      "parameters": [["A", [16, 4096], "bfloat16"], ["B", [16384, 4096], "bfloat16"], ["C", [16, 16384], "bfloat16"]]
+    },
+    "grouped_gemm": {
+      "task_id": "grouped_gemm_bf16_b200_4_4096_2048_2048_v1",
+      "parameters": [["X", [4096, 2048], "bfloat16"], ["W", [4, 2048, 2048], "bfloat16"], ["M_INDPTR", [5], "int32"],
+                     ["Y", [4096, 2048], "bfloat16"]]
+    },
+    "gqa_window_attention": {
+      "task_id": "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v1",
+      "parameters": [["Q", [8192, 8, 128], "bfloat16"], ["K", [8192, 2, 128], "bfloat16"],
+                     ["V", [8192, 2, 128], "bfloat16"], ["O", [8192, 8, 128], "bfloat16"]]
+    },
+    "gqa_causal_prefill": {
+      "task_id": "gqa_causal_prefill_bf16_b200_1024_32_8_128_v1",
+      "parameters": [["Q", [1024, 32, 128], "bfloat16"], ["K", [1024, 8, 128], "bfloat16"],
+                     ["V", [1024, 8, 128], "bfloat16"], ["O", [1024, 32, 128], "bfloat16"]]
+    },
+    "gqa_prefill_d256": {
+      "task_id": "gqa_prefill_d256_bf16_b200_1024_32_8_256_v1",
+      "parameters": [["Q", [1024, 32, 256], "bfloat16"], ["K", [1024, 8, 256], "bfloat16"],
+                     ["V", [1024, 8, 256], "bfloat16"], ["O", [1024, 32, 256], "bfloat16"]]
+    },
+    "paged_gqa_decode": {
+      "task_id": "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1",
+      "parameters": [["Q", [16, 16, 256], "bfloat16"], ["K_CACHE", [576, 64, 4, 256], "bfloat16"],
+                     ["V_CACHE", [576, 64, 4, 256], "bfloat16"], ["PAGE_TABLE", [16, 64], "int32"],
+                     ["KV_LEN", [16], "int32"], ["O", [16, 16, 256], "bfloat16"]]
     }
   }
 }
