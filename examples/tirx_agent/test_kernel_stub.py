@@ -14,9 +14,12 @@ from .test_core import Sample, Tokenizer
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 SPECS = json.loads(kernel_stub.SPECS.read_text())['tasks']
-# The approved arm's tasks: the eight v11 tasks and the four probe tasks.
+# The approved arm's tasks: the eight v11 tasks, the four probe tasks and the nine GEMM-family and
+# GQA registry tasks.
 ARM_TASKS = {'attention', 'add_rmsnorm', 'silu_and_mul', 'mxfp8_quantize', 'nvfp4_quantize', 'gemm',
-             'grouped_fp8_gemm', 'gdn_decode', 'gdn_prefill', 'gdn_verify', 'kda_decode', 'kda_prefill'}
+             'grouped_fp8_gemm', 'gdn_decode', 'gdn_prefill', 'gdn_verify', 'kda_decode', 'kda_prefill',
+             'gemm_mlp', 'fp8_blockwise_gemm', 'gemm_swiglu', 'gemv_decode', 'grouped_gemm',
+             'gqa_window_attention', 'gqa_causal_prefill', 'gqa_prefill_d256', 'paged_gqa_decode'}
 PROMPT_DTYPES = {'bfloat16': ('BF16',), 'float32': ('FP32', 'float32'), 'int32': ('INT32', 'int32'),
                  'uint8': ('uint8',)}
 

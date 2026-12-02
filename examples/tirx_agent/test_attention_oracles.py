@@ -164,6 +164,7 @@ class PrefillContract(AttentionContract):
 
 class GqaWindowAttentionTests(PrefillContract, unittest.TestCase):
     TASK = 'gqa_window_attention'
+    ACTIVE = True
     REJECTED = {**PrefillContract.REJECTED,
                 'window_one_longer': ({'window': 257}, ['oldest_key_dominates']),
                 'window_one_shorter': ({'window': 255}, ['oldest_key_dominates']),
@@ -172,12 +173,14 @@ class GqaWindowAttentionTests(PrefillContract, unittest.TestCase):
 
 class GqaCausalPrefillTests(PrefillContract, unittest.TestCase):
     TASK = 'gqa_causal_prefill'
+    ACTIVE = True
     REJECTED = {**PrefillContract.REJECTED,
                 'sliding_window_512': ({'window': 512}, ['oldest_key_dominates', 'random_peaked'])}
 
 
 class GqaPrefillD256Tests(PrefillContract, unittest.TestCase):
     TASK = 'gqa_prefill_d256'
+    ACTIVE = True
     # 1/sqrt(256) is a power of two: Q * scale is exact in BF16, so that rounding is not a mistake here.
     REJECTED = {**{k: v for k, v in PrefillContract.REJECTED.items() if k != 'bf16_scaled_q'},
                 'scale_of_d128': ({'scale': 128 ** -0.5}, None)}

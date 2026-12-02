@@ -1,6 +1,6 @@
 {
   "name": "gemv_decode",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Skinny decode BF16 GEMM C = A @ B.T: row-major A [16, 4096], B [16384, 4096], C [16, 16384], FP32 accumulation.",
   "entry": "gemv_decode",
   "parameters": ["A", "B", "C"],

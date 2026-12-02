@@ -1,6 +1,6 @@
 {
   "name": "gqa_window_attention",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Multi-head GQA causal sliding-window attention: BF16 Q [8192, 8, 128] and K, V [8192, 2, 128] (query head h reads KV head h // 4), window 256 including the current position, BF16 O.",
   "entry": "gqa_window_attention",
   "parameters": ["Q", "K", "V", "O"],

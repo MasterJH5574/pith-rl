@@ -1495,6 +1495,7 @@ def bf16_gemm_numpy(a, b, *, k_chunk=None, acc_dtype='float32', drop_last_k=0, t
 
 class GemmMlpTests(OracleContract, unittest.TestCase):
     TASK = 'gemm_mlp'
+    ACTIVE = True
 
     def kernel(self, **options):
         return lambda state: {**state, 'C': bf16_gemm_numpy(state['A'], state['B'], **options)}
@@ -1583,6 +1584,7 @@ def fp8_gemm_numpy(o, state, *, flush_fp8_subnormals=False, sfa_first_k_block=Fa
 
 class Fp8BlockwiseGemmTests(OracleContract, unittest.TestCase):
     TASK = 'fp8_blockwise_gemm'
+    ACTIVE = True
 
     def kernel(self, **options):
         return lambda state: fp8_gemm_numpy(self.oracle, state, **options)
@@ -1674,6 +1676,7 @@ def swiglu_numpy(o, state, *, acc_dtype='float32', round_gu=False, swap_gate_up=
 
 class GemmSwigluTests(OracleContract, unittest.TestCase):
     TASK = 'gemm_swiglu'
+    ACTIVE = True
 
     def kernel(self, **options):
         return lambda state: swiglu_numpy(self.oracle, state, **options)

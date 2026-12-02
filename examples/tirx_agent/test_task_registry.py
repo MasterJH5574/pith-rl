@@ -261,6 +261,8 @@ class RegistryRefusalTests(unittest.TestCase):
         self.assertEqual(list(task_registry.tasks()), index['tasks'])
         self.assertEqual(list(task_registry.tasks('active')),
                          [*LEGACY, 'silu_and_mul', 'add_rmsnorm', 'mxfp8_quantize', 'nvfp4_quantize', 'gdn_decode', 'grouped_fp8_gemm',
+                          'gqa_window_attention', 'gqa_causal_prefill', 'gqa_prefill_d256', 'gemm_mlp',
+                          'fp8_blockwise_gemm', 'gemm_swiglu', 'gemv_decode', 'grouped_gemm',
                           'gdn_verify', 'gdn_prefill', 'kda_decode', 'kda_prefill'])
         ids = [s.task_id for t in task_registry.tasks().values() for s in t.shapes.values()]
         self.assertEqual(len(ids), len(set(ids)))

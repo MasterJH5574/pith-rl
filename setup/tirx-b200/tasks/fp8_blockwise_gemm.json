@@ -1,6 +1,6 @@
 {
   "name": "fp8_blockwise_gemm",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Dense FP8 GEMM with blockwise scales (DeepGEMM style): E4M3 A [4096, 2048] with 1x128 power-of-two scales times E4M3 B [2048, 2048] with 128x128 scales, BF16 out.",
   "entry": "fp8_blockwise_gemm",
   "parameters": ["A", "SFA", "B", "SFB", "D"],
