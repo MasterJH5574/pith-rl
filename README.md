@@ -1,3 +1,27 @@
+# PithRL
+
+**PithRL** extends [PithTrain](https://github.com/mlc-ai/pith-train) to reinforcement learning.
+It is our fork of [slime](https://github.com/THUDM/slime) that adds PithTrain as a training
+backend, so the same system covers pretraining, supervised fine-tuning, and RL.
+
+- **PithTrain backend**: pass `--train-backend pithtrain` with a `--pithtrain-config`. Megatron
+  stays available as `--train-backend megatron` (the default).
+- **Synchronous and asynchronous RL**: colocated GRPO, plus fully asynchronous training where
+  SGLang engines generate on their own GPUs while the trainer steps.
+
+## Quick Start
+
+1. Build the environment: [`build_pithtrain.sh`](build_pithtrain.sh) installs PithTrain,
+   SGLang, and slime into one `.venv` (CUDA 13).
+2. Run GRPO on Qwen3-30B-A3B with [`examples/pithtrain`](examples/pithtrain/). Set `ASYNC=1`
+   for asynchronous RL.
+3. See [examples/pithtrain/README.md](examples/pithtrain/README.md) for the workspace layout,
+   checkpoint conversion, and launch commands.
+
+---
+
+*The rest of this README is upstream slime's, kept as is.*
+
 # slime
 
 [中文版](./README_zh.md)

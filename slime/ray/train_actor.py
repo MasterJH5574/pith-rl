@@ -97,7 +97,9 @@ class TrainRayActor(RayActor):
         if self.args.debug_rollout_only:
             return
         print_memory("before TrainRayActor.clear_memory")
-        clear_memory()
+        # Colocated, SGLang needs the memory back, so the cache goes to the driver. On GPUs of its
+        # own the trainer keeps it: rebuilding it through cudaMalloc every step leaves the GPU idle.
+        clear_memory(empty_cache=self.args.colocate)
         print_memory("after TrainRayActor.clear_memory")
 
     @abc.abstractmethod

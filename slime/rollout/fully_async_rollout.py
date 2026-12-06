@@ -229,14 +229,14 @@ class AsyncRolloutWorker:
                 raise
 
         if active_tasks:
-            logger.info(
-                "fully-async: waiting for %d in-flight tasks to drain",
-                len(active_tasks),
-            )
-            try:
-                await asyncio.wait(active_tasks, timeout=30)
-            except Exception:  # noqa: BLE001
-                pass
+            # Nothing consumes the output queue after close(), and the driver
+            # gives the manager's dispose half of --rollout-cleanup-timeout.
+            # Waiting for long responses here outlasts that budget and turns a
+            # complete run into a failed one, so cancel instead.
+            logger.info("fully-async: cancelling %d in-flight tasks", len(active_tasks))
+            for task in active_tasks:
+                task.cancel()
+            await asyncio.gather(*active_tasks, return_exceptions=True)
 
     def _make_done_cb(self, gid: int):
         def _cb(done_task: asyncio.Task) -> None:

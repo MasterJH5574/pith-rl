@@ -485,7 +485,14 @@ class Sample:
         self.prefix_cache_info.add(meta_info=meta_info)
 
         if new_token_count > 0 and "weight_version" in meta_info:
-            self.weight_versions.append(meta_info["weight_version"])
+            # With --flush-cache-interval != 1 a request stays in flight across a weight update, and
+            # SGLang reports one span per policy version that produced the response; "weight_version"
+            # alone is the last span. Keep every version so the staleness counts from the oldest one.
+            spans = meta_info.get("weight_versions") or []
+            if spans:
+                self.weight_versions.extend(span["version"] for span in spans)
+            else:
+                self.weight_versions.append(meta_info["weight_version"])
 
         match meta_info["finish_reason"]["type"]:
             case "length":

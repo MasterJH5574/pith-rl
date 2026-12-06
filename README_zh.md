@@ -1,3 +1,26 @@
+# PithRL
+
+**PithRL** 将 [PithTrain](https://github.com/mlc-ai/pith-train) 扩展到强化学习。
+它是我们基于 [slime](https://github.com/THUDM/slime) 的分支，加入 PithTrain 作为训练后端，
+使同一套系统覆盖预训练、监督微调和强化学习。
+
+- **PithTrain 后端**：通过 `--train-backend pithtrain` 并配合 `--pithtrain-config` 启用。
+  Megatron 仍可通过 `--train-backend megatron`（默认）使用。
+- **同步与异步强化学习**：支持 colocate 模式的 GRPO，以及完全异步训练：SGLang 引擎在独立的
+  GPU 上生成，训练端同时进行优化。
+
+## 快速开始
+
+1. 构建环境：[`build_pithtrain.sh`](build_pithtrain.sh) 会将 PithTrain、SGLang 和 slime
+   安装到同一个 `.venv` 中（CUDA 13）。
+2. 使用 [`examples/pithtrain`](examples/pithtrain/) 在 Qwen3-30B-A3B 上运行 GRPO。设置 `ASYNC=1`
+   以启用异步强化学习。
+3. 工作目录结构、checkpoint 转换和启动命令见 [examples/pithtrain/README.md](examples/pithtrain/README.md)（英文）。
+
+---
+
+*以下内容为上游 slime 的 README，保持原样。*
+
 # slime
 
 [English](./README.md)

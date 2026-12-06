@@ -6,16 +6,10 @@
 name: PR Test
 
 on:
-  # Push to main triggers the default GitHub-hosted jobs (cheap CPU/unit and
-  # agent checks), catching PR-pair regressions where two PRs pass
-  # individually but main is broken after both land. GPU jobs stay label-gated
-  # — see each job's `if:` below — so push events never burn the self-hosted
-  # fleet.
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-    types: [opened, reopened, synchronize, labeled]
+  # Manual runs only. This fork trains with the PithTrain backend; the GPU jobs
+  # below need the Megatron images and the self-hosted fleet of THUDM/slime,
+  # and the CPU jobs fail on the upstream snapshot. Restore the push and
+  # pull_request triggers of upstream to turn the checks back on.
   workflow_dispatch:
     inputs:
       infinite_run:

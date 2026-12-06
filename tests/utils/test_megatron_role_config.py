@@ -55,6 +55,7 @@ def _base_args(**overrides):
         critic_num_nodes=1,
         critic_num_gpus_per_node=1,
         use_critic=False,
+        train_backend="megatron",
         megatron_config_path=None,
         start_rollout_id=None,
     )

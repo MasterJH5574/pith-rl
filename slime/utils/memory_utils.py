@@ -40,10 +40,11 @@ def reset_cuda_stack_size() -> None:
     logger.info("Reset CUDA stack limit after offload: %d -> 1024 bytes", previous.value)
 
 
-def clear_memory(clear_host_memory: bool = False):
+def clear_memory(clear_host_memory: bool = False, empty_cache: bool = True):
     accelerator.synchronize()
     gc.collect()
-    accelerator.empty_cache()
+    if empty_cache:
+        accelerator.empty_cache()
     if clear_host_memory:
         torch._C._host_emptyCache()
 

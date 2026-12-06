@@ -176,10 +176,18 @@ class RolloutDataSource(DataSource):
         if self.args.load is None:
             return
         path = Path(self.args.load) / "rollout" / f"global_dataset_state_dict_{rollout_id}.pt"
+        from slime.backends.pithtrain_utils.checkpoint_validation import requires_async_cursor, validate_async_cursor
+
+        required = rollout_id is not None and rollout_id >= 0 and requires_async_cursor(self.args)
         if not path.exists():
+            if required:
+                raise FileNotFoundError(f"Continuous async resume requires the saved data cursor: {path}")
             logger.info("Checkpoint %s does not exist.", path)
             return
-        self.load_state_dict(torch.load(path, weights_only=False))
+        state = torch.load(path, weights_only=False)
+        if required:
+            validate_async_cursor(state)
+        self.load_state_dict(state)
 
     def __len__(self) -> int:
         if self.dataset is None:

@@ -1,0 +1,20 @@
+# Dependencies for the PithTrain backend environment, installed by build_pithtrain.sh on top of the
+# torch that pith-train/uv.lock resolves. Nothing here declares torch, so none of it replaces that.
+
+blake3
+datasets
+httpx[http2]
+memray
+omegaconf
+pillow
+psutil
+pylatexenc
+pyyaml
+ray[default]
+safetensors
+straw-queue
+tensorboard
+transformers
+wandb
+xxhash
+zstandard

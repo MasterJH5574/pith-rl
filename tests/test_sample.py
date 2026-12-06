@@ -240,6 +240,41 @@ def test_weight_version_is_not_appended_for_zero_token_segment():
 
 
 @pytest.mark.unit
+def test_weight_versions_keep_every_span_of_an_in_place_weight_update():
+    """A response generated across an in-place weight update (--flush-cache-interval != 1)
+    carries one SGLang span per policy version; staleness must count from the oldest."""
+    sample = Sample()
+    sample.append_response_tokens(
+        _make_args(),
+        tokens=[1, 2, 3],
+        log_probs=[-0.1, -0.2, -0.3],
+        trainable=True,
+        meta_info={
+            "finish_reason": {"type": "stop"},
+            "weight_version": "3",
+            "weight_versions": [
+                {"version": "2", "start": 0, "end": 2},
+                {"version": "3", "start": 2, "end": 3},
+            ],
+        },
+    )
+    assert sample.weight_versions == ["2", "3"]
+
+
+@pytest.mark.unit
+def test_weight_version_alone_is_appended_without_spans():
+    sample = Sample()
+    sample.append_response_tokens(
+        _make_args(),
+        tokens=[1],
+        log_probs=[-0.1],
+        trainable=True,
+        meta_info={"finish_reason": {"type": "stop"}, "weight_version": "4", "weight_versions": []},
+    )
+    assert sample.weight_versions == ["4"]
+
+
+@pytest.mark.unit
 def test_prefix_cache_info_is_accumulated_across_calls():
     """Every call to append_response_tokens with terminal metadata adds to prefix_cache_info
     (types.py:171). Multi-turn rollouts call this once per turn — the

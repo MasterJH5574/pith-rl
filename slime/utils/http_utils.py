@@ -129,6 +129,7 @@ def run_router(args):
 
 _http_client: httpx.AsyncClient | None = None
 _client_concurrency: int = 0
+_loop_clients: dict[asyncio.AbstractEventLoop, httpx.AsyncClient] = {}
 
 # Optional Ray-based distributed POST dispatch
 _distributed_post_enabled: bool = False
@@ -242,6 +243,32 @@ def get_rollout_num_engines(args) -> int:
     return max(1, rollout_num_gpus // rollout_num_gpus_per_engine)
 
 
+def _new_client(concurrency: int) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=_ShardedHTTPTransport(concurrency),
+        timeout=httpx.Timeout(None),
+        trust_env=False,  # internal SGLang comm only — never route through system proxy
+    )
+
+
+def _client() -> httpx.AsyncClient:
+    """
+    Return the HTTP client of the running event loop; the first loop to ask gets the global one.
+
+    httpx connection pools hold asyncio primitives bound to the loop that first waits on them. The
+    fully-async worker posts from the event loop of its own thread while evaluation posts from the global
+    one, so every later loop gets a client of its own with the same configuration.
+    """
+    if _http_client is None:
+        raise RuntimeError("http client not initialized; call init_http_client first")
+    loop = asyncio.get_running_loop()
+    client = _loop_clients.get(loop)
+    if client is None:
+        first = not _loop_clients
+        client = _loop_clients.setdefault(loop, _http_client if first else _new_client(_client_concurrency))
+    return client
+
+
 def init_http_client(args, *, concurrency: int | None = None):
     """Initialize HTTP client and optionally enable distributed POST via Ray."""
     global _http_client, _client_concurrency, _distributed_post_enabled
@@ -251,11 +278,7 @@ def init_http_client(args, *, concurrency: int | None = None):
 
     _client_concurrency = concurrency if concurrency is not None else args.sglang_server_concurrency * num_engines
     if _http_client is None:
-        _http_client = httpx.AsyncClient(
-            transport=_ShardedHTTPTransport(_client_concurrency),
-            timeout=httpx.Timeout(None),
-            trust_env=False,  # internal SGLang comm only — never route through system proxy
-        )
+        _http_client = _new_client(_client_concurrency)
 
     # Optionally initialize distributed POST via Ray without changing interfaces
     if args.use_distributed_post:
@@ -354,7 +377,7 @@ async def post(url, payload, max_retries=60, headers=None, timeout=None, score_c
             # fall through to local
 
     return await _post(
-        _http_client,
+        _client(),
         url,
         payload,
         max_retries,
@@ -365,7 +388,7 @@ async def post(url, payload, max_retries=60, headers=None, timeout=None, score_c
 
 
 async def get(url, *, timeout=None):
-    response = await _http_client.get(url, timeout=timeout)
+    response = await _client().get(url, timeout=timeout)
     try:
         response.raise_for_status()
         content = await response.aread()

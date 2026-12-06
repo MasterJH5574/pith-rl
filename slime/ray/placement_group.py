@@ -184,6 +184,11 @@ def create_actor_model(args, pgs, rollout_manager, actor_cls=None):
 
         actor_args = parse_megatron_role_args(args, args.megatron_config_path, role="actor")
 
+    if actor_cls is None and args.train_backend == "pithtrain":
+        from slime.backends.pithtrain_utils.actor import PithTrainRayActor
+
+        actor_cls = PithTrainRayActor
+
     actor_model_kwargs = {}
     if actor_cls is not None:
         actor_model_kwargs["actor_cls"] = actor_cls
