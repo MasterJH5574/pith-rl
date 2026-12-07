@@ -30,7 +30,9 @@ kernels call a PTX instruction as `txl.ptx.<family>.<modifiers>`, one
 attribute per dot-separated part: a mnemonic of several words is one family
 joined by underscores (`st.bulk` is `st_bulk`), a Python keyword takes a
 trailing underscore (`and_`), and `::` is written `__` (`shared__cta`). The
-subscript form takes the PTX spelling: `txl.ptx["fence.proxy.async.shared::cta"]`.
+subscript form takes the PTX spelling after the family name:
+`txl.ptx["fence.proxy.async.shared::cta"]`, `txl.ptx["shfl_sync.bfly.b32"]`
+(not `txl.ptx["shfl.sync.bfly.b32"]`).
 
 Search the actual source tree before following a module name from a benchmark
 result. `tirx_kernels/bench_suite/baseline.json` is historical performance data;
@@ -85,7 +87,8 @@ defined in the file, `mma_shared_layout`, `SMEMPool`, `range`, `min`, `max`,
 `int`, `float`, `len`, the offset function returned by `.encode`, and the methods
 `.alloc`, `.arrive`, `.commit`, `.encode`, `.init`, `.mma_desc`, `.move_base_to`,
 `.ptr_to`, `.reinterpret`, `.reshape`, `.slice`, `.view` and `.wait`; other
-methods, such as a list's `.append`, are refused. Assignments may target new
+methods, such as a list's `.append`, `.offset_of`, `.permute` and
+`.rearrange`, are refused. Assignments may target new
 local names, tuples of them, and subscripts of the output or of local buffers:
 imports, parameters, the entry and helpers cannot be rebound, inputs cannot be
 written, and attributes cannot be assigned.
@@ -115,6 +118,12 @@ synccheck, racecheck, then one NumSim case, stopping at the first failure.
 Use a small standalone candidate to isolate an API or layout question. A passing
 probe is CPU evidence only; `evaluate` remains the full task GPU test.
 
+The CPU checks model these scalar math intrinsics: `txl.exp`, `txl.log`,
+`txl.log2`, `txl.log1p`, `txl.rsqrt`, `txl.sigmoid`, `txl.fabs`, `txl.max`,
+`txl.min`, `txl.Select` and `txl.if_then_else`, and the PTX math instructions
+(`ex2`, `lg2`, `rcp`, `sqrt`, `rsqrt`, `tanh`, `div`, `fma`). `txl.exp2`,
+`txl.sqrt`, `txl.tanh`, `txl.pow` and `txl.erf` leave synccheck incomplete, so a
+kernel that uses them is not evaluated; use the PTX instruction instead.
 Unsupported CPU analysis does not establish a numerical failure. Full reports
 remain on disk.
 Use the installed rc0 APIs. Export `@T.function` with `T.Tensor` parameters,

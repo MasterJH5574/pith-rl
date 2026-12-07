@@ -34,6 +34,9 @@ CASES = [
     ('keyword modifier global_', 'txl.ptx.ld.global_.b32(r[0], A.ptr_to([0]))', 'ld.global.b32'),
     (':: is written __ (async_ is a keyword too)', 'txl.ptx.fence.proxy.async_.shared__cta()', 'fence.proxy.async.shared::cta'),
     ('subscript form takes :: and keywords as in PTX', 'txl.ptx["fence.proxy.async.shared::cta"]()', 'fence.proxy.async.shared::cta'),
+    ('subscript form starts with the family name (shfl_sync)',
+     'txl.ptx["shfl_sync.bfly.b32"](r[0], r[1], txl.uint32(16), txl.uint32(31), txl.uint32(0xFFFFFFFF))',
+     'shfl.sync.bfly.b32'),
 ]
 
 
@@ -71,6 +74,11 @@ try:
 except Exception as exc:
     report('txl.ptx.st_bulk resolves', False, repr(exc))
 multi = sorted(f for f in families if '_' in f)
+try:
+    txl.ptx['shfl.sync.bfly.b32']
+    report('subscript form refuses the multi-word PTX mnemonic (shfl.sync)', False, 'accepted')
+except KeyError as exc:
+    report('subscript form refuses the multi-word PTX mnemonic (shfl.sync)', True, str(exc)[:120])
 report('families with underscores (multi-word mnemonics)', bool(multi), ', '.join(multi[:20]))
 try:
     txl.ptx.shfl
@@ -121,6 +129,9 @@ VIOLATIONS = [
     ('name starting with __', GOOD.replace(BODY, '    __w = v\n' + BODY)),
     ('attribute starting with _', GOOD.replace(BODY, '    w = txl._x\n' + BODY)),
     ('list .append', GOOD.replace(BODY, '    xs.append(v)\n' + BODY)),
+    ('pool .offset_of', GOOD.replace(BODY, '    smem = txl.smem_pool()\n    o = smem.offset_of(v)\n' + BODY)),
+    ('tensor .permute', GOOD.replace(BODY, '    w = Q.permute(0)\n' + BODY)),
+    ('tensor .rearrange', GOOD.replace(BODY, '    w = Q.rearrange("a -> a")\n' + BODY)),
     ('other call (print)', GOOD.replace(BODY, '    print(v)\n' + BODY)),
     ('rebind an import', GOOD.replace(BODY, '    txl = v\n' + BODY)),
     ('rebind a parameter', GOOD.replace(BODY, '    Q = v\n' + BODY)),
