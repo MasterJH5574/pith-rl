@@ -28,6 +28,7 @@ from kcoral.errors import KCoralError, TransportError
 
 from .environment import sandbox_runtime
 from .judge_build import build_judge_artifacts, describe
+from .performance_reward import COMPILER, DEVICE
 from . import task_registry
 from .task_registry import get_task
 
@@ -293,8 +294,8 @@ def check_judge(client):
     health = client.health()
     if health.get('target', {}).get('arch') != 'sm_100a':
         raise EvaluationInfrastructureError('Unexpected service target')
-    if health.get('versions', {}).get('tvm_tirx') != '0.1.0':
-        raise EvaluationInfrastructureError('Expected the calibrated TIRx 0.1.0 service')
+    if health.get('versions', {}).get('tvm_tirx') != COMPILER:
+        raise EvaluationInfrastructureError(f'Expected the calibrated TIRx {COMPILER} service')
     return health
 
 
@@ -312,7 +313,7 @@ def trusted_files(task, size=None):
 
 
 class KcoralEvaluator:
-    def __init__(self, output_dir, *, url='http://127.0.0.1:8901', expected_device_uuid='aff76307-71d5-37df-fd90-83fe611b5e73', size=None, task='gemm',
+    def __init__(self, output_dir, *, url='http://127.0.0.1:8901', expected_device_uuid=DEVICE, size=None, task='gemm',
                  execution_runtime=None, image=None):
         self.directory = Path(output_dir)
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -556,6 +557,6 @@ class KcoralEvaluator:
         # Health metadata can be cached by a long-lived server while workers
         # import upgraded packages. Check the actual worker report immediately.
         version=report.get('compiler_version')
-        if version not in (None, '0.1.0') or (report.get('correct') and version != '0.1.0'):
-            raise EvaluationInfrastructureError(f'Worker compiler changed: expected 0.1.0, got {version}')
+        if version not in (None, COMPILER) or (report.get('correct') and version != COMPILER):
+            raise EvaluationInfrastructureError(f'Worker compiler changed: expected {COMPILER}, got {version}')
         return report

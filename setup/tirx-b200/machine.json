@@ -1,6 +1,8 @@
 {
   "kcoral_url": "http://127.0.0.1:8901",
-  "evaluation_gpu_uuid": "aff76307-71d5-37df-fd90-83fe611b5e73",
+  "evaluation_gpu_uuid": "5cf3b76b-f314-4fc4-60bb-212145948d1a",
+  "retired_gpu_uuid": "aff76307-71d5-37df-fd90-83fe611b5e73",
+  "retired_reason": "The judge moved to another physical B200 on 2026-12-07 (kcoral relaunched on tvm-tirx 3b42a814); calibrations before that date timed the retired GPU",
   "evaluation_device_node": "/dev/nvidia7",
   "target": "sm_100a",
   "inference_selection": "required explicit UUID, checked idle before launch",

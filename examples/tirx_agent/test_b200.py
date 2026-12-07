@@ -4,6 +4,8 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+from .performance_reward import COMPILER, DEVICE
+
 BASE=Path(__file__).resolve().parents[2]/'setup/tirx-b200'
 REFERENCE=(BASE/'native_reference.py').read_text()
 spec=importlib.util.spec_from_file_location('exploration_contract',BASE/'exploration_contract.py')
@@ -284,7 +286,7 @@ class GpuFaultFeedbackTests(unittest.TestCase):
    report={'sha256':digest,'task_id':evaluator.task_id,'correct':True,
            'compiler_version':'0.1.0rc3','reference_sha256':evaluator.hashes[evaluator.reference_name]}
    client=MagicMock();client.__enter__.return_value=client
-   client.health.return_value={'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},
+   client.health.return_value={'versions':{'tvm_tirx':COMPILER},'target':{'arch':'sm_100a'},
        'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
    envelope={'exit_code':0,'stdout':json.dumps(report),'stderr':'',
              'source_hashes':judge_hashes(evaluator,src),
@@ -305,7 +307,7 @@ class GpuFaultFeedbackTests(unittest.TestCase):
    evaluator=make_evaluator(root)
    src='candidate'; digest=hashlib.sha256(src.encode()).hexdigest()
    client=MagicMock(); client.__enter__.return_value=client
-   client.health.return_value={'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
+   client.health.return_value={'versions':{'tvm_tirx':COMPILER},'target':{'arch':'sm_100a'},'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
    envelope={'exit_code':152,'stdout':'','stderr':'','source_hashes':judge_hashes(evaluator,src),'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS}
    result=make_dataclass('Result',['status','results','request_id'])
    client.execute.return_value=result('COMPLETED',{'evaluation':envelope},'test')
@@ -326,7 +328,7 @@ class GpuFaultFeedbackTests(unittest.TestCase):
    root=tempfile.mkdtemp();evaluator=make_evaluator(root);src='candidate'
    hashes=judge_hashes(evaluator,src)
    client=MagicMock();client.__enter__.return_value=client
-   client.health.return_value={'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
+   client.health.return_value={'versions':{'tvm_tirx':COMPILER},'target':{'arch':'sm_100a'},'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
    client.execute.side_effect=[Result('COMPLETED',{'evaluation':{'exit_code':c,'stdout':'','stderr':'boom','source_hashes':hashes,
        'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS}},f'r{i}') for i,c in enumerate(codes)]
    with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
@@ -357,7 +359,7 @@ class GpuFaultFeedbackTests(unittest.TestCase):
               'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS}
     if cpu: envelope['worker_cpu_seconds']=cpu
     client=MagicMock();client.__enter__.return_value=client
-    client.health.return_value={'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
+    client.health.return_value={'versions':{'tvm_tirx':COMPILER},'target':{'arch':'sm_100a'},'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
     client.execute.return_value=Result('COMPLETED',{'evaluation':envelope},'r')
     with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
      r=evaluate(evaluator,src,Path(root)/'evaluation')
@@ -390,7 +392,7 @@ class GpuFaultFeedbackTests(unittest.TestCase):
     if tamper: envelope['source_hashes']['kernel.py']='wrong'
     client = MagicMock()
     client.__enter__.return_value = client
-    client.health.return_value = {'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
+    client.health.return_value = {'versions':{'tvm_tirx':COMPILER},'target':{'arch':'sm_100a'},'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
     client.execute.return_value = Result('COMPLETED',{'evaluation':envelope},'request')
     with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
      if tamper or error=='unexpected worker failure':
@@ -420,14 +422,14 @@ class GpuFaultFeedbackTests(unittest.TestCase):
     digest = hashlib.sha256(source.encode()).hexdigest()
     def envelope(error):
      report = {'sha256':digest,'task_id':evaluator.task_id,'reference_sha256':evaluator.hashes[evaluator.reference_name],
-               'compiler_version':'0.1.0','numerically_correct':False,'correct':False,'eligible':False}
+               'compiler_version':COMPILER,'numerically_correct':False,'correct':False,'eligible':False}
      report.update({'failure_kind':'execution','error':error} if error else
                    {'failure_kind':'correctness','case':'random_1.0','error':'{}'})
      return Result('COMPLETED',{'evaluation':{'exit_code':0,'stdout':json.dumps(report),'stderr':'',
                    'source_hashes':judge_hashes(evaluator,source),'device_uuid':evaluator.expected_device_uuid,
                    'isolation':'test','artifact_sha256':DIGESTS}},'r')
     client = MagicMock(); client.__enter__.return_value = client
-    client.health.return_value = {'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'instance_id':'test'}
+    client.health.return_value = {'versions':{'tvm_tirx':COMPILER},'target':{'arch':'sm_100a'},'instance_id':'test'}
     client.execute.side_effect = [envelope(error) for error in errors]
     with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
      report = evaluate(evaluator,source,Path(root)/'evaluation')
@@ -450,7 +452,7 @@ class GpuFaultFeedbackTests(unittest.TestCase):
     evaluator = make_evaluator(root)
     client = MagicMock()
     client.__enter__.return_value = client
-    client.health.return_value = {'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
+    client.health.return_value = {'versions':{'tvm_tirx':COMPILER},'target':{'arch':'sm_100a'},'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
     Failed = make_dataclass('Failed', ['status','results','request_id','error'])
     client.execute.return_value = Failed('FAILED',{},'request',error)
     with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
@@ -517,7 +519,7 @@ class KcoralAvailabilityTests(unittest.TestCase):
   from unittest.mock import MagicMock
   from .kcoral_evaluator import KcoralEvaluator
   from . import kcoral_evaluator as module
-  busy={'target':{'arch':'sm_100a'},'versions':{'tvm_tirx':'0.1.0'},
+  busy={'target':{'arch':'sm_100a'},'versions':{'tvm_tirx':COMPILER},
         'load':{'requests_in_progress':2,'requests_waiting':2}}
   with tempfile.TemporaryDirectory() as directory:
    evaluator=make_evaluator(directory);client=MagicMock();client.health.return_value=busy
@@ -669,7 +671,7 @@ class KcoralQueueTests(unittest.TestCase):
             'device_uuid':evaluator.expected_device_uuid,'isolation':'test',
             'artifact_sha256':DIGESTS}
   client=MagicMock();client.__enter__.return_value=client
-  client.health.return_value={'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'instance_id':'test'}
+  client.health.return_value={'versions':{'tvm_tirx':COMPILER},'target':{'arch':'sm_100a'},'instance_id':'test'}
   Result=make_dataclass('Result',['status','results','request_id'])
   client.execute.return_value=Result('COMPLETED',{'evaluation':envelope},'r')
   return evaluator,client,src
@@ -841,12 +843,12 @@ class LocalBuildJudgeTests(unittest.TestCase):
   from unittest.mock import MagicMock
   Result=make_dataclass('Result',['status','results','request_id','lease_wait_ms','lease_held_ms'])
   client=MagicMock();client.__enter__.return_value=client
-  client.health.return_value={'versions':{'tvm_tirx':'0.1.0'},'target':{'arch':'sm_100a'},'instance_id':'test'}
+  client.health.return_value={'versions':{'tvm_tirx':COMPILER},'target':{'arch':'sm_100a'},'instance_id':'test'}
   def execute(program,**kwargs):
    import hashlib,json
    files=next(i for i in program.instructions if i['op']=='run')['args'][0]
    r=dict(report);r['sha256']=hashlib.sha256(files['kernel.py'].encode()).hexdigest()
-   envelope={'exit_code':0,'stdout':json.dumps(r),'stderr':'','isolation':'test','device_uuid':'aff76307-71d5-37df-fd90-83fe611b5e73',
+   envelope={'exit_code':0,'stdout':json.dumps(r),'stderr':'','isolation':'test','device_uuid':DEVICE,
              'source_hashes':{k:hashlib.sha256(v.encode()).hexdigest() for k,v in files.items()},
              'artifact_sha256':artifact_sha256 or DIGESTS,'worker_step':'measure',
              'worker_cpu_seconds':{'user':2.0,'system':0.3},'wall_seconds':6.0}
@@ -858,7 +860,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
 
  def correct(self,evaluator):
   return {'task_id':evaluator.task_id,'reference_sha256':evaluator.hashes[evaluator.reference_name],
-          'compiler_version':'0.1.0','correct':True,'eligible':True,'numerically_correct':True,
+          'compiler_version':COMPILER,'correct':True,'eligible':True,'numerically_correct':True,
           'latency_ms':0.007,'baseline_ms':0.04,'generated_code':{'candidate_cuda':'code'}}
 
  def submitted(self,directory,split=True):
@@ -934,7 +936,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
    evaluator=make_evaluator(directory)
    def build(files):
     verdict={'task_id':evaluator.task_id,'sha256':hashlib.sha256(files['kernel.py'].encode()).hexdigest(),
-             'reference_sha256':evaluator.hashes[evaluator.reference_name],'compiler_version':'0.1.0',
+             'reference_sha256':evaluator.hashes[evaluator.reference_name],'compiler_version':COMPILER,
              'device':None,'compute_capability':None,'correct':False,'eligible':False,
              'failure_kind':'compile_error','error':'bad dtype'}
     return {**ready_build(files,{}),'stdout':json.dumps(verdict)}

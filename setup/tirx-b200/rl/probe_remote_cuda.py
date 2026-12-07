@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from examples.tirx_agent.kcoral_evaluator import KCORAL_HEADERS, check_judge, kcoral_slot
+from examples.tirx_agent.kcoral_evaluator import DEVICE, KCORAL_HEADERS, check_judge, kcoral_slot
 from kcoral.client import Client, Program
 
 PROBE = '''
@@ -64,5 +64,5 @@ inner_result = json.loads(result.results['inner']['stdout'])
 if not result.results['outer']['passed'] or not inner_result['passed']:
     raise RuntimeError('B200 CUDA unavailable; see outer/isolated-worker evidence')
 for probe in (result.results['outer'], inner_result):
-    if probe['uuid'] != 'aff76307-71d5-37df-fd90-83fe611b5e73':
+    if probe['uuid'] != DEVICE:
         raise RuntimeError('Unexpected physical GPU')

@@ -3,7 +3,7 @@ from hashlib import sha256
 import math
 import unittest
 from unittest.mock import AsyncMock
-from .performance_reward import (CALIBRATION,DEVICE,VERSION,final_evaluation,
+from .performance_reward import (CALIBRATION,COMPILER,DEVICE,VERSION,final_evaluation,
                                   group_advantages,recheck_record,score_rechecks)
 TASK=next(iter(CALIBRATION))
 SOURCE='example'
@@ -136,7 +136,7 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
         from .performance_reward import RC0_TIMER_SHA256
         task = 'gemm_bf16_b200_open_nt_128_stable_v7'
         reference, worker, worker_hash, oracle = CALIBRATION[task]
-        rows = [dict(r, task_id=task, compiler_version='0.1.0',
+        rows = [dict(r, task_id=task, compiler_version=COMPILER,
                      timer_id='cuda-event-batch-rc0-v1', reference_sha256=oracle,
                      trusted_source_hashes={worker:worker_hash, 'gpu_timing.py':RC0_TIMER_SHA256})
                 for r in reports([.002, .00201, .00202])]
@@ -149,7 +149,7 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
     def test_harness_timer_and_backend_are_verified(self):
         from .performance_reward import HARNESS_CALIBRATION
         task, calibration = next(iter(HARNESS_CALIBRATION['tasks'].items()))
-        rows = [dict(r, task_id=task, compiler_version='0.1.0',
+        rows = [dict(r, task_id=task, compiler_version=COMPILER,
                      timer_id=HARNESS_CALIBRATION['timer_id'],
                      timing_backends=calibration['timing_backends'],
                      reference_sha256=calibration['reference_sha256'],
