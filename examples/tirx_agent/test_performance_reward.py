@@ -136,7 +136,7 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
         from .performance_reward import RC0_TIMER_SHA256
         task = 'gemm_bf16_b200_open_nt_128_stable_v7'
         reference, worker, worker_hash, oracle = CALIBRATION[task]
-        rows = [dict(r, task_id=task, compiler_version=COMPILER,
+        rows = [dict(r, task_id=task, compiler_version='0.1.0',
                      timer_id='cuda-event-batch-rc0-v1', reference_sha256=oracle,
                      trusted_source_hashes={worker:worker_hash, 'gpu_timing.py':RC0_TIMER_SHA256})
                 for r in reports([.002, .00201, .00202])]
