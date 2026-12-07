@@ -11,7 +11,7 @@ from pathlib import Path
 
 from kcoral.client import Client, Program
 from kcoral.errors import KCoralError
-from .kcoral_evaluator import BASE, BUSY_RETRIES, KCORAL_HEADERS, EvaluationInfrastructureError, kcoral_slot, record_busy
+from .kcoral_evaluator import BASE, BUSY_RETRIES, DEVICE, KCORAL_HEADERS, EvaluationInfrastructureError, kcoral_slot, record_busy
 
 
 METRICS = (
@@ -96,7 +96,7 @@ def parse_metrics(stdout):
 
 class GPUProfiler:
     def __init__(self, directory, url='http://127.0.0.1:8901',
-                 expected_device_uuid='aff76307-71d5-37df-fd90-83fe611b5e73'):
+                 expected_device_uuid=DEVICE):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.url, self.expected_device_uuid = url, expected_device_uuid

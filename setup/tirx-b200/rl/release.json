@@ -1,7 +1,12 @@
 {
-  "runtime_id": "cuda134-v11",
-  "compiler": "0.1.0",
+  "runtime_id": "cuda134-v12",
+  "compiler": "0.1.1.dev17+g3b42a814f",
   "ffi": "0.1.16",
+  "tvm_tirx": {
+    "commit": "3b42a814f04c6dd826d9ece318fb9f6facec14d2",
+    "repository": "https://github.com/apache/tvm-tirx.git",
+    "note": "apache/tvm-tirx main at #268 (traced `if x == 0:` raises instead of dropping the branch), 17 commits past v0.1.0: the commit the kcoral judge runs since 2026-12-07. No wheel is published for it, so install_tirx_runtime.sh builds it from source (the CUDA runtime sidecar, then the wheel with it bundled, as publish_wheel.yml does) and installs it over the lock's 0.1.0. tirx-kernels 0.1.3 and tirx-harness still declare apache-tvm-tirx==0.1.0; those two requirement mismatches are the only ones uv pip check may report."
+  },
   "harness_commit": "b6383dfa91bfa01e9cf68818665dd0a0d2d4d033",
   "harness_fork": "https://github.com/MasterJH5574/tirx-harness.git",
   "harness_commit_note": "Upstream mlc-ai/tirx-harness main 2584833 (#68) plus the fork's branch ruihang/image-v11 (b6383df): the four checker-gaps commits of image v10 (caf9179: bare shared tensor as CTA reduction scratch; global address_of(G[...]) checked against G; uninitialized-read advisories capped; racecheck findings capped with an early stop), 2d53a1c from ruihang/checker-gaps (address_of resolved relative to the declared view and bound by parameter only, so indexing a view past its extent is no longer rejected; canonical review counts with an advisory cap of 65536; upstream b34aa43, PR #71, is the same change), and 61d3319 and e50f18b from ruihang/checker-memory (only running warps keep private backings; plain-only protocol words in a compact record). Verdicts are unchanged except for the address_of fix. build_tirx_enroot.sh fetches it from harness_fork when origin lacks it. The Rust frontend changed without a new identity string, so install_tirx_runtime.sh runs check_numsim_frontend.py.",
@@ -16,7 +21,7 @@
     "apt_snapshot": "20261116T193000Z"
   },
   "versions": {
-    "apache-tvm-tirx": "0.1.0",
+    "apache-tvm-tirx": "0.1.1.dev17+g3b42a814f",
     "apache-tvm-ffi": "0.1.16",
     "tirx-harness": "0.1.3",
     "tirx-kernels": "0.1.3",

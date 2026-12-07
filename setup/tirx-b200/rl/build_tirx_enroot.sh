@@ -8,6 +8,8 @@
 #   TIRX_IMAGE_STORE     directory for the CUDA source image, harness clone, enroot data and the
 #                        result (default workspace/runtime/tirx-enroot; use node-local /tmp)
 #   TIRX_BASE_FRESH=1    discard a previous build container in the store and start from Ubuntu
+# TVM TIRx is built from source at release.json tvm_tirx.commit (the judge's commit, which has no
+# published wheel): a clone with its tvm-ffi submodule is mounted read-only at /tvm-tirx-source.
 # The result is tirx-base-<sha12>.sqsh in the store with base-build.json beside it. Sandbox
 # additions and the NumSim cache are layered by build_sandbox_image.sh with TIRX_BASE_EXECUTOR
 # pointing at base-image.json; promotion is separate.
@@ -25,6 +27,10 @@ apt_snapshot=$(pin "d['ubuntu']['apt_snapshot']")
 harness_commit=${TIRX_HARNESS_COMMIT:-$(pin "d['harness_commit']")}
 [[ $harness_commit =~ ^[0-9a-f]{40}$ ]] || { echo 'Set TIRX_HARNESS_COMMIT to a full tirx-harness commit' >&2; exit 1; }
 harness_fork=${TIRX_HARNESS_FORK:-$(pin "d.get('harness_fork')")}
+tvm_tirx_commit=$(pin "d['tvm_tirx']['commit']")
+tvm_tirx_repository=$(pin "d['tvm_tirx']['repository']")
+tvm_tirx_version=$(pin "d['versions']['apache-tvm-tirx']")
+[[ $tvm_tirx_commit =~ ^[0-9a-f]{40}$ ]] || { echo 'release.json tvm_tirx.commit is not a full commit' >&2; exit 1; }
 store=${TIRX_IMAGE_STORE:-$REPO/workspace/runtime/tirx-enroot}
 cuda_tag=cuda${cuda_version//./}
 export ENROOT_DATA_PATH="$store/enroot-data"
@@ -76,6 +82,28 @@ git -C "$harness" checkout --force --detach "$harness_commit"
 git -C "$harness" clean -ffdx
 [[ $(git -C "$harness" rev-parse HEAD) == "$harness_commit" ]]
 
+# TVM TIRx at the pinned commit, with its submodules. The version setuptools-scm derives from the
+# tags must be release.json's (the judge reports the same string); the build gets it as a pretend
+# version because the container's copy has no usable git metadata.
+tvm_tirx="$store/tvm-tirx"
+if [[ ! -d "$tvm_tirx/.git" ]]; then
+  git clone --filter=blob:none "$tvm_tirx_repository" "$tvm_tirx"
+fi
+git -C "$tvm_tirx" fetch --tags origin
+git -C "$tvm_tirx" cat-file -e "$tvm_tirx_commit^{commit}" 2>/dev/null || git -C "$tvm_tirx" fetch origin "$tvm_tirx_commit"
+git -C "$tvm_tirx" checkout --force --detach "$tvm_tirx_commit"
+git -C "$tvm_tirx" submodule update --init --recursive --force
+git -C "$tvm_tirx" clean -ffdx
+git -C "$tvm_tirx" submodule foreach --recursive git clean -ffdx
+[[ $(git -C "$tvm_tirx" rev-parse HEAD) == "$tvm_tirx_commit" ]]
+described=$(git -C "$tvm_tirx" describe --tags --long --abbrev=9 --match 'v[0-9]*')
+[[ $described =~ ^v([0-9.]+)-([0-9]+)-g([0-9a-f]+)$ ]] || { echo "Unexpected tvm-tirx describe $described" >&2; exit 1; }
+# setuptools-scm's default scheme: the next patch release, .devN past the tag, +g<hash>.
+IFS=. read -r major minor patch <<< "${BASH_REMATCH[1]}"
+scm_version="$major.$minor.$((patch + 1)).dev${BASH_REMATCH[2]}+g${BASH_REMATCH[3]}"
+(( BASH_REMATCH[2] > 0 )) || scm_version=${BASH_REMATCH[1]}
+[[ $scm_version == "$tvm_tirx_version" ]] || { echo "tvm-tirx $described is version $scm_version, not release.json's $tvm_tirx_version" >&2; exit 1; }
+
 # Read-only copy of the pinned Ubuntu squashfs, verified.
 cp "$ubuntu_image" "$store/ubuntu24.sqsh.partial"
 [[ $(sha256sum "$store/ubuntu24.sqsh.partial" | cut -d ' ' -f 1) == "$ubuntu_sha256" ]] || { echo 'Ubuntu image checksum mismatch' >&2; exit 1; }
@@ -87,11 +115,13 @@ rm "$store/ubuntu24.sqsh.partial"
 enroot start --root --rw \
   --mount "$REPO/setup/tirx-b200:/input:none:bind,ro,x-create=dir" \
   --mount "$harness:/harness-source:none:bind,ro,x-create=dir" \
+  --mount "$tvm_tirx:/tvm-tirx-source:none:bind,ro,x-create=dir" \
   --mount "$store/cache:/build-cache:none:bind,rw,x-create=dir" \
   --mount "$cuda_source/usr/local/cuda-$cuda_version:/cuda-source:none:bind,ro,x-create=dir" \
   --mount "$uv:/usr/local/bin/uv:none:bind,ro,x-create=file" \
   --env "CARGO_BUILD_JOBS=$ENROOT_MAX_PROCESSORS" --env "TIRX_CUDA_VERSION=$cuda_version" \
   --env "TIRX_APT_SNAPSHOT=$apt_snapshot" --env "TIRX_SANDBOX_ADDITIONS=${TIRX_SANDBOX_ADDITIONS:-0}" \
+  --env "TIRX_TVM_TIRX_COMMIT=$tvm_tirx_commit" --env "TIRX_TVM_TIRX_VERSION=$tvm_tirx_version" \
   tirx-base /bin/bash /input/rl/install_tirx_runtime.sh
 # Export only after all installation steps succeed. This is a NEW image identity.
 enroot export --force --output "$store/tirx-base.partial.sqsh" tirx-base
@@ -113,6 +143,7 @@ root = '$rootfs'
 read = lambda p: open(os.path.join(root, p.lstrip('/'))).read()
 json.dump({'image': '$image', 'sha256': '$digest', 'image_bytes': os.path.getsize('$image'),
            'harness_commit': read('/opt/harness-commit.txt').strip(), 'cuda_image': '$cuda_ref',
+           'tvm_tirx': json.loads(read('/opt/tvm-tirx-build.json')),
            'cuda_image_sha256': open('$cuda_image.sha256').read().split()[0],
            'cuda_toolchain': read('/opt/cuda-toolchain.txt'), 'ubuntu_sha256': '$ubuntu_sha256',
            'apt_snapshot': '$apt_snapshot', 'runtime_versions': json.loads(read('/opt/runtime-versions.json')),
@@ -120,4 +151,4 @@ json.dump({'image': '$image', 'sha256': '$digest', 'image_bytes': os.path.getsiz
            'repo_commit': os.environ.get('TIRX_REPO_COMMIT'), 'node': socket.gethostname(),
            'step': '$SLURM_JOB_ID.$SLURM_STEP_ID', 'started': '$started'}, open(sys.argv[1], 'w'), indent=2)
 PY
-echo "base $image sha256:$digest harness $harness_commit"
+echo "base $image sha256:$digest harness $harness_commit tvm-tirx $tvm_tirx_commit"

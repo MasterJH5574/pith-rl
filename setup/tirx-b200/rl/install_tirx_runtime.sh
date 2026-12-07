@@ -36,6 +36,47 @@ if [[ ! -x /opt/cargo/bin/rustup ]]; then
 fi
 rustup toolchain install 1.97.1 --profile minimal
 rustup default 1.97.1
+# TVM TIRx at release.json tvm_tirx.commit, built from source the way publish_wheel.yml builds the
+# release wheels: the CUDA runtime sidecar (libtvm_runtime_cuda.so, CUDA on, LLVM off), then the
+# wheel with the sidecar bundled, the native LLVM target only and no Rust operators (the published
+# 0.1.0 wheel has no libtvm_tirx_rust). It replaces the lock's 0.1.0 without touching its
+# dependencies. The build tree lives in /build-cache, outside the image.
+if [[ ! -e /opt/tvm-tirx-build.json ]] || ! grep -q "\"$TIRX_TVM_TIRX_COMMIT\"" /opt/tvm-tirx-build.json; then
+  build=/build-cache/tvm-tirx-build
+  rm -rf "$build"
+  mkdir -p "$build"
+  cp -a /tvm-tirx-source "$build/source"
+  uv venv --python /usr/bin/python3 "$build/tools"
+  uv pip install --python "$build/tools/bin/python" 'cmake>=3.26' ninja
+  jobs=${CARGO_BUILD_JOBS:-4}
+  "$build/tools/bin/cmake" -G Ninja -S "$build/source" -B "$build/cuda" \
+    -DCMAKE_MAKE_PROGRAM="$build/tools/bin/ninja" -DCMAKE_BUILD_TYPE=Release \
+    -DTVM_TIRX_BUILD_TESTS=OFF -DTVM_TIRX_BUILD_PYTHON_MODULE=ON -DTVM_TIRX_USE_CUDA=/usr/local/cuda \
+    -DTVM_TIRX_USE_LLVM=OFF -DTVM_TIRX_USE_RUST=OFF -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc \
+    -DPython_EXECUTABLE=/opt/venv/bin/python
+  "$build/tools/bin/cmake" --build "$build/cuda" --target tvm_runtime tvm_runtime_cuda --parallel "$jobs"
+  sidecar="$build/cuda/lib/libtvm_runtime_cuda.so"
+  test -f "$sidecar"
+  # The sidecar sits next to libtvm_runtime.so in the wheel (what the release build's patchelf does).
+  uv pip install --python "$build/tools/bin/python" patchelf
+  "$build/tools/bin/patchelf" --set-rpath '$ORIGIN' "$sidecar"
+  SETUPTOOLS_SCM_PRETEND_VERSION="$TIRX_TVM_TIRX_VERSION" CMAKE_BUILD_PARALLEL_LEVEL="$jobs" \
+    CMAKE_ARGS="-DTVM_TIRX_LLVM_NATIVE_ONLY=ON -DTVM_TIRX_USE_CUDA=OFF -DTVM_TIRX_USE_RUST=OFF -DTVM_TIRX_PACKAGE_EXTRA_LIBS=$sidecar" \
+    uv build --wheel --python /usr/bin/python3 --out-dir "$build/wheel" "$build/source"
+  wheel=$(ls "$build"/wheel/apache_tvm_tirx-*.whl)
+  uv pip install --python /opt/venv/bin/python --reinstall-package apache-tvm-tirx --no-deps "$wheel"
+  python3 - "$wheel" <<'PY'
+import hashlib, json, os, sys, zipfile
+wheel = sys.argv[1]
+names = zipfile.ZipFile(wheel).namelist()
+libraries = sorted(n for n in names if n.endswith('.so'))
+assert 'tvm_tirx/lib/libtvm_runtime_cuda.so' in libraries and not any('rust' in n for n in libraries), libraries
+json.dump({'commit': os.environ['TIRX_TVM_TIRX_COMMIT'], 'version': os.environ['TIRX_TVM_TIRX_VERSION'],
+           'wheel': os.path.basename(wheel), 'wheel_sha256': hashlib.sha256(open(wheel, 'rb').read()).hexdigest(),
+           'libraries': libraries}, open('/opt/tvm-tirx-build.json', 'w'), indent=2)
+PY
+  rm -rf "$build"
+fi
 if [[ ! -e /opt/harness-installed ]] || ! cmp -s /opt/harness-commit.txt <(git -C /harness-source rev-parse HEAD); then
   rm -rf /opt/harness-source /opt/wheels
   mkdir -p /opt/wheels
@@ -81,7 +122,19 @@ done
 cp /input/docs/GEMM.md /opt/tirx-docs/GEMM.md
 cp /input/docs/ATTENTION.md /opt/tirx-docs/ATTENTION.md
 install -m 755 /input/apply_patch.py /usr/local/bin/apply_patch
-uv pip check --python /opt/venv/bin/python
+# tirx-kernels 0.1.3 and tirx-harness pin apache-tvm-tirx==0.1.0 (the judge's own kcoral server
+# extra does too); the source build above replaces it on purpose. Any other mismatch fails.
+if ! check=$(uv pip check --python /opt/venv/bin/python 2>&1); then
+  echo "$check"
+  python3 - "$check" <<'PY'
+import sys
+# A problem line names packages (uv quotes them in backticks) or says "requires"; summary lines do not.
+problems = [line for line in sys.argv[1].splitlines() if '`' in line or ' requires ' in line or 'requirement' in line]
+allowed = [line for line in problems if 'apache-tvm-tirx' in line and ('tirx-kernels' in line or 'tirx-harness' in line)]
+if not problems or len(problems) != len(allowed):
+    sys.exit(f'Unexpected dependency problems: {sorted(set(problems) - set(allowed)) or sys.argv[1]}')
+PY
+fi
 uv pip freeze --python /opt/venv/bin/python > /opt/native.lock
 dpkg-query -W > /opt/os-packages.txt
 python - <<'PY'
@@ -91,7 +144,7 @@ import torch
 import tvm_tirx
 from pathlib import Path
 assert torch.version.cuda is None
-assert tvm_tirx.__version__ == '0.1.0'
+assert tvm_tirx.__version__ == json.loads(Path('/input/rl/release.json').read_text())['compiler']
 assert m.version('apache-tvm-ffi') == '0.1.16'
 release = json.loads(Path('/input/rl/release.json').read_text())
 for name, version in release['versions'].items():

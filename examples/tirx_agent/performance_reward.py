@@ -5,7 +5,11 @@ from pathlib import Path
 from statistics import median, pstdev, mean
 
 VERSION = 'b200-log1p-median3-v5-cpu-budget'
-DEVICE = 'aff76307-71d5-37df-fd90-83fe611b5e73'
+_SETUP = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
+# The judge's physical B200 and the TIRx version it reports. Our sandbox image builds the kernels the
+# judge loads, so its compiler (rl/release.json) must be the judge's exactly.
+DEVICE = json.loads((_SETUP / 'machine.json').read_text())['evaluation_gpu_uuid']
+COMPILER = json.loads((_SETUP / 'rl/release.json').read_text())['compiler']
 # One common reference per task so variations in the Torch/Python reference
 # timing cannot reverse two candidates' relative order. Calibration provenance:
 # artifacts/tirx-b200/reward-validation-20261103/replay.json (legacy even SHA partition).
@@ -67,7 +71,7 @@ def score_rechecks(task, digest, reports):
     latencies, requests = [], set()
     for r in reports:
         if task in HARNESS_CALIBRATION['tasks']:
-            if (r.get('compiler_version') != '0.1.0'
+            if (r.get('compiler_version') != COMPILER
                     or r.get('timer_id') != HARNESS_CALIBRATION['timer_id']
                     or any(r.get('trusted_source_hashes', {}).get(name) != digest
                            for name, digest in HARNESS_CALIBRATION['timing_sha256'].items())

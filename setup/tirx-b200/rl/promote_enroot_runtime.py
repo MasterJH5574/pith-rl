@@ -34,8 +34,8 @@ def main():
         if hashlib.sha256((repo / 'examples/tirx_agent' / name).read_bytes()).hexdigest() != expected_hash:
             raise RuntimeError('Executor changed since validation: ' + name)
     versions = json.loads((root / 'opt/runtime-versions.json').read_text())
-    assert versions['apache-tvm-tirx'] == '0.1.0'
     release = json.loads(Path(__file__).with_name('release.json').read_text())
+    assert versions['apache-tvm-tirx'] == release['compiler']
     for name, version in release['versions'].items():
         assert versions[name] == version, (name, versions[name], version)
     commit = (root / 'opt/harness-commit.txt').read_text().strip()
@@ -75,7 +75,7 @@ def main():
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     task_runtime = {'runtime_id': runtime_id, 'images': {image: identity for image in images},
-                    'image_format': 'enroot-squashfs', 'compiler': '0.1.0', 'ffi': '0.1.16',
+                    'image_format': 'enroot-squashfs', 'compiler': release['compiler'], 'ffi': '0.1.16',
                     'harness_commit': commit, 'image_path': str(image), 'versions': versions,
                     'note': 'Reconstructed CPU runtime; original Docker cohorts remain unchanged.'}
     executor = {'runtime_id': runtime_id, 'validated': True, 'enroot': '/usr/bin/enroot',
