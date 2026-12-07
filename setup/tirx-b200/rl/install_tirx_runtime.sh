@@ -59,6 +59,10 @@ python /input/rl/check_numsim_frontend.py /opt/wheels/tirx_harness-*.whl
 # knowledge base copies the package below.
 python /input/rl/patch_tirx_lite.py /opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite/__init__.py \
   /opt/tirx-lite-patch.json
+# The TIRx-lite README the guides cite as the txl API reference, with the spelling, operand, ptr_to,
+# scalar-math and signature sections (install_tirx_lite_readme.py), also before the copy below.
+python /input/rl/install_tirx_lite_readme.py /opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite/README.md \
+  /opt/tirx-lite-readme.json
 /opt/venv/bin/python -c "
 import tirx_kernels.tirx_lite as txl
 ptx, cuda = set(dir(txl.ptx)), set(dir(txl.cuda))
