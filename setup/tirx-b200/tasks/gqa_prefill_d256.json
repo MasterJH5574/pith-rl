@@ -5,7 +5,14 @@
   "entry": "gqa_prefill_d256",
   "parameters": ["Q", "K", "V", "O"],
   "prompt": "gqa-prefill-d256.txt",
-  "sandbox": {"image": "gemm", "tirx_task": "gqa_prefill_d256", "docs": "GQA_PREFILL_D256.md"},
+  "sandbox": {"image": "gemm", "tirx_task": "gqa_prefill_d256", "docs": "GQA_PREFILL_D256.md",
+    "mask": [
+      "/opt/tirx-docs/tirx-wiki/references/repos/flash-attention",
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/cudnn/flex_attention",
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashattention",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/cudnn/flex_attention",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashattention"
+    ]},
   "cpu_gate": {
     "seconds": 650,
     "reference_seconds": 162.3,

@@ -8,7 +8,7 @@ import socket
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from examples.tirx_agent.task_registry import controls, gate_file_pins, get_task, task_file_pins, tasks as registry_tasks  # noqa: E402
+from examples.tirx_agent.task_registry import controls, gate_file_pins, get_task, task_file_pins, task_masks, tasks as registry_tasks  # noqa: E402
 
 
 def main():
@@ -64,6 +64,10 @@ def main():
     gate_pins = gate_file_pins()
     if results.get('gate_files') != gate_pins:
         raise RuntimeError('CPU gate files changed since validation; re-run validate_tirx_runtime.py')
+    # Each task's sandbox masks, as validated (every control ran with its task's masks in place).
+    masks = task_masks(tasks)
+    if results.get('task_masks') != masks:
+        raise RuntimeError('Sandbox masks changed since validation; re-run validate_tirx_runtime.py')
     images = list(dict.fromkeys(get_task(task).sandbox['image'] for task in tasks))
     image = Path(args.image).resolve(strict=True)
     with image.open('rb') as stream:
@@ -84,7 +88,7 @@ def main():
                                  'node': None} for task in tasks},
                 'cpu_validation': str(Path(args.results).resolve()), 'image_path': str(image),
                 'execution_sha256': results['execution_sha256'], 'task_files': pins,
-                'gate_files': gate_pins}
+                'gate_files': gate_pins, 'task_masks': masks}
     original = Path(__file__).with_name('config.json')
     config = json.loads(original.read_text()) | {'runtime_id': runtime_id}
     for name, value in [('task-runtime.json', task_runtime), ('executor.json', executor), ('config.json', config)]:

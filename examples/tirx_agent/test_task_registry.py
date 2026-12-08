@@ -252,6 +252,26 @@ class RegistryRefusalTests(unittest.TestCase):
                         self.assertRaisesRegex(UncalibratedTask, task_id):
                     task_registry.calibration(task_id)
 
+    def test_sandbox_masks_are_plain_sorted_paths_that_spare_what_sandboxes_need(self):
+        masks = task_registry.task_masks()
+        self.assertEqual(set(masks), set(task_registry.tasks()))
+        for task, paths in masks.items():
+            self.assertEqual(paths, sorted(set(paths)), task)
+        # Every copy of the GEMM kernel a GEMM task could copy, in the package and the knowledge base.
+        for task in ('gemm', 'gemm_mlp'):
+            self.assertIn('/opt/zoo_reference.py', masks[task])
+            self.assertIn('/opt/venv/lib/python3.12/site-packages/tirx_kernels/gemm', masks[task])
+            self.assertIn('/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/gemm', masks[task])
+        check = task_registry._check_mask
+        check('t', ['/opt/a/b', '/opt/a/c'], 'T.md', [])
+        lite = '/opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite'
+        for bad in (['/opt/a/c', '/opt/a/b'], ['/opt/a', '/opt/a'], ['opt/a'], ['/opt/a/../b'], ['/opt/a/'],
+                    ['/opt/.hidden'], ['/opt/a b'], ['/opt'], ['/opt/a', '/opt/a/b'], '/opt/a', [lite],
+                    [lite + '/README.md'], ['/opt/venv/lib/python3.12/site-packages/tirx_kernels'],
+                    ['/opt/tirx-docs/T.md'], ['/opt/tirx-tasks'], ['/opt/cpu_gate.py'], ['/opt/oracle.py']):
+            with self.subTest(mask=bad), self.assertRaisesRegex(ValueError, 'sandbox.mask'):
+                check('t', bad, 'T.md', ['oracle.py'])
+
     def test_banned_paths_are_recorded_not_enforced(self):
         for task in task_registry.tasks().values():
             self.assertIsInstance(task.banned_paths, tuple)

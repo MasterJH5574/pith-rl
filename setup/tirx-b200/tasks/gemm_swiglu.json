@@ -5,7 +5,14 @@
   "entry": "gemm_swiglu",
   "parameters": ["X", "W", "Y"],
   "prompt": "gemm-swiglu.txt",
-  "sandbox": {"image": "gemm", "tirx_task": "gemm_swiglu", "docs": "GEMM_SWIGLU.md"},
+  "sandbox": {"image": "gemm", "tirx_task": "gemm_swiglu", "docs": "GEMM_SWIGLU.md",
+    "mask": [
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/gemm",
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/cudnn/swiglu",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/gemm",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/cudnn/swiglu",
+      "/opt/zoo_reference.py"
+    ]},
   "cpu_gate": {
     "seconds": 885,
     "reference_seconds": 221.1,

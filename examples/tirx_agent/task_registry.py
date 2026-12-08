@@ -13,7 +13,10 @@ carries and ``cpu_only_pending``, what a CPU-only task still needs. Each ``tasks
   sandboxes run), ``tirx_task`` (the TIRX_TASK the image's checks dispatch on; the task's name) and
   ``docs`` (its guide under setup/tirx-b200/docs, mounted at /opt/tirx-docs/<docs> and only there;
   the task's prompt cites that path). The Enroot executor lists every task by
-  name and pins its mounted files (:func:`task_mounts`, :func:`task_file_pins`).
+  name and pins its mounted files (:func:`task_mounts`, :func:`task_file_pins`). Optional ``mask``:
+  image paths under /opt that the task's tool sandboxes see as an empty read-only directory (or an
+  empty file), so that a ported kernel of the task's operator, and each copy of it, cannot be
+  copied (:func:`task_masks`, MASK_PROTECTED).
 - ``cpu_gate``: ``seconds`` (the published CPU analysis budget), ``reference_seconds`` (the measured
   gate time of the task's reference kernel with a warm NumSim cache, or null), ``reference_evidence``
   (where that measurement is recorded), ``checks`` and the NumSim case. ``seconds`` is
@@ -54,6 +57,17 @@ CPU_GATE_FACTOR = 4
 TASK_FIELDS = {'name', 'status', 'summary', 'entry', 'parameters', 'prompt', 'sandbox', 'cpu_gate',
                'oracle', 'trusted_files', 'default_shape', 'shapes', 'banned_paths'}
 SHAPE_FIELDS = {'task_id', 'prompt_fields', 'worker', 'reference', 'artifacts', 'generated_files'}
+SANDBOX_FIELDS = {'image', 'tirx_task', 'docs'}
+# sandbox.mask entries: absolute, normalized image paths under /opt, sorted, none inside another.
+# A mask may neither be nor contain nor lie inside a protected path: what tool commands, the CPU
+# gate and the judge build need from the image (txl, the harness, the toolchains, the mounted task
+# and gate files). The Enroot worker applies its own check against the files it mounts.
+MASK_PATH_CHARACTERS = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.+')
+SITE_PACKAGES = '/opt/venv/lib/python3.12/site-packages'
+MASK_PROTECTED = ('/opt/tirx-exec.py', '/opt/tirx-tasks', '/opt/venv/bin', '/opt/cargo', '/opt/rustup',
+                  '/opt/tirx-numsim-build', f'{SITE_PACKAGES}/tirx_kernels/__init__.py',
+                  f'{SITE_PACKAGES}/tirx_kernels/tirx_lite', f'{SITE_PACKAGES}/tirx_harness',
+                  f'{SITE_PACKAGES}/tvm_tirx', f'{SITE_PACKAGES}/tvm_ffi')
 
 
 def cpu_gate_budget(reference_seconds):
@@ -133,7 +147,8 @@ def _load_task(name):
     _check(isinstance(data['parameters'], list) and data['parameters']
            and all(isinstance(p, str) for p in data['parameters']), f'{name}: parameters')
     _check((BASE / 'prompts' / data['prompt']).is_file(), f'{name}: missing prompt {data["prompt"]}')
-    _check(set(data['sandbox']) == {'image', 'tirx_task', 'docs'}, f'{name}: sandbox needs image, tirx_task and docs')
+    _check(SANDBOX_FIELDS <= set(data['sandbox']) <= SANDBOX_FIELDS | {'mask'},
+           f'{name}: sandbox needs image, tirx_task and docs, and may have mask')
     _check(data['sandbox']['tirx_task'] == name, f'{name}: sandbox.tirx_task must be the task name')
     _check((BASE / 'docs' / data['sandbox']['docs']).is_file(), f'{name}: missing docs/{data["sandbox"]["docs"]}')
     gate = data['cpu_gate']
@@ -149,6 +164,7 @@ def _load_task(name):
         _check(gate['seconds'] == budget and isinstance(gate['reference_evidence'], str) and gate['reference_evidence'],
                f'{name}: cpu_gate.seconds must be {budget} (from reference_seconds) with its reference_evidence')
     _check({'module', 'cases', 'tolerance'} <= set(data['oracle']), f'{name}: oracle fields')
+    _check_mask(name, data['sandbox'].get('mask', []), data['sandbox']['docs'], data['trusted_files'])
     banned = data.get('banned_paths', [])
     _check(isinstance(banned, list) and all(isinstance(p, str) for p in banned), f'{name}: banned_paths')
     shapes = {}
@@ -168,6 +184,27 @@ def _load_task(name):
     return Task(name, data['status'], data['summary'], data['entry'], tuple(data['parameters']),
                 data['prompt'], dict(data['sandbox']), dict(data['cpu_gate']), dict(data['oracle']),
                 tuple(data['trusted_files']), data['default_shape'], shapes, tuple(banned))
+
+
+def _inside(path, directory):
+    return path == directory or path.startswith(directory + '/')
+
+
+def _check_mask(name, mask, docs, trusted):
+    _check(isinstance(mask, list) and all(isinstance(p, str) for p in mask), f'{name}: sandbox.mask is a list of paths')
+    _check(mask == sorted(set(mask)), f'{name}: sandbox.mask must be sorted, without duplicates')
+    protected = (*MASK_PROTECTED, f'/opt/tirx-docs/{docs}', *(f'/opt/{file}' for file in trusted),
+                 *(f'/opt/{file}' for file in GATE_FILES))
+    for path in mask:
+        parts = path.split('/')
+        _check(path.startswith('/opt/') and len(parts) >= 3
+               and all(part and part not in ('.', '..') and not part.startswith('.') and set(part) <= MASK_PATH_CHARACTERS
+                       for part in parts[1:]), f'{name}: sandbox.mask path {path!r} is not a plain path under /opt')
+        for other in protected:
+            _check(not _inside(other, path) and not _inside(path, other),
+                   f'{name}: sandbox.mask path {path} covers or lies in {other}, which sandboxes need')
+        for other in mask:
+            _check(other == path or not _inside(other, path), f'{name}: sandbox.mask path {other} lies in {path}')
 
 
 @lru_cache(maxsize=None)
@@ -320,6 +357,13 @@ def gate_file_pins():
     """{sandbox path: {'source': path under setup/tirx-b200, 'sha256': digest}} of the gate files."""
     return {f'/opt/{name}': {'source': name, 'sha256': hashlib.sha256((BASE / name).read_bytes()).hexdigest()}
             for name in GATE_FILES}
+
+
+def task_masks(names=None):
+    """{task: [sandbox paths]} of the tasks' sandbox masks (default: every task; [] for none): what
+    an executor pins (executor.json task_masks) and its worker covers before a tool sandbox starts.
+    The registry's copy of the task file that a sandbox reads leaves them out."""
+    return {name: list(get_task(name).sandbox.get('mask', [])) for name in (tasks() if names is None else names)}
 
 
 def task_file_pins(names=None):

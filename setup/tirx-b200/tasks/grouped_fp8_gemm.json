@@ -5,7 +5,14 @@
   "entry": "grouped_fp8_gemm",
   "parameters": ["A", "SFA", "B", "SFB", "M_INDICES", "D"],
   "prompt": "grouped-fp8-gemm.txt",
-  "sandbox": {"image": "gemm", "tirx_task": "grouped_fp8_gemm", "docs": "GROUPED_FP8_GEMM.md"},
+  "sandbox": {"image": "gemm", "tirx_task": "grouped_fp8_gemm", "docs": "GROUPED_FP8_GEMM.md",
+    "mask": [
+      "/opt/tirx-docs/tirx-wiki/references/repos/deep-gemm",
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/moe",
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/deepgemm",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/moe",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/deepgemm"
+    ]},
   "cpu_gate": {
     "seconds": 600,
     "reference_seconds": 109.8,

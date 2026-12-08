@@ -5,7 +5,12 @@
   "entry": "gemm",
   "parameters": ["A", "B", "C"],
   "prompt": "gemm-bf16-nt.txt",
-  "sandbox": {"image": "gemm", "tirx_task": "gemm", "docs": "GEMM.md"},
+  "sandbox": {"image": "gemm", "tirx_task": "gemm", "docs": "GEMM.md",
+    "mask": [
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/gemm",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/gemm",
+      "/opt/zoo_reference.py"
+    ]},
   "cpu_gate": {
     "seconds": 600,
     "reference_seconds": null,

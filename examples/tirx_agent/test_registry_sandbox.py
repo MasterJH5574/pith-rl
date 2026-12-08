@@ -407,7 +407,8 @@ class TaskMountTests(unittest.TestCase):
     def test_enroot_environment_passes_the_gate_pins(self):
         from .enroot_environment import EnrootEnvironment
         runtime = {'validated': True, 'runtime_id': 'x', 'tasks': {'gemm': {'source_image': 'img', 'rootfs': '/r'}},
-                   'python': sys.executable, 'gate_files': task_registry.gate_file_pins()}
+                   'python': sys.executable, 'gate_files': task_registry.gate_file_pins(),
+                   'task_masks': task_registry.task_masks(['gemm'])}
         captured = {}
 
         async def spawn(*cmd, **kwargs):
@@ -421,6 +422,57 @@ class TaskMountTests(unittest.TestCase):
                 asyncio.run(env.__aenter__())
         cmd = list(captured['cmd'])
         self.assertEqual(json.loads(cmd[cmd.index('--gate-files') + 1]), runtime['gate_files'])
+        self.assertEqual(json.loads(cmd[cmd.index('--masks') + 1]), runtime['task_masks']['gemm'])
+
+    def test_masks_become_read_only_mounts_and_leave_the_task_file(self):
+        """sandbox.mask paths are covered by an empty directory or file, after every other mount; the
+        sandbox's task file omits the list; a path the image lacks, a symbolic link on the way, or a path
+        over a mounted file stops the sandbox."""
+        worker = self.worker()
+        task = 'silu_and_mul'
+        masks = task_registry.task_masks([task])[task]
+        self.assertTrue(masks)
+        files, _ = worker.task_specification(task, task_registry.task_file_pins([task])[task], root=BASE)
+        shown, checked = worker.sandbox_masks(task, files, masks)
+        self.assertEqual(checked, masks)
+        spec = json.loads(shown[f'/opt/tirx-tasks/{task}.json'])
+        self.assertNotIn('mask', spec['sandbox'])
+        self.assertFalse(any(path.encode() in data for path in masks for data in shown.values()))
+        self.assertEqual({k: v for k, v in shown.items() if 'tirx-tasks' not in k},
+                         {k: v for k, v in files.items() if 'tirx-tasks' not in k})
+        for bad in ([], masks[:1], [*masks, '/opt/zoo_reference.py'], list(reversed(masks)), None):
+            with self.subTest(masks=bad), self.assertRaises(RuntimeError):
+                worker.sandbox_masks(task, files, bad)
+        self.assertEqual(worker.sandbox_masks('gemm', {}, ['/opt/zoo_reference.py']), ({}, ['/opt/zoo_reference.py']))
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / 'image-opt'
+            package = image / 'venv/lib/python3.12/site-packages/tirx_kernels'
+            (package / 'gemm/__pycache__').mkdir(parents=True)
+            (package / 'gemm/fp16_bf16_gemm.py').write_text('# kernel\n')
+            (package / 'tirx_lite').mkdir()
+            (image / 'zoo_reference.py').write_text('# kernel\n')
+            (image / 'tirx-docs').mkdir()
+            (image / 'link').symlink_to('venv')
+            view = Path(directory) / 'view'
+            gemm = '/opt/venv/lib/python3.12/site-packages/tirx_kernels/gemm'
+            mounts = worker.opt_view(image, view, {}, {'tirx-exec.py': '/entry.py'}, [gemm, '/opt/zoo_reference.py'])
+            empty = Path(directory) / 'empty'
+            self.assertEqual(mounts[-6:], ['--mount', '/entry.py:/opt/tirx-exec.py:none:bind,ro,nosuid,nodev',
+                                           '--mount', f'{empty}:{gemm}:none:bind,ro,nosuid,nodev',
+                                           '--mount', f'{empty}.file:/opt/zoo_reference.py:none:bind,ro,nosuid,nodev'])
+            self.assertTrue(empty.is_dir() and not any(empty.iterdir()))
+            self.assertEqual(Path(f'{empty}.file').read_bytes(), b'')
+            self.assertFalse(os.access(empty, os.W_OK) and os.geteuid() != 0)
+            for number, bad in enumerate([['/opt/venv/lib/python3.12/site-packages/tirx_kernels/norm'],
+                                          ['/opt/link/lib'], ['/opt/tirx-exec.py'], ['/opt/venv/../etc'], ['/etc/passwd']]):
+                with self.subTest(mask=bad), self.assertRaises(RuntimeError):
+                    worker.opt_view(image, Path(directory) / f'bad-{number}', {}, {'tirx-exec.py': '/entry.py'}, bad)
+            with self.assertRaisesRegex(RuntimeError, 'covers or lies in'):
+                worker.mask_mounts(image, empty, ['/opt/tirx-docs'], ['/opt/tirx-docs/GUIDE.md'])
+            for root in Path(directory).iterdir():
+                for path in [root, *root.rglob('*')]:
+                    if not path.is_symlink():
+                        os.chmod(path, 0o755)
 
     def test_enroot_environment_keeps_the_run_cpu_time_out_of_the_result(self):
         # The worker reports each request's CPU time; run() keeps it beside the result (last_run)

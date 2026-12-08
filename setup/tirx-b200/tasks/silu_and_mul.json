@@ -5,7 +5,12 @@
   "entry": "silu_and_mul",
   "parameters": ["X", "Y"],
   "prompt": "silu-and-mul.txt",
-  "sandbox": {"image": "gemm", "tirx_task": "silu_and_mul", "docs": "SILU_AND_MUL.md"},
+  "sandbox": {"image": "gemm", "tirx_task": "silu_and_mul", "docs": "SILU_AND_MUL.md",
+    "mask": [
+      "/opt/tirx-docs/tirx-wiki/references/repos/flashinfer/include/flashinfer/activation.cuh",
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/activation",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/activation"
+    ]},
   "cpu_gate": {
     "seconds": 600,
     "reference_seconds": 65.1,

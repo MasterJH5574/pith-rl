@@ -5,7 +5,14 @@
   "entry": "add_rmsnorm",
   "parameters": ["W", "XR"],
   "prompt": "add-rmsnorm.txt",
-  "sandbox": {"image": "gemm", "tirx_task": "add_rmsnorm", "docs": "ADD_RMSNORM.md"},
+  "sandbox": {"image": "gemm", "tirx_task": "add_rmsnorm", "docs": "ADD_RMSNORM.md",
+    "mask": [
+      "/opt/tirx-docs/tirx-wiki/references/repos/flashinfer/include/flashinfer/norm.cuh",
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/norm",
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/norm",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/norm",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/norm"
+    ]},
   "cpu_gate": {
     "seconds": 600,
     "reference_seconds": 51.1,
