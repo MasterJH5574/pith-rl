@@ -77,6 +77,11 @@ FORECAST_STUB = '/workspace/kernel.py holds only the starter interface; write th
 # live context (drop_cut_turns keeping no tokens) and says so in the cut-turn error.
 CUT_TURN = 'The turn reached the {cap}-token generation limit before a complete tool call; nothing was run.'
 CUT_TURN_NOTE = CUT_TURN + " The controller removed the turn's text from the context."
+# "cut_turn_keep": "tail" (generate.py; off by default) keeps the end of a cut turn rather than its
+# head: the turn's thinking opener, CUT_TURN_ELIDED, then its last cut_turn_keep_tokens tokens, so the
+# next context holds where the turn ended up (a decision, a half-written command) and not its preamble.
+CUT_TURN_ELIDED = '[... the start of this turn was removed from the context ...]\n'
+CUT_TURN_TAIL = CUT_TURN + " The controller kept only the end of the turn's text in the context."
 TIMEOUT_NOTE = ("The command reached the sandbox's per-command time limit and was stopped; the output "
                 "shows only what it printed before then.")
 TIMEOUT_NOTE_V11 = ("The command reached the sandbox's per-command time limit of {limit} s (wall clock) and was "
@@ -568,7 +573,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       instruction_text=None, continuation_observation=None,
                       max_generated_tokens=None, compaction=None, low_context_tokens=None,
                       max_turn_tokens=None, turn_closer='', max_output_lines=None, deadline=None,
-                      edit_tool=False, drop_cut_turns=False, cut_turn_keep_tokens=256,
+                      edit_tool=False, drop_cut_turns=False, cut_turn_keep_tokens=256, cut_turn_keep='head',
                       evaluate_messages='v9', episode_messages='v10', kernel_probe=False,
                       cut_turn_note=False, warning_forecast=False, thinking_budget=None,
                       think_close=THINK_CLOSE, seeded_kernel=None):
@@ -595,7 +600,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     drop_cut_turns (requires compaction) removes a turn cut at max_turn_tokens from the live
     context at once: the context up to and including the cut turn closes as an execution segment,
     trained as sampled, and the next context keeps only the turn's first cut_turn_keep_tokens
-    tokens before the observation that reports the cut.
+    tokens before the observation that reports the cut. cut_turn_keep='tail' (requires
+    drop_cut_turns) keeps the turn's thinking opener, CUT_TURN_ELIDED and its last
+    cut_turn_keep_tokens tokens instead, and the error says so (CUT_TURN_TAIL).
     evaluate_messages is the tool_result wording version (EVALUATE_MESSAGES). episode_messages
     (EPISODE_MESSAGES) v11 reports generated_tokens_remaining in every episode_progress, warns
     (budget_warning) on whichever of context and generated tokens has less left, and notes the
@@ -627,6 +634,12 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         if compaction is None:
             raise ValueError('cut_turn_note requires compaction')
         drop_cut_turns, cut_turn_keep_tokens = True, 0
+        if cut_turn_keep != 'head':
+            raise ValueError('cut_turn_note drops the whole cut turn; it cannot keep its tail')
+    if cut_turn_keep not in ('head', 'tail'):
+        raise ValueError("cut_turn_keep must be 'head' or 'tail'")
+    if cut_turn_keep == 'tail' and not drop_cut_turns:
+        raise ValueError("cut_turn_keep='tail' requires drop_cut_turns")
     if compaction is not None:
         if max_generated_tokens is None:
             raise ValueError('Pilot compaction requires one explicit generation budget')
@@ -934,16 +947,29 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 'weight_versions': list(getattr(sample, 'weight_versions', []))})
             compaction.prior_generated += sum(sample.loss_mask)
             compaction.prior_observations += sample.response_length - sum(sample.loss_mask)
-            kept = ids[:cut_turn_keep_tokens]
+            if cut_turn_keep == 'tail' and len(ids) > cut_turn_keep_tokens:
+                # Keep the opener so the kept text stays inside the thinking it was sampled in.
+                opener = next((k for k in range(1, min(len(ids), 8) + 1)
+                               if '<think>' in tokenizer.decode(ids[:k], skip_special_tokens=False)), 0)
+                elided = tokenizer.encode(CUT_TURN_ELIDED, add_special_tokens=False)
+                tail = ids[max(opener, len(ids) - cut_turn_keep_tokens):]
+                kept = list(ids[:opener]) + elided + list(tail)
+                event['cut_kept'] = 'tail'
+                dropped = len(ids) - opener - len(tail)
+            else:
+                kept = ids[:cut_turn_keep_tokens]
+                dropped = len(ids) - len(kept)
             sample.tokens = list(sample.tokens[:turn_start]) + list(kept)
             sample.response_length = 0; sample.loss_mask = []; sample.rollout_log_probs = []
             sample.response = ''; sample.weight_versions = []
             sample.metadata['tirx_inference_only'] = True
-            event['cut_dropped_tokens'] = len(ids) - len(kept)
+            event['cut_dropped_tokens'] = dropped
         try:
             if cut:
                 event['turn_cut'] = True
-                raise ValueError((CUT_TURN_NOTE if cut_turn_note else CUT_TURN).format(cap=max_turn_tokens))
+                message = (CUT_TURN_NOTE if cut_turn_note else
+                           CUT_TURN_TAIL if drop_cut_turns and cut_turn_keep == 'tail' else CUT_TURN)
+                raise ValueError(message.format(cap=max_turn_tokens))
             name, parameters = (action_parser(text) if action_parser else parse_action(text, edit_tool))
         except (ValueError, TypeError) as exc:
             hint = ("Use exactly one supplied native function: run_command(command), evaluate(), or submit(). Do not return a code listing or multiple calls."

@@ -326,6 +326,18 @@ async def generate(args, sample, sampling_params, evaluation=False):
             raise ValueError(f'{key} must be true or false')
         if value and key != 'warning_forecast' and not config['compaction']:
             raise ValueError(f'{key} requires compaction')
+    # "cut_turn_keep": "tail" (requires compaction; off by default) drops a turn cut at the per-turn cap
+    # from the live context but keeps its last "cut_turn_keep_tokens" tokens (default 1024), where the
+    # turn ended up, instead of its first 256 (drop_cut_turns) or all of it (the default).
+    cut_turn_keep = config.get('cut_turn_keep', 'head')
+    if cut_turn_keep not in ('head', 'tail'):
+        raise ValueError('cut_turn_keep must be "head" or "tail"')
+    if cut_turn_keep == 'tail' and not config['compaction']:
+        raise ValueError('cut_turn_keep requires compaction')
+    cut_turn_keep_tokens = config.get('cut_turn_keep_tokens', 1024 if cut_turn_keep == 'tail' else 256)
+    if isinstance(cut_turn_keep_tokens, bool) or not isinstance(cut_turn_keep_tokens, int) or not (
+            0 < cut_turn_keep_tokens < config['turn_generation_tokens']):
+        raise ValueError('cut_turn_keep_tokens must be a positive integer below turn_generation_tokens')
     # "reattach": "kernel" | "recent" (with "reattach_tokens", default 6000) restores current file
     # contents after each compaction that lands (compaction.reattach_block); off when absent.
     reattach = config.get('reattach')
@@ -377,7 +389,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         low_context_tokens=config['low_context_tokens'],
         max_turn_tokens=config['turn_generation_tokens'], turn_closer=assistant_turn_end(tokenizer, True),
         max_output_lines=config['observation_lines'], deadline=deadline,
-        drop_cut_turns=config.get('drop_cut_turns', False),
+        drop_cut_turns=config.get('drop_cut_turns', False) or cut_turn_keep == 'tail',
+        cut_turn_keep=cut_turn_keep, cut_turn_keep_tokens=cut_turn_keep_tokens,
         cut_turn_note=switches['cut_turn_note'], warning_forecast=switches['warning_forecast'],
         thinking_budget=thinking_budget)
     if stub is not None:
