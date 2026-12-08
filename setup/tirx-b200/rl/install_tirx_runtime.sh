@@ -144,11 +144,13 @@ import torch
 import tvm_tirx
 from pathlib import Path
 assert torch.version.cuda is None
-assert tvm_tirx.__version__ == json.loads(Path('/input/rl/release.json').read_text())['compiler']
+import os
+assert tvm_tirx.__version__ == os.environ['TIRX_TVM_TIRX_VERSION'], tvm_tirx.__version__
 assert m.version('apache-tvm-ffi') == '0.1.16'
 release = json.loads(Path('/input/rl/release.json').read_text())
 for name, version in release['versions'].items():
-    assert m.version(name) == version, (name, m.version(name), version)
+    expected = os.environ['TIRX_TVM_TIRX_VERSION'] if name == 'apache-tvm-tirx' else version
+    assert m.version(name) == expected, (name, m.version(name), expected)
 # NVRTC from the wheel and the toolkit (its headers and the tool loader's libnvrtc) are one release.
 lib = Path('/usr/local/cuda/lib64')
 nvrtc = (lib / 'libnvrtc.so.13').resolve().name.removeprefix('libnvrtc.so.')
