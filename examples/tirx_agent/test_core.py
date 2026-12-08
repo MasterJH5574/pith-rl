@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from .compaction import (EDIT_TOOL_NOTE, FACTS, LEDGER_HEADER, REWRITE, THINK_CLOSE, ledger_entries, tool_history, verify_tags, NOTE_TRUNCATED, NOTICE, PROMPT, STATE_FIRST, REASONING_DROPPED, RETRY_SYSTEM, STATE_NOTICE,
                          STATE_RESUME, STATE_TRUNCATED, TRUNCATED, VERSIONS, Checkpoint, bound_exchange,
                          fallback_note, prompt_version, state_block)
-from .core import (CUT_TURN_NOTE, FORECAST_CONTEXT, FORECAST_GENERATED, FORECAST_WRITE, LOW_CONTEXT,
+from .core import (CUT_TURN_ELIDED, CUT_TURN_NOTE, FORECAST_CONTEXT, FORECAST_GENERATED, FORECAST_WRITE, LOW_CONTEXT,
                    bounded_process, compute_reward, evaluate_messages, limit_lines, parse_action, run_episode,
                    tool_result)
 
@@ -1403,6 +1403,28 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('1400-token generation limit', later)
         self.assertEqual(result.metadata['tirx_termination'], 'submitted')
         self.assert_exact(result)
+
+    async def test_cut_turn_keep_tail_keeps_the_opener_and_the_end_of_the_cut_turn(self):
+        body = '<think>' + 'early ' * 100 + 'decision B ' * 100
+        result = await self.no_action_turn_phase(('cut', body), max_turn_tokens=1400, drop_cut_turns=True,
+                                                 cut_turn_keep='tail', cut_turn_keep_tokens=60)
+        event = result.metadata['tirx_events'][3]
+        self.assertTrue(event.get('turn_cut'))
+        self.assertEqual(event['cut_kept'], 'tail')
+        segments = result.metadata['tirx_closed_segments']
+        # The cut turn is still trained whole, as sampled.
+        self.assertIn('early ' * 100, self.tokenizer.decode(segments[0]['tokens']))
+        later = ''.join(self.tokenizer.decode(s['tokens']) for s in segments[1:]) + self.tokenizer.decode(result.tokens)
+        self.assertNotIn('early ', later)
+        self.assertIn('<think>' + CUT_TURN_ELIDED, later)
+        self.assertIn('decision B ' * 5, later)
+        self.assertIn("kept only the end of the turn's text", later)
+        self.assertEqual(result.metadata['tirx_termination'], 'submitted')
+        self.assert_exact(result)
+
+    async def test_cut_turn_keep_tail_needs_drop_cut_turns(self):
+        with self.assertRaises(ValueError):
+            await self.no_action_turn_phase(('cut', 'x ' * 600), max_turn_tokens=1400, cut_turn_keep='tail')
 
     async def test_turn_without_action_below_the_trigger_does_not_compact(self):
         result = await self.no_action_turn_phase(('cut', 'thinking ' * 600), max_turn_tokens=1400)
