@@ -7,10 +7,7 @@
   "prompt": "gqa-causal-prefill.txt",
   "sandbox": {"image": "gemm", "tirx_task": "gqa_causal_prefill", "docs": "GQA_CAUSAL_PREFILL.md",
     "mask": [
-      "/opt/tirx-docs/tirx-wiki/references/repos/flash-attention",
-      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/cudnn/flex_attention",
       "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashattention",
-      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/cudnn/flex_attention",
       "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashattention"
     ]},
   "cpu_gate": {

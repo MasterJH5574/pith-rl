@@ -5,14 +5,7 @@
   "entry": "attention",
   "parameters": ["Q", "K", "V", "O"],
   "prompt": "attention-causal-window.txt",
-  "sandbox": {"image": "attention", "tirx_task": "attention", "docs": "ATTENTION.md",
-    "mask": [
-      "/opt/tirx-docs/tirx-wiki/references/repos/flash-attention",
-      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/cudnn/flex_attention",
-      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashattention",
-      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/cudnn/flex_attention",
-      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashattention"
-    ]},
+  "sandbox": {"image": "attention", "tirx_task": "attention", "docs": "ATTENTION.md"},
   "cpu_gate": {
     "seconds": 600,
     "reference_seconds": null,
