@@ -412,6 +412,286 @@
         "cupti",
         "cupti"
       ]
+    },
+    "gdn_decode_fp32_b200_32_16_128_v2": {
+      "reference_ms": 0.0168645,
+      "worker": "gdn_decode_worker.py",
+      "worker_sha256": "d4b9063cf62c4f171b4da8c7262f3488b651088a634f24e570760a20c5b43f41",
+      "reference_sha256": "0ac5da6d9a84db8cf1e153a258d2fb808f3327e45c54bd05bab96a5e4d111780",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemma_add_rmsnorm_bf16_b200_1536_4096_v3": {
+      "reference_ms": 0.010688,
+      "worker": "add_rmsnorm_worker.py",
+      "worker_sha256": "df3106725df22cd044bacd404da8b55c1776857b8fc8afbacf67da64ded1c684",
+      "reference_sha256": "07f78606f8c6cea204ef3aec0e049731ce89bd150d292751e1dafabfc567ad93",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "attention_bf16_b200_causal_window_128_64_17_stable_harness_v8": {
+      "reference_ms": 0.110032,
+      "worker": "attention_worker.py",
+      "worker_sha256": "081a4f8c8382437bcce62fcc3e6e315fc21879eaffc9eed63d11bba00e1beca8",
+      "reference_sha256": "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemm_bf16_b200_open_nt_128_stable_harness_v12": {
+      "reference_ms": 0.04,
+      "worker": "b200_worker.py",
+      "worker_sha256": "aa2adf5c0efefe3ef90e39a423416421e0c722a14bda4c847c6fa29f67d1f931",
+      "reference_sha256": "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "mxfp8_quantize_bf16_b200_2048_4096_v3": {
+      "reference_ms": 0.006752,
+      "worker": "mxfp8_quantize_worker.py",
+      "worker_sha256": "c0f57e362e9ab65191acc2b50a27bac6d840a0116b82db58afc94254e6a632d4",
+      "reference_sha256": "7a5ef7d76a2389263d4a3bab766aae9dbf642d7cf8967733863a358cfd1e906f",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "silu_and_mul_bf16_b200_768_8192_v4": {
+      "reference_ms": 0.009711500000000001,
+      "worker": "silu_and_mul_worker.py",
+      "worker_sha256": "74fc3755dfe55c6a15410fc0e276f279b03e617572ade608f337a0328c3c48ed",
+      "reference_sha256": "185a20cf3b0f53d8564250ec36ef12dc0ca3e666eb0e5dcbe878a35dcdafc115",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2": {
+      "reference_ms": 0.026016,
+      "worker": "grouped_fp8_gemm_worker.py",
+      "worker_sha256": "8f79650b1011d5e51af8bdd1623fcf778b78a745b2e00ac06db0b30047b278fb",
+      "reference_sha256": "35e938dabcbd2131972965b789a9d2e9c4f4d724b031e56ee234e979e51e37f4",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "nvfp4_quantize_bf16_b200_512_4096_v2": {
+      "reference_ms": 0.003824,
+      "worker": "nvfp4_quantize_worker.py",
+      "worker_sha256": "742d134c92c1111cedd5350935491d892b47591f8701de0efbabca3037cfc331",
+      "reference_sha256": "3469d79d0695a80c443f43dfdd2eec7f99977e77d18313469dfb2a1551c632fb",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v2": {
+      "reference_ms": 0.033696,
+      "worker": "fp8_blockwise_gemm_worker.py",
+      "worker_sha256": "4c35b083c214606cd2e0862d8a03e4383d1f686452f6298217692b5e731344bc",
+      "reference_sha256": "1365248c2da3eba20b2757645c725079dc825e66f198b54358a1fde17b7894bc",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemm_mlp_bf16_b200_256_8192_4096_v2": {
+      "reference_ms": 0.032656000000000004,
+      "worker": "gemm_mlp_worker.py",
+      "worker_sha256": "1c65904b8efe01978faa48f24235a9b6f0ab3837cb746cc0fb69fdf870901b68",
+      "reference_sha256": "c98a5b25a66db8b8e2d4adba8974fe7b76a1aed8c3aadec6a6d99b827617d5eb",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemm_swiglu_bf16_b200_4096_1024_2048_v2": {
+      "reference_ms": 0.031072,
+      "worker": "gemm_swiglu_worker.py",
+      "worker_sha256": "3908c94b9b25ba0f5909429029fd605f0d9484aa16bf4a5320b07a56b6a0cc8a",
+      "reference_sha256": "58ac74255df57ad8810a52cc8c57a4a6b8873f15b72f7d3a15091e1a99077693",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gdn_prefill_fp32_b200_3_4096_16_128_v2": {
+      "reference_ms": 3.0728635,
+      "worker": "gdn_prefill_worker.py",
+      "worker_sha256": "71a760b3064b87ef75602e033d10ebc822561bcb4263132ec9b1d814eaf6e044",
+      "reference_sha256": "b6b983a4e6b88e443f3d04d9972e053dcb7791f7e7268c74d60bab4097738769",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gdn_verify_fp32_b200_16_4_16_128_v2": {
+      "reference_ms": 0.02096,
+      "worker": "gdn_verify_worker.py",
+      "worker_sha256": "355b550dca6778687131e947c7c5084136458cd7bd8875d7edd514660380a64d",
+      "reference_sha256": "5769dc4ab48c4b9e892a1c274d96de0c6cb010674df8e8efcbdb23818952ded9",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "kda_decode_fp32_b200_32_16_128_v2": {
+      "reference_ms": 0.0187525,
+      "worker": "kda_decode_worker.py",
+      "worker_sha256": "5e2bfa98b47c7926f22d44e74c80a9d73f964a866f8040f54b01525caa8a8256",
+      "reference_sha256": "66c183bd01ac95319415aaedea971b249461e727b7bec23c423685dfc6237912",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "kda_prefill_fp32_b200_3_4096_16_128_v2": {
+      "reference_ms": 2.368434,
+      "worker": "kda_prefill_worker.py",
+      "worker_sha256": "25ab9316f09cf544633c04d0fd6936a808948199f2e1dea893e29f40d36ff9fe",
+      "reference_sha256": "eeb1b6f8e0f364ccd151c714cc4dd3881176fd496b2b55a02116fb1a65627422",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gqa_causal_prefill_bf16_b200_1024_32_8_128_v2": {
+      "reference_ms": 0.044832,
+      "worker": "gqa_causal_prefill_worker.py",
+      "worker_sha256": "191085e3ec3a9ae0953e6143fe063295c040bc28bf0ff8a51f1a20f0e9512a9c",
+      "reference_sha256": "24e92eb783ed27c8ed0a618dadbab52951d8f482a2a4ee5a58e66ca7ae89dda3",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gqa_prefill_d256_bf16_b200_1024_32_8_256_v2": {
+      "reference_ms": 0.058144,
+      "worker": "gqa_prefill_d256_worker.py",
+      "worker_sha256": "5d3595e103d0cb177788cf0443bfe6dd63f7c3021f9183d7ebca2b1c96dd2356",
+      "reference_sha256": "548f82ebe8a0b73b63be45f58ca8714d8eb67859da0b050259cee40c30f8ae5f",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v2": {
+      "reference_ms": 0.055296,
+      "worker": "gqa_window_attention_worker.py",
+      "worker_sha256": "4a68b72f9abbf6e04fba92ada3631f81c400abecad140b3278aa439900aa6662",
+      "reference_sha256": "4896c07ed367e51022dca007cf34d72ddb0ee914106bc2fc6f019f7b28cad893",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemv_decode_bf16_b200_16_16384_4096_v2": {
+      "reference_ms": 0.15560000000000002,
+      "worker": "gemv_decode_worker.py",
+      "worker_sha256": "1e5f8c89a2545c0efd1ee77da630353807ec8d92e7ed1421f50f814fc4301bd4",
+      "reference_sha256": "e0c9b182891e58cb621b5630bdeba99c2edad21fea064d3510f42d1e5267dd39",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "grouped_gemm_bf16_b200_4_4096_2048_2048_v2": {
+      "reference_ms": 0.057184,
+      "worker": "grouped_gemm_worker.py",
+      "worker_sha256": "bddf3c83446126a8dfef18aea6f103a0c374b9b3f8ff86cf48c834c16513c2b0",
+      "reference_sha256": "485c03a5f437d2c92695b435d0d07b86270bafead1e3f694ce895320ca5b5a6d",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
   },
   "pending": {
@@ -425,110 +705,10 @@
       "reference_ms": null,
       "todo": "TODO(B200): the eval-set GEMM 2048 shape; calibrate with calibrate_registry_task.sh gemm --shape 2048 (control rl/controls/gemm_2048.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
     },
-    "gemm_bf16_b200_open_nt_128_stable_harness_v12": {
-      "worker": "b200_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gemm_bf16_b200_open_nt_128_stable_harness_v11 was, then move this entry into tasks"
-    },
     "gemm_bf16_b200_open_nt_2048_stable_harness_v12": {
       "worker": "gemm_2048_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gemm_bf16_b200_open_nt_2048_stable_harness_v11 was, then move this entry into tasks"
-    },
-    "attention_bf16_b200_causal_window_128_64_17_stable_harness_v8": {
-      "worker": "attention_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as attention_bf16_b200_causal_window_128_64_17_stable_harness_v7 was, then move this entry into tasks"
-    },
-    "silu_and_mul_bf16_b200_768_8192_v4": {
-      "worker": "silu_and_mul_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as silu_and_mul_bf16_b200_768_8192_v3 was, then move this entry into tasks"
-    },
-    "gemma_add_rmsnorm_bf16_b200_1536_4096_v3": {
-      "worker": "add_rmsnorm_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gemma_add_rmsnorm_bf16_b200_1536_4096_v2 was, then move this entry into tasks"
-    },
-    "mxfp8_quantize_bf16_b200_2048_4096_v3": {
-      "worker": "mxfp8_quantize_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as mxfp8_quantize_bf16_b200_2048_4096_v2 was, then move this entry into tasks"
-    },
-    "nvfp4_quantize_bf16_b200_512_4096_v2": {
-      "worker": "nvfp4_quantize_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as nvfp4_quantize_bf16_b200_512_4096_v1 was, then move this entry into tasks"
-    },
-    "gdn_decode_fp32_b200_32_16_128_v2": {
-      "worker": "gdn_decode_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gdn_decode_fp32_b200_32_16_128_v1 was, then move this entry into tasks"
-    },
-    "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2": {
-      "worker": "grouped_fp8_gemm_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v1 was, then move this entry into tasks"
-    },
-    "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v2": {
-      "worker": "gqa_window_attention_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gqa_window_attention_bf16_b200_8192_8_2_128_w256_v1 was, then move this entry into tasks"
-    },
-    "gqa_causal_prefill_bf16_b200_1024_32_8_128_v2": {
-      "worker": "gqa_causal_prefill_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gqa_causal_prefill_bf16_b200_1024_32_8_128_v1 was, then move this entry into tasks"
-    },
-    "gqa_prefill_d256_bf16_b200_1024_32_8_256_v2": {
-      "worker": "gqa_prefill_d256_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gqa_prefill_d256_bf16_b200_1024_32_8_256_v1 was, then move this entry into tasks"
-    },
-    "gemm_mlp_bf16_b200_256_8192_4096_v2": {
-      "worker": "gemm_mlp_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gemm_mlp_bf16_b200_256_8192_4096_v1 was, then move this entry into tasks"
-    },
-    "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v2": {
-      "worker": "fp8_blockwise_gemm_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v1 was, then move this entry into tasks"
-    },
-    "gemm_swiglu_bf16_b200_4096_1024_2048_v2": {
-      "worker": "gemm_swiglu_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gemm_swiglu_bf16_b200_4096_1024_2048_v1 was, then move this entry into tasks"
-    },
-    "gemv_decode_bf16_b200_16_16384_4096_v2": {
-      "worker": "gemv_decode_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gemv_decode_bf16_b200_16_16384_4096_v1 was, then move this entry into tasks"
-    },
-    "grouped_gemm_bf16_b200_4_4096_2048_2048_v2": {
-      "worker": "grouped_gemm_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as grouped_gemm_bf16_b200_4_4096_2048_2048_v1 was, then move this entry into tasks"
-    },
-    "gdn_verify_fp32_b200_16_4_16_128_v2": {
-      "worker": "gdn_verify_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gdn_verify_fp32_b200_16_4_16_128_v1 was, then move this entry into tasks"
-    },
-    "gdn_prefill_fp32_b200_3_4096_16_128_v2": {
-      "worker": "gdn_prefill_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gdn_prefill_fp32_b200_3_4096_16_128_v1 was, then move this entry into tasks"
-    },
-    "kda_decode_fp32_b200_32_16_128_v2": {
-      "worker": "kda_decode_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as kda_decode_fp32_b200_32_16_128_v1 was, then move this entry into tasks"
-    },
-    "kda_prefill_fp32_b200_3_4096_16_128_v2": {
-      "worker": "kda_prefill_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as kda_prefill_fp32_b200_3_4096_16_128_v1 was, then move this entry into tasks"
     }
   }
 }
