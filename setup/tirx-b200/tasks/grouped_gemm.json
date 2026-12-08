@@ -5,7 +5,14 @@
   "entry": "grouped_gemm",
   "parameters": ["X", "W", "M_INDPTR", "Y"],
   "prompt": "grouped-gemm.txt",
-  "sandbox": {"image": "gemm", "tirx_task": "grouped_gemm", "docs": "GROUPED_GEMM.md"},
+  "sandbox": {"image": "gemm", "tirx_task": "grouped_gemm", "docs": "GROUPED_GEMM.md",
+    "mask": [
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/gemm",
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/cudnn/dglu",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/gemm",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/cudnn/dglu",
+      "/opt/zoo_reference.py"
+    ]},
   "cpu_gate": {
     "seconds": 600,
     "reference_seconds": 18.1,

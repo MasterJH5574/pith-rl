@@ -16,8 +16,10 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / 'setup/tirx-b200'))
 from examples.tirx_agent.enroot_environment import EnrootEnvironment
+from examples.tirx_agent.enroot_worker import sandbox_masks
 from examples.tirx_agent.kcoral_evaluator import trusted_files
-from examples.tirx_agent.task_registry import controls, gate_file_pins, get_task, task_file_pins, tasks as registry_tasks
+from examples.tirx_agent.task_registry import (BASE, controls, gate_file_pins, get_task, task_file_pins, task_masks,
+                                               tasks as registry_tasks)
 from test_rc0 import SOURCE
 
 
@@ -34,17 +36,18 @@ async def main():
     # specification files are this checkout's, pinned as promotion will pin them.
     pins = task_file_pins()
     gate_pins = gate_file_pins()
+    masks = task_masks()
     runtime = {'runtime_id': 'tirx-enroot-validation-only', 'validated': True,
         'sandbox_cpus': int(os.environ.get('TIRX_VALIDATION_SANDBOX_CPUS', '4')),
         'python': sys.executable, 'state_directory': str(output / 'workers'),
         'tasks': {task: {'rootfs': str(rootfs), 'source_image': 'validation-only',
                          'node': socket.gethostname()} for task in registry_tasks()},
-        'task_files': pins, 'gate_files': gate_pins}
+        'task_files': pins, 'gate_files': gate_pins, 'task_masks': masks}
     results = {'host': socket.gethostname(), 'allocation': os.environ['SLURM_JOB_ID'], 'rootfs': str(rootfs),
                'sandbox_cpus': runtime['sandbox_cpus'],
                'execution_sha256': {name: hashlib.sha256((REPO / 'examples/tirx_agent' / name).read_bytes()).hexdigest()
                     for name in ('enroot_entry.py', 'enroot_worker.py', 'enroot_environment.py')},
-               'task_files': pins, 'gate_files': gate_pins, 'controls': {}, 'passed': False}
+               'task_files': pins, 'gate_files': gate_pins, 'task_masks': masks, 'controls': {}, 'passed': False}
 
     async def check(name, source, task='gemm', modes=('synccheck', 'racecheck'), expected=None):
         directory = output / name
@@ -89,10 +92,21 @@ async def main():
                 if seen['exit_code']:
                     raise RuntimeError(f'{name}: mounted task files unreadable, or a generic guide is present: {seen}')
                 digests = {line.split()[1]: line.split()[0] for line in seen['output'].splitlines() if line.strip()}
-                expected_digests = {path: pin['sha256'] for path, pin in pins[task].items()}
+                # The task file as the worker mounts it: without its sandbox.mask list.
+                shown, _ = sandbox_masks(task, {path: (BASE / pin['source']).read_bytes()
+                                                for path, pin in pins[task].items()}, masks[task])
+                expected_digests = {path: hashlib.sha256(data).hexdigest() for path, data in shown.items()}
                 if {path: digests.get(path) for path in expected_digests} != expected_digests:
                     raise RuntimeError(f'{name}: the sandbox does not see the pinned task files: {digests}')
                 reports['mounted_task_files'] = digests
+            if masks.get(task):
+                # Each masked path is an empty directory or an empty file in the sandbox.
+                listed = ' '.join(shlex.quote(path) for path in masks[task])
+                seen = await env.run(f'for p in {listed}; do if [ -d "$p" ]; then [ -z "$(ls -A "$p")" ]; '
+                                     f'else [ -f "$p" ] && [ ! -s "$p" ]; fi || {{ echo "$p"; exit 1; }}; done')
+                if seen['exit_code'] or seen['timed_out']:
+                    raise RuntimeError(f'{name}: a masked path is not empty in the sandbox: {seen}')
+                reports['masked_paths'] = len(masks[task])
             if name in controls():
                 gate = await env.request('cpu_gate', source=source)
                 if gate['exit_code'] or gate['timed_out'] or gate['truncated']:

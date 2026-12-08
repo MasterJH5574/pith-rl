@@ -183,6 +183,60 @@ def task_specification(task, pins, root=SPEC_ROOT):
     return files, guide
 
 
+# Per-task masks (task_registry sandbox.mask, pinned as executor.json task_masks): image paths under
+# /opt that the task's tool sandboxes see as an empty read-only directory, or an empty file, so a
+# ported kernel of the task's operator and its copies are not there to copy. The sandbox's copy of
+# the task file leaves the list out, so nothing a command can read names what is covered. Judge
+# builds run on the image as it is: a submission may import only txl, which no mask touches.
+MASK_LIMIT = 256
+
+
+def sandbox_masks(task, files, masks):
+    """(files, masks): the verified sandbox files with the task file's sandbox.mask removed, and the
+    pinned mask paths, which must be the task file's own list for a registry task."""
+    if (not isinstance(masks, list) or len(masks) > MASK_LIMIT or masks != sorted(set(masks))
+            or not all(isinstance(path, str) for path in masks)):
+        raise RuntimeError(f'Invalid sandbox masks for task {task}: {masks!r}')
+    spec_path = f'/opt/tirx-tasks/{task}.json'
+    if spec_path not in files:
+        return files, masks
+    spec = json.loads(files[spec_path])
+    if spec.get('sandbox', {}).get('mask', []) != masks:
+        raise RuntimeError(f"The executor's masks for task {task} are not its task file's; re-validate and re-promote it")
+    if 'mask' not in spec['sandbox']:
+        return files, masks
+    del spec['sandbox']['mask']
+    return {**files, spec_path: (json.dumps(spec, indent=2) + '\n').encode()}, masks
+
+
+def mask_mounts(image_opt, empty, masks, occupied):
+    """enroot --mount arguments covering each mask path with `empty` (an empty directory) or
+    `empty`.file (an empty file), mounted read-only over the image's entry. Every path must be a plain
+    path under /opt whose components are real directories in the image and whose entry is a
+    directory or a regular file; it may neither be nor contain nor lie inside an `occupied` sandbox
+    path (a verified file or bind). A path the image does not have stops the sandbox from starting."""
+    mounts = []
+    for path in masks:
+        relative = Path(path).relative_to(OPT) if path.startswith(OPT + '/') else None
+        if (relative is None or str(relative) == '.' or OPT + '/' + relative.as_posix() != path
+                or any(part in ('', '.', '..') or part.startswith('.') for part in relative.parts)):
+            raise RuntimeError(f'A sandbox mask outside {OPT}: {path!r}')
+        for other in occupied:
+            if other == path or other.startswith(path + '/') or path.startswith(other + '/'):
+                raise RuntimeError(f'A sandbox mask {path} covers or lies in {other}')
+        entry = Path(image_opt)
+        for part in relative.parts[:-1]:
+            entry = entry / part
+            if entry.is_symlink() or not entry.is_dir():
+                raise RuntimeError(f'Sandbox mask {path}: {entry.name} is not a directory in the image')
+        entry = entry / relative.parts[-1]
+        if entry.is_symlink() or not (entry.is_dir() or entry.is_file()):
+            raise RuntimeError(f'Sandbox mask {path} is not a directory or file in the image')
+        source = empty if entry.is_dir() else Path(str(empty) + '.file')
+        mounts += ['--mount', f'{source}:{path}:none:bind,ro,nosuid,nodev']
+    return mounts
+
+
 DOCS = '/opt/tirx-docs'
 OPT = '/opt'
 # Directories of /opt where tasks' files are mounted: always private views, whatever the task.
@@ -192,11 +246,12 @@ VIEW_DIRECTORIES = ('tirx-docs', 'tirx-tasks')
 LEFTOVER_SUFFIXES = ('.py', '.json', '.md')
 
 
-def opt_view(image_opt, view, files, binds=None):
+def opt_view(image_opt, view, files, binds=None, masks=()):
     """enroot --mount arguments for a private /opt: the `view` directory (on the worker's private
     tmpfs) holds the verified files {sandbox path under /opt: bytes} (task file, oracle, guide, gate
     files) and one placeholder per image entry, each bind-mounted read-only from the image; `binds`
-    {name: host path} are mounted read-only at /opt/<name> over placeholders.
+    {name: host path} are mounted read-only at /opt/<name> over placeholders, and the `masks` paths
+    are covered last (mask_mounts) by an empty directory or file beside the view.
 
     Sandboxes of several tasks share one node-local extraction, and a file mount with x-create used
     to leave an empty mount point there for every task's file, so `ls /opt`, `ls /opt/tirx-tasks` and
@@ -243,6 +298,11 @@ def opt_view(image_opt, view, files, binds=None):
     mirror(image_opt, view, OPT)
     for name, source in sorted(binds.items()):
         mounts += ['--mount', f'{source}:{OPT}/{name}:none:bind,ro,nosuid,nodev']
+    if masks:
+        empty = view.with_name('empty')
+        mounts += mask_mounts(image_opt, empty, masks, [*files, *(f'{OPT}/{name}' for name in binds)])
+        empty.mkdir(mode=0o555)
+        Path(str(empty) + '.file').touch(mode=0o444)
     for directory, dirnames, filenames in os.walk(view, topdown=False):
         for name in filenames:
             if not os.path.islink(os.path.join(directory, name)):
@@ -704,6 +764,8 @@ def main():
                         help="JSON {sandbox path: {source, sha256}}: the executor's pins of the task's files")
     parser.add_argument('--gate-files', default='{}',
                         help="JSON {sandbox path: {source, sha256}}: the executor's pins of the gate files")
+    parser.add_argument('--masks', default='[]',
+                        help="JSON [sandbox path]: the executor's pinned masks of the task (sandbox_masks)")
     parser.add_argument('--loader', required=True, help='JSON {library name: path in the rootfs}')
     # Validation only: leave the image's prebuilt NumSim cache unused (a cold build, as before).
     parser.add_argument('--cold-numsim', action='store_true')
@@ -721,6 +783,7 @@ def main():
     state = Path(args.state).resolve(strict=True)
     # Refuse a task whose pinned specification does not match before anything starts.
     spec_files, _ = task_specification(args.task, json.loads(args.task_files))
+    spec_files, masks = sandbox_masks(args.task, spec_files, json.loads(args.masks))
     spec_files = {**spec_files, **gate_files(json.loads(args.gate_files))}
     loader = check_loader(json.loads(args.loader), rootfs, TOOL_LOADER_NAMES)
     # mount is trusted setup, before reading any candidate request. This mount
@@ -785,7 +848,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
     image_opt = state / 'image-opt'
     image_opt.mkdir()
     subprocess.run(['mount', '--bind', str(rootfs / OPT.lstrip('/')), str(image_opt)], check=True)
-    base[position:position] = opt_view(image_opt, specs / 'opt', spec_files, {'tirx-exec.py': entry})
+    base[position:position] = opt_view(image_opt, specs / 'opt', spec_files, {'tirx-exec.py': entry}, masks)
     startup = execute(base + ['/bin/true'], timeout=15, limit=16000, env=environment)
     if startup['exit_code'] or startup['timed_out']:
         raise RuntimeError(f'Enroot startup failed: {startup}')

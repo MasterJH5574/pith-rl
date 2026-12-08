@@ -5,7 +5,12 @@
   "entry": "gemv_decode",
   "parameters": ["A", "B", "C"],
   "prompt": "gemv-decode.txt",
-  "sandbox": {"image": "gemm", "tirx_task": "gemv_decode", "docs": "GEMV_DECODE.md"},
+  "sandbox": {"image": "gemm", "tirx_task": "gemv_decode", "docs": "GEMV_DECODE.md",
+    "mask": [
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/gemm",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/gemm",
+      "/opt/zoo_reference.py"
+    ]},
   "cpu_gate": {
     "seconds": 600,
     "reference_seconds": 138.9,
