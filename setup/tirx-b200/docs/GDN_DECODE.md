@@ -121,12 +121,11 @@ synccheck, racecheck, then one NumSim case, stopping at the first failure.
 Use a small standalone candidate to isolate an API or layout question. A passing
 probe is CPU evidence only; `evaluate` remains the full task GPU test.
 
-The CPU checks model these scalar math intrinsics: `txl.exp`, `txl.log`,
-`txl.log2`, `txl.log1p`, `txl.rsqrt`, `txl.sigmoid`, `txl.fabs`, `txl.max`,
+The CPU checks model these float32 scalar math intrinsics: `txl.exp`,
+`txl.exp2`, `txl.log`, `txl.log2`, `txl.log1p`, `txl.sqrt`, `txl.rsqrt`,
+`txl.tanh`, `txl.pow`, `txl.erf`, `txl.sigmoid`, `txl.fabs`, `txl.max`,
 `txl.min`, `txl.Select` and `txl.if_then_else`, and the PTX math instructions
-(`ex2`, `lg2`, `rcp`, `sqrt`, `rsqrt`, `tanh`, `div`, `fma`). `txl.exp2`,
-`txl.sqrt`, `txl.tanh`, `txl.pow` and `txl.erf` leave synccheck incomplete, so a
-kernel that uses them is not evaluated; use the PTX instruction instead.
+(`ex2`, `lg2`, `rcp`, `sqrt`, `rsqrt`, `tanh`, `div`, `fma`).
 Unsupported CPU analysis does not establish a numerical failure. Full reports
 remain on disk.
 Use the installed rc0 APIs. Export `@T.function` with `T.Tensor` parameters,
