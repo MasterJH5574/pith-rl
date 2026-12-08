@@ -22,7 +22,7 @@
   "default_shape": "t768_d8192",
   "shapes": {
     "t768_d8192": {
-      "task_id": "silu_and_mul_bf16_b200_768_8192_v3",
+      "task_id": "silu_and_mul_bf16_b200_768_8192_v4",
       "prompt_fields": {},
       "worker": "silu_and_mul_worker.py",
       "reference": "silu_mul_reference.py",

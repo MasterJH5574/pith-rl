@@ -22,7 +22,7 @@
   "default_shape": "ns3_t4096_h16_d128",
   "shapes": {
     "ns3_t4096_h16_d128": {
-      "task_id": "gdn_prefill_fp32_b200_3_4096_16_128_v1",
+      "task_id": "gdn_prefill_fp32_b200_3_4096_16_128_v2",
       "prompt_fields": {},
       "worker": "gdn_prefill_worker.py",
       "reference": "gdn_prefill_reference.py",

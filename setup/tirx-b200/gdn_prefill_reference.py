@@ -50,7 +50,7 @@ OUTPUT_BYTES = TT * H * D * 2
 OUT_BYTES = OUTPUT_BYTES + NS * H * D * D * 4
 SCALE = D ** -0.5
 CHUNK = 64
-TASK_ID = 'gdn_prefill_fp32_b200_3_4096_16_128_v1'
+TASK_ID = 'gdn_prefill_fp32_b200_3_4096_16_128_v2'
 ENTRY = 'gdn_prefill'
 BUFFERS = (('Q', (TT, H, D), 'bfloat16', 'input'), ('K', (TT, H, D), 'bfloat16', 'input'),
            ('V', (TT, H, D), 'bfloat16', 'input'), ('A', (TT, H), 'bfloat16', 'input'),

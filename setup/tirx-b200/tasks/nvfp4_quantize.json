@@ -22,7 +22,7 @@
   "default_shape": "t512_d4096",
   "shapes": {
     "t512_d4096": {
-      "task_id": "nvfp4_quantize_bf16_b200_512_4096_v1",
+      "task_id": "nvfp4_quantize_bf16_b200_512_4096_v2",
       "prompt_fields": {},
       "worker": "nvfp4_quantize_worker.py",
       "reference": "nvfp4_reference.py",

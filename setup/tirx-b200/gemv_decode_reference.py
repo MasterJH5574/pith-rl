@@ -20,7 +20,7 @@ from gemm_mlp_reference import (FACTOR, GAMMA_K, TOLERANCE, UNIT, allowed_error,
 from oracle_common import bf16_nan
 
 M, N, K = 16, 16384, 4096
-TASK_ID = 'gemv_decode_bf16_b200_16_16384_4096_v1'
+TASK_ID = 'gemv_decode_bf16_b200_16_16384_4096_v2'
 ENTRY = 'gemv_decode'
 BUFFERS = (('A', (M, K), 'bfloat16', 'input'), ('B', (N, K), 'bfloat16', 'input'),
            ('C', (M, N), 'bfloat16', 'output'))

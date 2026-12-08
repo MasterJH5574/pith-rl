@@ -25,7 +25,7 @@ from quant_formats import e4m3_encode, ue8m0_ceil
 
 T, D, BLOCK = 2048, 4096, 32
 SCALES = D // BLOCK
-TASK_ID = 'mxfp8_quantize_bf16_b200_2048_4096_v2'
+TASK_ID = 'mxfp8_quantize_bf16_b200_2048_4096_v3'
 ENTRY = 'mxfp8_quantize'
 BUFFERS = (('X', (T, D), 'bfloat16', 'input'), ('Q', (T * D + T * SCALES,), 'uint8', 'output'))
 SHAPE = {'T': T, 'D': D, 'block': BLOCK, 'scale_layout': 'linear row-major [T, D/32] after the data'}

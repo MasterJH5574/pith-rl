@@ -22,7 +22,7 @@
   "default_shape": "n32_h16_d128",
   "shapes": {
     "n32_h16_d128": {
-      "task_id": "kda_decode_fp32_b200_32_16_128_v1",
+      "task_id": "kda_decode_fp32_b200_32_16_128_v2",
       "prompt_fields": {},
       "worker": "kda_decode_worker.py",
       "reference": "kda_decode_reference.py",

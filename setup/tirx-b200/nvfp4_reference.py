@@ -38,7 +38,7 @@ from quant_formats import (E2M1_VALUES, E4M3_VALUES, e2m1_decode, e2m1_encode, e
 T, D, BLOCK = 512, 4096, 16
 SCALES = D // BLOCK
 DATA = T * D // 2
-TASK_ID = 'nvfp4_quantize_bf16_b200_512_4096_v1'
+TASK_ID = 'nvfp4_quantize_bf16_b200_512_4096_v2'
 ENTRY = 'nvfp4_quantize'
 BUFFERS = (('X', (T, D), 'bfloat16', 'input'), ('G', (1,), 'float32', 'input'),
            ('Q', (DATA + T * SCALES,), 'uint8', 'output'))

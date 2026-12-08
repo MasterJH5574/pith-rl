@@ -22,7 +22,7 @@
   "default_shape": "s8192_hq8_hkv2_d128_w256",
   "shapes": {
     "s8192_hq8_hkv2_d128_w256": {
-      "task_id": "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v1",
+      "task_id": "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v2",
       "prompt_fields": {},
       "worker": "gqa_window_attention_worker.py",
       "reference": "gqa_window_attention_reference.py",

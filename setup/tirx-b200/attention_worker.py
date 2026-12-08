@@ -24,7 +24,7 @@ def prepare():
     if os.getuid() != 65534:
         raise RuntimeError('Expected isolated unprivileged worker')
     source = Path('/opt/trusted/kernel.py').read_bytes()
-    identity = {'task_id':'attention_bf16_b200_causal_window_128_64_17_stable_harness_v7', 'sha256':hashlib.sha256(source).hexdigest(),
+    identity = {'task_id':'attention_bf16_b200_causal_window_128_64_17_stable_harness_v8', 'sha256':hashlib.sha256(source).hexdigest(),
         'reference_sha256':hashlib.sha256(Path('/opt/trusted/attention_reference.py').read_bytes()).hexdigest(),
         'compiled':False,'numerically_correct':None,'correct':False,'eligible':False,
         'instruction_policy':'unrestricted','timer_id':TIMER_ID,'compiler_version':tvm.__version__,'shape':[SIZE,DIM],'window':WINDOW,

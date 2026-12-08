@@ -22,7 +22,7 @@
   "default_shape": "m256_n8192_k4096",
   "shapes": {
     "m256_n8192_k4096": {
-      "task_id": "gemm_mlp_bf16_b200_256_8192_4096_v1",
+      "task_id": "gemm_mlp_bf16_b200_256_8192_4096_v2",
       "prompt_fields": {},
       "worker": "gemm_mlp_worker.py",
       "reference": "gemm_mlp_reference.py",

@@ -46,7 +46,7 @@ ROW = D + 4
 OUT = D
 EPS = 1e-6
 SCALE = D ** -0.5
-TASK_ID = 'kda_decode_fp32_b200_32_16_128_v1'
+TASK_ID = 'kda_decode_fp32_b200_32_16_128_v2'
 ENTRY = 'kda_decode'
 BUFFERS = (('Q', (N, H, D), 'bfloat16', 'input'), ('K', (N, H, D), 'bfloat16', 'input'),
            ('V', (N, H, D), 'bfloat16', 'input'), ('A', (N, H, D), 'bfloat16', 'input'),

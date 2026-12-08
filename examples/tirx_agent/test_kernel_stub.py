@@ -129,7 +129,7 @@ class KernelStubTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, 'exactly one'):
             kernel_stub.stub_prompt('Write a kernel.')
         with self.assertRaisesRegex(ValueError, 'describes'):
-            kernel_stub.stub_source('gemm', 'gemm_bf16_b200_open_nt_1024_stable_harness_v11')
+            kernel_stub.stub_source('gemm', 'gemm_bf16_b200_open_nt_1024_stable_harness_v12')
 
     def test_specs_cover_the_arm_and_every_active_task(self):
         self.assertEqual(set(SPECS), ARM_TASKS | set(task_registry.task_ids()))

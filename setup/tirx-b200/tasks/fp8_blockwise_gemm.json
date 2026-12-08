@@ -22,7 +22,7 @@
   "default_shape": "m4096_n2048_k2048",
   "shapes": {
     "m4096_n2048_k2048": {
-      "task_id": "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v1",
+      "task_id": "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v2",
       "prompt_fields": {},
       "worker": "fp8_blockwise_gemm_worker.py",
       "reference": "fp8_blockwise_gemm_reference.py",

@@ -22,7 +22,7 @@
   "default_shape": "g4_m16384_n512_k1024",
   "shapes": {
     "g4_m16384_n512_k1024": {
-      "task_id": "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v1",
+      "task_id": "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2",
       "prompt_fields": {},
       "worker": "grouped_fp8_gemm_worker.py",
       "reference": "grouped_fp8_gemm_reference.py",
