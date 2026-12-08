@@ -20,7 +20,7 @@ from examples.tirx_agent.task_registry import get_task, task_mounts
 WIKI = '/opt/tirx-docs/tirx-wiki/references'
 
 
-def checks(record, spec):
+def checks(record, spec, masked=()):
     yield 'time', 'time true && /usr/bin/time true'  # the bash keyword and the added binary
     for name, command in spec['apt']['commands'].items():
         yield 'tool-' + name, command
@@ -35,7 +35,11 @@ def checks(record, spec):
             yield 'repo-' + name, (f"grep -q {entry['commit']} {entry['destination']}/SNAPSHOT.md && "
                                    f"test $(find {entry['destination']} -type f | wc -l) -eq {entry['files'] + 1}")
     yield 'cute-headers', f'test -n "$(rg -l tcgen05 {WIKI}/repos/cutlass/include/cute)"'
+    # Files under this task's sandbox masks read as empty here; promotion verifies every provenance
+    # file on the extracted rootfs itself.
     yield 'provenance', ("python -c \"import hashlib, json; d=json.load(open('/opt/task-provenance.json')); "
+                         f"masked={list(masked)!r}; "
+                         "d={p: h for p, h in d.items() if not any(p == m or p.startswith(m + '/') for m in masked)}; "
                          "bad=[p for p, h in d.items() if hashlib.sha256(open(p, 'rb').read()).hexdigest() != h]; "
                          "assert not bad, bad; print(len(d), 'provenance files verified')\"")
     # Tool commands load libcuda.so.1 from the worker's loader directory, which links NVIDIA's stub;
@@ -90,7 +94,8 @@ async def main():
         async with EnrootEnvironment(executor['tasks'][task]['source_image'], task=task, runtime=executor,
                                      log_dir=output / task, memory='8g', workspace_size='2g',
                                      command_timeout=300) as env:
-            for name, command in ([*checks(record, spec), task_checks[1]] if task == 'gemm' else task_checks):
+            for name, command in ([*checks(record, spec, executor.get('task_masks', {}).get(task, ())), task_checks[1]]
+                                  if task == 'gemm' else task_checks):
                 seed = (env.ready or {}).get('numsim_prebuilt') or {}
                 if name == 'numsim-prebuilt' and not seed.get('seeded') and 'different CPU' in seed.get('reason', ''):
                     # The image was prebuilt on another CPU model (an AMD cpuonly build checked on an
