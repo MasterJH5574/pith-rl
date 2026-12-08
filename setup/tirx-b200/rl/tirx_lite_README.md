@@ -5,7 +5,8 @@ traced DSL over TIRx. Instructions are spelled through `txl.ptx`, one call per P
 instruction (see [Instruction calls](#instruction-calls-txlptx)); scalar arithmetic and
 math intrinsics such as `txl.exp` are ordinary TIRx expressions (see
 [Scalar expressions and math](#scalar-expressions-and-math)). The
-[API index](#api-index) at the end lists the common names and their signatures.
+[API index](#api-index) at the end lists the common names and their signatures, and the
+`examples/` folder next to this file holds tiny kernels that each show one feature.
 
 ```python
 # Do not enable `from __future__ import annotations` in a tirx-lite module. tirx-lite
