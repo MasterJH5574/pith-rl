@@ -309,8 +309,9 @@ def task_mounts(name):
 # image paths from this checkout, pinned by the executor (executor.json gate_files), so a gate fix
 # needs re-validation and re-promotion, not a new image. enroot_worker.GATE_FILES holds a copy.
 # The source contract (factory_contract.py and the exploration_contract.py it imports) is pinned
-# with them, so a contract message changes with a re-promotion too; the checkout's copies are
-# byte-identical to image v10's.
+# with them, so a contract message changes with a re-promotion too. The checkout's copies differ
+# from image v10's only in the DSL-call rule (exploration_contract.dsl_name): a method of a txl/T
+# call's result is no longer accepted as a DSL call.
 GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py', 'factory_contract.py',
               'exploration_contract.py')
 
