@@ -5,14 +5,7 @@
   "entry": "gqa_window_attention",
   "parameters": ["Q", "K", "V", "O"],
   "prompt": "gqa-window-attention.txt",
-  "sandbox": {"image": "gemm", "tirx_task": "gqa_window_attention", "docs": "GQA_WINDOW_ATTENTION.md",
-    "mask": [
-      "/opt/tirx-docs/tirx-wiki/references/repos/flash-attention",
-      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/cudnn/flex_attention",
-      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashattention",
-      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/cudnn/flex_attention",
-      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashattention"
-    ]},
+  "sandbox": {"image": "gemm", "tirx_task": "gqa_window_attention", "docs": "GQA_WINDOW_ATTENTION.md"},
   "cpu_gate": {
     "seconds": 600,
     "reference_seconds": 126.3,
