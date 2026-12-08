@@ -1,0 +1,126 @@
+From 1c5bb51d7d53e64d03aa5db872eb19e0a07d89d7 Mon Sep 17 00:00:00 2001
+From: Ruihang Lai <ruihangl@cs.cmu.edu>
+Date: Mon, 7 Dec 2026 19:59:28 -0500
+Subject: [PATCH] Print prim.fma as an explicit CUDA fma call
+
+CUDA source codegen had no rule for prim.fma, so T.fma (and txl.fma,
+which forwards to it) failed with "Unresolved call ... prim.fma".
+Registering a cuda.FLowerIntrinsic would make LowerIntrin contract every
+floating a * b + c into a forced fma, so CodeGenCUDA prints fmaf, fma or
+__hfma for the scalar float types instead.
+---
+ src/backend/cuda/codegen/codegen_cuda.cc      | 27 ++++++++
+ tests/python/backend/cuda/codegen/test_fma.py | 63 +++++++++++++++++++
+ 2 files changed, 90 insertions(+)
+ create mode 100644 tests/python/backend/cuda/codegen/test_fma.py
+
+diff --git a/src/backend/cuda/codegen/codegen_cuda.cc b/src/backend/cuda/codegen/codegen_cuda.cc
+index f299a45..34a7613 100644
+--- a/src/backend/cuda/codegen/codegen_cuda.cc
++++ b/src/backend/cuda/codegen/codegen_cuda.cc
+@@ -1314,6 +1314,33 @@ void CodeGenCUDA::Dispatch_(const CallObj* op, std::ostream& os) {
+     os << result;
+     return;
+   }
++  if (op->op.same_as(prim::fma_op())) {
++    // prim.fma has no cuda.FLowerIntrinsic on purpose: LowerIntrin rewrites every floating
++    // a * b + c into prim.fma once the target registers one, which would force fused rounding
++    // on CUDA. An explicit fma call is printed here instead.
++    PrimType ty = op->ty.as_or_throw<PrimType>();
++    const char* func = nullptr;
++    if (ty.lanes() == 1) {
++      if (ty.MatchesCode(DLDataTypeCode::kDLFloat) && ty.bits() == 32) {
++        func = "fmaf";
++      } else if (ty.MatchesCode(DLDataTypeCode::kDLFloat) && ty.bits() == 64) {
++        func = "fma";
++      } else if (ty.MatchesCode(DLDataTypeCode::kDLFloat, DLDataTypeCode::kDLBfloat) &&
++                 ty.bits() == 16) {
++        func = "__hfma";
++      }
++    }
++    TVM_FFI_CHECK(func != nullptr, ValueError)
++        << "CUDA codegen supports fma on scalar float16, bfloat16, float32 and float64, got "
++        << ty;
++    os << func << '(';
++    for (size_t i = 0; i < op->args.size(); ++i) {
++      if (i) os << ", ";
++      PrintExpr(op->args[i].as_or_throw<PrimExpr>(), os);
++    }
++    os << ')';
++    return;
++  }
+   if (auto opt_call_opt = op->op.as<Op>()) {
+     Op call_op = opt_call_opt.value();
+     // This is only for backward compatibility with __shfl_{up/down}.
+diff --git a/tests/python/backend/cuda/codegen/test_fma.py b/tests/python/backend/cuda/codegen/test_fma.py
+new file mode 100644
+index 0000000..3810179
+--- /dev/null
++++ b/tests/python/backend/cuda/codegen/test_fma.py
+@@ -0,0 +1,63 @@
++# Licensed to the Apache Software Foundation (ASF) under one
++# or more contributor license agreements.  See the NOTICE file
++# distributed with this work for additional information
++# regarding copyright ownership.  The ASF licenses this file
++# to you under the Apache License, Version 2.0 (the
++# "License"); you may not use this file except in compliance
++# with the License.  You may obtain a copy of the License at
++#
++#   http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing,
++# software distributed under the License is distributed on an
++# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
++# KIND, either express or implied.  See the License for the
++# specific language governing permissions and limitations
++# under the License.
++"""CUDA source generation for prim.fma."""
++
++import re
++
++import pytest
++
++import tvm_tirx
++from tvm_tirx.script import tirx as T
++
++TARGET = {"kind": "cuda", "arch": "sm_100a"}
++
++
++def cuda_source(function):
++    target = tvm_tirx.target.Target(TARGET)
++    mod = tvm_tirx.IRModule.from_expr(function.with_attr("target", target))
++    return tvm_tirx.compile(mod, target=target).mod.imports[0].inspect_source()
++
++
++@pytest.mark.parametrize(
++    ("dtype", "intrinsic"),
++    [("float32", "fmaf"), ("float64", "fma"), ("float16", "__hfma"), ("bfloat16", "__hfma")],
++)
++def test_fma_source(dtype, intrinsic):
++    @T.function
++    def kernel(
++        A: T.Tensor((32,), dtype), B: T.Tensor((32,), dtype), C: T.Tensor((32,), dtype)
++    ):
++        T.func_attr({"global_symbol": "fma_kernel", "tirx.noalias": True})
++        with T.launch_thread("threadIdx.x", 32) as i:
++            C[i] = T.fma(A[i], B[i], C[i])
++
++    source = cuda_source(kernel)
++    assert re.search(rf"(?<![\w]){re.escape(intrinsic)}\(", source), source
++
++
++def test_mul_add_is_not_forced_into_fma():
++    @T.function
++    def kernel(
++        A: T.Tensor((32,), "float32"),
++        B: T.Tensor((32,), "float32"),
++        C: T.Tensor((32,), "float32"),
++    ):
++        T.func_attr({"global_symbol": "mul_add_kernel", "tirx.noalias": True})
++        with T.launch_thread("threadIdx.x", 32) as i:
++            C[i] = A[i] * B[i] + C[i]
++
++    assert not re.search(r"\bfmaf\(", cuda_source(kernel))
+-- 
+2.53.0
+
