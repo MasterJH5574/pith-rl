@@ -359,14 +359,16 @@ class TaskMountTests(unittest.TestCase):
         self.assertEqual(set(legacy), {'/opt/cpu_gate.py', '/opt/checker_compat.py', '/opt/harness_check.py'})
         self.assertEqual(set(worker.gate_files(legacy, root=BASE)), set(legacy))
 
-    def test_the_pinned_contracts_are_the_image_v10_copies(self):
-        # sha256 of /opt/factory_contract.py and /opt/exploration_contract.py in the v10 image
-        # (tirx-cca4f2736e1b...sqsh, read with unsquashfs -cat): pinning them changes no behaviour.
+    def test_the_pinned_contracts_are_the_reviewed_copies(self):
+        # The v10 image's /opt/factory_contract.py and /opt/exploration_contract.py (77cff555...,
+        # a0e2a3f6...) plus one reviewed change, exploration_contract.dsl_name: a method of a txl/T
+        # call's result (txl.smem_pool().offset_of) is no longer accepted as a DSL call. A contract
+        # change must update these digests deliberately.
         pins = task_registry.gate_file_pins()
         self.assertEqual(pins['/opt/factory_contract.py']['sha256'],
-                         '77cff555b2d66d2388e8d5a012ca3af86741d50962b92007089b0a82e63dfa14')
+                         '4518d439bd97a10f59cf5b5d7cb0574af15a522881924fc53eab2b842ce0b6c1')
         self.assertEqual(pins['/opt/exploration_contract.py']['sha256'],
-                         'a0e2a3f665ceb962d788d26a1180d4b74a406af207f6ece55da598048d34615a')
+                         '002191a7f173f941f7e4d40df208beaaf2aeadd69d5bca4080dd7821bbaaf26b')
 
     def test_worker_refuses_tampered_or_incomplete_gate_pins(self):
         worker = self.worker()
