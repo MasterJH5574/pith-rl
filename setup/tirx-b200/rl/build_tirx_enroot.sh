@@ -27,7 +27,9 @@ apt_snapshot=$(pin "d['ubuntu']['apt_snapshot']")
 harness_commit=${TIRX_HARNESS_COMMIT:-$(pin "d['harness_commit']")}
 [[ $harness_commit =~ ^[0-9a-f]{40}$ ]] || { echo 'Set TIRX_HARNESS_COMMIT to a full tirx-harness commit' >&2; exit 1; }
 harness_fork=${TIRX_HARNESS_FORK:-$(pin "d.get('harness_fork')")}
-tvm_tirx_commit=$(pin "d['tvm_tirx']['commit']")
+# TIRX_TVM_TIRX_COMMIT overrides the pin (e.g. a harness test against tvm-tirx main); its version is
+# then whatever setuptools-scm derives, and the image is not release.json's.
+tvm_tirx_commit=${TIRX_TVM_TIRX_COMMIT:-$(pin "d['tvm_tirx']['commit']")}
 tvm_tirx_repository=$(pin "d['tvm_tirx']['repository']")
 tvm_tirx_version=$(pin "d['versions']['apache-tvm-tirx']")
 [[ $tvm_tirx_commit =~ ^[0-9a-f]{40}$ ]] || { echo 'release.json tvm_tirx.commit is not a full commit' >&2; exit 1; }
@@ -102,6 +104,7 @@ described=$(git -C "$tvm_tirx" describe --tags --long --abbrev=9 --match 'v[0-9]
 IFS=. read -r major minor patch <<< "${BASH_REMATCH[1]}"
 scm_version="$major.$minor.$((patch + 1)).dev${BASH_REMATCH[2]}+g${BASH_REMATCH[3]}"
 (( BASH_REMATCH[2] > 0 )) || scm_version=${BASH_REMATCH[1]}
+[[ -n ${TIRX_TVM_TIRX_COMMIT:-} ]] && tvm_tirx_version=$scm_version
 [[ $scm_version == "$tvm_tirx_version" ]] || { echo "tvm-tirx $described is version $scm_version, not release.json's $tvm_tirx_version" >&2; exit 1; }
 
 # Read-only copy of the pinned Ubuntu squashfs, verified.
