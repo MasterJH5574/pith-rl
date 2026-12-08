@@ -22,7 +22,7 @@
   "default_shape": "n16_t4_h16_d128",
   "shapes": {
     "n16_t4_h16_d128": {
-      "task_id": "gdn_verify_fp32_b200_16_4_16_128_v1",
+      "task_id": "gdn_verify_fp32_b200_16_4_16_128_v2",
       "prompt_fields": {},
       "worker": "gdn_verify_worker.py",
       "reference": "gdn_verify_reference.py",

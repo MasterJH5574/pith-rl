@@ -22,7 +22,7 @@
   "default_shape": "m4096_n1024_k2048",
   "shapes": {
     "m4096_n1024_k2048": {
-      "task_id": "gemm_swiglu_bf16_b200_4096_1024_2048_v1",
+      "task_id": "gemm_swiglu_bf16_b200_4096_1024_2048_v2",
       "prompt_fields": {},
       "worker": "gemm_swiglu_worker.py",
       "reference": "gemm_swiglu_reference.py",

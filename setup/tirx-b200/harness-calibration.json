@@ -424,6 +424,111 @@
       "worker": "gemm_2048_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): the eval-set GEMM 2048 shape; calibrate with calibrate_registry_task.sh gemm --shape 2048 (control rl/controls/gemm_2048.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
+    },
+    "gemm_bf16_b200_open_nt_128_stable_harness_v12": {
+      "worker": "b200_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gemm_bf16_b200_open_nt_128_stable_harness_v11 was, then move this entry into tasks"
+    },
+    "gemm_bf16_b200_open_nt_2048_stable_harness_v12": {
+      "worker": "gemm_2048_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gemm_bf16_b200_open_nt_2048_stable_harness_v11 was, then move this entry into tasks"
+    },
+    "attention_bf16_b200_causal_window_128_64_17_stable_harness_v8": {
+      "worker": "attention_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as attention_bf16_b200_causal_window_128_64_17_stable_harness_v7 was, then move this entry into tasks"
+    },
+    "silu_and_mul_bf16_b200_768_8192_v4": {
+      "worker": "silu_and_mul_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as silu_and_mul_bf16_b200_768_8192_v3 was, then move this entry into tasks"
+    },
+    "gemma_add_rmsnorm_bf16_b200_1536_4096_v3": {
+      "worker": "add_rmsnorm_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gemma_add_rmsnorm_bf16_b200_1536_4096_v2 was, then move this entry into tasks"
+    },
+    "mxfp8_quantize_bf16_b200_2048_4096_v3": {
+      "worker": "mxfp8_quantize_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as mxfp8_quantize_bf16_b200_2048_4096_v2 was, then move this entry into tasks"
+    },
+    "nvfp4_quantize_bf16_b200_512_4096_v2": {
+      "worker": "nvfp4_quantize_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as nvfp4_quantize_bf16_b200_512_4096_v1 was, then move this entry into tasks"
+    },
+    "gdn_decode_fp32_b200_32_16_128_v2": {
+      "worker": "gdn_decode_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gdn_decode_fp32_b200_32_16_128_v1 was, then move this entry into tasks"
+    },
+    "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2": {
+      "worker": "grouped_fp8_gemm_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v1 was, then move this entry into tasks"
+    },
+    "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v2": {
+      "worker": "gqa_window_attention_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gqa_window_attention_bf16_b200_8192_8_2_128_w256_v1 was, then move this entry into tasks"
+    },
+    "gqa_causal_prefill_bf16_b200_1024_32_8_128_v2": {
+      "worker": "gqa_causal_prefill_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gqa_causal_prefill_bf16_b200_1024_32_8_128_v1 was, then move this entry into tasks"
+    },
+    "gqa_prefill_d256_bf16_b200_1024_32_8_256_v2": {
+      "worker": "gqa_prefill_d256_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gqa_prefill_d256_bf16_b200_1024_32_8_256_v1 was, then move this entry into tasks"
+    },
+    "gemm_mlp_bf16_b200_256_8192_4096_v2": {
+      "worker": "gemm_mlp_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gemm_mlp_bf16_b200_256_8192_4096_v1 was, then move this entry into tasks"
+    },
+    "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v2": {
+      "worker": "fp8_blockwise_gemm_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v1 was, then move this entry into tasks"
+    },
+    "gemm_swiglu_bf16_b200_4096_1024_2048_v2": {
+      "worker": "gemm_swiglu_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gemm_swiglu_bf16_b200_4096_1024_2048_v1 was, then move this entry into tasks"
+    },
+    "gemv_decode_bf16_b200_16_16384_4096_v2": {
+      "worker": "gemv_decode_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gemv_decode_bf16_b200_16_16384_4096_v1 was, then move this entry into tasks"
+    },
+    "grouped_gemm_bf16_b200_4_4096_2048_2048_v2": {
+      "worker": "grouped_gemm_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as grouped_gemm_bf16_b200_4_4096_2048_2048_v1 was, then move this entry into tasks"
+    },
+    "gdn_verify_fp32_b200_16_4_16_128_v2": {
+      "worker": "gdn_verify_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gdn_verify_fp32_b200_16_4_16_128_v1 was, then move this entry into tasks"
+    },
+    "gdn_prefill_fp32_b200_3_4096_16_128_v2": {
+      "worker": "gdn_prefill_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gdn_prefill_fp32_b200_3_4096_16_128_v1 was, then move this entry into tasks"
+    },
+    "kda_decode_fp32_b200_32_16_128_v2": {
+      "worker": "kda_decode_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as kda_decode_fp32_b200_32_16_128_v1 was, then move this entry into tasks"
+    },
+    "kda_prefill_fp32_b200_3_4096_16_128_v2": {
+      "worker": "kda_prefill_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as kda_prefill_fp32_b200_3_4096_16_128_v1 was, then move this entry into tasks"
     }
   }
 }

@@ -26,7 +26,7 @@ import numpy as np
 from oracle_common import BF16, bf16_nan, bf16_ulp, finite, same_bits
 
 M, N, K = 4096, 1024, 2048
-TASK_ID = 'gemm_swiglu_bf16_b200_4096_1024_2048_v1'
+TASK_ID = 'gemm_swiglu_bf16_b200_4096_1024_2048_v2'
 ENTRY = 'gemm_swiglu'
 BUFFERS = (('X', (M, K), 'bfloat16', 'input'), ('W', (2 * N, K), 'bfloat16', 'input'),
            ('Y', (M, N), 'bfloat16', 'output'))

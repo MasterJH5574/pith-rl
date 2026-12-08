@@ -64,7 +64,7 @@ OUT_BYTES = OUTPUT_BYTES + NS * H * D * D * 4
 EPS = 1e-6
 SCALE = D ** -0.5
 CHUNK = 16
-TASK_ID = 'kda_prefill_fp32_b200_3_4096_16_128_v1'
+TASK_ID = 'kda_prefill_fp32_b200_3_4096_16_128_v2'
 ENTRY = 'kda_prefill'
 BUFFERS = (('Q', (TT, H, D), 'bfloat16', 'input'), ('K', (TT, H, D), 'bfloat16', 'input'),
            ('V', (TT, H, D), 'bfloat16', 'input'), ('A', (TT, H, D), 'bfloat16', 'input'),

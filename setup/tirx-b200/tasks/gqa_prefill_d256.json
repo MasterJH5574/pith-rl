@@ -22,7 +22,7 @@
   "default_shape": "s1024_hq32_hkv8_d256",
   "shapes": {
     "s1024_hq32_hkv8_d256": {
-      "task_id": "gqa_prefill_d256_bf16_b200_1024_32_8_256_v1",
+      "task_id": "gqa_prefill_d256_bf16_b200_1024_32_8_256_v2",
       "prompt_fields": {},
       "worker": "gqa_prefill_d256_worker.py",
       "reference": "gqa_prefill_d256_reference.py",

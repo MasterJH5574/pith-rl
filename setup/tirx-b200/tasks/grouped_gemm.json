@@ -22,7 +22,7 @@
   "default_shape": "g4_m4096_n2048_k2048",
   "shapes": {
     "g4_m4096_n2048_k2048": {
-      "task_id": "grouped_gemm_bf16_b200_4_4096_2048_2048_v1",
+      "task_id": "grouped_gemm_bf16_b200_4_4096_2048_2048_v2",
       "prompt_fields": {},
       "worker": "grouped_gemm_worker.py",
       "reference": "grouped_gemm_reference.py",

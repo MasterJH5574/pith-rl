@@ -24,7 +24,7 @@ import numpy as np
 from oracle_common import BF16, bf16_nan, bf16_ulp, finite, same_bits, to_bf16
 
 M, N, K = 256, 8192, 4096
-TASK_ID = 'gemm_mlp_bf16_b200_256_8192_4096_v1'
+TASK_ID = 'gemm_mlp_bf16_b200_256_8192_4096_v2'
 ENTRY = 'gemm_mlp'
 BUFFERS = (('A', (M, K), 'bfloat16', 'input'), ('B', (N, K), 'bfloat16', 'input'),
            ('C', (M, N), 'bfloat16', 'output'))

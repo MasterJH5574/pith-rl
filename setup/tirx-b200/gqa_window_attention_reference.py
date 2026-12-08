@@ -21,7 +21,7 @@ PERIOD = 512
 GROUP = HQ // HKV
 SCALE = D ** -0.5
 PREFILL = (S, HQ, HKV, D, W)
-TASK_ID = 'gqa_window_attention_bf16_b200_8192_8_2_128_w256_v1'
+TASK_ID = 'gqa_window_attention_bf16_b200_8192_8_2_128_w256_v2'
 ENTRY = 'gqa_window_attention'
 BUFFERS = (('Q', (S, HQ, D), 'bfloat16', 'input'), ('K', (S, HKV, D), 'bfloat16', 'input'),
            ('V', (S, HKV, D), 'bfloat16', 'input'), ('O', (S, HQ, D), 'bfloat16', 'output'))

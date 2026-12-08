@@ -22,7 +22,7 @@
   "default_shape": "m16_n16384_k4096",
   "shapes": {
     "m16_n16384_k4096": {
-      "task_id": "gemv_decode_bf16_b200_16_16384_4096_v1",
+      "task_id": "gemv_decode_bf16_b200_16_16384_4096_v2",
       "prompt_fields": {},
       "worker": "gemv_decode_worker.py",
       "reference": "gemv_decode_reference.py",

@@ -22,7 +22,7 @@
   "default_shape": "t1536_d4096",
   "shapes": {
     "t1536_d4096": {
-      "task_id": "gemma_add_rmsnorm_bf16_b200_1536_4096_v2",
+      "task_id": "gemma_add_rmsnorm_bf16_b200_1536_4096_v3",
       "prompt_fields": {},
       "worker": "add_rmsnorm_worker.py",
       "reference": "add_rmsnorm_reference.py",

@@ -19,7 +19,7 @@ PERIOD = S
 GROUP = HQ // HKV
 SCALE = D ** -0.5
 PREFILL = (S, HQ, HKV, D, W)
-TASK_ID = 'gqa_prefill_d256_bf16_b200_1024_32_8_256_v1'
+TASK_ID = 'gqa_prefill_d256_bf16_b200_1024_32_8_256_v2'
 ENTRY = 'gqa_prefill_d256'
 BUFFERS = (('Q', (S, HQ, D), 'bfloat16', 'input'), ('K', (S, HKV, D), 'bfloat16', 'input'),
            ('V', (S, HKV, D), 'bfloat16', 'input'), ('O', (S, HQ, D), 'bfloat16', 'output'))

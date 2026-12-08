@@ -20,7 +20,7 @@ import numpy as np
 from oracle_common import BF16, bf16_nan, bf16_ulp, finite, same_bits
 
 G, M, N, K = 4, 4096, 2048, 2048
-TASK_ID = 'grouped_gemm_bf16_b200_4_4096_2048_2048_v1'
+TASK_ID = 'grouped_gemm_bf16_b200_4_4096_2048_2048_v2'
 ENTRY = 'grouped_gemm'
 BUFFERS = (('X', (M, K), 'bfloat16', 'input'), ('W', (G, N, K), 'bfloat16', 'input'),
            ('M_INDPTR', (G + 1,), 'int32', 'input'), ('Y', (M, N), 'bfloat16', 'output'))

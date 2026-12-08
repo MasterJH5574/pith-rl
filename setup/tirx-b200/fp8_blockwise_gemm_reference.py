@@ -29,7 +29,7 @@ from quant_formats import e4m3_decode
 
 M, N, K = 4096, 2048, 2048
 KB, NB = K // BLOCK, N // BLOCK
-TASK_ID = 'fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v1'
+TASK_ID = 'fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v2'
 ENTRY = 'fp8_blockwise_gemm'
 BUFFERS = (('A', (M, K), 'uint8', 'input'), ('SFA', (M, KB), 'float32', 'input'),
            ('B', (N, K), 'uint8', 'input'), ('SFB', (NB, KB), 'float32', 'input'),

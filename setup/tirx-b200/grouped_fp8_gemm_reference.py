@@ -38,7 +38,7 @@ from quant_formats import E4M3_MAX, e4m3_decode, e4m3_encode
 G, M, N, K = 4, 16384, 512, 1024
 BLOCK = 128
 KB, NB, MB = K // BLOCK, N // BLOCK, M // BLOCK
-TASK_ID = 'grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v1'
+TASK_ID = 'grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2'
 ENTRY = 'grouped_fp8_gemm'
 BUFFERS = (('A', (M, K), 'uint8', 'input'), ('SFA', (M, KB), 'float32', 'input'),
            ('B', (G, N, K), 'uint8', 'input'), ('SFB', (G, NB, KB), 'float32', 'input'),

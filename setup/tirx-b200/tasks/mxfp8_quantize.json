@@ -22,7 +22,7 @@
   "default_shape": "t2048_d4096",
   "shapes": {
     "t2048_d4096": {
-      "task_id": "mxfp8_quantize_bf16_b200_2048_4096_v2",
+      "task_id": "mxfp8_quantize_bf16_b200_2048_4096_v3",
       "prompt_fields": {},
       "worker": "mxfp8_quantize_worker.py",
       "reference": "mxfp8_reference.py",
