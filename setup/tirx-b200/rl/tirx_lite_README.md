@@ -40,13 +40,14 @@ def zero(out: txl.Tensor((txl.int64(),), "float32")):
 - `txl.cta_id`, `txl.warp_id`, `txl.lane_id`, and `txl.thread_id` are the entry-owned
   coordinates. `txl.specialize()` defines named warp roles when the schedule is
   warp-specialized.
-- Shared memory is owned by `txl.smem_pool()`. An allocation's `.data` pointer
-  already includes its pool offset, so `data=t.data` aliases `t` itself. Address an
-  allocation through `t.ptr_to([...])` or `t.data`; `smem.offset_of(t)` returns its
-  byte offset from the pool base as a trace-time Python `int`, which is only needed
-  to re-base the pool or to compute descriptor deltas. PTX and CUDA instructions
-  are spelled through `txl.ptx` and `txl.cuda`; higher-level reusable instruction
-  sequences live under `txl.idioms`.
+- Shared memory is owned by the pool that `pool = txl.smem_pool()` returns. An
+  allocation's `.data` pointer already includes its pool offset, so `data=t.data`
+  aliases `t` itself; address an allocation through `t.ptr_to(...)` or `t.data`.
+  `pool.offset_of(t)` returns the allocation's byte offset from the pool base as a
+  trace-time Python `int`; it is needed only to re-base the pool onto storage it
+  aliases or to compute the delta between two descriptor start addresses. PTX and
+  CUDA instructions are spelled through `txl.ptx` and `txl.cuda`; higher-level
+  reusable instruction sequences live under `txl.idioms`.
 - Every kernel is checked against the low-level IR contract when it is traced.
   Keep the default `check_ir=True`. The contract rejects element reads and writes
   (`t[i]`) of `global`- and `shared`-scope tensors, tile operations, and
@@ -126,13 +127,10 @@ Every statement inside `if_` must be inside its `then_()` or `else_()` frame. Th
 one-branch form `with txl.if_(condition), txl.then_():` is equivalent.
 
 A traced value is an IR expression, not a Python number, so Python `if`, `while`,
-`and`, `or`, and `not` cannot test it. A comparison such as `if i < n:` raises. An
-equality test such as `if i == 0:` raises in current TIRx; in TIRx 0.1.0 it is
-decided once while tracing, by object identity, so the branch is silently dropped
-or always taken. Use
-`txl.if_` for runtime branches, `&`, `|` and `txl.Not(...)` to combine conditions,
-and `txl.Select` or `txl.if_then_else` for a conditional value. Python `if` and
-`for` remain right for trace-time values: plain ints, shapes and constants.
+`and`, `or`, and `not` cannot test it: `if i < n:` and `if i == 0:` both raise.
+Use `txl.if_` for runtime branches, `&`, `|` and `txl.Not(...)` to combine
+conditions, and `txl.Select` for a conditional value. Python `if` and `for` remain
+right for trace-time values: plain ints, shapes and constants.
 
 Loops are frames too, used with `with`; they are not Python iterables:
 
@@ -166,7 +164,8 @@ dot-separated modifier of the PTX spelling, and modifiers may appear in any orde
 - `::` is written `__` (`shared__cta`, `L2__cache_hint`).
 - Some families join a multi-word mnemonic with underscores: `shfl_sync`,
   `redux_sync`, `vote_sync`, `elect_sync`, `st_bulk`, `st_async`, `red_async`,
-  `cvt_pack`, `multimem_*` and `tensormap_*`. `dir(txl.ptx)` lists the families
+  `cvt_pack`, `multimem_*` and `tensormap_*`. An unknown family name raises an
+  error that lists the known families. In this image `dir(txl.ptx)` lists them too,
   as PTX spells them (`and`, `or`, `not` still take the underscore when written as
   attributes), and `dir()` of a partial chain lists the modifiers that may follow.
 - The subscript form takes the PTX text after the family name, so `::` and keywords
@@ -203,8 +202,8 @@ txl.ptx.shfl_sync.bfly.b32(s, v, txl.uint32(16), txl.uint32(31), txl.uint32(0xFF
   `txl.ptx.ld.global_.b16(h, src.ptr_to([i]))` with `h` a `uint16` scalar, then
   `txl.ptx.cvt.f32.bf16(x, h)`.
 - `pred=condition` (keyword only) predicates the whole instruction: lanes where it is
-  false do not execute it. TIRx 0.1.0 accepts an ordering comparison there
-  (`pred=i < 1`) but not `==` or `!=`; later releases accept both.
+  false do not execute it. Any comparison works there, such as `pred=i < 1` or
+  `pred=i == 0`.
 - `txl.ptx.addr(ptr, byte_offset)` forms an address operand at a byte offset from a
   pointer.
 
@@ -238,9 +237,12 @@ txl.ptx.ld.global_.f32(x, flat.ptr_to([r * cols + c]))
   size ratio.
 - `t.data` is the base pointer. `txl.ptr_byte_offset(ptr, offset, ty=...)` and
   `txl.ptx.addr(ptr, byte_offset)` offset a pointer by bytes.
-- Shared-memory allocations from `txl.smem_pool().alloc(shape, dtype)` are tensors
-  and use the same `ptr_to`, with the `.shared` instruction forms
-  (`txl.ptx.st.shared.f32(s.ptr_to([i]), x)`).
+- An unswizzled shared-memory allocation, `pool.alloc(shape, dtype)` on the pool
+  from `txl.smem_pool()`, is a tensor and uses the same `ptr_to`, with the `.shared`
+  instruction forms (`txl.ptx.st.shared.f32(s.ptr_to([i]), x)`). A swizzled one
+  (`pool.alloc(shape, dtype, swizzle=...)`) is a `KTile` for a 3-D shape (index it
+  by stage) or a `KTileView` for a 2-D shape, whose `ptr_to(row, col)` takes two
+  indices.
 
 ## Local values
 
@@ -280,7 +282,7 @@ TIRx's math intrinsics are available on `txl` and lower to the CUDA math library
 | `txl.pow(x, y)`, `txl.fabs(x)` | `powf`, `fabsf` |
 | `txl.floor(x)`, `txl.ceil(x)`, `txl.round(x)`, `txl.trunc(x)` | `floorf`, `ceilf`, `nearbyintf`, `truncf` |
 | `txl.max(a, b)`, `txl.min(a, b)` | comparison and select |
-| `txl.Select(c, a, b)`, `txl.if_then_else(c, a, b)` | `c ? a : b` |
+| `txl.Select(c, a, b)` | `c ? a : b` |
 
 Store an intrinsic's result like any value: `txl.assign(y, txl.exp(x))`, or pass
 it as an instruction operand. `txl.fma(a, b, c)` has no CUDA lowering; write a fused
@@ -449,9 +451,10 @@ with the assigned server. Configuration boundaries copy mutable input lists.
 
 ## API index
 
-Signatures of the common names. Names not listed here that TIRx's script namespace
-provides resolve through `txl` as well; `dir(txl.ptx)` and `dir(txl.cuda)` list the
-instruction namespaces.
+Signatures of the common names. Other names of TIRx's script namespace resolve
+through `txl` as well, except those tirx-lite rejects with an error that names the
+replacement. In this image `dir(txl.ptx)` and `dir(txl.cuda)` list the instruction
+namespaces.
 
 Kernel and entry:
 
@@ -459,11 +462,11 @@ Kernel and entry:
 | --- | --- |
 | `txl.kernel` | `@txl.kernel()` (called, with parentheses); keywords `allowed_func_calls=()`, `check_ir=True` |
 | `txl.device_entry` | `txl.device_entry(*, launch, kernel_attrs=None, backend_config=None)` |
-| `txl.cuda.LaunchConfig` | `LaunchConfig(grid=..., block=..., cluster=...)`; `block` is a static multiple of 32, at most 1024 |
-| `txl.cuda.KernelAttributes` | `KernelAttributes(min_blocks_per_sm=...)` |
+| `txl.cuda.LaunchConfig` | `LaunchConfig(*, grid, block, cluster=None, ...)`; `block` is a static multiple of 32, at most 1024 |
+| `txl.cuda.KernelAttributes` | `KernelAttributes(*, min_blocks_per_sm=None, ...)` |
 | `txl.Tensor` | `txl.Tensor(shape, dtype)`, shape first |
 | `txl.Ptr` | `txl.Ptr(element_type, scope="global")` |
-| `txl.Var` | `txl.Var(name, dtype)`: a symbolic dimension shared by annotations |
+| `txl.Var` | `txl.Var(name, ty)`: a symbolic dimension shared by annotations |
 
 Coordinates (after `device_entry`, no arguments):
 
@@ -481,12 +484,12 @@ Storage:
 | --- | --- |
 | `txl.local_scalar` | `local_scalar(dtype="float32", init=None, *, name=None)` |
 | `txl.alloc_local` | `alloc_local(shape, dtype="float32")` |
-| `txl.alloc_tensor` | `alloc_tensor(shape, dtype="float32", data=None, scope="global")` |
-| `txl.decl_tensor` | `decl_tensor(shape, dtype="float32", data=None, scope="global")`: a tensor over existing storage |
+| `txl.alloc_tensor` | `alloc_tensor(shape, dtype="float32", data=None, ..., scope="global")`; pass `scope` by keyword |
+| `txl.decl_tensor` | `decl_tensor(shape, dtype="float32", data=None, ..., scope="global")`: a tensor over existing storage; pass `scope` by keyword |
 | `txl.assign` | `assign(dst, value)`: `dst` is a `local_scalar` or a local tensor element |
 | `txl.smem_pool` | `smem_pool(base=None)`, once per kernel; returns the pool |
-| pool `.alloc` | `pool.alloc(shape, dtype="float32", swizzle=None, align=0)` |
-| pool `.offset_of` | `pool.offset_of(t)`: trace-time byte offset (`int`) of an allocation |
+| pool `.alloc` | `pool.alloc(shape, dtype="float32", swizzle=None, align=0)`: a tensor when `swizzle` is `None`; with a swizzle, a 3-D shape gives a `KTile` (index it by stage) and a 2-D shape a `KTileView`, whose `ptr_to(row, col)` takes two indices |
+| pool `.offset_of` | `pool.offset_of(t)`: trace-time byte offset (`int`) of an allocation from the pool base |
 | `txl.uniform` | `uniform(x, *, width=32, lane=0)`: broadcast one lane's value to the warp |
 
 Tensor methods and properties:
@@ -515,7 +518,7 @@ Expressions:
 | --- | --- |
 | `txl.cast` | `cast(value, dtype)` |
 | `txl.reinterpret` | `reinterpret(value, ty=dtype)` |
-| `txl.Select`, `txl.if_then_else` | `Select(cond, a, b)`, `if_then_else(cond, a, b)` |
+| `txl.Select` | `Select(cond, a, b)` |
 | `txl.max`, `txl.min` | `max(a, b)`, `min(a, b)` |
 | `txl.Not` | `Not(cond)` |
 | math | `exp`, `exp2`, `exp10`, `log`, `log2`, `log10`, `log1p`, `sqrt`, `rsqrt`, `tanh`, `sigmoid`, `erf`, `pow`, `fabs`, `floor`, `ceil`, `round`, `trunc` |
