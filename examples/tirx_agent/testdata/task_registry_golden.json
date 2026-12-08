@@ -30,6 +30,12 @@
    "4870de507b02e69734bbcaf55f6a928437fc75fc38ff5a2a1563cf98ee627d0f",
    "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17"
   ],
+  "attention_bf16_b200_causal_window_128_64_17_stable_harness_v8": [
+   0.110032,
+   "attention_worker.py",
+   "081a4f8c8382437bcce62fcc3e6e315fc21879eaffc9eed63d11bba00e1beca8",
+   "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17"
+  ],
   "attention_bf16_b200_causal_window_128_64_17_stable_v4": [
    0.07753599882125854,
    "attention_worker.py",
@@ -48,11 +54,23 @@
    "4c35b083c214606cd2e0862d8a03e4383d1f686452f6298217692b5e731344bc",
    "6c00a0c4efa35514e3b39d51abca8ef8d34ee69ed76655f221a4589cf3608da3"
   ],
+  "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v2": [
+   0.033696,
+   "fp8_blockwise_gemm_worker.py",
+   "4c35b083c214606cd2e0862d8a03e4383d1f686452f6298217692b5e731344bc",
+   "1365248c2da3eba20b2757645c725079dc825e66f198b54358a1fde17b7894bc"
+  ],
   "gdn_decode_fp32_b200_32_16_128_v1": [
    0.016928,
    "gdn_decode_worker.py",
    "d4b9063cf62c4f171b4da8c7262f3488b651088a634f24e570760a20c5b43f41",
    "44cf385288e6e3c1a9931c29f522f1ed72d73941ec6181a66510578b06b894f8"
+  ],
+  "gdn_decode_fp32_b200_32_16_128_v2": [
+   0.0168645,
+   "gdn_decode_worker.py",
+   "d4b9063cf62c4f171b4da8c7262f3488b651088a634f24e570760a20c5b43f41",
+   "0ac5da6d9a84db8cf1e153a258d2fb808f3327e45c54bd05bab96a5e4d111780"
   ],
   "gdn_prefill_fp32_b200_3_4096_16_128_v1": [
    3.056323,
@@ -60,11 +78,23 @@
    "71a760b3064b87ef75602e033d10ebc822561bcb4263132ec9b1d814eaf6e044",
    "7977c90495f522cea7dae4176fbb63a0087f759fde78dd584aee2291f48d13f4"
   ],
+  "gdn_prefill_fp32_b200_3_4096_16_128_v2": [
+   3.0728635,
+   "gdn_prefill_worker.py",
+   "71a760b3064b87ef75602e033d10ebc822561bcb4263132ec9b1d814eaf6e044",
+   "b6b983a4e6b88e443f3d04d9972e053dcb7791f7e7268c74d60bab4097738769"
+  ],
   "gdn_verify_fp32_b200_16_4_16_128_v1": [
    0.02088,
    "gdn_verify_worker.py",
    "355b550dca6778687131e947c7c5084136458cd7bd8875d7edd514660380a64d",
    "32de5a1d887a57599e62d8ebe95471c440d01fa2017a26e55cfb68918186a8d3"
+  ],
+  "gdn_verify_fp32_b200_16_4_16_128_v2": [
+   0.02096,
+   "gdn_verify_worker.py",
+   "355b550dca6778687131e947c7c5084136458cd7bd8875d7edd514660380a64d",
+   "5769dc4ab48c4b9e892a1c274d96de0c6cb010674df8e8efcbdb23818952ded9"
   ],
   "gemm_bf16_b200_open_nt_128_rc0_v5": [
    0.03903743982315064,
@@ -88,6 +118,12 @@
    0.039808,
    "b200_worker.py",
    "70d31bfe679773b65507da21b018e3ef5dd4f981a2c3c71a4ce1327fbb0b6056",
+   "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce"
+  ],
+  "gemm_bf16_b200_open_nt_128_stable_harness_v12": [
+   0.04,
+   "b200_worker.py",
+   "aa2adf5c0efefe3ef90e39a423416421e0c722a14bda4c847c6fa29f67d1f931",
    "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce"
   ],
   "gemm_bf16_b200_open_nt_128_stable_harness_v8": [
@@ -120,17 +156,35 @@
    "1c65904b8efe01978faa48f24235a9b6f0ab3837cb746cc0fb69fdf870901b68",
    "012c47887da82f17dd49277898492425f87d9c817c654f66c47001a41b63edc1"
   ],
+  "gemm_mlp_bf16_b200_256_8192_4096_v2": [
+   0.032656000000000004,
+   "gemm_mlp_worker.py",
+   "1c65904b8efe01978faa48f24235a9b6f0ab3837cb746cc0fb69fdf870901b68",
+   "c98a5b25a66db8b8e2d4adba8974fe7b76a1aed8c3aadec6a6d99b827617d5eb"
+  ],
   "gemm_swiglu_bf16_b200_4096_1024_2048_v1": [
    0.0312,
    "gemm_swiglu_worker.py",
    "3908c94b9b25ba0f5909429029fd605f0d9484aa16bf4a5320b07a56b6a0cc8a",
    "2577cb1ac37090d5078af95a27ecf3f66a1976b11ba983f67b780188de685852"
   ],
+  "gemm_swiglu_bf16_b200_4096_1024_2048_v2": [
+   0.031072,
+   "gemm_swiglu_worker.py",
+   "3908c94b9b25ba0f5909429029fd605f0d9484aa16bf4a5320b07a56b6a0cc8a",
+   "58ac74255df57ad8810a52cc8c57a4a6b8873f15b72f7d3a15091e1a99077693"
+  ],
   "gemma_add_rmsnorm_bf16_b200_1536_4096_v2": [
    0.011008,
    "add_rmsnorm_worker.py",
    "df3106725df22cd044bacd404da8b55c1776857b8fc8afbacf67da64ded1c684",
    "418b8496b6f5910c4c8c47b9f7bcce0fa61337cfe1a2504bf8708d079f474a63"
+  ],
+  "gemma_add_rmsnorm_bf16_b200_1536_4096_v3": [
+   0.010688,
+   "add_rmsnorm_worker.py",
+   "df3106725df22cd044bacd404da8b55c1776857b8fc8afbacf67da64ded1c684",
+   "07f78606f8c6cea204ef3aec0e049731ce89bd150d292751e1dafabfc567ad93"
   ],
   "gemma_add_rmsnorm_bf16_b200_256_4096_v1": [
    0.003808,
@@ -144,11 +198,23 @@
    "1e5f8c89a2545c0efd1ee77da630353807ec8d92e7ed1421f50f814fc4301bd4",
    "e2e8327ef0f819e1f06cd7267aa12bbd16119efd705a009542427a5add210323"
   ],
+  "gemv_decode_bf16_b200_16_16384_4096_v2": [
+   0.15560000000000002,
+   "gemv_decode_worker.py",
+   "1e5f8c89a2545c0efd1ee77da630353807ec8d92e7ed1421f50f814fc4301bd4",
+   "e0c9b182891e58cb621b5630bdeba99c2edad21fea064d3510f42d1e5267dd39"
+  ],
   "gqa_causal_prefill_bf16_b200_1024_32_8_128_v1": [
    0.044687500000000005,
    "gqa_causal_prefill_worker.py",
    "191085e3ec3a9ae0953e6143fe063295c040bc28bf0ff8a51f1a20f0e9512a9c",
    "abf427eccc190333a23fb916ec26eac57bae383c7ea7d18feec734142e9700f8"
+  ],
+  "gqa_causal_prefill_bf16_b200_1024_32_8_128_v2": [
+   0.044832,
+   "gqa_causal_prefill_worker.py",
+   "191085e3ec3a9ae0953e6143fe063295c040bc28bf0ff8a51f1a20f0e9512a9c",
+   "24e92eb783ed27c8ed0a618dadbab52951d8f482a2a4ee5a58e66ca7ae89dda3"
   ],
   "gqa_prefill_d256_bf16_b200_1024_32_8_256_v1": [
    0.0579515,
@@ -156,11 +222,23 @@
    "5d3595e103d0cb177788cf0443bfe6dd63f7c3021f9183d7ebca2b1c96dd2356",
    "a3ce32e71c49b0be2aac0134d7f0c0dbe1a63cef5051c70c9d831ef833d6bc3f"
   ],
+  "gqa_prefill_d256_bf16_b200_1024_32_8_256_v2": [
+   0.058144,
+   "gqa_prefill_d256_worker.py",
+   "5d3595e103d0cb177788cf0443bfe6dd63f7c3021f9183d7ebca2b1c96dd2356",
+   "548f82ebe8a0b73b63be45f58ca8714d8eb67859da0b050259cee40c30f8ae5f"
+  ],
   "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v1": [
    0.055071,
    "gqa_window_attention_worker.py",
    "4a68b72f9abbf6e04fba92ada3631f81c400abecad140b3278aa439900aa6662",
    "80cd599c98d1066856d5e29dfcbac5cc3d2af7e6808c80fd54fe45af3ce5a517"
+  ],
+  "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v2": [
+   0.055296,
+   "gqa_window_attention_worker.py",
+   "4a68b72f9abbf6e04fba92ada3631f81c400abecad140b3278aa439900aa6662",
+   "4896c07ed367e51022dca007cf34d72ddb0ee914106bc2fc6f019f7b28cad893"
   ],
   "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v1": [
    0.025856,
@@ -168,11 +246,23 @@
    "8f79650b1011d5e51af8bdd1623fcf778b78a745b2e00ac06db0b30047b278fb",
    "5e0e962371f6eb38e5235a80e88e99152d31974d34075f3943570e5334355d9f"
   ],
+  "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2": [
+   0.026016,
+   "grouped_fp8_gemm_worker.py",
+   "8f79650b1011d5e51af8bdd1623fcf778b78a745b2e00ac06db0b30047b278fb",
+   "35e938dabcbd2131972965b789a9d2e9c4f4d724b031e56ee234e979e51e37f4"
+  ],
   "grouped_gemm_bf16_b200_4_4096_2048_2048_v1": [
    0.057168,
    "grouped_gemm_worker.py",
    "bddf3c83446126a8dfef18aea6f103a0c374b9b3f8ff86cf48c834c16513c2b0",
    "f56380e253925d7d80d9330e3366a6ee6cff42fbfa2644e44b12fcc924fdd1cf"
+  ],
+  "grouped_gemm_bf16_b200_4_4096_2048_2048_v2": [
+   0.057184,
+   "grouped_gemm_worker.py",
+   "bddf3c83446126a8dfef18aea6f103a0c374b9b3f8ff86cf48c834c16513c2b0",
+   "485c03a5f437d2c92695b435d0d07b86270bafead1e3f694ce895320ca5b5a6d"
   ],
   "kda_decode_fp32_b200_32_16_128_v1": [
    0.018752,
@@ -180,17 +270,35 @@
    "5e2bfa98b47c7926f22d44e74c80a9d73f964a866f8040f54b01525caa8a8256",
    "83b0ecb408377584efd2a3014e8e406a3ea418d878def058528d30bce954809f"
   ],
+  "kda_decode_fp32_b200_32_16_128_v2": [
+   0.0187525,
+   "kda_decode_worker.py",
+   "5e2bfa98b47c7926f22d44e74c80a9d73f964a866f8040f54b01525caa8a8256",
+   "66c183bd01ac95319415aaedea971b249461e727b7bec23c423685dfc6237912"
+  ],
   "kda_prefill_fp32_b200_3_4096_16_128_v1": [
    2.346743,
    "kda_prefill_worker.py",
    "25ab9316f09cf544633c04d0fd6936a808948199f2e1dea893e29f40d36ff9fe",
    "f158bdb5cd52b8300920c6c0f631d69c394bc13e692c84c9637f0f18e6a35a08"
   ],
+  "kda_prefill_fp32_b200_3_4096_16_128_v2": [
+   2.368434,
+   "kda_prefill_worker.py",
+   "25ab9316f09cf544633c04d0fd6936a808948199f2e1dea893e29f40d36ff9fe",
+   "eeb1b6f8e0f364ccd151c714cc4dd3881176fd496b2b55a02116fb1a65627422"
+  ],
   "mxfp8_quantize_bf16_b200_2048_4096_v2": [
    0.006528,
    "mxfp8_quantize_worker.py",
    "c0f57e362e9ab65191acc2b50a27bac6d840a0116b82db58afc94254e6a632d4",
    "efe23b721914b87efee19ac54c18e6785da0f146bf12fad7eb31205026f90369"
+  ],
+  "mxfp8_quantize_bf16_b200_2048_4096_v3": [
+   0.006752,
+   "mxfp8_quantize_worker.py",
+   "c0f57e362e9ab65191acc2b50a27bac6d840a0116b82db58afc94254e6a632d4",
+   "7a5ef7d76a2389263d4a3bab766aae9dbf642d7cf8967733863a358cfd1e906f"
   ],
   "mxfp8_quantize_bf16_b200_512_4096_v1": [
    0.0035685,
@@ -203,6 +311,12 @@
    "nvfp4_quantize_worker.py",
    "742d134c92c1111cedd5350935491d892b47591f8701de0efbabca3037cfc331",
    "7a2d19f2765e45a97011501eb8794616ca6020da3b0ca0ad2ebf4ba12b94ad72"
+  ],
+  "nvfp4_quantize_bf16_b200_512_4096_v2": [
+   0.003824,
+   "nvfp4_quantize_worker.py",
+   "742d134c92c1111cedd5350935491d892b47591f8701de0efbabca3037cfc331",
+   "3469d79d0695a80c443f43dfdd2eec7f99977e77d18313469dfb2a1551c632fb"
   ],
   "silu_and_mul_bf16_b200_1536_8192_v2": [
    0.0166075,
@@ -221,6 +335,12 @@
    "silu_and_mul_worker.py",
    "74fc3755dfe55c6a15410fc0e276f279b03e617572ade608f337a0328c3c48ed",
    "2744d35d5938af0a79d0641f08a18152f8cb163f5c1cf70d8999a2be83c30da4"
+  ],
+  "silu_and_mul_bf16_b200_768_8192_v4": [
+   0.009711500000000001,
+   "silu_and_mul_worker.py",
+   "74fc3755dfe55c6a15410fc0e276f279b03e617572ade608f337a0328c3c48ed",
+   "185a20cf3b0f53d8564250ec36ef12dc0ca3e666eb0e5dcbe878a35dcdafc115"
   ]
  },
  "calibration_identity": {
@@ -229,38 +349,58 @@
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5": "ec33cc9b2df979baef8660d5e709a7ecba1dc3ce9a47f1db94538c96ca729598",
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v6": "1b3de5721fe777da63dbab4d24b4eb89cd45aa5356b1e3d0f22b2862c6eda669",
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v7": "3b8a6f75e620e4af3976861ed303066c519a625a5137a1aa2f3cae784ea59ecf",
+  "attention_bf16_b200_causal_window_128_64_17_stable_harness_v8": "cb6d81f46878b0ba878cc7e61021af7f056490b9419d67492701891fff062478",
   "attention_bf16_b200_causal_window_128_64_17_stable_v4": "11277ba66ed1e2e9b9790f07663f211afac9c8b0bb5110c216ff253de9352f88",
   "attention_bf16_b200_causal_window_128_64_17_v1": "dad86e00a17bed963e41c4563587d51db295b41b5345446b8e5a51ce0ce2cdc0",
   "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v1": "182fa4acf09fe9fc2ea8bfe40e06760da00bd6a0eca34900d23ccab5ff98430f",
+  "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v2": "8ac8afdb46a9d79779a005ae503b2bf0838267249f32a98cfa19418ce0468420",
   "gdn_decode_fp32_b200_32_16_128_v1": "31d7de6d79d608a401348edc1650e7dcd6a0c656bd5af0e44b706cf723b98cb7",
+  "gdn_decode_fp32_b200_32_16_128_v2": "5d4e2c1d3abf652f4281fece9fddf76f9d9ae50ee4e873f134396572020e7c9c",
   "gdn_prefill_fp32_b200_3_4096_16_128_v1": "33bf1b82fdb70d1460664bb61ea83010539b580a0bfa15236d32219b277aa3be",
+  "gdn_prefill_fp32_b200_3_4096_16_128_v2": "aacbaa24ed0210331b6e512163a3630ba55e58a351a84683e9778565e584bdbc",
   "gdn_verify_fp32_b200_16_4_16_128_v1": "1753b5935bee03f3c09588ef0ee98457aa6f5a664b09cd70e12aa61d9702a6cc",
+  "gdn_verify_fp32_b200_16_4_16_128_v2": "6991935ea79cf2b1e82ba4f50b02b3fc81f5daf6a980e35bebcadcfb3f47aeec",
   "gemm_bf16_b200_open_nt_128_rc0_v5": "20fb25d88701d838fd0112fc6e099cc3c85f7bcc787b07963115b4c3f54bf664",
   "gemm_bf16_b200_open_nt_128_rc2_v6": "e8eaeff76915da8d922d5010da97affc936057b1a47a170394f74cee68b74337",
   "gemm_bf16_b200_open_nt_128_stable_harness_v10": "bcbcdfc6682da162efea49312f4cdaa088cbe8180dc9a99b564cd7718cdba29e",
   "gemm_bf16_b200_open_nt_128_stable_harness_v11": "06a43072a707bd68382fc87d15d46a8dc2c188bc01d3ba4bda5cecc7585a71c3",
+  "gemm_bf16_b200_open_nt_128_stable_harness_v12": "f728a4dbeb8b8fc32590bacccbc97e5d6130fe15a04940f7878a106f4e03350a",
   "gemm_bf16_b200_open_nt_128_stable_harness_v8": "9cae2c2965fd93d86a82edc3b266b20a810c08de355a599d16de0ae1172c2174",
   "gemm_bf16_b200_open_nt_128_stable_harness_v9": "9a6292a66b7c67e2b3c928207683191bd9f87e15ce63ed8d6ad53e4dfb9add6e",
   "gemm_bf16_b200_open_nt_128_stable_v7": "50fe87e3119ad52c871b6c187a3339f522da316440d16b42c6672342c484ab47",
   "gemm_bf16_b200_open_nt_128_v4": "f831515ef8a0e6e552f2432f7a20512e471db9579a68bab1970b2e1c7990771b",
   "gemm_mlp_bf16_b200_256_8192_4096_v1": "88a0eeccafdec2697e5f39868e8aba0d853b58e1acda8432358cf58329571ba8",
+  "gemm_mlp_bf16_b200_256_8192_4096_v2": "cc14ec3d14e316f61f48eec309524e473b0538c4e4b9e99334dc835f8c8202a7",
   "gemm_swiglu_bf16_b200_4096_1024_2048_v1": "77a916d5ac010870a5b672f9a2577fdfabb0a3fc7c79f7c6679a2aa14104c6e7",
+  "gemm_swiglu_bf16_b200_4096_1024_2048_v2": "45947c4f180cf7ec7b26f1582f9b6addb595afaa885177939e527cf7b2c4956c",
   "gemma_add_rmsnorm_bf16_b200_1536_4096_v2": "088c13bf7e304c80ba8ac32c0edbb91fc21b41aab918e9c3786fd92373d9dce6",
+  "gemma_add_rmsnorm_bf16_b200_1536_4096_v3": "3e64301b0ad848a839141cdc9cdce3419c2787acf596aaf4330f3617e6359b3b",
   "gemma_add_rmsnorm_bf16_b200_256_4096_v1": "f8ebadd91bc9d91ab33ddd4ee7e9f9355fd77c66d9ef60d749adbb866d4769a1",
   "gemv_decode_bf16_b200_16_16384_4096_v1": "af129631ca3500f653f1a2447a2f6637a91a2f14f8d7aacb87cde6a2f75a58b9",
+  "gemv_decode_bf16_b200_16_16384_4096_v2": "edc50e16d80108976db25f72fadc3e120e726d962e6e0ffd160382894b31014e",
   "gqa_causal_prefill_bf16_b200_1024_32_8_128_v1": "b04d3bb2da5c615b1e31dea941eba67e2c362abe0589e3cf62ef6eee29087923",
+  "gqa_causal_prefill_bf16_b200_1024_32_8_128_v2": "9a7996ef380e52b2fbc386a613b80e73727a7075d1d27d13606a6b19e697c9fc",
   "gqa_prefill_d256_bf16_b200_1024_32_8_256_v1": "9f00ca1c64db5b3b47110e6d2cfee5fe249df405ee11729644b78b4024be8058",
+  "gqa_prefill_d256_bf16_b200_1024_32_8_256_v2": "690732867f3e51029f14892e01ed4f2ffb1e6a5b43bd2741cf8c14f5218b6a8b",
   "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v1": "d162eb9a79c17c9eb91262a526e2fcbb76cfeb72f3769ceaf511ea563afa603b",
+  "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v2": "57bc4285ff7ede297eede2bc3faa05db474ece207d0b68e4fb8a339a5fb45dd1",
   "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v1": "4f8b3d625ba6b6bddb433c1040c5259e732b7a0dc66e411f6f1b27e74a37a401",
+  "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2": "e4d906b167cfe6aa47aec027a44a0f66edc63ac1321e43c652f287368d62a5fc",
   "grouped_gemm_bf16_b200_4_4096_2048_2048_v1": "21d9a49d0bedb2f4f32536adbd2616dbe07bcb8e02fca8d5999d0ec70cc31d37",
+  "grouped_gemm_bf16_b200_4_4096_2048_2048_v2": "2f0c0bfbf4749afe41f5b1de7afd535cecece305666bc56683007a23047eed72",
   "kda_decode_fp32_b200_32_16_128_v1": "dff867e9763ba5d48c1b0a19987a5fc037f7144435d8b3f27089e9f614010ea8",
+  "kda_decode_fp32_b200_32_16_128_v2": "c9c458ba0687a067e9da61402458dd9e5c899acc400307c040c03dabce548e07",
   "kda_prefill_fp32_b200_3_4096_16_128_v1": "b6ca1f365ec8679b1c081d921be4999e5030145af896eb8062f4f8902885d8ca",
+  "kda_prefill_fp32_b200_3_4096_16_128_v2": "0c59ffa925d2d50b1a8b382d8fbb19c2c5c459b0cc2f9391d5c60227a0ad2624",
   "mxfp8_quantize_bf16_b200_2048_4096_v2": "fa152dceec5c8cd8d131f7b5b28ea7fbb9577b9f57806212e2a0e6e47b7172a6",
+  "mxfp8_quantize_bf16_b200_2048_4096_v3": "dd2245a4cf68214957156fbf5baa2e65979b43a142e4948f5fab95c4090f8b13",
   "mxfp8_quantize_bf16_b200_512_4096_v1": "61624969f0d781718d370e1e79aee73eeb047b11b6ee901123df73039b2beb12",
   "nvfp4_quantize_bf16_b200_512_4096_v1": "bb5b794c7d133f46d139497e1c539c24a0c7d89f3afeefbd07c1abbf12dde410",
+  "nvfp4_quantize_bf16_b200_512_4096_v2": "9e03cedd10704677204c4ae7a19b6002d9152694fc2fdb3e258b2d06c18d010e",
   "silu_and_mul_bf16_b200_1536_8192_v2": "c8d5e94ba24b3d65aa83473a6f5d22902ca603d23503c60b81d829502484426a",
   "silu_and_mul_bf16_b200_256_8192_v1": "8c463799b5082a85e7a7f7424975e4c070e69a299c86755a92ca317301bfb1a6",
-  "silu_and_mul_bf16_b200_768_8192_v3": "3a568cd232d49c76d3006cb71e6d819ae2b8e62a738c2e6fc25faea32c4a330e"
+  "silu_and_mul_bf16_b200_768_8192_v3": "3a568cd232d49c76d3006cb71e6d819ae2b8e62a738c2e6fc25faea32c4a330e",
+  "silu_and_mul_bf16_b200_768_8192_v4": "b31dcb1becb648c5bb90f6015b819fb6833d33989d6a9b79a6af0ba4c12e4afa"
  },
  "committed_jsonl_sha256": {
   "add_rmsnorm": "d0d35445269b7d237f24e4dedb76b9bb569837b6180610d5a06ed8914b1d3dad",
@@ -319,32 +459,52 @@
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v5",
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v6",
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v7",
+  "attention_bf16_b200_causal_window_128_64_17_stable_harness_v8",
   "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v1",
+  "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v2",
   "gdn_decode_fp32_b200_32_16_128_v1",
+  "gdn_decode_fp32_b200_32_16_128_v2",
   "gdn_prefill_fp32_b200_3_4096_16_128_v1",
+  "gdn_prefill_fp32_b200_3_4096_16_128_v2",
   "gdn_verify_fp32_b200_16_4_16_128_v1",
+  "gdn_verify_fp32_b200_16_4_16_128_v2",
   "gemm_bf16_b200_open_nt_128_stable_harness_v10",
   "gemm_bf16_b200_open_nt_128_stable_harness_v11",
+  "gemm_bf16_b200_open_nt_128_stable_harness_v12",
   "gemm_bf16_b200_open_nt_128_stable_harness_v8",
   "gemm_bf16_b200_open_nt_128_stable_harness_v9",
   "gemm_mlp_bf16_b200_256_8192_4096_v1",
+  "gemm_mlp_bf16_b200_256_8192_4096_v2",
   "gemm_swiglu_bf16_b200_4096_1024_2048_v1",
+  "gemm_swiglu_bf16_b200_4096_1024_2048_v2",
   "gemma_add_rmsnorm_bf16_b200_1536_4096_v2",
+  "gemma_add_rmsnorm_bf16_b200_1536_4096_v3",
   "gemma_add_rmsnorm_bf16_b200_256_4096_v1",
   "gemv_decode_bf16_b200_16_16384_4096_v1",
+  "gemv_decode_bf16_b200_16_16384_4096_v2",
   "gqa_causal_prefill_bf16_b200_1024_32_8_128_v1",
+  "gqa_causal_prefill_bf16_b200_1024_32_8_128_v2",
   "gqa_prefill_d256_bf16_b200_1024_32_8_256_v1",
+  "gqa_prefill_d256_bf16_b200_1024_32_8_256_v2",
   "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v1",
+  "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v2",
   "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v1",
+  "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2",
   "grouped_gemm_bf16_b200_4_4096_2048_2048_v1",
+  "grouped_gemm_bf16_b200_4_4096_2048_2048_v2",
   "kda_decode_fp32_b200_32_16_128_v1",
+  "kda_decode_fp32_b200_32_16_128_v2",
   "kda_prefill_fp32_b200_3_4096_16_128_v1",
+  "kda_prefill_fp32_b200_3_4096_16_128_v2",
   "mxfp8_quantize_bf16_b200_2048_4096_v2",
+  "mxfp8_quantize_bf16_b200_2048_4096_v3",
   "mxfp8_quantize_bf16_b200_512_4096_v1",
   "nvfp4_quantize_bf16_b200_512_4096_v1",
+  "nvfp4_quantize_bf16_b200_512_4096_v2",
   "silu_and_mul_bf16_b200_1536_8192_v2",
   "silu_and_mul_bf16_b200_256_8192_v1",
-  "silu_and_mul_bf16_b200_768_8192_v3"
+  "silu_and_mul_bf16_b200_768_8192_v3",
+  "silu_and_mul_bf16_b200_768_8192_v4"
  ],
  "kcoral_evaluator": {
   "attention/1024": "ValueError",

@@ -180,6 +180,47 @@ far above the other tasks, so it stays `cpu_only` and its entry stays pending un
 understood. An earlier fp8_blockwise_gemm attempt (4501241.0) stopped at request 2 with a judge
 `gpu_timeout` while six arm requests were in flight; the rerun was clean.
 
+v12 recalibration (December 8, image v12 `ad1106c6db4b`: tvm-tirx 3b42a814, harness efc8110; the judge on
+its new B200 5cf3b76b-f314-4fc4-60bb-212145948d1a). Every task got a new ID (07bed335's rule: a new judge GPU and
+compiler are never normalized against the old entries, which stay). Nine requests per task through
+`calib-cpu.sh` on cpuonly, executor `arms/v12-ad1106`, judge precheck on gdn_decode's new reference
+(within 3%) before each task; evidence `/mnt/weka/home/hao.kang/pith-rl/image-v12-checkout/workspace/
+harness-timing/<step>-<task>` (steps 5078308.0, 5079294-7.0, 5087824-5.0). Every report was correct and
+eligible, reported device 5cf3b76b and compiler 0.1.1.dev17+g3b42a814f; each sign-flip negative (13 tasks have
+one) was rejected as incorrect. Spread = (max - min) / median over the nine; Torch is the oracle's
+`torch_reference` (`baseline_ms`), timed in the same request with the same timer and 50 repetitions.
+
+| Task | ID | reference | Old reference_ms | New reference_ms | Change % | Spread % | Torch median ms | Torch spread % | Negative |
+|---|---|---|---|---|---|---|---|---|---|
+| gemm | harness_v11 → v12 | control | 0.039808 | 0.04 | 0.48 | 0.52 | 0.040016 | 0.32 | — |
+| attention | harness_v7 → v8 | Torch baseline | 0.1140475 | 0.110032 | -3.52 | 8.81 (control 0.028416, 3.94) | 0.110032 | 8.81 | — |
+| silu_and_mul | v3 → v4 | control | 0.0097285 | 0.0097115 | -0.17 | 1.65 | 0.0557445 | 1.72 | — |
+| add_rmsnorm | v2 → v3 | control | 0.011008 | 0.010688 | -2.91 | 1.2 | 0.157072 | 17.13 | — |
+| mxfp8_quantize | v2 → v3 | control | 0.006528 | 0.006752 | 3.43 | 3.79 | 0.331201 | 3.85 | — |
+| nvfp4_quantize | v1 → v2 | control | 0.0038715 | 0.003824 | -1.23 | 1.67 | 0.4104155 | 9.13 | — |
+| gdn_decode | v1 → v2 | control | 0.016928 | 0.0168645 | -0.38 | 0.56 | 0.422047 | 56.04 | — |
+| grouped_fp8_gemm | v1 → v2 | control | 0.025856 | 0.026016 | 0.62 | 0.86 | 1.6166235 | 0.06 | — |
+| gqa_window_attention | v1 → v2 | control | 0.055071 | 0.055296 | 0.41 | 0.35 | 2.083456 | 1.12 | rejected |
+| gqa_causal_prefill | v1 → v2 | control | 0.0446875 | 0.044832 | 0.32 | 0.21 | 0.8110075 | 8.38 | rejected |
+| gqa_prefill_d256 | v1 → v2 | control | 0.0579515 | 0.058144 | 0.33 | 0.27 | 1.119344 | 17.01 | rejected |
+| gemm_mlp | v1 → v2 | control | 0.0326085 | 0.032656 | 0.15 | 0.98 | 0.021024 | 2.28 | rejected |
+| fp8_blockwise_gemm | v1 → v2 | control | 0.0336155 | 0.033696 | 0.24 | 1.14 | 0.7479355 | 1.96 | rejected |
+| gemm_swiglu | v1 → v2 | control | 0.0312 | 0.031072 | -0.41 | 0.41 | 0.701409 | 0.37 | rejected |
+| gemv_decode | v1 → v2 | control | 0.1565595 | 0.1556 | -0.61 | 1.56 | 0.0300475 | 0.43 | rejected |
+| grouped_gemm | v1 → v2 | control | 0.057168 | 0.057184 | 0.03 | 1.01 | 0.7643835 | 2.18 | rejected |
+| gdn_verify | v1 → v2 | control | 0.02088 | 0.02096 | 0.38 | 1.91 | 0.757744 | 81.3 | rejected |
+| gdn_prefill | v1 → v2 | control | 3.056323 | 3.0728635 | 0.54 | 0.06 | 276.559989 | 23.0 | rejected |
+| kda_decode | v1 → v2 | control | 0.018752 | 0.0187525 | 0.0 | 0.6 | 0.4215845 | 5.07 | rejected |
+| kda_prefill | v1 → v2 | control | 2.346743 | 2.368434 | 0.92 | 0.21 | 254.106115 | 11.73 | rejected |
+
+Flags: mxfp8_quantize moved +3.4% with a 3.8% spread, attention's reference (its Torch baseline) moved -3.5% with
+an 8.8% Torch spread (as on v11, 109.4 to 267.5 µs), add_rmsnorm moved -2.9%. Torch spreads above 10% come from
+single slow requests (gdn_decode 422 µs median, one 649 µs). An earlier gemv_decode attempt (5079296.0) stopped
+at request 2 with `gpu_worker_cpu_limit` while three calibration jobs shared the judge, and a precheck before
+gqa_window_attention (5079295.0) held the lease 71 s; both reruns (5087824-5.0) were clean.
+`paged_gqa_decode` (still `cpu_only`, entry pending): control median 231.4 µs, spread 28.6%, Torch 3.25 ms (16.2%),
+negative rejected.
+
 v11 budget re-measurement (November 29): `measure_cpu_gate_budget.sh` over the staged v11 runtime
 `v11-budget-dbbc160aebd3` (source 91e46566) on fs-mbz-gpu-103, 4 sandbox CPUs, three warm runs per
 control, evidence `/mnt/weka/home/hao.kang/pith-rl/tasks-v11-budget/repo/workspace/cpu-gate-budget/`
