@@ -18,6 +18,20 @@ METHODS = {'ptr_to', 'alloc', 'move_base_to', 'commit', 'mma_desc', 'encode',
            'init', 'slice', 'view', 'reinterpret', 'reshape', 'wait', 'arrive'}
 
 
+def dsl_name(func):
+    """Whether a call's callee names the DSL itself: an attribute or subscript chain rooted at T or txl
+    with no call inside it (txl.ptx.ld.global_.f32, txl.ptx["and.b32"], T.cuda.cta_sync). A method of a
+    value the DSL returned (txl.smem_pool().offset_of, txl.thread_id().astype) is a method call, which
+    only the METHODS list allows, as it would be on a named variable. Calling a DSL call's result directly
+    (a decorator factory, txl.kernel(...)(device)) stays a DSL call."""
+    if isinstance(func, ast.Call):
+        return dsl_name(func.func)
+    node = func
+    while isinstance(node, (ast.Attribute, ast.Subscript)):
+        node = node.value
+    return node is not func and isinstance(node, ast.Name) and node.id in ('T', 'txl')
+
+
 def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     if len(source) > 100000:
         raise ValueError('Source exceeds 100 KB')
@@ -81,7 +95,7 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
             name = ast.unparse(n.func)
             allowed = name in {'mma_shared_layout', 'SMEMPool', 'range', 'min', 'max', 'int', 'float', 'len'} | helper_names
             allowed |= name in descriptor_offsets
-            allowed |= name.startswith(('T.', 'T.ptx[', 'txl.', 'txl.ptx['))
+            allowed |= dsl_name(n.func)
             allowed |= isinstance(n.func, ast.Attribute) and n.func.attr in METHODS
             if not allowed:
                 raise ValueError('Unsupported authoring call: ' + name)

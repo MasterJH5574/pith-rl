@@ -31,7 +31,7 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     # pointer annotations and encode tensor maps. They return IR, not a Python
     # callback invoked with the judge's arrays. No compilation or allocation
     # through host libraries is allowed in candidate Python.
-    from exploration_contract import IMPORTS, FORBIDDEN, METHODS
+    from exploration_contract import IMPORTS, FORBIDDEN, METHODS, dsl_name
     functions = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
     if not functions or functions & {'T', 'txl', 'mma_shared_layout', 'SMEMPool'}:
         raise ValueError('Factory requires native DSL functions')
@@ -79,7 +79,7 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
             if name in {'T.call_packed', 'txl.call_packed'}:
                 if not node.args or not isinstance(node.args[0], ast.Constant) or node.args[0].value != 'runtime.cuTensorMapEncodeTiled':
                     raise ValueError('Only native tensor-map host encoding is allowed')
-            elif not (name in safe_names | offsets or name.startswith(('T.', 'T.ptx[', 'txl.', 'txl.ptx[')) or
+            elif not (name in safe_names | offsets or dsl_name(node.func) or
                       isinstance(node.func, ast.Attribute) and node.func.attr in METHODS | {'role', 'register_scope', 'worker', 'remote_view', 'emit', 'advance', 'run_scheduler', 'advance_coords', 'consume', 'consume_wg', 'init', 'mark_done_if_drained', 'valid', 'reset'}):
                 raise ValueError('Unsupported factory call: ' + name)
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.For, ast.comprehension)):

@@ -60,6 +60,10 @@ CASES = [
      'xs.append(v)', ['call xs.append(...) is not allowed', 'Allowed: T.* and txl.* calls']),
     ('astype', lambda s: s.replace(BODY, '    w = X[0, 1].astype("float32")\n' + BODY),
      'w = X[0, 1].astype("float32")', ['call X[0, 1].astype(...) is not allowed']),
+    ('method of a txl call result', lambda s: s.replace(BODY, '    w = txl.smem_pool().offset_of(v)\n' + BODY),
+     'w = txl.smem_pool().offset_of(v)', ['call txl.smem_pool().offset_of(...) is not allowed']),
+    ('astype on a txl call result', lambda s: s.replace(BODY, '    w = txl.thread_id().astype("int32")\n' + BODY),
+     'w = txl.thread_id().astype("int32")', ['call txl.thread_id().astype(...) is not allowed']),
     ('private attribute', lambda s: s.replace(BODY, '    w = txl._secret\n' + BODY),
      'w = txl._secret', ['attribute ._secret is not allowed']),
     ('private name', lambda s: s.replace(BODY, '    __w = v\n' + BODY),
@@ -172,6 +176,17 @@ class MessageTests(unittest.TestCase):
 
     def test_good_source_passes(self):
         result, plain = self.run_check(GOOD)
+        self.assertEqual(result['status'], 'passed', result)
+        self.assert_same_verdict(result, plain)
+
+    def test_dsl_calls_and_listed_methods_of_their_results_pass(self):
+        """Calls named through T/txl attribute or subscript chains pass, and so does a listed method
+        (.alloc) of a txl call's result; only unlisted methods of call results are refused."""
+        body = ('    s = txl.smem_pool().alloc((32,), "float32")\n'
+                '    txl.ptx["and.b32"](v, v, v)\n'
+                '    txl.ptx.ld.global_.f32(v, X.ptr_to([0, 0]))\n'
+                '    txl.cuda.cta_sync()\n')
+        result, plain = self.run_check(GOOD.replace(BODY, body + BODY))
         self.assertEqual(result['status'], 'passed', result)
         self.assert_same_verdict(result, plain)
 
