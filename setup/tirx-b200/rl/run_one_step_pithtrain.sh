@@ -3,11 +3,11 @@
 # guard, one optimizer update, checkpoint and weight-version-2 probe as run_one_step.sh (Megatron).
 #
 # Layout (two nodes): the trainer on all eight GPUs of the first node (pp1 x cp8, FSDP over the
-# eight ranks, DenseZero3DualPipeV, no activation recompute; examples/tirx_agent/pithtrain_config.py)
+# eight ranks, the full dense model sharded by PithTrain's 27B recipe; examples/tirx_agent/pithtrain_config.py)
 # and one TP8 SGLang engine on all eight GPUs of the second node. Data parallelism is 1, so all twenty
 # siblings pass through the one cp group, one sample per micro-batch.
 #
-# Runs in the PithTrain backend environment (build_pithtrain.sh: torch 2.13 + SGLang 0.5.20 +
+# Runs in the PithTrain backend environment (build_pithtrain.sh: torch 2.15 + SGLang 0.5.20 +
 # PithTrain + slime) inside the Megatron image, in a Ray cluster spanning both nodes
 # (cluster_one_step_pithtrain.sh starts it and sets TIRX_RAY_ADDRESS).
 set -euo pipefail
