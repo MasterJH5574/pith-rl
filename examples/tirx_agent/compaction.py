@@ -102,6 +102,13 @@ RETRY_SYSTEM = SUMMARY_SYSTEM + (' Tools are disabled for this request, and a re
                                  'discarded. Reply with the checkpoint as plain text only.')
 TOOL_TAGS = ('<tool_call>', '<tool_response>', '<function=')
 REASONING_DROPPED = '[The reasoning of this turn was dropped at compaction.]\n'
+# "compaction_reasoning": "empty" (generate.py; "marker" by default): bound_exchange drops the turn's
+# reasoning to the template's empty thinking ('<think>\n\n</think>\n\n', as the template renders a
+# turn without reasoning) instead of writing REASONING_DROPPED inside it, and the resume message says
+# so once (REASONING_DROPPED_NOTE), outside the assistant turn.
+COMPACTION_REASONING = ('marker', 'empty')
+REASONING_DROPPED_NOTE = ('The reasoning of the last turn kept below was removed at compaction; its tool call '
+                          'and result are unchanged.')
 CUT_MARK = '\n[... {n} tokens of this turn cut at compaction ...]\n'
 FALLBACK_HEADER = ('[Written by the controller: the summary request did not return a usable note ({reason}). '
                    'The tool calls of this episode so far, oldest first:]')
@@ -612,11 +619,11 @@ def middle_cut(ids, cap, tokenizer):
     return list(ids[:head]) + marker + list(ids[len(ids) - (keep - head):] if keep - head else [])
 
 
-def bound_exchange(ids, generated, cap, tokenizer):
+def bound_exchange(ids, generated, cap, tokenizer, reasoning='marker'):
     """An exchange (`generated` sampled tokens, then the observation) within cap tokens for the
-    resumed context. Over the cap, the turn's reasoning is replaced by REASONING_DROPPED first;
-    then the turn and the observation are cut in the middle, each keeping at least half the cap
-    when both need it."""
+    resumed context. Over the cap, the turn's reasoning is replaced by REASONING_DROPPED first
+    (reasoning 'empty': by nothing, leaving the template's empty thinking); then the turn and the
+    observation are cut in the middle, each keeping at least half the cap when both need it."""
     if len(ids) <= cap:
         return list(ids)
     assistant, observation = list(ids[:generated]), list(ids[generated:])
@@ -626,7 +633,10 @@ def bound_exchange(ids, generated, cap, tokenizer):
         if end >= 0:
             start = text.find('<think>')
             head = text[:start + len('<think>')] + '\n' if 0 <= start < end else ''
-            assistant = tokenizer.encode(head + REASONING_DROPPED + text[end:], add_special_tokens=False)
+            # The turn's opener '<think>\n' is in the header before it unless head holds it: either
+            # way '\n' + text[end:] completes the template's empty '<think>\n\n</think>\n\n'.
+            dropped = REASONING_DROPPED if reasoning == 'marker' else '\n'
+            assistant = tokenizer.encode(head + dropped + text[end:], add_special_tokens=False)
     if len(assistant) + len(observation) <= cap:
         return assistant + observation
     half = cap // 2
@@ -895,7 +905,7 @@ class Checkpoint:
                  summary_template='v3', resume_wording='episode', summary_overflow='truncate',
                  thinking=False, think_tokens=THINK_TOKENS, ledger=False, ledger_tokens=LEDGER_TOKENS,
                  last_exchange_tokens=LAST_EXCHANGE_TOKENS, generated_total=None, reattach=None,
-                 reattach_tokens=REATTACH_TOKENS):
+                 reattach_tokens=REATTACH_TOKENS, reasoning='marker'):
         if not 0 < trigger_fraction < 1: raise ValueError('Invalid compaction trigger')
         if turn_tokens is not None and turn_tokens < 1: raise ValueError('Invalid turn token limit')
         if max_compactions < 1 or summary_tokens < 1 or tail_tokens < 0:
@@ -918,6 +928,8 @@ class Checkpoint:
             raise ValueError('Invalid summary thinking budget')
         if reattach not in (None,) + REATTACH_MODES or not isinstance(reattach_tokens, int) or reattach_tokens < 1:
             raise ValueError(f'reattach must be one of {list(REATTACH_MODES)} with a positive reattach_tokens')
+        if reasoning not in COMPACTION_REASONING:
+            raise ValueError(f'compaction_reasoning must be one of {list(COMPACTION_REASONING)}')
         if resume_wording not in RESUME_WORDINGS or (resume_wording != 'episode' and report_windows):
             raise ValueError(f'resume_wording must be one of {list(RESUME_WORDINGS)}; window does not combine '
                              'with report_windows')
@@ -948,6 +960,8 @@ class Checkpoint:
         self.generated_total = generated_total  # the episode's generated-token budget, for state_block
         self.reattach = reattach
         self.reattach_tokens = reattach_tokens
+        self.reasoning = reasoning
+        self.reasoning_dropped = False  # whether kept_tail dropped the last exchange's reasoning (empty)
         self.window_start = 0  # index of the first event of the current context window (reattach)
         self.attempts = 0
         self.tail = []
@@ -1009,11 +1023,14 @@ class Checkpoint:
             text = text.rstrip('\n') + '\n\n' + WINDOW_REQUEST.format(n=self.attempts + 1) + '\n'
         return text
 
-    def resume_message(self, note, messages, state=None, restored=None):
+    def resume_message(self, note, messages, state=None, restored=None, dropped=False):
         """The user message that follows the original prompt in the resumed context. With
         compaction_state, `state` is the controller record (state_block); with reattach, `restored`
-        is the restored-files block (reattach_block), last."""
+        is the restored-files block (reattach_block), last. dropped (compaction_reasoning 'empty':
+        the kept last exchange lost its reasoning) adds REASONING_DROPPED_NOTE before that block."""
         text = self._resume_text(note, messages, state)
+        if dropped:
+            text += '\n\n' + REASONING_DROPPED_NOTE
         return text + '\n\n' + restored if restored else text
 
     def _resume_text(self, note, messages, state):
@@ -1101,12 +1118,18 @@ class Checkpoint:
         the kept tail stays within tail_tokens. With tail_bound the last one is bounded by
         last_exchange_tokens (bound_exchange)."""
         kept = []
+        self.reasoning_dropped = False
         generated = (self.tail_generated + [None] * len(self.tail))[:len(self.tail)]
         for exchange, sampled in zip(reversed(self.tail), reversed(generated)):
             if kept and sum(map(len, kept)) + len(exchange) > self.tail_tokens:
                 break
             if not kept and self.tail_bound:
-                exchange = bound_exchange(exchange, sampled or 0, self.last_exchange_tokens, tokenizer)
+                bounded = bound_exchange(exchange, sampled or 0, self.last_exchange_tokens, tokenizer,
+                                         reasoning=self.reasoning)
+                self.reasoning_dropped = (self.reasoning == 'empty' and len(exchange) > self.last_exchange_tokens
+                                          and '</think>' in tokenizer.decode(exchange[:sampled or 0],
+                                                                             skip_special_tokens=False))
+                exchange = bounded
             kept.insert(0, exchange)
         return kept
 
@@ -1319,7 +1342,9 @@ class Checkpoint:
             if self.ledger:
                 ledger = self.ledger_text(note, tokenizer)
                 extra = '\n'.join(part for part in (ledger, record_text) if part) or None
-            ids = render(messages+[{'role':'user','content':self.resume_message(note, messages, extra)}],True)
+            dropped = bool(tail) and self.reasoning_dropped
+            ids = render(messages+[{'role':'user','content':self.resume_message(
+                note, messages, extra, dropped=dropped)}],True)
             restored.clear()
             if material is not None:
                 # At most half of the room this window leaves below the trigger, so a whole turn
@@ -1330,7 +1355,7 @@ class Checkpoint:
                 block = reattach_block(self.reattach, material, room, tokenizer) if room > 0 else None
                 if block:
                     with_block = render(messages+[{'role':'user','content':self.resume_message(
-                        note, messages, extra, block)}], True)
+                        note, messages, extra, block, dropped=dropped)}], True)
                     restored.update(text=block, tokens=len(with_block) - len(ids))
                     ids = with_block
             return ids + sum(tail,[])

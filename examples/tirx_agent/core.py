@@ -149,6 +149,22 @@ KERNEL_PROBE_ERROR_CHARS = 600
 # assistant turn continues for its action, up to max_turn_tokens sampled tokens in all. Matches the
 # boundary the model samples itself ('...\n</think>\n\n'), as summary_thinking's close does.
 THINK_CLOSE = '\n</think>\n\n'
+# "thinking_budget_close": "qwen" (generate.py; "bare" by default) closes it with Qwen's documented
+# early-stop instruction instead (Qwen3 Technical Report §4.3), so the model reads why its thinking
+# ended rather than a bare close it tends to reopen. The report prints the close as '</think>.\n\n';
+# this keeps the template's own '\n</think>\n\n' boundary, and starts on a new paragraph since the
+# budget can stop mid-sentence.
+QWEN_THINK_STOP = ('\n\nConsidering the limited time by the user, I have to give the solution based on the '
+                   'thinking directly now.' + THINK_CLOSE)
+THINK_CLOSES = {'bare': THINK_CLOSE, 'qwen': QWEN_THINK_STOP}
+# "cut_turn_close": "template" (generate.py; "bare" by default): a turn cut at the per-turn cap while
+# its thinking is still open is closed as the chat template closes an assistant turn,
+# THINK_CLOSE + turn_closer, not turn_closer alone (an unclosed <think> the template never renders).
+# A turn cut after </think>, e.g. inside an unfinished <tool_call>, keeps turn_closer alone: the
+# template renders a message whose content is that text exactly so, and closing the call's tags would
+# make an unexecuted call look complete. The tokens are inserted untrained, with the observation; the
+# cut-turn error in that observation is the only explanation.
+CUT_TURN_CLOSES = ('bare', 'template')
 
 
 def kernel_probe_result(result):
@@ -576,7 +592,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       edit_tool=False, drop_cut_turns=False, cut_turn_keep_tokens=256, cut_turn_keep='head',
                       evaluate_messages='v9', episode_messages='v10', kernel_probe=False,
                       cut_turn_note=False, warning_forecast=False, thinking_budget=None,
-                      think_close=THINK_CLOSE, seeded_kernel=None):
+                      think_close=THINK_CLOSE, seeded_kernel=None, cut_turn_close='bare'):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -618,7 +634,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     thinking_budget (requires enable_thinking, below max_turn_tokens) closes a turn's thinking that
     is still open after that many sampled tokens with think_close, inserted as untrained tokens, and
     continues the same turn for its action; the event records the inserted count
-    (thinking_closed_by_controller).
+    (thinking_closed_by_controller). think_close is THINK_CLOSE or QWEN_THINK_STOP (THINK_CLOSES).
+    cut_turn_close='template' prefixes turn_closer with THINK_CLOSE after a turn cut while its thinking
+    is open (CUT_TURN_CLOSES); the event records it (cut_close).
     seeded_kernel is the stub source the caller wrote to /workspace/kernel.py before the episode
     (kernel_stub.py): those bytes count as unchanged for kernel_probe, the forecast words them as
     FORECAST_STUB, and the finalizer does not evaluate them.
@@ -636,6 +654,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         drop_cut_turns, cut_turn_keep_tokens = True, 0
         if cut_turn_keep != 'head':
             raise ValueError('cut_turn_note drops the whole cut turn; it cannot keep its tail')
+    if cut_turn_close not in CUT_TURN_CLOSES:
+        raise ValueError(f'cut_turn_close must be one of {list(CUT_TURN_CLOSES)}')
     if cut_turn_keep not in ('head', 'tail'):
         raise ValueError("cut_turn_keep must be 'head' or 'tail'")
     if cut_turn_keep == 'tail' and not drop_cut_turns:
@@ -964,6 +984,12 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             sample.response = ''; sample.weight_versions = []
             sample.metadata['tirx_inference_only'] = True
             event['cut_dropped_tokens'] = dropped
+        # The turn as the context now holds it (all of it, or what drop_cut_turns kept).
+        closer_text = turn_closer
+        if (cut and turn_closer and cut_turn_close == 'template'
+                and '</think>' not in tokenizer.decode(sample.tokens[turn_start:], skip_special_tokens=False)):
+            closer_text = THINK_CLOSE + turn_closer
+            event['cut_close'] = 'think'
         try:
             if cut:
                 event['turn_cut'] = True
@@ -1030,7 +1056,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             suffix = (format_observation(observation) if format_observation else
                       "\n[tool observation]\n" + json.dumps(observation) + "\n[next assistant JSON action]\n")
             observation_ids = tokenizer.encode(suffix, add_special_tokens=False)
-            closer = tokenizer.encode(turn_closer, add_special_tokens=False) if cut and turn_closer else []
+            closer = tokenizer.encode(closer_text, add_special_tokens=False) if cut and turn_closer else []
             # The subprocess byte cap limits transport; this cap limits model context.
             if len(observation_ids) <= max_observation_tokens:
                 return closer + observation_ids, True

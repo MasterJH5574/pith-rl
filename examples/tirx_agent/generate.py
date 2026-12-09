@@ -19,8 +19,9 @@ import os
 from pathlib import Path
 import time
 
-from .compaction import REATTACH_MODES, REATTACH_TOKENS, Checkpoint, prompt_version
-from .core import budget_instructions, budget_prompt, episode_messages, evaluate_messages, run_episode, tool_result
+from .compaction import COMPACTION_REASONING, REATTACH_MODES, REATTACH_TOKENS, Checkpoint, prompt_version
+from .core import (CUT_TURN_CLOSES, THINK_CLOSES, budget_instructions, budget_prompt, episode_messages,
+                   evaluate_messages, run_episode, tool_result)
 from .credit import resolve as resolve_credit
 from . import kernel_stub
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
@@ -349,6 +350,14 @@ async def generate(args, sample, sampling_params, evaluation=False):
             raise ValueError('reattach_tokens must be a positive integer')
         if not config['compaction']:
             raise ValueError('reattach requires compaction')
+    # "compaction_reasoning": "empty" (requires compaction) leaves the template's empty thinking where
+    # compaction drops a kept turn's reasoning, and says so once in the resume message; absent or
+    # "marker" writes REASONING_DROPPED inside the thinking (compaction.bound_exchange).
+    compaction_reasoning = config.get('compaction_reasoning', 'marker')
+    if compaction_reasoning not in COMPACTION_REASONING:
+        raise ValueError(f'compaction_reasoning must be one of {list(COMPACTION_REASONING)}')
+    if compaction_reasoning != 'marker' and not config['compaction']:
+        raise ValueError('compaction_reasoning requires compaction')
     summary_prompt = prompt_version(config)
     checkpoint = (Checkpoint(prompt=summary_prompt, edit_tool=edit_tool,
                              max_compactions=config.get('max_compactions', 2),
@@ -363,7 +372,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                              summary_overflow=config.get('summary_overflow', 'truncate'),
                              thinking=switches['summary_thinking'], ledger=switches['fact_ledger'],
                              generated_total=config['episode_generated_tokens'],
-                             reattach=reattach, reattach_tokens=reattach_tokens)
+                             reattach=reattach, reattach_tokens=reattach_tokens,
+                             reasoning=compaction_reasoning)
                   if config['compaction'] else None)
     # "evaluate_messages": "v10" names the operation a CPU checker could not analyze and its line in
     # evaluate results (core.tool_result); absent or "v9" keeps the v9 wording.
@@ -381,6 +391,24 @@ async def generate(args, sample, sampling_params, evaluation=False):
     if thinking_budget is not None and (not isinstance(thinking_budget, int) or isinstance(thinking_budget, bool)
                                         or not 0 < thinking_budget < config['turn_generation_tokens']):
         raise ValueError('thinking_budget must be a positive integer below turn_generation_tokens')
+    # "thinking_budget_close": "qwen" closes it with Qwen's early-stop instruction (core.QWEN_THINK_STOP)
+    # in place of a bare close; absent or "bare" keeps core.THINK_CLOSE.
+    think_close = config.get('thinking_budget_close', 'bare')
+    if think_close not in THINK_CLOSES:
+        raise ValueError(f'thinking_budget_close must be one of {list(THINK_CLOSES)}')
+    if think_close != 'bare' and thinking_budget is None:
+        raise ValueError('thinking_budget_close requires thinking_budget')
+    # "cut_turn_close": "template" closes a turn cut at turn_generation_tokens with its thinking open as
+    # the template closes a turn (core.CUT_TURN_CLOSES); absent or "bare" inserts only the turn end.
+    cut_turn_close = config.get('cut_turn_close', 'bare')
+    if cut_turn_close not in CUT_TURN_CLOSES:
+        raise ValueError(f'cut_turn_close must be one of {list(CUT_TURN_CLOSES)}')
+    # "reasoning_effort" renders every system block (the episode's, the summary request's and the
+    # resumed context's) at that effort of the chat template (Qwen3.8: xhigh, medium or low); absent,
+    # it is not passed and the template's default (xhigh) applies.
+    reasoning_effort = config.get('reasoning_effort')
+    if reasoning_effort is not None and reasoning_effort not in ('xhigh', 'medium', 'low'):
+        raise ValueError('reasoning_effort must be one of xhigh, medium, low')
     phase_options = dict(max_context=context, max_observation_tokens=4096,
         format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,
         evaluate_messages=messages, episode_messages=limits, kernel_probe=kernel_probe,
@@ -392,7 +420,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         drop_cut_turns=config.get('drop_cut_turns', False) or cut_turn_keep == 'tail',
         cut_turn_keep=cut_turn_keep, cut_turn_keep_tokens=cut_turn_keep_tokens,
         cut_turn_note=switches['cut_turn_note'], warning_forecast=switches['warning_forecast'],
-        thinking_budget=thinking_budget)
+        thinking_budget=thinking_budget, think_close=THINK_CLOSES[think_close], cut_turn_close=cut_turn_close,
+        reasoning_effort=reasoning_effort)
     if stub is not None:
         phase_options['seeded_kernel'] = stub
     try:
