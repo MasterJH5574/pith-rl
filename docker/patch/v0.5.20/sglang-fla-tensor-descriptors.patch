@@ -1,0 +1,908 @@
+Backport of SGLang main 548cbede66 "[Fix] attention: Migrate FLA Triton kernels off
+tl.make_block_ptr (#47944)" to v0.5.20, verbatim, for the files the Qwen3.5 GDN prefill path runs:
+
+  kernels/ops/attention/fla/{chunk_delta_h,chunk_fwd,chunk_o,cumsum,l2norm,wy_fast}.py
+
+Triton 3.9 (torch 2.15's) removed tl.make_block_ptr, and SGLang 0.5.20's FLA kernels fail to compile
+under it. Not carried (not on our path, or conflicting with main-only changes): chunk_intra.py,
+chunk_intra_token_parallel.py, kda.py and fused_norm_gate.py (KDA / Qwen3-Next only), utils.py
+(drops the import of #45470's interim compat shim, absent here), the xpu backend and
+unlimited_ocr_dash.
+
+diff --git a/python/sglang/kernels/ops/attention/fla/chunk_delta_h.py b/python/sglang/kernels/ops/attention/fla/chunk_delta_h.py
+index b782e82778a4..83022e5116d9 100644
+--- a/python/sglang/kernels/ops/attention/fla/chunk_delta_h.py
++++ b/python/sglang/kernels/ops/attention/fla/chunk_delta_h.py
+@@ -143,110 +143,92 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
+         i_track = -1
+         p_track_base = track_state
+ 
++    o_v = i_v * BV + tl.arange(0, BV)
++    m_v = o_v < V
++    o_k1 = tl.arange(0, 64)
++    m_k1 = o_k1 < K
++    o_k2 = 64 + o_k1
++    m_k2 = o_k2 < K
++    o_k3 = 128 + o_k1
++    m_k3 = o_k3 < K
++    o_k4 = 192 + o_k1
++    m_k4 = o_k4 < K
++    m_h1 = m_v[:, None] & m_k1[None, :]
++    m_h2 = m_v[:, None] & m_k2[None, :]
++    m_h3 = m_v[:, None] & m_k3[None, :]
++    m_h4 = m_v[:, None] & m_k4[None, :]
++
+     # load initial state
+     if USE_INITIAL_STATE and valid_state:
+-        p_h0_1 = tl.make_block_ptr(h0, (V, K), (K, 1), (i_v * BV, 0), (BV, 64), (1, 0))
+-        b_h1 += tl.load(p_h0_1, boundary_check=(0, 1)).to(tl.float32)
++        p_h0_1 = h0 + o_v[:, None] * K + o_k1[None, :]
++        b_h1 += tl.load(p_h0_1, mask=m_h1, other=0.0).to(tl.float32)
+         if K > 64:
+-            p_h0_2 = tl.make_block_ptr(
+-                h0, (V, K), (K, 1), (i_v * BV, 64), (BV, 64), (1, 0)
+-            )
+-            b_h2 += tl.load(p_h0_2, boundary_check=(0, 1)).to(tl.float32)
++            p_h0_2 = h0 + o_v[:, None] * K + o_k2[None, :]
++            b_h2 += tl.load(p_h0_2, mask=m_h2, other=0.0).to(tl.float32)
+         if K > 128:
+-            p_h0_3 = tl.make_block_ptr(
+-                h0, (V, K), (K, 1), (i_v * BV, 128), (BV, 64), (1, 0)
+-            )
+-            b_h3 += tl.load(p_h0_3, boundary_check=(0, 1)).to(tl.float32)
++            p_h0_3 = h0 + o_v[:, None] * K + o_k3[None, :]
++            b_h3 += tl.load(p_h0_3, mask=m_h3, other=0.0).to(tl.float32)
+         if K > 192:
+-            p_h0_4 = tl.make_block_ptr(
+-                h0, (V, K), (K, 1), (i_v * BV, 192), (BV, 64), (1, 0)
+-            )
+-            b_h4 += tl.load(p_h0_4, boundary_check=(0, 1)).to(tl.float32)
++            p_h0_4 = h0 + o_v[:, None] * K + o_k4[None, :]
++            b_h4 += tl.load(p_h0_4, mask=m_h4, other=0.0).to(tl.float32)
+ 
+     # main recurrence
+     for i_t in range(NT):
+-        p_h1 = tl.make_block_ptr(
+-            h + i_t * stride_h, (V, K), (K, 1), (i_v * BV, 0), (BV, 64), (1, 0)
+-        )
+-        tl.store(p_h1, b_h1.to(p_h1.dtype.element_ty), boundary_check=(0, 1))
++        o_t = (i_t * BT + tl.arange(0, BT)).to(tl.int64)
++        m_t = o_t < T
++        p_h1 = h + i_t.to(tl.int64) * stride_h + o_v[:, None] * K + o_k1[None, :]
++        tl.store(p_h1, b_h1.to(p_h1.dtype.element_ty), mask=m_h1)
+         if K > 64:
+-            p_h2 = tl.make_block_ptr(
+-                h + i_t * stride_h, (V, K), (K, 1), (i_v * BV, 64), (BV, 64), (1, 0)
+-            )
+-            tl.store(p_h2, b_h2.to(p_h2.dtype.element_ty), boundary_check=(0, 1))
++            p_h2 = h + i_t.to(tl.int64) * stride_h + o_v[:, None] * K + o_k2[None, :]
++            tl.store(p_h2, b_h2.to(p_h2.dtype.element_ty), mask=m_h2)
+         if K > 128:
+-            p_h3 = tl.make_block_ptr(
+-                h + i_t * stride_h, (V, K), (K, 1), (i_v * BV, 128), (BV, 64), (1, 0)
+-            )
+-            tl.store(p_h3, b_h3.to(p_h3.dtype.element_ty), boundary_check=(0, 1))
++            p_h3 = h + i_t.to(tl.int64) * stride_h + o_v[:, None] * K + o_k3[None, :]
++            tl.store(p_h3, b_h3.to(p_h3.dtype.element_ty), mask=m_h3)
+         if K > 192:
+-            p_h4 = tl.make_block_ptr(
+-                h + i_t * stride_h, (V, K), (K, 1), (i_v * BV, 192), (BV, 64), (1, 0)
+-            )
+-            tl.store(p_h4, b_h4.to(p_h4.dtype.element_ty), boundary_check=(0, 1))
++            p_h4 = h + i_t.to(tl.int64) * stride_h + o_v[:, None] * K + o_k4[None, :]
++            tl.store(p_h4, b_h4.to(p_h4.dtype.element_ty), mask=m_h4)
+ 
+         if TRACK_STATE and i_t == i_track:
+-            p_t1 = tl.make_block_ptr(
+-                p_track_base, (V, K), (K, 1), (i_v * BV, 0), (BV, 64), (1, 0)
+-            )
+-            tl.store(p_t1, b_h1, boundary_check=(0, 1))
++            p_t1 = p_track_base + o_v[:, None] * K + o_k1[None, :]
++            tl.store(p_t1, b_h1, mask=m_h1)
+             if K > 64:
+-                p_t2 = tl.make_block_ptr(
+-                    p_track_base, (V, K), (K, 1), (i_v * BV, 64), (BV, 64), (1, 0)
+-                )
+-                tl.store(p_t2, b_h2, boundary_check=(0, 1))
++                p_t2 = p_track_base + o_v[:, None] * K + o_k2[None, :]
++                tl.store(p_t2, b_h2, mask=m_h2)
+             if K > 128:
+-                p_t3 = tl.make_block_ptr(
+-                    p_track_base, (V, K), (K, 1), (i_v * BV, 128), (BV, 64), (1, 0)
+-                )
+-                tl.store(p_t3, b_h3, boundary_check=(0, 1))
++                p_t3 = p_track_base + o_v[:, None] * K + o_k3[None, :]
++                tl.store(p_t3, b_h3, mask=m_h3)
+             if K > 192:
+-                p_t4 = tl.make_block_ptr(
+-                    p_track_base, (V, K), (K, 1), (i_v * BV, 192), (BV, 64), (1, 0)
+-                )
+-                tl.store(p_t4, b_h4, boundary_check=(0, 1))
++                p_t4 = p_track_base + o_v[:, None] * K + o_k4[None, :]
++                tl.store(p_t4, b_h4, mask=m_h4)
+ 
+-        p_w = tl.make_block_ptr(
+-            w, (T, K), (stride_w, 1), (i_t * BT, 0), (BT, 64), (1, 0)
+-        )
+-        b_w = tl.load(p_w, boundary_check=(0, 1))
++        p_w = w + o_t[:, None] * stride_w + o_k1[None, :]
++        b_w = tl.load(p_w, mask=m_t[:, None] & m_k1[None, :], other=0.0)
+         b_v = tl.dot(b_w, tl.trans(b_h1).to(b_w.dtype))
+         if K > 64:
+-            p_w = tl.make_block_ptr(
+-                w, (T, K), (stride_w, 1), (i_t * BT, 64), (BT, 64), (1, 0)
+-            )
+-            b_w = tl.load(p_w, boundary_check=(0, 1))
++            p_w = w + o_t[:, None] * stride_w + o_k2[None, :]
++            b_w = tl.load(p_w, mask=m_t[:, None] & m_k2[None, :], other=0.0)
+             b_v += tl.dot(b_w, tl.trans(b_h2).to(b_w.dtype))
+         if K > 128:
+-            p_w = tl.make_block_ptr(
+-                w, (T, K), (stride_w, 1), (i_t * BT, 128), (BT, 64), (1, 0)
+-            )
+-            b_w = tl.load(p_w, boundary_check=(0, 1))
++            p_w = w + o_t[:, None] * stride_w + o_k3[None, :]
++            b_w = tl.load(p_w, mask=m_t[:, None] & m_k3[None, :], other=0.0)
+             b_v += tl.dot(b_w, tl.trans(b_h3).to(b_w.dtype))
+         if K > 192:
+-            p_w = tl.make_block_ptr(
+-                w, (T, K), (stride_w, 1), (i_t * BT, 192), (BT, 64), (1, 0)
+-            )
+-            b_w = tl.load(p_w, boundary_check=(0, 1))
++            p_w = w + o_t[:, None] * stride_w + o_k4[None, :]
++            b_w = tl.load(p_w, mask=m_t[:, None] & m_k4[None, :], other=0.0)
+             b_v += tl.dot(b_w, tl.trans(b_h4).to(b_w.dtype))
+-        p_v = tl.make_block_ptr(
+-            v, (T, V), (stride_v, 1), (i_t * BT, i_v * BV), (BT, BV), (1, 0)
+-        )
+-        b_v = tl.load(p_v, boundary_check=(0, 1)) - b_v
++        m_tv = m_t[:, None] & m_v[None, :]
++        p_v = v + o_t[:, None] * stride_v + o_v[None, :]
++        b_v = tl.load(p_v, mask=m_tv, other=0.0) - b_v
+ 
+         if SAVE_NEW_VALUE:
+-            p_v = tl.make_block_ptr(
+-                v_new, (T, V), (stride_v, 1), (i_t * BT, i_v * BV), (BT, BV), (1, 0)
+-            )
+-            tl.store(p_v, b_v.to(p_v.dtype.element_ty), boundary_check=(0, 1))
++            p_v = v_new + o_t[:, None] * stride_v + o_v[None, :]
++            tl.store(p_v, b_v.to(p_v.dtype.element_ty), mask=m_tv)
+ 
+         last_idx = min((i_t + 1) * BT, T) - 1
+         if USE_G:
+             b_g_last = tl.load(g + bos * H + last_idx * H + i_h)
+-            p_g = tl.make_block_ptr(
+-                g + bos * H + i_h, (T,), (H,), (i_t * BT,), (BT,), (0,)
+-            )
+-            b_g = tl.load(p_g, boundary_check=(0,))
++            p_g = g + bos * H + i_h + o_t * H
++            b_g = tl.load(p_g, mask=m_t, other=0.0)
+             b_v = b_v * safe_exp(b_g_last - b_g)[:, None]
+             b_g_last = exp(b_g_last)
+             b_h1 = b_h1 * b_g_last
+@@ -303,49 +285,35 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
+                     b_h4 *= exp(b_gk_last4)[None, :]
+         b_v = b_v.to(k.dtype.element_ty)
+ 
+-        p_k = tl.make_block_ptr(
+-            k, (K, T), (1, stride_k), (0, i_t * BT), (64, BT), (0, 1)
+-        )
+-        b_k = tl.load(p_k, boundary_check=(0, 1))
++        p_k = k + o_k1[:, None] + o_t[None, :] * stride_k
++        b_k = tl.load(p_k, mask=m_k1[:, None] & m_t[None, :], other=0.0)
+         b_h1 += tl.trans(tl.dot(b_k, b_v))
+         if K > 64:
+-            p_k = tl.make_block_ptr(
+-                k, (K, T), (1, stride_k), (64, i_t * BT), (64, BT), (0, 1)
+-            )
+-            b_k = tl.load(p_k, boundary_check=(0, 1))
++            p_k = k + o_k2[:, None] + o_t[None, :] * stride_k
++            b_k = tl.load(p_k, mask=m_k2[:, None] & m_t[None, :], other=0.0)
+             b_h2 += tl.trans(tl.dot(b_k, b_v))
+         if K > 128:
+-            p_k = tl.make_block_ptr(
+-                k, (K, T), (1, stride_k), (128, i_t * BT), (64, BT), (0, 1)
+-            )
+-            b_k = tl.load(p_k, boundary_check=(0, 1))
++            p_k = k + o_k3[:, None] + o_t[None, :] * stride_k
++            b_k = tl.load(p_k, mask=m_k3[:, None] & m_t[None, :], other=0.0)
+             b_h3 += tl.trans(tl.dot(b_k, b_v))
+         if K > 192:
+-            p_k = tl.make_block_ptr(
+-                k, (K, T), (1, stride_k), (192, i_t * BT), (64, BT), (0, 1)
+-            )
+-            b_k = tl.load(p_k, boundary_check=(0, 1))
++            p_k = k + o_k4[:, None] + o_t[None, :] * stride_k
++            b_k = tl.load(p_k, mask=m_k4[:, None] & m_t[None, :], other=0.0)
+             b_h4 += tl.trans(tl.dot(b_k, b_v))
+ 
+     # epilogue
+     if INPLACE_UPDATE and valid_state:
+-        p_ht = tl.make_block_ptr(ht, (V, K), (K, 1), (i_v * BV, 0), (BV, 64), (1, 0))
+-        tl.store(p_ht, b_h1.to(p_ht.dtype.element_ty), boundary_check=(0, 1))
++        p_ht = ht + o_v[:, None] * K + o_k1[None, :]
++        tl.store(p_ht, b_h1.to(p_ht.dtype.element_ty), mask=m_h1)
+         if K > 64:
+-            p_ht = tl.make_block_ptr(
+-                ht, (V, K), (K, 1), (i_v * BV, 64), (BV, 64), (1, 0)
+-            )
+-            tl.store(p_ht, b_h2.to(p_ht.dtype.element_ty), boundary_check=(0, 1))
++            p_ht = ht + o_v[:, None] * K + o_k2[None, :]
++            tl.store(p_ht, b_h2.to(p_ht.dtype.element_ty), mask=m_h2)
+         if K > 128:
+-            p_ht = tl.make_block_ptr(
+-                ht, (V, K), (K, 1), (i_v * BV, 128), (BV, 64), (1, 0)
+-            )
+-            tl.store(p_ht, b_h3.to(p_ht.dtype.element_ty), boundary_check=(0, 1))
++            p_ht = ht + o_v[:, None] * K + o_k3[None, :]
++            tl.store(p_ht, b_h3.to(p_ht.dtype.element_ty), mask=m_h3)
+         if K > 192:
+-            p_ht = tl.make_block_ptr(
+-                ht, (V, K), (K, 1), (i_v * BV, 192), (BV, 64), (1, 0)
+-            )
+-            tl.store(p_ht, b_h4.to(p_ht.dtype.element_ty), boundary_check=(0, 1))
++            p_ht = ht + o_v[:, None] * K + o_k4[None, :]
++            tl.store(p_ht, b_h4.to(p_ht.dtype.element_ty), mask=m_h4)
+ 
+ 
+ def chunk_gated_delta_rule_fwd_h(
+diff --git a/python/sglang/kernels/ops/attention/fla/chunk_fwd.py b/python/sglang/kernels/ops/attention/fla/chunk_fwd.py
+index 4e7b068106f1..127ed9e74d98 100644
+--- a/python/sglang/kernels/ops/attention/fla/chunk_fwd.py
++++ b/python/sglang/kernels/ops/attention/fla/chunk_fwd.py
+@@ -67,13 +67,13 @@ def chunk_gated_delta_rule_fwd_kkt_solve_kernel(
+     4. Block merge to get full (I+A)^{-1}
+     5. Write result to A (output)
+     """
+-    i_t, i_bh = tl.program_id(0), tl.program_id(1)
++    i_t, i_bh = tl.program_id(0).to(tl.int64), tl.program_id(1).to(tl.int64)
+     i_b, i_h = i_bh // H, i_bh % H
+ 
+     if IS_VARLEN:
+         i_n, i_t = (
+             tl.load(chunk_indices + i_t * 2).to(tl.int32),
+-            tl.load(chunk_indices + i_t * 2 + 1).to(tl.int32),
++            tl.load(chunk_indices + i_t * 2 + 1).to(tl.int64),
+         )
+         bos, eos = (
+             tl.load(cu_seqlens + i_n).to(tl.int32),
+@@ -101,26 +101,26 @@ def chunk_gated_delta_rule_fwd_kkt_solve_kernel(
+     m_tc3 = (i_tc3 + o_i) < T
+ 
+     # load beta for each sub-chunk
+-    p_b0 = tl.make_block_ptr(beta + bos * H + i_h, (T,), (H,), (i_tc0,), (BC,), (0,))
+-    p_b1 = tl.make_block_ptr(beta + bos * H + i_h, (T,), (H,), (i_tc1,), (BC,), (0,))
+-    p_b2 = tl.make_block_ptr(beta + bos * H + i_h, (T,), (H,), (i_tc2,), (BC,), (0,))
+-    p_b3 = tl.make_block_ptr(beta + bos * H + i_h, (T,), (H,), (i_tc3,), (BC,), (0,))
+-    b_b0 = tl.load(p_b0, boundary_check=(0,)).to(tl.float32)
+-    b_b1 = tl.load(p_b1, boundary_check=(0,)).to(tl.float32)
+-    b_b2 = tl.load(p_b2, boundary_check=(0,)).to(tl.float32)
+-    b_b3 = tl.load(p_b3, boundary_check=(0,)).to(tl.float32)
++    p_b0 = beta + bos * H + i_h + (i_tc0 + o_i) * H
++    p_b1 = beta + bos * H + i_h + (i_tc1 + o_i) * H
++    p_b2 = beta + bos * H + i_h + (i_tc2 + o_i) * H
++    p_b3 = beta + bos * H + i_h + (i_tc3 + o_i) * H
++    b_b0 = tl.load(p_b0, mask=m_tc0, other=0.0).to(tl.float32)
++    b_b1 = tl.load(p_b1, mask=m_tc1, other=0.0).to(tl.float32)
++    b_b2 = tl.load(p_b2, mask=m_tc2, other=0.0).to(tl.float32)
++    b_b3 = tl.load(p_b3, mask=m_tc3, other=0.0).to(tl.float32)
+ 
+     # load gate if used
+     if USE_G:
+-        p_g0 = tl.make_block_ptr(g + bos * H + i_h, (T,), (H,), (i_tc0,), (BC,), (0,))
+-        p_g1 = tl.make_block_ptr(g + bos * H + i_h, (T,), (H,), (i_tc1,), (BC,), (0,))
+-        p_g2 = tl.make_block_ptr(g + bos * H + i_h, (T,), (H,), (i_tc2,), (BC,), (0,))
+-        p_g3 = tl.make_block_ptr(g + bos * H + i_h, (T,), (H,), (i_tc3,), (BC,), (0,))
++        p_g0 = g + bos * H + i_h + (i_tc0 + o_i) * H
++        p_g1 = g + bos * H + i_h + (i_tc1 + o_i) * H
++        p_g2 = g + bos * H + i_h + (i_tc2 + o_i) * H
++        p_g3 = g + bos * H + i_h + (i_tc3 + o_i) * H
+ 
+-        b_g0 = tl.load(p_g0, boundary_check=(0,)).to(tl.float32)
+-        b_g1 = tl.load(p_g1, boundary_check=(0,)).to(tl.float32)
+-        b_g2 = tl.load(p_g2, boundary_check=(0,)).to(tl.float32)
+-        b_g3 = tl.load(p_g3, boundary_check=(0,)).to(tl.float32)
++        b_g0 = tl.load(p_g0, mask=m_tc0, other=0.0).to(tl.float32)
++        b_g1 = tl.load(p_g1, mask=m_tc1, other=0.0).to(tl.float32)
++        b_g2 = tl.load(p_g2, mask=m_tc2, other=0.0).to(tl.float32)
++        b_g3 = tl.load(p_g3, mask=m_tc3, other=0.0).to(tl.float32)
+ 
+     ############################################################################
+     # Step 1: compute all 10 lower-triangular [BC, BC] blocks of K @ K^T
+@@ -141,28 +141,24 @@ def chunk_gated_delta_rule_fwd_kkt_solve_kernel(
+     b_A32 = tl.zeros([BC, BC], dtype=tl.float32)
+ 
+     for i_k in range(tl.cdiv(K, BK)):
+-        p_k0 = tl.make_block_ptr(
+-            k, (T, K), (Hg * K, 1), (i_tc0, i_k * BK), (BC, BK), (1, 0)
+-        )
+-        b_k0 = tl.load(p_k0, boundary_check=(0, 1))
++        o_k = i_k * BK + tl.arange(0, BK)
++        m_k = o_k < K
++        p_k0 = k + (i_tc0 + o_i)[:, None] * (Hg * K) + o_k[None, :]
++        b_k0 = tl.load(p_k0, mask=m_tc0[:, None] & m_k[None, :], other=0.0)
+         # diagonal block 0
+         b_A00 += tl.dot(b_k0, tl.trans(b_k0))
+ 
+         if i_tc1 < T:
+-            p_k1 = tl.make_block_ptr(
+-                k, (T, K), (Hg * K, 1), (i_tc1, i_k * BK), (BC, BK), (1, 0)
+-            )
+-            b_k1 = tl.load(p_k1, boundary_check=(0, 1))
++            p_k1 = k + (i_tc1 + o_i)[:, None] * (Hg * K) + o_k[None, :]
++            b_k1 = tl.load(p_k1, mask=m_tc1[:, None] & m_k[None, :], other=0.0)
+             # diagonal block 1
+             b_A11 += tl.dot(b_k1, tl.trans(b_k1))
+             # off-diagonal (1,0)
+             b_A10 += tl.dot(b_k1, tl.trans(b_k0))
+ 
+             if i_tc2 < T:
+-                p_k2 = tl.make_block_ptr(
+-                    k, (T, K), (Hg * K, 1), (i_tc2, i_k * BK), (BC, BK), (1, 0)
+-                )
+-                b_k2 = tl.load(p_k2, boundary_check=(0, 1))
++                p_k2 = k + (i_tc2 + o_i)[:, None] * (Hg * K) + o_k[None, :]
++                b_k2 = tl.load(p_k2, mask=m_tc2[:, None] & m_k[None, :], other=0.0)
+                 # diagonal block 2
+                 b_A22 += tl.dot(b_k2, tl.trans(b_k2))
+                 # off-diagonal (2,0), (2,1)
+@@ -170,10 +166,8 @@ def chunk_gated_delta_rule_fwd_kkt_solve_kernel(
+                 b_A21 += tl.dot(b_k2, tl.trans(b_k1))
+ 
+                 if i_tc3 < T:
+-                    p_k3 = tl.make_block_ptr(
+-                        k, (T, K), (Hg * K, 1), (i_tc3, i_k * BK), (BC, BK), (1, 0)
+-                    )
+-                    b_k3 = tl.load(p_k3, boundary_check=(0, 1))
++                    p_k3 = k + (i_tc3 + o_i)[:, None] * (Hg * K) + o_k[None, :]
++                    b_k3 = tl.load(p_k3, mask=m_tc3[:, None] & m_k[None, :], other=0.0)
+                     # diagonal block 3
+                     b_A33 += tl.dot(b_k3, tl.trans(b_k3))
+                     # off-diagonal (3,0), (3,1), (3,2)
+@@ -309,33 +303,67 @@ def chunk_gated_delta_rule_fwd_kkt_solve_kernel(
+     # Step 5: store full (I + A)^{-1} to output A
+     ############################################################################
+ 
+-    p_A00 = tl.make_block_ptr(A, (T, BT), (H * BT, 1), (i_tc0, 0), (BC, BC), (1, 0))
+-    p_A10 = tl.make_block_ptr(A, (T, BT), (H * BT, 1), (i_tc1, 0), (BC, BC), (1, 0))
+-    p_A11 = tl.make_block_ptr(A, (T, BT), (H * BT, 1), (i_tc1, BC), (BC, BC), (1, 0))
+-    p_A20 = tl.make_block_ptr(A, (T, BT), (H * BT, 1), (i_tc2, 0), (BC, BC), (1, 0))
+-    p_A21 = tl.make_block_ptr(A, (T, BT), (H * BT, 1), (i_tc2, BC), (BC, BC), (1, 0))
+-    p_A22 = tl.make_block_ptr(
+-        A, (T, BT), (H * BT, 1), (i_tc2, 2 * BC), (BC, BC), (1, 0)
++    p_A00 = A + (i_tc0 + o_i)[:, None] * (H * BT) + (0 * BC + o_i)[None, :]
++    p_A10 = A + (i_tc1 + o_i)[:, None] * (H * BT) + (0 * BC + o_i)[None, :]
++    p_A11 = A + (i_tc1 + o_i)[:, None] * (H * BT) + (1 * BC + o_i)[None, :]
++    p_A20 = A + (i_tc2 + o_i)[:, None] * (H * BT) + (0 * BC + o_i)[None, :]
++    p_A21 = A + (i_tc2 + o_i)[:, None] * (H * BT) + (1 * BC + o_i)[None, :]
++    p_A22 = A + (i_tc2 + o_i)[:, None] * (H * BT) + (2 * BC + o_i)[None, :]
++    p_A30 = A + (i_tc3 + o_i)[:, None] * (H * BT) + (0 * BC + o_i)[None, :]
++    p_A31 = A + (i_tc3 + o_i)[:, None] * (H * BT) + (1 * BC + o_i)[None, :]
++    p_A32 = A + (i_tc3 + o_i)[:, None] * (H * BT) + (2 * BC + o_i)[None, :]
++    p_A33 = A + (i_tc3 + o_i)[:, None] * (H * BT) + (3 * BC + o_i)[None, :]
++
++    tl.store(
++        p_A00,
++        b_Ai00.to(p_A00.dtype.element_ty),
++        mask=m_tc0[:, None] & (o_i < BT)[None, :],
+     )
+-    p_A30 = tl.make_block_ptr(A, (T, BT), (H * BT, 1), (i_tc3, 0), (BC, BC), (1, 0))
+-    p_A31 = tl.make_block_ptr(A, (T, BT), (H * BT, 1), (i_tc3, BC), (BC, BC), (1, 0))
+-    p_A32 = tl.make_block_ptr(
+-        A, (T, BT), (H * BT, 1), (i_tc3, 2 * BC), (BC, BC), (1, 0)
++    tl.store(
++        p_A10,
++        b_Ai10.to(p_A10.dtype.element_ty),
++        mask=m_tc1[:, None] & (o_i < BT)[None, :],
+     )
+-    p_A33 = tl.make_block_ptr(
+-        A, (T, BT), (H * BT, 1), (i_tc3, 3 * BC), (BC, BC), (1, 0)
++    tl.store(
++        p_A11,
++        b_Ai11.to(p_A11.dtype.element_ty),
++        mask=m_tc1[:, None] & ((BC + o_i) < BT)[None, :],
++    )
++    tl.store(
++        p_A20,
++        b_Ai20.to(p_A20.dtype.element_ty),
++        mask=m_tc2[:, None] & (o_i < BT)[None, :],
++    )
++    tl.store(
++        p_A21,
++        b_Ai21.to(p_A21.dtype.element_ty),
++        mask=m_tc2[:, None] & ((BC + o_i) < BT)[None, :],
++    )
++    tl.store(
++        p_A22,
++        b_Ai22.to(p_A22.dtype.element_ty),
++        mask=m_tc2[:, None] & ((2 * BC + o_i) < BT)[None, :],
++    )
++    tl.store(
++        p_A30,
++        b_Ai30.to(p_A30.dtype.element_ty),
++        mask=m_tc3[:, None] & (o_i < BT)[None, :],
++    )
++    tl.store(
++        p_A31,
++        b_Ai31.to(p_A31.dtype.element_ty),
++        mask=m_tc3[:, None] & ((BC + o_i) < BT)[None, :],
++    )
++    tl.store(
++        p_A32,
++        b_Ai32.to(p_A32.dtype.element_ty),
++        mask=m_tc3[:, None] & ((2 * BC + o_i) < BT)[None, :],
++    )
++    tl.store(
++        p_A33,
++        b_Ai33.to(p_A33.dtype.element_ty),
++        mask=m_tc3[:, None] & ((3 * BC + o_i) < BT)[None, :],
+     )
+-
+-    tl.store(p_A00, b_Ai00.to(A.dtype.element_ty), boundary_check=(0, 1))
+-    tl.store(p_A10, b_Ai10.to(A.dtype.element_ty), boundary_check=(0, 1))
+-    tl.store(p_A11, b_Ai11.to(A.dtype.element_ty), boundary_check=(0, 1))
+-    tl.store(p_A20, b_Ai20.to(A.dtype.element_ty), boundary_check=(0, 1))
+-    tl.store(p_A21, b_Ai21.to(A.dtype.element_ty), boundary_check=(0, 1))
+-    tl.store(p_A22, b_Ai22.to(A.dtype.element_ty), boundary_check=(0, 1))
+-    tl.store(p_A30, b_Ai30.to(A.dtype.element_ty), boundary_check=(0, 1))
+-    tl.store(p_A31, b_Ai31.to(A.dtype.element_ty), boundary_check=(0, 1))
+-    tl.store(p_A32, b_Ai32.to(A.dtype.element_ty), boundary_check=(0, 1))
+-    tl.store(p_A33, b_Ai33.to(A.dtype.element_ty), boundary_check=(0, 1))
+ 
+ 
+ def chunk_gated_delta_rule_fwd_intra(
+diff --git a/python/sglang/kernels/ops/attention/fla/chunk_o.py b/python/sglang/kernels/ops/attention/fla/chunk_o.py
+index 8566b24a588d..3ed21dc0ad9b 100644
+--- a/python/sglang/kernels/ops/attention/fla/chunk_o.py
++++ b/python/sglang/kernels/ops/attention/fla/chunk_o.py
+@@ -48,14 +48,18 @@ def chunk_fwd_kernel_o(
+     USE_G: tl.constexpr,
+     IS_VARLEN: tl.constexpr,
+ ):
+-    i_v, i_t, i_bh = tl.program_id(0), tl.program_id(1), tl.program_id(2)
++    i_v, i_t, i_bh = (
++        tl.program_id(0),
++        tl.program_id(1).to(tl.int64),
++        tl.program_id(2).to(tl.int64),
++    )
+     i_b, i_h = i_bh // H, i_bh % H
+ 
+     if IS_VARLEN:
+         i_tg = i_t
+         i_n, i_t = (
+             tl.load(chunk_indices + i_t * 2).to(tl.int32),
+-            tl.load(chunk_indices + i_t * 2 + 1).to(tl.int32),
++            tl.load(chunk_indices + i_t * 2 + 1).to(tl.int64),
+         )
+         bos, eos = (
+             tl.load(cu_seqlens + i_n).to(tl.int32),
+@@ -78,22 +82,21 @@ def chunk_fwd_kernel_o(
+     b_o = tl.zeros([BT, BV], dtype=tl.float32)
+     b_A = tl.zeros([BT, BT], dtype=tl.float32)
+ 
++    o_t = i_t * BT + tl.arange(0, BT)
++    m_t = o_t < T
++    o_v = i_v * BV + tl.arange(0, BV)
+     for i_k in range(tl.cdiv(K, BK)):
+-        p_q = tl.make_block_ptr(
+-            q, (T, K), (Hg * K, 1), (i_t * BT, i_k * BK), (BT, BK), (1, 0)
+-        )
+-        p_k = tl.make_block_ptr(
+-            k, (K, T), (1, Hg * K), (i_k * BK, i_t * BT), (BK, BT), (0, 1)
+-        )
+-        p_h = tl.make_block_ptr(
+-            h, (V, K), (K, 1), (i_v * BV, i_k * BK), (BV, BK), (1, 0)
+-        )
++        o_k = i_k * BK + tl.arange(0, BK)
++        m_k = o_k < K
++        p_q = q + o_t[:, None] * (Hg * K) + o_k[None, :]
++        p_k = k + o_k[:, None] + o_t[None, :] * (Hg * K)
++        p_h = h + o_v[:, None] * K + o_k[None, :]
+         # [BT, BK]
+-        b_q = tl.load(p_q, boundary_check=(0, 1))
++        b_q = tl.load(p_q, mask=m_t[:, None] & m_k[None, :], other=0.0)
+         # [BK, BT]
+-        b_k = tl.load(p_k, boundary_check=(0, 1))
++        b_k = tl.load(p_k, mask=m_k[:, None] & m_t[None, :], other=0.0)
+         # [BV, BK]
+-        b_h = tl.load(p_h, boundary_check=(0, 1))
++        b_h = tl.load(p_h, mask=(o_v[:, None] < V) & m_k[None, :], other=0.0)
+ 
+         # [BT, BK] @ [BK, BV] -> [BT, BV]
+         b_o += tl.dot(b_q, tl.trans(b_h))
+@@ -102,8 +105,8 @@ def chunk_fwd_kernel_o(
+ 
+     if USE_G:
+         g += bos * H + i_h
+-        p_g = tl.make_block_ptr(g, (T,), (H,), (i_t * BT,), (BT,), (0,))
+-        b_g = tl.load(p_g, boundary_check=(0,))
++        p_g = g + o_t * H
++        b_g = tl.load(p_g, mask=m_t, other=0.0)
+         b_o = b_o * exp(b_g)[:, None]
+         b_A = b_A * safe_exp(b_g[:, None] - b_g[None, :])
+ 
+@@ -111,18 +114,14 @@ def chunk_fwd_kernel_o(
+     m_A = o_i[:, None] >= o_i[None, :]
+     b_A = tl.where(m_A, b_A, 0)
+ 
+-    p_v = tl.make_block_ptr(
+-        v, (T, V), (H * V, 1), (i_t * BT, i_v * BV), (BT, BV), (1, 0)
+-    )
+-    p_o = tl.make_block_ptr(
+-        o, (T, V), (H * V, 1), (i_t * BT, i_v * BV), (BT, BV), (1, 0)
+-    )
+-    b_v = tl.load(p_v, boundary_check=(0, 1))
++    p_v = v + o_t[:, None] * (H * V) + o_v[None, :]
++    p_o = o + o_t[:, None] * (H * V) + o_v[None, :]
++    b_v = tl.load(p_v, mask=m_t[:, None] & (o_v < V)[None, :], other=0.0)
+ 
+     # to fix mma -> mma layout conversion
+     # already solved by triton v3.2 or higher
+     b_o = b_o * scale + tl.dot(b_A.to(b_v.dtype), b_v) * scale
+-    tl.store(p_o, b_o.to(p_o.dtype.element_ty), boundary_check=(0, 1))
++    tl.store(p_o, b_o.to(p_o.dtype.element_ty), mask=m_t[:, None] & (o_v < V)[None, :])
+ 
+ 
+ def chunk_fwd_o(
+diff --git a/python/sglang/kernels/ops/attention/fla/cumsum.py b/python/sglang/kernels/ops/attention/fla/cumsum.py
+index b31331c72421..eec8e2dc6d86 100644
+--- a/python/sglang/kernels/ops/attention/fla/cumsum.py
++++ b/python/sglang/kernels/ops/attention/fla/cumsum.py
+@@ -34,12 +34,12 @@ def chunk_local_cumsum_scalar_kernel(
+     IS_VARLEN: tl.constexpr,
+     HEAD_FIRST: tl.constexpr,
+ ):
+-    i_t, i_bh = tl.program_id(0), tl.program_id(1)
++    i_t, i_bh = tl.program_id(0).to(tl.int64), tl.program_id(1)
+     i_b, i_h = i_bh // H, i_bh % H
+     if IS_VARLEN:
+         i_n, i_t = (
+             tl.load(chunk_indices + i_t * 2).to(tl.int32),
+-            tl.load(chunk_indices + i_t * 2 + 1).to(tl.int32),
++            tl.load(chunk_indices + i_t * 2 + 1).to(tl.int64),
+         )
+         bos, eos = (
+             tl.load(cu_seqlens + i_n).to(tl.int32),
+@@ -49,25 +49,23 @@ def chunk_local_cumsum_scalar_kernel(
+     else:
+         bos, eos = i_b * T, i_b * T + T
+ 
++    o_t = i_t * BT + tl.arange(0, BT)
++    m_t = o_t < T
+     if HEAD_FIRST:
+-        p_s = tl.make_block_ptr(
+-            s + bos * H + i_h * T, (T,), (1,), (i_t * BT,), (BT,), (0,)
+-        )
+-        p_o = tl.make_block_ptr(
+-            o + bos * H + i_h * T, (T,), (1,), (i_t * BT,), (BT,), (0,)
+-        )
++        p_s = s + bos * H + i_h * T + o_t
++        p_o = o + bos * H + i_h * T + o_t
+     else:
+-        p_s = tl.make_block_ptr(s + bos * H + i_h, (T,), (H,), (i_t * BT,), (BT,), (0,))
+-        p_o = tl.make_block_ptr(o + bos * H + i_h, (T,), (H,), (i_t * BT,), (BT,), (0,))
++        p_s = s + bos * H + i_h + o_t * H
++        p_o = o + bos * H + i_h + o_t * H
+     # [BT]
+-    b_s = tl.load(p_s, boundary_check=(0,)).to(tl.float32)
++    b_s = tl.load(p_s, mask=m_t, other=0.0).to(tl.float32)
+     b_o = tl.cumsum(b_s, axis=0)
+     if REVERSE:
+         b_z = tl.sum(b_s, axis=0)
+         b_o = -b_o + b_z[None] + b_s
+     if HAS_SCALE:
+         b_o *= scale
+-    tl.store(p_o, b_o.to(p_o.dtype.element_ty), boundary_check=(0,))
++    tl.store(p_o, b_o.to(p_o.dtype.element_ty), mask=m_t)
+ 
+ 
+ @triton.autotune(
+@@ -96,12 +94,12 @@ def chunk_local_cumsum_vector_kernel(
+     IS_VARLEN: tl.constexpr,
+     HEAD_FIRST: tl.constexpr,
+ ):
+-    i_s, i_t, i_bh = tl.program_id(0), tl.program_id(1), tl.program_id(2)
++    i_s, i_t, i_bh = tl.program_id(0), tl.program_id(1).to(tl.int64), tl.program_id(2)
+     i_b, i_h = i_bh // H, i_bh % H
+     if IS_VARLEN:
+         i_n, i_t = (
+             tl.load(chunk_indices + i_t * 2).to(tl.int32),
+-            tl.load(chunk_indices + i_t * 2 + 1).to(tl.int32),
++            tl.load(chunk_indices + i_t * 2 + 1).to(tl.int64),
+         )
+         bos, eos = (
+             tl.load(cu_seqlens + i_n).to(tl.int32),
+@@ -117,46 +115,21 @@ def chunk_local_cumsum_vector_kernel(
+     else:
+         m_s = tl.where(o_i[:, None] >= o_i[None, :], 1.0, 0.0)
+ 
++    o_t = i_t * BT + tl.arange(0, BT)
++    o_s = i_s * BS + tl.arange(0, BS)
++    m_ts = (o_t[:, None] < T) & (o_s[None, :] < S)
+     if HEAD_FIRST:
+-        p_s = tl.make_block_ptr(
+-            s + (bos * H + i_h * T) * S,
+-            (T, S),
+-            (S, 1),
+-            (i_t * BT, i_s * BS),
+-            (BT, BS),
+-            (1, 0),
+-        )
+-        p_o = tl.make_block_ptr(
+-            o + (bos * H + i_h * T) * S,
+-            (T, S),
+-            (S, 1),
+-            (i_t * BT, i_s * BS),
+-            (BT, BS),
+-            (1, 0),
+-        )
++        p_s = s + (bos * H + i_h * T) * S + o_t[:, None] * S + o_s[None, :]
++        p_o = o + (bos * H + i_h * T) * S + o_t[:, None] * S + o_s[None, :]
+     else:
+-        p_s = tl.make_block_ptr(
+-            s + (bos * H + i_h) * S,
+-            (T, S),
+-            (H * S, 1),
+-            (i_t * BT, i_s * BS),
+-            (BT, BS),
+-            (1, 0),
+-        )
+-        p_o = tl.make_block_ptr(
+-            o + (bos * H + i_h) * S,
+-            (T, S),
+-            (H * S, 1),
+-            (i_t * BT, i_s * BS),
+-            (BT, BS),
+-            (1, 0),
+-        )
++        p_s = s + (bos * H + i_h) * S + o_t[:, None] * (H * S) + o_s[None, :]
++        p_o = o + (bos * H + i_h) * S + o_t[:, None] * (H * S) + o_s[None, :]
+     # [BT, BS]
+-    b_s = tl.load(p_s, boundary_check=(0, 1)).to(tl.float32)
++    b_s = tl.load(p_s, mask=m_ts, other=0.0).to(tl.float32)
+     b_o = tl.dot(m_s, b_s, allow_tf32=False)
+     if HAS_SCALE:
+         b_o *= scale
+-    tl.store(p_o, b_o.to(p_o.dtype.element_ty), boundary_check=(0, 1))
++    tl.store(p_o, b_o.to(p_o.dtype.element_ty), mask=m_ts)
+ 
+ 
+ def chunk_local_cumsum_scalar(
+diff --git a/python/sglang/kernels/ops/attention/fla/l2norm.py b/python/sglang/kernels/ops/attention/fla/l2norm.py
+index 30b445d3c134..4264ec804c01 100644
+--- a/python/sglang/kernels/ops/attention/fla/l2norm.py
++++ b/python/sglang/kernels/ops/attention/fla/l2norm.py
+@@ -61,13 +61,16 @@ def l2norm_fwd_kernel(
+     BT: tl.constexpr,
+     BD: tl.constexpr,
+ ):
+-    i_t = tl.program_id(0)
+-    p_x = tl.make_block_ptr(x, (T, D), (D, 1), (i_t * BT, 0), (BT, BD), (1, 0))
+-    b_x = tl.load(p_x, boundary_check=(0, 1)).to(tl.float32)
++    i_t = tl.program_id(0).to(tl.int64)
++    o_t = i_t * BT + tl.arange(0, BT)
++    o_d = tl.arange(0, BD)
++    m_x = (o_t[:, None] < T) & (o_d[None, :] < D)
++    p_x = x + o_t[:, None] * D + o_d[None, :]
++    p_y = y + o_t[:, None] * D + o_d[None, :]
++    b_x = tl.load(p_x, mask=m_x, other=0.0).to(tl.float32)
+     b_var = tl.sum(b_x * b_x, axis=1)
+     b_y = b_x / tl.sqrt(b_var + eps)[:, None]
+-    p_y = tl.make_block_ptr(y, (T, D), (D, 1), (i_t * BT, 0), (BT, BD), (1, 0))
+-    tl.store(p_y, b_y.to(p_y.dtype.element_ty), boundary_check=(0, 1))
++    tl.store(p_y, b_y.to(p_y.dtype.element_ty), mask=m_x)
+ 
+ 
+ def l2norm_fwd(
+@@ -144,76 +147,54 @@ def gdn_prefill_qkv_prepare_kernel(
+     BD: tl.constexpr,
+ ):
+     """Materialize strided Q/K/V into token-major tensors in one launch."""
+-    token_block = tl.program_id(0)
++    token_block = tl.program_id(0).to(tl.int64)
+     head_idx = tl.program_id(1)
+ 
++    o_t = token_block * BT + tl.arange(0, BT)
++    o_d = tl.arange(0, BD)
++    m_x = (o_t[:, None] < T) & (o_d[None, :] < D)
+     if head_idx < H_QK:
+         # Match l2norm_fwd_kernel's block layout so the BF16 reduction tree is
+         # unchanged for strided inputs.
+-        q_block = tl.make_block_ptr(
+-            q + head_idx * q_stride_h,
+-            (T, D),
+-            (q_stride_t, q_stride_d),
+-            (token_block * BT, 0),
+-            (BT, BD),
+-            (1, 0),
+-        )
+-        k_block = tl.make_block_ptr(
+-            k + head_idx * k_stride_h,
+-            (T, D),
+-            (k_stride_t, k_stride_d),
+-            (token_block * BT, 0),
+-            (BT, BD),
+-            (1, 0),
+-        )
+-        q_values = tl.load(q_block, boundary_check=(0, 1)).to(tl.float32)
+-        k_values = tl.load(k_block, boundary_check=(0, 1)).to(tl.float32)
+-        q_output_block = tl.make_block_ptr(
+-            q_out + head_idx * D,
+-            (T, D),
+-            (H_QK * D, 1),
+-            (token_block * BT, 0),
+-            (BT, BD),
+-            (1, 0),
++        q_block = (
++            q
++            + head_idx * q_stride_h
++            + o_t[:, None] * q_stride_t
++            + o_d[None, :] * q_stride_d
+         )
+-        k_output_block = tl.make_block_ptr(
+-            k_out + head_idx * D,
+-            (T, D),
+-            (H_QK * D, 1),
+-            (token_block * BT, 0),
+-            (BT, BD),
+-            (1, 0),
++        k_block = (
++            k
++            + head_idx * k_stride_h
++            + o_t[:, None] * k_stride_t
++            + o_d[None, :] * k_stride_d
+         )
++        q_values = tl.load(q_block, mask=m_x, other=0.0).to(tl.float32)
++        k_values = tl.load(k_block, mask=m_x, other=0.0).to(tl.float32)
++        q_output_block = q_out + head_idx * D + o_t[:, None] * (H_QK * D) + o_d[None, :]
++        k_output_block = k_out + head_idx * D + o_t[:, None] * (H_QK * D) + o_d[None, :]
+         tl.store(
+             q_output_block,
+             q_values.to(q_output_block.dtype.element_ty),
+-            boundary_check=(0, 1),
++            mask=m_x,
+         )
+         tl.store(
+             k_output_block,
+             k_values.to(k_output_block.dtype.element_ty),
+-            boundary_check=(0, 1),
++            mask=m_x,
+         )
+     else:
+         value_head = head_idx - H_QK
+-        v_block = tl.make_block_ptr(
+-            v + value_head * v_stride_h,
+-            (T, D),
+-            (v_stride_t, v_stride_d),
+-            (token_block * BT, 0),
+-            (BT, BD),
+-            (1, 0),
++        v_block = (
++            v
++            + value_head * v_stride_h
++            + o_t[:, None] * v_stride_t
++            + o_d[None, :] * v_stride_d
+         )
+-        v_values = tl.load(v_block, boundary_check=(0, 1))
+-        v_output_block = tl.make_block_ptr(
+-            v_out + value_head * D,
+-            (T, D),
+-            (H_V * D, 1),
+-            (token_block * BT, 0),
+-            (BT, BD),
+-            (1, 0),
++        v_values = tl.load(v_block, mask=m_x, other=0.0)
++        v_output_block = (
++            v_out + value_head * D + o_t[:, None] * (H_V * D) + o_d[None, :]
+         )
+-        tl.store(v_output_block, v_values, boundary_check=(0, 1))
++        tl.store(v_output_block, v_values, mask=m_x)
+ 
+ 
+ def gdn_prefill_qkv_prepare_fwd(
+diff --git a/python/sglang/kernels/ops/attention/fla/wy_fast.py b/python/sglang/kernels/ops/attention/fla/wy_fast.py
+index 762e0903009e..4a89fcaff39f 100644
+--- a/python/sglang/kernels/ops/attention/fla/wy_fast.py
++++ b/python/sglang/kernels/ops/attention/fla/wy_fast.py
+@@ -40,12 +40,12 @@ def recompute_w_u_fwd_kernel(
+     BV: tl.constexpr,
+     IS_VARLEN: tl.constexpr,
+ ):
+-    i_t, i_bh = tl.program_id(0), tl.program_id(1)
++    i_t, i_bh = tl.program_id(0).to(tl.int64), tl.program_id(1).to(tl.int64)
+     i_b, i_h = i_bh // H, i_bh % H
+     if IS_VARLEN:
+         i_n, i_t = (
+             tl.load(chunk_indices + i_t * 2).to(tl.int32),
+-            tl.load(chunk_indices + i_t * 2 + 1).to(tl.int32),
++            tl.load(chunk_indices + i_t * 2 + 1).to(tl.int64),
+         )
+         bos, eos = (
+             tl.load(cu_seqlens + i_n).to(tl.int32),
+@@ -54,60 +54,41 @@ def recompute_w_u_fwd_kernel(
+         T = eos - bos
+     else:
+         bos, eos = i_b * T, i_b * T + T
+-    p_beta = tl.make_block_ptr(
+-        beta + bos * H + i_h, (T,), (H,), (i_t * BT,), (BT,), (0,)
+-    )
+-    p_g = tl.make_block_ptr(g + (bos * H + i_h), (T,), (H,), (i_t * BT,), (BT,), (0,))
+-    p_A = tl.make_block_ptr(
+-        A + (bos * H + i_h) * BT, (T, BT), (H * BT, 1), (i_t * BT, 0), (BT, BT), (1, 0)
+-    )
+-    b_beta = tl.load(p_beta, boundary_check=(0,))
+-    b_A = tl.load(p_A, boundary_check=(0, 1))
+-    b_g = tl.exp(tl.load(p_g, boundary_check=(0,)))
++    o_t = i_t * BT + tl.arange(0, BT)
++    o_A = tl.arange(0, BT)
++    m_t = o_t < T
++    m_A = m_t[:, None] & (o_A[None, :] < BT)
++    p_beta = beta + bos * H + i_h + o_t * H
++    p_g = g + (bos * H + i_h) + o_t * H
++    p_A = A + (bos * H + i_h) * BT + o_t[:, None] * (H * BT) + o_A[None, :]
++    b_beta = tl.load(p_beta, mask=m_t, other=0.0)
++    b_A = tl.load(p_A, mask=m_A, other=0.0)
++    b_g = tl.exp(tl.load(p_g, mask=m_t, other=0.0))
+ 
+     for i_v in range(tl.cdiv(V, BV)):
+-        p_v = tl.make_block_ptr(
+-            v + (bos * H + i_h) * V,
+-            (T, V),
+-            (H * V, 1),
+-            (i_t * BT, i_v * BV),
+-            (BT, BV),
+-            (1, 0),
+-        )
+-        p_u = tl.make_block_ptr(
+-            u + (bos * H + i_h) * V,
+-            (T, V),
+-            (H * V, 1),
+-            (i_t * BT, i_v * BV),
+-            (BT, BV),
+-            (1, 0),
+-        )
+-        b_v = tl.load(p_v, boundary_check=(0, 1))
++        o_v = i_v * BV + tl.arange(0, BV)
++        m_v = m_t[:, None] & (o_v[None, :] < V)
++        p_v = v + (bos * H + i_h) * V + o_t[:, None] * (H * V) + o_v[None, :]
++        p_u = u + (bos * H + i_h) * V + o_t[:, None] * (H * V) + o_v[None, :]
++        b_v = tl.load(p_v, mask=m_v, other=0.0)
+         b_vb = (b_v * b_beta[:, None]).to(b_v.dtype)
+         b_u = tl.dot(b_A, b_vb, allow_tf32=False)
+-        tl.store(p_u, b_u.to(p_u.dtype.element_ty), boundary_check=(0, 1))
++        tl.store(p_u, b_u.to(p_u.dtype.element_ty), mask=m_v)
+ 
+     for i_k in range(tl.cdiv(K, BK)):
+-        p_k = tl.make_block_ptr(
+-            k + (bos * Hg + i_h // (H // Hg)) * K,
+-            (T, K),
+-            (Hg * K, 1),
+-            (i_t * BT, i_k * BK),
+-            (BT, BK),
+-            (1, 0),
+-        )
+-        p_w = tl.make_block_ptr(
+-            w + (bos * H + i_h) * K,
+-            (T, K),
+-            (H * K, 1),
+-            (i_t * BT, i_k * BK),
+-            (BT, BK),
+-            (1, 0),
++        o_k = i_k * BK + tl.arange(0, BK)
++        m_k = m_t[:, None] & (o_k[None, :] < K)
++        p_k = (
++            k
++            + (bos * Hg + i_h // (H // Hg)) * K
++            + o_t[:, None] * (Hg * K)
++            + o_k[None, :]
+         )
+-        b_k = tl.load(p_k, boundary_check=(0, 1))
++        p_w = w + (bos * H + i_h) * K + o_t[:, None] * (H * K) + o_k[None, :]
++        b_k = tl.load(p_k, mask=m_k, other=0.0)
+         b_kb = (b_k * b_beta[:, None] * b_g[:, None]).to(b_k.dtype)
+         b_w = tl.dot(b_A, b_kb)
+-        tl.store(p_w, b_w.to(p_w.dtype.element_ty), boundary_check=(0, 1))
++        tl.store(p_w, b_w.to(p_w.dtype.element_ty), mask=m_k)
+ 
+ 
+ def recompute_w_u_fwd(
