@@ -2687,6 +2687,21 @@ class QwenCloseTests(ThinkingBudgetTests):
                     if effort is None:
                         self.assertNotIn('reasoning_effort', kwargs)
 
+    def test_v12c_arm_configs_are_nocut_plus_their_keys(self):
+        root = PROMPT.parents[1] / 'rl'
+        load = lambda name: json.loads((root / f'{name}-config.json').read_text())  # noqa: E731
+        nocut = load('v12-probe-nocut')
+        budget = {'thinking_budget': 4608, 'thinking_budget_close': 'qwen', 'cut_turn_close': 'template',
+                  'compaction_reasoning': 'empty'}
+        self.assertEqual(load('v12-probe-nocut-effortmed'), {**nocut, 'reasoning_effort': 'medium'})
+        self.assertEqual(load('v12-probe-nocut-qbudget'), {**nocut, **budget})
+        self.assertEqual(load('v12-probe-nocut-effortmed-qbudget'),
+                         {**nocut, 'reasoning_effort': 'medium', **budget})
+        self.assertLess(budget['thinking_budget'], nocut['turn_generation_tokens'])
+        for key in ('reasoning_effort', 'thinking_budget', 'thinking_budget_close', 'cut_turn_close',
+                    'compaction_reasoning'):
+            self.assertNotIn(key, nocut)
+
 
 if __name__ == "__main__":
     unittest.main()
