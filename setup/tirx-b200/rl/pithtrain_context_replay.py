@@ -94,6 +94,8 @@ def main():
     from pithtrain.modules.training import TrainingCfg, make_adamw_optimizer, make_constant_scheduler, setup_training
     from slime.backends.pithtrain_utils.data import get_microbatches
     from slime.backends.pithtrain_utils.loss import make_log_prob_objective
+    from slime.backends.pithtrain_utils.step import run_microbatches
+    from examples.tirx_agent.pithtrain_config import prepare
 
     source = Path(os.environ['TIRX_REPLAY_INPUT'])
     output = Path(os.environ['TIRX_PITHTRAIN_REPLAY_OUTPUT']) / 'trainer'
@@ -140,6 +142,9 @@ def main():
         t.lr = 0.0
         t.optimizer = make_adamw_optimizer
         t.scheduler = make_constant_scheduler
+        # The dense model is built whole and sharded by the RL recipe's prepare; the HF load fills it.
+        t.prepare = prepare
+        t.hf_import_path = Path(args.checkpoint)
         with torch.device('cuda'):
             setup_training(cfg)
         load_hf_into_model(Path(args.checkpoint), training.model)
@@ -156,7 +161,7 @@ def main():
             microbatches = get_microbatches(replay_args, rollout_data_for(batch, index, distributed.device),
                                             [[0]], distributed.device)
             with torch.no_grad():
-                outputs = training.model.step(microbatches, objective)
+                outputs = run_microbatches(training.model, microbatches, objective, train=False)
             replay = outputs[0].float()
             if distributed.cp_size > 1:
                 # Each rank scored the response tokens its zigzag blocks hold; assemble as the actor does.
