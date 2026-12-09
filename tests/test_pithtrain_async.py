@@ -395,8 +395,10 @@ class ResumeGuardsTest(unittest.TestCase):
             "dist", "distributed", "init_tracking", "TrainProfiler", "setup_logging",
             "setup_torch_runtime", "setup_device_mesh", "setup_training", "min_chunks",
             "load_checkpoint", "clear_memory", "training", "precompute_fp8_param_scales",
+            "skips_weight_init",
         )}
         runtime.update(Path=Path, os=SimpleNamespace(environ={"LOCAL_RANK": "0"}),
+                       DualPipeV=type("DualPipeV", (), {}),
                        validate_load=validate_load, validate_start_id=validate_start_id,
                        committed_resume=committed_resume)
         # Capture the seed as the real updater constructors do.
@@ -413,7 +415,7 @@ class ResumeGuardsTest(unittest.TestCase):
             ):
                 with self.subTest(step=step, reused=reused, version=serving_version, colocate=colocate):
                     args = SimpleNamespace(
-                        load="checkpoint", start_rollout_id=None, debug_rollout_only=False,
+                        load="checkpoint", start_rollout_id=None, debug_rollout_only=False, hf_checkpoint="/hf",
                         pithtrain=SimpleNamespace(distributed=None), use_rollout_routing_replay=False,
                         colocate=colocate, offload_train=False,
                     )
@@ -471,9 +473,10 @@ class ResumeGuardsTest(unittest.TestCase):
         runtime = {name: mock.MagicMock() for name in (
             "dist", "distributed", "init_tracking", "TrainProfiler", "setup_logging", "setup_torch_runtime",
             "setup_device_mesh", "setup_training", "min_chunks", "load_checkpoint", "clear_memory", "training",
-            "precompute_fp8_param_scales",
+            "precompute_fp8_param_scales", "skips_weight_init",
         )}
         runtime.update(Base=BaseActor, Path=Path, os=SimpleNamespace(environ={"LOCAL_RANK": "0"}),
+                       DualPipeV=type("DualPipeV", (), {}),
                        validate_load=validate_load, validate_start_id=validate_start_id,
                        committed_resume=committed_resume, find_checkpoint=lambda path: 5)
         for name in ("UpdateWeightToTensor", "UpdateWeightFromDistributed"):
@@ -503,10 +506,10 @@ class ResumeGuardsTest(unittest.TestCase):
             runtime["load_checkpoint"].assert_called_once_with(save, 3)
             self.assertEqual(actor.weight_updater.weight_version, 3)  # the startup sync publishes 4
 
-    def test_meta_init_only_with_a_strict_load(self):
+    def test_meta_init_only_with_a_load(self):
         # With a checkpoint under --load the actor tells PithTrain before it builds the model, so the
-        # build skips the init the load overwrites, and loads strictly. Without one, or with
-        # --no-pithtrain-meta-init, the calls are the ones PithTrain has always taken.
+        # build skips the init the load overwrites (only the full dense model can). Without one, or
+        # with --no-pithtrain-meta-init, the model is built and initialized as PithTrain always has.
         from slime.backends.pithtrain_utils.checkpoint_validation import validate_load, validate_start_id
         from slime.data.checkpoint import committed_resume
 
@@ -522,17 +525,23 @@ class ResumeGuardsTest(unittest.TestCase):
             def init(self, args, *unused):
                 self.args = args
 
-        def run(load, step, meta_init, pending_after_load=False):
+        class DualPipeV:
+            pass
+
+        def run(load, step, meta_init, pipelined=False):
             calls = []
-            training = SimpleNamespace(fp8=False, weights_pending_load=False)
+            training = SimpleNamespace(fp8=False, model=None)
 
             def setup_training(cfg, **kwargs):
                 calls.append(("setup_training", kwargs))
-                training.weights_pending_load = kwargs.get("weights_from_checkpoint", False)
+                training.model = DualPipeV() if pipelined else object()
+
+            def skips_weight_init(cfg, hf_checkpoint):
+                calls.append(("skips_weight_init", hf_checkpoint))
+                return not pipelined
 
             def load_checkpoint(path, step, **kwargs):
                 calls.append(("load_checkpoint", path, step, kwargs))
-                training.weights_pending_load = pending_after_load
 
             def find_checkpoint(path):
                 # Known before the model is built.
@@ -541,12 +550,13 @@ class ResumeGuardsTest(unittest.TestCase):
 
             runtime = {name: mock.MagicMock() for name in (
                 "dist", "distributed", "init_tracking", "TrainProfiler", "setup_logging", "setup_torch_runtime",
-                "setup_device_mesh", "min_chunks", "clear_memory", "precompute_fp8_param_scales", "logger",
+                "setup_device_mesh", "clear_memory", "precompute_fp8_param_scales", "logger",
             )}
             runtime.update(Base=BaseActor, Path=Path, os=SimpleNamespace(environ={"LOCAL_RANK": "0"}),
                            validate_load=validate_load, validate_start_id=validate_start_id,
                            committed_resume=committed_resume, find_checkpoint=find_checkpoint,
-                           setup_training=setup_training, load_checkpoint=load_checkpoint, training=training)
+                           setup_training=setup_training, load_checkpoint=load_checkpoint, training=training,
+                           skips_weight_init=skips_weight_init, DualPipeV=DualPipeV, min_chunks=lambda pp: 4)
             for name in ("UpdateWeightToTensor", "UpdateWeightFromDistributed"):
                 runtime[name] = lambda args: SimpleNamespace(weight_version=args.update_weight_start_version)
             exec(compile(ast.fix_missing_locations(ast.Module(body=[copy.deepcopy(cls)], type_ignores=[])),
@@ -554,28 +564,89 @@ class ResumeGuardsTest(unittest.TestCase):
             args = SimpleNamespace(
                 load=load, start_rollout_id=None, debug_rollout_only=False, pithtrain_meta_init=meta_init,
                 pithtrain=SimpleNamespace(distributed=None), use_rollout_routing_replay=False,
-                colocate=False, offload_train=False, update_weight_start_version=0,
+                colocate=False, offload_train=False, update_weight_start_version=0, hf_checkpoint="/hf",
             )
-            runtime["PithTrainRayActor"]().init(args, "actor")
-            return calls
+            actor = runtime["PithTrainRayActor"]()
+            actor.init(args, "actor")
+            return calls, actor.train_parallel_config
 
-        self.assertEqual(run("checkpoint", 0, True), [
-            ("setup_training", {"weights_from_checkpoint": True}),
-            ("load_checkpoint", Path("checkpoint"), 0, {"strict": True}),
+        calls, parallel = run("checkpoint", 0, True)
+        self.assertEqual(calls, [
+            ("skips_weight_init", "/hf"), ("setup_training", {}), ("load_checkpoint", Path("checkpoint"), 0, {}),
         ])
+        # The full model runs its micro-batches one by one; DualPipeV rounds to its chunk count.
+        self.assertEqual((parallel["vpp_size"], parallel["microbatch_group_size_per_vp_stage"]), (1, 1))
+        calls, parallel = run("checkpoint", 0, True, pipelined=True)
+        self.assertEqual(calls[0], ("skips_weight_init", "/hf"))
+        self.assertEqual((parallel["vpp_size"], parallel["microbatch_group_size_per_vp_stage"]), (2, 4))
         for load, step, meta_init in (("checkpoint", 4, False), (None, None, True), (None, None, False)):
             expected = [("setup_training", {})]
             if step is not None:
                 expected.append(("load_checkpoint", Path(load), step, {}))
-            self.assertEqual(run(load, step, meta_init), expected)
-        with self.assertRaisesRegex(RuntimeError, "uninitialized"):
-            run("checkpoint", 0, True, pending_after_load=True)
+            self.assertEqual(run(load, step, meta_init)[0], expected)
         # The flag defaults on, and the PithTrain parser keeps a way out.
         from slime.backends.pithtrain_utils.arguments import _add_pithtrain_arguments
 
         parser = _add_pithtrain_arguments(argparse.ArgumentParser())
         self.assertTrue(parser.parse_args(["--pithtrain-config", "c"]).pithtrain_meta_init)
         self.assertFalse(parser.parse_args(["--pithtrain-config", "c", "--no-pithtrain-meta-init"]).pithtrain_meta_init)
+
+    def test_skips_weight_init_only_for_the_full_model(self):
+        # setup_model leaves the full dense model uninitialized when weights are to be streamed in and
+        # no checkpoint location is set; DualPipeV chunks are always initialized.
+        pytest.importorskip("pithtrain")
+        from slime.backends.pithtrain_utils import step
+
+        for full, save_location, expected in ((True, None, True), (False, None, False), (True, Path("/s"), False)):
+            cfg = SimpleNamespace(training=SimpleNamespace(save_location=save_location, hf_import_path=None))
+            with mock.patch.object(step, "builds_full_model", lambda cfg, hf, full=full: full):
+                self.assertEqual(step.skips_weight_init(cfg, "/hf"), expected)
+            self.assertEqual(cfg.training.hf_import_path, Path("/hf") if expected else None)
+
+    def test_full_model_step_runs_each_micro_batch(self):
+        # The full model's step: one forward per micro-batch, backward when training, gradient sync
+        # deferred to the last micro-batch when PithTrain keeps the decoder weights gathered, and
+        # a refusal of packed samples, which its forward cannot separate.
+        pytest.importorskip("pithtrain")
+        from slime.backends.pithtrain_utils import step
+
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.weight = torch.nn.Parameter(torch.ones(()))
+                self.syncs = []
+
+            def forward(self, tokens):
+                return tokens.float() * self.weight
+
+            def set_reshard_after_backward(self, value):
+                self.syncs.append(("reshard", value))
+
+            def set_requires_gradient_sync(self, value):
+                self.syncs.append(("sync", value))
+
+        def objective(outputs, inputs):
+            (logits,) = outputs
+            return logits.sum(), logits.detach().sum()
+
+        def microbatch(values, samples=1):
+            inputs = SimpleNamespace(response_spans=[(0, 1)] * samples)
+            return SimpleNamespace(model_inputs=(torch.tensor([values]),), objective_inputs=inputs)
+
+        for defer in (False, True):
+            model = Model()
+            with mock.patch.object(step, "training", SimpleNamespace(defer_gradient_sync=defer)):
+                outputs = step.run_microbatches(model, [microbatch([1, 2]), microbatch([3])], objective, train=True)
+            self.assertEqual([float(o) for o in outputs], [3.0, 3.0])
+            self.assertEqual(float(model.weight.grad), 6.0)
+            expected = [("reshard", False), ("sync", False), ("reshard", True), ("sync", True)] if defer else []
+            self.assertEqual(model.syncs, expected)
+        model = Model()
+        with mock.patch.object(step, "training", SimpleNamespace(defer_gradient_sync=True)), torch.no_grad():
+            step.run_microbatches(model, [microbatch([1])], lambda o, i: (None, o[0].sum()), train=False)
+        self.assertEqual((model.weight.grad, model.syncs), (None, []))
+        with self.assertRaisesRegex(ValueError, "one sample per micro-batch"):
+            step.run_microbatches(Model(), [microbatch([1, 2], samples=2)], objective, train=True)
 
     def test_start_and_cursor_guards(self):
         from types import SimpleNamespace

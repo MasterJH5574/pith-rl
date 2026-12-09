@@ -7,10 +7,11 @@ reduce through the same get_sum_of_sample_mean under the same --calculate-per-to
 semantics. The loss masks arrive from data.py and are applied as per-token weights, so the -100
 label convention of PithTrain is never used.
 
-Both return the unnormalized sum over one micro-batch. DualPipeV.step only accumulates
-micro-batch gradients and apply_fsdp sets the gradient divide factor to 1.0, so nothing needs
-cancelling, and actor.py applies the single global divisor once after model.step returns. The
-reported metrics are unnormalized on the same terms, so the actor divides them by the same number.
+Both return the unnormalized sum over one micro-batch. The step (step.run_microbatches: DualPipeV
+or the full model's forward/backward loop) only accumulates micro-batch gradients and PithTrain
+sets the FSDP gradient divide factor to 1.0, so nothing needs cancelling, and actor.py applies the
+single global divisor once after the step returns. The reported metrics are unnormalized on the
+same terms, so the actor divides them by the same number.
 """
 
 import argparse
@@ -234,7 +235,7 @@ def _apply_tis(
 
 def make_sft_objective(args: argparse.Namespace, vocab_parallel_group: ProcessGroup, cp_size: int) -> Objective:
     """
-    Build the closure DualPipeV.step invokes once per micro-batch for supervised fine-tuning.
+    Build the closure the PithTrain step invokes once per micro-batch for supervised fine-tuning.
 
     The engine calls it as objective(model_outputs, objective_inputs) on the rank holding the final
     model outputs, pipeline rank 0 under the V shape, and expects a (loss, objective_output) pair.
@@ -278,7 +279,7 @@ def make_log_prob_objective(args: argparse.Namespace, vocab_parallel_group: Proc
 
 def make_policy_objective(args: argparse.Namespace, vocab_parallel_group: ProcessGroup, cp_size: int) -> Objective:
     """
-    Build the closure DualPipeV.step invokes once per micro-batch for a policy gradient.
+    Build the closure the PithTrain step invokes once per micro-batch for a policy gradient.
 
     The importance ratio needs log-probs from the policy that generated the rollout. This backend
     runs one optimizer step per rollout, so at the moment the objective

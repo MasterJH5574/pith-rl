@@ -33,6 +33,8 @@ from pithtrain.modules.training import TrainingCfg, make_adamw_optimizer, make_c
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from slime.backends.pithtrain_utils.data import get_microbatches  # noqa: E402
 from slime.backends.pithtrain_utils.loss import make_log_prob_objective, make_policy_objective  # noqa: E402
+from slime.backends.pithtrain_utils.step import run_microbatches  # noqa: E402
+from examples.tirx_agent.pithtrain_config import prepare  # noqa: E402
 
 cfg = SimpleNamespace(distributed=DistributedCfg(), training=TrainingCfg())
 cfg.distributed.pipeline_parallel_size = 1
@@ -47,6 +49,10 @@ t.max_steps = 2
 t.lr = 1e-6
 t.optimizer = make_adamw_optimizer
 t.scheduler = make_constant_scheduler
+# The dense model is built whole, sharded by the RL recipe's prepare, and left uninitialized:
+# the weights are set below or do not matter for what is measured.
+t.prepare = prepare
+t.hf_import_path = Path(t.model)
 with torch.device('cuda'):
     setup_training(cfg)
 model = training.model
@@ -91,7 +97,7 @@ def replay():
     mbs = get_microbatches(slime_args, rollout, indices, torch.device('cuda'))
     model.eval()
     with torch.no_grad():
-        outs = model.step(mbs, make_log_prob_objective(slime_args, own))
+        outs = run_microbatches(model, mbs, make_log_prob_objective(slime_args, own), train=False)
     logps = []
     for (i,), mb, values in zip(indices, mbs, outs):
         full = torch.zeros(args.response, device='cuda')
@@ -104,7 +110,7 @@ def replay():
 def train():
     mbs = get_microbatches(slime_args, rollout, indices, torch.device('cuda'))
     model.train()
-    model.step(mbs, make_policy_objective(slime_args, own, args.cp))
+    run_microbatches(model, mbs, make_policy_objective(slime_args, own, args.cp), train=True)
     for p in model.parameters():
         if p.grad is not None:
             p.grad.mul_(1.0 / args.samples)

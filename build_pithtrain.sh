@@ -1,7 +1,9 @@
 #!/bin/bash
 # Build the environment for slime with the PithTrain backend in .venv. It installs PithTrain from
 # its uv lock, SGLang with slime's patches, and slime with its dependencies, all in one interpreter.
-# Run it on a compute node inside the CUDA 13 container.
+# PithTrain runs on torch 2.15 with the cu132 wheels and builds DeepGEMM from source, which needs a
+# CUDA 13.2 toolkit (CUDA_HOME), GCC >= 13 and the elfutils headers: run it on a compute node with
+# CC, CXX and CPATH pointing at such a toolchain.
 
 set -euo pipefail
 
@@ -10,7 +12,9 @@ set -euo pipefail
 SLIME_DIR=${SLIME_DIR:-$HOME/pith-rl}; PITHTRAIN_DIR=${PITHTRAIN_DIR:-$HOME/pith-train}; VENV=${VENV:-$SLIME_DIR/.venv}
 SP=$VENV/lib/python3.12/site-packages
 SGLANG_VERSION=0.5.20
-DEEPGEMM_REV=559d79fb6994a58b8a15b4b93bf13ccc16edf247
+# SGLang 0.5.20 pins torch 2.13 and its kernels (sglang-kernel 0.4.7) to it; 0.4.12 is the same
+# package built for torch 2.15. No SGLang release supports torch 2.15 yet.
+SGLANG_KERNEL_VERSION=0.4.12
 FLASH_ATTN_4_VERSION=4.0.0b28
 QUACK_VERSION=0.6.5
 CUTLASS_DSL_VERSION=4.8.1
@@ -30,12 +34,32 @@ else
     uv sync --directory $PITHTRAIN_DIR --active
 fi
 
-# SGLang and slime's dependencies. torch==2.13.0 is already satisfied by PithTrain's 2.13.0+cu130,
-# so it stays; the cu130 index supplies the torchvision, torchaudio and torchcodec builds for it.
-uv pip install "sglang==$SGLANG_VERSION" -r $SLIME_DIR/requirements-pithtrain.txt --extra-index-url https://download.pytorch.org/whl/cu130 --index-strategy unsafe-best-match
+# SGLang and slime's dependencies, with SGLang's pins overridden by PithTrain's: its torch stays,
+# with the cu132 builds of torchvision and torchcodec, and sglang-kernel's torch 2.15 build.
+# PithTrain's pins of flash-attn-4, apache-tvm-ffi, quack-kernels and nvidia-cutlass-dsl hold too
+# (each is restored below as well, and explained there).
+TORCH_VERSION=$($VENV/bin/python -c 'import torch; print(torch.__version__.split("+")[0])')
+OVERRIDES=$XDG_CACHE_HOME/pithtrain-overrides.txt
+mkdir -p $XDG_CACHE_HOME
+cat > $OVERRIDES <<EOF
+torch==$TORCH_VERSION
+torchvision==0.29.1
+torchcodec==0.17.0
+sglang-kernel==$SGLANG_KERNEL_VERSION
+flash-attn-4==$FLASH_ATTN_4_VERSION
+quack-kernels==$QUACK_VERSION
+nvidia-cutlass-dsl==$CUTLASS_DSL_VERSION
+$(grep -o '"apache-tvm-ffi==[^"]*"' $PITHTRAIN_DIR/pyproject.toml | tr -d '"')
+EOF
+uv pip install "sglang==$SGLANG_VERSION" -r $SLIME_DIR/requirements-pithtrain.txt --override $OVERRIDES --extra-index-url https://download.pytorch.org/whl/cu132 --index-strategy unsafe-best-match
+# SGLang's torchaudio 2.11.0 has no cu132 build, and the CUDA 13.0 one refuses torch's CUDA 13.2 at
+# import, which transformers attempts whenever torchaudio is installed. Only audio models need it.
+uv pip uninstall torchaudio
 
 # SGLang's sgl-deep-gemm also installs a top-level deep_gemm package and overwrites PithTrain's.
-# Remove it and rebuild DeepSeek's, which SGLang also imports cleanly.
+# Remove it and reinstall DeepSeek's at PithTrain's revision (built by the sync above, from uv's
+# cache), which SGLang also imports cleanly.
+DEEPGEMM_REV=$(grep -o 'DeepGEMM", rev = "[0-9a-f]*"' $PITHTRAIN_DIR/pyproject.toml | grep -o '[0-9a-f]\{40\}')
 uv pip uninstall sgl-deep-gemm
 rm -rf $SP/deep_gemm $SP/deep_gemm-*.dist-info
 DG_FORCE_BUILD=1 DG_USE_LOCAL_VERSION=0 uv pip install --reinstall-package deep-gemm "deep-gemm @ git+https://github.com/deepseek-ai/DeepGEMM@$DEEPGEMM_REV" --no-build-isolation-package deep-gemm
@@ -84,5 +108,6 @@ assert "release_hicache" in Memory.__struct_fields__
 assert "torch.cuda.synchronize()" in inspect.getsource(weight_updater)
 assert "slime" in sglang_router.__version__
 assert grade_answer_verl(r"\boxed{4}", "4")
-print(f"OK torch={torch.__version__} sglang={sglang.__version__}")
+import sgl_kernel
+print(f"OK torch={torch.__version__} sglang={sglang.__version__} sgl_kernel={sgl_kernel.__version__}")
 EOF
