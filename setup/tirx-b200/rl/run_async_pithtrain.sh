@@ -73,6 +73,8 @@ async_args=(--rollout-function-path slime.rollout.fully_async_rollout.generate_r
   --no-offload-train --train-env-vars '{"SLIME_ENABLE_EXPANDABLE_SEGMENTS":"1"}'
   --update-weight-transport nccl --flush-cache-interval 0 --sglang-server-concurrency $((20 * groups))
   --save-without-drain)
+# Two environments (pithtrain_ray_node.sh): the trainer actors run the driver's python.
+[[ -z ${TIRX_TRAIN_PYTHON:-} ]] || async_args+=(--train-python "$TIRX_TRAIN_PYTHON")
 exec python setup/tirx-b200/rl/one_step_driver.py \
   --train-backend pithtrain --pithtrain-config examples.tirx_agent.pithtrain_config.cfg \
   --actor-num-nodes 1 --actor-num-gpus-per-node 8 \

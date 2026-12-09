@@ -41,6 +41,12 @@ export TIRX_PITHTRAIN_SRC=${TIRX_PITHTRAIN_SRC:-$PITHTRAIN_DIR}
 CONTROLLER_WORKSPACE=$(sed -n 's#^home = \(.*/workspace\)/.*#\1#p' workspace/runtime/controller-venv/pyvenv.cfg)
 export TIRX_EXTRA_RO_MOUNTS="$BASE_PYTHON,$PITHTRAIN_DIR,$TIRX_PITHTRAIN_SRC,$CONTROLLER_WORKSPACE"
 [[ $VENV == "$RL_REPO"/* ]] || TIRX_EXTRA_RO_MOUNTS="$TIRX_EXTRA_RO_MOUNTS,$VENV"
+# Two environments: with .venv-pithtrain-engine beside it, Ray, the rollout side and the engines run
+# in that venv and only the trainer (and the driver) in .venv-pithtrain (--train-python).
+if [[ -e $RL_REPO/.venv-pithtrain-engine ]]; then
+  export TIRX_ENGINE_VENV=$(readlink -f "$RL_REPO/.venv-pithtrain-engine")
+  [[ $TIRX_ENGINE_VENV == "$RL_REPO"/* ]] || TIRX_EXTRA_RO_MOUNTS="$TIRX_EXTRA_RO_MOUNTS,$TIRX_ENGINE_VENV"
+fi
 export TIRX_CONTAINER_ENGINE=enroot TIRX_TRAINING_SLURM=1 TIRX_SANDBOX_BACKEND=enroot
 export TIRX_RL_RUNTIME=$(readlink -f workspace/runtime)
 export TIRX_HF_CHECKPOINT=$(readlink -f workspace/models/Qwen3.8-27B)

@@ -19,6 +19,12 @@ pauses generation in place and lets unfinished requests continue under the new w
 The connect and send helpers mirror connect_rollout_engines_from_distributed and
 update_weights_from_distributed in the Megatron module, which cannot be imported here because it
 imports megatron.core at module scope.
+
+With --train-python the trainer and the engines run different torch versions, whose
+ProcessGroupNCCL bootstraps do not interoperate. The group is then built with SGLang's
+PyNcclCommunicator on both sides (backend "pynccl", sglang-pynccl-weight-update.patch on the
+engines): the same libnccl, bootstrapped through a TCPStore, whose protocol both versions share.
+Buckets, names, dtypes, versions and the pause and flush around a sync are the same either way.
 """
 
 import argparse
@@ -44,14 +50,39 @@ logger = logging.getLogger(__name__)
 GROUP_NAME = "pithtrain-full"
 
 
+class PyncclGroup:
+    """
+    The weight-broadcast group on SGLang's PyNcclCommunicator: rank 0 of a StatelessProcessGroup
+    (a TCPStore this rank hosts) and every engine GPU.
+    """
+
+    def __init__(self, master_address: str, master_port: int, world_size: int) -> None:
+        from sglang.srt.distributed.device_communicators.pynccl import PyNcclCommunicator
+        from sglang.srt.distributed.utils import StatelessProcessGroup
+
+        self.store_group = StatelessProcessGroup.create(
+            host=master_address, port=master_port, rank=0, world_size=world_size
+        )
+        self.comm = PyNcclCommunicator(self.store_group, device=torch.cuda.current_device())
+        # PyNcclCommunicator starts disabled (it serves CUDA graphs on demand); this one is always on.
+        self.comm.disabled = False
+
+    def broadcast(self, tensor: torch.Tensor) -> None:
+        self.comm.broadcast(tensor, src=0)
+
+    def destroy(self) -> None:
+        self.comm.nccl.ncclCommDestroy(self.comm.comm)
+
+
 def connect_engines(
-    group_name: str, engines: Sequence[ActorHandle], engine_gpu_counts: Sequence[int]
-) -> dist.ProcessGroup:
+    group_name: str, engines: Sequence[ActorHandle], engine_gpu_counts: Sequence[int], pynccl: bool = False
+) -> dist.ProcessGroup | PyncclGroup:
     """
     Create the NCCL group of this rank (rank 0 of the group) and every engine GPU, and return it.
 
     The workers of engine i take ranks 1 + sum(engine_gpu_counts[:i]) onwards. Blocks until every
-    engine has joined.
+    engine has joined. With pynccl, the group is a PyncclGroup and the engines build theirs the same
+    way.
     """
     master_address = ray._private.services.get_node_ip_address()
     with socket.socket() as sock:
@@ -62,7 +93,7 @@ def connect_engines(
         offsets.append(offsets[-1] + count)
     world_size = offsets[-1]
 
-    backend = accelerator.weight_update_backend()
+    backend = "pynccl" if pynccl else accelerator.weight_update_backend()
     refs = [
         engine.init_weights_update_group.remote(
             master_address=master_address,
@@ -74,6 +105,10 @@ def connect_engines(
         )
         for engine, offset in zip(engines, offsets, strict=False)
     ]
+    if pynccl:
+        group = PyncclGroup(master_address, master_port, world_size)
+        ray.get(refs)
+        return group
     group = init_process_group(
         backend=backend,
         init_method=f"tcp://{_wrap_ipv6(master_address)}:{master_port}",
@@ -87,7 +122,7 @@ def connect_engines(
 
 def send_bucket(
     group_name: str,
-    group: dist.ProcessGroup,
+    group: dist.ProcessGroup | PyncclGroup,
     weight_version: int,
     engines: Sequence[ActorHandle],
     named_tensors: Sequence[tuple[str, torch.Tensor]],
@@ -108,6 +143,12 @@ def send_bucket(
         )
         for engine in engines
     ]
+    if isinstance(group, PyncclGroup):
+        # Enqueued on the current stream; wait for it as the handles below are waited for.
+        for _, tensor in named_tensors:
+            group.broadcast(tensor)
+        torch.cuda.current_stream().synchronize()
+        return refs
     handles = [dist.broadcast(tensor, 0, group=group, async_op=True) for _, tensor in named_tensors]
     for handle in handles:
         handle.wait()
@@ -121,7 +162,8 @@ class UpdateWeightFromDistributed(UpdateWeightToTensor):
 
     def __init__(self, args: argparse.Namespace) -> None:
         super().__init__(args)
-        self._group: dist.ProcessGroup | None = None
+        self._group: dist.ProcessGroup | PyncclGroup | None = None
+        self._pynccl = getattr(args, "train_python", None) is not None
         self._start_version = self.weight_version
 
     def connect_rollout_engines(
@@ -140,8 +182,11 @@ class UpdateWeightFromDistributed(UpdateWeightToTensor):
         if dist.get_rank() == 0:
             if self._group is not None:
                 ray.get([engine.destroy_weights_update_group.remote(GROUP_NAME) for engine in self._engines])
-                dist.destroy_process_group(self._group)
-            self._group = connect_engines(GROUP_NAME, self._engines, engine_gpu_counts)
+                if isinstance(self._group, PyncclGroup):
+                    self._group.destroy()
+                else:
+                    dist.destroy_process_group(self._group)
+            self._group = connect_engines(GROUP_NAME, self._engines, engine_gpu_counts, pynccl=self._pynccl)
             logger.info(
                 f"connected {len(self._engines)} engines over {sum(engine_gpu_counts)} GPUs to the weight broadcast"
             )

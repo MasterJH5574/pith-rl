@@ -9,7 +9,7 @@ from ray.util.placement_group import PlacementGroup
 from ray.util.scheduling_strategies import PlacementGroupSchedulingStrategy
 
 from slime.ray.training_recovery import configure_recovery_checkpoint, training_recovery_enabled
-from slime.ray.utils import NOSET_VISIBLE_DEVICES_ENV_VARS_LIST, add_default_ray_env_vars
+from slime.ray.utils import NOSET_VISIBLE_DEVICES_ENV_VARS_LIST, add_default_ray_env_vars, rollout_side_args
 from slime.utils.weight_sync import should_flush_cache
 
 
@@ -113,6 +113,9 @@ class RayTrainGroup:
             "num_gpus": 1,
             "runtime_env": {"env_vars": add_default_ray_env_vars(env_vars)},
         }
+        if getattr(self.args, "train_python", None):
+            # The training environment, apart from the one Ray (and the rollout side) runs in.
+            actor_options["runtime_env"]["py_executable"] = self.args.train_python
         if getattr(self.args, "rollout_data_transport", "object-store") == "nixl":
             actor_options["enable_tensor_transport"] = True
         TrainRayActor = ray.remote(**actor_options)(actor_impl)
@@ -136,7 +139,9 @@ class RayTrainGroup:
             # Register before model initialization can OOM. The serving owner
             # can then release all ranks even if the manager also disappears.
             configuration = ray.get(
-                self._rollout_manager.register_training_actors.remote(self.role, self._actor_handlers, self.args)
+                self._rollout_manager.register_training_actors.remote(
+                    self.role, self._actor_handlers, rollout_side_args(self.args)
+                )
             )
             configuration["update_weight_start_version"] = max(
                 configuration["update_weight_start_version"], self._disk_weight_version

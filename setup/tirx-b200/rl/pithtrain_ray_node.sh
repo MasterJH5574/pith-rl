@@ -6,9 +6,11 @@
 #   worker <venv> <address> <ray temp>: join the head with eight GPUs until the head's port stops
 #     answering (the driver finished and Ray stopped, or node 0 failed).
 # <ray temp> is the step's node-local directory, at the same path on both nodes.
+# With TIRX_ENGINE_VENV, Ray (and so every actor but the trainer's) runs in that venv, and the
+# driver in <venv>, whose python the trainer actors get through --train-python (TIRX_TRAIN_PYTHON).
 set -uo pipefail
 role=$1 venv=$2
-export PATH="$venv/bin:$PATH"
+export PATH="${TIRX_ENGINE_VENV:-$venv}/bin:$PATH"
 # Ray 2.60's head enables token authentication; the worker and the driver must present the same
 # token. Both nodes' containers share HOME ($RL_RUNTIME/home on Weka), where the head keeps it.
 export RAY_AUTH_MODE=token
@@ -30,6 +32,9 @@ PY
       sleep 10
     done
     if [[ $ready != 1 ]]; then echo "Ray worker did not join with eight GPUs" >&2; ray stop --force; exit 1; fi
+    if [[ -n ${TIRX_ENGINE_VENV:-} ]]; then
+      export PATH="$venv/bin:$PATH" TIRX_TRAIN_PYTHON="$venv/bin/python"
+    fi
     bash "setup/tirx-b200/rl/${TIRX_RUN_SCRIPT:-run_one_step_pithtrain.sh}"
     rc=$?
     ray stop --force

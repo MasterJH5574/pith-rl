@@ -1,0 +1,121 @@
+Opt-in "pynccl" backend for the distributed weight-update group (SGLang v0.5.20).
+
+  model_executor/model_runner_components/weight_updater.py: init_weights_update_group with
+  backend="pynccl" builds the group from StatelessProcessGroup (a TCPStore) and SGLang's own
+  PyNcclCommunicator instead of torch.distributed; update_weights_from_distributed (both the
+  per-tensor and the flattened-bucket path) broadcasts through it; destroy_weights_update_group
+  destroys the NCCL communicator. Every other backend is unchanged.
+
+Why: slime's two-env PithTrain run (--train-python) trains on torch 2.15 while the engines stay on
+torch 2.13. Both load the same libnccl, and the c10d TCPStore protocol agrees across the two, but
+ProcessGroupNCCL's bootstrap does not (the 2.13 rank times out on the ncclUniqueId key the 2.15
+rank never publishes). Applies after sglang-deterministic.patch.
+
+diff --git a/python/sglang/srt/model_executor/model_runner_components/weight_updater.py b/python/sglang/srt/model_executor/model_runner_components/weight_updater.py
+--- a/python/sglang/srt/model_executor/model_runner_components/weight_updater.py
++++ b/python/sglang/srt/model_executor/model_runner_components/weight_updater.py
+@@ -52,6 +52,32 @@
+     return None
+ 
+ 
++@dataclass
++class _PyncclGroup:
++    """A weight-update group on NCCL directly (PyNcclCommunicator), bootstrapped through a
++    TCPStore rather than torch.distributed, so a trainer on another torch version can join: the
++    c10d NCCL bootstrap differs between torch releases, the store protocol and NCCL do not."""
++
++    comm: Any
++    store_group: Any
++
++    def destroy(self) -> None:
++        self.comm.nccl.ncclCommDestroy(self.comm.comm)
++
++
++def _init_pynccl_group(master_address, master_port, rank, world_size, gpu_id) -> _PyncclGroup:
++    from sglang.srt.distributed.device_communicators.pynccl import PyNcclCommunicator
++    from sglang.srt.distributed.utils import StatelessProcessGroup
++
++    store_group = StatelessProcessGroup.create(
++        host=master_address, port=master_port, rank=rank, world_size=world_size
++    )
++    comm = PyNcclCommunicator(store_group, device=gpu_id)
++    # PyNcclCommunicator starts disabled (it serves CUDA graphs on demand); this one is always on.
++    comm.disabled = False
++    return _PyncclGroup(comm=comm, store_group=store_group)
++
++
+ @dataclass(frozen=True, slots=True, kw_only=True)
+ class WeightUpdater:
+     tp_rank: int
+@@ -97,6 +123,11 @@
+         )
+ 
+         try:
++            if backend == "pynccl":
++                self._model_update_group[group_name] = _init_pynccl_group(
++                    master_address, master_port, rank, world_size, self.gpu_id
++                )
++                return True, "Succeeded to initialize pynccl weight update group."
+             na = NetworkAddress(master_address, master_port)
+             self._model_update_group[group_name] = init_custom_process_group(
+                 backend=backend,
+@@ -115,7 +146,10 @@
+         try:
+             if group_name in self._model_update_group:
+                 pg = self._model_update_group.pop(group_name)
+-                torch.distributed.destroy_process_group(pg)
++                if isinstance(pg, _PyncclGroup):
++                    pg.destroy()
++                else:
++                    torch.distributed.destroy_process_group(pg)
+                 return True, "Succeeded to destroy custom process group."
+             else:
+                 return False, "The group to be destroyed does not exist."
+@@ -259,14 +293,19 @@
+                     dtype if isinstance(dtype, torch.dtype) else getattr(torch, dtype)
+                 )
+                 weight = torch.empty(shape, dtype=target_dtype, device=self.device)
+-                handles.append(
+-                    torch.distributed.broadcast(
+-                        weight,
+-                        src=0,
+-                        group=self._model_update_group[group_name],
+-                        async_op=True,
++                group = self._model_update_group[group_name]
++                if isinstance(group, _PyncclGroup):
++                    # Stream-ordered: the load below runs on the same stream.
++                    group.comm.broadcast(weight, src=0)
++                else:
++                    handles.append(
++                        torch.distributed.broadcast(
++                            weight,
++                            src=0,
++                            group=group,
++                            async_op=True,
++                        )
+                     )
+-                )
+                 weights.append((name, weight))
+             for handle in handles:
+                 handle.wait()
+@@ -300,11 +339,15 @@
+                 )
+             bucket = FlattenedTensorBucket(named_tensors=named_tensors)
+             flattened_tensor = bucket.get_flattened_tensor()
+-            torch.distributed.broadcast(
+-                flattened_tensor,
+-                src=0,
+-                group=self._model_update_group[group_name],
+-            )
++            group = self._model_update_group[group_name]
++            if isinstance(group, _PyncclGroup):
++                group.comm.broadcast(flattened_tensor, src=0)
++            else:
++                torch.distributed.broadcast(
++                    flattened_tensor,
++                    src=0,
++                    group=group,
++                )
+             reconstructed_tensors = bucket.reconstruct_tensors()
+             self.get_model().load_weights(reconstructed_tensors)
+             return True, f"Succeeded to update parameter online."

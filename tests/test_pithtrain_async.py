@@ -348,6 +348,47 @@ def test_send_bucket_announces_then_broadcasts_from_rank0():
     assert results["receiver"][0] == [t.float().tolist() for _, t in named]
 
 
+def test_send_bucket_over_pynccl_announces_then_broadcasts_each_tensor():
+    # The two-env (--train-python) group: the same announcements as the torch group, then each
+    # tensor broadcast from rank 0 through the PyNcclCommunicator, and a wait before returning.
+    pytest.importorskip("pithtrain")
+    from slime.backends.pithtrain_utils import update_weight_distributed as uwd
+
+    calls = []
+
+    class Engine:
+        def __init__(self, index):
+            self.update_weights_from_distributed = SimpleNamespace(
+                remote=lambda **kwargs: calls.append(("announce", index, kwargs)) or index
+            )
+
+    group = object.__new__(uwd.PyncclGroup)
+    group.comm = SimpleNamespace(broadcast=lambda tensor, src: calls.append(("broadcast", tensor, src)))
+    named = [("a", torch.ones(2)), ("b", torch.zeros(3, dtype=torch.bfloat16))]
+    stream = mock.Mock()
+    with mock.patch.object(uwd.torch.cuda, "current_stream", return_value=stream):
+        refs = uwd.send_bucket("g", group, 7, [Engine(0), Engine(1)], named)
+    assert refs == [0, 1]
+    assert [c[0] for c in calls] == ["announce", "announce", "broadcast", "broadcast"]
+    assert calls[0][2]["names"] == ["a", "b"] and calls[0][2]["weight_version"] == "7"
+    assert calls[0][2]["dtypes"] == [torch.float32, torch.bfloat16]
+    assert [c[1] for c in calls[2:]] == [t for _, t in named] and {c[2] for c in calls[2:]} == {0}
+    stream.synchronize.assert_called_once()
+
+
+def test_rollout_side_args_drop_the_trainer_config_only_with_train_python():
+    # Rollout-side actors never unpickle the PithTrain config when the trainer runs elsewhere.
+    from slime.ray.utils import rollout_side_args
+
+    cfg = object()
+    args = argparse.Namespace(train_python="/t/bin/python", pithtrain=cfg, hf_checkpoint="/m")
+    stripped = rollout_side_args(args)
+    assert stripped is not args and stripped.pithtrain is None and stripped.hf_checkpoint == "/m"
+    assert args.pithtrain is cfg
+    for unchanged in (argparse.Namespace(train_python=None, pithtrain=cfg), argparse.Namespace(lr=1.0)):
+        assert rollout_side_args(unchanged) is unchanged
+
+
 class ResumeGuardsTest(unittest.TestCase):
     def test_publication_seed_through_startup(self):
         # Execute the production methods without importing Ray/PithTrain/CUDA.

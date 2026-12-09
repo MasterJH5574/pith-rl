@@ -1,4 +1,5 @@
 # Adapted from https://github.com/OpenRLHF/OpenRLHF/blob/10c733694ed9fbb78a0a2ff6a05efc7401584d46/openrlhf/trainer/ray/utils.py#L1
+import copy
 import os
 
 import ray
@@ -43,6 +44,21 @@ RAY_DEFAULT_ENV_VARS = {
 
 def add_default_ray_env_vars(env_vars: dict[str, str] | None = None) -> dict[str, str]:
     return RAY_DEFAULT_ENV_VARS | (env_vars or {})
+
+
+def rollout_side_args(args):
+    """
+    The arguments for actors outside the training environment.
+
+    With --train-python the training actors run in another environment, and the backend config
+    they alone read (args.pithtrain) may not even import on the rollout side, so it is replaced
+    by None. Without it the arguments pass through unchanged.
+    """
+    if getattr(args, "train_python", None) is None or getattr(args, "pithtrain", None) is None:
+        return args
+    stripped = copy.copy(args)
+    stripped.pithtrain = None
+    return stripped
 
 
 def ray_noset_visible_devices(env_vars=os.environ):

@@ -38,6 +38,19 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
             parser.add_argument(
                 "--actor-num-gpus-per-node", type=int, default=8, help="Number of gpus per node for training actor"
             )
+            parser.add_argument(
+                "--train-python",
+                type=str,
+                default=None,
+                help=(
+                    "Python interpreter of a separate environment for the training actors (Ray's py_executable). "
+                    "Every other actor, the rollout manager and the engines included, runs in the environment "
+                    "Ray was started with. Unset, everything shares one environment. With it, rollout-side "
+                    "actors receive the arguments without the trainer-only backend config, and the PithTrain "
+                    "NCCL weight sync uses SGLang's PyNcclCommunicator, whose bootstrap does not depend on the "
+                    "torch version on either side (the engines need sglang-pynccl-weight-update.patch)."
+                ),
+            )
 
             parser.add_argument(
                 "--rollout-num-gpus",

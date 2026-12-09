@@ -10,7 +10,7 @@ from ray.util.scheduling_strategies import PlacementGroupSchedulingStrategy
 from slime.utils.cleanup import Cleanup
 
 from .actor_group import RayTrainGroup
-from .utils import add_default_ray_env_vars
+from .utils import add_default_ray_env_vars, rollout_side_args
 
 logger = logging.getLogger(__name__)
 
@@ -339,10 +339,12 @@ def _attach_rollout_manager(startup):
             namespace=RECOVERY_NAMESPACE,
             lifetime="detached",
             get_if_exists=True,
-        ).remote(args, restore_plan)
+        ).remote(rollout_side_args(args), restore_plan)
         # get_if_exists may return an old actor without running its constructor.
         # Attachment checks ownership and applies the new training configuration.
-        deployment = ray.get(serving.attach_training.remote(args, ray.get_runtime_context().get_job_id()))
+        deployment = ray.get(
+            serving.attach_training.remote(rollout_side_args(args), ray.get_runtime_context().get_job_id())
+        )
         placements, restore_plan = deployment.placements, deployment.restore_plan
         startup.placements = placements
         for key, value in deployment.routers.items():
@@ -351,7 +353,7 @@ def _attach_rollout_manager(startup):
     if args.rollout_data_transport == "nixl":
         options["enable_tensor_transport"] = True
     manager = startup.manager = RolloutManager.options(**options).remote(
-        args,
+        rollout_side_args(args),
         placements["rollout"],
         restore_plan=restore_plan,
         serving=serving,
@@ -361,7 +363,7 @@ def _attach_rollout_manager(startup):
     if serving is not None:
         # Serving attachment fences the previous driver and resets its NCCL
         # connections. Manager attachment restores the data/checkpoint boundary.
-        resume = ray.get(manager.attach_training.remote(args, deployment))
+        resume = ray.get(manager.attach_training.remote(rollout_side_args(args), deployment))
         restore_plan, reused = resume.restore_plan, resume.reused
         args = startup.args = resume.apply(args)
         logger.info("%s serving session %s", "Reusing" if reused else "Created", name)
