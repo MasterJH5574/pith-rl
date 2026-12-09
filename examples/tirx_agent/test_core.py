@@ -2537,5 +2537,156 @@ class KernelProbeMessageTests(unittest.TestCase):
         self.assertEqual(text, KERNEL_PROBE_FAILED.format(stage='source_contract', error=message))
 
 
+
+class QwenCloseTests(ThinkingBudgetTests):
+    """thinking_budget_close 'qwen', cut_turn_close 'template', compaction_reasoning 'empty' and
+    reasoning_effort (all off by default)."""
+    # Inherits ThinkingBudgetTests' tests, so the bare close keeps passing beside these.
+
+    async def test_the_qwen_phrase_closes_thinking_untrained_and_the_turn_continues(self):
+        from .core import QWEN_THINK_STOP, THINK_CLOSE, THINK_CLOSES
+        self.assertEqual(THINK_CLOSES['bare'], THINK_CLOSE)
+        self.assertEqual(QWEN_THINK_STOP, '\n\nConsidering the limited time by the user, I have to give the '
+                                          'solution based on the thinking directly now.\n</think>\n\n')
+        call = tool_call('run_command', command='write')
+
+        def chunks(n, text, remaining):
+            if n == 0:
+                return 'r' * remaining, 'length'
+            return (call, 'stop') if n == 1 else (tool_call('submit'), 'stop')
+        result = await self.episode(chunks, think_close=QWEN_THINK_STOP)
+        close = self.tokenizer.encode(QWEN_THINK_STOP)
+        self.assertTrue(self.requests[1][0].endswith('r' * 300 + QWEN_THINK_STOP))
+        self.assertEqual(self.requests[1][1], 1000 - 300)  # the inserted phrase does not count
+        event = result.metadata['tirx_events'][0]
+        self.assertEqual(event['thinking_closed_by_controller'], len(close))
+        self.assertEqual(event['action'], {'name': 'run_command', 'arguments': {'command': 'write'}})
+        response, mask, logps = self.response(result), result.loss_mask, result.rollout_log_probs
+        self.assertEqual(response[300:300 + len(close)], close)
+        self.assertEqual(mask[:300], [1] * 300)
+        self.assertEqual(mask[300:300 + len(close)], [0] * len(close))
+        self.assertEqual(logps[300:300 + len(close)], [0.0] * len(close))
+        n = len(self.tokenizer.encode(call))
+        self.assertEqual(mask[300 + len(close):300 + len(close) + n], [1] * n)
+
+    def closer(self, result, turn=0):
+        """The untrained tokens between turn `turn`'s last sampled token and its observation."""
+        text = self.tokenizer.decode(result.tokens)
+        observation = text.index('\n<|im_start|>user\n<tool_response>')
+        return text[:observation]
+
+    async def test_a_cut_turn_with_open_thinking_is_closed_as_the_template_closes_it(self):
+        from .core import THINK_CLOSE
+        def chunks(n, text, remaining):
+            return ('r' * remaining, 'length') if n == 0 else (tool_call('submit'), 'stop')
+        for close, expected in (('bare', '<|im_end|>'), ('template', THINK_CLOSE + '<|im_end|>')):
+            with self.subTest(close=close):
+                self.generated = []
+                result = await self.episode(chunks, thinking_budget=None, cut_turn_close=close)
+                event = result.metadata['tirx_events'][0]
+                self.assertTrue(event['turn_cut'])
+                self.assertEqual(event.get('cut_close'), 'think' if close == 'template' else None)
+                self.assertTrue(self.closer(result).endswith('r' * 1000 + expected))
+                response, mask = self.response(result), result.loss_mask
+                closer = self.tokenizer.encode(expected)
+                self.assertEqual(response[1000:1000 + len(closer)], closer)
+                self.assertEqual(mask[:1000], [1] * 1000)
+                self.assertEqual(mask[1000:1000 + len(closer)], [0] * len(closer))
+                # The explanation is in the tool_response only.
+                self.assertIn('1000-token generation limit', self.tokenizer.decode(result.tokens))
+
+    async def test_a_cut_after_the_thinking_closed_keeps_the_bare_turn_end(self):
+        from .core import QWEN_THINK_STOP
+        partial = 'r' * 100 + '</think>\n\n<tool_call>{"name": "run_command", "arguments": {"command": "'
+
+        def chunks(n, text, remaining):
+            if n == 0:
+                return (partial + 'c' * remaining)[:remaining], 'length'
+            return tool_call('submit'), 'stop'
+        result = await self.episode(chunks, thinking_budget=None, cut_turn_close='template')
+        event = result.metadata['tirx_events'][0]
+        self.assertTrue(event['turn_cut'])
+        self.assertNotIn('cut_close', event)
+        self.assertTrue(self.closer(result).endswith('c<|im_end|>'))
+        # Also after the controller's own close: the budget phrase, then a cut action.
+        self.generated, self.requests = [], []
+        result = await self.episode(lambda n, text, r: ('r' * r, 'length') if n < 3 else (tool_call('submit'), 'stop'),
+                                    think_close=QWEN_THINK_STOP, cut_turn_close='template')
+        self.assertNotIn('cut_close', result.metadata['tirx_events'][0])
+        self.assertEqual(self.closer(result).count('</think>'), 1)
+        self.assertTrue(self.closer(result).endswith('r<|im_end|>'))
+
+    async def test_an_unknown_cut_turn_close_is_refused(self):
+        with self.assertRaisesRegex(ValueError, 'cut_turn_close'):
+            await self.episode(lambda n, text, r: (tool_call('submit'), 'stop'), cut_turn_close='tag')
+
+    def test_compaction_can_leave_the_templates_empty_thinking(self):
+        from .compaction import REASONING_DROPPED_NOTE
+        tokenizer = QwenTokenizer()
+        call = tool_call('run_command', command='c' * 300)
+        observation = tokenizer.encode(qwen_observation({'output': 'o' * 500}))
+        # A turn as the context holds it (its '<think>\n' opener is in the header before it), and one
+        # whose ids start with the opener.
+        for opener in ('', '<think>\n'):
+            assistant = tokenizer.encode(opener + 'r' * 6000 + '\n</think>\n\n' + call)
+            with self.subTest(opener=opener):
+                marked = tokenizer.decode(bound_exchange(assistant + observation, len(assistant), 4096, tokenizer))
+                self.assertIn(REASONING_DROPPED, marked)  # the default is unchanged
+                empty = tokenizer.decode(bound_exchange(assistant + observation, len(assistant), 4096, tokenizer,
+                                                        reasoning='empty'))
+                self.assertEqual(empty, opener + '\n</think>\n\n' + call + qwen_observation({'output': 'o' * 500}))
+                self.assertNotIn('[', empty.split('<tool_call>')[0])
+                self.assertEqual(('<think>\n' if not opener else '') + empty[:len(opener) + 11],
+                                 '<think>\n\n</think>\n\n')
+        # The resume message says so once, outside the assistant turn, only when it happened.
+        checkpoint = Checkpoint(tail_bound=True, reasoning='empty')
+        checkpoint.tail, checkpoint.tail_generated = [assistant + observation], [len(assistant)]
+        checkpoint.kept_tail(tokenizer)
+        self.assertTrue(checkpoint.reasoning_dropped)
+        message = checkpoint.resume_message('note', [{'role': 'user', 'content': 'task'}], dropped=True)
+        self.assertEqual(message.count(REASONING_DROPPED_NOTE), 1)
+        checkpoint.tail, checkpoint.tail_generated = [assistant[:100] + observation], [100]
+        checkpoint.kept_tail(tokenizer)
+        self.assertFalse(checkpoint.reasoning_dropped)
+        self.assertNotIn(REASONING_DROPPED_NOTE, Checkpoint(tail_bound=True).resume_message('note', [{'role': 'user', 'content': 'task'}]))
+        with self.assertRaisesRegex(ValueError, 'compaction_reasoning'):
+            Checkpoint(reasoning='none')
+
+    async def test_reasoning_effort_reaches_every_rendered_system_block(self):
+        calls = []
+        base = QwenTokenizer
+
+        class Recording(base):
+            def apply_chat_template(self, messages, **kwargs):
+                calls.append(([m['role'] for m in messages], kwargs))
+                return super().apply_chat_template(messages, **kwargs)
+        self.tokenizer = Recording()
+        checkpoint = Checkpoint(.5, tail_tokens=0, max_compactions=1, tail_bound=True, retry=True,
+                                reasoning='empty', turn_tokens=1000)
+
+        def chunks(n, text, remaining):
+            if text.startswith('<|im_start|>system\nWrite a factual'):
+                return '1. Next action\n- evaluate kernel.py after the write', 'stop'
+            if n < 6:
+                return 'r' * 400 + '</think>' + tool_call('run_command', command='write ' + 'x' * 2000), 'stop'
+            return tool_call('submit'), 'stop'
+        for effort in (None, 'medium'):
+            with self.subTest(effort=effort):
+                calls.clear()
+                self.generated, self.requests = [], []
+                checkpoint = Checkpoint(.5, tail_tokens=0, max_compactions=1, tail_bound=True, retry=True,
+                                        reasoning='empty', turn_tokens=1000)
+                options = {} if effort is None else {'reasoning_effort': effort}
+                result = await self.episode(chunks, thinking_budget=None, compaction=checkpoint, max_turns=8,
+                                            max_context=8000, **options)
+                self.assertTrue(result.metadata['tirx_compactions'][0]['landed'])
+                systems = [kwargs for roles, kwargs in calls if 'system' in roles]
+                self.assertGreater(len(systems), 3)  # the episode, the summary request, the resumed context
+                for kwargs in systems:
+                    self.assertEqual(kwargs.get('reasoning_effort'), effort)
+                    if effort is None:
+                        self.assertNotIn('reasoning_effort', kwargs)
+
+
 if __name__ == "__main__":
     unittest.main()
