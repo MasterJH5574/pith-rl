@@ -170,6 +170,16 @@ def optimization_follows(metadata):
     return False
 
 
+def continuation_frame(options):
+    """The frame of a continuation observation: format_observations for several results, else
+    format_observation."""
+    def frame(observation):
+        if isinstance(observation, list):
+            return options['format_observations'](observation)
+        return options['format_observation'](observation)
+    return frame
+
+
 def continuation_observation(result, turns, context_left, length, generated_left=None):
     """The observation that continues the episode after its first passing evaluate: exactly what
     that evaluate returns (its tool_result) with the usual episode_progress, so the model sees one
@@ -179,7 +189,13 @@ def continuation_observation(result, turns, context_left, length, generated_left
     progress = {'turns_remaining': turns, 'context_tokens_remaining': context_left}
     if generated_left is not None:
         progress['generated_tokens_remaining'] = generated_left
-    observation = {'episode_progress': progress, 'tool_result': result}
+    if isinstance(result, list):
+        # A first-correct turn of several calls (parallel_tool_calls): one response per call, the
+        # progress on the first, as core.run_episode frames such a turn.
+        observation = [{'episode_progress': progress, 'tool_result': result[0]},
+                       *({'tool_result': item} for item in result[1:])]
+    else:
+        observation = {'episode_progress': progress, 'tool_result': result}
     for _ in range(3):
         left = max(0, context_left - length(observation))
         if left == progress['context_tokens_remaining']:
@@ -498,12 +514,15 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 turns_left = config['episode_turns'] - len(sample.metadata['tirx_events'])
                 generated_left = (config['episode_generated_tokens']
                                   - sample.metadata['tirx_token_costs']['generated_tokens'])
-                initial = continuation_observation(tool_result(best['report'], best['id'], best, messages=messages),
+                passed = tool_result(best['report'], best['id'], best, messages=messages)
+                # A first-correct turn of several calls continues with a response for each call.
+                results = sample.metadata.get('tirx_first_correct_results')
+                frame = continuation_frame(phase_options)
+                initial = continuation_observation(results or passed,
                     turns_left, context - len(sample.tokens),
-                    lambda observation: len(tokenizer.encode(phase_options['format_observation'](observation),
-                                                             add_special_tokens=False)),
+                    lambda observation: len(tokenizer.encode(frame(observation), add_special_tokens=False)),
                     generated_left=generated_left if limits == 'v11' else None)
-                observation_ids = tokenizer.encode(phase_options['format_observation'](initial), add_special_tokens=False)
+                observation_ids = tokenizer.encode(frame(initial), add_special_tokens=False)
                 if len(observation_ids) > 4096:
                     raise ValueError('Continuation observation exceeds the fixed observation cap')
                 if turns_left <= 0 or generated_left <= 0:
