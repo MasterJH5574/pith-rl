@@ -310,11 +310,49 @@ def _budget(large_compile):
     return 875 if large_compile else 120
 
 
+# The phase lines task_worker.measure writes to stderr (task_worker.PHASE): this file imports
+# nothing of ours, so the prefix is spelled out; test_registry_sandbox.py requires them to match.
+PHASE = 'tirx-measure-phase'
+# Signals of a crash, not of a limit: SIGKILL and SIGXCPU are the sandbox's CPU-time and memory
+# limits (the client's KILLED_EXIT_CODES), never attributed to a phase.
+CRASH_SIGNALS = {4: 'SIGILL', 5: 'SIGTRAP', 6: 'SIGABRT', 7: 'SIGBUS', 8: 'SIGFPE', 11: 'SIGSEGV', 31: 'SIGSYS'}
+
+
+def _phases(stderr):
+    """(stderr without the phase lines, the last phase as (name, detail) or None)."""
+    kept, last = [], None
+    for line in stderr.splitlines(keepends=True):
+        text = line.rstrip('\n')
+        if text.startswith(PHASE + ' '):
+            name, _, detail = text[len(PHASE) + 1:].partition(' ')
+            last = (name, detail)
+        else:
+            kept.append(line)
+    return ''.join(kept), last
+
+
+def crash_signal(exit_code):
+    """The name of the crash signal a sandbox exit status reports (128 + N, or -N), or None."""
+    if isinstance(exit_code, int) and (exit_code < 0 or exit_code > 128):
+        return CRASH_SIGNALS.get(-exit_code if exit_code < 0 else exit_code - 128)
+    return None
+
+
 def _measure_envelope(files, digests, result, device_uuid, marks):
-    return {'isolation':ISOLATION, 'trusted_paths':result['trusted_paths'], 'source_hashes':_source_hashes(files),
-            'artifact_sha256':digests, 'worker_step':'measure', 'exit_code':result['exit_code'],
-            'stdout':result['stdout'], 'stderr':result['stderr'], 'worker_cpu_seconds':result['worker_cpu_seconds'],
-            'wall_seconds':result['wall_seconds'], 'device_uuid':device_uuid, 'marks':marks}
+    # The phase lines leave stderr as it was without them. A crash signal while the candidate's code
+    # ran (a candidate_* phase last) is the candidate's: failure_kind runtime_crash. A crash anywhere
+    # else, or with no phase line, stays what it was (the client's infrastructure error).
+    stderr, last = _phases(result['stderr'])
+    envelope = {'isolation':ISOLATION, 'trusted_paths':result['trusted_paths'], 'source_hashes':_source_hashes(files),
+                'artifact_sha256':digests, 'worker_step':'measure', 'exit_code':result['exit_code'],
+                'stdout':result['stdout'], 'stderr':stderr, 'worker_cpu_seconds':result['worker_cpu_seconds'],
+                'wall_seconds':result['wall_seconds'], 'device_uuid':device_uuid, 'marks':marks}
+    signal = crash_signal(result['exit_code'])
+    if last is not None:
+        envelope['phase'] = ' '.join(part for part in last if part)
+    if signal and last is not None and last[0].startswith('candidate_'):
+        envelope.update(failure_kind='runtime_crash', signal=signal)
+    return envelope
 
 
 def measure_isolated(files, entry, manifest):

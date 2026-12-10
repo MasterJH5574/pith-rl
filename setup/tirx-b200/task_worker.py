@@ -158,6 +158,19 @@ def prepare(oracle_name):
     return {'prepared': True}
 
 
+# Phase lines (stderr) around the candidate's code in the measure step: a crash by signal (a host-side
+# write through a GPU pointer, say) then names the code that ran. remote_executor._measure_envelope
+# reads and removes them, so the report and stderr are what they were without them.
+PHASE = 'tirx-measure-phase'
+
+
+def phase(name, detail=''):
+    """Mark the start of a phase of the measure step: candidate_* while the candidate's code runs,
+    trusted_* while ours does."""
+    sys.stderr.write(f'{PHASE} {name} {detail}'.rstrip() + '\n')
+    sys.stderr.flush()
+
+
 def measure(oracle_name):
     """GPU sandbox: load the prepared library, test every case and time it against Torch."""
     import tvm_ffi
@@ -177,18 +190,25 @@ def measure(oracle_name):
     if json.loads(json.dumps(target.export(), default=str)) != prepared['target']:
         raise RuntimeError('Compile target differs between the prepare and measure sandboxes')
     dev = tvm.cuda(0)
+    phase('candidate_load')
     executable = Executable(tvm_ffi.load_module(str(PREPARED / 'candidate.so')))
+    phase('trusted_setup')
     arrays = [tvm.runtime.empty(shape, dtype, dev) for _, shape, dtype, _ in oracle.BUFFERS]
     args = [a._create_view((math.prod(spec[1]),)) if rank == 1 and len(spec[1]) != 1 else a
             for a, rank, spec in zip(arrays, prepared['candidate_parameter_ranks'], oracle.BUFFERS, strict=True)]
     seed = secrets.randbits(32)
 
+    runs = [0]
+
     def run(state):
         try:
             for array, name in zip(arrays, parameter_names(oracle), strict=True):
                 array.copyfrom(state[name])
+            runs[0] += 1
+            phase('candidate_run', f'case {runs[0]}')
             executable(*args)
             dev.sync()
+            phase('trusted_check', f'case {runs[0]}')
             return {name: array.numpy() for array, name in zip(arrays, parameter_names(oracle), strict=True)}
         except Exception as exc:
             raise KernelExecutionError(str(exc)) from exc
@@ -201,7 +221,9 @@ def measure(oracle_name):
     if failure is not None:
         return {**report, 'numerically_correct': False, 'failure_kind': 'correctness', 'case': failure['case'],
                 'error': str(failure), 'correctness_cases': reports, 'input_seed': seed}
+    phase('candidate_timing')
     measured = samples_ms(executable, args, number=50)
+    phase('trusted_timing')
     timing = samples_ms(oracle.torch_reference, tensors, number=50)
     return {**report, 'numerically_correct': True, 'correct': True, 'eligible': True, 'failure_kind': None,
             'correctness_cases': reports, 'input_seed': seed, 'tolerance': oracle.TOLERANCE,

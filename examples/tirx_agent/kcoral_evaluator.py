@@ -117,6 +117,22 @@ def execution_kind(error):
     return None if re.search(r'cuda', text, re.IGNORECASE) else 'gpu_evaluator_error'
 
 
+# What the model reads for a runtime_crash (core.tool_result shows the report's error).
+CRASH_WHERE = {'candidate_load': 'while loading the compiled kernel', 'candidate_run': 'while running',
+               'candidate_timing': 'while it was being timed'}
+
+
+def runtime_crash_message(signal, phase):
+    """The error of a runtime_crash report: the signal and where in the evaluation the kernel's code
+    was running, from the phase line (e.g. 'candidate_run case 1')."""
+    name, _, detail = str(phase or '').partition(' ')
+    where = CRASH_WHERE.get(name, 'while running')
+    if name == 'candidate_run' and detail:
+        where += f' test {detail}'
+    return (f'The kernel crashed the evaluation process with {signal or "a signal"} {where}, before it '
+            'returned. No result was produced.')
+
+
 def same_error(first, second):
     """Whether two error texts are the same error, ignoring addresses and other numbers."""
     def normal(text):
@@ -547,13 +563,25 @@ class KcoralEvaluator:
             # kernel causes is its failure, a GPU or driver failure leaves it ungraded
             # (execution_kind); any other worker failure remains an infrastructure error.
             kind = execution_kind(envelope['stderr'])
-            if kind not in ('gpu_execution_error', 'gpu_environment_error'):
+            if kind not in ('gpu_execution_error', 'gpu_environment_error') and envelope.get('failure_kind') == 'runtime_crash':
+                # The measure crashed by a signal while the candidate's code ran (its last phase line,
+                # remote_executor._measure_envelope), e.g. host code writing through a GPU pointer:
+                # a failed candidate, not an outage.
+                report = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                          'failure_kind': 'runtime_crash', 'stage': 'gpu_execution',
+                          'sha256': expected_hashes['kernel.py'], 'task_id': self.task_id,
+                          'reference_sha256': self.hashes[self.reference_name],
+                          'exit_code': envelope['exit_code'], 'signal': envelope.get('signal'),
+                          'phase': envelope.get('phase'),
+                          'error': runtime_crash_message(envelope.get('signal'), envelope.get('phase'))}
+            elif kind not in ('gpu_execution_error', 'gpu_environment_error'):
                 raise EvaluationInfrastructureError(f"Isolated worker exit {envelope['exit_code']}: {envelope['stderr'][-4000:]}")
-            report = {'correct': False, 'eligible': False, 'numerically_correct': None,
-                      'failure_kind': 'gpu_runtime_error' if kind == 'gpu_execution_error' else kind,
-                      'stage': 'gpu_execution', 'sha256': expected_hashes['kernel.py'], 'task_id': self.task_id,
-                      'reference_sha256': self.hashes[self.reference_name],
-                      'error': envelope['stderr'][-4000:], 'exit_code': envelope['exit_code']}
+            else:
+                report = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                          'failure_kind': 'gpu_runtime_error' if kind == 'gpu_execution_error' else kind,
+                          'stage': 'gpu_execution', 'sha256': expected_hashes['kernel.py'], 'task_id': self.task_id,
+                          'reference_sha256': self.hashes[self.reference_name],
+                          'error': envelope['stderr'][-4000:], 'exit_code': envelope['exit_code']}
         else:
             report=json.loads(envelope['stdout'])
         report = self._check_identity(report, source)
