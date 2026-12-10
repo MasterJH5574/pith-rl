@@ -15,8 +15,14 @@ import tirx_kernels.gemm.fp16_bf16_gemm as public
 
 wiki = Path('/opt/tirx-docs/tirx-wiki')
 reference = Path(inspect.getfile(public))
+# /opt/zoo_reference.py is the judge's pinned GEMM reference: tirx-kernels 0.1.3's fp16_bf16_gemm.py,
+# whose hash the calibrations name. The image's tirx-kernels is main at release.json's commit, whose
+# fp16_bf16_gemm.py has since gained SM120/SM110 paths; the judge's reference stays 0.1.3's.
+ZOO_SHA256 = '09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14'  # tirx-kernels 0.1.3
+if hashlib.sha256(Path('/opt/zoo_reference.py').read_bytes()).hexdigest() != ZOO_SHA256:
+    raise RuntimeError('/opt/zoo_reference.py is not the pinned GEMM reference')
 if reference.read_bytes() != Path('/opt/zoo_reference.py').read_bytes():
-    raise RuntimeError('Installed public GEMM source differs from the pinned reference')
+    print('installed public GEMM source differs from the pinned 0.1.3 reference (tirx-kernels main)', flush=True)
 repository = wiki / 'references/repos/tirx-kernels'
 if repository.exists():
     shutil.rmtree(repository)
