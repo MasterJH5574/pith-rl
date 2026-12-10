@@ -23,7 +23,9 @@ originality is required. There is no starter or designated example.
 
 The TIRx-lite README
 (`/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/tirx_lite/README.md`)
-is the API reference for `txl`. The debug skill
+is the API reference for `txl`; import it in `run_command` Python as kernel source
+does (`import tirx_kernels.tirx_lite as txl`). `txl.ptx` instructions are built on
+attribute access and have no Python source for `inspect` to show. The debug skill
 (`/opt/tirx-docs/tirx-debug-kernel/SKILL.md`) describes the check tools:
 synccheck, racecheck, NumSim and dump. The PTX ISA manual documents every PTX
 instruction, including the conversions between number formats. Installed
@@ -117,6 +119,11 @@ one your task prompt states, against an independent float64 CPU reference.
 
 `python /opt/harness_check.py probe /workspace/kernel.py` runs dump/compilation,
 synccheck, racecheck, then one NumSim case, stopping at the first failure.
+It prints one JSON object, also saved as `/workspace/probe-report.json`: `status`,
+`stage` and `failure_kind` at the top level, and each step's own result under
+`report.steps` (`dump`, `synccheck`, `racecheck`, `numsim`); the steps after the
+first failure are absent. A single check prints its result with `report` when it
+ran, or with `error` when it stopped.
 Use a small standalone candidate to isolate an API or layout question. A passing
 probe is CPU evidence only; `evaluate` remains the full task GPU test.
 
