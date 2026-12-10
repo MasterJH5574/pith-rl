@@ -660,6 +660,43 @@ def parse_actions(text, edit_tool=False):
     return calls
 
 
+def fit_observations(observations, tokenizer, frame, cap, framed_ids=None):
+    """(token IDs, which responses were shown whole) of several tool responses framed by `frame`
+    within `cap` tokens: as a turn of several calls shows them, and as the continuation after a
+    several-call first-correct turn shows them (generate.py). Each response longer than a shared
+    length shows an excerpt of that length, the longest that fits; shorter ones, and any whose excerpt
+    form would not be shorter than itself, stay whole. When not even empty excerpts fit (a small
+    window under compaction_tail_bound), every response is a bare notice; when even that does not
+    fit, the whole frame, which the caller cuts at the window. Never an error."""
+    if framed_ids is None:
+        framed_ids = tokenizer.encode(frame(observations), add_special_tokens=False)
+    if len(framed_ids) <= cap:
+        return framed_ids, [True] * len(observations)
+    contents = [tokenizer.encode(json.dumps(item), add_special_tokens=False) for item in observations]
+    notice = TOKEN_CUT.format(total=sum(map(len, contents)), limit=cap)
+
+    def shorten(item, content, length):
+        if len(content) <= length:
+            return item
+        cut = {"warning": notice, "excerpt": tokenizer.decode(content[:length])}
+        return cut if len(tokenizer.encode(json.dumps(cut), add_special_tokens=False)) < len(content) else item
+    lo, hi, found, whole = 0, max(map(len, contents)), None, None
+    while lo <= hi:
+        middle = (lo + hi) // 2
+        shown = [shorten(item, content, middle) for item, content in zip(observations, contents)]
+        candidate_ids = tokenizer.encode(frame(shown), add_special_tokens=False)
+        if len(candidate_ids) <= cap:
+            found, lo = candidate_ids, middle + 1
+            whole = [a is b for a, b in zip(shown, observations)]
+        else:
+            hi = middle - 1
+    if found is None:
+        bare = tokenizer.encode(frame([{"warning": "Observation truncated."}] * len(observations)),
+                                add_special_tokens=False)
+        found, whole = (bare, [False] * len(observations)) if len(bare) <= cap else (framed_ids, None)
+    return found, whole
+
+
 def compute_reward(report):
     """Return versioned terminal credit, or the legacy score for unversioned reports."""
     if "performance_score" in report:
@@ -836,11 +873,15 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         several = isinstance(continuation_observation, list)
         if several and format_observation and not format_observations:
             raise ValueError('A continuation of several tool results needs format_observations')
-        # A first-correct turn of several calls continues with one response for each of its calls.
-        suffix = (format_observations(continuation_observation) if several and format_observations else
-                  format_observation(continuation_observation) if format_observation and not several else
-                  '\n[tool observation]\n' + json.dumps(continuation_observation) + '\n[next assistant JSON action]\n')
-        observation_ids = tokenizer.encode(suffix, add_special_tokens=False)
+        if several and format_observations:
+            # A first-correct turn of several calls continues with one response for each of its
+            # calls, within the observation cap as that turn would have shown them.
+            observation_ids, _ = fit_observations(continuation_observation, tokenizer, format_observations,
+                                                  max_observation_tokens)
+        else:
+            suffix = (format_observation(continuation_observation) if format_observation and not several else
+                      '\n[tool observation]\n' + json.dumps(continuation_observation) + '\n[next assistant JSON action]\n')
+            observation_ids = tokenizer.encode(suffix, add_special_tokens=False)
         if len(observation_ids) > max_observation_tokens or len(sample.tokens) + len(observation_ids) >= max_context:
             raise ValueError('Continuation feedback exceeds observation/context budget')
         sample.metadata.setdefault('tirx_continuations', []).append({
@@ -1245,35 +1286,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             if len(observation_ids) <= max_observation_tokens:
                 return closer + observation_ids, True
             if several and format_observations:
-                # Each tool response longer than a shared length shows an excerpt of that length,
-                # the longest that fits; shorter ones, and any whose excerpt form would not be
-                # shorter than itself, stay whole.
-                contents = [tokenizer.encode(json.dumps(item), add_special_tokens=False) for item in observation]
-                notice = TOKEN_CUT.format(total=sum(map(len, contents)), limit=max_observation_tokens)
-
-                def shorten(item, content, length):
-                    if len(content) <= length:
-                        return item
-                    cut = {"warning": notice, "excerpt": tokenizer.decode(content[:length])}
-                    return cut if len(tokenizer.encode(json.dumps(cut), add_special_tokens=False)) < len(content) else item
-                lo, hi, found = 0, max(map(len, contents)), None
-                while lo <= hi:
-                    middle = (lo + hi) // 2
-                    shown = [shorten(item, content, middle) for item, content in zip(observation, contents)]
-                    candidate_ids = tokenizer.encode(format_observations(shown), add_special_tokens=False)
-                    if len(candidate_ids) <= max_observation_tokens:
-                        found, lo = candidate_ids, middle + 1
-                        # The responses shown whole (compaction may read the turn's evaluate from them).
-                        encode.whole = [a is b for a, b in zip(shown, observation)]
-                    else:
-                        hi = middle - 1
-                if found is None:
-                    # Not even empty excerpts fit (a small window under compaction_tail_bound): a bare
-                    # notice for every response; if even that does not fit, the whole frame, which the
-                    # caller cuts at the window, ending the episode at the context limit. Never an error.
-                    bare = tokenizer.encode(format_observations([{"warning": "Observation truncated."}] * len(observation)),
-                                            add_special_tokens=False)
-                    found = bare if len(bare) <= max_observation_tokens else observation_ids
+                found, encode.whole = fit_observations(observation, tokenizer, format_observations,
+                                                       max_observation_tokens, observation_ids)
                 return closer + found, False
             if format_observation and not several:
                 # Truncate content before wrapping it, preserving chat boundaries.

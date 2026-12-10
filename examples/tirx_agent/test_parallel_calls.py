@@ -407,20 +407,75 @@ class FirstCorrectTests(unittest.IsolatedAsyncioTestCase):
     assert_exact = core_tests.CompactionTests.assert_exact
     command = core_tests.CompactionTests.command
 
-    async def acquisition(self, checkpoint):
+    async def acquisition(self, checkpoint, turn=None, output=None):
+        """A first-correct turn (default [run_command, evaluate, run_command]); output, if given, is
+        what every command prints."""
         sample = Sample()
-        turn = calls(json_call('run_command', command='write'), json_call('evaluate'),
-                     json_call('run_command', command='never'))
-        await self.run_phase(sample, [turn], [], checkpoint, max_turns=10, stop_on_correct=True,
-                             parallel_tool_calls=4, format_observations=qwen_observations)
+        turn = turn or calls(json_call('run_command', command='write'), json_call('evaluate'),
+                             json_call('run_command', command='never'))
+
+        async def printing(env, command):
+            env.commands.append(command)
+            env.source = '# mock kernel'
+            return {'exit_code': 0, 'output': output}
+        with mock.patch.object(core_tests.Environment, 'run', printing) if output else mock.patch.dict({}):
+            await self.run_phase(sample, [turn], [], checkpoint, max_turns=10, stop_on_correct=True,
+                                 parallel_tool_calls=4, format_observations=qwen_observations)
         return sample
 
     def continuation(self, sample):
-        from .generate import continuation_frame, continuation_observation
+        """The continuation generate builds (within run_phase's 1024-token observation cap), and its text."""
+        from .generate import continuation_ids, continuation_observation
         results = sample.metadata['tirx_first_correct_results']
-        frame = continuation_frame({'format_observation': qwen_observation, 'format_observations': qwen_observations})
-        observation = continuation_observation(results, 1, 1000, lambda o: len(frame(o)))
-        return observation, frame(observation)
+        ids = continuation_ids({'format_observation': qwen_observation, 'format_observations': qwen_observations,
+                                'max_observation_tokens': 1024}, self.tokenizer)
+        observation = continuation_observation(results, 1, 1000, lambda o: len(ids(o)))
+        return observation, self.tokenizer.decode(ids(observation))
+
+    async def test_a_long_first_output_is_excerpted_in_the_continuation_as_in_a_turn(self):
+        # [run_command printing 4.5k characters, evaluate]: the continuation fits the cap as a normal
+        # turn of these results would, with and without compaction, instead of raising.
+        for checkpoint in (None, core_tests.Checkpoint(.5, tail_tokens=0)):
+            with self.subTest(compaction=checkpoint is not None):
+                self.setUp()
+                sample = await self.acquisition(
+                    checkpoint, calls(json_call('run_command', command='write'), json_call('evaluate')), 'z' * 4500)
+                self.assertEqual(sample.metadata['tirx_termination'], 'first_correct')
+                observation, text = self.continuation(sample)
+                self.assertLessEqual(len(self.tokenizer.encode(text)), 1024)
+                self.assertIn('Observation truncated', text)
+                self.assertIn('"status": "passed"', text)  # the short evaluate response stays whole
+                before = len(sample.tokens)
+                actions = [calls(json_call('submit'))] if checkpoint is None else [self.command(9)]
+                summaries = [] if checkpoint is None else [('Optimization checkpoint.', 'stop')]
+                result = await self.run_phase(sample, actions, summaries, checkpoint, max_turns=1,
+                                              continuation_observation=observation, parallel_tool_calls=4,
+                                              format_observations=qwen_observations)
+                if checkpoint is None:
+                    self.assertEqual(self.tokenizer.decode(result.tokens[before:before + len(text)]), text)
+                else:
+                    self.assertEqual(checkpoint.verified['candidate'], 1)
+                self.assert_exact(result)
+
+    async def test_an_evaluate_first_turn_continues_with_the_later_calls_not_run(self):
+        async def artifact(env):
+            return '# kernel written before the episode'  # so the first call can evaluate it
+        with mock.patch.object(core_tests.Environment, 'artifact', artifact):
+            sample = await self.acquisition(None, calls(json_call('evaluate'), json_call('run_command', command='a'),
+                                                        json_call('run_command', command='b')))
+        results = sample.metadata['tirx_first_correct_results']
+        self.assertEqual(results[0]['status'], 'passed')
+        self.assertEqual([r['error'] for r in results[1:]], [NOT_RUN_AFTER.format(name='evaluate')] * 2)
+        observation, text = self.continuation(sample)
+        self.assertEqual(observation[0]['tool_result']['status'], 'passed')
+        self.assertIn('episode_progress', observation[0])
+        self.assertEqual(text.count('<tool_response>'), 3)
+        before = len(sample.tokens)
+        result = await self.run_phase(sample, [calls(json_call('submit'))], [], None, max_turns=1,
+                                      continuation_observation=observation, parallel_tool_calls=4,
+                                      format_observations=qwen_observations)
+        self.assertEqual(self.tokenizer.decode(result.tokens[before:before + len(text)]), text)
+        self.assert_exact(result)
 
     async def test_without_compaction_every_call_gets_its_response(self):
         sample = await self.acquisition(None)
