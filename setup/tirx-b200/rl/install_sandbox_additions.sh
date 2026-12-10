@@ -23,10 +23,11 @@ Suites: noble noble-updates noble-backports noble-security
 Components: main universe restricted multiverse
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 EOF
+# Downloads retry (snapshot.ubuntu.com answered 503 intermittently on 2026-12-10).
 apt_options=(-o Dir::Etc::SourceList=/dev/null -o "Dir::Etc::SourceParts=$scratch/sources"
   -o "Dir::State::Lists=$scratch/lists" -o "Dir::Cache::Archives=$scratch/archives"
   -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=)
-apt-get "${apt_options[@]}" update
+apt-get -o Acquire::Retries=30 "${apt_options[@]}" update
 /opt/venv/bin/python - "$spec" "$scratch/lists" <<'PY'
 import json, sys
 from pathlib import Path
@@ -39,7 +40,7 @@ print('snapshot release dates match the image apt lists')
 PY
 dpkg-query -W -f '${Package}:${Architecture}\t${Version}\t${db:Status-Abbrev}\n' | sort > "$scratch/before.txt"
 mapfile -t packages < <(field "'\n'.join(d['apt']['packages'])")
-apt-get "${apt_options[@]}" install -y --no-install-recommends --no-upgrade "${packages[@]}"
+apt-get -o Acquire::Retries=30 "${apt_options[@]}" install -y --no-install-recommends --no-upgrade "${packages[@]}"
 dpkg-query -W -f '${Package}:${Architecture}\t${Version}\t${db:Status-Abbrev}\n' | sort > "$scratch/after.txt"
 added=$(comm -13 "$scratch/before.txt" "$scratch/after.txt")
 if [[ -n $(comm -23 "$scratch/before.txt" "$scratch/after.txt") ]]; then
