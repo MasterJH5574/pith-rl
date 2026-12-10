@@ -52,7 +52,7 @@ def observations_formatter(tokenizer, thinking):
     """The frame of several tool results after one assistant turn of several tool calls, cut from the
     chat template as observation_formatter cuts one: a function of a list of observations. Qwen
     renders consecutive tool messages as one user turn of <tool_response> blocks; the frame is
-    checked against the template's own rendering of two and three results."""
+    checked against the template's own rendering of two to eight results."""
     marker = 'OBSERVATION_SENTINEL_564957_{}'
 
     def tail(count):
@@ -73,7 +73,7 @@ def observations_formatter(tokenizer, thinking):
         raise ValueError('Unsupported native tool response template')
     prefix, rest = two.split(first)
     separator, suffix = rest.split(second)
-    for count in (2, 3):
+    for count in range(2, 9):  # every count parallel_tool_calls allows
         if prefix + separator.join(marker.format(index) for index in range(count)) + suffix != tail(count):
             raise ValueError(f'The template renders {count} tool results differently')
     single = observation_formatter(tokenizer, thinking)

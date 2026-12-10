@@ -65,7 +65,7 @@ class TemplateFrameTests(unittest.TestCase):
         tokenizer = JinjaTokenizer()
         frame = explore.observations_formatter(tokenizer, True)
         single = explore.observation_formatter(tokenizer, True)
-        for count in (2, 3):
+        for count in range(2, 9):
             with self.subTest(count=count):
                 results = [{'tool_result': {'exit_code': index, 'output': f'line {index}\n'}} for index in range(count)]
                 calls = [{'type': 'function', 'function': {'name': 'run_command', 'arguments': {'command': f'echo {i}'}}}
