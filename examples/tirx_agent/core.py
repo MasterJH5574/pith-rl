@@ -1069,9 +1069,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     # bare exit code with partial or empty output reads like a crash.
                     observation = {**observation, "note": TIMEOUT_NOTE_V11.format(limit=limit)
                                    if v11 and limit else TIMEOUT_NOTE}
-                elif v11 and cpu_limit_kill(observation.get('exit_code'), False, used.get('cpu_seconds'), limit):
+                elif cpu_limit_kill(observation.get('exit_code'), False, used.get('cpu_seconds'), limit):
                     # Each process may use `limit` seconds of CPU time (RLIMIT_CPU), counted over all its
-                    # threads, so a multithreaded checker meets it before the wall-clock limit.
+                    # threads, so a multithreaded checker meets it before the wall-clock limit. Every
+                    # episode_messages version says so (v10 left such a kill bare until 2026-12-09).
                     observation = {**observation, "note": CPU_LIMIT_NOTE.format(limit=limit)}
                 elif isinstance(used.get('oom_kills'), int) and used['oom_kills'] > 0 and used.get('memory_limit_bytes'):
                     # The step's OOM killer ended a process of this command (the worker's cgroup count),
