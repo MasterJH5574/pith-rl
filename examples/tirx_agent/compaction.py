@@ -514,11 +514,19 @@ def clean_cut(note, marker=TRUNCATED):
     return (kept + '\n' if kept else '') + marker
 
 
+def _calls(events):
+    """Each tool call of these events in order: an event's own, then the further calls of its turn
+    (core.run_episode parallel_tool_calls), each an event-like record with its action and result."""
+    for event in events:
+        yield event
+        yield from event.get('parallel_calls', [])
+
+
 def tool_history(events):
     """The text of what ran in the episode, as the model saw it: commands, edit text, the output of
     commands that are not reads, kernel_probe lines, evaluate results and tool errors."""
     parts = []
-    for event in events:
+    for event in _calls(events):
         action, body = event.get('action') or {}, _body(event)
         arguments = action.get('arguments') or {}
         if action.get('name') == 'run_command':
@@ -683,7 +691,8 @@ def _body(event):
     observation = event.get('observation')
     if not isinstance(observation, dict):
         return {}
-    if 'episode_progress' in observation:
+    if 'episode_progress' in observation or set(observation) == {'tool_result'}:
+        # A further call of a turn (parallel_tool_calls) has its result without the progress.
         observation = observation.get('tool_result')
     return observation if isinstance(observation, dict) else {}
 
@@ -748,7 +757,7 @@ def _reads(events):
     """(documents, source files) that the episode's successful commands named, with counts, in
     order of first use; /workspace paths excluded."""
     documents, sources = {}, {}
-    for event in events:
+    for event in _calls(events):
         action = event.get('action') or {}
         if action.get('name') != 'run_command' or _body(event).get('exit_code') != 0:
             continue

@@ -137,6 +137,26 @@ def mark_interrupted(sample, error):
     sample.status = sample.Status.ABORTED
 
 
+ONE_CALL = 'Tools (one call per turn; you may reason before calling)'
+SEVERAL_CALLS = ('Tools (up to {count} calls per turn, run in order; calls after evaluate or submit do not run; '
+                 'you may reason before calling)')
+
+
+def parallel_tool_calls(config):
+    """The parallel_tool_calls of an RL config: a count from 2 to 8, or None (one call per turn)."""
+    count = config.get('parallel_tool_calls')
+    if count is not None and (not isinstance(count, int) or isinstance(count, bool) or not 2 <= count <= 8):
+        raise ValueError('parallel_tool_calls must be an integer from 2 to 8')
+    return count
+
+
+def parallel_instructions(instructions, count):
+    """The instructions with the tool line stating how many calls a turn may make."""
+    if instructions.count(ONE_CALL) != 1:
+        raise ValueError('The instructions lack the one-call tool line that parallel_tool_calls restates')
+    return instructions.replace(ONE_CALL, SEVERAL_CALLS.format(count=count))
+
+
 def optimization_follows(metadata):
     """Whether the optimization phase continues from this acquisition. Only a first-correct kernel
     whose final recheck passed is a verified checkpoint. When the recheck fails (a flaky winner), the
@@ -172,7 +192,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     from slime.rollout.sglang_rollout import GenerateState
     from slime.utils.http_utils import post
     from .checked_evaluator import CheckedEvaluator
-    from .explore_b200 import assistant_turn_end, observation_formatter
+    from .explore_b200 import assistant_turn_end, observation_formatter, observations_formatter
     from .inference import TOOLS
     from . import edit_tool as edit
     from .kcoral_evaluator import BUSY_RETRIES, EvaluationInfrastructureError, judge_retry, judge_wait_seconds
@@ -242,6 +262,12 @@ async def generate(args, sample, sampling_params, evaluation=False):
     if limits == 'v11':
         instructions = budget_instructions(instructions, config['episode_turns'], context,
                                            config['episode_generated_tokens'])
+    # "parallel_tool_calls": N runs up to N native tool calls of one turn in order, each with its own
+    # tool response as the chat template renders several (core.run_episode); evaluate and submit end
+    # the turn's calls. Absent, a turn with several calls is rejected as before.
+    parallel = parallel_tool_calls(config)
+    if parallel:
+        instructions = parallel_instructions(instructions, parallel)
     image = runtime['images'][get_task(task).sandbox['image']]
     execution_runtime = sandbox_runtime()
     if runtime.get('image_format') == 'enroot-squashfs' and execution_runtime['backend'] != 'enroot':
@@ -440,6 +466,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
         cut_turn_note=switches['cut_turn_note'], warning_forecast=switches['warning_forecast'],
         thinking_budget=thinking_budget, think_close=THINK_CLOSES[think_close], cut_turn_close=cut_turn_close,
         reasoning_effort=reasoning_effort)
+    if parallel:
+        phase_options.update(parallel_tool_calls=parallel,
+                             format_observations=observations_formatter(tokenizer, True))
     if stub is not None:
         phase_options['seeded_kernel'] = stub
     try:

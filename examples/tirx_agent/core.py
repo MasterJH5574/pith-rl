@@ -618,6 +618,47 @@ def parse_action(text, edit_tool=False):
     raise ValueError("Expected run_command(command: str), evaluate(), or submit().")
 
 
+# parallel_tool_calls: a turn may make several native calls (Qwen renders each as its own
+# <tool_call> block, and their results as consecutive <tool_response> blocks of one user turn).
+NOT_RUN_LIMIT = 'Not run: a turn runs at most {limit} tool calls.'
+NOT_RUN_AFTER = 'Not run: calls after {name} in the same turn do not run.'
+NOT_RUN_INVALID = 'Not run: an earlier call in this turn was invalid.'
+TOOL_CALL_BLOCK = re.compile(r'<tool_call>.*?</tool_call>', re.DOTALL)
+
+
+def tool_call_blocks(text):
+    """The native <tool_call> blocks of a turn's text after its thinking, in order; an unclosed or
+    stray tag is a block of its own, which fails to parse."""
+    if '</think>' in text:
+        text = text.rsplit('</think>', 1)[1]
+    blocks = []
+    for match in TOOL_CALL_BLOCK.finditer(text):
+        blocks.append((match.start(), match.group(0)))
+    closed = sum(block.count('<tool_call>') for _, block in blocks)
+    if text.count('<tool_call>') != closed or text.count('</tool_call>') != len(blocks):
+        blocks.append((len(text), None))
+    return [block for _, block in sorted(blocks, key=lambda item: item[0])]
+
+
+def parse_actions(text, edit_tool=False):
+    """The calls of one model turn that makes several native tool calls: [(name, arguments) or the
+    ValueError of a call that does not parse], one per <tool_call> block in order. A turn with at
+    most one block is parse_action's."""
+    blocks = tool_call_blocks(text)
+    if len(blocks) <= 1:
+        return None
+    calls = []
+    for block in blocks:
+        if block is None:
+            calls.append(ValueError('Malformed native tool call: a <tool_call> tag is not closed.'))
+            continue
+        try:
+            calls.append(parse_action(block, edit_tool))
+        except (ValueError, TypeError) as error:
+            calls.append(ValueError(str(error)))
+    return calls
+
+
 def compute_reward(report):
     """Return versioned terminal credit, or the legacy score for unversioned reports."""
     if "performance_score" in report:
@@ -650,7 +691,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       edit_tool=False, drop_cut_turns=False, cut_turn_keep_tokens=256, cut_turn_keep='head',
                       evaluate_messages='v9', episode_messages='v10', kernel_probe=False,
                       cut_turn_note=False, warning_forecast=False, thinking_budget=None,
-                      think_close=THINK_CLOSE, seeded_kernel=None, cut_turn_close='bare'):
+                      think_close=THINK_CLOSE, seeded_kernel=None, cut_turn_close='bare',
+                      parallel_tool_calls=None, format_observations=None):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -1048,39 +1090,24 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 and '</think>' not in tokenizer.decode(sample.tokens[turn_start:], skip_special_tokens=False)):
             closer_text = THINK_CLOSE + turn_closer
             event['cut_close'] = 'think'
-        try:
-            if cut:
-                event['turn_cut'] = True
-                message = (CUT_TURN_NOTE if cut_turn_note else
-                           CUT_TURN_TAIL if drop_cut_turns and cut_turn_keep == 'tail' else CUT_TURN)
-                raise ValueError(message.format(cap=max_turn_tokens))
-            name, parameters = (action_parser(text) if action_parser else parse_action(text, edit_tool))
-        except (ValueError, TypeError) as exc:
-            hint = ("Use exactly one supplied native function: run_command(command), evaluate(), or submit(). Do not return a code listing or multiple calls."
-                    if tools else "Return exactly one JSON action.")
-            if tools and edit_tool:
-                hint = ("Use exactly one supplied native function: run_command(command), edit_file(path, old_string, "
-                        "new_string), evaluate(), or submit(). Do not return a code listing or multiple calls.")
-            if cut:
-                hint = 'Keep reasoning short: decide the next single step and call one tool.'
-
-            observation = {"error": str(exc), "hint": hint}
-        else:
-            event['action'] = {'name': name, 'arguments': parameters}
+        async def run_call(name, parameters, call_event):
+            """Run one tool call; (its observation, or None, and the (reason, status) that ends the
+            episode, or None)."""
+            call_event['action'] = {'name': name, 'arguments': parameters}
             sample.metadata["tirx_trace"].append({"name": name, "arguments": parameters})
             if name == 'finish':
-                return await finalize('model_finished_without_submit', sample.Status.COMPLETED)
+                return None, ('model_finished_without_submit', sample.Status.COMPLETED)
             if name == "submit":
-                return await finalize("submitted", sample.Status.COMPLETED)
+                return None, ("submitted", sample.Status.COMPLETED)
             if name == "evaluate":
                 observation = await evaluate_candidate()
                 if stop_on_correct and best is not None:
-                    event["observation"] = observation
-                    return await finalize("first_correct", sample.Status.COMPLETED)
+                    call_event["observation"] = observation
+                    return observation, ("first_correct", sample.Status.COMPLETED)
             elif name == 'edit_file':
                 from .edit_tool import edit_file
                 observation = await edit_file(environment, parameters)
-                observation = await probe_if_changed(event, observation)
+                observation = await probe_if_changed(call_event, observation)
             elif "\0" in parameters["command"]:
                 # A NUL byte can't be passed in a process argument, so the command never reaches
                 # bash. That's the model's error, not the sandbox's: report it like a failed command.
@@ -1093,7 +1120,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 used = getattr(environment, 'last_run', None)
                 used = used if isinstance(used, dict) else {}
                 if used:
-                    event['command_cpu'] = used
+                    call_event['command_cpu'] = used
                 limit = used.get('time_limit_seconds')
                 if observation.get("timed_out"):
                     # The sandbox killed the command at its time limit; say so in words, since a
@@ -1121,19 +1148,107 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                                    'output': shown + ('' if not shown or shown.endswith('\n') else '\n') + cut_note}
                 if max_output_lines is not None and isinstance(observation.get('output'), str):
                     observation = {**observation, 'output': limit_lines(observation['output'], max_output_lines)}
-                observation = await probe_if_changed(event, observation)
+                observation = await probe_if_changed(call_event, observation)
+            return observation, None
+
+        def call_error(exc):
+            hint = ("Use exactly one supplied native function: run_command(command), evaluate(), or submit(). Do not return a code listing or multiple calls."
+                    if tools else "Return exactly one JSON action.")
+            if tools and edit_tool:
+                hint = ("Use exactly one supplied native function: run_command(command), edit_file(path, old_string, "
+                        "new_string), evaluate(), or submit(). Do not return a code listing or multiple calls.")
+            if parallel_tool_calls:
+                hint = hint.replace('Use exactly one supplied native function', 'Use the supplied native functions'
+                                    ).replace(' or multiple calls', '')
+            if cut:
+                hint = 'Keep reasoning short: decide the next single step and call one tool.'
+            return {"error": str(exc), "hint": hint}
+
+        try:
+            if cut:
+                event['turn_cut'] = True
+                message = (CUT_TURN_NOTE if cut_turn_note else
+                           CUT_TURN_TAIL if drop_cut_turns and cut_turn_keep == 'tail' else CUT_TURN)
+                raise ValueError(message.format(cap=max_turn_tokens))
+            calls = (parse_actions(text, edit_tool) if parallel_tool_calls and not action_parser else None)
+            if calls is None:
+                calls = [action_parser(text) if action_parser else parse_action(text, edit_tool)]
+        except (ValueError, TypeError) as exc:
+            observation = call_error(exc)
+        else:
+            # One call, as before; with parallel_tool_calls, up to that many in order, each with its
+            # own result. evaluate and submit end the turn's calls; so does a call that does not parse.
+            results, ending, stop = [], None, None
+            for index, call in enumerate(calls):
+                if stop is not None:
+                    results.append({'error': stop})
+                    continue
+                if index >= (parallel_tool_calls or 1):
+                    results.append({'error': NOT_RUN_LIMIT.format(limit=parallel_tool_calls)})
+                    continue
+                if isinstance(call, Exception):
+                    results.append(call_error(call))
+                    stop = NOT_RUN_INVALID
+                    continue
+                call_event = event if index == 0 else {}
+                if index:
+                    event.setdefault('parallel_calls', []).append(call_event)
+                result, ending = await run_call(*call, call_event)
+                results.append(result)
+                if ending is not None or call[0] in ('evaluate', 'submit'):
+                    stop = NOT_RUN_AFTER.format(name=call[0])
+                    if ending is not None:
+                        break
+            if len(calls) > 1:
+                event['tool_calls'] = len(calls)
+                for call_event, result in zip(event.get('parallel_calls', []), results[1:]):
+                    call_event['observation'] = result
+                # The workspace kernel after the turn's last call that looked (kernel_digest on resume).
+                digest = next((e['artifact_sha256'] for e in reversed([event, *event.get('parallel_calls', [])])
+                               if 'artifact_sha256' in e), None)
+                if digest is not None:
+                    event['artifact_sha256'] = digest
+            if ending is not None:
+                if ending[0] == 'first_correct':
+                    event.setdefault('observation', results[0])
+                return await finalize(*ending)
+            observation = results[0] if len(calls) == 1 else results
 
         def encode(observation, max_observation_tokens=max_observation_tokens):
-            """The observation's token IDs, capped at max_observation_tokens."""
+            """The observation's token IDs, capped at max_observation_tokens. A list is the results of
+            a turn's several tool calls, one tool response each (format_observations)."""
+            several = isinstance(observation, list)
+            if several and format_observation and not format_observations:
+                raise ValueError('Several tool results need format_observations')
             # Deliberately simple continuation protocol, NOT native chat/tool formatting.
-            suffix = (format_observation(observation) if format_observation else
+            suffix = (format_observations(observation) if several and format_observations else
+                      format_observation(observation) if format_observation and not several else
                       "\n[tool observation]\n" + json.dumps(observation) + "\n[next assistant JSON action]\n")
             observation_ids = tokenizer.encode(suffix, add_special_tokens=False)
             closer = tokenizer.encode(closer_text, add_special_tokens=False) if cut and turn_closer else []
             # The subprocess byte cap limits transport; this cap limits model context.
             if len(observation_ids) <= max_observation_tokens:
                 return closer + observation_ids, True
-            if format_observation:
+            if several and format_observations:
+                # Each tool response longer than a shared length shows an excerpt of that length,
+                # the longest that fits; shorter ones stay whole.
+                contents = [tokenizer.encode(json.dumps(item), add_special_tokens=False) for item in observation]
+                notice = TOKEN_CUT.format(total=sum(map(len, contents)), limit=max_observation_tokens)
+                lo, hi, found = 0, max(map(len, contents)), None
+                while lo <= hi:
+                    middle = (lo + hi) // 2
+                    shown = [item if len(content) <= middle else
+                             {"warning": notice, "excerpt": tokenizer.decode(content[:middle])}
+                             for item, content in zip(observation, contents)]
+                    candidate_ids = tokenizer.encode(format_observations(shown), add_special_tokens=False)
+                    if len(candidate_ids) <= max_observation_tokens:
+                        found, lo = candidate_ids, middle + 1
+                    else:
+                        hi = middle - 1
+                if found is None:
+                    raise ValueError("Observation cap too small for this tokenizer.")
+                return closer + found, False
+            if format_observation and not several:
                 # Truncate content before wrapping it, preserving chat boundaries.
                 content = tokenizer.encode(json.dumps(observation), add_special_tokens=False)
                 notice = TOKEN_CUT.format(total=len(content), limit=max_observation_tokens)
@@ -1187,7 +1302,12 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             windows = compaction is not None and compaction.report_windows
             if windows:
                 progress['compactions_remaining'] = compaction.max_compactions - compaction.attempts
-            observation = {'episode_progress': progress, 'tool_result': observation}
+            if isinstance(observation, list):
+                # The progress rides on the first of several tool responses.
+                observation = [{'episode_progress': progress, 'tool_result': observation[0]},
+                               *({'tool_result': item} for item in observation[1:])]
+            else:
+                observation = {'episode_progress': progress, 'tool_result': observation}
             # Report the context left after this observation is appended: the budget that
             # actually ends the episode. The count depends on its own digits, so settle it.
             for _ in range(3):
@@ -1227,9 +1347,19 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     progress['generated_tokens_remaining'] = generated_remaining
                 else:
                     progress.pop('generated_tokens_remaining', None)
-        event["observation"] = observation
+        if isinstance(observation, list):
+            # The event keeps the first response; each further call's event, its own.
+            event["observation"] = observation[0]
+            for call_event, item in zip(event.get('parallel_calls', []), observation[1:]):
+                call_event['observation'] = item
+        else:
+            event["observation"] = observation
         observation_ids, complete = settled or encode(observation)
         delivered = observation if complete else None
+        if isinstance(delivered, list):
+            # Compaction reads one result: the turn's evaluate if it ran one, else the first.
+            names = [e.get('action', {}).get('name') for e in (event, *event.get('parallel_calls', []))]
+            delivered = delivered[names.index('evaluate')] if 'evaluate' in names else delivered[0]
         if not complete:
             event['observation_truncated'] = True  # The model saw an excerpt (reattach reads count on it).
         remaining = max(0, max_context - len(sample.tokens))
