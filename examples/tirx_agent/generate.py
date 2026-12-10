@@ -170,14 +170,18 @@ def optimization_follows(metadata):
     return False
 
 
-def continuation_frame(options):
-    """The frame of a continuation observation: format_observations for several results, else
-    format_observation."""
-    def frame(observation):
+def continuation_ids(options, tokenizer):
+    """The token IDs of a continuation observation: format_observation of one result; of several,
+    format_observations within the observation cap, as core.run_episode shows a turn of several calls
+    (core.fit_observations)."""
+    from .core import fit_observations
+
+    def ids(observation):
         if isinstance(observation, list):
-            return options['format_observations'](observation)
-        return options['format_observation'](observation)
-    return frame
+            return fit_observations(observation, tokenizer, options['format_observations'],
+                                    options['max_observation_tokens'])[0]
+        return tokenizer.encode(options['format_observation'](observation), add_special_tokens=False)
+    return ids
 
 
 def continuation_observation(result, turns, context_left, length, generated_left=None):
@@ -517,12 +521,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 passed = tool_result(best['report'], best['id'], best, messages=messages)
                 # A first-correct turn of several calls continues with a response for each call.
                 results = sample.metadata.get('tirx_first_correct_results')
-                frame = continuation_frame(phase_options)
+                ids = continuation_ids(phase_options, tokenizer)
                 initial = continuation_observation(results or passed,
-                    turns_left, context - len(sample.tokens),
-                    lambda observation: len(tokenizer.encode(frame(observation), add_special_tokens=False)),
+                    turns_left, context - len(sample.tokens), lambda observation: len(ids(observation)),
                     generated_left=generated_left if limits == 'v11' else None)
-                observation_ids = tokenizer.encode(frame(initial), add_special_tokens=False)
+                observation_ids = ids(initial)
                 if len(observation_ids) > 4096:
                     raise ValueError('Continuation observation exceeds the fixed observation cap')
                 if turns_left <= 0 or generated_left <= 0:
