@@ -7,9 +7,8 @@
   "prompt": "silu-and-mul.txt",
   "sandbox": {"image": "gemm", "tirx_task": "silu_and_mul", "docs": "SILU_AND_MUL.md",
     "mask": [
-      "/opt/tirx-docs/tirx-wiki/references/repos/flashinfer/include/flashinfer/activation.cuh",
-      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/activation",
-      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/activation"
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/activation/act_and_mul.py",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/activation/act_and_mul.py"
     ]},
   "cpu_gate": {
     "seconds": 600,

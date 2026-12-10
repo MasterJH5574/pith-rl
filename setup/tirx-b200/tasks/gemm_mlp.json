@@ -7,8 +7,8 @@
   "prompt": "gemm-mlp.txt",
   "sandbox": {"image": "gemm", "tirx_task": "gemm_mlp", "docs": "GEMM_MLP.md",
     "mask": [
-      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/gemm",
-      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/gemm",
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/gemm/fp16_bf16_gemm.py",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/gemm/fp16_bf16_gemm.py",
       "/opt/zoo_reference.py"
     ]},
   "cpu_gate": {

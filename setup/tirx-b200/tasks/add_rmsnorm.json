@@ -7,11 +7,12 @@
   "prompt": "add-rmsnorm.txt",
   "sandbox": {"image": "gemm", "tirx_task": "add_rmsnorm", "docs": "ADD_RMSNORM.md",
     "mask": [
-      "/opt/tirx-docs/tirx-wiki/references/repos/flashinfer/include/flashinfer/norm.cuh",
-      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/norm",
-      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/norm",
-      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/norm",
-      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/norm"
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/norm/add_rmsnorm_fp4quant.py",
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/norm/fused_add_rmsnorm.py",
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/norm/fused_add_rmsnorm_quant.py",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/norm/add_rmsnorm_fp4quant.py",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/norm/fused_add_rmsnorm.py",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/norm/fused_add_rmsnorm_quant.py"
     ]},
   "cpu_gate": {
     "seconds": 600,

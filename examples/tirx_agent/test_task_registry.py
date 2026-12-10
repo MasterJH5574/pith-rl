@@ -260,8 +260,10 @@ class RegistryRefusalTests(unittest.TestCase):
         # Every copy of the GEMM kernel a GEMM task could copy, in the package and the knowledge base.
         for task in ('gemm', 'gemm_mlp'):
             self.assertIn('/opt/zoo_reference.py', masks[task])
-            self.assertIn('/opt/venv/lib/python3.12/site-packages/tirx_kernels/gemm', masks[task])
-            self.assertIn('/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/gemm', masks[task])
+            # File level since v12g: the GEMM kernel itself, not its directory.
+            self.assertIn('/opt/venv/lib/python3.12/site-packages/tirx_kernels/gemm/fp16_bf16_gemm.py', masks[task])
+            self.assertIn('/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/gemm/fp16_bf16_gemm.py',
+                          masks[task])
         check = task_registry._check_mask
         check('t', ['/opt/a/b', '/opt/a/c'], 'T.md', [])
         lite = '/opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite'
