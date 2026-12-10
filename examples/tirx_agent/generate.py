@@ -444,6 +444,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # "evaluate_messages": "v10" names the operation a CPU checker could not analyze and its line in
     # evaluate results (core.tool_result); absent or "v9" keeps the v9 wording.
     messages = evaluate_messages(config)
+    # "evaluate_next_step": true adds a generic next_step to every evaluate result (core.NEXT_STEPS, by
+    # status and stage); off by default.
+    evaluate_next_step = config.get('evaluate_next_step', False)
+    if not isinstance(evaluate_next_step, bool):
+        raise ValueError('evaluate_next_step must be true or false')
     # "kernel_probe": true appends the source_contract and trace stages of harness_check probe to the
     # observation of a tool call that changed /workspace/kernel.py (core.KERNEL_PROBE_COMMAND); off
     # by default.
@@ -478,6 +483,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     phase_options = dict(max_context=context, max_observation_tokens=4096,
         format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,
         evaluate_messages=messages, episode_messages=limits, kernel_probe=kernel_probe,
+        evaluate_next_step=evaluate_next_step,
         enable_thinking=True, include_progress=True, evaluate_final_candidate=True,
         instruction_text=instructions, compaction=checkpoint,
         low_context_tokens=config['low_context_tokens'],
@@ -518,7 +524,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 turns_left = config['episode_turns'] - len(sample.metadata['tirx_events'])
                 generated_left = (config['episode_generated_tokens']
                                   - sample.metadata['tirx_token_costs']['generated_tokens'])
-                passed = tool_result(best['report'], best['id'], best, messages=messages)
+                passed = tool_result(best['report'], best['id'], best, messages=messages,
+                                     next_steps=phase_options['evaluate_next_step'])
                 # A first-correct turn of several calls continues with a response for each call.
                 results = sample.metadata.get('tirx_first_correct_results')
                 ids = continuation_ids(phase_options, tokenizer)

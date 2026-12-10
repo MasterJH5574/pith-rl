@@ -640,6 +640,22 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         result = await run_episode(None, sample, tokenizer, infer, env, evaluate, **kwargs)
         return result, env, generated, requests
 
+    def test_evaluate_next_step_is_generic_and_off_by_default(self):
+        from .core import NEXT_STEP_NOT_GRADED, NEXT_STEP_PASSED, NEXT_STEPS
+        passed = {'correct': True, 'eligible': True, 'latency_ms': 1., 'baseline_ms': 2.}
+        failed = {'correct': False, 'failure_kind': 'correctness', 'evaluated_by': 'gpu',
+                  'correctness_cases': [{'case': 'random', 'ok': False}]}
+        ungraded = {'correct': False, 'eligible': False, 'failure_kind': 'gpu_timeout', 'evaluated_by': 'gpu'}
+        for report in (passed, failed, ungraded):
+            self.assertNotIn('next_step', tool_result(report, 1, None, messages='v10'))
+        self.assertEqual(tool_result(passed, 1, None, messages='v10', next_steps=True)['next_step'], NEXT_STEP_PASSED)
+        shown = tool_result(failed, 1, None, messages='v10', next_steps=True)
+        self.assertEqual(shown['next_step'], NEXT_STEPS['numerics'])
+        self.assertEqual({k: v for k, v in shown.items() if k != 'next_step'}, tool_result(failed, 1, None, messages='v10'))
+        self.assertEqual(tool_result(ungraded, 1, None, messages='v10', next_steps=True)['next_step'], NEXT_STEP_NOT_GRADED)
+        for text in (NEXT_STEP_PASSED, NEXT_STEP_NOT_GRADED, *NEXT_STEPS.values()):
+            self.assertNotRegex(text.lower(), r'rmsnorm|silu|gemm|attention|quant|gdn|kda')
+
     def test_format_rejects_say_what_to_do(self):
         # v12c: 862 turns without a tool call read "Expecting value: line 1 column 1 (char 0)", and
         # invented tools (read_file 126, write_file, read) an unsupported call.

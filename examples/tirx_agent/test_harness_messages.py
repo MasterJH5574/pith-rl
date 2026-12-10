@@ -303,6 +303,28 @@ class MessageTests(unittest.TestCase):
         result, _ = self.run_check(GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nNW = ROWS // 32\n'))
         self.assertNotIn('next_step', result)
 
+    def test_the_printed_result_says_what_to_do_next_and_the_gate_result_does_not(self):
+        # fdfd59c5 dropped next_step; the model's own check prints it again (generic, by failure_kind).
+        # check() and diagnostic(), which the CPU gate uses, carry none, so its verdicts are unchanged.
+        with self.tool() as tool:
+            for kind, expected in (('source_contract', tool.NEXT_STEPS['source_contract']),
+                                   ('numerical_mismatch', tool.NEXT_STEPS['numerical_mismatch']),
+                                   (None, tool.PASSED_STEP)):
+                result = tool.with_next_steps({'tool': 'numsim', 'failure_kind': kind, 'status': 's'})
+                self.assertEqual(result['next_step'], expected)
+            probe = tool.with_next_steps({'tool': 'probe', 'failure_kind': 'checker_findings', 'report': {'steps': {
+                'dump': {'tool': 'dump', 'failure_kind': None},
+                'synccheck': {'tool': 'synccheck', 'failure_kind': 'checker_findings'}}}})
+            self.assertEqual(probe['next_step'], tool.NEXT_STEPS['checker_findings'])
+            self.assertEqual(probe['report']['steps']['dump']['next_step'], tool.PASSED_STEP)
+            # Kept when the printed result falls back to its small form.
+            big = {'tool': 'synccheck', 'status': 'failed', 'stage': 'synccheck', 'failure_kind': 'checker_findings',
+                   'source_sha256': 'x', 'next_step': tool.NEXT_STEPS['checker_findings'],
+                   'report': {'verdict': 'error', 'findings': [{'message': 'm' * 5000}] * 200}}
+            self.assertEqual(tool.bound_result(big, 2000)['next_step'], tool.NEXT_STEPS['checker_findings'])
+            for text in (*tool.NEXT_STEPS.values(), tool.PASSED_STEP):
+                self.assertNotRegex(text.lower(), r'rmsnorm|silu|gemm|attention|quant|gdn|kda')
+
     def test_printed_unsupported_results_state_that_they_are_not_a_kernel_defect(self):
         with self.tool() as tool:
             summary = {'tool': 'synccheck', 'status': 'unsupported', 'failure_kind': 'checker_unsupported',
