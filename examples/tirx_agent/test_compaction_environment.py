@@ -42,6 +42,32 @@ class EnvironmentFactsTests(unittest.TestCase):
         self.assertEqual(paths, ['/workspace/scratch', '/workspace/scratch/probe.py', '/workspace/notes.txt'])
         self.assertEqual(missing, ['tirx_kernels.tirx_lite.add', 'tirx_lite (module)', 'fma2 (on a _InstructionProxy object)'])
 
+    def test_only_failed_commands_error_lines_count(self):
+        quoted = "AttributeError: module 'docs' has no attribute 'quoted'"
+        events = [event('cat /opt/tirx-docs/FAQ.md', quoted, exit_code=1),        # a read: not scanned
+                  event('python x.py', quoted + '\nbut it ran', exit_code=0),     # succeeded: not scanned
+                  event('python y.py', 'printed: ' + quoted, exit_code=1),         # not an error line
+                  {'action': {'name': 'edit_file', 'arguments': {'path': '/workspace/failed.py'}},
+                   'observation': {'tool_result': {'exit_code': 1, 'output': 'old_string not found'}}}]
+        self.assertEqual(environment_lines(events), ([], []))
+
+    def test_a_later_success_clears_a_missing_name(self):
+        later = EVENTS + [event('python -c "import tirx_lite; print(1)"'),
+                          event("python -c 'import tirx_kernels.tirx_lite as txl; txl.add(1)'")]
+        self.assertEqual(environment_lines(later)[1], ['fma2 (on a _InstructionProxy object)'])
+
+    def test_huge_or_adversarial_text_stays_bounded(self):
+        long_name = 'a' * 5000
+        events = [event('python z.py', f"AttributeError: module '{long_name}' has no attribute 'b'\n" * 3
+                        + "AttributeError: module 'm' has no attribute 'ok'\n" + 'x' * 200000, exit_code=1),
+                  event('touch /workspace/' + 'p' * 400, exit_code=0)]
+        paths, missing = environment_lines(events)
+        self.assertEqual((paths, missing), ([], ['m.ok']))
+        many = [event(f'python {i}.py', f"AttributeError: module 'm' has no attribute 'n{i}'", exit_code=1)
+                for i in range(50)]
+        self.assertEqual(len(environment_lines(many)[1]), 12)
+        self.assertTrue(all(len(entry) <= 120 for entry in environment_lines(many)[1]))
+
     def test_the_record_adds_them_only_when_on(self):
         options = dict(turns_used=5, turns_total=10, generated_left=100, generated_total=200, compactions_used=0,
                        compactions_total=2, tokenizer=Tokenizer(), limit=10000)
