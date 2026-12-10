@@ -42,6 +42,30 @@ def save(path, value):
     temporary.replace(path)
 
 
+# Compaction limits an RL config may set, each Checkpoint's default when absent (compaction.py):
+# "trigger_fraction" (the share of the context from which an exchange compacts, 0.8),
+# "summary_tokens" (the summary generation cap, 2048), "tail_tokens" (the earlier exchanges the
+# resumed context keeps verbatim, 1536) and "last_exchange_tokens" (the bound of the verbatim last
+# exchange under compaction_tail_bound, 4096). A longer context may want larger ones.
+COMPACTION_LIMITS = ('trigger_fraction', 'summary_tokens', 'tail_tokens', 'last_exchange_tokens')
+
+
+def compaction_limits(config):
+    """The Checkpoint keyword arguments for the compaction limits the config sets; empty when it sets
+    none, so a config without them builds the Checkpoint it built before."""
+    limits = {key: config[key] for key in COMPACTION_LIMITS if key in config}
+    for key, value in limits.items():
+        lowest = 0 if key == 'tail_tokens' else 1
+        if key == 'trigger_fraction':
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < 1:
+                raise ValueError('trigger_fraction must be a number between 0 and 1')
+        elif isinstance(value, bool) or not isinstance(value, int) or value < lowest:
+            raise ValueError(f'{key} must be an integer of at least {lowest}')
+    if limits and not config['compaction']:
+        raise ValueError(f'{", ".join(limits)} requires compaction')
+    return limits
+
+
 def validate_sampling(params):
     if (params.get('temperature', 1) != 1 or params.get('top_p', 1) != 1
             or params.get('top_k', -1) not in (-1, 0)
@@ -425,7 +449,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
     if compaction_reasoning != 'marker' and not config['compaction']:
         raise ValueError('compaction_reasoning requires compaction')
     summary_prompt = prompt_version(config)
-    checkpoint = (Checkpoint(prompt=summary_prompt, edit_tool=edit_tool,
+    # "trigger_fraction", "summary_tokens", "tail_tokens", "last_exchange_tokens": compaction_limits.
+    limit_options = compaction_limits(config)
+    checkpoint = (Checkpoint(**limit_options, prompt=summary_prompt, edit_tool=edit_tool,
                              max_compactions=config.get('max_compactions', 2),
                              report_windows=config.get('report_windows', False),
                              turn_tokens=config['turn_generation_tokens'],
