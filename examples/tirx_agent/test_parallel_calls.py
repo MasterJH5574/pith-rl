@@ -350,6 +350,21 @@ class AccountingTests(unittest.TestCase):
         events[1]['observation_truncated'] = True
         self.assertNotIn('/workspace/plan.md', touched_files(events))
 
+    def test_milestones_count_every_call(self):
+        from types import SimpleNamespace
+        from .milestones import summarize
+        report = json.dumps({'source_sha256': 'k', 'tool': 'numsim', 'report': {'ok': True}})
+        events = [{'costs': {'turn': 1}, 'action': {'name': 'edit_file', 'arguments': {}},
+                   'observation': {'episode_progress': {}, 'tool_result': {'exit_code': 0, 'output': 'ok'}},
+                   'parallel_calls': [{'action': {'name': 'run_command', 'arguments': {
+                       'command': 'python /opt/harness_check.py numsim kernel.py'}},
+                       'observation': {'tool_result': {'exit_code': 0, 'output': report}}}]}]
+        summary = summarize(SimpleNamespace(metadata={'tirx_events': events, 'tirx_candidates': []}, reward=None,
+                                             status='completed'))
+        text = json.dumps(summary)
+        self.assertIn('model_numsim_pass', text)
+        self.assertIn('"run_command": 1', text)
+
     def test_the_config_names_a_small_count_and_restates_the_tool_line(self):
         from .generate import BASE, ONE_CALL, parallel_instructions, parallel_tool_calls
         self.assertIsNone(parallel_tool_calls({}))

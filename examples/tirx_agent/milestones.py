@@ -10,7 +10,10 @@ def summarize(sample):
     for digest, draft in metadata.get('tirx_drafts', {}).items():
         stages.setdefault('source_written', {'sha256': digest,
             **{k: v for k, v in draft.items() if k != 'source'}, 'evidence': 'controller artifact snapshot'})
-    for event in metadata.get('tirx_events', []):
+    # Every tool call: a turn's further calls (parallel_tool_calls) count like its first.
+    calls = [call for event in metadata.get('tirx_events', [])
+             for call in (event, *({**c, 'costs': event.get('costs', {})} for c in event.get('parallel_calls', [])))]
+    for event in calls:
         action = event.get('action', {})
         name = action.get('name')
         tool_counts[name] = tool_counts.get(name, 0) + 1
