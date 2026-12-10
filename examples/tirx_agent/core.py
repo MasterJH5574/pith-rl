@@ -1091,10 +1091,13 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                         limit=memory_size(used['memory_limit_bytes']))}
                 if observation.get('truncated') and isinstance(observation.get('output'), str):
                     # The sandbox kept only the start of a long output; say how much and how to read on.
-                    printed, kept = used.get('output_bytes'), used.get('output_limit_bytes')
-                    cut = (OUTPUT_CUT.format(printed=printed, kept=kept) if printed and kept else OUTPUT_CUT_UNSIZED)
-                    text = observation['output']
-                    observation = {**observation, 'output': text + ('' if not text or text.endswith('\n') else '\n') + cut}
+                    # Names of its own: `cut`, `text` and `kept` belong to the turn.
+                    output_bytes, kept_bytes = used.get('output_bytes'), used.get('output_limit_bytes')
+                    cut_note = (OUTPUT_CUT.format(printed=output_bytes, kept=kept_bytes)
+                                if output_bytes and kept_bytes else OUTPUT_CUT_UNSIZED)
+                    shown = observation['output']
+                    observation = {**observation,
+                                   'output': shown + ('' if not shown or shown.endswith('\n') else '\n') + cut_note}
                 if max_output_lines is not None and isinstance(observation.get('output'), str):
                     observation = {**observation, 'output': limit_lines(observation['output'], max_output_lines)}
                 observation = await probe_if_changed(event, observation)

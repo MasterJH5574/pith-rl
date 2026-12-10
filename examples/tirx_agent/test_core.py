@@ -987,6 +987,41 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('printed more than the sandbox keeps',
                       result.metadata['tirx_events'][0]['observation']['output'])
 
+    async def test_a_cut_output_on_an_uncut_turn_keeps_the_template_frame(self):
+        # 699e89b5 named the byte-cap note `cut`, the turn's own flag, so the observation after a
+        # cut output got an extra turn_closer. An uncut turn's observation is exactly the frame:
+        # with the byte cap, and with the token cap.
+        frame = lambda obs: '<user>' + json.dumps(obs) + '</user><assistant>'
+
+        class CutEnvironment(Environment):
+            def __init__(self, output, truncated):
+                super().__init__()
+                self.output, self.truncated = output, truncated
+
+            async def run(self, command):
+                await super().run(command)
+                self.last_run = {'cpu_seconds': .1, 'time_limit_seconds': 220}
+                if self.truncated:
+                    self.last_run.update(output_bytes=26093, output_limit_bytes=16000)
+                return {'exit_code': 0, 'timed_out': False, 'truncated': self.truncated, 'output': self.output}
+        actions = ['{"name":"run_command","arguments":{"command":"cat README.md"}}', '{"name":"submit","arguments":{}}']
+        for output, truncated, cap in (('line\n' * 10, True, 4096), ('x' * 3000, False, 512)):
+            with self.subTest(truncated=truncated, cap=cap):
+                result, _, generated, requests = await self.episode(
+                    list(actions), environment=CutEnvironment(output, truncated), turn_closer='<END>',
+                    format_observation=frame, max_observation_tokens=cap)
+                event = result.metadata['tirx_events'][0]
+                self.assertNotIn('turn_cut', event)
+                turn = len(Tokenizer().encode(actions[0]))
+                appended = Tokenizer().decode(requests[1][len(requests[0]) + turn:])
+                self.assertNotIn('<END>', appended)
+                if truncated:
+                    self.assertEqual(appended, frame(event['observation']))
+                else:
+                    self.assertTrue(event['observation_truncated'])
+                    self.assertTrue(appended.startswith('<user>{"warning": "Observation truncated'))
+                    self.assertTrue(appended.endswith('</user><assistant>'))
+
     async def test_timeout(self):
         result = await bounded_process([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.05)
         self.assertTrue(result["timed_out"])
