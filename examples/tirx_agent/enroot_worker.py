@@ -602,7 +602,58 @@ def oom_kills():
     return None
 
 
-def execute(argv, *, timeout, limit, input_bytes=None, env=None):
+# How often execute samples the CPU time of a request's processes, and the share of the per-process
+# CPU-time limit (RLIMIT_CPU, enroot_entry.py) a process that then vanished must have reached to count
+# as killed at it (core.CPU_LIMIT_FRACTION). Between samples a process gains at most the interval
+# times its threads (the sandbox's CPUs, at most 8): 4 s, under 5% of any command limit (>= 180 s).
+CPU_SAMPLE_SECONDS = .5
+CPU_LIMIT_FRACTION = .95
+
+
+def process_table():
+    """{pid: (parent pid, CPU seconds of all its threads)} of the processes this worker can see."""
+    ticks = os.sysconf('SC_CLK_TCK')
+    table = {}
+    for entry in os.scandir('/proc'):
+        if not entry.name.isdigit():
+            continue
+        try:
+            with open(f'/proc/{entry.name}/stat', 'rb') as handle:
+                fields = handle.read().rsplit(b')', 1)[1].split()
+        except (OSError, IndexError):
+            continue  # exited while being read
+        # After the command name: state, ppid, ... utime and stime are fields 14 and 15 of stat(5).
+        table[int(entry.name)] = (int(fields[1]), (int(fields[11]) + int(fields[12])) / ticks)
+    return table
+
+
+class CpuLimitWatch:
+    """Counts the descendants of one process that vanished after using nearly the per-process
+    CPU-time limit: the kernel killed them at RLIMIT_CPU. It is the sandbox's own evidence of such a
+    kill, which a pipe or a later command hides from the exit status. A process that ends by itself
+    within the last 5% of the limit counts too; the limit is the command's wall-clock limit, so such
+    a process is rare."""
+
+    def __init__(self, root, limit):
+        self.root, self.threshold = root, CPU_LIMIT_FRACTION * limit
+        self.seen, self.kills, self.next = {}, 0, 0.
+
+    def sample(self, final=False):
+        if not final and time.monotonic() < self.next:
+            return
+        self.next = time.monotonic() + CPU_SAMPLE_SECONDS
+        table = process_table() if not final else {}
+        live, frontier = {}, {self.root}
+        while frontier:  # the root's descendants, breadth first
+            frontier = {pid for pid, (parent, _) in table.items() if parent in frontier and pid not in live}
+            live.update((pid, table[pid][1]) for pid in frontier)
+        self.kills += sum(1 for pid, cpu in self.seen.items() if pid not in live and cpu >= self.threshold)
+        self.seen = live
+
+
+def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None):
+    """Run argv with a wall-clock timeout and capped output. cpu_limit: the per-process CPU-time
+    limit of argv's processes; the result then counts the processes killed at it (CpuLimitWatch)."""
     # A regular temporary input file avoids deadlocks when source is larger
     # than a pipe buffer. It is never mounted into the candidate filesystem.
     import tempfile
@@ -616,6 +667,7 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None):
         totals = {'stdout': 0, 'stderr': 0}
         deadline = time.monotonic() + timeout
         timed_out = False
+        watch = CpuLimitWatch(proc.pid, cpu_limit) if cpu_limit else None
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(proc.stdout, selectors.EVENT_READ, 'stdout')
@@ -625,6 +677,8 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None):
                         timed_out = True
                         proc.kill()
                         break
+                    if watch:
+                        watch.sample()
                     for key, _ in selector.select(.1):
                         chunk = os.read(key.fileobj.fileno(), 8192)
                         if not chunk:
@@ -644,7 +698,14 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None):
             proc.wait()
             proc.stdout.close()
             proc.stderr.close()
+        cpu_limit_kills = None
+        if watch:
+            # Processes still running at the wall-clock limit were killed by it, not by RLIMIT_CPU.
+            if not timed_out:
+                watch.sample(final=True)
+            cpu_limit_kills = watch.kills
         return {'exit_code': proc.returncode, 'timed_out': timed_out,
+                **({} if cpu_limit_kills is None else {'cpu_limit_kills': cpu_limit_kills}),
                 'truncated': totals['stdout'] > limit or totals['stderr'] > 16000,
                 'stdout_bytes': totals['stdout'], 'stderr_bytes': totals['stderr'],
                 'stdout_limit': limit, 'stderr_limit': 16000,
@@ -914,8 +975,9 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
             # from other kills by this time (core.cpu_limit_kill).
             before = resource.getrusage(resource.RUSAGE_CHILDREN)
             killed_before = oom_kills()
+            # Every request's processes run under RLIMIT_CPU = --timeout (enroot_entry.py).
             result = execute(base + argv, timeout=args.timeout, limit=limit, env=environment,
-                             input_bytes=request.get('source', '').encode())
+                             input_bytes=request.get('source', '').encode(), cpu_limit=args.timeout)
             after = resource.getrusage(resource.RUSAGE_CHILDREN)
             killed_after = oom_kills()
             result['worker_cpu_seconds'] = {'user': round(after.ru_utime - before.ru_utime, 3),

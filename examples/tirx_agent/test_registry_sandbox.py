@@ -501,6 +501,12 @@ class TaskMountTests(unittest.TestCase):
         asyncio.run(env.run('python harness_check.py probe'))
         self.assertEqual(env.last_run, {'cpu_seconds': 11., 'time_limit_seconds': 220, 'oom_kills': 1,
                                         'memory_limit_bytes': 16 * 1024**3})
+        # A worker that counts CPU-time-limit kills: run() keeps the count.
+        replies.append({'exit_code': 0, 'timed_out': False, 'truncated': False, 'stdout': b'', 'stderr': '',
+                        'worker_cpu_seconds': {'user': 220., 'system': 1.}, 'oom_kills': 0, 'cpu_limit_kills': 1})
+        asyncio.run(env.run('python harness_check.py probe | tail'))
+        self.assertEqual(env.last_run, {'cpu_seconds': 221., 'time_limit_seconds': 220, 'oom_kills': 0,
+                                        'memory_limit_bytes': 16 * 1024**3, 'cpu_limit_kills': 1})
         # A cut output: run() keeps how much the command printed and the capture limit.
         replies.append({'exit_code': 0, 'timed_out': False, 'truncated': True, 'stdout': b'x', 'stderr': '',
                         'stdout_bytes': 26093, 'stderr_bytes': 7, 'stdout_limit': 16000,
@@ -547,6 +553,29 @@ class TaskMountTests(unittest.TestCase):
                 cpu = after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime
                 self.assertIn(result['exit_code'], {-9, 137})
                 self.assertTrue(cpu_limit_kill(result['exit_code'], result['timed_out'], cpu, limit), cpu)
+
+    def test_the_worker_counts_a_cpu_time_limit_kill_behind_a_pipe(self):
+        # v12e: harness_check killed at RLIMIT_CPU inside `...; echo exit=$?` or `... | tail` exits 0.
+        # The worker's watch of the request's processes counts the kill whatever the exit status; a
+        # short process, and the wall-clock limit's own kill, are not counted.
+        from . import enroot_worker
+        limit = 2
+        script = ('import os, resource, sys; resource.setrlimit(resource.RLIMIT_CPU, (%d, %d)); '
+                  'os.execv("/bin/bash", ["bash", "-c", sys.argv[1]])' % (limit, limit))
+        spin = f'{sys.executable} -c "while True: pass"'
+        with mock.patch.object(enroot_worker, 'CPU_SAMPLE_SECONDS', .05):
+            for command, kills in ((f'{spin} | cat; echo piped=$?', 1), (f'{spin}; echo exit=$?', 1),
+                                   (f'{sys.executable} -c "pass" | cat', 0)):
+                with self.subTest(command=command):
+                    result = enroot_worker.execute([sys.executable, '-c', script, command], timeout=60, limit=16000,
+                                                   cpu_limit=limit)
+                    self.assertEqual(result['exit_code'], 0)
+                    self.assertEqual(result['cpu_limit_kills'], kills)
+            result = enroot_worker.execute([sys.executable, '-c', script, 'sleep 30 | cat'], timeout=1, limit=16000,
+                                           cpu_limit=limit)
+            self.assertTrue(result['timed_out'])
+            self.assertEqual(result['cpu_limit_kills'], 0)
+        self.assertNotIn('cpu_limit_kills', enroot_worker.execute(['/bin/true'], timeout=5, limit=100))
 
     def test_enroot_environment_refuses_a_task_the_executor_lacks_or_does_not_pin(self):
         from .enroot_environment import EnrootEnvironment
