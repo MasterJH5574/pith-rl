@@ -1,0 +1,60 @@
+"""environment_facts (compaction.py): CPU-only.
+
+python3 -m unittest examples.tirx_agent.test_compaction_environment -v
+"""
+import unittest
+
+from .compaction import ENVIRONMENT_REQUEST, Checkpoint, environment_lines, state_block
+from .test_core import Tokenizer
+
+
+def event(command=None, output='', exit_code=0, **action):
+    if command is not None:
+        action = {'name': 'run_command', 'arguments': {'command': command}}
+    return {'action': action, 'observation': {'episode_progress': {}, 'tool_result': {
+        'exit_code': exit_code, 'output': output}}}
+
+
+EVENTS = [
+    event('mkdir -p /workspace/scratch && cat > /workspace/scratch/probe.py <<EOF\nx\nEOF'),
+    event('python /workspace/scratch/probe.py', "AttributeError: module 'tirx_kernels.tirx_lite' has no attribute 'add'",
+          exit_code=1),
+    event('python -c "import tirx_lite"', "ModuleNotFoundError: No module named 'tirx_lite'", exit_code=1),
+    event('python /workspace/scratch/probe.py', "AttributeError: '_InstructionProxy' object has no attribute 'fma2'",
+          exit_code=1),
+    event('cat /workspace/kernel.py /workspace/notes.txt'),
+]
+
+
+class EnvironmentFactsTests(unittest.TestCase):
+    def test_the_request_asks_for_the_environment_only_when_on(self):
+        on = Checkpoint(prompt='v3', summary_order='state_first', environment_facts=True).request()
+        off = Checkpoint(prompt='v3', summary_order='state_first').request()
+        self.assertTrue(on.rstrip().endswith(ENVIRONMENT_REQUEST))
+        self.assertNotIn('Environment section', off)
+        self.assertEqual(on.replace('\n\n' + ENVIRONMENT_REQUEST, ''), off)
+        with self.assertRaises(ValueError):
+            Checkpoint(prompt='v2', environment_facts=True)
+
+    def test_the_controller_lists_workspace_paths_and_missing_names(self):
+        paths, missing = environment_lines(EVENTS)
+        # Successful commands' workspace paths, most recent last; kernel.py is in the record already.
+        self.assertEqual(paths, ['/workspace/scratch', '/workspace/scratch/probe.py', '/workspace/notes.txt'])
+        self.assertEqual(missing, ['tirx_kernels.tirx_lite.add', 'tirx_lite (module)', 'fma2 (on a _InstructionProxy object)'])
+
+    def test_the_record_adds_them_only_when_on(self):
+        options = dict(turns_used=5, turns_total=10, generated_left=100, generated_total=200, compactions_used=0,
+                       compactions_total=2, tokenizer=Tokenizer(), limit=10000)
+        metadata = {'tirx_events': EVENTS, 'tirx_candidates': []}
+        off = state_block(metadata, 'print(1)\n', **options)
+        on = state_block(metadata, 'print(1)\n', environment=True, **options)
+        self.assertNotIn('Workspace paths', off)
+        self.assertTrue(on.startswith(off))
+        self.assertIn('- Workspace paths your commands named: /workspace/scratch, /workspace/scratch/probe.py, '
+                      '/workspace/notes.txt.', on)
+        self.assertIn('- Names the tool output reported missing: tirx_kernels.tirx_lite.add, tirx_lite (module), '
+                      'fma2 (on a _InstructionProxy object).', on)
+
+
+if __name__ == '__main__':
+    unittest.main()

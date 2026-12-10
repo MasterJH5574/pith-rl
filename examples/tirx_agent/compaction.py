@@ -84,6 +84,22 @@ WINDOWS_NOTICE = ('The controller summarizes earlier conversation when the conte
 
 TRUNCATED = '[Checkpoint cut at the summary budget; reread workspace files for missing detail.]'
 
+# "environment_facts" (generate.py; off by default): v12c episodes re-read files they had read before a
+# compaction (12-18% of reads) and searched the filesystem again, as if paths found earlier had
+# gone. The summary request also asks for the environment learned (ENVIRONMENT_REQUEST), and with
+# state_block the controller record adds what it observed: workspace paths the commands named and
+# names the tool output reported missing (environment_lines). Nothing task-specific.
+ENVIRONMENT_REQUEST = ('Also keep an Environment section, just before the references: the absolute paths you '
+                       'found and used (documentation, installed library source, check tools, and the files you '
+                       'made under /workspace with what each holds), names you confirmed exist (they imported, '
+                       'compiled or ran) and names confirmed not to exist (with the error), and the commands that '
+                       'worked for checking and inspecting. The sandbox does not change at a compaction: paths and '
+                       'names found earlier stay valid.')
+ENVIRONMENT_NAMES = 12
+MISSING_ATTRIBUTE = re.compile(r"(?:module|type object) '([\w.]+)' has no attribute '(\w+)'"
+                               r"|'(\w+)' object has no attribute '(\w+)'")
+MISSING_MODULE = re.compile(r"No module named '([\w.]+)'")
+
 # Controller fixes from the v11 failure analyses, each its own RL config key (generate.py), all off
 # by default. Together, compaction_tail_bound and summary_retry make compaction always possible
 # when a turn might not fit:
@@ -774,12 +790,41 @@ def _reads(events):
     return documents, sources
 
 
+def environment_lines(events, limit=ENVIRONMENT_NAMES):
+    """(workspace paths the episode's successful commands named, names its tool output reported
+    missing), most recent last, at most `limit` of each: what the controller observed, for the
+    environment_facts record."""
+    paths, missing = {}, {}
+    for event in _calls(events):
+        action, body = event.get('action') or {}, _body(event)
+        arguments = action.get('arguments') or {}
+        named = [str(arguments.get('path', ''))] if action.get('name') == 'edit_file' else []
+        if action.get('name') == 'run_command' and body.get('exit_code') == 0:
+            named = PATH.findall(str(arguments.get('command', '')))
+        for path in named:
+            path = path.rstrip('.,;:')
+            if path.startswith('/workspace/') and path != KERNEL and '*' not in path:
+                paths.pop(path, None)
+                paths[path] = True
+        text = ' '.join(str(body.get(key, '')) for key in ('output', 'error'))
+        for match in MISSING_ATTRIBUTE.finditer(text):
+            owner, attribute, kind, name = match.groups()
+            label = f'{owner}.{attribute}' if owner else f'{name} (on a {kind} object)'
+            missing.pop(label, None)
+            missing[label] = True
+        for match in MISSING_MODULE.finditer(text):
+            missing.pop(match.group(1) + ' (module)', None)
+            missing[match.group(1) + ' (module)'] = True
+    return list(paths)[-limit:], list(missing)[-limit:]
+
+
 def state_block(metadata, kernel, *, turns_used, turns_total, generated_left, generated_total,
-                compactions_used, compactions_total, tokenizer, limit=STATE_TOKENS):
+                compactions_used, compactions_total, tokenizer, limit=STATE_TOKENS, environment=False):
     """The controller record of the episode for the resumed context: facts the controller
     observed (the workspace kernel.py it read at this compaction, the episode's events and
     candidates), at most `limit` tokens. No advice."""
     documents, sources = _reads(metadata.get('tirx_events', []))
+    paths, missing = environment_lines(metadata.get('tirx_events', [])) if environment else ([], [])
     check = _last_check(metadata)
     digest = hashlib.sha256(kernel.encode()).hexdigest() if kernel is not None else None
 
@@ -809,6 +854,10 @@ def state_block(metadata, kernel, *, turns_used, turns_total, generated_left, ge
                 more = len(found) - len(shown)
                 lines.append(f'- {label} your commands already read or searched (path: times): '
                              + ', '.join(f'{p}: {n}' for p, n in shown) + (f' (+{more} more)' if more else '') + '.')
+        if paths and document_count:
+            lines.append('- Workspace paths your commands named: ' + ', '.join(paths[-document_count:]) + '.')
+        if missing and document_count:
+            lines.append('- Names the tool output reported missing: ' + ', '.join(missing[-document_count:]) + '.')
         return '\n'.join(lines)
 
     # Shrink in a fixed order until the block fits: source files, documents, the excerpt, the check.
@@ -914,8 +963,10 @@ class Checkpoint:
                  summary_template='v3', resume_wording='episode', summary_overflow='truncate',
                  thinking=False, think_tokens=THINK_TOKENS, ledger=False, ledger_tokens=LEDGER_TOKENS,
                  last_exchange_tokens=LAST_EXCHANGE_TOKENS, generated_total=None, reattach=None,
-                 reattach_tokens=REATTACH_TOKENS, reasoning='marker'):
+                 reattach_tokens=REATTACH_TOKENS, reasoning='marker', environment_facts=False):
         if not 0 < trigger_fraction < 1: raise ValueError('Invalid compaction trigger')
+        if environment_facts and prompt == 'v2':
+            raise ValueError('environment_facts needs the v3 prompt')
         if turn_tokens is not None and turn_tokens < 1: raise ValueError('Invalid turn token limit')
         if max_compactions < 1 or summary_tokens < 1 or tail_tokens < 0:
             raise ValueError('Invalid compaction limits')
@@ -943,6 +994,7 @@ class Checkpoint:
             raise ValueError(f'resume_wording must be one of {list(RESUME_WORDINGS)}; window does not combine '
                              'with report_windows')
         self.prompt = prompt
+        self.environment_facts = environment_facts
         self.edit_tool = edit_tool
         self.report_windows = report_windows
         self.fraction = trigger_fraction
@@ -1027,6 +1079,8 @@ class Checkpoint:
             text = (STATE_FIRST if self.summary_order == 'state_first' else VERSIONS[self.prompt]).read_text()
         if self.prompt != 'v2' and self.edit_tool:
             text = text.rstrip('\n') + '\n\n' + EDIT_TOOL_NOTE + '\n'
+        if self.environment_facts:
+            text = text.rstrip('\n') + '\n\n' + ENVIRONMENT_REQUEST + '\n'
         if self.resume_wording == 'window':
             # The window being summarized: one after each earlier compaction.
             text = text.rstrip('\n') + '\n\n' + WINDOW_REQUEST.format(n=self.attempts + 1) + '\n'
@@ -1341,7 +1395,8 @@ class Checkpoint:
             record_text = state_block(sample.metadata, kernel, turns_used=len(events),
                 turns_total=len(events) + left, generated_left=budget - spent,
                 generated_total=self.generated_total or budget,
-                compactions_used=self.attempts, compactions_total=self.max_compactions, tokenizer=tokenizer)
+                compactions_used=self.attempts, compactions_total=self.max_compactions, tokenizer=tokenizer,
+                environment=self.environment_facts)
         limit = self.trigger(context_limit) if self.tail_bound else context_limit
 
         restored = {}

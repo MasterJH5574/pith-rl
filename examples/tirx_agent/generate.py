@@ -362,10 +362,12 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # numbers the context windows of the one episode; "summary_overflow": "shorten" rewrites a summary
     # that reaches its cap instead of cutting it; "summary_thinking" lets the summary call think (at
     # most 1024 tokens) before the note; "fact_ledger" (facts template) checks [ran] tags against the
-    # tool history and carries fixed errors and dead ends across compactions (compaction.py, core.py).
+    # tool history and carries fixed errors and dead ends across compactions (compaction.py, core.py);
+    # "environment_facts" (v3 prompt) asks the note for the paths, names and commands learned and, with
+    # state_block, adds the workspace paths and missing names the controller observed.
     switches = {key: config.get(key, False) for key in
                 ('compaction_tail_bound', 'summary_retry', 'state_block', 'cut_turn_note', 'warning_forecast',
-                 'summary_thinking', 'fact_ledger')}
+                 'summary_thinking', 'fact_ledger', 'environment_facts')}
     for key, value in switches.items():
         if not isinstance(value, bool):
             raise ValueError(f'{key} must be true or false')
@@ -417,7 +419,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                              thinking=switches['summary_thinking'], ledger=switches['fact_ledger'],
                              generated_total=config['episode_generated_tokens'],
                              reattach=reattach, reattach_tokens=reattach_tokens,
-                             reasoning=compaction_reasoning)
+                             reasoning=compaction_reasoning, environment_facts=switches['environment_facts'])
                   if config['compaction'] else None)
     # "evaluate_messages": "v10" names the operation a CPU checker could not analyze and its line in
     # evaluate results (core.tool_result); absent or "v9" keeps the v9 wording.
