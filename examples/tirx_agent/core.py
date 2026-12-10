@@ -1189,21 +1189,27 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 if used:
                     call_event['command_cpu'] = used
                 limit = used.get('time_limit_seconds')
+                notes = []
                 if observation.get("timed_out"):
                     # The sandbox killed the command at its time limit; say so in words, since a
-                    # bare exit code with partial or empty output reads like a crash.
-                    observation = {**observation, "note": TIMEOUT_NOTE_V11.format(limit=limit)
-                                   if v11 and limit else TIMEOUT_NOTE}
-                elif cpu_limit_kill(observation.get('exit_code'), False, used.get('cpu_seconds'), limit):
+                    # bare exit code with partial or empty output reads like a crash. The worker's
+                    # kill at that limit is never counted as a CPU-time or memory kill.
+                    notes.append(TIMEOUT_NOTE_V11.format(limit=limit) if v11 and limit else TIMEOUT_NOTE)
+                elif limit and (used.get('cpu_limit_kills', 0) > 0 if isinstance(used.get('cpu_limit_kills'), int)
+                                else cpu_limit_kill(observation.get('exit_code'), False, used.get('cpu_seconds'), limit)):
                     # Each process may use `limit` seconds of CPU time (RLIMIT_CPU), counted over all its
                     # threads, so a multithreaded checker meets it before the wall-clock limit. Every
                     # episode_messages version says so (v10 left such a kill bare until 2026-12-09).
-                    observation = {**observation, "note": CPU_LIMIT_NOTE.format(limit=limit)}
-                elif isinstance(used.get('oom_kills'), int) and used['oom_kills'] > 0 and used.get('memory_limit_bytes'):
+                    # The worker's count of processes killed at that limit (enroot_worker.CpuLimitWatch)
+                    # decides whatever the exit status, which a pipe or a later command hides; a worker
+                    # without the count leaves the exit status and the command's CPU time.
+                    notes.append(CPU_LIMIT_NOTE.format(limit=limit))
+                if isinstance(used.get('oom_kills'), int) and used['oom_kills'] > 0 and used.get('memory_limit_bytes'):
                     # The step's OOM killer ended a process of this command (the worker's cgroup count),
                     # e.g. a check killed with no output; whatever the exit status, as a pipe hides it.
-                    observation = {**observation, "note": MEMORY_LIMIT_NOTE.format(
-                        limit=memory_size(used['memory_limit_bytes']))}
+                    notes.append(MEMORY_LIMIT_NOTE.format(limit=memory_size(used['memory_limit_bytes'])))
+                if notes:
+                    observation = {**observation, "note": ' '.join(notes)}
                 if observation.get('truncated') and isinstance(observation.get('output'), str):
                     # The sandbox kept only the start of a long output; say how much and how to read on.
                     # Names of its own: `cut`, `text` and `kept` belong to the turn.

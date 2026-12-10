@@ -1116,6 +1116,43 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             result, _, _, _ = await self.episode(list(actions), environment=MemoryKilledEnvironment(137, oom_kills))
             self.assertNotIn('note', result.metadata['tirx_events'][0]['observation'])
 
+    async def test_the_worker_count_of_cpu_time_limit_kills_decides_the_note(self):
+        # v12e: 106 harness_check runs killed at RLIMIT_CPU behind `; echo exit=$?` (exit 0) got no note,
+        # since the note keyed on the exit status. The worker's count names the kill whatever the status;
+        # with the count present, a 137 the count does not confirm gets no CPU-time note.
+        class Counted(Environment):
+            def __init__(self, exit_code, kills, timed_out=False, oom_kills=0):
+                super().__init__()
+                self.result = (exit_code, kills, timed_out, oom_kills)
+
+            async def run(self, command):
+                await super().run(command)
+                exit_code, kills, timed_out, oom_kills = self.result
+                self.last_run = {'cpu_seconds': 230., 'time_limit_seconds': 220, 'cpu_limit_kills': kills,
+                                 'oom_kills': oom_kills, 'memory_limit_bytes': 16 * 1024**3}
+                return {'exit_code': exit_code, 'timed_out': timed_out, 'truncated': False, 'output': 'exit=137\n'}
+        cpu = ("A process of this command reached the sandbox's per-process CPU-time limit of 220 s (the CPU "
+               "time of all its threads) and was killed; the output shows only what it printed before then.")
+        memory = ("A process of this command was killed because the sandbox ran out of memory (its limit is 16 GiB); "
+                  "the output shows only what it printed before then.")
+        actions = ['{"name":"run_command","arguments":{"command":"python harness_check.py probe; echo exit=$?"}}',
+                   '{"name":"submit","arguments":{}}']
+        for exit_code, kills, oom_kills, note in ((0, 1, 0, cpu), (1, 2, 0, cpu), (137, 0, 0, None),
+                                                  (0, 0, 1, memory), (0, 1, 1, cpu + ' ' + memory)):
+            with self.subTest(exit_code=exit_code, kills=kills, oom_kills=oom_kills):
+                result, _, _, _ = await self.episode(list(actions), environment=Counted(exit_code, kills, oom_kills=oom_kills))
+                self.assertEqual(result.metadata['tirx_events'][0]['observation'].get('note'), note)
+
+    async def test_a_timeout_is_never_reported_as_memory_or_cpu_time(self):
+        # v12d/v12e: the real exit-137 results were the sandbox's wall-clock limit (worker kill, no OOM count).
+        actions = ['{"name":"run_command","arguments":{"command":"sleep 999 | cat"}}', '{"name":"submit","arguments":{}}']
+        result, _, _, _ = await self.episode(list(actions), environment=self.cpu_environment(-9, 300., True),
+                                             episode_messages='v11')
+        note = result.metadata['tirx_events'][0]['observation']['note']
+        self.assertTrue(note.startswith("The command reached the sandbox's per-command time limit of 220 s"))
+        self.assertNotIn('memory', note)
+        self.assertNotIn('CPU-time', note)
+
     async def test_v11_timeout_note_names_the_limit(self):
         actions = ['{"name":"run_command","arguments":{"command":"racecheck kernel.py"}}',
                    '{"name":"submit","arguments":{}}']
