@@ -1,0 +1,2360 @@
+# TIRx API index
+
+A generated listing of the public names of the installed DSL libraries: `txl` is
+`import tirx_kernels.tirx_lite as txl`, `T` is `from tvm_tirx.script import tirx as T`.
+Each line gives the name, its kind, its signature where Python reports one, the first line
+of its docstring, and the file that defines it (under the venv's site-packages). It lists
+module-level public names and every `txl.ptx` call form; members of classes and deeper
+attributes are not listed. Search with `rg -n 'NAME' /opt/tirx-docs/TIRX_API_INDEX.md`.
+
+## `txl` (tirx_kernels.tirx_lite)
+
+- `txl.ClusterLaunchControlScheduler(*args, **kwargs)` (class): The backend CLC object routed through tirx-lite-native pipeline expansion. [tirx_kernels/tirx_lite/scheduler.py]
+- `txl.ClusterPersistentScheduler2D(*args, **kwargs)` (class): The backend scheduler with its group-major inline points traced by tirx-lite. [tirx_kernels/tirx_lite/scheduler.py]
+- `txl.FlashAttentionLPTScheduler(*args, **kwargs)` (class): The backend LPT scheduler with its three inline methods overridden. [tirx_kernels/tirx_lite/scheduler.py]
+- `txl.FlashAttentionLinearScheduler(*args, **kwargs)` (class): The backend linear scheduler with its three inline methods overridden. [tirx_kernels/tirx_lite/scheduler.py]
+- `txl.IRBuilder() -> None` (class): A shared construction context for any language variant's IR. [tvm_tirx/script/ir_builder/base.py]
+- `txl.KDesc(buf, k_step, major='k')` (class): A tcgen05 smem matrix descriptor, encoded once. [tirx_kernels/tirx_lite/smem.py]
+- `txl.KStep(offset_of, n_steps, linear, why_not_linear='')` (class): The per-k-tile descriptor step of a :class:`KDesc`. [tirx_kernels/tirx_lite/smem.py]
+- `txl.KTile(buf, shape, dtype, swizzle)` (class): A **staged** swizzled shared-memory tile. It names no address itself. [tirx_kernels/tirx_lite/smem.py]
+- `txl.KTileView(tile, stage=None)` (class): One stage of a swizzled tile: the four operand constructors, 2-D coords. [tirx_kernels/tirx_lite/smem.py]
+- `txl.Kernel(func, session)` (class): The traced kernel: a ``Function`` plus the launch metadata. [tirx_kernels/tirx_lite/entry.py]
+- `txl.MBarrier(*args, **kwargs)` (class): The in-tree mbarrier wrapper with native instruction-emitting methods. [tirx_kernels/tirx_lite/pipeline.py]
+- `txl.Pipeline(*args, **kwargs)` (class): The in-tree pipeline constructor routed through the native barriers. [tirx_kernels/tirx_lite/pipeline.py]
+- `txl.PipelineState(*args, **kwargs)` (class): The in-tree state model with its two parser macros traced natively. [tirx_kernels/tirx_lite/pipeline.py]
+- `txl.RingState(depth: int, phase=0, *, stage=0, stride: int = 1)` (class): Own a ``(stage, phase)`` cursor with a fixed unsigned stride. [tirx_kernels/tirx_lite/ring.py]
+- `txl.SmemDescriptor(*args, **kwargs)` (class): Raw tcgen05 shared-memory descriptor with native offset arithmetic. [tirx_kernels/tirx_lite/smem.py]
+- `txl.SwizzleMode(*values)` (class): The swizzle mode of the TMA. [tvm_tirx/backend/cuda/layout.py]
+- `txl.TCGen05Bar(*args, **kwargs)` (class): The in-tree tcgen05 barrier with its arrive macro traced natively. [tirx_kernels/tirx_lite/pipeline.py]
+- `txl.TMABar(*args, **kwargs)` (class): The in-tree TMA barrier with its local-arrive macro traced natively. [tirx_kernels/tirx_lite/pipeline.py]
+- `txl.alloc_local(shape, dtype='float32', *, align=-1, annotations=None)` (function): Allocate a register tensor with layout=None. [tirx_kernels/tirx_lite/__init__.py]
+- `txl.alloc_tensor(shape, dtype='float32', data=None, elem_offset=None, byte_offset=None, scope='global', align=-1, annotations=None)` (function): Allocate an ordinary tensor with layout=None. [tirx_kernels/tirx_lite/__init__.py]
+- `txl.annotations` (_Feature) [/usr/lib/python3.12/__future__.py]
+- `txl.assign(dst, value)` (function): Store into one writable scalar element of a local register tensor. [tirx_kernels/tirx_lite/__init__.py]
+- `txl.call_packed(*args)` (function): Emit a packed-function call as a statement. [tirx_kernels/tirx_lite/__init__.py]
+- `txl.cta_id()` (function): Return the entry's CTA index, or its Array of indices for a multidimensional grid. [tirx_kernels/tirx_lite/entry.py]
+- `txl.cu_tensor_map_encode_tiled(descriptor, dtype, rank, data, *operands)` (function): Encode a tiled tensor map with ``cuTensorMapEncodeTiled``'s operand order. [tirx_kernels/tirx_lite/__init__.py]
+- `txl.cuda(*args, **kwargs)` (callable): txl.cuda with the non-pure value intrinsics retired. [tirx_kernels/tirx_lite/__init__.py]
+- `txl.decl_tensor(shape, dtype='float32', data=None, elem_offset=None, byte_offset=None, scope='global', align=0)` (function): Declare an ordinary tensor with layout=None. [tirx_kernels/tirx_lite/__init__.py]
+- `txl.device_entry(*, launch, kernel_attrs=None, backend_config=None)` (function): Start the kernel's device region with explicit CUDA launch configuration. [tirx_kernels/tirx_lite/entry.py]
+- `txl.entry` (module): Kernel entry frame exposed as ``txl.kernel`` and its trace-time session. [tirx_kernels/tirx_lite/entry.py]
+- `txl.idioms` (module): The ``txl.idioms`` multi-instruction shapes a PTX-level kernel keeps [tirx_kernels/tirx_lite/idioms.py]
+- `txl.keep_alive(value)` (function): Emit a no-op use that pins an otherwise-unreferenced value. [tirx_kernels/tirx_lite/__init__.py]
+- `txl.kernel(*, allowed_func_calls: 'tuple[str, ...]' = (), check_ir: 'bool' = True, **obsolete)` (function): Trace a host function containing one explicit ``txl.device_entry``. [tirx_kernels/tirx_lite/entry.py]
+- `txl.lane_id()` (function): Warp-local lane id owned by the current kernel entry. [tirx_kernels/tirx_lite/entry.py]
+- `txl.local_scalar(dtype='float32', init=None, *, name=None, annotations=None)` (function): Consume the native emission receipt and return writable scalar storage. [tirx_kernels/tirx_lite/__init__.py]
+- `txl.pipeline` (module): Parser-free overrides for the in-tree pipeline helper classes. [tirx_kernels/tirx_lite/pipeline.py]
+- `txl.ptx(*args, **kwargs)` (callable) [tirx_kernels/tirx_lite/__init__.py]
+- `txl.query_cancel_first_ctaid_x(first_ctaid_x, handle, *, use_ld_acquire=True)` (function): Decode one CLC cancellation response into ``first_ctaid_x``. [tirx_kernels/tirx_lite/scheduler.py]
+- `txl.ring` (module): Unsigned subtract-wrap state for phase-tracked software rings. [tirx_kernels/tirx_lite/ring.py]
+- `txl.scheduler` (module): tirx-lite overrides for the in-tree tile schedulers and CLC helpers. [tirx_kernels/tirx_lite/scheduler.py]
+- `txl.smem` (module): Shared-memory allocation exposed as ``txl.smem_pool`` plus address constructors. [tirx_kernels/tirx_lite/smem.py]
+- `txl.smem_desc_add_16B_offset(desc_val, offset)` (function): Add a 16-byte-unit offset to the low half of an SMEM descriptor. [tirx_kernels/tirx_lite/smem.py]
+- `txl.smem_pool(base=None)` (function): The kernel's shared-memory pool, optionally over a caller-owned backing buffer. [tirx_kernels/tirx_lite/smem.py]
+- `txl.specialize(chain_dispatch: 'bool' = True)` (function): Open the kernel's role partition. One per kernel. [tirx_kernels/tirx_lite/specialize.py]
+- `txl.stack_alloca(kind, size=1)` (function): Allocate host-stack storage and return its handle, bound exactly once. [tirx_kernels/tirx_lite/__init__.py]
+- `txl.thread_id()` (function): Flattened CTA-local thread id owned by the current kernel entry. [tirx_kernels/tirx_lite/entry.py]
+- `txl.tid_in_role()` (function): Flattened thread index within the active role. [tirx_kernels/tirx_lite/specialize.py]
+- `txl.tvm_tirx` (module): Tensor-level intermediate representations, compilation, and runtime execution. [tvm_tirx/__init__.py]
+- `txl.uniform(x, *, width=32, lane=0)` (function): Broadcast lane *lane* of *x* to the whole warp. [tirx_kernels/tirx_lite/__init__.py]
+- `txl.warp_id()` (function): Warp-uniform CTA-local id owned by the current kernel entry. [tirx_kernels/tirx_lite/entry.py]
+- `txl.warp_id_in_role()` (function): Warp index within the active role. [tirx_kernels/tirx_lite/specialize.py]
+
+### `txl.entry`
+
+- `txl.entry.I` (module): Concrete TIRx construction operations over the shared native IRBuilder stack. [tvm_tirx/tirx/script/ir_builder/__init__.py]
+- `txl.entry.IRBuilder() -> None` (class): A shared construction context for any language variant's IR. [tvm_tirx/script/ir_builder/base.py]
+- `txl.entry.Kernel(func, session)` (class): The traced kernel: a ``Function`` plus the launch metadata. [tirx_kernels/tirx_lite/entry.py]
+- `txl.entry.Path(*args, **kwargs)` (class): PurePath subclass that can make system calls. [/usr/lib/python3.12/pathlib.py]
+- `txl.entry.REGS_PER_CTA` (int)
+- `txl.entry.Session(name, warps, min_blocks_per_sm)` (class): Trace-time state of one ``@txl.kernel`` body. [tirx_kernels/tirx_lite/entry.py]
+- `txl.entry.annotations` (_Feature) [/usr/lib/python3.12/__future__.py]
+- `txl.entry.cta_id()` (function): Return the entry's CTA index, or its Array of indices for a multidimensional grid. [tirx_kernels/tirx_lite/entry.py]
+- `txl.entry.cta_register_pool(warps: 'int', min_blocks_per_sm: 'int' = 1) -> 'int'` (function): Registers one CTA can redistribute after resident-warpgroup rounding. [tirx_kernels/tirx_lite/entry.py]
+- `txl.entry.current(required: 'bool' = True) -> 'Session | None'` (function): The kernel session being traced on this thread. [tirx_kernels/tirx_lite/entry.py]
+- `txl.entry.device_entry(*, launch, kernel_attrs=None, backend_config=None)` (function): Start the kernel's device region with explicit CUDA launch configuration. [tirx_kernels/tirx_lite/entry.py]
+- `txl.entry.entry_regs(warps: 'int', min_blocks_per_sm: 'int' = 1) -> 'int'` (function): The per-thread register allocation ptxas pins for a *warps*-wide entry. [tirx_kernels/tirx_lite/entry.py]
+- `txl.entry.inspect` (module): Get useful information from live Python objects. [/usr/lib/python3.12/inspect.py]
+- `txl.entry.kernel(*, allowed_func_calls: 'tuple[str, ...]' = (), check_ir: 'bool' = True, **obsolete)` (function): Trace a host function containing one explicit ``txl.device_entry``. [tirx_kernels/tirx_lite/entry.py]
+- `txl.entry.lane_id()` (function): Warp-local lane id owned by the current kernel entry. [tirx_kernels/tirx_lite/entry.py]
+- `txl.entry.sys` (module): This module provides access to some objects used or maintained by the
+- `txl.entry.thread_id()` (function): Flattened CTA-local thread id owned by the current kernel entry. [tirx_kernels/tirx_lite/entry.py]
+- `txl.entry.threading` (module): Thread module emulating a subset of Java's threading model. [/usr/lib/python3.12/threading.py]
+- `txl.entry.tvm_tirx` (module): Tensor-level intermediate representations, compilation, and runtime execution. [tvm_tirx/__init__.py]
+- `txl.entry.warp_id()` (function): Warp-uniform CTA-local id owned by the current kernel entry. [tirx_kernels/tirx_lite/entry.py]
+
+### `txl.idioms`
+
+- `txl.idioms.FULL_MASK` (int)
+- `txl.idioms.KTileView(tile, stage=None)` (class): One stage of a swizzled tile: the four operand constructors, 2-D coords. [tirx_kernels/tirx_lite/smem.py]
+- `txl.idioms.T` (module): Public canonical TVMScript dialect namespace. [tvm_tirx/tirx/script/__init__.py]
+- `txl.idioms.annotations` (_Feature) [/usr/lib/python3.12/__future__.py]
+- `txl.idioms.cast_f16x2_to_f32x2(dst, i, word)` (function): Widen a packed ``half2`` in *word* to ``dst[2i]``, ``dst[2i+1]`` as f32. [tirx_kernels/tirx_lite/idioms.py]
+- `txl.idioms.decode_instr_descriptor(idesc, *, block_scaled=False)` (function): Unpack a tcgen05 instruction descriptor into its named fields. [tirx_kernels/tirx_lite/idioms.py]
+- `txl.idioms.mma_chain(mma, d, *, a, b, idesc, pred, accumulate, guard, dol=None, k_range=None)` (function): One tcgen05 MMA k-loop: exactly ``n_k`` ``txl.ptx[mma](...)`` calls. [tirx_kernels/tirx_lite/idioms.py]
+- `txl.idioms.sigmoid_tanh_approx_f32(value=None, *, tanh_input=None)` (function): Return materialized ``0.5 * tanh.approx(value * 0.5) + 0.5`` in f32. [tirx_kernels/tirx_lite/idioms.py]
+- `txl.idioms.warp_scan_add(vals, n, lane, *, width=32, chain=True)` (function): Inclusive ``+``-scan of ``vals[0:n]`` across the warp, in place. [tirx_kernels/tirx_lite/idioms.py]
+
+### `txl.pipeline`
+
+- `txl.pipeline.MBarrier(*args, **kwargs)` (class): The in-tree mbarrier wrapper with native instruction-emitting methods. [tirx_kernels/tirx_lite/pipeline.py]
+- `txl.pipeline.Pipeline(*args, **kwargs)` (class): The in-tree pipeline constructor routed through the native barriers. [tirx_kernels/tirx_lite/pipeline.py]
+- `txl.pipeline.PipelineState(*args, **kwargs)` (class): The in-tree state model with its two parser macros traced natively. [tirx_kernels/tirx_lite/pipeline.py]
+- `txl.pipeline.TCGen05Bar(*args, **kwargs)` (class): The in-tree tcgen05 barrier with its arrive macro traced natively. [tirx_kernels/tirx_lite/pipeline.py]
+- `txl.pipeline.TMABar(*args, **kwargs)` (class): The in-tree TMA barrier with its local-arrive macro traced natively. [tirx_kernels/tirx_lite/pipeline.py]
+- `txl.pipeline.annotations` (_Feature) [/usr/lib/python3.12/__future__.py]
+- `txl.pipeline.txl` (module): tirx-lite — an opinionated PTX-level kernel DSL (``import tirx_kernels.tirx_lite as txl``). [tirx_kernels/tirx_lite/__init__.py]
+
+### `txl.ring`
+
+- `txl.ring.RingState(depth: int, phase=0, *, stage=0, stride: int = 1)` (class): Own a ``(stage, phase)`` cursor with a fixed unsigned stride. [tirx_kernels/tirx_lite/ring.py]
+- `txl.ring.txl` (module): tirx-lite — an opinionated PTX-level kernel DSL (``import tirx_kernels.tirx_lite as txl``). [tirx_kernels/tirx_lite/__init__.py]
+
+### `txl.scheduler`
+
+- `txl.scheduler.ClusterLaunchControlScheduler(*args, **kwargs)` (class): The backend CLC object routed through tirx-lite-native pipeline expansion. [tirx_kernels/tirx_lite/scheduler.py]
+- `txl.scheduler.ClusterPersistentScheduler2D(*args, **kwargs)` (class): The backend scheduler with its group-major inline points traced by tirx-lite. [tirx_kernels/tirx_lite/scheduler.py]
+- `txl.scheduler.FlashAttentionLPTScheduler(*args, **kwargs)` (class): The backend LPT scheduler with its three inline methods overridden. [tirx_kernels/tirx_lite/scheduler.py]
+- `txl.scheduler.FlashAttentionLinearScheduler(*args, **kwargs)` (class): The backend linear scheduler with its three inline methods overridden. [tirx_kernels/tirx_lite/scheduler.py]
+- `txl.scheduler.Pipeline(*args, **kwargs)` (class): The in-tree pipeline constructor routed through the native barriers. [tirx_kernels/tirx_lite/pipeline.py]
+- `txl.scheduler.PipelineState(*args, **kwargs)` (class): The in-tree state model with its two parser macros traced natively. [tirx_kernels/tirx_lite/pipeline.py]
+- `txl.scheduler.annotations` (_Feature) [/usr/lib/python3.12/__future__.py]
+- `txl.scheduler.query_cancel_first_ctaid_x(first_ctaid_x, handle, *, use_ld_acquire=True)` (function): Decode one CLC cancellation response into ``first_ctaid_x``. [tirx_kernels/tirx_lite/scheduler.py]
+- `txl.scheduler.txl` (module): tirx-lite — an opinionated PTX-level kernel DSL (``import tirx_kernels.tirx_lite as txl``). [tirx_kernels/tirx_lite/__init__.py]
+
+### `txl.smem`
+
+- `txl.smem.ComposeLayout(per_element: int, swizzle_len: int, atom_len: int, tile_layout: 'TileLayout', swizzle_inner: bool = True)` (class): Apply an XOR swizzle to the memory coordinate of a tile layout. [tvm_tirx/tirx/layout.py]
+- `txl.smem.DataType(content: 'Any') -> 'dtype'` (class): Lightweight data type in TVM FFI. [tvm_ffi/_dtype.py]
+- `txl.smem.KDesc(buf, k_step, major='k')` (class): A tcgen05 smem matrix descriptor, encoded once. [tirx_kernels/tirx_lite/smem.py]
+- `txl.smem.KStep(offset_of, n_steps, linear, why_not_linear='')` (class): The per-k-tile descriptor step of a :class:`KDesc`. [tirx_kernels/tirx_lite/smem.py]
+- `txl.smem.KTile(buf, shape, dtype, swizzle)` (class): A **staged** swizzled shared-memory tile. It names no address itself. [tirx_kernels/tirx_lite/smem.py]
+- `txl.smem.KTileView(tile, stage=None)` (class): One stage of a swizzled tile: the four operand constructors, 2-D coords. [tirx_kernels/tirx_lite/smem.py]
+- `txl.smem.S` (_SpecBuilder): Builder for ``S[shape : stride]`` and ``R[shape : stride]`` syntax. [tvm_tirx/tirx/layout.py]
+- `txl.smem.SMEMPool(*args, **kwargs)` (class): Bump allocator over a contiguous shared memory region. [tvm_tirx/backend/cuda/lang/alloc_pool.py]
+- `txl.smem.SmemDescriptor(*args, **kwargs)` (class): Raw tcgen05 shared-memory descriptor with native offset arithmetic. [tirx_kernels/tirx_lite/smem.py]
+- `txl.smem.SmemPool(session, base=None)` (class): Session-bound wrapper over the in-tree :class:`SMEMPool`. [tirx_kernels/tirx_lite/smem.py]
+- `txl.smem.SwizzleMode(*values)` (class): The swizzle mode of the TMA. [tvm_tirx/backend/cuda/layout.py]
+- `txl.smem.T` (module): Public canonical TVMScript dialect namespace. [tvm_tirx/tirx/script/__init__.py]
+- `txl.smem.TileLayout(spec: '_LayoutSpec')` (class): Map logical indices to memory and ownership coordinates using strided factors. [tvm_tirx/tirx/layout.py]
+- `txl.smem.annotations` (_Feature) [/usr/lib/python3.12/__future__.py]
+- `txl.smem.mma_shared_layout(dtype: str, swizzle_mode: tvm_tirx.backend.cuda.layout.SwizzleMode | int, shape) -> tvm_tirx.tirx.layout.Layout` (function): Generate the MMA-compatible shared-memory layout for shape and dtype. [tvm_tirx/backend/cuda/layout.py]
+- `txl.smem.smem_desc_add_16B_offset(desc_val, offset)` (function): Add a 16-byte-unit offset to the low half of an SMEM descriptor. [tirx_kernels/tirx_lite/smem.py]
+- `txl.smem.smem_pool(base=None)` (function): The kernel's shared-memory pool, optionally over a caller-owned backing buffer. [tirx_kernels/tirx_lite/smem.py]
+- `txl.smem.undefined_vars(node: tvm_tirx.ir.stmt.Stmt | tvm_tirx.ir.expr.Expr, defs: list[tvm_tirx.ir.expr.Var] | None = None) -> list[tvm_tirx.ir.expr.Var]` (function): Find undefined vars in a TIR statement or expression. [tvm_tirx/tirx/analysis/analysis.py]
+- `txl.smem.warnings` (module): Python part of the warnings subsystem. [/usr/lib/python3.12/warnings.py]
+
+## `txl.ptx` instruction families
+
+Each form is `txl.ptx.<family>.<modifier>...(<operands>)`: `.{a|b}` is one attribute chosen from a slot, in the order shown, and `?` marks an optional slot. `T.ptx` has the same families.
+
+- `txl.ptx.abs.{s16|s32|s64}(d, a)`
+- `txl.ptx.abs.{ftz}?.{f32|f64}(d, a)`
+- `txl.ptx.abs.{ftz}?.{f16|f16x2|bf16|bf16x2}(d, a)`
+- `txl.ptx.activemask.{b32}(d)`
+- `txl.ptx.add.{rn|rz|rm|rp}?.{f32x2}.{f16x2|bf16x2}.{f32x2}(d, a, c)`
+- `txl.ptx.add.{rz}.{ftz}.{f16x2}.{f32x2}.{f32x2}(d, a, c)`
+- `txl.ptx.add.{rz}.{bf16x2}.{f32x2}.{f32x2}(d, a, c)`
+- `txl.ptx.add.{sat}?.{u16|u32|u64|u16x2|s16|s32|s64|s16x2}(d, a, b)`
+- `txl.ptx.add.{sat}?.{u32|u16x2|u8x4|s16x2|s8x4}(d, a, b)`
+- `txl.ptx.add.{rn|rz|rm|rp}?.{ftz}?.{sat}?.{f32|f64|f32x2}.{f16|bf16}?(d, a, b)`
+- `txl.ptx.add.{rn}?.{ftz}?.{sat}?.{f16|f16x2|bf16|bf16x2}(d, a, b)`
+- `txl.ptx.and_.{pred|b16|b32|b64}(d, a, b)`
+- `txl.ptx.applypriority.{async_}.{bulk}.{global_}?.{bulk_group}.{L2__evict_normal}(addr, size)`
+- `txl.ptx.applypriority.{async_}.{bulk}.{tensor}.{1d|2d|3d|4d|5d}.{global_}?.{bulk_group}.{tile|tile__gather4}?.{L2__evict_normal}(tmap, coords[...])`
+- `txl.ptx.applypriority.{async_}.{bulk}.{tensor}.{3d|4d|5d}.{global_}?.{bulk_group}.{im2col|im2col__w|im2col__w__128}.{L2__evict_normal}(tmap, coords[...], im2col_info[...])`
+- `txl.ptx.applypriority.{async_}.{bulk}.{tensor}.{1d|2d|3d|4d|5d}.{global_}?.{bulk_group}.{tile|tile__gather4}?.{L2__evict_normal}.{override__global_address}(tmap, global_address, coords[...])`
+- `txl.ptx.applypriority.{async_}.{bulk}.{tensor}.{1d}.{global_}?.{bulk_group}.{tile}?.{L2__evict_normal}.{override__global_address}.{override__global_dim}(tmap, global_address, tensor_size, coords)`
+- `txl.ptx.applypriority.{async_}.{bulk}.{tensor}.{2d|3d|4d|5d}.{global_}?.{bulk_group}.{tile}?.{L2__evict_normal}.{override__global_address}.{override__global_dim_stride}(tmap, global_address, tensor_size[...], lower_stride[...], upper_stride, coords[...])`
+- `txl.ptx.applypriority.{async_}.{bulk}.{tensor}.{3d|4d|5d}.{global_}?.{bulk_group}.{im2col|im2col__w|im2col__w__128}.{L2__evict_normal}.{override__global_address}(tmap, global_address, coords[...], im2col_info[...])`
+- `txl.ptx.applypriority.{global_}?.{L2__evict_normal}(addr)`
+- `txl.ptx.atom.{relaxed|acquire|release|acq_rel}?.{cta|cluster|gpu|sys}?.{global_|shared|shared__cta|shared__cluster}?.{add}.{noftz}.{L2__cache_hint}?.{f32}(d, addr, value, cache_policy[...])`
+- `txl.ptx.atom.{relaxed|acquire|release|acq_rel}?.{cta|cluster|gpu|sys}?.{global_}?.{add}.{noftz}.{L2__cache_hint}?.{v2|v4}.{f32}(d[...], addr, value[...], cache_policy[...])`
+- `txl.ptx.atom.{relaxed|acquire|release|acq_rel}?.{cta|cluster|gpu|sys}?.{global_|shared|shared__cta|shared__cluster}?.{and_|or_|xor|add|inc|dec|min|max}.{L2__cache_hint}?.{b32|b64|u32|u64|s32|s64|f32|f64}(d, addr, value, cache_policy[...])`
+- `txl.ptx.atom.{relaxed|acquire|release|acq_rel}?.{cta|cluster|gpu|sys}?.{global_|shared|shared__cta|shared__cluster}?.{cas}.{b16|b32|b64|b128}(d, addr, compare, value)`
+- `txl.ptx.atom.{relaxed|acquire|release|acq_rel}?.{cta|cluster|gpu|sys}?.{global_|shared|shared__cta|shared__cluster}?.{exch}.{L2__cache_hint}?.{b32|b64|b128}(d, addr, value, cache_policy[...])`
+- `txl.ptx.atom.{relaxed|acquire|release|acq_rel}?.{cta|cluster|gpu|sys}?.{global_|shared|shared__cta|shared__cluster}?.{add}.{noftz}.{L2__cache_hint}?.{f16|bf16|f16x2|bf16x2}(d, addr, value, cache_policy[...])`
+- `txl.ptx.atom.{relaxed|acquire|release|acq_rel}?.{cta|cluster|gpu|sys}?.{global_}?.{add|min|max}.{noftz}.{L2__cache_hint}?.{v2|v4|v8}.{f16|bf16|f16x2|bf16x2}(d[...], addr, value[...], cache_policy[...])`
+- `txl.ptx.atom.{relaxed|acquire|release|acq_rel}?.{cta|cluster|gpu|sys}?.{global_}?.{add}.{L2__cache_hint}?.{v2|v4}.{f32}(d[...], addr, value[...], cache_policy[...])`
+- `txl.ptx.atom.{relaxed|acquire|release|acq_rel}?.{cta|cluster|gpu|sys}?.{global_|shared|shared__cta|shared__cluster}?.{and_|or_|xor|add|inc|dec|min|max}.{L2__cache_hint}?.{b32|b64|u32|u64|s32|s64|f32|f64}(addr, value, cache_policy[...])`
+- `txl.ptx.atom.{relaxed|acquire|release|acq_rel}?.{cta|cluster|gpu|sys}?.{global_|shared|shared__cta|shared__cluster}?.{cas}.{b16|b32|b64|b128}(addr, compare, value)`
+- `txl.ptx.atom.{relaxed|acquire|release|acq_rel}?.{cta|cluster|gpu|sys}?.{global_|shared|shared__cta|shared__cluster}?.{exch}.{L2__cache_hint}?.{b32|b64|b128}(addr, value, cache_policy[...])`
+- `txl.ptx.atom.{relaxed|acquire|release|acq_rel}?.{cta|cluster|gpu|sys}?.{global_|shared|shared__cta|shared__cluster}?.{add}.{noftz}.{L2__cache_hint}?.{f16|bf16|f16x2|bf16x2}(addr, value, cache_policy[...])`
+- `txl.ptx.atom.{relaxed|acquire|release|acq_rel}?.{cta|cluster|gpu|sys}?.{global_}?.{add|min|max}.{noftz}.{L2__cache_hint}?.{v2|v4|v8}.{f16|bf16|f16x2|bf16x2}(addr, value[...], cache_policy[...])`
+- `txl.ptx.atom.{relaxed|acquire|release|acq_rel}?.{cta|cluster|gpu|sys}?.{global_}?.{add}.{L2__cache_hint}?.{v2|v4}.{f32}(addr, value[...], cache_policy[...])`
+- `txl.ptx.atom.{relaxed|acquire|release|acq_rel}?.{cta|cluster|gpu|sys}?.{global_|shared|shared__cta|shared__cluster}?.{add}.{noftz}.{L2__cache_hint}?.{f32}(addr, value, cache_policy[...])`
+- `txl.ptx.atom.{relaxed|acquire|release|acq_rel}?.{cta|cluster|gpu|sys}?.{global_}?.{add}.{noftz}.{L2__cache_hint}?.{v2|v4}.{f32}(addr, value[...], cache_policy[...])`
+- `txl.ptx.bar.{cta}?.{sync}(a)`
+- `txl.ptx.bar.{cta}?.{sync}(a, b)`
+- `txl.ptx.bar.{cta}?.{arrive}(a, b)`
+- `txl.ptx.bar.{warp}.{sync}(membermask)`
+- `txl.ptx.bar.{cta}?.{red}.{popc}.{u32}(d, a, c)`
+- `txl.ptx.bar.{cta}?.{red}.{popc}.{u32}(d, a, b, c)`
+- `txl.ptx.bar.{cta}?.{red}.{and_|or_}.{pred}(d, a, c)`
+- `txl.ptx.bar.{cta}?.{red}.{and_|or_}.{pred}(d, a, b, c)`
+- `txl.ptx.barrier.{cta}?.{sync}.{aligned}?(a)`
+- `txl.ptx.barrier.{cta}?.{sync}.{aligned}?(a, b)`
+- `txl.ptx.barrier.{cta}?.{arrive}.{aligned}?(a, b)`
+- `txl.ptx.barrier.{cluster}.{arrive}.{release|relaxed}?.{aligned}?()`
+- `txl.ptx.barrier.{cluster}.{wait}.{acquire}?.{aligned}?()`
+- `txl.ptx.barrier.{cta}?.{red}.{popc}.{aligned}?.{u32}(d, a, c)`
+- `txl.ptx.barrier.{cta}?.{red}.{popc}.{aligned}?.{u32}(d, a, b, c)`
+- `txl.ptx.barrier.{cta}?.{red}.{and_|or_}.{aligned}?.{pred}(d, a, c)`
+- `txl.ptx.barrier.{cta}?.{red}.{and_|or_}.{aligned}?.{pred}(d, a, b, c)`
+- `txl.ptx.bfe.{u32|u64|s32|s64}(d, a, b, c)`
+- `txl.ptx.bfi.{b32|b64}(f, a, b, c, d)`
+- `txl.ptx.bfind.{shiftamt}?.{u32|u64|s32|s64}(d, a)`
+- `txl.ptx.bmsk.{clamp|wrap}.{b32}(d, a, b)`
+- `txl.ptx.brev.{b32|b64}(d, a)`
+- `txl.ptx.clmad.{hi|lo}.{u64}(d, a, b, c)`
+- `txl.ptx.clusterlaunchcontrol.{try_cancel}.{async_}.{shared__cta}?.{mbarrier__complete_tx__bytes}.{multicast__cluster__all}?.{b128}(addr, mbar)`
+- `txl.ptx.clusterlaunchcontrol.{query_cancel}.{is_canceled}.{pred}.{b128}(p, response)`
+- `txl.ptx.clusterlaunchcontrol.{query_cancel}.{get_first_ctaid__x|get_first_ctaid__y|get_first_ctaid__z}.{b32}.{b128}(d, response)`
+- `txl.ptx.clusterlaunchcontrol.{query_cancel}.{get_first_ctaid}.{v4}.{b32}.{b128}(d0, d1, d2, d3, response)`
+- `txl.ptx.clz.{b32|b64}(d, a)`
+- `txl.ptx.cnot.{b16|b32|b64}(d, a)`
+- `txl.ptx.copysign.{f32|f64}(d, a, b)`
+- `txl.ptx.cos.{approx}.{2pi}?.{ftz}?.{f32}(d, value)`
+- `txl.ptx.cp.{async_}.{bulk}.{weak|relaxed}?.{cta|cluster|gpu|sys}?.{shared__cluster}.{global_}.{mbarrier__complete_tx__bytes}.{multicast__cluster__32b}.{L2__cache_hint}?.{b128}?(dst_mem, src_mem, size, mbar, cta_mask, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{1d|2d|3d|4d|5d}.{shared__cluster}.{global_}.{tile|tile__gather4}?.{mbarrier__complete_tx__bytes}.{multicast__cluster__32b}.{cta_group__1|cta_group__2}?.{L2__cache_hint}?(dst_mem, tmap, coords[...], mbar, cta_mask, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{weak|relaxed}?.{cta|cluster|gpu|sys}?.{shared__cluster}.{global_}.{mbarrier__complete_tx__bytes}.{multicast__cluster__16b}.{L2__cache_hint}?.{b128}?(dst_mem, src_mem, size, mbar, cta_mask, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{1d|2d|3d|4d|5d}.{shared__cluster}.{global_}.{tile|tile__gather4}?.{mbarrier__complete_tx__bytes}.{multicast__cluster__16b}.{cta_group__1|cta_group__2}?.{L2__cache_hint}?(dst_mem, tmap, coords[...], mbar, cta_mask, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{weak|relaxed}?.{cta|cluster|gpu|sys}?.{shared__cta}.{global_}.{mbarrier__complete_tx__bytes}.{mbarrier__report__disabled|mbarrier__report__validity__per_16bytes__80000000|mbarrier__report__validity__per_16bytes__8000|mbarrier__report__validity__per_16bytes__80|mbarrier__report__validity__per_16bytes__8|mbarrier__report__validity__per_element__ff}.{L2__cache_hint}?.{ignore_oob}?.{b128}?(dst_mem, src_mem, size, ignore_bytes_left[...], ignore_bytes_right[...], mbar, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{weak|relaxed}?.{cta|cluster|gpu|sys}?.{shared__cluster}.{global_}.{mbarrier__complete_tx__bytes}.{mbarrier__report__disabled|mbarrier__report__validity__per_16bytes__80000000|mbarrier__report__validity__per_16bytes__8000|mbarrier__report__validity__per_16bytes__80|mbarrier__report__validity__per_16bytes__8|mbarrier__report__validity__per_element__ff}.{multicast__cluster|multicast__cluster__16b|multicast__cluster__32b}?.{L2__cache_hint}?.{b128}?(dst_mem, src_mem, size, mbar, cta_mask[...], cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{1d|2d|3d|4d|5d}.{shared__cta}.{global_}.{tile|tile__gather4}?.{mbarrier__complete_tx__bytes}.{mbarrier__report__disabled|mbarrier__report__validity__per_16bytes__80000000|mbarrier__report__validity__per_16bytes__8000|mbarrier__report__validity__per_16bytes__80|mbarrier__report__validity__per_16bytes__8|mbarrier__report__validity__per_element__ff}.{cta_group__1|cta_group__2}?.{L2__cache_hint}?(dst_mem, tmap, coords[...], mbar, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{1d|2d|3d|4d|5d}.{shared__cluster}.{global_}.{tile|tile__gather4}?.{mbarrier__complete_tx__bytes}.{mbarrier__report__disabled|mbarrier__report__validity__per_16bytes__80000000|mbarrier__report__validity__per_16bytes__8000|mbarrier__report__validity__per_16bytes__80|mbarrier__report__validity__per_16bytes__8|mbarrier__report__validity__per_element__ff}.{multicast__cluster|multicast__cluster__16b|multicast__cluster__32b}?.{cta_group__1|cta_group__2}?.{L2__cache_hint}?(dst_mem, tmap, coords[...], mbar, cta_mask[...], cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{prefetch}.{L2}.{global_}.{L2__evict_last}(src_mem, size)`
+- `txl.ptx.cp.{async_}.{bulk}.{prefetch}.{tensor}.{1d|2d|3d|4d|5d}.{L2}.{global_}.{tile|tile__gather4}?.{L2__evict_last}(tmap, coords[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{3d|4d|5d}.{shared__cta}.{global_}.{im2col|im2col__w|im2col__w__128}.{mbarrier__complete_tx__bytes}.{mbarrier__report__disabled|mbarrier__report__validity__per_16bytes__80000000|mbarrier__report__validity__per_16bytes__8000|mbarrier__report__validity__per_16bytes__80|mbarrier__report__validity__per_16bytes__8|mbarrier__report__validity__per_element__ff}?.{cta_group__1|cta_group__2}?.{L2__cache_hint}?(dst_mem, tmap, coords[...], mbar, im2col_info[...], cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{3d|4d|5d}.{shared__cluster}.{global_}.{im2col|im2col__w|im2col__w__128}.{mbarrier__complete_tx__bytes}.{mbarrier__report__disabled|mbarrier__report__validity__per_16bytes__80000000|mbarrier__report__validity__per_16bytes__8000|mbarrier__report__validity__per_16bytes__80|mbarrier__report__validity__per_16bytes__8|mbarrier__report__validity__per_element__ff}?.{multicast__cluster|multicast__cluster__16b|multicast__cluster__32b}?.{cta_group__1|cta_group__2}?.{L2__cache_hint}?(dst_mem, tmap, coords[...], mbar, im2col_info[...], cta_mask[...], cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{3d|4d|5d}.{global_}.{shared__cta}.{im2col_no_offs|im2col_no_offs__w}.{bulk_group}.{L2__cache_hint}?(tmap, coords[...], src_mem, cache_policy[...])`
+- `txl.ptx.cp.{reduce}.{async_}.{bulk}.{tensor}.{3d|4d|5d}.{global_}.{shared__cta}.{add|min|max|inc|dec|and_|or_|xor}.{im2col_no_offs|im2col_no_offs__w}.{bulk_group}.{L2__cache_hint}?(tmap, coords[...], src_mem, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{prefetch}.{tensor}.{3d|4d|5d}.{L2}.{global_}.{im2col|im2col__w|im2col__w__128}.{L2__cache_hint}?(tmap, coords[...], im2col_info[...], cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{prefetch}.{tensor}.{3d|4d|5d}.{L2}.{global_}.{im2col|im2col__w|im2col__w__128}.{L2__evict_last}(tmap, coords[...], im2col_info[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{1d|2d|3d|4d|5d}.{shared__cta}.{global_}.{tile|tile__gather4}?.{mbarrier__complete_tx__bytes}.{mbarrier__report__disabled|mbarrier__report__validity__per_16bytes__80000000|mbarrier__report__validity__per_16bytes__8000|mbarrier__report__validity__per_16bytes__80|mbarrier__report__validity__per_16bytes__8|mbarrier__report__validity__per_element__ff}?.{cta_group__1|cta_group__2}?.{L2__cache_hint}?.{override__global_address}(dst_mem, tmap, global_address, coords[...], mbar, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{1d|2d|3d|4d|5d}.{shared__cluster}.{global_}.{tile|tile__gather4}?.{mbarrier__complete_tx__bytes}.{mbarrier__report__disabled|mbarrier__report__validity__per_16bytes__80000000|mbarrier__report__validity__per_16bytes__8000|mbarrier__report__validity__per_16bytes__80|mbarrier__report__validity__per_16bytes__8|mbarrier__report__validity__per_element__ff}?.{multicast__cluster|multicast__cluster__16b|multicast__cluster__32b}?.{cta_group__1|cta_group__2}?.{L2__cache_hint}?.{override__global_address}(dst_mem, tmap, global_address, coords[...], mbar, cta_mask[...], cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{1d|2d|3d|4d|5d}.{global_}.{shared__cta}.{tile|tile__scatter4}?.{bulk_group}.{L2__cache_hint}?.{override__global_address}(tmap, global_address, coords[...], src_mem, cache_policy[...])`
+- `txl.ptx.cp.{reduce}.{async_}.{bulk}.{tensor}.{1d|2d|3d|4d|5d}.{global_}.{shared__cta}.{add|min|max|inc|dec|and_|or_|xor}.{tile}?.{bulk_group}.{L2__cache_hint}?.{override__global_address}(tmap, global_address, coords[...], src_mem, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{prefetch}.{tensor}.{1d|2d|3d|4d|5d}.{L2}.{global_}.{tile|tile__gather4}?.{L2__cache_hint}?.{override__global_address}(tmap, global_address, coords[...], cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{prefetch}.{tensor}.{1d|2d|3d|4d|5d}.{L2}.{global_}.{tile|tile__gather4}?.{L2__evict_last}.{override__global_address}(tmap, global_address, coords[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{1d}.{shared__cta}.{global_}.{tile}?.{mbarrier__complete_tx__bytes}.{mbarrier__report__disabled|mbarrier__report__validity__per_16bytes__80000000|mbarrier__report__validity__per_16bytes__8000|mbarrier__report__validity__per_16bytes__80|mbarrier__report__validity__per_16bytes__8|mbarrier__report__validity__per_element__ff}?.{cta_group__1|cta_group__2}?.{L2__cache_hint}?.{override__global_address}.{override__global_dim}(dst_mem, tmap, global_address, tensor_size, coords, mbar, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{1d}.{shared__cluster}.{global_}.{tile}?.{mbarrier__complete_tx__bytes}.{mbarrier__report__disabled|mbarrier__report__validity__per_16bytes__80000000|mbarrier__report__validity__per_16bytes__8000|mbarrier__report__validity__per_16bytes__80|mbarrier__report__validity__per_16bytes__8|mbarrier__report__validity__per_element__ff}?.{multicast__cluster__32b}?.{cta_group__1|cta_group__2}?.{L2__cache_hint}?.{override__global_address}.{override__global_dim}(dst_mem, tmap, global_address, tensor_size, coords, mbar, cta_mask[...], cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{1d}.{global_}.{shared__cta}.{tile}?.{bulk_group}.{L2__cache_hint}?.{override__global_address}.{override__global_dim}(tmap, global_address, tensor_size, coords, src_mem, cache_policy[...])`
+- `txl.ptx.cp.{reduce}.{async_}.{bulk}.{tensor}.{1d}.{global_}.{shared__cta}.{add|min|max|inc|dec|and_|or_|xor}.{tile}?.{bulk_group}.{L2__cache_hint}?.{override__global_address}.{override__global_dim}(tmap, global_address, tensor_size, coords, src_mem, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{prefetch}.{tensor}.{1d}.{L2}.{global_}.{tile}?.{L2__cache_hint}?.{override__global_address}.{override__global_dim}(tmap, global_address, tensor_size, coords, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{prefetch}.{tensor}.{1d}.{L2}.{global_}.{tile}?.{L2__evict_last}.{override__global_address}.{override__global_dim}(tmap, global_address, tensor_size, coords)`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{2d|3d|4d|5d}.{shared__cta}.{global_}.{tile}?.{mbarrier__complete_tx__bytes}.{mbarrier__report__disabled|mbarrier__report__validity__per_16bytes__80000000|mbarrier__report__validity__per_16bytes__8000|mbarrier__report__validity__per_16bytes__80|mbarrier__report__validity__per_16bytes__8|mbarrier__report__validity__per_element__ff}?.{cta_group__1|cta_group__2}?.{L2__cache_hint}?.{override__global_address}.{override__global_dim_stride}(dst_mem, tmap, global_address, tensor_size[...], lower_stride[...], upper_stride, coords[...], mbar, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{2d|3d|4d|5d}.{shared__cluster}.{global_}.{tile}?.{mbarrier__complete_tx__bytes}.{mbarrier__report__disabled|mbarrier__report__validity__per_16bytes__80000000|mbarrier__report__validity__per_16bytes__8000|mbarrier__report__validity__per_16bytes__80|mbarrier__report__validity__per_16bytes__8|mbarrier__report__validity__per_element__ff}?.{multicast__cluster__32b}?.{cta_group__1|cta_group__2}?.{L2__cache_hint}?.{override__global_address}.{override__global_dim_stride}(dst_mem, tmap, global_address, tensor_size[...], lower_stride[...], upper_stride, coords[...], mbar, cta_mask[...], cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{2d|3d|4d|5d}.{global_}.{shared__cta}.{tile}?.{bulk_group}.{L2__cache_hint}?.{override__global_address}.{override__global_dim_stride}(tmap, global_address, tensor_size[...], lower_stride[...], upper_stride, coords[...], src_mem, cache_policy[...])`
+- `txl.ptx.cp.{reduce}.{async_}.{bulk}.{tensor}.{2d|3d|4d|5d}.{global_}.{shared__cta}.{add|min|max|inc|dec|and_|or_|xor}.{tile}?.{bulk_group}.{L2__cache_hint}?.{override__global_address}.{override__global_dim_stride}(tmap, global_address, tensor_size[...], lower_stride[...], upper_stride, coords[...], src_mem, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{prefetch}.{tensor}.{2d|3d|4d|5d}.{L2}.{global_}.{tile}?.{L2__cache_hint}?.{override__global_address}.{override__global_dim_stride}(tmap, global_address, tensor_size[...], lower_stride[...], upper_stride, coords[...], cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{prefetch}.{tensor}.{2d|3d|4d|5d}.{L2}.{global_}.{tile}?.{L2__evict_last}.{override__global_address}.{override__global_dim_stride}(tmap, global_address, tensor_size[...], lower_stride[...], upper_stride, coords[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{3d|4d|5d}.{shared__cta}.{global_}.{im2col|im2col__w|im2col__w__128}.{mbarrier__complete_tx__bytes}.{mbarrier__report__disabled|mbarrier__report__validity__per_16bytes__80000000|mbarrier__report__validity__per_16bytes__8000|mbarrier__report__validity__per_16bytes__80|mbarrier__report__validity__per_16bytes__8|mbarrier__report__validity__per_element__ff}?.{cta_group__1|cta_group__2}?.{L2__cache_hint}?.{override__global_address}(dst_mem, tmap, global_address, coords[...], mbar, im2col_info[...], cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{3d|4d|5d}.{shared__cluster}.{global_}.{im2col|im2col__w|im2col__w__128}.{mbarrier__complete_tx__bytes}.{mbarrier__report__disabled|mbarrier__report__validity__per_16bytes__80000000|mbarrier__report__validity__per_16bytes__8000|mbarrier__report__validity__per_16bytes__80|mbarrier__report__validity__per_16bytes__8|mbarrier__report__validity__per_element__ff}?.{multicast__cluster|multicast__cluster__16b|multicast__cluster__32b}?.{cta_group__1|cta_group__2}?.{L2__cache_hint}?.{override__global_address}(dst_mem, tmap, global_address, coords[...], mbar, im2col_info[...], cta_mask[...], cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{3d|4d|5d}.{global_}.{shared__cta}.{im2col_no_offs|im2col_no_offs__w}.{bulk_group}.{L2__cache_hint}?.{override__global_address}(tmap, global_address, coords[...], src_mem, cache_policy[...])`
+- `txl.ptx.cp.{reduce}.{async_}.{bulk}.{tensor}.{3d|4d|5d}.{global_}.{shared__cta}.{add|min|max|inc|dec|and_|or_|xor}.{im2col_no_offs|im2col_no_offs__w}.{bulk_group}.{L2__cache_hint}?.{override__global_address}(tmap, global_address, coords[...], src_mem, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{prefetch}.{tensor}.{3d|4d|5d}.{L2}.{global_}.{im2col|im2col__w|im2col__w__128}.{L2__cache_hint}?.{override__global_address}(tmap, global_address, coords[...], im2col_info[...], cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{prefetch}.{tensor}.{3d|4d|5d}.{L2}.{global_}.{im2col|im2col__w|im2col__w__128}.{L2__evict_last}.{override__global_address}(tmap, global_address, coords[...], im2col_info[...])`
+- `txl.ptx.cp.{reduce}.{async_}.{bulk}.{relaxed}?.{cta|cluster|gpu|sys}?.{global_}.{shared__cta}.{bulk_group}.{L2__cache_hint}?.{add}.{noftz}.{f32}(dst_mem, src_mem, size, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{wait_group}.{sync_restrict__proxy__async}(group)`
+- `txl.ptx.cp.{async_}.{bulk}.{prefetch}.{L2}.{global_}.{L2__cache_hint}?(src_mem, size, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{wait_group}(group)`
+- `txl.ptx.cp.{async_}.{bulk}.{wait_group}.{read}?(group)`
+- `txl.ptx.cp.{async_}.{ca}.{shared|shared__cta}.{global_}.{L2__cache_hint}?.{L2__64B|L2__128B|L2__256B}?(dst_mem, src_mem, cp_size, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{ca}.{shared|shared__cta}.{global_}.{L2__cache_hint}?.{L2__64B|L2__128B|L2__256B}?(dst_mem, src_mem, cp_size, src_size, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{ca}.{shared|shared__cta}.{global_}.{L2__cache_hint}?.{L2__64B|L2__128B|L2__256B}?(dst_mem, src_mem, cp_size, ignore_src, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{cg}.{shared|shared__cta}.{global_}.{L2__cache_hint}?.{L2__64B|L2__128B|L2__256B}?(dst_mem, src_mem, cp_size, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{cg}.{shared|shared__cta}.{global_}.{L2__cache_hint}?.{L2__64B|L2__128B|L2__256B}?(dst_mem, src_mem, cp_size, src_size, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{cg}.{shared|shared__cta}.{global_}.{L2__cache_hint}?.{L2__64B|L2__128B|L2__256B}?(dst_mem, src_mem, cp_size, ignore_src, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{commit_group}()`
+- `txl.ptx.cp.{async_}.{wait_all}()`
+- `txl.ptx.cp.{async_}.{bulk}.{weak|relaxed}?.{cta|cluster|gpu|sys}?.{shared__cta}.{global_}.{mbarrier__complete_tx__bytes}.{L2__cache_hint}?.{ignore_oob}?.{b128}?(dst_mem, src_mem, size, ignore_bytes_left[...], ignore_bytes_right[...], mbar, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{weak|relaxed}?.{cta|cluster|gpu|sys}?.{shared__cluster}.{global_}.{mbarrier__complete_tx__bytes}.{multicast__cluster}?.{L2__cache_hint}?.{b128}?(dst_mem, src_mem, size, mbar, cta_mask[...], cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{weak|relaxed}?.{cta|cluster}?.{shared__cluster}.{shared__cta}.{mbarrier__complete_tx__bytes}.{b128}?(dst_mem, src_mem, size, mbar)`
+- `txl.ptx.cp.{async_}.{bulk}.{weak|relaxed}?.{cta|cluster|gpu|sys}?.{global_}.{shared__cta}.{bulk_group}.{L2__cache_hint}?.{cp_mask}?.{b128}?(dst_mem, src_mem, size, cache_policy[...], byte_mask[...])`
+- `txl.ptx.cp.{reduce}.{async_}.{bulk}.{relaxed}?.{cta|cluster}?.{shared__cluster}.{shared__cta}.{mbarrier__complete_tx__bytes}.{add|min|max|inc|dec|and_|or_|xor}.{b32|u32|s32|u64}(dst_mem, src_mem, size, mbar)`
+- `txl.ptx.cp.{reduce}.{async_}.{bulk}.{relaxed}?.{cta|cluster|gpu|sys}?.{global_}.{shared__cta}.{bulk_group}.{L2__cache_hint}?.{add|min|max|inc|dec|and_|or_|xor}.{noftz}?.{f16|bf16|b32|u32|s32|b64|u64|s64|f32|f64}(dst_mem, src_mem, size, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{1d|2d|3d|4d|5d}.{shared__cluster}.{global_}.{tile|tile__gather4}?.{mbarrier__complete_tx__bytes}.{multicast__cluster}?.{cta_group__1|cta_group__2}?.{L2__cache_hint}?(dst_mem, tmap, coords[...], mbar, cta_mask[...], cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{1d|2d|3d|4d|5d}.{shared__cta}.{global_}.{tile|tile__gather4}?.{mbarrier__complete_tx__bytes}.{cta_group__1|cta_group__2}?.{L2__cache_hint}?(dst_mem, tmap, coords[...], mbar, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{tensor}.{1d|2d|3d|4d|5d}.{global_}.{shared__cta}.{tile|tile__scatter4}?.{bulk_group}.{L2__cache_hint}?(tmap, coords[...], src_mem, cache_policy[...])`
+- `txl.ptx.cp.{reduce}.{async_}.{bulk}.{tensor}.{1d|2d|3d|4d|5d}.{global_}.{shared__cta}.{add|min|max|inc|dec|and_|or_|xor}.{tile}?.{bulk_group}.{L2__cache_hint}?(tmap, coords[...], src_mem, cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{prefetch}.{tensor}.{1d|2d|3d|4d|5d}.{L2}.{global_}.{tile|tile__gather4}?.{L2__cache_hint}?(tmap, coords[...], cache_policy[...])`
+- `txl.ptx.cp.{async_}.{bulk}.{commit_group}()`
+- `txl.ptx.cp.{async_}.{mbarrier}.{arrive}.{noinc}?.{shared|shared__cta}?.{b64}(addr)`
+- `txl.ptx.createpolicy.{range}.{global_}?.{L2__evict_last|L2__evict_normal|L2__evict_first|L2__evict_unchanged}.{L2__evict_first|L2__evict_unchanged}?.{b64}(cache_policy, addr, primary_size, total_size)`
+- `txl.ptx.createpolicy.{fractional}.{L2__evict_last|L2__evict_normal|L2__evict_first|L2__evict_unchanged}.{L2__evict_first|L2__evict_unchanged}?.{b64}(cache_policy)`
+- `txl.ptx.createpolicy.{fractional}.{L2__evict_last|L2__evict_normal|L2__evict_first|L2__evict_unchanged}.{L2__evict_first|L2__evict_unchanged}?.{b64}(cache_policy, fraction)`
+- `txl.ptx.createpolicy.{cvt}.{L2}.{b64}(cache_policy, access_property)`
+- `txl.ptx.cvt.{rn|rz}.{relu}?.{satfinite}?.{pzo}.{f16|bf16}.{f32}(d, a)`
+- `txl.ptx.cvt.{rn|rz}.{relu}?.{satfinite}?.{pzo}.{f16x2|bf16x2}.{f32}(d, a, b)`
+- `txl.ptx.cvt.{rn|rz}.{satfinite}?.{relu}?.{pzo}.{tf32}.{f32}(d, a)`
+- `txl.ptx.cvt.{rn|rz}.{satfinite}.{relu}?.{pzo}?.{scaled__n1__ue8m0}?.{e4m3x2|e5m2x2|e2m1x2|e2m3x2|e3m2x2}.{f32}(d, a, b, scale_factor[...])`
+- `txl.ptx.cvt.{rn|rz}.{satfinite}.{relu}?.{pzo}?.{scaled__n1__ue8m0}?.{e4m3x2|e5m2x2|e2m1x2|e2m3x2|e3m2x2}.{f16x2|bf16x2}(d, a, scale_factor[...])`
+- `txl.ptx.cvt.{rn|rz|rp}.{satfinite}?.{ue5m3x2}.{f32}(d, a, b)`
+- `txl.ptx.cvt.{rn|rz}.{satfinite}?.{scaled__n1__ue8m0}.{ue5m3x2}.{f32}(d, a, b, scale_factor)`
+- `txl.ptx.cvt.{rn|rz|rp}.{satfinite}?.{ue5m3x2}.{f16x2|bf16x2}(d, a)`
+- `txl.ptx.cvt.{rn|rz}.{satfinite}?.{scaled__n1__ue8m0}.{ue5m3x2}.{f16x2|bf16x2}(d, a, scale_factor)`
+- `txl.ptx.cvt.{rn}.{f16x2}.{ue5m3x2}(d, a)`
+- `txl.ptx.cvt.{rn}.{satfinite}?.{scaled__n2__ue8m0}?.{bf16x2}.{ue5m3x2}(d, a, scale_factor[...])`
+- `txl.ptx.cvt.{rni|rzi|rmi|rpi|rn|rz|rm|rp}?.{relu}?.{satfinite}?.{ftz}?.{sat}?.{u8|u16|u32|u64|s8|s16|s32|s64|bf16|f16|f32|f64}.{u8|u16|u32|u64|s8|s16|s32|s64|bf16|f16|f32|f64}(d, a)`
+- `txl.ptx.cvt.{rn|rz}.{relu}?.{satfinite}?.{f16x2}.{f32}(d, a, b)`
+- `txl.ptx.cvt.{rn|rz}.{relu}?.{satfinite}?.{bf16x2}.{f32}(d, a, b)`
+- `txl.ptx.cvt.{rna|rn|rz}.{satfinite}?.{relu}?.{tf32}.{f32}(d, a)`
+- `txl.ptx.cvt.{rs}.{relu}?.{satfinite}?.{f16x2}.{f32}(d, a, b, rbits)`
+- `txl.ptx.cvt.{rs}.{relu}?.{satfinite}?.{bf16x2}.{f32}(d, a, b, rbits)`
+- `txl.ptx.cvt.{rz|rp}.{satfinite}?.{ue8m0x2}.{f32}(d, a, b)`
+- `txl.ptx.cvt.{rz|rp}.{satfinite}?.{ue8m0x2}.{bf16x2}(d, a)`
+- `txl.ptx.cvt.{rn}.{bf16x2}.{ue8m0x2}(d, a)`
+- `txl.ptx.cvt.{rn}.{satfinite}.{relu}?.{e4m3x2|e5m2x2}.{f32}(d, a, b)`
+- `txl.ptx.cvt.{rn}.{satfinite}.{relu}?.{e4m3x2|e5m2x2}.{f16x2|bf16x2}(d, a)`
+- `txl.ptx.cvt.{rn}.{relu}?.{f16x2}.{e4m3x2|e5m2x2}(d, a)`
+- `txl.ptx.cvt.{rn}.{relu}?.{satfinite}?.{scaled__n2__ue8m0}?.{bf16x2}.{e4m3x2|e5m2x2}(d, a, scale_factor[...])`
+- `txl.ptx.cvt.{rs}.{relu}?.{satfinite}.{e4m3x4|e5m2x4}.{f32}(d, abef0, abef1, abef2, abef3, rbits)`
+- `txl.ptx.cvt.{rn}.{satfinite}.{relu}?.{e2m1x2}.{f32}(d, a, b)`
+- `txl.ptx.cvt.{rn}.{satfinite}.{relu}?.{e2m1x2}.{f16x2|bf16x2}(d, a)`
+- `txl.ptx.cvt.{rn}.{relu}?.{f16x2}.{e2m1x2}(d, a)`
+- `txl.ptx.cvt.{rn}.{relu}?.{satfinite}?.{scaled__n2__ue8m0}?.{bf16x2}.{e2m1x2}(d, a, scale_factor[...])`
+- `txl.ptx.cvt.{rs}.{relu}?.{satfinite}.{e2m1x4}.{f32}(d, abef0, abef1, abef2, abef3, rbits)`
+- `txl.ptx.cvt.{rn}.{satfinite}.{relu}?.{e2m3x2|e3m2x2}.{f32}(d, a, b)`
+- `txl.ptx.cvt.{rn}.{satfinite}.{relu}?.{e2m3x2|e3m2x2}.{f16x2|bf16x2}(d, a)`
+- `txl.ptx.cvt.{rn}.{relu}?.{f16x2}.{e2m3x2|e3m2x2}(d, a)`
+- `txl.ptx.cvt.{rn}.{relu}?.{satfinite}?.{scaled__n2__ue8m0}?.{bf16x2}.{e2m3x2|e3m2x2}(d, a, scale_factor[...])`
+- `txl.ptx.cvt.{rs}.{relu}?.{satfinite}.{e2m3x4|e3m2x4}.{f32}(d, abef0, abef1, abef2, abef3, rbits)`
+- `txl.ptx.cvt.{rn}.{satfinite}.{relu}?.{scaled__n2__ue8m0}?.{s2f6x2}.{f32}(d, a, b, scale_factor[...])`
+- `txl.ptx.cvt.{rn}.{satfinite}.{relu}?.{scaled__n2__ue8m0}?.{s2f6x2}.{bf16x2}(d, a, scale_factor[...])`
+- `txl.ptx.cvt.{rn}.{satfinite}?.{relu}?.{scaled__n2__ue8m0}?.{bf16x2}.{s2f6x2}(d, a, scale_factor[...])`
+- `txl.ptx.cvt_pack.{sat}.{u16|s16}.{s32}(d, a, b)`
+- `txl.ptx.cvt_pack.{sat}.{u2|s2|u4|s4|u8|s8}.{s32}.{b32}(d, a, b, c)`
+- `txl.ptx.cvta.{to}.{const|global_|local|shared|shared__cta|shared__cluster|param|param__entry}.{u64}(d, ptr)`
+- `txl.ptx.cvta.{const|global_|local|shared|shared__cta|shared__cluster|param|param__entry}.{u64}(d, a)`
+- `txl.ptx.discard.{global_}?.{L2}(addr)`
+- `txl.ptx.div.{u16|u32|u64|s16|s32|s64}(d, a, b)`
+- `txl.ptx.div.{approx|full|rn|rz|rm|rp}.{ftz}?.{f32|f64}(d, a, b)`
+- `txl.ptx.dp2a.{lo|hi}.{u32|s32}.{u32|s32}(d, a, b, c)`
+- `txl.ptx.dp4a.{u32|s32}.{u32|s32}(d, a, b, c)`
+- `txl.ptx.elect_sync(d, p, membermask)`
+- `txl.ptx.ex2.{approx}.{ftz}?.{f32}(d, value)`
+- `txl.ptx.ex2.{approx}.{ftz}?.{f16|f16x2|bf16|bf16x2}(d, value)`
+- `txl.ptx.fabric.{try_get}.{async_}.{tensor}.{1d|2d|3d|4d|5d}.{shared__cta}.{tile}?.{mbarrier__complete_tx__bytes}.{mbarrier__report__fabric}.{L2__cache_hint}?.{override__global_address}.{relaxed}.{sys}.{b128}(dst_mem, tmap, src_le_id, src_data_off, coords[...], mbar, cache_policy[...])`
+- `txl.ptx.fabric.{try_get}.{async_}.{tensor}.{1d}.{shared__cta}.{tile}?.{mbarrier__complete_tx__bytes}.{mbarrier__report__fabric}.{L2__cache_hint}?.{override__global_address}.{override__global_dim}.{relaxed}.{sys}.{b128}(dst_mem, tmap, src_le_id, src_data_off, tensor_size, coords, mbar, cache_policy[...])`
+- `txl.ptx.fabric.{try_get}.{async_}.{tensor}.{2d|3d|4d|5d}.{shared__cta}.{tile}?.{mbarrier__complete_tx__bytes}.{mbarrier__report__fabric}.{L2__cache_hint}?.{override__global_address}.{override__global_dim_stride}.{relaxed}.{sys}.{b128}(dst_mem, tmap, src_le_id, src_data_off, tensor_size[...], lower_stride[...], upper_stride, coords[...], mbar, cache_policy[...])`
+- `txl.ptx.fabric.{try_put}.{async_}.{tensor}.{multimem}?.{1d|2d|3d|4d|5d}.{shared__cta}.{tile}?.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{L2__cache_hint}?.{override__global_address}.{relaxed}.{sys}.{b128}(tmap, dst_le_id, dst_data_off, coords[...], src_mem, size, mbar, cache_policy[...])`
+- `txl.ptx.fabric.{try_put}.{async_}.{tensor}.{multimem}?.{1d}.{shared__cta}.{tile}?.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{L2__cache_hint}?.{override__global_address}.{override__global_dim}.{relaxed}.{sys}.{b128}(tmap, dst_le_id, dst_data_off, tensor_size, coords, src_mem, size, mbar, cache_policy[...])`
+- `txl.ptx.fabric.{try_put}.{async_}.{tensor}.{multimem}?.{2d|3d|4d|5d}.{shared__cta}.{tile}?.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{L2__cache_hint}?.{override__global_address}.{override__global_dim_stride}.{relaxed}.{sys}.{b128}(tmap, dst_le_id, dst_data_off, tensor_size[...], lower_stride[...], upper_stride, coords[...], src_mem, size, mbar, cache_policy[...])`
+- `txl.ptx.fabric.{try_put}.{async_}.{tensor}.{multimem}?.{1d|2d|3d|4d|5d}.{shared__cta}.{tile}?.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{counted__bytes}.{L2__cache_hint}?.{override__global_address}.{relaxed}.{sys}.{b128}(tmap, dst_le_id, dst_data_off, dst_counter_off, coords[...], src_mem, size, mbar, cache_policy[...])`
+- `txl.ptx.fabric.{try_put}.{async_}.{tensor}.{multimem}?.{1d}.{shared__cta}.{tile}?.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{counted__bytes}.{L2__cache_hint}?.{override__global_address}.{override__global_dim}.{relaxed}.{sys}.{b128}(tmap, dst_le_id, dst_data_off, dst_counter_off, tensor_size, coords, src_mem, size, mbar, cache_policy[...])`
+- `txl.ptx.fabric.{try_put}.{async_}.{tensor}.{multimem}?.{2d|3d|4d|5d}.{shared__cta}.{tile}?.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{counted__bytes}.{L2__cache_hint}?.{override__global_address}.{override__global_dim_stride}.{relaxed}.{sys}.{b128}(tmap, dst_le_id, dst_data_off, dst_counter_off, tensor_size[...], lower_stride[...], upper_stride, coords[...], src_mem, size, mbar, cache_policy[...])`
+- `txl.ptx.fabric.{try_red}.{async_}.{tensor}.{multimem}?.{1d|2d|3d|4d|5d}.{shared__cta}.{tile}?.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{L2__cache_hint}?.{override__global_address}.{relaxed}.{sys}.{and_|xor|or_|add|min|max}(tmap, dst_le_id, dst_data_off, coords[...], src_mem, size, mbar, cache_policy[...])`
+- `txl.ptx.fabric.{try_red}.{async_}.{tensor}.{multimem}?.{1d}.{shared__cta}.{tile}?.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{L2__cache_hint}?.{override__global_address}.{override__global_dim}.{relaxed}.{sys}.{and_|xor|or_|add|min|max}(tmap, dst_le_id, dst_data_off, tensor_size, coords, src_mem, size, mbar, cache_policy[...])`
+- `txl.ptx.fabric.{try_red}.{async_}.{tensor}.{multimem}?.{2d|3d|4d|5d}.{shared__cta}.{tile}?.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{L2__cache_hint}?.{override__global_address}.{override__global_dim_stride}.{relaxed}.{sys}.{and_|xor|or_|add|min|max}(tmap, dst_le_id, dst_data_off, tensor_size[...], lower_stride[...], upper_stride, coords[...], src_mem, size, mbar, cache_policy[...])`
+- `txl.ptx.fabric.{try_red}.{async_}.{tensor}.{multimem}?.{1d|2d|3d|4d|5d}.{shared__cta}.{tile}?.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{counted__bytes}.{L2__cache_hint}?.{override__global_address}.{relaxed}.{sys}.{and_|xor|or_|add|min|max}(tmap, dst_le_id, dst_data_off, dst_counter_off, coords[...], src_mem, size, mbar, cache_policy[...])`
+- `txl.ptx.fabric.{try_red}.{async_}.{tensor}.{multimem}?.{1d}.{shared__cta}.{tile}?.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{counted__bytes}.{L2__cache_hint}?.{override__global_address}.{override__global_dim}.{relaxed}.{sys}.{and_|xor|or_|add|min|max}(tmap, dst_le_id, dst_data_off, dst_counter_off, tensor_size, coords, src_mem, size, mbar, cache_policy[...])`
+- `txl.ptx.fabric.{try_red}.{async_}.{tensor}.{multimem}?.{2d|3d|4d|5d}.{shared__cta}.{tile}?.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{counted__bytes}.{L2__cache_hint}?.{override__global_address}.{override__global_dim_stride}.{relaxed}.{sys}.{and_|xor|or_|add|min|max}(tmap, dst_le_id, dst_data_off, dst_counter_off, tensor_size[...], lower_stride[...], upper_stride, coords[...], src_mem, size, mbar, cache_policy[...])`
+- `txl.ptx.fabric.{try_atom}.{async_}.{shared__cta}.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{L2__cache_hint}?.{relaxed}.{sys}.{and_|xor|or_|exch|cas|min|max|add}.{b32|b64|b128|u32|u64|f16x2|bf16x2|f32|f64}(dst_le_id, dst_data_off, smem_dst, smem_src, mbar, cache_policy[...])`
+- `txl.ptx.fabric.{submit}.{commit_group}()`
+- `txl.ptx.fabric.{wait}.{sync_restrict__read}(group)`
+- `txl.ptx.fabric.{try_get}.{async_}.{shared__cta}.{mbarrier__complete_tx__bytes}.{mbarrier__report__fabric}.{relaxed}.{sys}.{b128}(dst_mem, src_le_id, src_data_off, size, mbar)`
+- `txl.ptx.fabric.{try_put}.{async_}.{multimem}?.{shared__cta}.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{relaxed}.{sys}.{b128}(dst_le_id, dst_data_off, src_mem, size, mbar)`
+- `txl.ptx.fabric.{try_put}.{async_}.{multimem}?.{shared__cta}.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{cp_mask}.{relaxed}.{sys}.{b128}(dst_le_id, dst_data_off, src_mem, size, mbar, byte_mask)`
+- `txl.ptx.fabric.{try_put}.{async_}.{multimem}?.{shared__cta}.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{counted__bytes}.{relaxed}.{sys}.{b128}(dst_le_id, dst_data_off, dst_counter_off, src_mem, size, mbar)`
+- `txl.ptx.fabric.{try_red}.{async_}.{multimem}?.{shared__cta}.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{relaxed}.{sys}.{and_|or_|xor|min|max|add}.{b32|b64|u32|s32|u64|s64|f16|bf16|f32|f64}(dst_le_id, dst_data_off, src_mem, size, mbar)`
+- `txl.ptx.fabric.{try_red}.{async_}.{multimem}?.{shared__cta}.{mbarrier__complete_tx__16B}.{mbarrier__report__fabric}.{counted__bytes}.{relaxed}.{sys}.{and_|or_|xor|min|max|add}.{b32|b64|u32|s32|u64|s64|f16|bf16|f32|f64}(dst_le_id, dst_data_off, dst_counter_off, src_mem, size, mbar)`
+- `txl.ptx.fabric.{try_pullred}.{async_}.{multimem}.{shared__cta}.{mbarrier__complete_tx__bytes}.{mbarrier__report__fabric}.{relaxed}.{sys}.{and_|or_|xor|min|max|add}.{b32|b64|u32|s32|u64|s64|f16|bf16|f32}.{sync}(dst_mem, src_le_id, src_data_off, size, mbar)`
+- `txl.ptx.fabric.{submit}.{op_restrict__fetching}?()`
+- `txl.ptx.fabric.{wait}.{sync_restrict__reads}()`
+- `txl.ptx.fence.{alias}.{sync_restrict__read}.{release}.{sys}()`
+- `txl.ptx.fence.{sc|acq_rel|acquire|release}?.{cta|cluster|gpu|sys}()`
+- `txl.ptx.fence.{mbarrier_init}.{release}.{cluster}()`
+- `txl.ptx.fence.{proxy}.{alias|async_}.{global_|shared__cta|shared__cluster}?()`
+- `txl.ptx.fence.{proxy}.{generic__fabric|fabric__generic|fabric__fabric}.{alias}.{acquire|release}.{sys}()`
+- `txl.ptx.fence.{proxy}.{tensormap__generic}.{release}.{cta|cluster|gpu|sys}()`
+- `txl.ptx.fence.{proxy}.{tensormap__generic}.{acquire}.{cta|cluster|gpu|sys}(addr)`
+- `txl.ptx.fma.{rn|rz|rm|rp}.{f32x2}.{f16x2|bf16x2}.{f32x2}.{f32x2}(d, a, b, c)`
+- `txl.ptx.fma.{rn|rz|rm|rp}.{ftz}?.{sat}?.{f32|f64|f32x2}.{f16|bf16}?(d, a, b, c)`
+- `txl.ptx.fma.{rn}.{ftz}?.{sat}?.{oob}?.{relu}?.{f16|f16x2|bf16|bf16x2}(d, a, b, c)`
+- `txl.ptx.fns.{b32}(d, mask, base, offset)`
+- `txl.ptx.getctarank.{shared__cluster}.{u32|u64}(d, a)`
+- `txl.ptx.getctarank.{u32|u64}(d, a)`
+- `txl.ptx.griddepcontrol.{launch_dependents|wait}()`
+- `txl.ptx.isspacep.{const|global_|local|shared|shared__cta|shared__cluster|param|param__entry}(p, a)`
+- `txl.ptx.ld.{global_}?.{b8|u8|s8|b16|u16|s16|b32|u32|s32|b64|u64|s64|f32|f64}.{proxy__readonly}(d, addr)`
+- `txl.ptx.ld.{mmio}?.{weak|acquire|relaxed|volatile}?.{cta|cluster|gpu|sys}?.{global_|shared|shared__cta|shared__cluster|local}?.{ca|cg|cs|lu|cv}?.{nc}?.{L1__evict_normal|L1__evict_unchanged|L1__evict_first|L1__evict_last|L1__no_allocate}?.{L2__cache_hint}?.{L2__64B|L2__128B|L2__256B}?.{b8|u8|s8|b16|u16|s16|b32|u32|s32|b64|u64|s64|f32|f64|b128}(d, addr, cache_policy[...])`
+- `txl.ptx.ld.{weak|acquire|relaxed|volatile}?.{cta|cluster|gpu|sys}?.{global_|shared|shared__cta|shared__cluster|local}?.{ca|cg|cs|lu|cv}?.{nc}?.{L1__evict_normal|L1__evict_unchanged|L1__evict_first|L1__evict_last|L1__no_allocate}?.{L2__cache_hint}?.{L2__64B|L2__128B|L2__256B}?.{v2|v4}.{b8|u8|s8|b16|u16|s16|b32|u32|s32|b64|u64|s64|f32|f64}(d[...], addr, cache_policy[...])`
+- `txl.ptx.ld.{weak|acquire|relaxed|volatile}?.{cta|cluster|gpu|sys}?.{global_}?.{ca|cg|cs|lu|cv}?.{nc}?.{L1__evict_normal|L1__evict_unchanged|L1__evict_first|L1__evict_last|L1__no_allocate}?.{L2__evict_first|L2__evict_last|L2__evict_normal}?.{L2__cache_hint}?.{L2__64B|L2__128B|L2__256B}?.{v4|v8}.{b32|u32|s32|f32|b64|u64|s64|f64}(d[...], addr, cache_policy[...])`
+- `txl.ptx.ldmatrix.{sync}.{aligned}.{m8n16}.{x1|x2|x4}.{shared|shared__cta}?.{s8}.{s4}(r[...], p)`
+- `txl.ptx.ldmatrix.{sync}.{aligned}.{m8n8}.{x1|x2|x4}.{trans}?.{shared|shared__cta}?.{b16}(r[...], p)`
+- `txl.ptx.ldmatrix.{sync}.{aligned}.{m16n16}.{x1|x2}.{trans}.{shared|shared__cta}?.{b8}(r[...], p)`
+- `txl.ptx.ldmatrix.{sync}.{aligned}.{m8n16|m16n16}.{x1|x2|x4}.{trans}?.{shared|shared__cta}?.{b8x16}.{b6x16_p32|b4x16_p64}(r[...], p)`
+- `txl.ptx.ldu.{global_}?.{b8|u8|s8|b16|u16|s16|b32|u32|s32|b64|u64|s64|f32|f64|b128}(d, addr)`
+- `txl.ptx.ldu.{global_}?.{v2|v4}.{b8|u8|s8|b16|u16|s16|b32|u32|s32|b64|u64|s64|f32|f64}(d[...], addr)`
+- `txl.ptx.lg2.{approx}.{ftz}?.{f32}(d, value)`
+- `txl.ptx.lop3.{b32}(d, a, b, c, immLut)`
+- `txl.ptx.lop3.{or_|and_}.{b32}(d, p, a, b, c, immLut, q)`
+- `txl.ptx.lop3.{or_|and_}.{b32}(p, a, b, c, immLut, q)`
+- `txl.ptx.mad.{hi|lo}.{sat}?.{u16|u32|u64|s16|s32|s64}(d, a, b, c)`
+- `txl.ptx.mad.{wide}.{u16|s16|u32|s32}(d, a, b, c)`
+- `txl.ptx.mad.{rn|rz|rm|rp}.{ftz}?.{sat}?.{f32|f64}(d, a, b, c)`
+- `txl.ptx.mad24.{hi|lo}.{sat}?.{u32|s32}(d, a, b, c)`
+- `txl.ptx.mapa.{shared__cluster}?.{u64}(d, a, b)`
+- `txl.ptx.mapa.{u64}(d, a, b)`
+- `txl.ptx.mapa.{shared__cluster}.{u64}(d, a, b)`
+- `txl.ptx.mapa.{shared__cluster}.{u32}(d, a, b)`
+- `txl.ptx.match.{any}.{sync}.{b32|b64}(d, a, membermask)`
+- `txl.ptx.match.{all}.{sync}.{b32|b64}(d, a, membermask)`
+- `txl.ptx.match.{all}.{sync}.{b32|b64}(d, p, a, membermask)`
+- `txl.ptx.max.{ftz}?.{NaN}?.{xorsign}?.{abs}?.{relu}?.{f32|f64|f16|f16x2|bf16|bf16x2|u16|u32|u64|u16x2|s16|s64|s16x2|s32}(d, a, b)`
+- `txl.ptx.max.{relu}?.{u8x4|s8x4}(d, a, b)`
+- `txl.ptx.max.{ftz}?.{NaN}?.{abs}?.{f32}(d, a, b, c)`
+- `txl.ptx.mbarrier.{expect_tx}.{relaxed}?.{cta|cluster}?.{shared__cluster}.{multicast__cluster__32b}.{b64}(addr, tx_count, cta_mask)`
+- `txl.ptx.mbarrier.{complete_tx}.{relaxed}?.{cta|cluster}?.{shared__cluster}.{multicast__cluster__32b}.{b64}(addr, tx_count, cta_mask)`
+- `txl.ptx.mbarrier.{arrive}.{release|relaxed}?.{cta|cluster}?.{shared__cluster}.{multicast__cluster__32b}.{b64}(addr, cta_mask)`
+- `txl.ptx.mbarrier.{arrive_drop}.{release|relaxed}?.{cta|cluster}?.{shared__cluster}.{multicast__cluster__32b}.{b64}(addr, cta_mask)`
+- `txl.ptx.mbarrier.{arrive}.{release|relaxed}?.{cta|cluster}?.{shared__cluster}.{multicast__cluster__32b}.{b64}(addr, count, cta_mask)`
+- `txl.ptx.mbarrier.{arrive_drop}.{release|relaxed}?.{cta|cluster}?.{shared__cluster}.{multicast__cluster__32b}.{b64}(addr, count, cta_mask)`
+- `txl.ptx.mbarrier.{arrive}.{expect_tx}.{release|relaxed}?.{cta|cluster}?.{shared__cluster}.{multicast__cluster__32b}.{b64}(addr, tx_count, cta_mask)`
+- `txl.ptx.mbarrier.{arrive_drop}.{expect_tx}.{release|relaxed}?.{cta|cluster}?.{shared__cluster}.{multicast__cluster__32b}.{b64}(addr, tx_count, cta_mask)`
+- `txl.ptx.mbarrier.{init}.{layout__v0|layout__v1}?.{shared|shared__cta}?.{b64}(addr, count)`
+- `txl.ptx.mbarrier.{arrive}.{release|relaxed}?.{cta|cluster}?.{shared|shared__cta|shared__cluster}?.{b64}(addr)`
+- `txl.ptx.mbarrier.{arrive_drop}.{release|relaxed}?.{cta|cluster}?.{shared|shared__cta|shared__cluster}?.{b64}(addr)`
+- `txl.ptx.mbarrier.{arrive}.{release|relaxed}?.{cta|cluster}?.{shared|shared__cta|shared__cluster}?.{b64}(addr, count)`
+- `txl.ptx.mbarrier.{arrive_drop}.{release|relaxed}?.{cta|cluster}?.{shared|shared__cta|shared__cluster}?.{b64}(addr, count)`
+- `txl.ptx.mbarrier.{arrive}.{expect_tx}.{release|relaxed}?.{cta|cluster}?.{shared|shared__cta|shared__cluster}?.{b64}(addr, tx_count)`
+- `txl.ptx.mbarrier.{arrive_drop}.{expect_tx}.{release|relaxed}?.{cta|cluster}?.{shared|shared__cta|shared__cluster}?.{b64}(addr, tx_count)`
+- `txl.ptx.mbarrier.{arrive}.{noComplete}.{release}?.{cta}?.{shared|shared__cta}?.{b64}(state, addr, count)`
+- `txl.ptx.mbarrier.{arrive_drop}.{noComplete}.{release}?.{cta}?.{shared|shared__cta}?.{b64}(state, addr, count)`
+- `txl.ptx.mbarrier.{arrive}.{noComplete}.{release}?.{cta}?.{shared|shared__cta}?.{b64}(addr, count)`
+- `txl.ptx.mbarrier.{arrive_drop}.{noComplete}.{release}?.{cta}?.{shared|shared__cta}?.{b64}(addr, count)`
+- `txl.ptx.mbarrier.{test_wait}.{parity}.{phase_type__primary|phase_type__conditional}?.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, addr, phase)`
+- `txl.ptx.mbarrier.{try_wait}.{parity}.{phase_type__primary|phase_type__conditional}?.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, addr, phase, time_hint)`
+- `txl.ptx.mbarrier.{try_wait}.{parity}.{phase_type__primary|phase_type__conditional}?.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, addr, phase)`
+- `txl.ptx.mbarrier.{expect_tx}.{relaxed}?.{cta|cluster}?.{shared|shared__cta|shared__cluster}?.{b64}(addr, tx_count)`
+- `txl.ptx.mbarrier.{complete_tx}.{relaxed}?.{cta|cluster}?.{shared|shared__cta|shared__cluster}?.{b64}(addr, tx_count)`
+- `txl.ptx.mbarrier.{inval}.{shared|shared__cta}?.{b64}(addr)`
+- `txl.ptx.mbarrier.{arrive}.{release|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(state, addr)`
+- `txl.ptx.mbarrier.{arrive}.{release|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(state, addr, count)`
+- `txl.ptx.mbarrier.{arrive}.{expect_tx}.{release|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(state, addr, count)`
+- `txl.ptx.mbarrier.{arrive_drop}.{release|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(state, addr)`
+- `txl.ptx.mbarrier.{arrive_drop}.{release|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(state, addr, count)`
+- `txl.ptx.mbarrier.{arrive_drop}.{expect_tx}.{release|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(state, addr, count)`
+- `txl.ptx.mbarrier.{test_wait}.{phase_type__primary}?.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, addr, state)`
+- `txl.ptx.mbarrier.{try_wait}.{phase_type__primary}?.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, addr, state)`
+- `txl.ptx.mbarrier.{try_wait}.{phase_type__primary}?.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, addr, state, time_hint)`
+- `txl.ptx.mbarrier.{test_wait}.{phase_type__primary}.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, report_predicate, addr, phase)`
+- `txl.ptx.mbarrier.{test_wait}.{phase_type__primary}.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, report_predicate, report_value, addr, phase)`
+- `txl.ptx.mbarrier.{try_wait}.{phase_type__primary}.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, report_predicate, addr, phase)`
+- `txl.ptx.mbarrier.{try_wait}.{phase_type__primary}.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, report_predicate, report_value, addr, phase)`
+- `txl.ptx.mbarrier.{try_wait}.{phase_type__primary}.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, report_predicate, addr, phase, time_hint)`
+- `txl.ptx.mbarrier.{try_wait}.{phase_type__primary}.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, report_predicate, report_value, addr, phase, time_hint)`
+- `txl.ptx.mbarrier.{test_wait}.{parity}.{phase_type__primary}.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, report_predicate, addr, phase)`
+- `txl.ptx.mbarrier.{test_wait}.{parity}.{phase_type__primary}.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, report_predicate, report_value, addr, phase)`
+- `txl.ptx.mbarrier.{try_wait}.{parity}.{phase_type__primary}.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, report_predicate, addr, phase)`
+- `txl.ptx.mbarrier.{try_wait}.{parity}.{phase_type__primary}.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, report_predicate, report_value, addr, phase)`
+- `txl.ptx.mbarrier.{try_wait}.{parity}.{phase_type__primary}.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, report_predicate, addr, phase, time_hint)`
+- `txl.ptx.mbarrier.{try_wait}.{parity}.{phase_type__primary}.{acquire|relaxed}?.{cta|cluster}?.{shared|shared__cta}?.{b64}(wait_complete, report_predicate, report_value, addr, phase, time_hint)`
+- `txl.ptx.mbarrier.{pending_count}.{layout__v0}?.{b64}(count, state)`
+- `txl.ptx.mbarrier.{check_layout}.{layout__v0|layout__v1}.{shared__cta}?.{b64}(matches, addr)`
+- `txl.ptx.min.{ftz}?.{NaN}?.{xorsign}?.{abs}?.{relu}?.{f32|f64|f16|f16x2|bf16|bf16x2|u16|u32|u64|u16x2|s16|s64|s16x2|s32}(d, a, b)`
+- `txl.ptx.min.{relu}?.{u8x4|s8x4}(d, a, b)`
+- `txl.ptx.min.{ftz}?.{NaN}?.{abs}?.{f32}(d, a, b, c)`
+- `txl.ptx.mma.{sync}.{aligned}.{m8n8k4|m16n8k4|m16n8k8|m16n8k16|m16n8k32}.{row|col}.{row|col}.{f32}.{f16|bf16|tf32|e4m3|e5m2}.{f16|bf16|tf32|e4m3|e5m2}.{f32}(d[...], a[...], b[...], c[...])`
+- `txl.ptx.mma.{sync}.{aligned}.{m8n8k4|m16n8k8|m16n8k16|m16n8k32}.{row|col}.{row|col}.{f16}.{f16|e4m3|e5m2}.{f16|e4m3|e5m2}.{f16}(d[...], a[...], b[...], c[...])`
+- `txl.ptx.mma.{sync}.{aligned}.{m8n8k4}.{row|col}.{row|col}.{f32}.{f16}.{f16}.{f16}(d[...], a[...], b[...], c[...])`
+- `txl.ptx.mma.{sync}.{aligned}.{m8n8k16|m16n8k16|m16n8k32|m8n8k32|m16n8k64|m8n8k128|m16n8k128|m16n8k256}.{row}.{col}.{satfinite}?.{s32}.{u8|s8|u4|s4|b1}.{u8|s8|u4|s4|b1}.{s32}.{xor|and_}?.{popc}?(d[...], a[...], b[...], c[...])`
+- `txl.ptx.mma.{sync}.{aligned}.{m8n8k4|m16n8k4|m16n8k8|m16n8k16}.{row}.{col}.{f64}.{f64}.{f64}.{f64}.{rn|rz|rm|rp}?(d[...], a[...], b[...], c[...])`
+- `txl.ptx.mma.{sp|sp__ordered_metadata}.{sync}.{aligned}.{m16n8k16}.{row}.{col}.{f16}.{f16}.{f16}.{f16}(d[...], a[...], b[...], c[...], e, f)`
+- `txl.ptx.mma.{sp|sp__ordered_metadata}.{sync}.{aligned}.{m16n8k32}.{row}.{col}.{f16}.{f16}.{f16}.{f16}(d[...], a[...], b[...], c[...], e, f)`
+- `txl.ptx.mma.{sp|sp__ordered_metadata}.{sync}.{aligned}.{m16n8k32|m16n8k64}.{row}.{col}.{satfinite}?.{s32}.{u8|s8|u4|s4}.{u8|s8|u4|s4}.{s32}(d[...], a[...], b[...], c[...], e, f)`
+- `txl.ptx.mma.{sp|sp__ordered_metadata}.{sync}.{aligned}.{m16n8k64|m16n8k128}.{row}.{col}.{satfinite}?.{s32}.{u8|s8|u4|s4}.{u8|s8|u4|s4}.{s32}(d[...], a[...], b[...], c[...], e, f)`
+- `txl.ptx.mma.{sp|sp__ordered_metadata}.{sync}.{aligned}.{m16n8k8|m16n8k16}.{row}.{col}.{f32}.{f16|bf16|tf32}.{f16|bf16|tf32}.{f32}(d[...], a[...], b[...], c[...], e, f)`
+- `txl.ptx.mma.{sp|sp__ordered_metadata}.{sync}.{aligned}.{m16n8k16|m16n8k32}.{row}.{col}.{f32}.{f16|bf16|tf32}.{f16|bf16|tf32}.{f32}(d[...], a[...], b[...], c[...], e, f)`
+- `txl.ptx.mma.{sp|sp__ordered_metadata}.{sync}.{aligned}.{m16n8k64}.{row}.{col}.{f32}.{e4m3|e5m2}.{e4m3|e5m2}.{f32}(d[...], a[...], b[...], c[...], e, f)`
+- `txl.ptx.mov.{b32}(d, a0, a1)`
+- `txl.ptx.mov.{b32}(d0, d1, a)`
+- `txl.ptx.mov.{b64}(d, a0, a1)`
+- `txl.ptx.mov.{b64}(d0, d1, a)`
+- `txl.ptx.mov.{b64}(d, a0, a1, a2, a3)`
+- `txl.ptx.mov.{b64}(d0, d1, d2, d3, a)`
+- `txl.ptx.mov.{b128}(d, a0, a1)`
+- `txl.ptx.mov.{b128}(d0, d1, a)`
+- `txl.ptx.mov.{b128}(d, a0, a1, a2, a3)`
+- `txl.ptx.mov.{b128}(d0, d1, d2, d3, a)`
+- `txl.ptx.mov.{pred|b16|b32|b64|u16|u32|u64|s16|s32|s64|f32|f64}(d, a)`
+- `txl.ptx.movmatrix.{sync}.{aligned}.{m8n8}.{trans}.{b16}(d, a)`
+- `txl.ptx.mul.{ftz}.{rz}.{f16x2}.{f32x2}.{f32x2}(d, a, c)`
+- `txl.ptx.mul.{rz}.{bf16x2}.{f32x2}.{f32x2}(d, a, c)`
+- `txl.ptx.mul.{bf16x2}.{bf16x2}.{f16x2}(d, a, c)`
+- `txl.ptx.mul.{f16x2}.{f16x2}.{bf16x2}(d, a, c)`
+- `txl.ptx.mul.{hi|lo}.{u16|u32|u64|s16|s32|s64}(d, a, b)`
+- `txl.ptx.mul.{wide}.{u16|s16|u32|s32}(d, a, b)`
+- `txl.ptx.mul.{rn|rz|rm|rp}?.{ftz}?.{sat}?.{f32|f64|f32x2}(d, a, b)`
+- `txl.ptx.mul.{rn}?.{ftz}?.{sat}?.{f16|f16x2|bf16|bf16x2}(d, a, b)`
+- `txl.ptx.mul24.{hi|lo}.{u32|s32}(d, a, b)`
+- `txl.ptx.multimem_cp.{reduce}.{async_}.{bulk}.{relaxed}?.{cta|cluster|gpu|sys}?.{global_}.{shared__cta}.{bulk_group}.{add}.{noftz}.{f32}(dst_mem, src_mem, size)`
+- `txl.ptx.multimem_cp.{async_}.{bulk}.{weak|relaxed}?.{cta|cluster|gpu|sys}?.{global_}.{shared__cta}.{bulk_group}.{cp_mask}?.{b128}?(dst_mem, src_mem, size, byte_mask[...])`
+- `txl.ptx.multimem_cp.{reduce}.{async_}.{bulk}.{relaxed}?.{cta|cluster|gpu|sys}?.{global_}.{shared__cta}.{bulk_group}.{add|min|max|inc|dec|and_|or_|xor}.{noftz}?.{f16|bf16|b32|u32|s32|b64|u64|s64|f32|f64}(dst_mem, src_mem, size)`
+- `txl.ptx.multimem_ld_reduce.{weak|relaxed|acquire}?.{cta|cluster|gpu|sys}?.{global_}?.{min|max|add|and_|or_|xor}.{b32|b64|u32|u64|s32|s64}(d, addr)`
+- `txl.ptx.multimem_ld_reduce.{weak|relaxed|acquire}?.{cta|cluster|gpu|sys}?.{global_}?.{min|max|add}.{acc__f32}?.{f16|f16x2|bf16|bf16x2|f32|f64}(d, addr)`
+- `txl.ptx.multimem_ld_reduce.{weak|relaxed|acquire}?.{cta|cluster|gpu|sys}?.{global_}?.{min|max|add}.{acc__f32}?.{v2|v4|v8}.{f16|f16x2|bf16|bf16x2|f32|f64}(d[...], addr)`
+- `txl.ptx.multimem_red.{relaxed|release}?.{cta|cluster|gpu|sys}?.{global_}?.{min|max|add|and_|or_|xor}.{b32|b64|u32|u64|s32|s64}(addr, b)`
+- `txl.ptx.multimem_red.{relaxed|release}?.{cta|cluster|gpu|sys}?.{global_}?.{add}.{f16|f16x2|bf16|bf16x2|f32|f64}(addr, b)`
+- `txl.ptx.multimem_red.{relaxed|release}?.{cta|cluster|gpu|sys}?.{global_}?.{add}.{v2|v4|v8}.{f16|f16x2|bf16|bf16x2|f32|f64}(addr, b[...])`
+- `txl.ptx.multimem_red_async.{release}.{gpu|sys}.{global_}?.{add}.{u32|s32|u64}(addr, value)`
+- `txl.ptx.multimem_st.{weak|relaxed|release}?.{cta|cluster|gpu|sys}?.{global_}?.{b32|b64|u32|u64|s32|s64}(addr, b)`
+- `txl.ptx.multimem_st.{weak|relaxed|release}?.{cta|cluster|gpu|sys}?.{global_}?.{f16|f16x2|bf16|bf16x2|f32|f64}(addr, b)`
+- `txl.ptx.multimem_st.{weak|relaxed|release}?.{cta|cluster|gpu|sys}?.{global_}?.{v2|v4|v8}.{f16|f16x2|bf16|bf16x2|f32|f64}(addr, b[...])`
+- `txl.ptx.multimem_st_async.{release}.{gpu|sys}.{global_}?.{b8|b16|b32|b64|u8|u16|u32|u64|s8|s16|s32|s64|f32|f64}(addr, b)`
+- `txl.ptx.neg.{s16|s32|s64}(d, a)`
+- `txl.ptx.neg.{s8x4}(d, a)`
+- `txl.ptx.neg.{ftz}?.{f32|f64}(d, a)`
+- `txl.ptx.neg.{ftz}?.{f16|f16x2|bf16|bf16x2}(d, a)`
+- `txl.ptx.not_.{pred|b16|b32|b64}(d, a)`
+- `txl.ptx.or_.{pred|b16|b32|b64}(d, a, b)`
+- `txl.ptx.popc.{b32|b64}(d, a)`
+- `txl.ptx.prefetch.{global_}?.{L1__32B}.{valid_addr}(addr)`
+- `txl.ptx.prefetch.{global_|local|const|param}?.{L1|L2}?.{L2__evict_last|L2__evict_normal}?.{tensormap}?(addr)`
+- `txl.ptx.prefetchu.{L1}(addr)`
+- `txl.ptx.prmt.{b32}.{f4e|b4e|rc8|ecl|ecr|rc16}?(d, a, b, c)`
+- `txl.ptx.rcp.{approx|rn|rz|rm|rp}.{ftz}?.{f32|f64}(d, value)`
+- `txl.ptx.red.{relaxed|release}?.{cta|cluster|gpu|sys}?.{global_|shared|shared__cta|shared__cluster}?.{add}.{noftz}.{L2__cache_hint}?.{f32}(addr, value, cache_policy[...])`
+- `txl.ptx.red.{relaxed|release}?.{cta|cluster|gpu|sys}?.{global_}?.{add}.{noftz}.{L2__cache_hint}?.{v2|v4}.{f32}(addr, value[...], cache_policy[...])`
+- `txl.ptx.red.{relaxed|release}?.{cta|cluster|gpu|sys}?.{global_|shared|shared__cta|shared__cluster}?.{add}.{noftz}.{L2__cache_hint}?.{f16|bf16|f16x2|bf16x2}(addr, value, cache_policy[...])`
+- `txl.ptx.red.{relaxed|release}?.{cta|cluster|gpu|sys}?.{global_}?.{add|min|max}.{noftz}.{L2__cache_hint}?.{v2|v4|v8}.{f16|bf16|f16x2|bf16x2}(addr, value[...], cache_policy[...])`
+- `txl.ptx.red.{relaxed|release}?.{cta|cluster|gpu|sys}?.{global_}?.{add}.{L2__cache_hint}?.{v2|v4}.{f32}(addr, value[...], cache_policy[...])`
+- `txl.ptx.red.{relaxed|release}?.{cta|cluster|gpu|sys}?.{global_|shared|shared__cta|shared__cluster}?.{and_|or_|xor|add|inc|dec|min|max}.{L2__cache_hint}?.{b32|b64|u32|u64|s32|s64|f32|f64}(addr, value, cache_policy[...])`
+- `txl.ptx.red_async.{relaxed}.{cluster}.{shared__cluster}?.{mbarrier__complete_tx__bytes}.{inc|dec|min|max|and_|or_|xor|add}.{u32|s32|u64|b32}(addr, value, mbar)`
+- `txl.ptx.red_async.{mmio}?.{release}.{gpu|sys}.{global_}?.{add}.{u32|s32|u64|s64}(addr, value)`
+- `txl.ptx.redux_sync.{add|min|max}.{u32|s32}(d, a, membermask)`
+- `txl.ptx.redux_sync.{and_|or_|xor}.{b32}(d, a, membermask)`
+- `txl.ptx.redux_sync.{min|max}.{abs}?.{NaN}?.{f32}(d, a, membermask)`
+- `txl.ptx.rem.{u16|u32|u64|s16|s32|s64}(d, a, b)`
+- `txl.ptx.rsqrt.{approx}.{ftz}?.{f32|f64}(d, value)`
+- `txl.ptx.sad.{u16|u32|u64|s16|s32|s64}(d, a, b, c)`
+- `txl.ptx.selp.{b16|b32|b64|u16|u32|u64|s16|s32|s64|f32|f64}(d, a, b, c)`
+- `txl.ptx.set.{eq|ne|lt|le|gt|ge|lo|ls|hi|hs}.{u8x4|s8x4|u16x2|s16x2}(d, a, b)`
+- `txl.ptx.set.{eq|ne|lt|le|gt|ge|lo|ls|hi|hs|equ|neu|ltu|leu|gtu|geu|num|nan}.{ftz}?.{u32|s32|f32}.{b16|b32|b64|u16|u32|u64|s16|s32|s64|f32|f64}(d, a, b)`
+- `txl.ptx.set.{eq|ne|lt|le|gt|ge|lo|ls|hi|hs|equ|neu|ltu|leu|gtu|geu|num|nan}.{and_|or_|xor}.{ftz}?.{u32|s32|f32}.{b16|b32|b64|u16|u32|u64|s16|s32|s64|f32|f64}(d, a, b, c)`
+- `txl.ptx.set.{eq|ne|lt|le|gt|ge|equ|neu|ltu|leu|gtu|geu|num|nan}.{ftz}?.{f16|bf16|u16|s16|u32|s32|f16x2|bf16x2}.{b16|b32|b64|u16|u32|u64|s16|s32|s64|f16|f32|f64|bf16|f16x2|bf16x2}(d, a, b)`
+- `txl.ptx.set.{eq|ne|lt|le|gt|ge|equ|neu|ltu|leu|gtu|geu|num|nan}.{and_|or_|xor}.{ftz}?.{f16|bf16|u16|s16|u32|s32|f16x2|bf16x2}.{b16|b32|b64|u16|u32|u64|s16|s32|s64|f16|f32|f64|bf16|f16x2|bf16x2}(d, a, b, c)`
+- `txl.ptx.setmaxnreg.{inc|dec}.{sync}.{aligned}.{u32}(nreg)`
+- `txl.ptx.setp.{eq|ne|lt|le|gt|ge|lo|ls|hi|hs|equ|neu|ltu|leu|gtu|geu|num|nan}.{ftz}?.{b16|b32|b64|u16|u32|u64|s16|s32|s64|f32|f64}(p, a, b)`
+- `txl.ptx.setp.{eq|ne|lt|le|gt|ge|lo|ls|hi|hs|equ|neu|ltu|leu|gtu|geu|num|nan}.{ftz}?.{b16|b32|b64|u16|u32|u64|s16|s32|s64|f32|f64}(p, q, a, b)`
+- `txl.ptx.setp.{eq|ne|lt|le|gt|ge|lo|ls|hi|hs|equ|neu|ltu|leu|gtu|geu|num|nan}.{and_|or_|xor}.{ftz}?.{b16|b32|b64|u16|u32|u64|s16|s32|s64|f32|f64}(p, a, b, c)`
+- `txl.ptx.setp.{eq|ne|lt|le|gt|ge|lo|ls|hi|hs|equ|neu|ltu|leu|gtu|geu|num|nan}.{and_|or_|xor}.{ftz}?.{b16|b32|b64|u16|u32|u64|s16|s32|s64|f32|f64}(p, q, a, b, c)`
+- `txl.ptx.setp.{eq|ne|lt|le|gt|ge|equ|neu|ltu|leu|gtu|geu|num|nan}.{ftz}?.{f16|bf16}(p, a, b)`
+- `txl.ptx.setp.{eq|ne|lt|le|gt|ge|equ|neu|ltu|leu|gtu|geu|num|nan}.{ftz}?.{f16x2|bf16x2}(p, q, a, b)`
+- `txl.ptx.setp.{eq|ne|lt|le|gt|ge|equ|neu|ltu|leu|gtu|geu|num|nan}.{and_|or_|xor}.{ftz}?.{f16|bf16}(p, a, b, c)`
+- `txl.ptx.setp.{eq|ne|lt|le|gt|ge|equ|neu|ltu|leu|gtu|geu|num|nan}.{and_|or_|xor}.{ftz}?.{f16x2|bf16x2}(p, q, a, b, c)`
+- `txl.ptx.shf.{l|r}.{clamp|wrap}.{b32}(d, a, b, c)`
+- `txl.ptx.shfl_sync.{up|down|bfly|idx}.{b32}(d, a, b, c, membermask)`
+- `txl.ptx.shfl_sync.{up|down|bfly|idx}.{b32}(d, p, a, b, c, membermask)`
+- `txl.ptx.shl.{b16|b32|b64}(d, a, b)`
+- `txl.ptx.shr.{b16|b32|b64|u16|u32|u64|s16|s32|s64}(d, a, b)`
+- `txl.ptx.sin.{approx}.{2pi}?.{ftz}?.{f32}(d, value)`
+- `txl.ptx.slct.{ftz}?.{b16|b32|b64|u16|u32|u64|s16|s32|s64|f32|f64}.{s32|f32}(d, a, b, c)`
+- `txl.ptx.spcompress.{b8|b16}.{b2|b4}.{sp__2__colon__4}.{x1|x2|x4|x8|x16|x32|x64}(mdata[...], cdata[...], data[...], spdesc)`
+- `txl.ptx.spdecompress.{b8|b16}.{b2|b4}.{sp__1__colon__2|sp__1__colon__4|sp__1__colon__8|sp__1__colon__16|sp__2__colon__4|sp__2__colon__8|sp__2__colon__16|sp__4__colon__8|sp__4__colon__16}.{x1|x2|x4|x8|x16|x32|x64}(data[...], mdata[...], cdata[...])`
+- `txl.ptx.sqrt.{approx|rn|rz|rm|rp}.{ftz}?.{f32|f64}(d, value)`
+- `txl.ptx.st.{mmio}?.{weak|release|relaxed|volatile}?.{cta|cluster|gpu|sys}?.{global_|shared|shared__cta|shared__cluster|local}?.{wb|cg|cs|wt}?.{L1__evict_normal|L1__evict_unchanged|L1__evict_first|L1__evict_last|L1__no_allocate}?.{L2__cache_hint}?.{b8|u8|s8|b16|u16|s16|b32|u32|s32|b64|u64|s64|f32|f64|b128}(addr, value, cache_policy[...])`
+- `txl.ptx.st.{weak|release|relaxed|volatile}?.{cta|cluster|gpu|sys}?.{global_|shared|shared__cta|shared__cluster|local}?.{wb|cg|cs|wt}?.{L1__evict_normal|L1__evict_unchanged|L1__evict_first|L1__evict_last|L1__no_allocate}?.{L2__cache_hint}?.{v2|v4}.{b8|u8|s8|b16|u16|s16|b32|u32|s32|b64|u64|s64|f32|f64}(addr, value[...], cache_policy[...])`
+- `txl.ptx.st.{weak|release|relaxed|volatile}?.{cta|cluster|gpu|sys}?.{global_}?.{wb|cg|cs|wt}?.{L1__evict_normal|L1__evict_unchanged|L1__evict_first|L1__evict_last|L1__no_allocate}?.{L2__evict_first|L2__evict_last|L2__evict_normal}?.{L2__cache_hint}?.{v4|v8}.{b32|u32|s32|f32|b64|u64|s64|f64}(addr, value[...], cache_policy[...])`
+- `txl.ptx.st_async.{weak}?.{shared__cluster}?.{mbarrier__complete_tx__bytes}.{b32|b64|b128|u32|u64|s32|s64|f32|f64}(addr, b, mbar)`
+- `txl.ptx.st_async.{weak}?.{shared__cluster}?.{mbarrier__complete_tx__bytes}.{v2|v4}.{b32|b64|u32|u64|s32|s64|f32|f64}(addr, b[...], mbar)`
+- `txl.ptx.st_async.{mmio}?.{release}.{gpu|sys}.{global_}?.{b8|b16|b32|b64|u8|u16|u32|u64|s8|s16|s32|s64|f32|f64}(addr, b)`
+- `txl.ptx.st_bulk.{weak}?.{shared__cta}?(addr, size)`
+- `txl.ptx.stmatrix.{sync}.{aligned}.{m8n8}.{x1|x2|x4}.{trans}?.{shared|shared__cta}?.{b16}(p, r[...])`
+- `txl.ptx.stmatrix.{sync}.{aligned}.{m16n8}.{x1|x2|x4}.{trans}.{shared|shared__cta}?.{b8}(p, r[...])`
+- `txl.ptx.sub.{rn|rz|rm|rp}?.{f32x2}.{f16x2|bf16x2}.{f32x2}(d, a, c)`
+- `txl.ptx.sub.{rz}.{ftz}.{f16x2}.{f32x2}.{f32x2}(d, a, c)`
+- `txl.ptx.sub.{rz}.{bf16x2}.{f32x2}.{f32x2}(d, a, c)`
+- `txl.ptx.sub.{sat}?.{u16|u32|u64|s16|s32|s64}(d, a, b)`
+- `txl.ptx.sub.{sat}?.{u8x4|s8x4}(d, a, b)`
+- `txl.ptx.sub.{rn|rz|rm|rp}?.{ftz}?.{sat}?.{f32|f64|f32x2}.{f16|bf16}?(d, a, b)`
+- `txl.ptx.sub.{rn}?.{ftz}?.{sat}?.{f16|f16x2|bf16|bf16x2}(d, a, b)`
+- `txl.ptx.szext.{clamp|wrap}.{u32|s32}(d, a, b)`
+- `txl.ptx.tanh.{approx}.{f32}(d, value)`
+- `txl.ptx.tanh.{approx}.{f16|f16x2|bf16|bf16x2}(d, value)`
+- `txl.ptx.tcgen05.{alloc}.{exclusive}.{cta_group__1|cta_group__2}.{sync}.{aligned}.{shared__cta}?.{b32}(dst, ncols)`
+- `txl.ptx.tcgen05.{dealloc}.{exclusive}.{cta_group__1|cta_group__2}.{sync}.{aligned}.{b32}(taddr, ncols)`
+- `txl.ptx.tcgen05.{commit}.{cta_group__1|cta_group__2}.{mbarrier__arrive__one}.{shared__cluster}?.{multicast__cluster__16b|multicast__cluster__32b}.{b64}(mbar, cta_mask)`
+- `txl.ptx.tcgen05.{commit}.{cta_group__1|cta_group__2}.{mbarrier__arrive__one}.{sync_restrict__shared__read__mma__a}.{shared__cluster}?.{b64}(mbar)`
+- `txl.ptx.tcgen05.{commit}.{cta_group__1|cta_group__2}.{mbarrier__arrive__one}.{sync_restrict__shared__read__mma__a}.{shared__cluster}?.{multicast__cluster|multicast__cluster__16b|multicast__cluster__32b}.{b64}(mbar, cta_mask)`
+- `txl.ptx.tcgen05.{ld}.{spcompress}.{sync}.{aligned}.{32x32b}.{x4|x8|x16|x32|x64|x128}.{min|max}.{sp__2__colon__4}.{abs}?.{f32}.{b2}(mdata[...], cdata[...], taddr)`
+- `txl.ptx.tcgen05.{ld}.{red}.{spcompress}.{sync}.{aligned}.{32x32b}.{x4|x8|x16|x32|x64|x128}.{min|max}.{sp__2__colon__4}.{abs}?.{NaN}?.{f32}.{b2}(mdata[...], cdata[...], redval, taddr)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__ti16}(d_tmem, a_desc, b_desc, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__ti16}.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}(d_tmem, a_desc, b_desc, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__ti16}(d_tmem, a_tmem, b_desc, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__ti16}.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}(d_tmem, a_tmem, b_desc, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{sp}.{cta_group__1|cta_group__2}.{kind__ti16}(d_tmem, a_desc, b_desc, sp_meta_tmem, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{sp}.{cta_group__1|cta_group__2}.{kind__ti16}.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}(d_tmem, a_desc, b_desc, sp_meta_tmem, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{sp}.{cta_group__1|cta_group__2}.{kind__ti16}(d_tmem, a_tmem, b_desc, sp_meta_tmem, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{sp}.{cta_group__1|cta_group__2}.{kind__ti16}.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}(d_tmem, a_tmem, b_desc, sp_meta_tmem, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{ws}.{cta_group__1}.{kind__ti16}.{collector__b0__fill|collector__b0__use|collector__b0__lastuse|collector__b0__discard|collector__b1__fill|collector__b1__use|collector__b1__lastuse|collector__b1__discard|collector__b2__fill|collector__b2__use|collector__b2__lastuse|collector__b2__discard|collector__b3__fill|collector__b3__use|collector__b3__lastuse|collector__b3__discard}?(d_tmem, a_desc, b_desc, idesc, enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{ws}.{cta_group__1}.{kind__ti16}.{collector__b0__fill|collector__b0__use|collector__b0__lastuse|collector__b0__discard|collector__b1__fill|collector__b1__use|collector__b1__lastuse|collector__b1__discard|collector__b2__fill|collector__b2__use|collector__b2__lastuse|collector__b2__discard|collector__b3__fill|collector__b3__use|collector__b3__lastuse|collector__b3__discard}?(d_tmem, a_desc, b_desc, idesc, enable_input_d, zero_col_mask)`
+- `txl.ptx.tcgen05.{mma}.{ws}.{cta_group__1}.{kind__ti16}.{collector__b0__fill|collector__b0__use|collector__b0__lastuse|collector__b0__discard|collector__b1__fill|collector__b1__use|collector__b1__lastuse|collector__b1__discard|collector__b2__fill|collector__b2__use|collector__b2__lastuse|collector__b2__discard|collector__b3__fill|collector__b3__use|collector__b3__lastuse|collector__b3__discard}?(d_tmem, a_tmem, b_desc, idesc, enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{ws}.{cta_group__1}.{kind__ti16}.{collector__b0__fill|collector__b0__use|collector__b0__lastuse|collector__b0__discard|collector__b1__fill|collector__b1__use|collector__b1__lastuse|collector__b1__discard|collector__b2__fill|collector__b2__use|collector__b2__lastuse|collector__b2__discard|collector__b3__fill|collector__b3__use|collector__b3__lastuse|collector__b3__discard}?(d_tmem, a_tmem, b_desc, idesc, enable_input_d, zero_col_mask)`
+- `txl.ptx.tcgen05.{mma}.{ws}.{sp}.{cta_group__1}.{kind__ti16}.{collector__b0__fill|collector__b0__use|collector__b0__lastuse|collector__b0__discard|collector__b1__fill|collector__b1__use|collector__b1__lastuse|collector__b1__discard|collector__b2__fill|collector__b2__use|collector__b2__lastuse|collector__b2__discard|collector__b3__fill|collector__b3__use|collector__b3__lastuse|collector__b3__discard}?(d_tmem, a_desc, b_desc, sp_meta_tmem, idesc, enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{ws}.{sp}.{cta_group__1}.{kind__ti16}.{collector__b0__fill|collector__b0__use|collector__b0__lastuse|collector__b0__discard|collector__b1__fill|collector__b1__use|collector__b1__lastuse|collector__b1__discard|collector__b2__fill|collector__b2__use|collector__b2__lastuse|collector__b2__discard|collector__b3__fill|collector__b3__use|collector__b3__lastuse|collector__b3__discard}?(d_tmem, a_desc, b_desc, sp_meta_tmem, idesc, enable_input_d, zero_col_mask)`
+- `txl.ptx.tcgen05.{mma}.{ws}.{sp}.{cta_group__1}.{kind__ti16}.{collector__b0__fill|collector__b0__use|collector__b0__lastuse|collector__b0__discard|collector__b1__fill|collector__b1__use|collector__b1__lastuse|collector__b1__discard|collector__b2__fill|collector__b2__use|collector__b2__lastuse|collector__b2__discard|collector__b3__fill|collector__b3__use|collector__b3__lastuse|collector__b3__discard}?(d_tmem, a_tmem, b_desc, sp_meta_tmem, idesc, enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{ws}.{sp}.{cta_group__1}.{kind__ti16}.{collector__b0__fill|collector__b0__use|collector__b0__lastuse|collector__b0__discard|collector__b1__fill|collector__b1__use|collector__b1__lastuse|collector__b1__discard|collector__b2__fill|collector__b2__use|collector__b2__lastuse|collector__b2__discard|collector__b3__fill|collector__b3__use|collector__b3__lastuse|collector__b3__discard}?(d_tmem, a_tmem, b_desc, sp_meta_tmem, idesc, enable_input_d, zero_col_mask)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__f8f6f4}.{decompress__lut__b}.{collector__a__fill|collector__a__use|collector__a__lastuse|collector__a__discard}?.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}?(d_tmem, a_desc, b_compressed_desc, b_decompress_metadata, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__f8f6f4}.{decompress__lut__b}.{collector__a__fill|collector__a__use|collector__a__lastuse|collector__a__discard}?.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}?(d_tmem, a_tmem, b_compressed_desc, b_decompress_metadata, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__mxf8f6f4}.{block_scale}.{decompress__lut__b}.{block32}?.{collector__a__fill|collector__a__use|collector__a__lastuse|collector__a__discard}?.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}?(d_tmem, a_desc, b_compressed_desc, b_decompress_metadata, idesc, sfa_tmem, sfb_tmem, enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__mxf8f6f4}.{block_scale}.{decompress__lut__b}.{block32}?.{collector__a__fill|collector__a__use|collector__a__lastuse|collector__a__discard}?.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}?(d_tmem, a_tmem, b_compressed_desc, b_decompress_metadata, idesc, sfa_tmem, sfb_tmem, enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__f16|kind__tf32|kind__f8f6f4|kind__ti16}.{collector__a__fill|collector__a__use|collector__a__lastuse|collector__a__discard}.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}(d_tmem, a_desc, b_desc, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{sp}.{cta_group__1|cta_group__2}.{kind__f16|kind__tf32|kind__f8f6f4|kind__ti16}.{collector__a__fill|collector__a__use|collector__a__lastuse|collector__a__discard}.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}(d_tmem, a_desc, b_desc, sp_meta_tmem, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__f16|kind__tf32|kind__f8f6f4|kind__ti16}.{ashift}.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}(d_tmem, a_tmem, b_desc, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{sp}.{cta_group__1|cta_group__2}.{kind__f16|kind__tf32|kind__f8f6f4|kind__ti16}.{ashift}.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}(d_tmem, a_tmem, b_desc, sp_meta_tmem, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__f16|kind__tf32|kind__f8f6f4|kind__ti16}.{ashift}?.{collector__a__fill|collector__a__use|collector__a__lastuse|collector__a__discard}.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}(d_tmem, a_tmem, b_desc, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{sp}.{cta_group__1|cta_group__2}.{kind__f16|kind__tf32|kind__f8f6f4|kind__ti16}.{ashift}?.{collector__a__fill|collector__a__use|collector__a__lastuse|collector__a__discard}.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}(d_tmem, a_tmem, b_desc, sp_meta_tmem, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__mxf8f6f4|kind__mxf4}.{block_scale}.{collector__a__fill|collector__a__use|collector__a__lastuse|collector__a__discard}.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}?(d_tmem, a_desc, b_desc, idesc, sfa_tmem, sfb_tmem, enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__mxf8f6f4|kind__mxf4}.{block_scale}.{collector__a__fill|collector__a__use|collector__a__lastuse|collector__a__discard}.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}?(d_tmem, a_tmem, b_desc, idesc, sfa_tmem, sfb_tmem, enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{sp}.{cta_group__1|cta_group__2}.{kind__mxf8f6f4}.{block_scale}.{collector__a__fill|collector__a__use|collector__a__lastuse|collector__a__discard}.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}?(d_tmem, a_desc, b_desc, sp_meta_tmem, idesc, sfa_tmem, sfb_tmem, enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{sp}.{cta_group__1|cta_group__2}.{kind__mxf8f6f4}.{block_scale}.{collector__a__fill|collector__a__use|collector__a__lastuse|collector__a__discard}.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}?(d_tmem, a_tmem, b_desc, sp_meta_tmem, idesc, sfa_tmem, sfb_tmem, enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__mxf8f6f4|kind__mxf4|kind__mxf4nvf4}.{block_scale}.{block16|block32}.{collector__a__fill|collector__a__use|collector__a__lastuse|collector__a__discard}?.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}?(d_tmem, a_desc, b_desc, idesc, sfa_tmem, sfb_tmem, enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__mxf8f6f4|kind__mxf4|kind__mxf4nvf4}.{block_scale}.{block16|block32}.{collector__a__fill|collector__a__use|collector__a__lastuse|collector__a__discard}?.{collector__b__fill|collector__b__use|collector__b__lastuse|collector__b__discard}?(d_tmem, a_tmem, b_desc, idesc, sfa_tmem, sfb_tmem, enable_input_d)`
+- `txl.ptx.tcgen05.{shift}.{cta_group__1|cta_group__2}.{down}(taddr)`
+- `txl.ptx.tcgen05.{alloc}.{cta_group__1|cta_group__2}.{sync}.{aligned}.{shared__cta}?.{b32}(dst, ncols)`
+- `txl.ptx.tcgen05.{dealloc}.{cta_group__1|cta_group__2}.{sync}.{aligned}.{b32}(taddr, ncols)`
+- `txl.ptx.tcgen05.{relinquish_alloc_permit}.{cta_group__1|cta_group__2}.{sync}.{aligned}()`
+- `txl.ptx.tcgen05.{ld}.{sync}.{aligned}.{16x64b|16x128b|16x256b|32x32b}.{x1|x2|x4|x8|x16|x32|x64|x128}.{pack__16b}?.{b32}(r[...], taddr)`
+- `txl.ptx.tcgen05.{ld}.{sync}.{aligned}.{16x32bx2}.{x1|x2|x4|x8|x16|x32|x64|x128}.{pack__16b}?.{b32}(r[...], taddr, imm_half_splitoff)`
+- `txl.ptx.tcgen05.{ld}.{red}.{sync}.{aligned}.{32x32b}.{x1|x2|x4|x8|x16|x32|x64|x128}.{min|max}.{abs}?.{NaN}?.{u32|s32|f32}(r[...], redval, taddr)`
+- `txl.ptx.tcgen05.{ld}.{red}.{sync}.{aligned}.{16x32bx2}.{x1|x2|x4|x8|x16|x32|x64|x128}.{min|max}.{abs}?.{NaN}?.{u32|s32|f32}(r[...], redval, taddr, imm_half_splitoff)`
+- `txl.ptx.tcgen05.{st}.{sync}.{aligned}.{16x64b|16x128b|16x256b|32x32b}.{x1|x2|x4|x8|x16|x32|x64|x128}.{unpack__16b}?.{b32}(taddr, r[...])`
+- `txl.ptx.tcgen05.{st}.{sync}.{aligned}.{16x32bx2}.{x1|x2|x4|x8|x16|x32|x64|x128}.{unpack__16b}?.{b32}(taddr, imm_half_splitoff, r[...])`
+- `txl.ptx.tcgen05.{wait__ld|wait__st}.{sync}.{aligned}()`
+- `txl.ptx.tcgen05.{cp}.{cta_group__1|cta_group__2}.{128x256b|4x256b|128x128b|64x128b|32x128b}.{warpx2__02_13|warpx2__01_23|warpx4}?.{b8x16}?.{b6x16_p32|b4x16_p64}?(taddr, s_desc)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__f16|kind__tf32|kind__f8f6f4|kind__i8}.{collector__a__fill|collector__a__use|collector__a__lastuse|collector__a__discard}?(d_tmem, a_desc, b_desc, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__f16|kind__tf32|kind__f8f6f4|kind__i8}(d_tmem, a_tmem, b_desc, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__f16|kind__tf32|kind__f8f6f4|kind__i8}.{ashift}.{collector__a__lastuse|collector__a__discard}?(d_tmem, a_tmem, b_desc, idesc, disable_output_lane[...], enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__mxf8f6f4|kind__mxf4|kind__mxf4nvf4}.{block_scale}.{scale_vec__1X|scale_vec__2X|scale_vec__4X}(d_tmem, a_desc, b_desc, idesc, sfa_tmem, sfb_tmem, enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{cta_group__1|cta_group__2}.{kind__mxf8f6f4|kind__mxf4|kind__mxf4nvf4}.{block_scale}.{scale_vec__1X|scale_vec__2X|scale_vec__4X}(d_tmem, a_tmem, b_desc, idesc, sfa_tmem, sfb_tmem, enable_input_d)`
+- `txl.ptx.tcgen05.{mma}.{ws}.{cta_group__1}.{kind__f16|kind__tf32|kind__f8f6f4|kind__i8}.{collector__b0__fill|collector__b0__use|collector__b0__lastuse|collector__b0__discard|collector__b1__fill|collector__b1__use|collector__b1__lastuse|collector__b1__discard|collector__b2__fill|collector__b2__use|collector__b2__lastuse|collector__b2__discard|collector__b3__fill|collector__b3__use|collector__b3__lastuse|collector__b3__discard}?(d_tmem, a_desc, b_desc, idesc, enable_input_d, zero_col_mask)`
+- `txl.ptx.tcgen05.{mma}.{ws}.{cta_group__1}.{kind__f16|kind__tf32|kind__f8f6f4|kind__i8}.{collector__b0__fill|collector__b0__use|collector__b0__lastuse|collector__b0__discard|collector__b1__fill|collector__b1__use|collector__b1__lastuse|collector__b1__discard|collector__b2__fill|collector__b2__use|collector__b2__lastuse|collector__b2__discard|collector__b3__fill|collector__b3__use|collector__b3__lastuse|collector__b3__discard}?(d_tmem, a_tmem, b_desc, idesc, enable_input_d, zero_col_mask)`
+- `txl.ptx.tcgen05.{fence__before_thread_sync|fence__after_thread_sync}()`
+- `txl.ptx.tcgen05.{commit}.{cta_group__1|cta_group__2}.{mbarrier__arrive__one}.{shared__cluster}?.{b64}(mbar)`
+- `txl.ptx.tcgen05.{commit}.{cta_group__1|cta_group__2}.{mbarrier__arrive__one}.{shared__cluster}?.{multicast__cluster}.{b64}(mbar, mask)`
+- `txl.ptx.tensormap_cp_fenceproxy.{global_}.{shared__cta}.{tensormap__generic}.{release}.{cta|cluster|gpu|sys}.{sync}.{aligned}(dst_mem, src_mem)`
+- `txl.ptx.tensormap_query.{alloc_class_large}.{global_}?.{b1024}(p, addr)`
+- `txl.ptx.tensormap_replace.{tile}.{global_address}.{alloc_small|alloc_large|alloc_same}.{global_|shared__cta}?.{b1024}.{b64}(addr, new_val)`
+- `txl.ptx.tensormap_replace.{tile}.{alloc_small|alloc_large}.{global_|shared__cta}?.{b1024}(addr)`
+- `txl.ptx.tensormap_replace.{tile}.{global_address}.{global_|shared__cta}?.{b1024}.{b64}(addr, new_val)`
+- `txl.ptx.tensormap_replace.{tile}.{rank}.{global_|shared__cta}?.{b1024}.{b32}(addr, new_val)`
+- `txl.ptx.tensormap_replace.{tile}.{global_stride}.{global_|shared__cta}?.{b1024}.{b64}(addr, ord, new_val)`
+- `txl.ptx.tensormap_replace.{tile}.{box_dim|global_dim|element_stride}.{global_|shared__cta}?.{b1024}.{b32}(addr, ord, new_val)`
+- `txl.ptx.tensormap_replace.{tile}.{elemtype}.{global_|shared__cta}?.{b1024}.{b32}(addr, new_val)`
+- `txl.ptx.tensormap_replace.{tile}.{interleave_layout}.{global_|shared__cta}?.{b1024}.{b32}(addr, new_val)`
+- `txl.ptx.tensormap_replace.{tile}.{swizzle_mode}.{global_|shared__cta}?.{b1024}.{b32}(addr, new_val)`
+- `txl.ptx.tensormap_replace.{tile}.{fill_mode}.{global_|shared__cta}?.{b1024}.{b32}(addr, new_val)`
+- `txl.ptx.testp.{finite|infinite|number|notanumber|normal|subnormal}.{f32|f64}(p, a)`
+- `txl.ptx.vote_sync.{all|any|uni}.{pred}(d, a, membermask)`
+- `txl.ptx.vote_sync.{ballot}.{b32}(d, a, membermask)`
+- `txl.ptx.wgmma.{mma_async}.{sync}.{aligned}.{m64n8k16|m64n16k16|m64n24k16|m64n32k16|m64n40k16|m64n48k16|m64n56k16|m64n64k16|m64n72k16|m64n80k16|m64n88k16|m64n96k16|m64n104k16|m64n112k16|m64n120k16|m64n128k16|m64n136k16|m64n144k16|m64n152k16|m64n160k16|m64n168k16|m64n176k16|m64n184k16|m64n192k16|m64n200k16|m64n208k16|m64n216k16|m64n224k16|m64n232k16|m64n240k16|m64n248k16|m64n256k16}.{f32}.{f16}.{f16}(d[...], a_desc, b_desc, scale_d, scale_a, scale_b, trans_a, trans_b)`
+- `txl.ptx.wgmma.{mma_async}.{sync}.{aligned}.{m64n8k16|m64n16k16|m64n24k16|m64n32k16|m64n40k16|m64n48k16|m64n56k16|m64n64k16|m64n72k16|m64n80k16|m64n88k16|m64n96k16|m64n104k16|m64n112k16|m64n120k16|m64n128k16|m64n136k16|m64n144k16|m64n152k16|m64n160k16|m64n168k16|m64n176k16|m64n184k16|m64n192k16|m64n200k16|m64n208k16|m64n216k16|m64n224k16|m64n232k16|m64n240k16|m64n248k16|m64n256k16}.{f32}.{f16}.{f16}(d[...], a0, a1, a2, a3, b_desc, scale_d, scale_a, scale_b, trans_b)`
+- `txl.ptx.wgmma.{mma_async}.{sync}.{aligned}.{m64n8k16|m64n16k16|m64n24k16|m64n32k16|m64n40k16|m64n48k16|m64n56k16|m64n64k16|m64n72k16|m64n80k16|m64n88k16|m64n96k16|m64n104k16|m64n112k16|m64n120k16|m64n128k16|m64n136k16|m64n144k16|m64n152k16|m64n160k16|m64n168k16|m64n176k16|m64n184k16|m64n192k16|m64n200k16|m64n208k16|m64n216k16|m64n224k16|m64n232k16|m64n240k16|m64n248k16|m64n256k16}.{f16}.{f16}.{f16}(d[...], a_desc, b_desc, scale_d, scale_a, scale_b, trans_a, trans_b)`
+- `txl.ptx.wgmma.{mma_async}.{sync}.{aligned}.{m64n8k16|m64n16k16|m64n24k16|m64n32k16|m64n40k16|m64n48k16|m64n56k16|m64n64k16|m64n72k16|m64n80k16|m64n88k16|m64n96k16|m64n104k16|m64n112k16|m64n120k16|m64n128k16|m64n136k16|m64n144k16|m64n152k16|m64n160k16|m64n168k16|m64n176k16|m64n184k16|m64n192k16|m64n200k16|m64n208k16|m64n216k16|m64n224k16|m64n232k16|m64n240k16|m64n248k16|m64n256k16}.{f16}.{f16}.{f16}(d[...], a0, a1, a2, a3, b_desc, scale_d, scale_a, scale_b, trans_b)`
+- `txl.ptx.wgmma.{mma_async}.{sync}.{aligned}.{m64n8k16|m64n16k16|m64n24k16|m64n32k16|m64n40k16|m64n48k16|m64n56k16|m64n64k16|m64n72k16|m64n80k16|m64n88k16|m64n96k16|m64n104k16|m64n112k16|m64n120k16|m64n128k16|m64n136k16|m64n144k16|m64n152k16|m64n160k16|m64n168k16|m64n176k16|m64n184k16|m64n192k16|m64n200k16|m64n208k16|m64n216k16|m64n224k16|m64n232k16|m64n240k16|m64n248k16|m64n256k16}.{f32}.{bf16}.{bf16}(d[...], a_desc, b_desc, scale_d, scale_a, scale_b, trans_a, trans_b)`
+- `txl.ptx.wgmma.{mma_async}.{sync}.{aligned}.{m64n8k16|m64n16k16|m64n24k16|m64n32k16|m64n40k16|m64n48k16|m64n56k16|m64n64k16|m64n72k16|m64n80k16|m64n88k16|m64n96k16|m64n104k16|m64n112k16|m64n120k16|m64n128k16|m64n136k16|m64n144k16|m64n152k16|m64n160k16|m64n168k16|m64n176k16|m64n184k16|m64n192k16|m64n200k16|m64n208k16|m64n216k16|m64n224k16|m64n232k16|m64n240k16|m64n248k16|m64n256k16}.{f32}.{bf16}.{bf16}(d[...], a0, a1, a2, a3, b_desc, scale_d, scale_a, scale_b, trans_b)`
+- `txl.ptx.wgmma.{mma_async}.{sync}.{aligned}.{m64n8k8|m64n16k8|m64n24k8|m64n32k8|m64n40k8|m64n48k8|m64n56k8|m64n64k8|m64n72k8|m64n80k8|m64n88k8|m64n96k8|m64n104k8|m64n112k8|m64n120k8|m64n128k8|m64n136k8|m64n144k8|m64n152k8|m64n160k8|m64n168k8|m64n176k8|m64n184k8|m64n192k8|m64n200k8|m64n208k8|m64n216k8|m64n224k8|m64n232k8|m64n240k8|m64n248k8|m64n256k8}.{f32}.{tf32}.{tf32}(d[...], a_desc, b_desc, scale_d, scale_a, scale_b)`
+- `txl.ptx.wgmma.{mma_async}.{sync}.{aligned}.{m64n8k8|m64n16k8|m64n24k8|m64n32k8|m64n40k8|m64n48k8|m64n56k8|m64n64k8|m64n72k8|m64n80k8|m64n88k8|m64n96k8|m64n104k8|m64n112k8|m64n120k8|m64n128k8|m64n136k8|m64n144k8|m64n152k8|m64n160k8|m64n168k8|m64n176k8|m64n184k8|m64n192k8|m64n200k8|m64n208k8|m64n216k8|m64n224k8|m64n232k8|m64n240k8|m64n248k8|m64n256k8}.{f32}.{tf32}.{tf32}(d[...], a0, a1, a2, a3, b_desc, scale_d, scale_a, scale_b)`
+- `txl.ptx.wgmma.{mma_async}.{sync}.{aligned}.{m64n8k32|m64n16k32|m64n24k32|m64n32k32|m64n40k32|m64n48k32|m64n56k32|m64n64k32|m64n72k32|m64n80k32|m64n88k32|m64n96k32|m64n104k32|m64n112k32|m64n120k32|m64n128k32|m64n136k32|m64n144k32|m64n152k32|m64n160k32|m64n168k32|m64n176k32|m64n184k32|m64n192k32|m64n200k32|m64n208k32|m64n216k32|m64n224k32|m64n232k32|m64n240k32|m64n248k32|m64n256k32}.{f32}.{e4m3|e5m2}.{e4m3|e5m2}(d[...], a_desc, b_desc, scale_d, scale_a, scale_b)`
+- `txl.ptx.wgmma.{mma_async}.{sync}.{aligned}.{m64n8k32|m64n16k32|m64n24k32|m64n32k32|m64n40k32|m64n48k32|m64n56k32|m64n64k32|m64n72k32|m64n80k32|m64n88k32|m64n96k32|m64n104k32|m64n112k32|m64n120k32|m64n128k32|m64n136k32|m64n144k32|m64n152k32|m64n160k32|m64n168k32|m64n176k32|m64n184k32|m64n192k32|m64n200k32|m64n208k32|m64n216k32|m64n224k32|m64n232k32|m64n240k32|m64n248k32|m64n256k32}.{f32}.{e4m3|e5m2}.{e4m3|e5m2}(d[...], a0, a1, a2, a3, b_desc, scale_d, scale_a, scale_b)`
+- `txl.ptx.wgmma.{mma_async}.{sync}.{aligned}.{m64n8k32|m64n16k32|m64n24k32|m64n32k32|m64n40k32|m64n48k32|m64n56k32|m64n64k32|m64n72k32|m64n80k32|m64n88k32|m64n96k32|m64n104k32|m64n112k32|m64n120k32|m64n128k32|m64n136k32|m64n144k32|m64n152k32|m64n160k32|m64n168k32|m64n176k32|m64n184k32|m64n192k32|m64n200k32|m64n208k32|m64n216k32|m64n224k32|m64n232k32|m64n240k32|m64n248k32|m64n256k32}.{f16}.{e4m3|e5m2}.{e4m3|e5m2}(d[...], a_desc, b_desc, scale_d, scale_a, scale_b)`
+- `txl.ptx.wgmma.{mma_async}.{sync}.{aligned}.{m64n8k32|m64n16k32|m64n24k32|m64n32k32|m64n40k32|m64n48k32|m64n56k32|m64n64k32|m64n72k32|m64n80k32|m64n88k32|m64n96k32|m64n104k32|m64n112k32|m64n120k32|m64n128k32|m64n136k32|m64n144k32|m64n152k32|m64n160k32|m64n168k32|m64n176k32|m64n184k32|m64n192k32|m64n200k32|m64n208k32|m64n216k32|m64n224k32|m64n232k32|m64n240k32|m64n248k32|m64n256k32}.{f16}.{e4m3|e5m2}.{e4m3|e5m2}(d[...], a0, a1, a2, a3, b_desc, scale_d, scale_a, scale_b)`
+- `txl.ptx.wgmma.{mma_async}.{sync}.{aligned}.{m64n8k32|m64n16k32|m64n24k32|m64n32k32|m64n48k32|m64n64k32|m64n80k32|m64n96k32|m64n112k32|m64n128k32|m64n144k32|m64n160k32|m64n176k32|m64n192k32|m64n208k32|m64n224k32}.{satfinite}?.{s32}.{s8|u8}.{s8|u8}(d[...], a_desc, b_desc, scale_d)`
+- `txl.ptx.wgmma.{mma_async}.{sync}.{aligned}.{m64n8k32|m64n16k32|m64n24k32|m64n32k32|m64n48k32|m64n64k32|m64n80k32|m64n96k32|m64n112k32|m64n128k32|m64n144k32|m64n160k32|m64n176k32|m64n192k32|m64n208k32|m64n224k32}.{satfinite}?.{s32}.{s8|u8}.{s8|u8}(d[...], a0, a1, a2, a3, b_desc, scale_d)`
+- `txl.ptx.wgmma.{mma_async}.{sync}.{aligned}.{m64n8k256|m64n16k256|m64n24k256|m64n32k256|m64n48k256|m64n64k256|m64n80k256|m64n96k256|m64n112k256|m64n128k256|m64n144k256|m64n160k256|m64n176k256|m64n192k256|m64n208k256|m64n224k256|m64n240k256|m64n256k256}.{s32}.{b1}.{b1}.{and_}.{popc}(d[...], a_desc, b_desc, scale_d)`
+- `txl.ptx.wgmma.{mma_async}.{sync}.{aligned}.{m64n8k256|m64n16k256|m64n24k256|m64n32k256|m64n48k256|m64n64k256|m64n80k256|m64n96k256|m64n112k256|m64n128k256|m64n144k256|m64n160k256|m64n176k256|m64n192k256|m64n208k256|m64n224k256|m64n240k256|m64n256k256}.{s32}.{b1}.{b1}.{and_}.{popc}(d[...], a0, a1, a2, a3, b_desc, scale_d)`
+- `txl.ptx.wgmma.{fence}.{sync}.{aligned}()`
+- `txl.ptx.wgmma.{commit_group}.{sync}.{aligned}()`
+- `txl.ptx.wgmma.{wait_group}.{sync}.{aligned}(group)`
+- `txl.ptx.xor.{pred|b16|b32|b64}(d, a, b)`
+
+## `T` (tvm_tirx.script.tirx)
+
+- `T.Add(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Add two primitive values, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.AlreadyEmitted(value: ~_T) -> None` (class): Hold the exact native result of an already emitted builder operation. [tvm_tirx/script/ir_builder/base.py]
+- `T.And(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the conjunction of two boolean values. [tvm_tirx/ir/prim/expr.py]
+- `T.Any(loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): The top type, which admits any value. [tvm_tirx/ir/type.py]
+- `T.Axis(*args: 'Any', **kwargs: 'Any') -> 'Any'` (class): A named physical coordinate used by a layout. [tvm_tirx/tirx/layout.py]
+- `T.Bind(var: tvm_tirx.ir.expr.Var, value: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Bind node. [tvm_tirx/ir/stmt.py]
+- `T.BitwiseAnd(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the bitwise intersection of ``a`` and ``b``. [tvm_tirx/ir/prim/expr.py]
+- `T.BitwiseNot(a: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Invert every bit of the input value. [tvm_tirx/ir/prim/expr.py]
+- `T.BitwiseOr(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the bitwise union of ``a`` and ``b``. [tvm_tirx/ir/prim/expr.py]
+- `T.BitwiseXor(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the bitwise exclusive-or of ``a`` and ``b``. [tvm_tirx/ir/prim/expr.py]
+- `T.Broadcast(value: tvm_tirx.ir.expr.Expr, lanes: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Repeat a scalar value across all lanes of a vector. [tvm_tirx/ir/prim/vector_expr.py]
+- `T.Call(op: tvm_tirx.ir.expr.Expr | str, args: list[tvm_tirx.ir.expr.Expr] | tuple[tvm_tirx.ir.expr.Expr, ...], attrs: 'tvm_tirx.ir.Attrs | dict | None' = None, ty_args: list['tvm_tirx.ir.Type'] | tuple['tvm_tirx.ir.Type', ...] | None = None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, ty: 'tvm_tirx.ir.Type | type[tvm_tirx.ir.Type] | str | None' = None) -> None` (class): Call a registered operator or another callable IR expression. [tvm_tirx/ir/expr.py]
+- `T.CallEffectKind(*values)` (class): Possible call effects, matching the shared C++ IR effect kinds. [tvm_tirx/ir/expr.py]
+- `T.CallFFIKernelAttr(launch_params=(), launch_fields=(), num_kernel_args=-1, kernel_attrs=None)` (class): Ordered launch tags for an explicit FFI kernel call. [tvm_tirx/tirx/op/__init__.py]
+- `T.Cast(ty: str | tvm_tirx.ir.type.PrimType, value, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Convert a primitive value to another dtype while preserving its lane count. [tvm_tirx/ir/prim/expr.py]
+- `T.ComposeLayout(per_element: int, swizzle_len: int, atom_len: int, tile_layout: 'TileLayout', swizzle_inner: bool = True)` (class): Apply an XOR swizzle to the memory coordinate of a tile layout. [tvm_tirx/tirx/layout.py]
+- `T.DataTypeImm(value: str | tvm_ffi._dtype.dtype, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): A data type literal whose expression type is AnyType. [tvm_tirx/ir/expr.py]
+- `T.Div(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Divide ``a`` by ``b``; integer division truncates toward zero. [tvm_tirx/ir/prim/expr.py]
+- `T.EQ(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` equals ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.FloatImm(ty: str | tvm_ffi._dtype.dtype | tvm_tirx.ir.type.PrimType, value: float, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Float constant. [tvm_tirx/ir/expr.py]
+- `T.FloorDiv(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Divide ``a`` by ``b``, rounding the quotient down toward negative infinity. [tvm_tirx/ir/prim/expr.py]
+- `T.FloorMod(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute ``a - FloorDiv(a, b) * b``, the remainder of floor division. [tvm_tirx/ir/prim/expr.py]
+- `T.Func(arg_types, ret_type)` (class): Function type. [tvm_tirx/ir/type.py]
+- `T.FuncType(arg_types, ret_type)` (class): Function type. [tvm_tirx/ir/type.py]
+- `T.GE(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` is at least ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.GT(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` is greater than ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.GenericConst(ty: 'tvm_tirx.ir.Type', value, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): A literal payload with an explicit expression type. [tvm_tirx/ir/expr.py]
+- `T.IRBuilder() -> None` (class): A shared construction context for any language variant's IR. [tvm_tirx/script/ir_builder/base.py]
+- `T.IRModuleFrame(loc, global_vars, functions, attrs, global_infos)` (class): A stack frame of the IRBuilder used to keep track of the current scope. [tvm_tirx/script/ir_builder/frame.py]
+- `T.IntImm(ty: str | tvm_ffi._dtype.dtype | tvm_tirx.ir.type.PrimType, value: int, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Int constant. [tvm_tirx/ir/expr.py]
+- `T.Iter(extent: tvm_tirx.ir.expr.Expr, stride: tvm_tirx.ir.expr.Expr, axis: tvm_tirx.tirx.layout.Axis | str)` (class): One extent-and-stride factor contributing to a layout axis. [tvm_tirx/tirx/layout.py]
+- `T.LE(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` is at most ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.LShift(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Shift the bits of ``a`` left by ``b`` positions. [tvm_tirx/ir/prim/expr.py]
+- `T.LT(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` is less than ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.Lambda(parameter_types, function, *, ret_type=None)` (function): Build a shared staging lambda from explicit types and a Python callable. [tvm_tirx/script/ir_builder/ir.py]
+- `T.Layout()` (class): Base class for mappings from logical indices to named physical axes. [tvm_tirx/tirx/layout.py]
+- `T.Let(expr: 'Expr', where: 'dict[Var, Expr]') -> 'Expr'` (function): Create a Let expression binding [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.LetAnnotation(type_spec=None)` (class): Marker for an immutable Bind, created by ``T.let`` or ``T.let[type]``. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.MISSING` (Object): Base class of all TVM FFI objects.
+- `T.Max(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Choose the larger of two primitive values, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.MemoryScope(*args: 'Any', **kwargs: 'Any') -> 'Any'` (class): A registered memory-space identity. [tvm_tirx/runtime/memory_scope.py]
+- `T.Min(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Choose the smaller of two primitive values, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.Missing()` (class): Type information that has not been supplied or computed. [tvm_tirx/ir/type.py]
+- `T.MissingType()` (class): Type information that has not been supplied or computed. [tvm_tirx/ir/type.py]
+- `T.Mod(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the remainder of integer division truncated toward zero. [tvm_tirx/ir/prim/expr.py]
+- `T.Mul(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Multiply two primitive values, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.NE(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` differs from ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.None()` (class): The concrete type whose only value is None. [tvm_tirx/ir/type.py]
+- `T.NoneType()` (class): The concrete type whose only value is None. [tvm_tirx/ir/type.py]
+- `T.Not(a: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Negate a boolean value, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.Object(type_key: str = 'ffi.Object', loc: tvm_tirx.ir.location.Location = UnknownLoc())` (class): Non-null instances of an FFI class or subclass, independent of ownership. [tvm_tirx/ir/type.py]
+- `T.Op()` (class): A registered primitive operator used as a :class:`Call` callee. [tvm_tirx/ir/op.py]
+- `T.Opaque()` (class): Type marker for opaque values that must be removed from finished IR. [tvm_tirx/ir/type.py]
+- `T.Optional(annotation: 'Any') -> 'None'` (class): Retain the runtime annotation of an optional JIT parameter. [tvm_tirx/tirx/script/jit.py]
+- `T.Or(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the disjunction of two boolean values. [tvm_tirx/ir/prim/expr.py]
+- `T.Prim(dtype)` (class): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.PrimType(dtype)` (class): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.Ptr(element_type, scope=MemoryScope('global'), *, loc=UnknownLoc())` (class): A pointer to an element type in a specified memory scope. [tvm_tirx/ir/type.py]
+- `T.R` (_SpecBuilder): Builder for ``S[shape : stride]`` and ``R[shape : stride]`` syntax. [tvm_tirx/tirx/layout.py]
+- `T.RShift(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Shift the bits of ``a`` right by ``b`` positions. [tvm_tirx/ir/prim/expr.py]
+- `T.Ramp(base: tvm_tirx.ir.expr.Expr, stride: tvm_tirx.ir.expr.Expr, lanes: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Construct an index vector whose lane ``i`` equals ``base + i * stride``. [tvm_tirx/ir/prim/vector_expr.py]
+- `T.Range(begin: tvm_tirx.ir.expr.Expr, end: tvm_tirx.ir.expr.Expr | None = None, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): A half-open interval stored as ``begin`` and ``extent``. [tvm_tirx/ir/expr.py]
+- `T.S` (_SpecBuilder): Builder for ``S[shape : stride]`` and ``R[shape : stride]`` syntax. [tvm_tirx/tirx/layout.py]
+- `T.Select(condition: tvm_tirx.ir.expr.Expr, true_value: tvm_tirx.ir.expr.Expr, false_value: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Select between two values according to a boolean condition. [tvm_tirx/ir/prim/expr.py]
+- `T.Shuffle(vectors: list[tvm_tirx.ir.expr.Expr], indices: list[tvm_tirx.ir.expr.Expr], loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Select output lanes from the concatenation of the input vectors. [tvm_tirx/ir/prim/vector_expr.py]
+- `T.String() -> None` (class): Semantic string type, independent of the function's calling convention. [tvm_tirx/ir/type.py]
+- `T.StringImm(value: str, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): A string literal with :class:`StringType`. [tvm_tirx/ir/expr.py]
+- `T.StringType() -> None` (class): Semantic string type, independent of the function's calling convention. [tvm_tirx/ir/type.py]
+- `T.Sub(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Subtract ``b`` from ``a``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.Tensor(shape, dtype, scope=MemoryScope('global'), align=0, layout=None, *, data=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), data_alignment=None)` (class): The shape, element type, and storage contract of a TIRx tensor expression. [tvm_tirx/tirx/tensor.py]
+- `T.TensorLoad(source: tvm_tirx.ir.expr.Expr, indices: list[tvm_tirx.ir.expr.Expr], loc: tvm_tirx.ir.location.Location = UnknownLoc())` (class): Load an element or vector from an indexed expression source. [tvm_tirx/ir/expr.py]
+- `T.TensorMap(loc: tvm_tirx.ir.location.Location = UnknownLoc())` (class): The type of a tensor-map descriptor used by backend memory operations. [tvm_tirx/tirx/type.py]
+- `T.TensorRegion(source: tvm_tirx.ir.expr.Expr, region: list['Range'], ty: 'tvm_tirx.ir.Type', loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): A region of an arbitrary tensor expression. [tvm_tirx/ir/expr.py]
+- `T.TensorRegionType()` (class): The type of a multi-dimensional :class:`tvm_tirx.ir.TensorRegion`. [tvm_tirx/ir/type.py]
+- `T.ThreadScope(*args: 'Any', **kwargs: 'Any') -> 'Any'` (class): A registered thread scope, queried by its qualified backend.scope name. [tvm_tirx/tirx/thread_scope.py]
+- `T.TileLayout(spec: '_LayoutSpec')` (class): Map logical indices to memory and ownership coordinates using strided factors. [tvm_tirx/tirx/layout.py]
+- `T.Tuple(*fields: tvm_tirx.ir.type.Type) -> tvm_tirx.ir.type.Type` (function): Construct a tuple type for a TIRx function or binding annotation. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.Type()` (class): The base class of all types. [tvm_tirx/ir/type.py]
+- `T.Var(name: str | None = None, ty: 'tvm_tirx.ir.Type | str | None' = None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, name_hint: str | None = None) -> None` (class): A canonical local variable in the IR. [tvm_tirx/ir/expr.py]
+- `T.abi_field_get(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.abi_field_get. [tvm_tirx/script/ir_builder/base.py]
+- `T.abi_field_set(arr, index, field, value, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Set value in struct field in array [tvm_tirx/script/ir_builder/base.py]
+- `T.abs(x, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Get absolute value of the input element-wise. [tvm_tirx/script/ir_builder/base.py]
+- `T.acos(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take acos of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.acosh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take acos of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.add_to_parent(stmt: 'tvm_tirx.ir.Stmt') -> 'None'` (function): Add a statement to the parent frame. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.address_of(obj: tvm_tirx.ir.expr.Var | tvm_tirx.ir.expr.TensorLoad, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, ty=None) -> tvm_tirx.ir.expr.Expr` (function): Returns the address of a tensor element or addressable variable. [tvm_tirx/script/ir_builder/base.py]
+- `T.alloc_any_frame(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.alloc_any_frame. [tvm_tirx/script/ir_builder/base.py]
+- `T.alloc_local(shape, dtype='float32', data=None, *, scope='local', align=-1, layout=<MISSING>, allocated_addr=None, annotations=None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.Var]` (callable): partial(func, *args, **keywords) - new function with partial application [/usr/lib/python3.12/functools.py]
+- `T.alloc_object_frame(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.alloc_object_frame. [tvm_tirx/script/ir_builder/base.py]
+- `T.alloc_scalar(dtype: str = 'float32', scope: str | tvm_tirx.runtime.memory_scope.MemoryScope = MemoryScope('global'), *, annotations: dict[str, typing.Any] | None = None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.TensorLoad]` (function): Allocate a zero-dimensional tensor (scalar), with optional allocation annotations. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.alloc_shared(shape, dtype='float32', data=None, *, scope='shared', align=-1, layout=<MISSING>, allocated_addr=None, annotations=None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.Var]` (callable): partial(func, *args, **keywords) - new function with partial application [/usr/lib/python3.12/functools.py]
+- `T.alloc_tensor(placement=None, *, ty_args, attrs=None, annotations: dict[str, typing.Any] | None = None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None) -> Union[tvm_tirx.ir.expr.Call, tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.Var]]` (function): Allocate the tensor described by one explicit ``Tensor`` type argument. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.alloc_workspace(device_type, device_id, nbytes, dtype_code_hint, dtype_bits_hint, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Backend function to allocate temporal workspace [tvm_tirx/script/ir_builder/base.py]
+- `T.and_(*values: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.and_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.arg_(name: 'str', annotation: 'Any', *, loc: '_Loc' = None) -> '_ir.Var'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.arg_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.asin(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take asin of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.asinh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take asinh of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.assert_(condition: 'Any', message: 'str | tuple[str, Sequence[Any]] | Sequence[Any]' = '', *, loc: '_Loc' = None) -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.assert_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.assign(dst: tvm_tirx.ir.expr.TensorLoad | tvm_tirx.ir.expr.Var, value: Any) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.stmt.Stmt]` (function): Store a value into scalar storage and return its emission receipt. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.assume(cond=None, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Provide a true statement that can be used for simplifications [tvm_tirx/script/ir_builder/base.py]
+- `T.assume_aligned(tensor, alignment_bytes, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Assume the tensor's base address is aligned to ``alignment_bytes``. [tvm_tirx/script/ir_builder/base.py]
+- `T.assume_always(predicate, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Guarantee a predicate throughout its containing scope, including mutations. [tvm_tirx/script/ir_builder/base.py]
+- `T.at_(loc: tvm_tirx.script.ir_builder.base.LocationEntry | tvm_tirx.ir.location.Location | None, value: ~_T) -> ~_T` (function): Attach source context to the same IR node, emission receipt, or frame. [tvm_tirx/script/ir_builder/base.py]
+- `T.atan(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take atan of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.atan2(x1, x2, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take arctan2(x1, x2). [tvm_tirx/script/ir_builder/base.py]
+- `T.atanh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take atanh of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.atomic_add(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.atomic_add. [tvm_tirx/script/ir_builder/base.py]
+- `T.bf16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.bfloat16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.bind_(value: 'Any' = <MISSING>, *, ty: 'Any' = None, name: 'str | None' = None, loc: '_Loc' = None, value_loc: '_Loc' = None, name_loc: '_Loc' = None, frame_value: 'bool' = False) -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.bind_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.bitwise_and(x, y, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take bitwise and of two values [tvm_tirx/script/ir_builder/base.py]
+- `T.bitwise_not(x, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take bitwise not of input value [tvm_tirx/script/ir_builder/base.py]
+- `T.bitwise_or(x, y, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take bitwise or of two values [tvm_tirx/script/ir_builder/base.py]
+- `T.bitwise_xor(x, y, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take bitwise xor of two values [tvm_tirx/script/ir_builder/base.py]
+- `T.bool(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.boolean(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.break_(*, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.break_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.broadcast(value: tvm_tirx.ir.expr.Expr, lanes: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Repeat a scalar value across all lanes of a vector. [tvm_tirx/ir/prim/vector_expr.py]
+- `T.call_cpacked(*args, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Build expression by call an external packed function. [tvm_tirx/script/ir_builder/base.py]
+- `T.call_cpacked_lowered(*args, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Call a linked packed symbol through explicit argument and result stacks. [tvm_tirx/script/ir_builder/base.py]
+- `T.call_extern(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.call_extern. [tvm_tirx/script/ir_builder/base.py]
+- `T.call_ffi_kernel(*args, launch=None, **kwargs)` (function): Call a kernel with a CUDA LaunchConfig, or read a printed low-level call. [tvm_tirx/script/ir_builder/base.py]
+- `T.call_global_var_(function: '_ir.GlobalVar', args: 'Sequence[Any]') -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.call_global_var_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.call_intrin(func_name, *args, ty, attrs=None, loc: 'Location' = UnknownLoc())` (function): Call an intrinsic with an explicit result type. [tvm_tirx/script/ir_builder/base.py]
+- `T.call_kernel(kernel, launch_args: list[int | tvm_tirx.ir.expr.Expr | list[int | tvm_tirx.ir.expr.Expr]], *args: list[typing.Any], **kwargs: dict[str, typing.Any])` (function): Call an external kernel. [tvm_tirx/script/ir_builder/base.py]
+- `T.call_llvm_intrin(name, *args, ty, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Build expression by calling a llvm intrinsic function [tvm_tirx/script/ir_builder/base.py]
+- `T.call_llvm_pure_intrin(name, *args, ty, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Build expression by calling a pure llvm intrinsic function [tvm_tirx/script/ir_builder/base.py]
+- `T.call_packed(*args, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Build expression by call an external packed function. [tvm_tirx/script/ir_builder/base.py]
+- `T.call_packed_lowered(*args, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Call a packed function through explicit argument and result stacks. [tvm_tirx/script/ir_builder/base.py]
+- `T.call_pure_extern(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.call_pure_extern. [tvm_tirx/script/ir_builder/base.py]
+- `T.call_spirv_pure_glsl450(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.call_spirv_pure_glsl450. [tvm_tirx/script/ir_builder/base.py]
+- `T.cast(value, dtype=None, *, ty=None, loc: 'Location' = UnknownLoc())` (function): Cast an expression to the requested data type. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ceil(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.ceil. [tvm_tirx/script/ir_builder/base.py]
+- `T.ceildiv(lhs, rhs, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Generic ceildiv operator. [tvm_tirx/script/ir_builder/base.py]
+- `T.check_well_formed_(function: '_tir.Function') -> 'None'` (function): Validate a completed TIRx function. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.clz(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.clz. [tvm_tirx/script/ir_builder/base.py]
+- `T.compute_scope(name: 'str', *, attrs=None, body_params=None) -> '_shared_frame.RegionFrame'` (function): Outline the body as a named CPU compute helper. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.constexpr(value: object) -> NoReturn` (function): Mark host control syntax or a JIT specialization annotation. [tvm_tirx/script/ir_builder/ir.py]
+- `T.continue_(*, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.continue_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.copysign(x1, x2, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Change the sign of x1 to that of x2, element-wise. [tvm_tirx/script/ir_builder/base.py]
+- `T.cos(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take cos of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.cosh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take cosh of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.cpu_parallel_barrier(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Synchronize all workers in the current CPU parallel launch. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda` (module): CUDA TVMScript namespaces. [tvm_tirx/backend/cuda/script.py]
+- `T.decl_function(func_name: 'str', func_signature: 'BaseFunc') -> 'GlobalVar'` (function): Register a function signature or a completed function in the active module. [tvm_tirx/script/ir_builder/parser_protocol.py]
+- `T.decl_mutable_cell_(value: 'Any' = <MISSING>, *, ty: 'Any' = None, name: 'str | None' = None, loc: '_Loc' = None, name_loc: '_Loc' = None) -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.decl_mutable_cell_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.decl_scalar(dtype, data, scope, layout=None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.TensorLoad]` (function): Declare a zero-dimensional tensor (scalar) from a pointer. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.decl_tensor(data, *, ty_args, attrs=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None) -> tvm_tirx.ir.expr.Call` (function): Declare a pointer-backed tensor with one explicit ``Tensor`` type argument. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.device_context(device_type: 'Expr', device_id: 'Expr', *, attrs=None, body_params=None) -> '_shared_frame.RegionFrame'` (function): Supply lexical device context for allocation and packed-call lowering. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.device_entry(*launch_values, launch=None, kernel_attrs=None, backend_config=None, attrs=None, body_params=None) -> '_shared_frame.RegionFrame'` (function): Enter a device kernel with independent CUDA launch and compile settings. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.device_scope(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Internal host/device splitting boundary. [tvm_tirx/script/ir_builder/base.py]
+- `T.drop_any_slot(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.drop_any_slot. [tvm_tirx/script/ir_builder/base.py]
+- `T.drop_object_slot(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.drop_object_slot. [tvm_tirx/script/ir_builder/base.py]
+- `T.dtype(value: str | tvm_ffi._dtype.dtype) -> tvm_tirx.ir.expr.DataTypeImm` (function): Construct a tvm_ffi.dtype-valued constant for an ordinary operation argument. [tvm_tirx/script/ir_builder/ir.py]
+- `T.dynamic(name: str, dtype: str = 'int32', *, loc: tvm_tirx.script.ir_builder.base.LocationEntry | tvm_tirx.ir.location.Location = UnknownLoc()) -> tvm_tirx.ir.expr.Var` (function): Create a fresh primitive symbolic variable, independently of builder scope. [tvm_tirx/script/ir_builder/ir.py]
+- `T.else_(*, loc: '_Loc' = None) -> 'frame.ElseFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.else_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.emit(value: 'Any', *, loc: '_Loc' = None) -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.emit_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.emit_(value: 'Any', *, loc: '_Loc' = None) -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.emit_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.eq_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.eq_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.erf(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take gauss error function of the input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.evaluate(value: 'Expr | AlreadyEmitted[tvm_tirx.ir.Call] | AlreadyEmitted[tvm_tirx.ir.Stmt]') -> 'AlreadyEmitted[tvm_tirx.ir.Call] | AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Emit an expression, or pass through a call or statement emission receipt. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.exp(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take exponential of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.exp10(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Calculate 10**x [tvm_tirx/script/ir_builder/base.py]
+- `T.exp2(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Calculate 2**x [tvm_tirx/script/ir_builder/base.py]
+- `T.expose_script_op(name: 'str') -> 'Callable[..., Any] | None'` (function): Select a completed Op and publish it to declared API destinations. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.expose_script_type(type_key: 'str') -> 'Callable[..., Any] | None'` (function): Select a completed Type and publish it to declared API destinations. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.external_kernel` (module): External kernel integration fro TIR [tvm_tirx/tirx/script/ir_builder/external_kernel.py]
+- `T.f16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.f32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.f64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.fabs(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.fabs. [tvm_tirx/script/ir_builder/base.py]
+- `T.float16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float16x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float16x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float16x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float16x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float16x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float16x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float32x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float32x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float32x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float32x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float32x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float32x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float4_e2m1fn(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float4_e2m1fnx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float4_e2m1fnx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float4_e2m1fnx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float4_e2m1fnx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float4_e2m1fnx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float4_e2m1fnx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float64x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float64x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float64x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float64x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float64x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float64x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float6_e2m3fn(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float6_e2m3fnx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float6_e2m3fnx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float6_e2m3fnx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float6_e2m3fnx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float6_e2m3fnx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float6_e2m3fnx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float6_e3m2fn(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float6_e3m2fnx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float6_e3m2fnx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float6_e3m2fnx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float6_e3m2fnx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float6_e3m2fnx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float6_e3m2fnx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e3m4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e3m4x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e3m4x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e3m4x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e3m4x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e3m4x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e3m4x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3b11fnuz(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3b11fnuzx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3b11fnuzx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3b11fnuzx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3b11fnuzx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3b11fnuzx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3b11fnuzx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3fn(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3fnuz(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3fnuzx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3fnuzx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3fnuzx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3fnuzx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3fnuzx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3fnuzx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3fnx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3fnx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3fnx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3fnx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3fnx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3fnx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e4m3x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e5m2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e5m2fnuz(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e5m2fnuzx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e5m2fnuzx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e5m2fnuzx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e5m2fnuzx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e5m2fnuzx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e5m2fnuzx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e5m2x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e5m2x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e5m2x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e5m2x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e5m2x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e5m2x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e8m0fnu(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e8m0fnux16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e8m0fnux2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e8m0fnux32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e8m0fnux4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e8m0fnux64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.float8_e8m0fnux8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.floor(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.floor. [tvm_tirx/script/ir_builder/base.py]
+- `T.floordiv(a, b, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Compute the floordiv of two expressions. [tvm_tirx/script/ir_builder/base.py]
+- `T.floormod(a, b, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Compute the floormod of two expressions. [tvm_tirx/script/ir_builder/base.py]
+- `T.fma(x, y, z, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take fused multiply-add of input x, y, z. [tvm_tirx/script/ir_builder/base.py]
+- `T.fmod(x, y, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return the remainder of x divided by y with the same sign as x. [tvm_tirx/script/ir_builder/base.py]
+- `T.for_(iterable: 'Any', *, names: 'str | Sequence[str] | None' = None, loc: '_Loc' = None) -> '_shared_frame.ForFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.for_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.frame` (module): IRBuilder for TIR [tvm_tirx/tirx/script/ir_builder/frame.py]
+- `T.frame_scope(frames: 'list[frame.StmtFrame]') -> '_FrameScope'` (function): Enter multiple IRBuilder frames without deep nesting. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.free_workspace(device_type, device_id, ptr, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Backend function to free temporal workspace. [tvm_tirx/script/ir_builder/base.py]
+- `T.func_attr(attrs: 'dict[str, Any]') -> 'None'` (function): The Function annotation statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.func_name_(name: 'str') -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.func_name_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.func_ret(annotation: 'Any', *, loc: '_Loc' = None) -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.func_ret_type_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.func_ret_type_(annotation: 'Any', *, loc: '_Loc' = None) -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.func_ret_type_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.function(function: 'FunctionType | None' = None, **options: 'Any') -> 'Any'` (function): Parse a Python function into a function of the selected IR language variant. [tvm_tirx/script/parser/entry.py]
+- `T.function_(*, private: 'bool' = False, persistent: 'bool' = False, decl: 'bool' = False, loc: '_Loc' = None) -> 'frame.FunctionFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.function_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ge_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.ge_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.get_active_lane_mask(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.get_active_lane_mask. [tvm_tirx/script/ir_builder/base.py]
+- `T.gpu_active_thread_selector(var, pred, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, ty=None)` (function): Analysis-only active-thread selector. [tvm_tirx/script/ir_builder/base.py]
+- `T.gpu_dp4a(vec1, vec2, acc=0, **kwargs)` (function): Dot product of two int8x4 vectors and add an optional accumulator [tvm_tirx/script/ir_builder/base.py]
+- `T.gpu_fill_fragment(fragment, m, n, k, index, value, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): TVM intrinsic for tensor core fill_fragment operators [tvm_tirx/script/ir_builder/base.py]
+- `T.gpu_load_matrix_sync(fragment, m, n, k, index, buffer_ptr, stride, layout, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): TVM intrinsic for tensor core load operators [tvm_tirx/script/ir_builder/base.py]
+- `T.gpu_mma_sync(fragment_d, index_d, fragment_a, index_a, fragment_b, index_b, fragment_c, index_c, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): TVM intrinsic for tensor core mma_sync operators [tvm_tirx/script/ir_builder/base.py]
+- `T.gpu_storage_sync(storage_scope, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Synchronize accesses in the specified storage scope. [tvm_tirx/script/ir_builder/base.py]
+- `T.gpu_store_matrix_sync(fragment, m, n, k, index, buffer_ptr, stride, layout, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): TVM intrinsic for tensor core store operators [tvm_tirx/script/ir_builder/base.py]
+- `T.gpu_thread_allreduce(combine, identity, values, predicate, destinations, thread_axes, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Perform an all-reduce inside a thread block. [tvm_tirx/script/ir_builder/base.py]
+- `T.gpu_thread_filter(var, pred, *, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Thread-set filter escape hatch. [tvm_tirx/script/ir_builder/base.py]
+- `T.gpu_thread_invariant(cond, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Mark condition as thread invariant. [tvm_tirx/script/ir_builder/base.py]
+- `T.gpu_thread_return(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return from the current GPU thread without a function value. [tvm_tirx/script/ir_builder/base.py]
+- `T.gpu_warp_activemask(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return a 32-bit mask indicates currently active threads in a calling warp. [tvm_tirx/script/ir_builder/base.py]
+- `T.gpu_warp_shuffle(mask, value, warp_id, width, warp_size, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Exchange value between threads inside a warp. [tvm_tirx/script/ir_builder/base.py]
+- `T.gpu_warp_shuffle_down(mask, value, offset, width, warp_size, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Copy value from a lane with higher (by offset) index relative to caller. [tvm_tirx/script/ir_builder/base.py]
+- `T.gpu_warp_shuffle_up(mask, value, offset, width, warp_size, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Copy value from a lane with lower (by offset) index relative to caller. [tvm_tirx/script/ir_builder/base.py]
+- `T.gpu_warp_shuffle_xor(mask, value, lane_mask, width, warp_size, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Copy value from a lane with index computed by `src_lane_idx ^ lane_mask`. [tvm_tirx/script/ir_builder/base.py]
+- `T.grid(*extents: 'tuple[Expr | tuple[Expr, Expr]]', dtype: 'str | None' = None) -> 'frame.ForFrame'` (function): The grid For statement. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.gt_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.gt_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.handle(dtype: str | None = None, storage_scope: str | tvm_tirx.runtime.memory_scope.MemoryScope = MemoryScope('global')) -> tvm_tirx.ir.expr.Var` (function): Create a TIR var that represents a pointer. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.handle_add_byte_offset(handle, offset, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Add offset to handle [tvm_tirx/script/ir_builder/base.py]
+- `T.hypot(x1, x2, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Equivalent to sqrt(x1**2 + x2**2), element-wise. [tvm_tirx/script/ir_builder/base.py]
+- `T.i16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.i32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.i64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.i8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.if_(condition: 'Any', *, loc: '_Loc' = None) -> 'frame.IfFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.if_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.if_then_else(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.if_then_else. [tvm_tirx/script/ir_builder/base.py]
+- `T.if_then_else_(condition: 'Any', true_value: 'Any', false_value: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.if_then_else_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ignore_loop_partition(predicate, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> tvm_tirx.ir.expr.Expr` (function): Annotate a predicate not be considered as target condition of loop partition. [tvm_tirx/script/ir_builder/base.py]
+- `T.index_map(mapping: collections.abc.Callable, *, inverse_index_map: collections.abc.Callable | None = None, index_dtype: str = 'int64') -> tvm_tirx.tirx.index_map.IndexMap` (function): Create a TIR Index mapping [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.infinity(*, ty: str, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> Any` (function): infinity value of ty [tvm_tirx/script/ir_builder/base.py]
+- `T.inline(function: 'FunctionType | None' = None, **options: 'Any') -> 'Callable[..., Any]'` (function): Decorate a helper that constructs IR in its caller's active frames. [tvm_tirx/script/parser/entry.py]
+- `T.int16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int16x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int16x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int16x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int16x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int16x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int16x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int32x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int32x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int32x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int32x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int32x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int32x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int64x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int64x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int64x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int64x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int64x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int64x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int8x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int8x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int8x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int8x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int8x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.int8x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir` (module): Concrete TIRx types, tensors, allocations and construction metadata. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder` (module): Concrete TIRx construction operations over the shared native IRBuilder stack. [tvm_tirx/tirx/script/ir_builder/__init__.py]
+- `T.ir_module(module: 'type | None' = None, **options: 'Any') -> 'IRModule | Callable[[type], IRModule]'` (function): Decorate a Python class with two-phase module construction. [tvm_tirx/script/parser/entry.py]
+- `T.isfinite(x, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Check if input value is finite. [tvm_tirx/script/ir_builder/base.py]
+- `T.isinf(x, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Check if input value is infinite. [tvm_tirx/script/ir_builder/base.py]
+- `T.isnan(x, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, ty=None)` (function): Check if input value is Nan. [tvm_tirx/script/ir_builder/base.py]
+- `T.isnullptr(x, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, ty=None)` (function): Check if input value is nullptr. [tvm_tirx/script/ir_builder/base.py]
+- `T.jit(func: 'FunctionType | None' = None, *, private: 'bool' = False, check_well_formed: 'bool' = True, persistent: 'bool' = False) -> 'JITFunction | Callable[[FunctionType], JITFunction]'` (function): Decorator: capture the kernel and defer parsing until ``.specialize()``. [tvm_tirx/tirx/script/jit.py]
+- `T.kernel_replace_point(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Mark where a transform should replace generated kernel initialization. [tvm_tirx/script/ir_builder/base.py]
+- `T.launch_thread(thread_tag: 'str', extent: 'Expr', *, attrs=None, body_params=None) -> '_shared_frame.RegionFrame'` (function): Launch a hardware or virtual thread with a fresh lexical variable. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ldexp(x1, x2, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Returns x1 * (2 ** x2). [tvm_tirx/script/ir_builder/base.py]
+- `T.le_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.le_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.let` (LetAnnotation): Marker for an immutable Bind, created by ``T.let`` or ``T.let[type]``. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.likely(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.likely. [tvm_tirx/script/ir_builder/base.py]
+- `T.llvm_lookup_intrinsic_id(name)` (function): Lookup LLVM intrinsic id by name. [tvm_tirx/codegen/llvm.py]
+- `T.local_scalar(dtype: str = 'float32', init: Any = None, *, name: str | None = None, annotations: dict[str, typing.Any] | None = None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.TensorLoad]` (function): Allocate scalar local storage, optionally naming and initializing it. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.log(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take log of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.log10(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take log10 of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.log1p(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take log(x + 1) with respect to input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.log2(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take log2 of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.logical_and(*values)` (function): Construct scalar or vector conjunction from eager operands. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.logical_not(value)` (function): Negate a host or IR value. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.logical_or(*values)` (function): Construct scalar or vector disjunction from eager operands. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.lt_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.lt_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.macro(function: 'FunctionType | None' = None, **options: 'Any') -> 'Callable[..., Any]'` (function): Decorate a helper that constructs IR in its caller's active frames. [tvm_tirx/script/parser/entry.py]
+- `T.make_node(type_key, /, **kwargs)` (function): Make a new IR node by its type key and fields [tvm_tirx/ir/attrs.py]
+- `T.masked_load(tensor, index, *args, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Load vector lanes selected by a predicate mask. [tvm_tirx/script/ir_builder/base.py]
+- `T.masked_store(tensor, value, index, *args, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Store vector lanes selected by a predicate mask. [tvm_tirx/script/ir_builder/base.py]
+- `T.max(a: 'Expr', b: 'Expr', loc: 'Location' = UnknownLoc()) -> 'Expr'` (function): Compute the maximum value of two expressions. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.max_value(*, ty: str, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> Any` (function): maximum value of ty [tvm_tirx/script/ir_builder/base.py]
+- `T.meta_class(cls)` (function): Decorator for utility classes used inside @T.function. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.meta_var(value: ~T) -> ~T` (function): Return a Python metadata value without binding, naming or relocating it. [tvm_tirx/script/ir_builder/ir.py]
+- `T.metal` (MetalNamespace): The Metal intrinsics submodule. [tvm_tirx/backend/metal/script.py]
+- `T.min(a: 'Expr', b: 'Expr', loc: 'Location' = UnknownLoc()) -> 'Expr'` (function): Compute the minimum value of two expressions. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.min_value(*, ty, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): minimum value of ty [tvm_tirx/script/ir_builder/base.py]
+- `T.module_attrs(attrs: dict[str, tvm_ffi.core.Object], allow_overwrite=False) -> None` (function): Specify the attrs of the ir_module frame. [tvm_tirx/script/ir_builder/ir.py]
+- `T.module_get_attr(attr_key: str) -> tvm_ffi.core.Object | None` (function): Get the specified attr of the ir_module frame. [tvm_tirx/script/ir_builder/ir.py]
+- `T.module_global_infos(global_infos: dict[str, list[tvm_tirx.ir.global_info.GlobalInfo]]) -> None` (function): Specify the global infos of the ir_module frame. [tvm_tirx/script/ir_builder/ir.py]
+- `T.module_member_(name: 'str', value: 'Any') -> 'Any'` (function): Register a concrete function member or retain ordinary class setup. [tvm_tirx/script/ir_builder/parser_protocol.py]
+- `T.module_set_attr(attr_key: str, attr_value: tvm_ffi.core.Object | None, allow_overwrite: bool = False) -> None` (function): Set the specified attr of the ir_module frame. [tvm_tirx/script/ir_builder/ir.py]
+- `T.ne_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.ne_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.nearbyint(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.nearbyint. [tvm_tirx/script/ir_builder/base.py]
+- `T.nextafter(x1, x2, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return the next floating-point value after x1 towards x2. [tvm_tirx/script/ir_builder/base.py]
+- `T.nki` (NKINamespace): The NKI instructions submodule. [tvm_tirx/backend/trn/script.py]
+- `T.not_(value: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.not_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.nvshmem` (NVSHMEMNamespace): The NVSHMEM intrinsics submodule. [tvm_tirx/backend/cuda/script.py]
+- `T.op` (module): TIRx expression operators and intrinsic namespaces. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.opencl` (module): OpenCL TVMScript operator exports. [tvm_tirx/backend/opencl/script.py]
+- `T.or_(*values: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.or_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.parallel(start: 'Expr', stop: 'Expr' = None, *, annotations: 'dict[str, Any] | None' = None, step: 'Expr | None' = None, dtype: 'str | None' = None) -> '_shared_frame.ForFrame'` (function): The parallel For statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parallel_launch(*, attrs=None, body_params=None) -> '_shared_frame.RegionFrame'` (function): Launch a CPU worker team around parallel loops and team barriers. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol` (module): TIRx implementation of the shared source-to-builder protocol. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.popcount(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Count the number of set bits in input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.pow(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.pow. [tvm_tirx/script/ir_builder/base.py]
+- `T.prefetch(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.prefetch. [tvm_tirx/script/ir_builder/base.py]
+- `T.ptr(dtype: str, storage_scope: str | tvm_tirx.runtime.memory_scope.MemoryScope = MemoryScope('global')) -> tvm_tirx.ir.expr.Var` (function): The pointer declaration function. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ptr_byte_offset(data, byte_offset, *, ty, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return ``data + byte_offset`` with pointer type ``ty``. [tvm_tirx/script/ir_builder/base.py]
+- `T.ptx` (PTXNamespace): Script-facing PTX chains, also valid as tile instruction operands. [tvm_tirx/backend/cuda/script.py]
+- `T.ptx_legacy` (PTXLegacyNamespace): Apache-compatible spellings of instructions the dialect already covers. [tvm_tirx/backend/cuda/script.py]
+- `T.pyfunc(function: '_Callable') -> '_Callable'` (function): Keep an ordinary Python callable for collection in a module. [tvm_tirx/script/parser/entry.py]
+- `T.ramp(base: tvm_tirx.ir.expr.Expr, stride: tvm_tirx.ir.expr.Expr, lanes: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Construct an index vector whose lane ``i`` equals ``base + i * stride``. [tvm_tirx/ir/prim/vector_expr.py]
+- `T.range_(*args: 'Any', annotations: 'dict[str, Any] | None' = None) -> '_shared_frame.ForFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.range_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.region(op: '_ir.Op | str', args: 'Sequence[Expr]', body_params: 'Sequence[Var] | None' = None, attrs: '_ir.DictAttrs | dict[str, Any] | None' = None) -> 'frame.RegionFrame'` (function): Construct a result-free region with operation-defined body parameters. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.register_script_namespace(name: 'str', namespace: 'object') -> 'object'` (function): Bind an explicit construction namespace to T and its builder aliases. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.reinterpret(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.reinterpret. [tvm_tirx/script/ir_builder/base.py]
+- `T.resolve_global_info_(content: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.resolve_global_info_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.resolve_global_info_args(*fields: str, resolver: collections.abc.Callable[[str], typing.Any]) -> collections.abc.Callable[[collections.abc.Callable[..., typing.Any]], collections.abc.Callable[..., typing.Any]]` (function): Resolve selected string arguments before calling a builder operation. [tvm_tirx/script/ir_builder/base.py]
+- `T.retain_any_slot(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.retain_any_slot. [tvm_tirx/script/ir_builder/base.py]
+- `T.return_(value: 'Any' = None, *, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.return_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.round(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.round. [tvm_tirx/script/ir_builder/base.py]
+- `T.rsqrt(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take reciprocal of square root of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.s_tir` (STIRNamespace): Nodes the s_tir pipeline's own passes build. [tvm_tirx/backend/cuda/script.py]
+- `T.select(condition, true_value, false_value)` (function): Construct a scalar conditional or select a host value. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.serial(start: 'Expr', stop: 'Expr' = None, *, annotations: 'dict[str, Any] | None' = None, step: 'Expr | None' = None, unroll: 'bool | int | None' = None, dtype: 'str | None' = None) -> '_shared_frame.ForFrame'` (function): The serial For statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.set_mutable_cell_(target: '_ir.TensorLoad | _ir.Var', value: 'Any', *, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.set_mutable_cell_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.setattr_(target: 'Any', name: 'str', value: 'Any', *, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt] | None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.setattr_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.setitem_(target: 'Any', key: 'Any', value: 'Any', *, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.setitem_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.shared_scalar(dtype: str = 'float32', *, annotations: dict[str, typing.Any] | None = None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.TensorLoad]` (function): Allocate a zero-dimensional tensor in shared memory. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.shift_left(x, y, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return the result of x left shifted by y bits. [tvm_tirx/script/ir_builder/base.py]
+- `T.shift_right(x, y, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return the result of x right shifted by y bits. [tvm_tirx/script/ir_builder/base.py]
+- `T.sigmoid(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Quick function to get sigmoid [tvm_tirx/script/ir_builder/base.py]
+- `T.sin(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take sin of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.sinh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take sinh of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.smem(shape, dtype='float32', data=None, *, scope='shared', align=-1, layout=<MISSING>, allocated_addr=None, annotations=None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.Var]` (callable): partial(func, *args, **keywords) - new function with partial application [/usr/lib/python3.12/functools.py]
+- `T.sqrt(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take square root of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.stack_alloca(dtype_str, num, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return new on stack dtype[num] [tvm_tirx/script/ir_builder/base.py]
+- `T.stack_make_dltensor(data, shape, strides, ndim, arr_dtype, elem_offset, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Allocate a Tensor(DLTensor) on stack, return the handle [tvm_tirx/script/ir_builder/base.py]
+- `T.stack_make_shape(*args, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Allocate a shape tuple on stack, return the handle [tvm_tirx/script/ir_builder/base.py]
+- `T.static_assert(x: Any, message: str = '')` (function) [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.static_handle(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.static_handle. [tvm_tirx/script/ir_builder/base.py]
+- `T.store_return(destination, value, *, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Write a packed wrapper's result and yield its success status. [tvm_tirx/tirx/op/__init__.py]
+- `T.supports_mutable_declarations` (bool)
+- `T.tan(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take tan of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.tanh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take hyperbolic tanh of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.target(target_config: dict | str, host: dict | str | tvm_tirx.target.target.Target | None = None) -> tvm_tirx.target.target.Target` (function): Create a target [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.tensor_data_ptr(tensor, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Project a tensor variable's physical pointer. [tvm_tirx/script/ir_builder/base.py]
+- `T.tensor_indices(tensor: tvm_tirx.ir.expr.Var, index)` (function): Translate logical flat or multidimensional indices for a concrete tensor. [tvm_tirx/tirx/script/ir_builder/utils.py]
+- `T.tensor_store(dest: 'Expr', indices: 'list[Expr | slice]', value: 'Expr') -> 'AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Emit a tensor store and return a receipt for the stored statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.then_(*, loc: '_Loc' = None) -> 'frame.ThenFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.then_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.throw_last_error(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return -1 while preserving the raised runtime error. [tvm_tirx/script/ir_builder/base.py]
+- `T.tile` (module): Tensor instruction contracts and dispatch contexts for lowering tile operations. [tvm_tirx/tirx/tile/__init__.py]
+- `T.tmem(shape, dtype='float32', data=None, *, scope='tmem', align=-1, layout=<MISSING>, allocated_addr=None, annotations=None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.Var]` (callable): partial(func, *args, **keywords) - new function with partial application [/usr/lib/python3.12/functools.py]
+- `T.trn` (SimpleNamespace): A simple attribute-based namespace. [/usr/lib/python3.12/types.py]
+- `T.trunc(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.trunc. [tvm_tirx/script/ir_builder/base.py]
+- `T.truncdiv(a, b, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Compute the truncdiv of two expressions. [tvm_tirx/script/ir_builder/base.py]
+- `T.truncmod(a, b, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Compute the truncmod of two expressions. [tvm_tirx/script/ir_builder/base.py]
+- `T.u16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.u32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.u64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.u8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint16x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint16x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint16x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint16x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint16x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint16x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint32x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint32x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint32x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint32x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint32x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint32x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint64x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint64x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint64x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint64x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint64x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint64x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint8x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint8x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint8x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint8x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint8x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.uint8x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.undef(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Returns an initialized but arbitrary value [tvm_tirx/script/ir_builder/base.py]
+- `T.unpack_(value: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.unpack_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.unroll(start: 'Expr', stop: 'Expr' = None, *, annotations: 'dict[str, Any] | None' = None, step: 'Expr | None' = None, dtype: 'str | None' = None) -> '_shared_frame.ForFrame'` (function): The unrolled For statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.utils` (module): Utility helpers for TIR IRBuilder. [tvm_tirx/tirx/script/ir_builder/utils.py]
+- `T.vector_combine(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.vector_combine. [tvm_tirx/script/ir_builder/base.py]
+- `T.vector_high(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.vector_high. [tvm_tirx/script/ir_builder/base.py]
+- `T.vector_low(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.vector_low. [tvm_tirx/script/ir_builder/base.py]
+- `T.vectorized(start: 'Expr', stop: 'Expr' = None, *, annotations: 'dict[str, Any] | None' = None, step: 'Expr | None' = None, dtype: 'str | None' = None) -> '_shared_frame.ForFrame'` (function): The vectorized For statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.void(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.vscale(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Get the target's vscale value. It will be lowered to llvm.vscale intrinsic [tvm_tirx/script/ir_builder/base.py]
+- `T.webgpu` (WebGPUNamespace): The WebGPU intrinsics submodule. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.while_(condition: 'Any', *, loc: '_Loc' = None) -> 'frame.WhileFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.while_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.with_at_group_(location: tvm_tirx.script.ir_builder.base.LocationEntry | tvm_tirx.ir.location.Location | None, thunk: collections.abc.Callable[[], ~_T], *, attach_result: bool = True) -> ~_T` (function): Evaluate once under a location, optionally attaching it to the same result. [tvm_tirx/script/ir_builder/base.py]
+
+### `T.cuda`
+
+- `T.cuda.AccessPolicyWindow(*, base_ptr: Any, num_bytes: Any, hit_ratio: Any = 1.0, hit_prop: Any = 'persisting', miss_prop: Any = 'normal') -> None` (class): CUDA AccessPolicyWindow configuration. See the generated launch reference. [tvm_tirx/backend/cuda/launch/_generated.py]
+- `T.cuda.Axis` (_AxisNamespace) [tvm_tirx/backend/cuda/axis.py]
+- `T.cuda.BackendConfig(...)` (class): Optional CUDA overrides. Toolchain arguments are passed as individual argv items. [tvm_tirx/backend/cuda/backend_config.py]
+- `T.cuda.CudaTcgen05Namespace()` (class): tcgen05 companions that are not PTX instructions (pure-C descriptor packers). [tvm_tirx/backend/cuda/script.py]
+- `T.cuda.CudaWgmmaNamespace()` (class): WGMMA companions that are not PTX instructions (pure-C / empty-asm helpers). [tvm_tirx/backend/cuda/script.py]
+- `T.cuda.IketNamespace()` (class): Frontend-only NVIDIA IKET annotations. [tvm_tirx/backend/cuda/script.py]
+- `T.cuda.KernelAttributes(*, min_blocks_per_sm: Any = None, max_blocks_per_cluster: Any = None, max_registers_per_thread: Any = None, required_block_size: Any = False) -> None` (class): Compile-time CUDA kernel attributes. See the generated launch reference. [tvm_tirx/backend/cuda/launch/_generated.py]
+- `T.cuda.LaunchCompletionEvent(*, event: Any, flags: Any = 0) -> None` (class): CUDA LaunchCompletionEvent configuration. See the generated launch reference. [tvm_tirx/backend/cuda/launch/_generated.py]
+- `T.cuda.LaunchConfig(*, grid: Any, block: Any, cluster: Any = None, preferred_cluster: Any = None, dynamic_smem_bytes: Any = None, stream: Any = None, cooperative: Any = None, programmatic_stream_serialization: Any = None, cluster_scheduling_policy: Any = None, priority: Any = None, mem_sync_domain: Any = None, mem_sync_domain_map: Any = None, access_policy_window: Any = None, preferred_shared_memory_carveout: Any = None, nvlink_util_centric_scheduling: Any = None, portable_cluster_size_mode: Any = None, shared_memory_mode: Any = None, programmatic_event: Any = None, launch_completion_event: Any = None) -> None` (class): CUDA LaunchConfig configuration. See the generated launch reference. [tvm_tirx/backend/cuda/launch/_generated.py]
+- `T.cuda.MemSyncDomainMap(*, default: Any = 0, remote: Any = 1) -> None` (class): CUDA MemSyncDomainMap configuration. See the generated launch reference. [tvm_tirx/backend/cuda/launch/_generated.py]
+- `T.cuda.NVSHMEMGetMemNBINamespace()` (class): The NVSHMEM GetMemNBI intrinsics submodule. [tvm_tirx/backend/cuda/script.py]
+- `T.cuda.NVSHMEMNamespace()` (class): The NVSHMEM intrinsics submodule. [tvm_tirx/backend/cuda/script.py]
+- `T.cuda.NVSHMEMPutMemNBINamespace()` (class): The NVSHMEM PutMemNBI intrinsics submodule. [tvm_tirx/backend/cuda/script.py]
+- `T.cuda.NVSHMEMPutMemSignalNBINamespace()` (class): The NVSHMEM PutMemSignalNBI intrinsics submodule. [tvm_tirx/backend/cuda/script.py]
+- `T.cuda.PTXLegacyNamespace()` (class): Apache-compatible spellings of instructions the dialect already covers. [tvm_tirx/backend/cuda/script.py]
+- `T.cuda.PTXNamespace(table=None)` (class): Script-facing PTX chains, also valid as tile instruction operands. [tvm_tirx/backend/cuda/script.py]
+- `T.cuda.ProgrammaticEvent(*, event: Any, flags: Any = 0, trigger_at_block_start: Any = False) -> None` (class): CUDA ProgrammaticEvent configuration. See the generated launch reference. [tvm_tirx/backend/cuda/launch/_generated.py]
+- `T.cuda.STIRNamespace()` (class): Nodes the s_tir pipeline's own passes build. [tvm_tirx/backend/cuda/script.py]
+- `T.cuda.TCGen05InstrDescriptorAttrs(d_dtype, a_dtype, b_dtype, M, N, K, trans_a, trans_b, n_cta_groups=<MISSING>, neg_a=<MISSING>, neg_b=<MISSING>, sat_d=<MISSING>, is_sparse=<MISSING>)` (class): Static options carried by :func:`tcgen05_encode_instr_descriptor`. [tvm_tirx/backend/cuda/op.py]
+- `T.cuda.TCGen05InstrDescriptorBlockScaledAttrs(d_dtype, a_dtype, b_dtype, sfa_dtype, sfb_dtype, M, N, K, trans_a, trans_b, n_cta_groups=<MISSING>, neg_a=<MISSING>, neg_b=<MISSING>, is_sparse=<MISSING>)` (class): Static options carried by :func:`tcgen05_encode_instr_descriptor_block_scaled`. [tvm_tirx/backend/cuda/op.py]
+- `T.cuda.TensorMapEncodeTiledAttr(descriptor_dtype, rank, interleave=0, swizzle=0, l2_promotion=0, oob_fill=0, force_cu_dtype=-1)` (class): Fixed options for :func:`tensormap_encode_tiled`. [tvm_tirx/backend/cuda/op.py]
+- `T.cuda.ThreadScope(name: str) -> tvm_tirx.tirx.thread_scope.ThreadScope` (function): Look up a CUDA thread scope by its backend-local name. [tvm_tirx/backend/cuda/thread_scope.py]
+- `T.cuda.annotations` (_Feature) [/usr/lib/python3.12/__future__.py]
+- `T.cuda.any_sync(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.any_sync. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.atomic_add(res_addr, value, *, ty=None, loc: 'Location' = UnknownLoc())` (function): TVM intrinsic to call cuda atomic add instruction [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.atomic_cas(ptr, old_val, new_val, *, ty=None, loc: 'Location' = UnknownLoc())` (function): TVM intrinsic to call cuda atomic cas instruction [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.ballot_sync(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.ballot_sync. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.bfloat1622float2(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.bfloat1622float2. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.bfloat162float(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.bfloat162float. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.block_dim(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.block_dim. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.block_idx(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.block_idx. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.bmma_sync(fragment_d, index_d, fragment_a, index_a, fragment_b, index_b, fragment_c, index_c, *, ty=None, loc: 'Location' = UnknownLoc())` (function): TVM intrinsic for tensor core bmma_sync operators [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.clock64(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.clock64. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.cluster_cta_id(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.cluster_cta_id. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.cluster_dim(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.cluster_dim. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.cluster_id(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.cluster_id. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.cluster_sync(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.cluster_sync. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.cta_max(value, num_warps, scratch)` (function): Convenience wrapper: ``cta_reduce(value, "max", num_warps, scratch)``. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.cta_min(value, num_warps, scratch)` (function): Convenience wrapper: ``cta_reduce(value, "min", num_warps, scratch)``. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.cta_pair_id(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.cta_pair_id. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.cta_reduce(value, op, num_warps, scratch, *, ty=None, loc: 'Location' = UnknownLoc())` (function): CTA-wide reduction via warp shuffle + shared memory. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.cta_sum(value, num_warps, scratch)` (function): Convenience wrapper: ``cta_reduce(value, "sum", num_warps, scratch)``. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.cta_sync(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.cta_sync. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.cvta_generic_to_shared(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.cvta_generic_to_shared. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.decl_tmem(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.decl_tmem. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.elect_sync(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.elect_sync. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.fadd2_rn(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.fadd2_rn. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.fdividef(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.fdividef. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.ffs_u32(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.ffs_u32. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.float22bfloat162_rn(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.float22bfloat162_rn. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.float22bfloat162_rn_from_float2(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.float22bfloat162_rn_from_float2. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.float22half2(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.float22half2. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.float2_x(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.float2_x. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.float2_y(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.float2_y. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.float8tohalf8(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.float8tohalf8. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.float_as_uint(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.float_as_uint. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.fmul2_rn(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.fmul2_rn. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.fp8x4_e4m3_from_float4(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.fp8x4_e4m3_from_float4. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.func_call(func_name, *args, ty=None, loc: 'Location' = UnknownLoc())` (function): Call a CUDA function with its source code as the final operand. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.get_tmem_addr(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.get_tmem_addr. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.grid_dim(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.grid_dim. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.grid_sync(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.grid_sync. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.half2float(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.half2float. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.half8tofloat8(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.half8tofloat8. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.hmax2(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.hmax2. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.hmin2(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.hmin2. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.iket` (IketNamespace): Frontend-only NVIDIA IKET annotations. [tvm_tirx/backend/cuda/script.py]
+- `T.cuda.iket_mark(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.iket_mark. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.iket_official_event(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.iket_official_event. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.iket_range_end(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.iket_range_end. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.iket_range_pop(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.iket_range_pop. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.iket_range_push(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.iket_range_push. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.iket_range_start(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.iket_range_start. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.iket_sentinel_token(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.iket_sentinel_token. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.lane_id(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.lane_id. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.layout` (module): CUDA-specific memory and instruction layout factories. [tvm_tirx/backend/cuda/layout.py]
+- `T.cuda.linear_thread_id(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.linear_thread_id. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.make_float2(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.make_float2. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.mbarrier_wait(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.mbarrier_wait. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.mbarrier_wait_acquire_cluster(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.mbarrier_wait_acquire_cluster. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.mma_fill(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.mma_fill. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.mma_store(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.mma_store. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.mov_sreg(bits, reg_name, *, ty=None, loc: 'Location' = UnknownLoc())` (function): TVM intrinsic to tvm instrinsics to fetch PTX pre-defined registers [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.nano_sleep(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.nano_sleep. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.printf(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.printf. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.reduce_add_sync_u32(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.reduce_add_sync_u32. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.reduce_min_sync_u32(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.reduce_min_sync_u32. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.runtime_instr_desc(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.runtime_instr_desc. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.sm100_2sm_leader_smem_addr(ptr)` (function): Return the SM100 2SM leader CTA shared-address operand. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.smem_addr_from_uint64(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.smem_addr_from_uint64. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.syncthreads_and(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.syncthreads_and. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.syncthreads_or(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.syncthreads_or. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.tcgen05` (CudaTcgen05Namespace): tcgen05 companions that are not PTX instructions (pure-C descriptor packers). [tvm_tirx/backend/cuda/script.py]
+- `T.cuda.tcgen05_encode_instr_descriptor(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.tcgen05_encode_instr_descriptor. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.tcgen05_encode_instr_descriptor_block_scaled(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.tcgen05_encode_instr_descriptor_block_scaled. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.tcgen05_encode_matrix_descriptor(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.tcgen05_encode_matrix_descriptor. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.tensormap_encode_tiled(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.tensormap_encode_tiled. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.thread_fence(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.thread_fence. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.thread_idx(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.thread_idx. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.thread_in_warpgroup(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.thread_in_warpgroup. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.thread_rank(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.thread_rank. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.tile` (SimpleNamespace): A simple attribute-based namespace. [/usr/lib/python3.12/types.py]
+- `T.cuda.timer_end(event_type, profiler_buffer, profiler_tag, profiler_write_offset, profiler_write_stride, leader_cond, *, ty=None, loc: 'Location' = UnknownLoc())` (function): TVM intrinsic for ending the timer for profiling a specific event, and storing profiling result in a buffer. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.timer_finalize(profiler_buffer, profiler_tag, profiler_write_offset, profiler_write_stride, leader_cond, *, ty=None, loc: 'Location' = UnknownLoc())` (function): TVM intrinsic for finalizing the CUDA profiler, and store profiling result in a buffer. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.timer_init(profiler_buffer, profiler_tag, profiler_write_offset, num_groups, group_id, *, ty=None, loc: 'Location' = UnknownLoc())` (function): TVM intrinsic for initializing the CUDA profiler, and store profiling result in a buffer. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.timer_start(event_type, profiler_buffer, profiler_tag, profiler_write_offset, profiler_write_stride, leader_cond, *, ty=None, loc: 'Location' = UnknownLoc())` (function): TVM intrinsic for starting the timer for profiling a specific event, and storing profiling result in a buffer. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.trap_when_assert_failed(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.trap_when_assert_failed. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.uint_as_float(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.uint_as_float. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.wait_until(dst, ptr, predicate, scope='gpu', space='global', ptx_type=None, backoff_ns=None, *, ty=None, loc: 'Location' = UnknownLoc())` (function): Read the global word at ``ptr`` into ``dst`` until ``predicate`` holds, [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.warp_id(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.warp_id. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.warp_in_warpgroup(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.warp_in_warpgroup. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.warp_max(value, width=32)` (function): Convenience wrapper: ``warp_reduce(value, "max", width)``. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.warp_min(value, width=32)` (function): Convenience wrapper: ``warp_reduce(value, "min", width)``. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.warp_reduce(value, op, width=32, *, ty=None, loc: 'Location' = UnknownLoc())` (function): Warp-level butterfly shuffle-XOR reduction. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.warp_sum(value, width=32)` (function): Convenience wrapper: ``warp_reduce(value, "sum", width)``. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.warp_sync(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.warp_sync. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.warpgroup_id(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.warpgroup_id. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.warpgroup_sync(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.warpgroup_sync. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.wgmma` (CudaWgmmaNamespace): WGMMA companions that are not PTX instructions (pure-C / empty-asm helpers). [tvm_tirx/backend/cuda/script.py]
+- `T.cuda.wgmma_encode_matrix_descriptor(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.wgmma_encode_matrix_descriptor. [tvm_tirx/script/ir_builder/base.py]
+- `T.cuda.wgmma_noop_barrier(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.cuda.wgmma_noop_barrier. [tvm_tirx/script/ir_builder/base.py]
+
+### `T.external_kernel`
+
+- `T.external_kernel.Any(*args, **kwargs)` (class): Special type indicating an unconstrained type. [/usr/lib/python3.12/typing.py]
+- `T.external_kernel.BaseKernel()` (class): Base class for external kernels. [tvm_tirx/tirx/script/ir_builder/external_kernel.py]
+- `T.external_kernel.Expr(loc=<MISSING>, ty=<MISSING>)` (class): Base class of typed IR expressions. [tvm_tirx/ir/expr.py]
+- `T.external_kernel.Path(*args, **kwargs)` (class): PurePath subclass that can make system calls. [/usr/lib/python3.12/pathlib.py]
+- `T.external_kernel.PtrType(element_type, scope=MemoryScope('global'), *, loc=UnknownLoc())` (class): A pointer to an element type in a specified memory scope. [tvm_tirx/ir/type.py]
+- `T.external_kernel.SourceKernel(source_code: str)` (class): A kernel from source code. [tvm_tirx/tirx/script/ir_builder/external_kernel.py]
+- `T.external_kernel.backend_config_json(config=None)` (function): Return deterministic JSON, preserving the order of toolchain arguments. [tvm_tirx/backend/config.py]
+- `T.external_kernel.call_kernel(kernel, launch_args: list[int | tvm_tirx.ir.expr.Expr | list[int | tvm_tirx.ir.expr.Expr]], *args: list[typing.Any], **kwargs: dict[str, typing.Any])` (function): Call an external kernel. [tvm_tirx/tirx/script/ir_builder/external_kernel.py]
+- `T.external_kernel.is_prim_expr(value: object) -> bool` (function): Return whether an expression has a primitive result type. [tvm_tirx/ir/expr.py]
+- `T.external_kernel.json` (module): JSON (JavaScript Object Notation) <https://json.org> is a subset of [/usr/lib/python3.12/json/__init__.py]
+- `T.external_kernel.libinfo` (module): Library and include path information for TVM. [tvm_tirx/libinfo.py]
+- `T.external_kernel.logging` (module): Logging package for Python. Based on PEP 282 and comments thereto in [/usr/lib/python3.12/logging/__init__.py]
+- `T.external_kernel.merge_backend_configs(*configs)` (function): Overlay explicitly supplied keys; argument lists replace inherited lists. [tvm_tirx/backend/config.py]
+- `T.external_kernel.tirx` (module): Tensor-level IR nodes, layouts, operators, analysis, and compilation. [tvm_tirx/tirx/__init__.py]
+- `T.external_kernel.tvm_ffi` (module): TVM FFI Python package. [tvm_ffi/__init__.py]
+- `T.external_kernel.tvm_version` (str)
+
+### `T.frame`
+
+- `T.frame.FunctionFrame(loc, stmts, name, args, is_private, ret_type, attrs, persistent, is_declaration, function, global_var)` (class): Native function frame retaining signature and finalized results. [tvm_tirx/tirx/script/ir_builder/frame.py]
+- `T.frame.StmtFrame(loc, stmts)` (class): A frame containing a sequence of core IR statements. [tvm_tirx/script/ir_builder/frame.py]
+
+### `T.ir`
+
+- `T.ir.AlreadyEmitted(value: ~_T) -> None` (class): Hold the exact native result of an already emitted builder operation. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir.Any(*args, **kwargs)` (class): Special type indicating an unconstrained type. [/usr/lib/python3.12/typing.py]
+- `T.ir.Axis(*args: 'Any', **kwargs: 'Any') -> 'Any'` (class): A named physical coordinate used by a layout. [tvm_tirx/tirx/layout.py]
+- `T.ir.Callable()` (class) [/usr/lib/python3.12/collections/abc.py]
+- `T.ir.ComposeLayout(per_element: int, swizzle_len: int, atom_len: int, tile_layout: 'TileLayout', swizzle_inner: bool = True)` (class): Apply an XOR swizzle to the memory coordinate of a tile layout. [tvm_tirx/tirx/layout.py]
+- `T.ir.Expr(loc=<MISSING>, ty=<MISSING>)` (class): Base class of typed IR expressions. [tvm_tirx/ir/expr.py]
+- `T.ir.FloatImm(ty: str | tvm_ffi._dtype.dtype | tvm_tirx.ir.type.PrimType, value: float, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Float constant. [tvm_tirx/ir/expr.py]
+- `T.ir.Func(arg_types, ret_type)` (class): Function type. [tvm_tirx/ir/type.py]
+- `T.ir.IRBuilder() -> None` (class): A shared construction context for any language variant's IR. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir.IndexMap(initial_indices, final_indices, inverse_index_map)` (class): Map input index variables to expressions for output indices. [tvm_tirx/tirx/index_map.py]
+- `T.ir.IntImm(ty: str | tvm_ffi._dtype.dtype | tvm_tirx.ir.type.PrimType, value: int, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Int constant. [tvm_tirx/ir/expr.py]
+- `T.ir.Iter(extent: tvm_tirx.ir.expr.Expr, stride: tvm_tirx.ir.expr.Expr, axis: tvm_tirx.tirx.layout.Axis | str)` (class): One extent-and-stride factor contributing to a layout axis. [tvm_tirx/tirx/layout.py]
+- `T.ir.Lambda(parameter_types, function, *, ret_type=None)` (function): Build a shared staging lambda from explicit types and a Python callable. [tvm_tirx/script/ir_builder/ir.py]
+- `T.ir.Layout()` (class): Base class for mappings from logical indices to named physical axes. [tvm_tirx/tirx/layout.py]
+- `T.ir.LetAnnotation(type_spec=None)` (class): Marker for an immutable Bind, created by ``T.let`` or ``T.let[type]``. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir.Location()` (class): Non-null source-location metadata attached to IR nodes. [tvm_tirx/ir/location.py]
+- `T.ir.MISSING` (Object): Base class of all TVM FFI objects.
+- `T.ir.MemoryScope(*args: 'Any', **kwargs: 'Any') -> 'Any'` (class): A registered memory-space identity. [tvm_tirx/runtime/memory_scope.py]
+- `T.ir.Missing()` (class): Type information that has not been supplied or computed. [tvm_tirx/ir/type.py]
+- `T.ir.None()` (class): The concrete type whose only value is None. [tvm_tirx/ir/type.py]
+- `T.ir.NoneType()` (class): The concrete type whose only value is None. [tvm_tirx/ir/type.py]
+- `T.ir.Object(type_key: str = 'ffi.Object', loc: tvm_tirx.ir.location.Location = UnknownLoc())` (class): Non-null instances of an FFI class or subclass, independent of ownership. [tvm_tirx/ir/type.py]
+- `T.ir.Opaque()` (class): Type marker for opaque values that must be removed from finished IR. [tvm_tirx/ir/type.py]
+- `T.ir.Prim(dtype)` (class): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.Ptr(element_type, scope=MemoryScope('global'), *, loc=UnknownLoc())` (class): A pointer to an element type in a specified memory scope. [tvm_tirx/ir/type.py]
+- `T.ir.R` (_SpecBuilder): Builder for ``S[shape : stride]`` and ``R[shape : stride]`` syntax. [tvm_tirx/tirx/layout.py]
+- `T.ir.Range(begin: tvm_tirx.ir.expr.Expr, end: tvm_tirx.ir.expr.Expr | None = None, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): A half-open interval stored as ``begin`` and ``extent``. [tvm_tirx/ir/expr.py]
+- `T.ir.S` (_SpecBuilder): Builder for ``S[shape : stride]`` and ``R[shape : stride]`` syntax. [tvm_tirx/tirx/layout.py]
+- `T.ir.String() -> None` (class): Semantic string type, independent of the function's calling convention. [tvm_tirx/ir/type.py]
+- `T.ir.TYPE_CHECKING` (bool)
+- `T.ir.Target(target, host=None)` (class): Target device information, use through TVM API. [tvm_tirx/target/target.py]
+- `T.ir.Tensor(shape, dtype, scope=MemoryScope('global'), align=0, layout=None, *, data=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), data_alignment=None)` (class): The shape, element type, and storage contract of a TIRx tensor expression. [tvm_tirx/tirx/tensor.py]
+- `T.ir.TensorLoad(source: tvm_tirx.ir.expr.Expr, indices: list[tvm_tirx.ir.expr.Expr], loc: tvm_tirx.ir.location.Location = UnknownLoc())` (class): Load an element or vector from an indexed expression source. [tvm_tirx/ir/expr.py]
+- `T.ir.TensorMap(loc: tvm_tirx.ir.location.Location = UnknownLoc())` (class): The type of a tensor-map descriptor used by backend memory operations. [tvm_tirx/tirx/type.py]
+- `T.ir.TensorRegion(source: tvm_tirx.ir.expr.Expr, region: list['Range'], ty: 'tvm_tirx.ir.Type', loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): A region of an arbitrary tensor expression. [tvm_tirx/ir/expr.py]
+- `T.ir.ThreadScope(*args: 'Any', **kwargs: 'Any') -> 'Any'` (class): A registered thread scope, queried by its qualified backend.scope name. [tvm_tirx/tirx/thread_scope.py]
+- `T.ir.TileLayout(spec: '_LayoutSpec')` (class): Map logical indices to memory and ownership coordinates using strided factors. [tvm_tirx/tirx/layout.py]
+- `T.ir.Tuple(*fields: tvm_tirx.ir.type.Type) -> tvm_tirx.ir.type.Type` (function): Construct a tuple type for a TIRx function or binding annotation. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir.Type()` (class): The base class of all types. [tvm_tirx/ir/type.py]
+- `T.ir.TypeVar(...)` (class): Type variable. [/usr/lib/python3.12/typing.py]
+- `T.ir.UNKNOWN_LOC` (UnknownLoc): The canonical immutable location used when source information is unavailable. [tvm_tirx/ir/location.py]
+- `T.ir.Var(name: str | None = None, ty: 'tvm_tirx.ir.Type | str | None' = None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, name_hint: str | None = None) -> None` (class): A canonical local variable in the IR. [tvm_tirx/ir/expr.py]
+- `T.ir.alloc_local(shape, dtype='float32', data=None, *, scope='local', align=-1, layout=<MISSING>, allocated_addr=None, annotations=None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.Var]` (callable): partial(func, *args, **keywords) - new function with partial application [/usr/lib/python3.12/functools.py]
+- `T.ir.alloc_scalar(dtype: str = 'float32', scope: str | tvm_tirx.runtime.memory_scope.MemoryScope = MemoryScope('global'), *, annotations: dict[str, typing.Any] | None = None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.TensorLoad]` (function): Allocate a zero-dimensional tensor (scalar), with optional allocation annotations. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir.alloc_shared(shape, dtype='float32', data=None, *, scope='shared', align=-1, layout=<MISSING>, allocated_addr=None, annotations=None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.Var]` (callable): partial(func, *args, **keywords) - new function with partial application [/usr/lib/python3.12/functools.py]
+- `T.ir.alloc_tensor(placement=None, *, ty_args, attrs=None, annotations: dict[str, typing.Any] | None = None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None) -> Union[tvm_tirx.ir.expr.Call, tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.Var]]` (function): Allocate the tensor described by one explicit ``Tensor`` type argument. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir.assign(dst: tvm_tirx.ir.expr.TensorLoad | tvm_tirx.ir.expr.Var, value: Any) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.stmt.Stmt]` (function): Store a value into scalar storage and return its emission receipt. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir.bf16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.bfloat16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.boolean(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.contextlib` (module): Utilities for with-statement contexts.  See PEP 343. [/usr/lib/python3.12/contextlib.py]
+- `T.ir.decl_scalar(dtype, data, scope, layout=None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.TensorLoad]` (function): Declare a zero-dimensional tensor (scalar) from a pointer. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir.decl_tensor(data, *, ty_args, attrs=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None) -> tvm_tirx.ir.expr.Call` (function): Declare a pointer-backed tensor with one explicit ``Tensor`` type argument. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir.elected()` (function): Stub that rejects the removed ``T.elected()`` sugar. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir.f16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.f32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.f64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float16x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float16x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float16x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float16x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float16x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float16x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float32x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float32x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float32x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float32x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float32x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float32x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float4_e2m1fn(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float4_e2m1fnx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float4_e2m1fnx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float4_e2m1fnx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float4_e2m1fnx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float4_e2m1fnx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float4_e2m1fnx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float64x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float64x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float64x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float64x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float64x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float64x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float6_e2m3fn(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float6_e2m3fnx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float6_e2m3fnx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float6_e2m3fnx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float6_e2m3fnx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float6_e2m3fnx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float6_e2m3fnx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float6_e3m2fn(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float6_e3m2fnx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float6_e3m2fnx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float6_e3m2fnx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float6_e3m2fnx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float6_e3m2fnx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float6_e3m2fnx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e3m4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e3m4x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e3m4x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e3m4x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e3m4x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e3m4x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e3m4x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3b11fnuz(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3b11fnuzx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3b11fnuzx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3b11fnuzx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3b11fnuzx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3b11fnuzx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3b11fnuzx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3fn(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3fnuz(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3fnuzx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3fnuzx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3fnuzx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3fnuzx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3fnuzx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3fnuzx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3fnx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3fnx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3fnx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3fnx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3fnx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3fnx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e4m3x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e5m2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e5m2fnuz(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e5m2fnuzx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e5m2fnuzx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e5m2fnuzx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e5m2fnuzx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e5m2fnuzx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e5m2fnuzx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e5m2x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e5m2x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e5m2x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e5m2x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e5m2x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e5m2x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e8m0fnu(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e8m0fnux16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e8m0fnux2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e8m0fnux32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e8m0fnux4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e8m0fnux64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.float8_e8m0fnux8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.functools` (module): functools.py - Tools for working with functions and callable objects [/usr/lib/python3.12/functools.py]
+- `T.ir.handle(dtype: str | None = None, storage_scope: str | tvm_tirx.runtime.memory_scope.MemoryScope = MemoryScope('global')) -> tvm_tirx.ir.expr.Var` (function): Create a TIR var that represents a pointer. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir.i16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.i32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.i64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.i8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.index_map(mapping: collections.abc.Callable, *, inverse_index_map: collections.abc.Callable | None = None, index_dtype: str = 'int64') -> tvm_tirx.tirx.index_map.IndexMap` (function): Create a TIR Index mapping [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir.inspect` (module): Get useful information from live Python objects. [/usr/lib/python3.12/inspect.py]
+- `T.ir.int16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int16x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int16x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int16x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int16x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int16x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int16x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int32x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int32x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int32x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int32x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int32x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int32x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int64x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int64x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int64x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int64x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int64x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int64x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int8x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int8x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int8x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int8x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int8x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.int8x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.ir` (module): Shared IR types, expressions, statements, source locations, and modules. [tvm_tirx/ir/__init__.py]
+- `T.ir.is_tensor_var(value) -> bool` (function): Return whether ``value`` is an ordinary Var carrying TensorType. [tvm_tirx/tirx/tensor.py]
+- `T.ir.let` (LetAnnotation): Marker for an immutable Bind, created by ``T.let`` or ``T.let[type]``. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir.local_scalar(dtype: str = 'float32', init: Any = None, *, name: str | None = None, annotations: dict[str, typing.Any] | None = None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.TensorLoad]` (function): Allocate scalar local storage, optionally naming and initializing it. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir.meta_class(cls)` (function): Decorator for utility classes used inside @T.function. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir.meta_var(value: ~T) -> ~T` (function): Return a Python metadata value without binding, naming or relocating it. [tvm_tirx/script/ir_builder/ir.py]
+- `T.ir.ptr(dtype: str, storage_scope: str | tvm_tirx.runtime.memory_scope.MemoryScope = MemoryScope('global')) -> tvm_tirx.ir.expr.Var` (function): The pointer declaration function. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir.shared_scalar(dtype: str = 'float32', *, annotations: dict[str, typing.Any] | None = None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.TensorLoad]` (function): Allocate a zero-dimensional tensor in shared memory. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir.smem(shape, dtype='float32', data=None, *, scope='shared', align=-1, layout=<MISSING>, allocated_addr=None, annotations=None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.Var]` (callable): partial(func, *args, **keywords) - new function with partial application [/usr/lib/python3.12/functools.py]
+- `T.ir.static_assert(x: Any, message: str = '')` (function) [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir.target(target_config: dict | str, host: dict | str | tvm_tirx.target.target.Target | None = None) -> tvm_tirx.target.target.Target` (function): Create a target [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir.threading` (module): Thread module emulating a subset of Java's threading model. [/usr/lib/python3.12/threading.py]
+- `T.ir.tile` (module): Tensor instruction contracts and dispatch contexts for lowering tile operations. [tvm_tirx/tirx/tile/__init__.py]
+- `T.ir.tir` (module): Tensor-level IR nodes, layouts, operators, analysis, and compilation. [tvm_tirx/tirx/__init__.py]
+- `T.ir.tmem(shape, dtype='float32', data=None, *, scope='tmem', align=-1, layout=<MISSING>, allocated_addr=None, annotations=None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.Var]` (callable): partial(func, *args, **keywords) - new function with partial application [/usr/lib/python3.12/functools.py]
+- `T.ir.tvm_ffi` (module): TVM FFI Python package. [tvm_ffi/__init__.py]
+- `T.ir.tvm_tirx` (module): Tensor-level intermediate representations, compilation, and runtime execution. [tvm_tirx/__init__.py]
+- `T.ir.u16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.u32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.u64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.u8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint16x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint16x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint16x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint16x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint16x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint16x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint32x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint32x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint32x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint32x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint32x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint32x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint64x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint64x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint64x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint64x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint64x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint64x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint8x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint8x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint8x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint8x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint8x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.uint8x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir.void(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+
+### `T.ir_builder`
+
+- `T.ir_builder.Add(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Add two primitive values, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.AlreadyEmitted(value: ~_T) -> None` (class): Hold the exact native result of an already emitted builder operation. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.And(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the conjunction of two boolean values. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.Any(loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): The top type, which admits any value. [tvm_tirx/ir/type.py]
+- `T.ir_builder.Axis(*args: 'Any', **kwargs: 'Any') -> 'Any'` (class): A named physical coordinate used by a layout. [tvm_tirx/tirx/layout.py]
+- `T.ir_builder.Bind(var: tvm_tirx.ir.expr.Var, value: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Bind node. [tvm_tirx/ir/stmt.py]
+- `T.ir_builder.BitwiseAnd(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the bitwise intersection of ``a`` and ``b``. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.BitwiseNot(a: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Invert every bit of the input value. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.BitwiseOr(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the bitwise union of ``a`` and ``b``. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.BitwiseXor(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the bitwise exclusive-or of ``a`` and ``b``. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.Broadcast(value: tvm_tirx.ir.expr.Expr, lanes: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Repeat a scalar value across all lanes of a vector. [tvm_tirx/ir/prim/vector_expr.py]
+- `T.ir_builder.Call(op: tvm_tirx.ir.expr.Expr | str, args: list[tvm_tirx.ir.expr.Expr] | tuple[tvm_tirx.ir.expr.Expr, ...], attrs: 'tvm_tirx.ir.Attrs | dict | None' = None, ty_args: list['tvm_tirx.ir.Type'] | tuple['tvm_tirx.ir.Type', ...] | None = None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, ty: 'tvm_tirx.ir.Type | type[tvm_tirx.ir.Type] | str | None' = None) -> None` (class): Call a registered operator or another callable IR expression. [tvm_tirx/ir/expr.py]
+- `T.ir_builder.CallEffectKind(*values)` (class): Possible call effects, matching the shared C++ IR effect kinds. [tvm_tirx/ir/expr.py]
+- `T.ir_builder.CallFFIKernelAttr(launch_params=(), launch_fields=(), num_kernel_args=-1, kernel_attrs=None)` (class): Ordered launch tags for an explicit FFI kernel call. [tvm_tirx/tirx/op/__init__.py]
+- `T.ir_builder.Cast(ty: str | tvm_tirx.ir.type.PrimType, value, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Convert a primitive value to another dtype while preserving its lane count. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.ComposeLayout(per_element: int, swizzle_len: int, atom_len: int, tile_layout: 'TileLayout', swizzle_inner: bool = True)` (class): Apply an XOR swizzle to the memory coordinate of a tile layout. [tvm_tirx/tirx/layout.py]
+- `T.ir_builder.DataTypeImm(value: str | tvm_ffi._dtype.dtype, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): A data type literal whose expression type is AnyType. [tvm_tirx/ir/expr.py]
+- `T.ir_builder.Div(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Divide ``a`` by ``b``; integer division truncates toward zero. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.EQ(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` equals ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.FloatImm(ty: str | tvm_ffi._dtype.dtype | tvm_tirx.ir.type.PrimType, value: float, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Float constant. [tvm_tirx/ir/expr.py]
+- `T.ir_builder.FloorDiv(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Divide ``a`` by ``b``, rounding the quotient down toward negative infinity. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.FloorMod(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute ``a - FloorDiv(a, b) * b``, the remainder of floor division. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.Func(arg_types, ret_type)` (class): Function type. [tvm_tirx/ir/type.py]
+- `T.ir_builder.FuncType(arg_types, ret_type)` (class): Function type. [tvm_tirx/ir/type.py]
+- `T.ir_builder.GE(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` is at least ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.GT(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` is greater than ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.GenericConst(ty: 'tvm_tirx.ir.Type', value, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): A literal payload with an explicit expression type. [tvm_tirx/ir/expr.py]
+- `T.ir_builder.IRBuilder() -> None` (class): A shared construction context for any language variant's IR. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.IRModuleFrame(loc, global_vars, functions, attrs, global_infos)` (class): A stack frame of the IRBuilder used to keep track of the current scope. [tvm_tirx/script/ir_builder/frame.py]
+- `T.ir_builder.IntImm(ty: str | tvm_ffi._dtype.dtype | tvm_tirx.ir.type.PrimType, value: int, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Int constant. [tvm_tirx/ir/expr.py]
+- `T.ir_builder.Iter(extent: tvm_tirx.ir.expr.Expr, stride: tvm_tirx.ir.expr.Expr, axis: tvm_tirx.tirx.layout.Axis | str)` (class): One extent-and-stride factor contributing to a layout axis. [tvm_tirx/tirx/layout.py]
+- `T.ir_builder.LE(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` is at most ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.LShift(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Shift the bits of ``a`` left by ``b`` positions. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.LT(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` is less than ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.Lambda(parameter_types, function, *, ret_type=None)` (function): Build a shared staging lambda from explicit types and a Python callable. [tvm_tirx/script/ir_builder/ir.py]
+- `T.ir_builder.Layout()` (class): Base class for mappings from logical indices to named physical axes. [tvm_tirx/tirx/layout.py]
+- `T.ir_builder.Let(expr: 'Expr', where: 'dict[Var, Expr]') -> 'Expr'` (function): Create a Let expression binding [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.LetAnnotation(type_spec=None)` (class): Marker for an immutable Bind, created by ``T.let`` or ``T.let[type]``. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder.MISSING` (Object): Base class of all TVM FFI objects.
+- `T.ir_builder.Max(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Choose the larger of two primitive values, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.MemoryScope(*args: 'Any', **kwargs: 'Any') -> 'Any'` (class): A registered memory-space identity. [tvm_tirx/runtime/memory_scope.py]
+- `T.ir_builder.Min(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Choose the smaller of two primitive values, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.Missing()` (class): Type information that has not been supplied or computed. [tvm_tirx/ir/type.py]
+- `T.ir_builder.MissingType()` (class): Type information that has not been supplied or computed. [tvm_tirx/ir/type.py]
+- `T.ir_builder.Mod(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the remainder of integer division truncated toward zero. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.Mul(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Multiply two primitive values, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.NE(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` differs from ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.None()` (class): The concrete type whose only value is None. [tvm_tirx/ir/type.py]
+- `T.ir_builder.NoneType()` (class): The concrete type whose only value is None. [tvm_tirx/ir/type.py]
+- `T.ir_builder.Not(a: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Negate a boolean value, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.Object(type_key: str = 'ffi.Object', loc: tvm_tirx.ir.location.Location = UnknownLoc())` (class): Non-null instances of an FFI class or subclass, independent of ownership. [tvm_tirx/ir/type.py]
+- `T.ir_builder.Op()` (class): A registered primitive operator used as a :class:`Call` callee. [tvm_tirx/ir/op.py]
+- `T.ir_builder.Opaque()` (class): Type marker for opaque values that must be removed from finished IR. [tvm_tirx/ir/type.py]
+- `T.ir_builder.Or(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the disjunction of two boolean values. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.Prim(dtype)` (class): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.PrimType(dtype)` (class): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.Ptr(element_type, scope=MemoryScope('global'), *, loc=UnknownLoc())` (class): A pointer to an element type in a specified memory scope. [tvm_tirx/ir/type.py]
+- `T.ir_builder.R` (_SpecBuilder): Builder for ``S[shape : stride]`` and ``R[shape : stride]`` syntax. [tvm_tirx/tirx/layout.py]
+- `T.ir_builder.RShift(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Shift the bits of ``a`` right by ``b`` positions. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.Ramp(base: tvm_tirx.ir.expr.Expr, stride: tvm_tirx.ir.expr.Expr, lanes: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Construct an index vector whose lane ``i`` equals ``base + i * stride``. [tvm_tirx/ir/prim/vector_expr.py]
+- `T.ir_builder.Range(begin: tvm_tirx.ir.expr.Expr, end: tvm_tirx.ir.expr.Expr | None = None, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): A half-open interval stored as ``begin`` and ``extent``. [tvm_tirx/ir/expr.py]
+- `T.ir_builder.S` (_SpecBuilder): Builder for ``S[shape : stride]`` and ``R[shape : stride]`` syntax. [tvm_tirx/tirx/layout.py]
+- `T.ir_builder.Select(condition: tvm_tirx.ir.expr.Expr, true_value: tvm_tirx.ir.expr.Expr, false_value: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Select between two values according to a boolean condition. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.Shuffle(vectors: list[tvm_tirx.ir.expr.Expr], indices: list[tvm_tirx.ir.expr.Expr], loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Select output lanes from the concatenation of the input vectors. [tvm_tirx/ir/prim/vector_expr.py]
+- `T.ir_builder.String() -> None` (class): Semantic string type, independent of the function's calling convention. [tvm_tirx/ir/type.py]
+- `T.ir_builder.StringImm(value: str, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): A string literal with :class:`StringType`. [tvm_tirx/ir/expr.py]
+- `T.ir_builder.StringType() -> None` (class): Semantic string type, independent of the function's calling convention. [tvm_tirx/ir/type.py]
+- `T.ir_builder.Sub(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Subtract ``b`` from ``a``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.ir_builder.Tensor(shape, dtype, scope=MemoryScope('global'), align=0, layout=None, *, data=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), data_alignment=None)` (class): The shape, element type, and storage contract of a TIRx tensor expression. [tvm_tirx/tirx/tensor.py]
+- `T.ir_builder.TensorLoad(source: tvm_tirx.ir.expr.Expr, indices: list[tvm_tirx.ir.expr.Expr], loc: tvm_tirx.ir.location.Location = UnknownLoc())` (class): Load an element or vector from an indexed expression source. [tvm_tirx/ir/expr.py]
+- `T.ir_builder.TensorMap(loc: tvm_tirx.ir.location.Location = UnknownLoc())` (class): The type of a tensor-map descriptor used by backend memory operations. [tvm_tirx/tirx/type.py]
+- `T.ir_builder.TensorRegion(source: tvm_tirx.ir.expr.Expr, region: list['Range'], ty: 'tvm_tirx.ir.Type', loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): A region of an arbitrary tensor expression. [tvm_tirx/ir/expr.py]
+- `T.ir_builder.TensorRegionType()` (class): The type of a multi-dimensional :class:`tvm_tirx.ir.TensorRegion`. [tvm_tirx/ir/type.py]
+- `T.ir_builder.ThreadScope(*args: 'Any', **kwargs: 'Any') -> 'Any'` (class): A registered thread scope, queried by its qualified backend.scope name. [tvm_tirx/tirx/thread_scope.py]
+- `T.ir_builder.TileLayout(spec: '_LayoutSpec')` (class): Map logical indices to memory and ownership coordinates using strided factors. [tvm_tirx/tirx/layout.py]
+- `T.ir_builder.Tuple(*fields: tvm_tirx.ir.type.Type) -> tvm_tirx.ir.type.Type` (function): Construct a tuple type for a TIRx function or binding annotation. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder.Type()` (class): The base class of all types. [tvm_tirx/ir/type.py]
+- `T.ir_builder.Var(name: str | None = None, ty: 'tvm_tirx.ir.Type | str | None' = None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, name_hint: str | None = None) -> None` (class): A canonical local variable in the IR. [tvm_tirx/ir/expr.py]
+- `T.ir_builder.abi_field_get(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.abi_field_get. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.abi_field_set(arr, index, field, value, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Set value in struct field in array [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.abs(x, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Get absolute value of the input element-wise. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.acos(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take acos of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.acosh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take acos of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.add_to_parent(stmt: 'tvm_tirx.ir.Stmt') -> 'None'` (function): Add a statement to the parent frame. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.ir_builder.address_of(obj: tvm_tirx.ir.expr.Var | tvm_tirx.ir.expr.TensorLoad, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, ty=None) -> tvm_tirx.ir.expr.Expr` (function): Returns the address of a tensor element or addressable variable. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.alloc_any_frame(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.alloc_any_frame. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.alloc_local(shape, dtype='float32', data=None, *, scope='local', align=-1, layout=<MISSING>, allocated_addr=None, annotations=None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.Var]` (callable): partial(func, *args, **keywords) - new function with partial application [/usr/lib/python3.12/functools.py]
+- `T.ir_builder.alloc_object_frame(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.alloc_object_frame. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.alloc_scalar(dtype: str = 'float32', scope: str | tvm_tirx.runtime.memory_scope.MemoryScope = MemoryScope('global'), *, annotations: dict[str, typing.Any] | None = None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.TensorLoad]` (function): Allocate a zero-dimensional tensor (scalar), with optional allocation annotations. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder.alloc_shared(shape, dtype='float32', data=None, *, scope='shared', align=-1, layout=<MISSING>, allocated_addr=None, annotations=None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.Var]` (callable): partial(func, *args, **keywords) - new function with partial application [/usr/lib/python3.12/functools.py]
+- `T.ir_builder.alloc_tensor(placement=None, *, ty_args, attrs=None, annotations: dict[str, typing.Any] | None = None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None) -> Union[tvm_tirx.ir.expr.Call, tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.Var]]` (function): Allocate the tensor described by one explicit ``Tensor`` type argument. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder.alloc_workspace(device_type, device_id, nbytes, dtype_code_hint, dtype_bits_hint, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Backend function to allocate temporal workspace [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.and_(*values: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.and_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.arg_(name: 'str', annotation: 'Any', *, loc: '_Loc' = None) -> '_ir.Var'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.arg_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.asin(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take asin of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.asinh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take asinh of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.assert_(condition: 'Any', message: 'str | tuple[str, Sequence[Any]] | Sequence[Any]' = '', *, loc: '_Loc' = None) -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.assert_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.ir_builder.assign(dst: tvm_tirx.ir.expr.TensorLoad | tvm_tirx.ir.expr.Var, value: Any) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.stmt.Stmt]` (function): Store a value into scalar storage and return its emission receipt. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder.assume(cond=None, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Provide a true statement that can be used for simplifications [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.assume_aligned(tensor, alignment_bytes, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Assume the tensor's base address is aligned to ``alignment_bytes``. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.assume_always(predicate, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Guarantee a predicate throughout its containing scope, including mutations. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.at_(loc: tvm_tirx.script.ir_builder.base.LocationEntry | tvm_tirx.ir.location.Location | None, value: ~_T) -> ~_T` (function): Attach source context to the same IR node, emission receipt, or frame. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.atan(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take atan of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.atan2(x1, x2, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take arctan2(x1, x2). [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.atanh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take atanh of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.atomic_add(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.atomic_add. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.bf16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.bfloat16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.bind_(value: 'Any' = <MISSING>, *, ty: 'Any' = None, name: 'str | None' = None, loc: '_Loc' = None, value_loc: '_Loc' = None, name_loc: '_Loc' = None, frame_value: 'bool' = False) -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.bind_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.bitwise_and(x, y, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take bitwise and of two values [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.bitwise_not(x, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take bitwise not of input value [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.bitwise_or(x, y, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take bitwise or of two values [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.bitwise_xor(x, y, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take bitwise xor of two values [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.bool(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.boolean(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.break_(*, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.break_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.ir_builder.broadcast(value: tvm_tirx.ir.expr.Expr, lanes: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Repeat a scalar value across all lanes of a vector. [tvm_tirx/ir/prim/vector_expr.py]
+- `T.ir_builder.call_cpacked(*args, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Build expression by call an external packed function. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.call_cpacked_lowered(*args, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Call a linked packed symbol through explicit argument and result stacks. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.call_extern(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.call_extern. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.call_ffi_kernel(*args, launch=None, **kwargs)` (function): Call a kernel with a CUDA LaunchConfig, or read a printed low-level call. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.call_global_var_(function: '_ir.GlobalVar', args: 'Sequence[Any]') -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.call_global_var_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.call_intrin(func_name, *args, ty, attrs=None, loc: 'Location' = UnknownLoc())` (function): Call an intrinsic with an explicit result type. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.call_kernel(kernel, launch_args: list[int | tvm_tirx.ir.expr.Expr | list[int | tvm_tirx.ir.expr.Expr]], *args: list[typing.Any], **kwargs: dict[str, typing.Any])` (function): Call an external kernel. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.call_llvm_intrin(name, *args, ty, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Build expression by calling a llvm intrinsic function [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.call_llvm_pure_intrin(name, *args, ty, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Build expression by calling a pure llvm intrinsic function [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.call_packed(*args, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Build expression by call an external packed function. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.call_packed_lowered(*args, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Call a packed function through explicit argument and result stacks. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.call_pure_extern(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.call_pure_extern. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.call_spirv_pure_glsl450(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.call_spirv_pure_glsl450. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.cast(value, dtype=None, *, ty=None, loc: 'Location' = UnknownLoc())` (function): Cast an expression to the requested data type. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.ceil(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.ceil. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.ceildiv(lhs, rhs, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Generic ceildiv operator. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.check_well_formed_(function: '_tir.Function') -> 'None'` (function): Validate a completed TIRx function. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.clz(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.clz. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.compute_scope(name: 'str', *, attrs=None, body_params=None) -> '_shared_frame.RegionFrame'` (function): Outline the body as a named CPU compute helper. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.constexpr(value: object) -> NoReturn` (function): Mark host control syntax or a JIT specialization annotation. [tvm_tirx/script/ir_builder/ir.py]
+- `T.ir_builder.continue_(*, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.continue_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.ir_builder.copysign(x1, x2, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Change the sign of x1 to that of x2, element-wise. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.cos(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take cos of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.cosh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take cosh of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.cpu_parallel_barrier(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Synchronize all workers in the current CPU parallel launch. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.cuda` (module): CUDA TVMScript namespaces. [tvm_tirx/backend/cuda/script.py]
+- `T.ir_builder.decl_function(func_name: 'str', func_signature: 'BaseFunc') -> 'GlobalVar'` (function): Register a function signature or a completed function in the active module. [tvm_tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.decl_mutable_cell_(value: 'Any' = <MISSING>, *, ty: 'Any' = None, name: 'str | None' = None, loc: '_Loc' = None, name_loc: '_Loc' = None) -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.decl_mutable_cell_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.decl_scalar(dtype, data, scope, layout=None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.TensorLoad]` (function): Declare a zero-dimensional tensor (scalar) from a pointer. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder.decl_tensor(data, *, ty_args, attrs=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None) -> tvm_tirx.ir.expr.Call` (function): Declare a pointer-backed tensor with one explicit ``Tensor`` type argument. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder.device_context(device_type: 'Expr', device_id: 'Expr', *, attrs=None, body_params=None) -> '_shared_frame.RegionFrame'` (function): Supply lexical device context for allocation and packed-call lowering. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.device_entry(*launch_values, launch=None, kernel_attrs=None, backend_config=None, attrs=None, body_params=None) -> '_shared_frame.RegionFrame'` (function): Enter a device kernel with independent CUDA launch and compile settings. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.device_scope(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Internal host/device splitting boundary. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.drop_any_slot(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.drop_any_slot. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.drop_object_slot(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.drop_object_slot. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.dtype(value: str | tvm_ffi._dtype.dtype) -> tvm_tirx.ir.expr.DataTypeImm` (function): Construct a tvm_ffi.dtype-valued constant for an ordinary operation argument. [tvm_tirx/script/ir_builder/ir.py]
+- `T.ir_builder.dynamic(name: str, dtype: str = 'int32', *, loc: tvm_tirx.script.ir_builder.base.LocationEntry | tvm_tirx.ir.location.Location = UnknownLoc()) -> tvm_tirx.ir.expr.Var` (function): Create a fresh primitive symbolic variable, independently of builder scope. [tvm_tirx/script/ir_builder/ir.py]
+- `T.ir_builder.else_(*, loc: '_Loc' = None) -> 'frame.ElseFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.else_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.ir_builder.emit(value: 'Any', *, loc: '_Loc' = None) -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.emit_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.emit_(value: 'Any', *, loc: '_Loc' = None) -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.emit_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.eq_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.eq_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.erf(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take gauss error function of the input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.evaluate(value: 'Expr | AlreadyEmitted[tvm_tirx.ir.Call] | AlreadyEmitted[tvm_tirx.ir.Stmt]') -> 'AlreadyEmitted[tvm_tirx.ir.Call] | AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Emit an expression, or pass through a call or statement emission receipt. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.ir_builder.exp(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take exponential of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.exp10(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Calculate 10**x [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.exp2(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Calculate 2**x [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.expose_script_op(name: 'str') -> 'Callable[..., Any] | None'` (function): Select a completed Op and publish it to declared API destinations. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.expose_script_type(type_key: 'str') -> 'Callable[..., Any] | None'` (function): Select a completed Type and publish it to declared API destinations. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.external_kernel` (module): External kernel integration fro TIR [tvm_tirx/tirx/script/ir_builder/external_kernel.py]
+- `T.ir_builder.f16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.f32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.f64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.fabs(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.fabs. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.float16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float16x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float16x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float16x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float16x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float16x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float16x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float32x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float32x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float32x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float32x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float32x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float32x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float4_e2m1fn(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float4_e2m1fnx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float4_e2m1fnx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float4_e2m1fnx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float4_e2m1fnx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float4_e2m1fnx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float4_e2m1fnx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float64x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float64x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float64x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float64x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float64x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float64x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float6_e2m3fn(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float6_e2m3fnx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float6_e2m3fnx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float6_e2m3fnx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float6_e2m3fnx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float6_e2m3fnx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float6_e2m3fnx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float6_e3m2fn(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float6_e3m2fnx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float6_e3m2fnx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float6_e3m2fnx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float6_e3m2fnx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float6_e3m2fnx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float6_e3m2fnx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e3m4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e3m4x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e3m4x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e3m4x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e3m4x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e3m4x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e3m4x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3b11fnuz(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3b11fnuzx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3b11fnuzx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3b11fnuzx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3b11fnuzx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3b11fnuzx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3b11fnuzx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3fn(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3fnuz(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3fnuzx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3fnuzx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3fnuzx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3fnuzx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3fnuzx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3fnuzx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3fnx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3fnx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3fnx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3fnx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3fnx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3fnx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e4m3x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e5m2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e5m2fnuz(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e5m2fnuzx16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e5m2fnuzx2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e5m2fnuzx32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e5m2fnuzx4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e5m2fnuzx64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e5m2fnuzx8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e5m2x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e5m2x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e5m2x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e5m2x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e5m2x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e5m2x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e8m0fnu(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e8m0fnux16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e8m0fnux2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e8m0fnux32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e8m0fnux4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e8m0fnux64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.float8_e8m0fnux8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.floor(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.floor. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.floordiv(a, b, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Compute the floordiv of two expressions. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.floormod(a, b, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Compute the floormod of two expressions. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.fma(x, y, z, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take fused multiply-add of input x, y, z. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.fmod(x, y, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return the remainder of x divided by y with the same sign as x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.for_(iterable: 'Any', *, names: 'str | Sequence[str] | None' = None, loc: '_Loc' = None) -> '_shared_frame.ForFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.for_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.frame` (module): IRBuilder for TIR [tvm_tirx/tirx/script/ir_builder/frame.py]
+- `T.ir_builder.frame_scope(frames: 'list[frame.StmtFrame]') -> '_FrameScope'` (function): Enter multiple IRBuilder frames without deep nesting. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.ir_builder.free_workspace(device_type, device_id, ptr, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Backend function to free temporal workspace. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.func_attr(attrs: 'dict[str, Any]') -> 'None'` (function): The Function annotation statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.func_name_(name: 'str') -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.func_name_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.func_ret(annotation: 'Any', *, loc: '_Loc' = None) -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.func_ret_type_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.func_ret_type_(annotation: 'Any', *, loc: '_Loc' = None) -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.func_ret_type_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.function(is_private: 'bool' = False, persistent: 'bool' = False, *, private: 'bool | None' = None) -> 'frame.FunctionFrame'` (function): The primitive function statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.function_(*, private: 'bool' = False, persistent: 'bool' = False, decl: 'bool' = False, loc: '_Loc' = None) -> 'frame.FunctionFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.function_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.ge_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.ge_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.get_active_lane_mask(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.get_active_lane_mask. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.gpu_active_thread_selector(var, pred, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, ty=None)` (function): Analysis-only active-thread selector. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.gpu_dp4a(vec1, vec2, acc=0, **kwargs)` (function): Dot product of two int8x4 vectors and add an optional accumulator [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.gpu_fill_fragment(fragment, m, n, k, index, value, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): TVM intrinsic for tensor core fill_fragment operators [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.gpu_load_matrix_sync(fragment, m, n, k, index, buffer_ptr, stride, layout, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): TVM intrinsic for tensor core load operators [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.gpu_mma_sync(fragment_d, index_d, fragment_a, index_a, fragment_b, index_b, fragment_c, index_c, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): TVM intrinsic for tensor core mma_sync operators [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.gpu_storage_sync(storage_scope, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Synchronize accesses in the specified storage scope. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.gpu_store_matrix_sync(fragment, m, n, k, index, buffer_ptr, stride, layout, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): TVM intrinsic for tensor core store operators [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.gpu_thread_allreduce(combine, identity, values, predicate, destinations, thread_axes, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Perform an all-reduce inside a thread block. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.gpu_thread_filter(var, pred, *, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Thread-set filter escape hatch. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.gpu_thread_invariant(cond, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Mark condition as thread invariant. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.gpu_thread_return(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return from the current GPU thread without a function value. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.gpu_warp_activemask(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return a 32-bit mask indicates currently active threads in a calling warp. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.gpu_warp_shuffle(mask, value, warp_id, width, warp_size, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Exchange value between threads inside a warp. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.gpu_warp_shuffle_down(mask, value, offset, width, warp_size, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Copy value from a lane with higher (by offset) index relative to caller. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.gpu_warp_shuffle_up(mask, value, offset, width, warp_size, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Copy value from a lane with lower (by offset) index relative to caller. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.gpu_warp_shuffle_xor(mask, value, lane_mask, width, warp_size, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Copy value from a lane with index computed by `src_lane_idx ^ lane_mask`. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.grid(*extents: 'tuple[Expr | tuple[Expr, Expr]]', dtype: 'str | None' = None) -> 'frame.ForFrame'` (function): The grid For statement. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.ir_builder.gt_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.gt_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.handle(dtype: str | None = None, storage_scope: str | tvm_tirx.runtime.memory_scope.MemoryScope = MemoryScope('global')) -> tvm_tirx.ir.expr.Var` (function): Create a TIR var that represents a pointer. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder.handle_add_byte_offset(handle, offset, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Add offset to handle [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.hypot(x1, x2, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Equivalent to sqrt(x1**2 + x2**2), element-wise. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.i16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.i32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.i64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.i8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.if_(condition: 'Any', *, loc: '_Loc' = None) -> 'frame.IfFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.if_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.ir_builder.if_then_else(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.if_then_else. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.if_then_else_(condition: 'Any', true_value: 'Any', false_value: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.if_then_else_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.ignore_loop_partition(predicate, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> tvm_tirx.ir.expr.Expr` (function): Annotate a predicate not be considered as target condition of loop partition. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.index_map(mapping: collections.abc.Callable, *, inverse_index_map: collections.abc.Callable | None = None, index_dtype: str = 'int64') -> tvm_tirx.tirx.index_map.IndexMap` (function): Create a TIR Index mapping [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder.infinity(*, ty: str, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> Any` (function): infinity value of ty [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.int16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int16x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int16x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int16x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int16x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int16x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int16x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int32x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int32x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int32x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int32x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int32x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int32x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int64x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int64x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int64x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int64x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int64x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int64x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int8x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int8x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int8x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int8x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int8x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.int8x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.ir` (module): Concrete TIRx types, tensors, allocations and construction metadata. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder.ir_module() -> 'IRModuleFrame'` (function): Start a ir_module frame. [tvm_tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.isfinite(x, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Check if input value is finite. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.isinf(x, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Check if input value is infinite. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.isnan(x, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, ty=None)` (function): Check if input value is Nan. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.isnullptr(x, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, ty=None)` (function): Check if input value is nullptr. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.kernel_replace_point(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Mark where a transform should replace generated kernel initialization. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.launch_thread(thread_tag: 'str', extent: 'Expr', *, attrs=None, body_params=None) -> '_shared_frame.RegionFrame'` (function): Launch a hardware or virtual thread with a fresh lexical variable. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.ldexp(x1, x2, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Returns x1 * (2 ** x2). [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.le_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.le_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.let` (LetAnnotation): Marker for an immutable Bind, created by ``T.let`` or ``T.let[type]``. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder.likely(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.likely. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.llvm_lookup_intrinsic_id(name)` (function): Lookup LLVM intrinsic id by name. [tvm_tirx/codegen/llvm.py]
+- `T.ir_builder.local_scalar(dtype: str = 'float32', init: Any = None, *, name: str | None = None, annotations: dict[str, typing.Any] | None = None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.TensorLoad]` (function): Allocate scalar local storage, optionally naming and initializing it. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder.log(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take log of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.log10(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take log10 of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.log1p(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take log(x + 1) with respect to input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.log2(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take log2 of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.logical_and(*values)` (function): Construct scalar or vector conjunction from eager operands. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.logical_not(value)` (function): Negate a host or IR value. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.logical_or(*values)` (function): Construct scalar or vector disjunction from eager operands. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.lt_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.lt_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.make_node(type_key, /, **kwargs)` (function): Make a new IR node by its type key and fields [tvm_tirx/ir/attrs.py]
+- `T.ir_builder.masked_load(tensor, index, *args, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Load vector lanes selected by a predicate mask. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.masked_store(tensor, value, index, *args, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Store vector lanes selected by a predicate mask. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.max(a: 'Expr', b: 'Expr', loc: 'Location' = UnknownLoc()) -> 'Expr'` (function): Compute the maximum value of two expressions. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.max_value(*, ty: str, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> Any` (function): maximum value of ty [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.meta_class(cls)` (function): Decorator for utility classes used inside @T.function. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder.meta_var(value: ~T) -> ~T` (function): Return a Python metadata value without binding, naming or relocating it. [tvm_tirx/script/ir_builder/ir.py]
+- `T.ir_builder.metal` (MetalNamespace): The Metal intrinsics submodule. [tvm_tirx/backend/metal/script.py]
+- `T.ir_builder.min(a: 'Expr', b: 'Expr', loc: 'Location' = UnknownLoc()) -> 'Expr'` (function): Compute the minimum value of two expressions. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.min_value(*, ty, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): minimum value of ty [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.module_attrs(attrs: dict[str, tvm_ffi.core.Object], allow_overwrite=False) -> None` (function): Specify the attrs of the ir_module frame. [tvm_tirx/script/ir_builder/ir.py]
+- `T.ir_builder.module_get_attr(attr_key: str) -> tvm_ffi.core.Object | None` (function): Get the specified attr of the ir_module frame. [tvm_tirx/script/ir_builder/ir.py]
+- `T.ir_builder.module_global_infos(global_infos: dict[str, list[tvm_tirx.ir.global_info.GlobalInfo]]) -> None` (function): Specify the global infos of the ir_module frame. [tvm_tirx/script/ir_builder/ir.py]
+- `T.ir_builder.module_member_(name: 'str', value: 'Any') -> 'Any'` (function): Register a concrete function member or retain ordinary class setup. [tvm_tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.module_set_attr(attr_key: str, attr_value: tvm_ffi.core.Object | None, allow_overwrite: bool = False) -> None` (function): Set the specified attr of the ir_module frame. [tvm_tirx/script/ir_builder/ir.py]
+- `T.ir_builder.ne_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.ne_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.nearbyint(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.nearbyint. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.nextafter(x1, x2, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return the next floating-point value after x1 towards x2. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.nki` (NKINamespace): The NKI instructions submodule. [tvm_tirx/backend/trn/script.py]
+- `T.ir_builder.not_(value: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.not_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.nvshmem` (NVSHMEMNamespace): The NVSHMEM intrinsics submodule. [tvm_tirx/backend/cuda/script.py]
+- `T.ir_builder.op` (module): TIRx expression operators and intrinsic namespaces. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.opencl` (module): OpenCL TVMScript operator exports. [tvm_tirx/backend/opencl/script.py]
+- `T.ir_builder.or_(*values: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.or_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.parallel(start: 'Expr', stop: 'Expr' = None, *, annotations: 'dict[str, Any] | None' = None, step: 'Expr | None' = None, dtype: 'str | None' = None) -> '_shared_frame.ForFrame'` (function): The parallel For statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.parallel_launch(*, attrs=None, body_params=None) -> '_shared_frame.RegionFrame'` (function): Launch a CPU worker team around parallel loops and team barriers. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.parser_protocol` (module): TIRx implementation of the shared source-to-builder protocol. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.popcount(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Count the number of set bits in input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.pow(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.pow. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.prefetch(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.prefetch. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.ptr(dtype: str, storage_scope: str | tvm_tirx.runtime.memory_scope.MemoryScope = MemoryScope('global')) -> tvm_tirx.ir.expr.Var` (function): The pointer declaration function. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder.ptr_byte_offset(data, byte_offset, *, ty, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return ``data + byte_offset`` with pointer type ``ty``. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.ptx` (PTXNamespace): Script-facing PTX chains, also valid as tile instruction operands. [tvm_tirx/backend/cuda/script.py]
+- `T.ir_builder.ptx_legacy` (PTXLegacyNamespace): Apache-compatible spellings of instructions the dialect already covers. [tvm_tirx/backend/cuda/script.py]
+- `T.ir_builder.ramp(base: tvm_tirx.ir.expr.Expr, stride: tvm_tirx.ir.expr.Expr, lanes: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Construct an index vector whose lane ``i`` equals ``base + i * stride``. [tvm_tirx/ir/prim/vector_expr.py]
+- `T.ir_builder.range_(*args: 'Any', annotations: 'dict[str, Any] | None' = None) -> '_shared_frame.ForFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.range_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.region(op: '_ir.Op | str', args: 'Sequence[Expr]', body_params: 'Sequence[Var] | None' = None, attrs: '_ir.DictAttrs | dict[str, Any] | None' = None) -> 'frame.RegionFrame'` (function): Construct a result-free region with operation-defined body parameters. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.ir_builder.register_script_namespace(name: 'str', namespace: 'object') -> 'object'` (function): Bind an explicit construction namespace to T and its builder aliases. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.reinterpret(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.reinterpret. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.resolve_global_info_(content: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.resolve_global_info_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.resolve_global_info_args(*fields: str, resolver: collections.abc.Callable[[str], typing.Any]) -> collections.abc.Callable[[collections.abc.Callable[..., typing.Any]], collections.abc.Callable[..., typing.Any]]` (function): Resolve selected string arguments before calling a builder operation. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.retain_any_slot(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.retain_any_slot. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.return_(value: 'Any' = None, *, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.return_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.ir_builder.round(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.round. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.rsqrt(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take reciprocal of square root of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.s_tir` (STIRNamespace): Nodes the s_tir pipeline's own passes build. [tvm_tirx/backend/cuda/script.py]
+- `T.ir_builder.select(condition, true_value, false_value)` (function): Construct a scalar conditional or select a host value. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.serial(start: 'Expr', stop: 'Expr' = None, *, annotations: 'dict[str, Any] | None' = None, step: 'Expr | None' = None, unroll: 'bool | int | None' = None, dtype: 'str | None' = None) -> '_shared_frame.ForFrame'` (function): The serial For statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.set_mutable_cell_(target: '_ir.TensorLoad | _ir.Var', value: 'Any', *, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.set_mutable_cell_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.setattr_(target: 'Any', name: 'str', value: 'Any', *, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt] | None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.setattr_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.setitem_(target: 'Any', key: 'Any', value: 'Any', *, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.setitem_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.shared_scalar(dtype: str = 'float32', *, annotations: dict[str, typing.Any] | None = None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.TensorLoad]` (function): Allocate a zero-dimensional tensor in shared memory. [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder.shift_left(x, y, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return the result of x left shifted by y bits. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.shift_right(x, y, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return the result of x right shifted by y bits. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.sigmoid(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Quick function to get sigmoid [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.sin(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take sin of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.sinh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take sinh of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.smem(shape, dtype='float32', data=None, *, scope='shared', align=-1, layout=<MISSING>, allocated_addr=None, annotations=None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.Var]` (callable): partial(func, *args, **keywords) - new function with partial application [/usr/lib/python3.12/functools.py]
+- `T.ir_builder.sqrt(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take square root of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.stack_alloca(dtype_str, num, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return new on stack dtype[num] [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.stack_make_dltensor(data, shape, strides, ndim, arr_dtype, elem_offset, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Allocate a Tensor(DLTensor) on stack, return the handle [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.stack_make_shape(*args, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Allocate a shape tuple on stack, return the handle [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.static_assert(x: Any, message: str = '')` (function) [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder.static_handle(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.static_handle. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.store_return(destination, value, *, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Write a packed wrapper's result and yield its success status. [tvm_tirx/tirx/op/__init__.py]
+- `T.ir_builder.supports_mutable_declarations` (bool)
+- `T.ir_builder.tan(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take tan of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.tanh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take hyperbolic tanh of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.target(target_config: dict | str, host: dict | str | tvm_tirx.target.target.Target | None = None) -> tvm_tirx.target.target.Target` (function): Create a target [tvm_tirx/tirx/script/ir_builder/ir.py]
+- `T.ir_builder.tensor_data_ptr(tensor, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Project a tensor variable's physical pointer. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.tensor_indices(tensor: tvm_tirx.ir.expr.Var, index)` (function): Translate logical flat or multidimensional indices for a concrete tensor. [tvm_tirx/tirx/script/ir_builder/utils.py]
+- `T.ir_builder.tensor_store(dest: 'Expr', indices: 'list[Expr | slice]', value: 'Expr') -> 'AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Emit a tensor store and return a receipt for the stored statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.then_(*, loc: '_Loc' = None) -> 'frame.ThenFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.then_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.ir_builder.throw_last_error(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return -1 while preserving the raised runtime error. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.tile` (module): Tensor instruction contracts and dispatch contexts for lowering tile operations. [tvm_tirx/tirx/tile/__init__.py]
+- `T.ir_builder.tmem(shape, dtype='float32', data=None, *, scope='tmem', align=-1, layout=<MISSING>, allocated_addr=None, annotations=None) -> tvm_tirx.script.ir_builder.base.AlreadyEmitted[tvm_tirx.ir.expr.Var]` (callable): partial(func, *args, **keywords) - new function with partial application [/usr/lib/python3.12/functools.py]
+- `T.ir_builder.trn` (SimpleNamespace): A simple attribute-based namespace. [/usr/lib/python3.12/types.py]
+- `T.ir_builder.trunc(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.trunc. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.truncdiv(a, b, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Compute the truncdiv of two expressions. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.truncmod(a, b, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Compute the truncmod of two expressions. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.u16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.u32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.u64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.u8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint16x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint16x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint16x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint16x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint16x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint16x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint32x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint32x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint32x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint32x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint32x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint32x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint64x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint64x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint64x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint64x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint64x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint64x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint8x16(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint8x2(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint8x32(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint8x4(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint8x64(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.uint8x8(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.undef(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Returns an initialized but arbitrary value [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.unpack_(value: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.unpack_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.ir_builder.unroll(start: 'Expr', stop: 'Expr' = None, *, annotations: 'dict[str, Any] | None' = None, step: 'Expr | None' = None, dtype: 'str | None' = None) -> '_shared_frame.ForFrame'` (function): The unrolled For statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.utils` (module): Utility helpers for TIR IRBuilder. [tvm_tirx/tirx/script/ir_builder/utils.py]
+- `T.ir_builder.vector_combine(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.vector_combine. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.vector_high(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.vector_high. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.vector_low(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.vector_low. [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.vectorized(start: 'Expr', stop: 'Expr' = None, *, annotations: 'dict[str, Any] | None' = None, step: 'Expr | None' = None, dtype: 'str | None' = None) -> '_shared_frame.ForFrame'` (function): The vectorized For statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.ir_builder.void(expr=None)` (callable): A primitive scalar or vector data type, including the ``void`` sentinel. [tvm_tirx/ir/type.py]
+- `T.ir_builder.vscale(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Get the target's vscale value. It will be lowered to llvm.vscale intrinsic [tvm_tirx/script/ir_builder/base.py]
+- `T.ir_builder.webgpu` (WebGPUNamespace): The WebGPU intrinsics submodule. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.ir_builder.while_(condition: 'Any', *, loc: '_Loc' = None) -> 'frame.WhileFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.while_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.ir_builder.with_at_group_(location: tvm_tirx.script.ir_builder.base.LocationEntry | tvm_tirx.ir.location.Location | None, thunk: collections.abc.Callable[[], ~_T], *, attach_result: bool = True) -> ~_T` (function): Evaluate once under a location, optionally attaching it to the same result. [tvm_tirx/script/ir_builder/base.py]
+
+### `T.op`
+
+- `T.op.Add(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Add two primitive values, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.op.And(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the conjunction of two boolean values. [tvm_tirx/ir/prim/expr.py]
+- `T.op.Any(*args, **kwargs)` (class): Special type indicating an unconstrained type. [/usr/lib/python3.12/typing.py]
+- `T.op.BitwiseAnd(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the bitwise intersection of ``a`` and ``b``. [tvm_tirx/ir/prim/expr.py]
+- `T.op.BitwiseNot(a: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Invert every bit of the input value. [tvm_tirx/ir/prim/expr.py]
+- `T.op.BitwiseOr(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the bitwise union of ``a`` and ``b``. [tvm_tirx/ir/prim/expr.py]
+- `T.op.BitwiseXor(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the bitwise exclusive-or of ``a`` and ``b``. [tvm_tirx/ir/prim/expr.py]
+- `T.op.Broadcast(value: tvm_tirx.ir.expr.Expr, lanes: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Repeat a scalar value across all lanes of a vector. [tvm_tirx/ir/prim/vector_expr.py]
+- `T.op.Call(op: tvm_tirx.ir.expr.Expr | str, args: list[tvm_tirx.ir.expr.Expr] | tuple[tvm_tirx.ir.expr.Expr, ...], attrs: 'tvm_tirx.ir.Attrs | dict | None' = None, ty_args: list['tvm_tirx.ir.Type'] | tuple['tvm_tirx.ir.Type', ...] | None = None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, ty: 'tvm_tirx.ir.Type | type[tvm_tirx.ir.Type] | str | None' = None) -> None` (class): Call a registered operator or another callable IR expression. [tvm_tirx/ir/expr.py]
+- `T.op.CallEffectKind(*values)` (class): Possible call effects, matching the shared C++ IR effect kinds. [tvm_tirx/ir/expr.py]
+- `T.op.CallFFIKernelAttr(launch_params=(), launch_fields=(), num_kernel_args=-1, kernel_attrs=None)` (class): Ordered launch tags for an explicit FFI kernel call. [tvm_tirx/tirx/op/__init__.py]
+- `T.op.Callable()` (class) [/usr/lib/python3.12/collections/abc.py]
+- `T.op.Cast(ty: str | tvm_tirx.ir.type.PrimType, value, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Convert a primitive value to another dtype while preserving its lane count. [tvm_tirx/ir/prim/expr.py]
+- `T.op.Div(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Divide ``a`` by ``b``; integer division truncates toward zero. [tvm_tirx/ir/prim/expr.py]
+- `T.op.EQ(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` equals ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.op.Expr(loc=<MISSING>, ty=<MISSING>)` (class): Base class of typed IR expressions. [tvm_tirx/ir/expr.py]
+- `T.op.FloorDiv(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Divide ``a`` by ``b``, rounding the quotient down toward negative infinity. [tvm_tirx/ir/prim/expr.py]
+- `T.op.FloorMod(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute ``a - FloorDiv(a, b) * b``, the remainder of floor division. [tvm_tirx/ir/prim/expr.py]
+- `T.op.GE(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` is at least ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.op.GT(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` is greater than ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.op.IRBuilder() -> None` (class): A shared construction context for any language variant's IR. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.IRModuleFrame(loc, global_vars, functions, attrs, global_infos)` (class): A stack frame of the IRBuilder used to keep track of the current scope. [tvm_tirx/script/ir_builder/frame.py]
+- `T.op.LE(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` is at most ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.op.LShift(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Shift the bits of ``a`` left by ``b`` positions. [tvm_tirx/ir/prim/expr.py]
+- `T.op.LT(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` is less than ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.op.Let(expr: 'Expr', where: 'dict[Var, Expr]') -> 'Expr'` (function): Create a Let expression binding [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.Location()` (class): Non-null source-location metadata attached to IR nodes. [tvm_tirx/ir/location.py]
+- `T.op.Max(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Choose the larger of two primitive values, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.op.Min(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Choose the smaller of two primitive values, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.op.Mod(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the remainder of integer division truncated toward zero. [tvm_tirx/ir/prim/expr.py]
+- `T.op.Mul(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Multiply two primitive values, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.op.NE(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compare whether ``a`` differs from ``b``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.op.Not(a: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Negate a boolean value, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.op.Or(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Compute the disjunction of two boolean values. [tvm_tirx/ir/prim/expr.py]
+- `T.op.RShift(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Shift the bits of ``a`` right by ``b`` positions. [tvm_tirx/ir/prim/expr.py]
+- `T.op.Ramp(base: tvm_tirx.ir.expr.Expr, stride: tvm_tirx.ir.expr.Expr, lanes: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Construct an index vector whose lane ``i`` equals ``base + i * stride``. [tvm_tirx/ir/prim/vector_expr.py]
+- `T.op.Select(condition: tvm_tirx.ir.expr.Expr, true_value: tvm_tirx.ir.expr.Expr, false_value: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Select between two values according to a boolean condition. [tvm_tirx/ir/prim/expr.py]
+- `T.op.Shuffle(vectors: list[tvm_tirx.ir.expr.Expr], indices: list[tvm_tirx.ir.expr.Expr], loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Select output lanes from the concatenation of the input vectors. [tvm_tirx/ir/prim/vector_expr.py]
+- `T.op.Sub(a: tvm_tirx.ir.expr.Expr, b: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Subtract ``b`` from ``a``, elementwise for vectors. [tvm_tirx/ir/prim/expr.py]
+- `T.op.UNKNOWN_LOC` (UnknownLoc): The canonical immutable location used when source information is unavailable. [tvm_tirx/ir/location.py]
+- `T.op.Var(name: str | None = None, ty: 'tvm_tirx.ir.Type | str | None' = None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, name_hint: str | None = None) -> None` (class): A canonical local variable in the IR. [tvm_tirx/ir/expr.py]
+- `T.op.WebGPUNamespace()` (class): The WebGPU intrinsics submodule. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.abi_field_get(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.abi_field_get. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.abi_field_set(arr, index, field, value, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Set value in struct field in array [tvm_tirx/script/ir_builder/base.py]
+- `T.op.abs(x, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Get absolute value of the input element-wise. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.acos(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take acos of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.acosh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take acos of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.address_of(obj: tvm_tirx.ir.expr.Var | tvm_tirx.ir.expr.TensorLoad, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, ty=None) -> tvm_tirx.ir.expr.Expr` (function): Returns the address of a tensor element or addressable variable. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.alloc_any_frame(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.alloc_any_frame. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.alloc_object_frame(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.alloc_object_frame. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.alloc_tensor(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.alloc_tensor. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.alloc_workspace(device_type, device_id, nbytes, dtype_code_hint, dtype_bits_hint, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Backend function to allocate temporal workspace [tvm_tirx/script/ir_builder/base.py]
+- `T.op.and_(*values: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.and_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.annotations` (_Feature) [/usr/lib/python3.12/__future__.py]
+- `T.op.asin(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take asin of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.asinh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take asinh of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.assume(cond=None, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Provide a true statement that can be used for simplifications [tvm_tirx/script/ir_builder/base.py]
+- `T.op.assume_aligned(tensor, alignment_bytes, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Assume the tensor's base address is aligned to ``alignment_bytes``. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.assume_always(predicate, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Guarantee a predicate throughout its containing scope, including mutations. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.atan(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take atan of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.atan2(x1, x2, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take arctan2(x1, x2). [tvm_tirx/script/ir_builder/base.py]
+- `T.op.atanh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take atanh of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.atomic_add(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.atomic_add. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.bitwise_and(x, y, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take bitwise and of two values [tvm_tirx/script/ir_builder/base.py]
+- `T.op.bitwise_not(x, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take bitwise not of input value [tvm_tirx/script/ir_builder/base.py]
+- `T.op.bitwise_or(x, y, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take bitwise or of two values [tvm_tirx/script/ir_builder/base.py]
+- `T.op.bitwise_xor(x, y, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take bitwise xor of two values [tvm_tirx/script/ir_builder/base.py]
+- `T.op.broadcast(value: tvm_tirx.ir.expr.Expr, lanes: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Repeat a scalar value across all lanes of a vector. [tvm_tirx/ir/prim/vector_expr.py]
+- `T.op.call_cpacked(*args, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Build expression by call an external packed function. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.call_cpacked_lowered(*args, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Call a linked packed symbol through explicit argument and result stacks. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.call_extern(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.call_extern. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.call_ffi_kernel(*args, launch=None, **kwargs)` (function): Call a kernel with a CUDA LaunchConfig, or read a printed low-level call. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.call_intrin(func_name, *args, ty, attrs=None, loc: 'Location' = UnknownLoc())` (function): Call an intrinsic with an explicit result type. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.call_kernel(kernel, launch_args: list[int | tvm_tirx.ir.expr.Expr | list[int | tvm_tirx.ir.expr.Expr]], *args: list[typing.Any], **kwargs: dict[str, typing.Any])` (function): Call an external kernel. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.call_llvm_intrin(name, *args, ty, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Build expression by calling a llvm intrinsic function [tvm_tirx/script/ir_builder/base.py]
+- `T.op.call_llvm_pure_intrin(name, *args, ty, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Build expression by calling a pure llvm intrinsic function [tvm_tirx/script/ir_builder/base.py]
+- `T.op.call_packed(*args, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Build expression by call an external packed function. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.call_packed_lowered(*args, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Call a packed function through explicit argument and result stacks. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.call_pure_extern(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.call_pure_extern. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.call_spirv_pure_glsl450(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.call_spirv_pure_glsl450. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.cast(value, dtype=None, *, ty=None, loc: 'Location' = UnknownLoc())` (function): Cast an expression to the requested data type. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.ceil(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.ceil. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.ceildiv(lhs, rhs, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Generic ceildiv operator. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.clz(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.clz. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.compute_scope(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Outline a named CPU compute region. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.copysign(x1, x2, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Change the sign of x1 to that of x2, element-wise. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.cos(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take cos of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.cosh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take cosh of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.cpu_parallel_barrier(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Synchronize all workers in the current CPU parallel launch. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.cuda` (module): CUDA TVMScript namespaces. [tvm_tirx/backend/cuda/script.py]
+- `T.op.decl_tensor(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.decl_tensor. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.device_context(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Supply the device type and ID within a region. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.device_entry(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Enter a device kernel with independent launch configuration. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.device_scope(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Internal host/device splitting boundary. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.drop_any_slot(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.drop_any_slot. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.drop_object_slot(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.drop_object_slot. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.eq_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.eq_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.erf(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take gauss error function of the input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.exp(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take exponential of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.exp10(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Calculate 10**x [tvm_tirx/script/ir_builder/base.py]
+- `T.op.exp2(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Calculate 2**x [tvm_tirx/script/ir_builder/base.py]
+- `T.op.expose_script_op(name: 'str') -> 'Callable[..., Any] | None'` (function): Select a completed Op and publish it to declared API destinations. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.expose_script_type(type_key: 'str') -> 'Callable[..., Any] | None'` (function): Select a completed Type and publish it to declared API destinations. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.fabs(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.fabs. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.floor(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.floor. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.floordiv(a, b, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Compute the floordiv of two expressions. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.floormod(a, b, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Compute the floormod of two expressions. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.fma(x, y, z, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take fused multiply-add of input x, y, z. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.fmod(x, y, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return the remainder of x divided by y with the same sign as x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.free_workspace(device_type, device_id, ptr, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Backend function to free temporal workspace. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.ge_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.ge_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.get_active_lane_mask(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.get_active_lane_mask. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.gpu_active_thread_selector(var, pred, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, ty=None)` (function): Analysis-only active-thread selector. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.gpu_dp4a(vec1, vec2, acc=0, **kwargs)` (function): Dot product of two int8x4 vectors and add an optional accumulator [tvm_tirx/script/ir_builder/base.py]
+- `T.op.gpu_fill_fragment(fragment, m, n, k, index, value, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): TVM intrinsic for tensor core fill_fragment operators [tvm_tirx/script/ir_builder/base.py]
+- `T.op.gpu_load_matrix_sync(fragment, m, n, k, index, buffer_ptr, stride, layout, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): TVM intrinsic for tensor core load operators [tvm_tirx/script/ir_builder/base.py]
+- `T.op.gpu_mma_sync(fragment_d, index_d, fragment_a, index_a, fragment_b, index_b, fragment_c, index_c, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): TVM intrinsic for tensor core mma_sync operators [tvm_tirx/script/ir_builder/base.py]
+- `T.op.gpu_storage_sync(storage_scope, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Synchronize accesses in the specified storage scope. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.gpu_store_matrix_sync(fragment, m, n, k, index, buffer_ptr, stride, layout, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): TVM intrinsic for tensor core store operators [tvm_tirx/script/ir_builder/base.py]
+- `T.op.gpu_thread_allreduce(combine, identity, values, predicate, destinations, thread_axes, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Perform an all-reduce inside a thread block. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.gpu_thread_filter(var, pred, *, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Thread-set filter escape hatch. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.gpu_thread_invariant(cond, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Mark condition as thread invariant. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.gpu_thread_return(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return from the current GPU thread without a function value. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.gpu_warp_activemask(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return a 32-bit mask indicates currently active threads in a calling warp. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.gpu_warp_shuffle(mask, value, warp_id, width, warp_size, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Exchange value between threads inside a warp. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.gpu_warp_shuffle_down(mask, value, offset, width, warp_size, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Copy value from a lane with higher (by offset) index relative to caller. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.gpu_warp_shuffle_up(mask, value, offset, width, warp_size, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Copy value from a lane with lower (by offset) index relative to caller. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.gpu_warp_shuffle_xor(mask, value, lane_mask, width, warp_size, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Copy value from a lane with index computed by `src_lane_idx ^ lane_mask`. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.gt_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.gt_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.handle_add_byte_offset(handle, offset, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Add offset to handle [tvm_tirx/script/ir_builder/base.py]
+- `T.op.hypot(x1, x2, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Equivalent to sqrt(x1**2 + x2**2), element-wise. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.if_then_else(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.if_then_else. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.if_then_else_(condition: 'Any', true_value: 'Any', false_value: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.if_then_else_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.ignore_loop_partition(predicate, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> tvm_tirx.ir.expr.Expr` (function): Annotate a predicate not be considered as target condition of loop partition. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.infinity(*, ty: str, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> Any` (function): infinity value of ty [tvm_tirx/script/ir_builder/base.py]
+- `T.op.ir` (module): Shared IR types, expressions, statements, source locations, and modules. [tvm_tirx/ir/__init__.py]
+- `T.op.is_tensor_var(value) -> bool` (function): Return whether ``value`` is an ordinary Var carrying TensorType. [tvm_tirx/tirx/tensor.py]
+- `T.op.isfinite(x, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Check if input value is finite. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.isinf(x, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Check if input value is infinite. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.isnan(x, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, ty=None)` (function): Check if input value is Nan. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.isnullptr(x, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, ty=None)` (function): Check if input value is nullptr. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.kernel_replace_point(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Mark where a transform should replace generated kernel initialization. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.launch_thread(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Bind a thread index within a body with a launch extent. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.ldexp(x1, x2, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Returns x1 * (2 ** x2). [tvm_tirx/script/ir_builder/base.py]
+- `T.op.le_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.le_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.likely(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.likely. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.llvm_lookup_intrinsic_id(name)` (function): Lookup LLVM intrinsic id by name. [tvm_tirx/codegen/llvm.py]
+- `T.op.log(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take log of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.log10(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take log10 of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.log1p(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take log(x + 1) with respect to input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.log2(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take log2 of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.logical_and(*values)` (function): Construct scalar or vector conjunction from eager operands. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.logical_not(value)` (function): Negate a host or IR value. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.logical_or(*values)` (function): Construct scalar or vector disjunction from eager operands. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.lt_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.lt_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.masked_load(tensor, index, *args, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Load vector lanes selected by a predicate mask. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.masked_store(tensor, value, index, *args, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Store vector lanes selected by a predicate mask. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.max(a: 'Expr', b: 'Expr', loc: 'Location' = UnknownLoc()) -> 'Expr'` (function): Compute the maximum value of two expressions. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.max_value(*, ty: str, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> Any` (function): maximum value of ty [tvm_tirx/script/ir_builder/base.py]
+- `T.op.metal` (MetalNamespace): The Metal intrinsics submodule. [tvm_tirx/backend/metal/script.py]
+- `T.op.min(a: 'Expr', b: 'Expr', loc: 'Location' = UnknownLoc()) -> 'Expr'` (function): Compute the minimum value of two expressions. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.min_value(*, ty, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): minimum value of ty [tvm_tirx/script/ir_builder/base.py]
+- `T.op.ne_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.ne_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.nearbyint(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.nearbyint. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.nextafter(x1, x2, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return the next floating-point value after x1 towards x2. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.nki` (NKINamespace): The NKI instructions submodule. [tvm_tirx/backend/trn/script.py]
+- `T.op.not_(value: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.not_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.nvshmem` (NVSHMEMNamespace): The NVSHMEM intrinsics submodule. [tvm_tirx/backend/cuda/script.py]
+- `T.op.opencl` (module): OpenCL TVMScript operator exports. [tvm_tirx/backend/opencl/script.py]
+- `T.op.or_(*values: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.or_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.parallel_launch(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Launch a CPU worker team around a region. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.popcount(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Count the number of set bits in input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.pow(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.pow. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.prefetch(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.prefetch. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.ptr_byte_offset(data, byte_offset, *, ty, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return ``data + byte_offset`` with pointer type ``ty``. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.ptx` (PTXNamespace): Script-facing PTX chains, also valid as tile instruction operands. [tvm_tirx/backend/cuda/script.py]
+- `T.op.ptx_legacy` (PTXLegacyNamespace): Apache-compatible spellings of instructions the dialect already covers. [tvm_tirx/backend/cuda/script.py]
+- `T.op.ramp(base: tvm_tirx.ir.expr.Expr, stride: tvm_tirx.ir.expr.Expr, lanes: tvm_tirx.ir.expr.Expr, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Construct an index vector whose lane ``i`` equals ``base + i * stride``. [tvm_tirx/ir/prim/vector_expr.py]
+- `T.op.register_script_namespace(name: 'str', namespace: 'object') -> 'object'` (function): Bind an explicit construction namespace to T and its builder aliases. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.reinterpret(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.reinterpret. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.retain_any_slot(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.retain_any_slot. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.round(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.round. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.rsqrt(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take reciprocal of square root of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.s_tir` (STIRNamespace): Nodes the s_tir pipeline's own passes build. [tvm_tirx/backend/cuda/script.py]
+- `T.op.select(condition, true_value, false_value)` (function): Construct a scalar conditional or select a host value. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.op.shift_left(x, y, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return the result of x left shifted by y bits. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.shift_right(x, y, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return the result of x right shifted by y bits. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.sigmoid(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Quick function to get sigmoid [tvm_tirx/script/ir_builder/base.py]
+- `T.op.sin(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take sin of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.sinh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take sinh of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.sqrt(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take square root of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.stack_alloca(dtype_str, num, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return new on stack dtype[num] [tvm_tirx/script/ir_builder/base.py]
+- `T.op.stack_make_dltensor(data, shape, strides, ndim, arr_dtype, elem_offset, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Allocate a Tensor(DLTensor) on stack, return the handle [tvm_tirx/script/ir_builder/base.py]
+- `T.op.stack_make_shape(*args, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Allocate a shape tuple on stack, return the handle [tvm_tirx/script/ir_builder/base.py]
+- `T.op.static_handle(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.static_handle. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.store_return(destination, value, *, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None)` (function): Write a packed wrapper's result and yield its success status. [tvm_tirx/tirx/op/__init__.py]
+- `T.op.sys` (module): This module provides access to some objects used or maintained by the
+- `T.op.tan(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take tan of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.tanh(x, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Take hyperbolic tanh of input x. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.tensor_data_ptr(tensor, *, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Project a tensor variable's physical pointer. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.throw_last_error(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Return -1 while preserving the raised runtime error. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.tir` (module): Tensor-level IR nodes, layouts, operators, analysis, and compilation. [tvm_tirx/tirx/__init__.py]
+- `T.op.trn` (SimpleNamespace): A simple attribute-based namespace. [/usr/lib/python3.12/types.py]
+- `T.op.trunc(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to prim.trunc. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.truncdiv(a, b, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Compute the truncdiv of two expressions. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.truncmod(a, b, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Compute the truncmod of two expressions. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.undef(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Returns an initialized but arbitrary value [tvm_tirx/script/ir_builder/base.py]
+- `T.op.vector_combine(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.vector_combine. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.vector_high(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.vector_high. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.vector_low(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.vector_low. [tvm_tirx/script/ir_builder/base.py]
+- `T.op.vscale(*, ty=None, loc: tvm_tirx.ir.location.Location = UnknownLoc())` (function): Get the target's vscale value. It will be lowered to llvm.vscale intrinsic [tvm_tirx/script/ir_builder/base.py]
+- `T.op.webgpu` (WebGPUNamespace): The WebGPU intrinsics submodule. [tvm_tirx/tirx/script/ir_builder/op.py]
+
+### `T.opencl`
+
+- `T.opencl.nd_mem_alloc_with_scope(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.opencl.nd_mem_alloc_with_scope. [tvm_tirx/script/ir_builder/base.py]
+- `T.opencl.texture2d_load(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.opencl.texture2d_load. [tvm_tirx/script/ir_builder/base.py]
+- `T.opencl.texture2d_store(*args, attrs=None, ty_args=None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), ty=None, **kwargs)` (function): Construct a call to tirx.opencl.texture2d_store. [tvm_tirx/script/ir_builder/base.py]
+
+### `T.parser_protocol`
+
+- `T.parser_protocol.AlreadyEmitted(value: ~_T) -> None` (class): Hold the exact native result of an already emitted builder operation. [tvm_tirx/script/ir_builder/base.py]
+- `T.parser_protocol.Any(*args, **kwargs)` (class): Special type indicating an unconstrained type. [/usr/lib/python3.12/typing.py]
+- `T.parser_protocol.Expr(loc=<MISSING>, ty=<MISSING>)` (class): Base class of typed IR expressions. [tvm_tirx/ir/expr.py]
+- `T.parser_protocol.IntImm(ty: str | tvm_ffi._dtype.dtype | tvm_tirx.ir.type.PrimType, value: int, loc: tvm_tirx.ir.location.Location = UnknownLoc()) -> None` (class): Int constant. [tvm_tirx/ir/expr.py]
+- `T.parser_protocol.Sequence()` (class): All the operations on a read-only sequence. [/usr/lib/python3.12/collections/abc.py]
+- `T.parser_protocol.add_to_parent(stmt: 'tvm_tirx.ir.Stmt') -> 'None'` (function): Add a statement to the parent frame. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.parser_protocol.and_(*values: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.and_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.parser_protocol.annotations` (_Feature) [/usr/lib/python3.12/__future__.py]
+- `T.parser_protocol.arg_(name: 'str', annotation: 'Any', *, loc: '_Loc' = None) -> '_ir.Var'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.arg_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.assert_(condition: 'Any', message: 'str | tuple[str, Sequence[Any]] | Sequence[Any]' = '', *, loc: '_Loc' = None) -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.assert_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.parser_protocol.bind_(value: 'Any' = <MISSING>, *, ty: 'Any' = None, name: 'str | None' = None, loc: '_Loc' = None, value_loc: '_Loc' = None, name_loc: '_Loc' = None, frame_value: 'bool' = False) -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.bind_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.break_(*, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.break_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.parser_protocol.call_global_var_(function: '_ir.GlobalVar', args: 'Sequence[Any]') -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.call_global_var_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.check_well_formed_(function: '_tir.Function') -> 'None'` (function): Validate a completed TIRx function. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.compute_scope(name: 'str', *, attrs=None, body_params=None) -> '_shared_frame.RegionFrame'` (function): Outline the body as a named CPU compute helper. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.continue_(*, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.continue_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.parser_protocol.decl_mutable_cell_(value: 'Any' = <MISSING>, *, ty: 'Any' = None, name: 'str | None' = None, loc: '_Loc' = None, name_loc: '_Loc' = None) -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.decl_mutable_cell_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.device_context(device_type: 'Expr', device_id: 'Expr', *, attrs=None, body_params=None) -> '_shared_frame.RegionFrame'` (function): Supply lexical device context for allocation and packed-call lowering. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.device_entry(*launch_values, launch=None, kernel_attrs=None, backend_config=None, attrs=None, body_params=None) -> '_shared_frame.RegionFrame'` (function): Enter a device kernel with independent CUDA launch and compile settings. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.else_(*, loc: '_Loc' = None) -> 'frame.ElseFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.else_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.parser_protocol.emit(value: 'Any', *, loc: '_Loc' = None) -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.emit_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.emit_(value: 'Any', *, loc: '_Loc' = None) -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.emit_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.eq_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.eq_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.parser_protocol.evaluate(value: 'Expr | AlreadyEmitted[tvm_tirx.ir.Call] | AlreadyEmitted[tvm_tirx.ir.Stmt]') -> 'AlreadyEmitted[tvm_tirx.ir.Call] | AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Emit an expression, or pass through a call or statement emission receipt. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.parser_protocol.for_(iterable: 'Any', *, names: 'str | Sequence[str] | None' = None, loc: '_Loc' = None) -> '_shared_frame.ForFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.for_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.frame` (module): IRBuilder for TIR [tvm_tirx/tirx/script/ir_builder/frame.py]
+- `T.parser_protocol.func_attr(attrs: 'dict[str, Any]') -> 'None'` (function): The Function annotation statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.func_name_(name: 'str') -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.func_name_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.func_ret(annotation: 'Any', *, loc: '_Loc' = None) -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.func_ret_type_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.func_ret_type_(annotation: 'Any', *, loc: '_Loc' = None) -> 'None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.func_ret_type_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.function(is_private: 'bool' = False, persistent: 'bool' = False, *, private: 'bool | None' = None) -> 'frame.FunctionFrame'` (function): The primitive function statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.function_(*, private: 'bool' = False, persistent: 'bool' = False, decl: 'bool' = False, loc: '_Loc' = None) -> 'frame.FunctionFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.function_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.ge_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.ge_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.parser_protocol.grid(*extents: 'tuple[Expr | tuple[Expr, Expr]]', dtype: 'str | None' = None) -> 'frame.ForFrame'` (function): The grid For statement. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.parser_protocol.gt_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.gt_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.parser_protocol.if_(condition: 'Any', *, loc: '_Loc' = None) -> 'frame.IfFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.if_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.parser_protocol.if_then_else_(condition: 'Any', true_value: 'Any', false_value: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.if_then_else_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.parser_protocol.is_prim_expr(value: object) -> bool` (function): Return whether an expression has a primitive result type. [tvm_tirx/ir/expr.py]
+- `T.parser_protocol.launch_thread(thread_tag: 'str', extent: 'Expr', *, attrs=None, body_params=None) -> '_shared_frame.RegionFrame'` (function): Launch a hardware or virtual thread with a fresh lexical variable. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.le_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.le_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.parser_protocol.lt_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.lt_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.parser_protocol.ne_(lhs: 'Any', rhs: 'Any', *, loc: '_Loc' = None) -> '_ir.Expr'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.ne_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.parser_protocol.not_(value: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.not_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.parser_protocol.or_(*values: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.or_`. [tvm_tirx/tirx/script/ir_builder/op.py]
+- `T.parser_protocol.parallel(start: 'Expr', stop: 'Expr' = None, *, annotations: 'dict[str, Any] | None' = None, step: 'Expr | None' = None, dtype: 'str | None' = None) -> '_shared_frame.ForFrame'` (function): The parallel For statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.parallel_launch(*, attrs=None, body_params=None) -> '_shared_frame.RegionFrame'` (function): Launch a CPU worker team around parallel loops and team barriers. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.range_(*args: 'Any', annotations: 'dict[str, Any] | None' = None) -> '_shared_frame.ForFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.range_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.region(op: '_ir.Op | str', args: 'Sequence[Expr]', body_params: 'Sequence[Var] | None' = None, attrs: '_ir.DictAttrs | dict[str, Any] | None' = None) -> 'frame.RegionFrame'` (function): Construct a result-free region with operation-defined body parameters. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.parser_protocol.resolve_global_info_(content: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.resolve_global_info_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.return_(value: 'Any' = None, *, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.return_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.parser_protocol.serial(start: 'Expr', stop: 'Expr' = None, *, annotations: 'dict[str, Any] | None' = None, step: 'Expr | None' = None, unroll: 'bool | int | None' = None, dtype: 'str | None' = None) -> '_shared_frame.ForFrame'` (function): The serial For statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.set_mutable_cell_(target: '_ir.TensorLoad | _ir.Var', value: 'Any', *, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.set_mutable_cell_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.setattr_(target: 'Any', name: 'str', value: 'Any', *, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt] | None'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.setattr_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.setitem_(target: 'Any', key: 'Any', value: 'Any', *, loc: '_Loc' = None) -> '_base.AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.setitem_`. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.tensor_store(dest: 'Expr', indices: 'list[Expr | slice]', value: 'Expr') -> 'AlreadyEmitted[tvm_tirx.ir.Stmt]'` (function): Emit a tensor store and return a receipt for the stored statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.then_(*, loc: '_Loc' = None) -> 'frame.ThenFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.then_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.parser_protocol.tvm_ffi` (module): TVM FFI Python package. [tvm_ffi/__init__.py]
+- `T.parser_protocol.tvm_tirx` (module): Tensor-level intermediate representations, compilation, and runtime execution. [tvm_tirx/__init__.py]
+- `T.parser_protocol.unpack_(value: 'Any') -> 'Any'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.unpack_`. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.parser_protocol.unroll(start: 'Expr', stop: 'Expr' = None, *, annotations: 'dict[str, Any] | None' = None, step: 'Expr | None' = None, dtype: 'str | None' = None) -> '_shared_frame.ForFrame'` (function): The unrolled For statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.vectorized(start: 'Expr', stop: 'Expr' = None, *, annotations: 'dict[str, Any] | None' = None, step: 'Expr | None' = None, dtype: 'str | None' = None) -> '_shared_frame.ForFrame'` (function): The vectorized For statement. [tvm_tirx/tirx/script/ir_builder/parser_protocol.py]
+- `T.parser_protocol.while_(condition: 'Any', *, loc: '_Loc' = None) -> 'frame.WhileFrame'` (function): Implements :func:`tvm_tirx.script.ir_builder.parser_protocol.while_`. [tvm_tirx/script/ir_builder/stmt.py]
+
+### `T.tile`
+
+- `T.tile.DispatchContext(target: tvm_tirx.target.target.Target, thread_scope: tvm_tirx.tirx.thread_scope.ThreadScope, launch_params: dict[str, tuple[tvm_tirx.ir.expr.Var, tvm_tirx.ir.expr.Expr]], var_range_map: dict[tvm_tirx.ir.expr.Var, tvm_tirx.ir.expr.Range], alloc_only: bool = False, callbacks: dict[str, tvm_ffi.core.Object] = {}, shared_state: dict[str, tvm_ffi.core.Object] = {}, inter: dict[str, list] | None = None, intra: dict[str, list] | None = None, scope_kind: str = '') -> None` (class): Execution context supplied to a tile instruction's lowering callback. [tvm_tirx/tirx/tile/dispatch.py]
+- `T.tile.Instruction(name: str, kind: str, operands: tuple[tvm_tirx.tirx.tile.instruction.Operand, ...], scopes: tuple[str, ...], schema: str = 'ScopeAttrs', options: dict = <factory>, workspaces: tuple[str, ...] = (), project: object = None, lower: object = None) -> None` (class): Instruction(name: str, kind: str, operands: tuple[tvm_tirx.tirx.tile.instruction.Operand, ...], scopes: tuple[str, ...], schema: str = 'S... [tvm_tirx/tirx/tile/instruction.py]
+- `T.tile.Operand(name: str, role: str = 'expr', default: object = <object object at 0x146153a53df0>) -> None` (class): Operand(name: str, role: str = 'expr', default: object = <object object at 0x146153a53df0>) [tvm_tirx/tirx/tile/instruction.py]
+- `T.tile.TensorCall()` (class): Read-only semantic view used by tensor instruction lowering code. [tvm_tirx/tirx/tile/instruction.py]
+- `T.tile.dispatch` (module): Context for lowering tensor instruction Calls. [tvm_tirx/tirx/tile/dispatch.py]
+- `T.tile.fail(reason)` (function) [tvm_tirx/tirx/tile/dispatch.py]
+- `T.tile.instruction` (module): Named tensor instruction contracts over ordinary :class:`tvm_tirx.ir.Call`. [tvm_tirx/tirx/tile/instruction.py]
+- `T.tile.views` (module): Typed views of tensor instruction operands during tile lowering. [tvm_tirx/tirx/tile/views.py]
+
+### `T.utils`
+
+- `T.utils.Var(name: str | None = None, ty: 'tvm_tirx.ir.Type | str | None' = None, loc: tvm_tirx.ir.location.Location = UnknownLoc(), *, name_hint: str | None = None) -> None` (class): A canonical local variable in the IR. [tvm_tirx/ir/expr.py]
+- `T.utils.frame_scope(frames: 'list[frame.StmtFrame]') -> '_FrameScope'` (function): Enter multiple IRBuilder frames without deep nesting. [tvm_tirx/script/ir_builder/stmt.py]
+- `T.utils.tensor_indices(tensor: tvm_tirx.ir.expr.Var, index)` (function): Translate logical flat or multidimensional indices for a concrete tensor. [tvm_tirx/tirx/script/ir_builder/utils.py]
