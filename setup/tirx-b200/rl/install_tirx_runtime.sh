@@ -2,6 +2,7 @@
 # Invoked only by build_tirx_enroot.sh inside the trusted writable build image.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive UV_CACHE_DIR=/build-cache/uv UV_LINK_MODE=copy
+# Every apt call retries its downloads: snapshot.ubuntu.com answered 503 intermittently (2026-12-10).
 export RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
 export PATH=/opt/venv/bin:/opt/cargo/bin:/usr/local/cuda/bin:/usr/local/bin:/usr/bin:/bin
 cuda=cuda-${TIRX_CUDA_VERSION:?}
@@ -19,12 +20,12 @@ if [[ -n ${TIRX_APT_SNAPSHOT:-} ]]; then
   if [[ ! -e /etc/ssl/certs/ca-certificates.crt ]]; then
     # The snapshot is HTTPS-only and the Ubuntu image has no CA bundle yet. Bootstrap it without
     # TLS peer checks; apt still verifies every index and package against the archive keyring.
-    apt-get -o Acquire::https::Verify-Peer=false update
-    apt-get -o Acquire::https::Verify-Peer=false install -y --no-install-recommends ca-certificates
+    apt-get -o Acquire::Retries=30 -o Acquire::https::Verify-Peer=false update
+    apt-get -o Acquire::Retries=30 -o Acquire::https::Verify-Peer=false install -y --no-install-recommends ca-certificates
   fi
 fi
-apt-get update
-apt-get install -y --no-install-recommends python3 python3-venv python3-dev \
+apt-get -o Acquire::Retries=30 update
+apt-get -o Acquire::Retries=30 install -y --no-install-recommends python3 python3-venv python3-dev \
   build-essential pkg-config libseccomp2 libcap2 ca-certificates curl git ripgrep \
   patch util-linux xz-utils
 if [[ ! -x /opt/venv/bin/python ]]; then uv venv --python /usr/bin/python3 /opt/venv; fi
