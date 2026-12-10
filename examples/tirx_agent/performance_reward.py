@@ -58,8 +58,10 @@ INFRA_RETRY_LIMIT = 2
 # evidence against the kernel, so it is unknown like a single cpu_check_timeout: the candidate is
 # not graded (training.exclusion_causes), until the checker no longer pays that cost.
 # gpu_execution_error: a CUDA error the kernel causes while it runs (kcoral_evaluator.execution_kind).
+# runtime_crash: the measure crashed by a signal while the candidate's code ran (remote_executor
+# phase lines), e.g. its host code writing through a GPU pointer.
 INVALID = {'source_contract', 'trace_error', 'compile_error', 'correctness',
-           'gpu_runtime_error', 'gpu_execution_error', 'checker_findings', 'numerical_mismatch'}
+           'gpu_runtime_error', 'gpu_execution_error', 'checker_findings', 'numerical_mismatch', 'runtime_crash'}
 
 def failure_credit(report):
     """None = unknown; withholding is different from a demonstrated failure."""
