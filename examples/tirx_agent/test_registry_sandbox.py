@@ -309,15 +309,16 @@ class TaskMountTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root, pins = self.copy_specification(directory, 'nvfp4_quantize')
             worker.task_specification('nvfp4_quantize', pins, root=root)
-            for source in ('nvfp4_reference.py', 'tasks/nvfp4_quantize.json', 'docs/NVFP4_QUANTIZE.md'):
+            # The tool sandbox's copies of the trusted files (task_registry.SANDBOX_ORACLES) are pinned too.
+            for source in ('sandbox-oracles/nvfp4_reference.py', 'tasks/nvfp4_quantize.json', 'docs/NVFP4_QUANTIZE.md'):
                 original = (root / source).read_bytes()
                 (root / source).write_bytes(original + b'\n')
                 with self.subTest(source=source), self.assertRaisesRegex(RuntimeError, 'does not match'):
                     worker.task_specification('nvfp4_quantize', pins, root=root)
                 (root / source).write_bytes(original)
             # A symbolic link in place of a pinned file is refused even when its target matches.
-            (root / 'oracle_common.py').rename(root / 'real.py')
-            (root / 'oracle_common.py').symlink_to(root / 'real.py')
+            (root / 'sandbox-oracles/oracle_common.py').rename(root / 'real.py')
+            (root / 'sandbox-oracles/oracle_common.py').symlink_to(root / 'real.py')
             with self.assertRaises((RuntimeError, OSError)):
                 worker.task_specification('nvfp4_quantize', pins, root=root)
 

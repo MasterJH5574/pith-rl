@@ -4,8 +4,11 @@ and diff the results (the equivalence test of strip_sandbox_oracles.py).
 For each kernel KERNELS/<task>--<label>--<id>.py, one Enroot sandbox of the task per variant: the
 executor's task files pinned from this checkout, the trusted files from setup/tirx-b200 ("full") or
 setup/tirx-b200/sandbox-oracles ("stripped"). In it, `harness_check.py numsim` (and `probe` for the
-first kernel of a task), as the model runs them. The printed JSON must be equal, except the saved
-report paths, which name the same files. Run in a Slurm job (each sandbox is a step of it).
+first kernel of a task), as the model runs them. The printed JSON must be equal, apart from the
+checkers' wall-clock timings; where it is not, the trusted variant runs again, and a difference
+counts only if the kernel gives the same result twice (a racy kernel's NumSim counts vary from run to
+run) or the verdict (status, stage, failure kind) differs. Run in a Slurm job (each sandbox is a step
+of it).
 
 usage: compare_sandbox_oracles.py EXECUTOR KERNELS OUTPUT
 """
@@ -48,12 +51,28 @@ async def run(executor, task, kernel, modes, log_dir):
     return outputs
 
 
+def _normal(value):
+    """The value without the checkers' wall-clock timings; NaN compares equal to NaN."""
+    if isinstance(value, dict):
+        return {k: _normal(v) for k, v in value.items() if not str(k).endswith('_wall_time_us')}
+    if isinstance(value, list):
+        return [_normal(v) for v in value]
+    if isinstance(value, float) and value != value:
+        return 'NaN'
+    return value
+
+
 def comparable(result):
     try:
         data = json.loads(result['output'].strip().splitlines()[-1])
     except (ValueError, IndexError):
         return result
-    return {'exit_code': result['exit_code'], 'result': data}
+    return {'exit_code': result['exit_code'], 'result': _normal(data)}
+
+
+def verdict(result):
+    data = result.get('result', {}) if isinstance(result, dict) else {}
+    return {k: data.get(k) for k in ('status', 'stage', 'failure_kind')}
 
 
 async def main():
@@ -74,14 +93,21 @@ async def main():
         for mode in modes:
             full, stripped = comparable(results['full'][mode]), comparable(results['stripped'][mode])
             same = full == stripped
-            verdict = full.get('result', {}) if isinstance(full, dict) else {}
-            row = {'kernel': path.name, 'mode': mode, 'same': same, 'status': verdict.get('status'),
-                   'stage': verdict.get('stage'), 'failure_kind': verdict.get('failure_kind')}
+            repeat_same = None
+            if not same:
+                # Is it the kernel? The trusted files once more: a kernel whose NumSim result varies
+                # from run to run (a race) differs from itself too.
+                again = await run(variant_executor(executor, task, 'full'), task, path.read_text(), [mode],
+                                  output / path.stem / 'full-again')
+                repeat_same = comparable(again[mode]) == full
+            row = {'kernel': path.name, 'mode': mode, 'same': same, 'full_repeat_same': repeat_same,
+                   'same_verdict': verdict(full) == verdict(stripped), **verdict(full)}
             rows.append(row)
             print(json.dumps(row), flush=True)
             if not same:
-                different.append(row)
                 (output / f'{path.stem}-{mode}-diff.json').write_text(json.dumps({'full': full, 'stripped': stripped}, indent=2))
+                if repeat_same is not False or not row['same_verdict']:
+                    different.append(row)
     (output / 'summary.json').write_text(json.dumps(rows, indent=2))
     print('all same' if not different else f'DIFFERENT: {different}', flush=True)
     return 1 if different else 0
