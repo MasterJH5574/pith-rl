@@ -554,12 +554,23 @@ class TaskMountTests(unittest.TestCase):
                 self.assertIn(result['exit_code'], {-9, 137})
                 self.assertTrue(cpu_limit_kill(result['exit_code'], result['timed_out'], cpu, limit), cpu)
 
+    def test_the_gate_cpu_time_limit_is_its_budget_on_every_allotted_cpu(self):
+        # RLIMIT_CPU counts every thread: equal to the budget, it stopped a 4-CPU gate at about a quarter
+        # of the budget's wall time. The gate's wall-clock limit stays the budget (execute's timeout).
+        from . import enroot_worker
+        self.assertEqual(enroot_worker.cpu_time_limit('cpu_gate', 600, 4), 2400)
+        self.assertEqual(enroot_worker.cpu_time_limit('cpu_gate', 649, 2), 1298)
+        for method in ('artifact', 'snapshot'):
+            self.assertEqual(enroot_worker.cpu_time_limit(method, 600, 4), 600)
+
     def test_the_worker_counts_a_cpu_time_limit_kill_behind_a_pipe(self):
         # v12e: harness_check killed at RLIMIT_CPU inside `...; echo exit=$?` or `... | tail` exits 0.
         # The worker's watch of the request's processes counts the kill whatever the exit status; a
         # short process, and the wall-clock limit's own kill, are not counted.
         from . import enroot_worker
-        limit = 2
+        # The last sample before the kill must fall within the last 5% of the limit: 0.2 s of CPU here,
+        # while execute's loop samples about every 0.1 s.
+        limit = 4
         script = ('import os, resource, sys; resource.setrlimit(resource.RLIMIT_CPU, (%d, %d)); '
                   'os.execv("/bin/bash", ["bash", "-c", sys.argv[1]])' % (limit, limit))
         spin = f'{sys.executable} -c "while True: pass"'
