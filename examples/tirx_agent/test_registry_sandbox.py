@@ -507,6 +507,11 @@ class TaskMountTests(unittest.TestCase):
         asyncio.run(env.run('python harness_check.py probe | tail'))
         self.assertEqual(env.last_run, {'cpu_seconds': 221., 'time_limit_seconds': 220, 'oom_kills': 0,
                                         'memory_limit_bytes': 16 * 1024**3, 'cpu_limit_kills': 1})
+        # A worker that reports the CPU-time limit it set: run() keeps it beside the wall-clock limit.
+        replies.append({'exit_code': 0, 'timed_out': False, 'truncated': False, 'stdout': b'', 'stderr': '',
+                        'worker_cpu_seconds': {'user': 300., 'system': 1.}, 'cpu_time_limit': 880})
+        asyncio.run(env.run('python harness_check.py probe'))
+        self.assertEqual(env.last_run, {'cpu_seconds': 301., 'time_limit_seconds': 220, 'cpu_time_limit_seconds': 880})
         # A cut output: run() keeps how much the command printed and the capture limit.
         replies.append({'exit_code': 0, 'timed_out': False, 'truncated': True, 'stdout': b'x', 'stderr': '',
                         'stdout_bytes': 26093, 'stderr_bytes': 7, 'stdout_limit': 16000,
@@ -560,6 +565,8 @@ class TaskMountTests(unittest.TestCase):
         from . import enroot_worker
         self.assertEqual(enroot_worker.cpu_time_limit('cpu_gate', 600, 4), 2400)
         self.assertEqual(enroot_worker.cpu_time_limit('cpu_gate', 649, 2), 1298)
+        # The model's commands too: their wall-clock limit on every allotted CPU.
+        self.assertEqual(enroot_worker.cpu_time_limit('run', 196, 4), 784)
         for method in ('artifact', 'snapshot'):
             self.assertEqual(enroot_worker.cpu_time_limit(method, 600, 4), 600)
 
