@@ -89,6 +89,8 @@ TIMEOUT_NOTE_V11 = ("The command reached the sandbox's per-command time limit of
 CPU_LIMIT_NOTE = ("A process of this command reached the sandbox's per-process CPU-time limit of {limit} s "
                   "(the CPU time of all its threads) and was killed; the output shows only what it printed "
                   "before then.")
+MEMORY_LIMIT_NOTE = ("A process of this command was killed because the sandbox ran out of memory (its limit is "
+                     "{limit}); the output shows only what it printed before then.")
 # Exit statuses of a process the CPU-time limit ended: the sandbox sets RLIMIT_CPU with soft = hard
 # (enroot_entry.py), so the kernel sends SIGKILL (SIGXCPU if the soft signal lands first); a shell
 # reports 128 + the signal, a directly executed program the negative signal.
@@ -226,6 +228,25 @@ def cpu_limit_kill(exit_code, timed_out, cpu_seconds, limit_seconds):
             and limit_seconds > 0 and cpu_seconds >= CPU_LIMIT_FRACTION * limit_seconds)
 
 
+# Exit statuses of a SIGKILLed process (the memory cgroup's OOM killer sends SIGKILL): a shell
+# reports 128 + 9, a directly executed program -9.
+MEMORY_KILL_EXITS = frozenset({128 + 9, -9})
+
+
+def memory_kill(exit_code, timed_out, oom_kills):
+    """Whether the sandbox's memory limit ended a CPU gate: it ended by SIGKILL before the wall-clock
+    limit, and the worker counted an OOM kill in its step cgroup during the request (oom_kills, None
+    when the worker does not report it). Neither the budget nor the CPU-time limit may explain it
+    (checked_evaluator decides those first); an unreported count leaves only the memory limit."""
+    return (exit_code in MEMORY_KILL_EXITS and not timed_out
+            and (oom_kills is None or (isinstance(oom_kills, int) and oom_kills > 0)))
+
+
+def memory_size(limit_bytes):
+    """A memory limit in words, e.g. 16 GiB."""
+    return f'{limit_bytes / 1024**3:g} GiB'
+
+
 # The model sees one small result per evaluation, built here and only here (tool_result) from the
 # evaluator's full report, which training and the logs keep unchanged. It states what happened and
 # where, with the tool's own error text; it gives no advice. A report field this code does not copy
@@ -326,6 +347,10 @@ def verified_incumbent(result):
 # (report['cpu_limit_kill'], checked_evaluator); the failure_kind and grade are unchanged.
 EVALUATE_MESSAGES = ('v9', 'v10', 'v11')
 CPU_GATE_KILLED = 'The CPU safety checks reached their per-process CPU-time limit of {limit} s and were stopped.'
+# v10 and v11 add to cpu_check_memory_exceeded what the memory use grows with, nothing about how
+# the checks work.
+MEMORY_EXCEEDED_V10 = ('The CPU safety checks ran out of memory twice while analyzing this kernel; their memory use '
+                   'grows with the launch size and the size of the generated program.')
 UNSUPPORTED = 'The CPU safety checker cannot analyze {operation}{where}{reason}.'
 COMPILE_FAILED = ' Compiling the kernel also failed (see details.compile_error). The kernel was not graded.'
 
@@ -391,6 +416,8 @@ def tool_result(report, candidate_id, best, messages='v9'):
             else:
                 budget = f"{report['budget_seconds']} s" if report.get('budget_seconds') else 'time'
                 shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + NOT_GRADED
+            if messages in ('v10', 'v11') and kind == 'cpu_check_memory_exceeded':
+                shown["message"] = MEMORY_EXCEEDED_V10 + NOT_GRADED
             kill = report.get('cpu_limit_kill') or {}
             if messages == 'v11' and kind == 'cpu_check_execution' and kill.get('limit_seconds'):
                 shown['message'] = CPU_GATE_KILLED.format(limit=kill['limit_seconds']) + NOT_GRADED
@@ -1046,6 +1073,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     # Each process may use `limit` seconds of CPU time (RLIMIT_CPU), counted over all its
                     # threads, so a multithreaded checker meets it before the wall-clock limit.
                     observation = {**observation, "note": CPU_LIMIT_NOTE.format(limit=limit)}
+                elif isinstance(used.get('oom_kills'), int) and used['oom_kills'] > 0 and used.get('memory_limit_bytes'):
+                    # The step's OOM killer ended a process of this command (the worker's cgroup count),
+                    # e.g. a check killed with no output; whatever the exit status, as a pipe hides it.
+                    observation = {**observation, "note": MEMORY_LIMIT_NOTE.format(
+                        limit=memory_size(used['memory_limit_bytes']))}
                 if max_output_lines is not None and isinstance(observation.get('output'), str):
                     observation = {**observation, 'output': limit_lines(observation['output'], max_output_lines)}
                 observation = await probe_if_changed(event, observation)

@@ -567,18 +567,39 @@ def cache_outcome(seed, before, after):
             'cache_hit': bool(seed and seed.get('seeded')) and not built, 'dependency_builds': built}
 
 
-def step_memory_limit():
+def step_memory_cgroups():
+    """[(memory.max, cgroup directory)] of this worker's Slurm step cgroups with a finite limit."""
     relative = Path(Path('/proc/self/cgroup').read_text().strip().split('::', 1)[1]).relative_to('/')
     current = Path('/sys/fs/cgroup') / relative
     limits = []
     while any(part.startswith('step_') for part in current.parts):
         file = current / 'memory.max'
         if file.exists() and file.read_text().strip() != 'max':
-            limits.append(int(file.read_text()))
+            limits.append((int(file.read_text()), current))
         current = current.parent
+    return limits
+
+
+def step_memory_limit():
+    limits = step_memory_cgroups()
     if not limits:
         raise RuntimeError('A finite Slurm STEP memory cgroup is required')
-    return min(limits)
+    return min(limit for limit, _ in limits)
+
+
+def oom_kills():
+    """How many processes the kernel's OOM killer has ended under this worker's binding step memory
+    limit (memory.events oom_kill, which counts the cgroup's whole subtree), or None when it cannot
+    be read. The difference around a request tells a kill at the memory limit from other SIGKILLs."""
+    try:
+        _, cgroup = min(step_memory_cgroups(), key=lambda item: item[0])
+        for line in (cgroup / 'memory.events').read_text().splitlines():
+            name, _, value = line.partition(' ')
+            if name == 'oom_kill':
+                return int(value)
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
 
 
 def execute(argv, *, timeout, limit, input_bytes=None, env=None):
@@ -892,11 +913,17 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
             # under RLIMIT_CPU = --timeout (enroot_entry.py), so a kill at that limit is told apart
             # from other kills by this time (core.cpu_limit_kill).
             before = resource.getrusage(resource.RUSAGE_CHILDREN)
+            killed_before = oom_kills()
             result = execute(base + argv, timeout=args.timeout, limit=limit, env=environment,
                              input_bytes=request.get('source', '').encode())
             after = resource.getrusage(resource.RUSAGE_CHILDREN)
+            killed_after = oom_kills()
             result['worker_cpu_seconds'] = {'user': round(after.ru_utime - before.ru_utime, 3),
                                             'system': round(after.ru_stime - before.ru_stime, 3)}
+            # Processes the step's memory limit killed during the request (core.memory_kill); absent
+            # when the cgroup's events cannot be read.
+            if killed_before is not None and killed_after is not None:
+                result['oom_kills'] = killed_after - killed_before
             if method in ('run', 'cpu_gate'):
                 after = dependency_builds(workspace)
                 result['numsim_cache'] = cache_outcome(seed, builds, after)
