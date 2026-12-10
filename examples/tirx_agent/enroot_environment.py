@@ -177,6 +177,10 @@ class EnrootEnvironment:
             # Processes the per-process CPU-time limit killed (enroot_worker.CpuLimitWatch).
             if isinstance(result.get('cpu_limit_kills'), int):
                 self.last_run['cpu_limit_kills'] = result['cpu_limit_kills']
+            # The per-process CPU-time limit the worker set (enroot_worker.cpu_time_limit); absent,
+            # it is the wall-clock limit.
+            if isinstance(result.get('cpu_time_limit'), int):
+                self.last_run['cpu_time_limit_seconds'] = result['cpu_time_limit']
             # How much a cut output printed (stdout and stderr) and the per-stream capture limit.
             if result.get('truncated') and isinstance(result.get('stdout_bytes'), int):
                 self.last_run.update(output_bytes=result['stdout_bytes'] + result.get('stderr_bytes', 0),

@@ -1143,6 +1143,25 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                 result, _, _, _ = await self.episode(list(actions), environment=Counted(exit_code, kills, oom_kills=oom_kills))
                 self.assertEqual(result.metadata['tirx_events'][0]['observation'].get('note'), note)
 
+    async def test_the_cpu_time_note_names_the_limit_the_worker_set(self):
+        # The worker sets a command's RLIMIT_CPU to its wall-clock limit on every allotted CPU (4 x 220 s).
+        class Scaled(Environment):
+            def __init__(self, exit_code, cpu_seconds):
+                super().__init__()
+                self.result = exit_code, cpu_seconds
+
+            async def run(self, command):
+                await super().run(command)
+                self.last_run = {'cpu_seconds': self.result[1], 'time_limit_seconds': 220, 'cpu_time_limit_seconds': 880}
+                return {'exit_code': self.result[0], 'timed_out': False, 'truncated': False, 'output': ''}
+        actions = ['{"name":"run_command","arguments":{"command":"python harness_check.py probe"}}',
+                   '{"name":"submit","arguments":{}}']
+        # 230 s of CPU in under 220 s of wall time no longer reaches the limit; 880 s does, and is named.
+        result, _, _, _ = await self.episode(list(actions), environment=Scaled(0, 230.))
+        self.assertNotIn('note', result.metadata['tirx_events'][0]['observation'])
+        result, _, _, _ = await self.episode(list(actions), environment=Scaled(137, 880.2))
+        self.assertIn('per-process CPU-time limit of 880 s', result.metadata['tirx_events'][0]['observation']['note'])
+
     async def test_a_timeout_is_never_reported_as_memory_or_cpu_time(self):
         # v12d/v12e: the real exit-137 results were the sandbox's wall-clock limit (worker kill, no OOM count).
         actions = ['{"name":"run_command","arguments":{"command":"sleep 999 | cat"}}', '{"name":"submit","arguments":{}}']

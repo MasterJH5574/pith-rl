@@ -1193,21 +1193,25 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 if used:
                     call_event['command_cpu'] = used
                 limit = used.get('time_limit_seconds')
+                # The per-process CPU-time limit: the wall-clock limit on every allotted CPU when the
+                # worker reports it (enroot_worker.cpu_time_limit), else the wall-clock limit.
+                cpu_limit = used.get('cpu_time_limit_seconds', limit)
                 notes = []
                 if observation.get("timed_out"):
                     # The sandbox killed the command at its time limit; say so in words, since a
                     # bare exit code with partial or empty output reads like a crash. The worker's
                     # kill at that limit is never counted as a CPU-time or memory kill.
                     notes.append(TIMEOUT_NOTE_V11.format(limit=limit) if v11 and limit else TIMEOUT_NOTE)
-                elif limit and (used.get('cpu_limit_kills', 0) > 0 if isinstance(used.get('cpu_limit_kills'), int)
-                                else cpu_limit_kill(observation.get('exit_code'), False, used.get('cpu_seconds'), limit)):
+                elif cpu_limit and (used.get('cpu_limit_kills', 0) > 0 if isinstance(used.get('cpu_limit_kills'), int)
+                                    else cpu_limit_kill(observation.get('exit_code'), False, used.get('cpu_seconds'),
+                                                        cpu_limit)):
                     # Each process may use `limit` seconds of CPU time (RLIMIT_CPU), counted over all its
                     # threads, so a multithreaded checker meets it before the wall-clock limit. Every
                     # episode_messages version says so (v10 left such a kill bare until 2026-12-09).
                     # The worker's count of processes killed at that limit (enroot_worker.CpuLimitWatch)
                     # decides whatever the exit status, which a pipe or a later command hides; a worker
                     # without the count leaves the exit status and the command's CPU time.
-                    notes.append(CPU_LIMIT_NOTE.format(limit=limit))
+                    notes.append(CPU_LIMIT_NOTE.format(limit=cpu_limit))
                 if isinstance(used.get('oom_kills'), int) and used['oom_kills'] > 0 and used.get('memory_limit_bytes'):
                     # The step's OOM killer ended a process of this command (the worker's cgroup count),
                     # e.g. a check killed with no output; whatever the exit status, as a pipe hides it.

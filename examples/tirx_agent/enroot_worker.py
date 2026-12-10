@@ -656,10 +656,12 @@ def cpu_time_limit(method, wall_seconds, cpus):
     wall_seconds, in a sandbox allotted `cpus` hardware threads. The CPU gate's budget is wall-clock
     time: RLIMIT_CPU counts every thread of a process, so a limit equal to the budget stopped a
     multithreaded checker at about budget / cpus of wall time (v12d/v12e: 133 gates killed at about
-    156 s of a 600 s budget). The gate's limit is therefore the budget on every allotted thread, and
-    the wall-clock limit (execute's timeout) is the one that binds. Other requests keep the wall-clock
+    156 s of a 600 s budget). The model's commands (run) are timed the same way and run the same
+    checker (harness_check; v12e: 106 killed at the per-command limit's CPU time, none timed out).
+    Their limit is therefore the wall-clock limit on every allotted thread, and the wall-clock limit
+    (execute's timeout) is the one that binds. Other requests (artifact, snapshot) keep the wall-clock
     limit as their CPU-time limit."""
-    return wall_seconds * cpus if method == 'cpu_gate' else wall_seconds
+    return wall_seconds * cpus if method in ('cpu_gate', 'run') else wall_seconds
 
 
 def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None):
