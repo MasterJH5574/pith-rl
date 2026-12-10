@@ -509,6 +509,16 @@ def native_parameters(body, pattern):
     raise ValueError('Malformed native tool parameters')
 
 
+# Format rejects in words the model can act on (every message version).
+NO_TOOL_CALL = 'No tool call found in this turn; call one of {tools}.'
+UNKNOWN_TOOL = ("There is no tool named {name}; the tools are {tools}. Use run_command to read and write files "
+                "(for example sed -n '1,80p' FILE to read lines 1-80).")
+
+
+def tool_names(edit_tool):
+    return 'run_command / edit_file / evaluate / submit' if edit_tool else 'run_command / evaluate / submit'
+
+
 def parse_action(text, edit_tool=False):
     """(name, arguments) of one model turn. edit_tool also accepts edit_file(path, old_string,
     new_string) (edit_tool.py); without it, that call is rejected as any unknown tool is."""
@@ -574,16 +584,27 @@ def parse_action(text, edit_tool=False):
             elif name == 'edit_file' and edit_tool:
                 text = json.dumps({'name': name, 'arguments': native_parameters(
                     body, r'\s*<parameter=(\w+)>\n?(.*?)\n?</parameter>')})
+            elif name not in ('run_command', 'evaluate', 'submit'):
+                raise ValueError(UNKNOWN_TOOL.format(name=name, tools=tool_names(edit_tool)))
             else:
                 raise ValueError('Unsupported native XML tool call')
     if text.startswith("```json\n") and text.endswith("\n```"):
         text = text[len("```json\n"):-len("\n```")]
     elif text.startswith("```\n") and text.endswith("\n```"):
         text = text[len("```\n"):-len("\n```")]
-    action = json.loads(text)
+    try:
+        action = json.loads(text)
+    except json.JSONDecodeError:
+        if not text or '<tool_call>' not in text and not text.lstrip().startswith(('{', '[')):
+            # Prose or nothing after the thinking: no call at all, not a malformed one.
+            raise ValueError(NO_TOOL_CALL.format(tools=tool_names(edit_tool))) from None
+        raise
     if not isinstance(action, dict) or not isinstance(action.get("arguments"), dict):
         raise ValueError("Expected an object with name and arguments.")
     name, args = action.get("name"), action["arguments"]
+    if isinstance(name, str) and name not in ('run_command', 'evaluate', 'submit', 'finish') and not (
+            edit_tool and name == 'edit_file'):
+        raise ValueError(UNKNOWN_TOOL.format(name=name, tools=tool_names(edit_tool)))
     if name == "run_command" and isinstance(args.get("command"), str) and args["command"].strip():
         return name, args
     if name in ("evaluate", "submit") and not args:
