@@ -7,13 +7,11 @@
   "prompt": "mxfp8-quantize.txt",
   "sandbox": {"image": "gemm", "tirx_task": "mxfp8_quantize", "docs": "MXFP8_QUANTIZE.md",
     "mask": [
-      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/activation/silu_and_mul_nvfp4_experts_quantize.py",
-      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/quantization",
-      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/utils/fp_quant.py",
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/quantization/mxfp4_quantize.py",
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/quantization/mxfp8_quantize.py",
       "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/utils/fp_quant_tirx_lite.py",
-      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/activation/silu_and_mul_nvfp4_experts_quantize.py",
-      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/quantization",
-      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/utils/fp_quant.py",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/quantization/mxfp4_quantize.py",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/quantization/mxfp8_quantize.py",
       "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/utils/fp_quant_tirx_lite.py"
     ]},
   "cpu_gate": {
