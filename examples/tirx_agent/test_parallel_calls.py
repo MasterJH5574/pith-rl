@@ -255,6 +255,25 @@ class ParallelEpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.metadata['tirx_events'][0]['tool_calls'], 2)
         self.assertIn(NOT_RUN_TIME, tokenizer.decode(result.tokens))
 
+    async def test_each_call_keeps_the_kernel_it_saw_and_the_kernel_probe_runs_on_the_one_that_wrote(self):
+        from .core import KERNEL_PROBE_COMMAND
+
+        async def run(env, command):
+            if command == KERNEL_PROBE_COMMAND:
+                return {'exit_code': 0, 'output': json.dumps({'status': 'passed'})}
+            env.commands.append(command)
+            if command == 'write':
+                env.source = '# kernel'
+            return {'exit_code': 0, 'output': 'ok'}
+        first = turn(native('run_command', command='echo a'), native('run_command', command='write'))
+        with mock.patch.object(Environment, 'run', run):
+            result, env, _, _, _ = await self.episode([first, turn(native('submit'))], kernel_probe=True)
+        event = result.metadata['tirx_events'][0]
+        self.assertNotIn('artifact_sha256', event)  # no kernel after the first call
+        self.assertIn('artifact_sha256', event['parallel_calls'][0])
+        self.assertNotIn('kernel_probe', event['observation']['tool_result'])
+        self.assertIn('kernel_probe', event['parallel_calls'][0]['observation']['tool_result'])
+
     async def test_off_by_default_several_calls_are_rejected(self):
         first = turn(native('run_command', command='a'), native('run_command', command='b'))
         result, env, requests, _, _ = await self.episode([first, turn(native('submit'))], parallel=None)
@@ -304,6 +323,32 @@ class AccountingTests(unittest.TestCase):
         self.assertIn('cat /opt/tirx-docs/A.md', history)
         self.assertIn('"status": "passed"', history)
         self.assertEqual(_reads(events)[0], {'/opt/tirx-docs/A.md': 1})
+
+    def test_compaction_helpers_see_the_turns_later_calls(self):
+        from .compaction import _last_check, fallback_note, touched_files
+        edit = {'name': 'edit_file', 'arguments': {'path': '/workspace/kernel.py', 'old_string': 'a', 'new_string': 'b'}}
+        events = [{'action': {'name': 'run_command', 'arguments': {'command': 'cat /workspace/notes.md'}},
+                   'observation': {'episode_progress': {}, 'tool_result': {'exit_code': 0, 'output': 'n'}}},
+                  {'action': edit, 'artifact_sha256': 'k1',
+                   'observation': {'episode_progress': {}, 'tool_result': {'exit_code': 0, 'output': '3\tb'}},
+                   'parallel_calls': [{'action': {'name': 'evaluate', 'arguments': {}},
+                                       'observation': {'tool_result': {'candidate': 1, 'status': 'passed',
+                                                                       'stage': 'numerics'}}}]}]
+        metadata = {'tirx_events': events, 'tirx_candidates': [{'sha256': 'k1'}]}
+        # [edit_file kernel.py, evaluate]: the last check is the evaluate, of the edited kernel.
+        turn, kind, text, sha = _last_check(metadata)
+        self.assertEqual((turn, kind, sha), (2, 'evaluate', 'k1'))
+        self.assertIn('passed', text)
+        note = fallback_note(events, 'test')
+        self.assertIn('- turn 2: edit_file /workspace/kernel.py -> ', note)
+        self.assertIn('; evaluate -> passed numerics', note)
+        # A further call's read counts, unless its turn's observation was cut.
+        events[1]['parallel_calls'].insert(0, {'action': {'name': 'run_command',
+                                                          'arguments': {'command': 'cat /workspace/plan.md'}},
+                                               'observation': {'tool_result': {'exit_code': 0, 'output': 'p'}}})
+        self.assertIn('/workspace/plan.md', touched_files(events))
+        events[1]['observation_truncated'] = True
+        self.assertNotIn('/workspace/plan.md', touched_files(events))
 
     def test_the_config_names_a_small_count_and_restates_the_tool_line(self):
         from .generate import BASE, ONE_CALL, parallel_instructions, parallel_tool_calls

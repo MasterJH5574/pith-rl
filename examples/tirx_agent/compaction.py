@@ -475,7 +475,7 @@ def touched_files(events):
         entry['last'] = index
         files[path] = entry
 
-    for index, event in enumerate(events):
+    for index, event in enumerate(_calls(events)):
         action, body = event.get('action') or {}, _body(event)
         arguments = action.get('arguments') or {}
         if action.get('name') == 'edit_file':
@@ -534,8 +534,16 @@ def _calls(events):
     """Each tool call of these events in order: an event's own, then the further calls of its turn
     (core.run_episode parallel_tool_calls), each an event-like record with its action and result."""
     for event in events:
-        yield event
-        yield from event.get('parallel_calls', [])
+        yield from _turn_calls(event)
+
+
+def _turn_calls(event):
+    """The tool calls of one turn's event, in order. A further call carries its turn's observation
+    flags (observation_truncated, observation_shortened_tokens), which are kept on the turn."""
+    yield event
+    flags = {key: event[key] for key in ('observation_truncated', 'observation_shortened_tokens') if key in event}
+    for call in event.get('parallel_calls', []):
+        yield {**call, **flags}
 
 
 def tool_history(events):
@@ -740,7 +748,8 @@ def fallback_note(events, reason):
     lines = [FALLBACK_HEADER.format(reason=reason)]
     if first:
         lines.append(f'- turns 1-{first}: {first} earlier calls not listed')
-    lines += [f'- turn {n}: {_call(e)}' for n, e in enumerate(events[first:], first + 1)]
+    lines += [f'- turn {n}: ' + '; '.join(_call(call) for call in _turn_calls(e))
+              for n, e in enumerate(events[first:], first + 1)]
     return '\n'.join(lines)
 
 
@@ -749,8 +758,8 @@ def _last_check(metadata, chars=500):
     harness_check command or evaluate result, or None."""
     events = metadata.get('tirx_events', [])
     candidates = metadata.get('tirx_candidates', [])
-    for turn in range(len(events), 0, -1):
-        event = events[turn - 1]
+    for turn, event in ((turn, call) for turn in range(len(events), 0, -1)
+                        for call in reversed(list(_turn_calls(events[turn - 1])))):
         action, body = event.get('action') or {}, _body(event)
         if action.get('name') == 'evaluate' and body:
             number = body.get('candidate')

@@ -899,8 +899,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         return digest
 
     # The kernel's bytes after the last tool call (also of an earlier segment), to tell a change.
-    kernel_digest = next((e['artifact_sha256'] for e in reversed(sample.metadata['tirx_events'])
-                          if 'artifact_sha256' in e), None)
+    kernel_digest = next((call['artifact_sha256'] for e in reversed(sample.metadata['tirx_events'])
+                          for call in reversed([e, *e.get('parallel_calls', [])]) if 'artifact_sha256' in call), None)
     seeded_digest = hashlib.sha256(seeded_kernel.encode()).hexdigest() if seeded_kernel is not None else None
     if kernel_digest is None:
         kernel_digest = seeded_digest
@@ -1220,11 +1220,6 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 event['tool_calls'] = len(calls)
                 for call_event, result in zip(event.get('parallel_calls', []), results[1:]):
                     call_event['observation'] = result
-                # The workspace kernel after the turn's last call that looked (kernel_digest on resume).
-                digest = next((e['artifact_sha256'] for e in reversed([event, *event.get('parallel_calls', [])])
-                               if 'artifact_sha256' in e), None)
-                if digest is not None:
-                    event['artifact_sha256'] = digest
             if ending is not None:
                 if ending[0] == 'first_correct':
                     event.setdefault('observation', results[0])
