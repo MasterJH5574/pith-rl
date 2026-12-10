@@ -1,0 +1,42 @@
+Keep SGLang's custom (weight-update) process groups off the default group's communicator on
+torch 2.15 (SGLang v0.5.20; not upstream).
+
+  srt/utils/common.py: init_custom_process_group passes ProcessGroupNCCL.Options(lazy_init=True)
+  for NCCL when the caller passes no options and the option exists, and binds the group to the
+  calling process's current device (unless given one), so it connects at creation.
+
+torch 2.15 creates a new NCCL group by splitting the default group's communicator once the default
+group is bound to a device, which its first collective does. The split is collective over the
+engine's own TP group and yields a communicator of those ranks only, so the trainer's broadcast
+reaches nobody (a 2-GPU repro: the engine receives zeros, or the trainer hangs in its own split).
+lazy_init restores the store-based init of earlier torch releases. Without a device a lazy group
+binds to a device guessed from its rank ("Expected tensor on cuda:7 but found tensor on cuda:6" for
+TP rank 6 at group rank 7), hence the binding. slime's own
+slime.utils.distributed_utils.init_process_group does the same on the trainer side.
+
+diff --git a/python/sglang/srt/utils/common.py b/python/sglang/srt/utils/common.py
+index 62ad515..b36df78 100644
+--- a/python/sglang/srt/utils/common.py
++++ b/python/sglang/srt/utils/common.py
+@@ -2801,6 +2801,21 @@ def init_custom_process_group(
+     pg_options_param_name = (
+         "backend_options" if torch_release >= (2, 6) else "pg_options"
+     )
++    # torch 2.15 splits every new NCCL group off the default group once that is bound to a
++    # device (its first collective binds it). A split is collective over the default group and
++    # yields a communicator of its ranks only, so a group with a trainer's ranks would connect
++    # nobody outside it. lazy_init keeps the store-based communicator init of earlier releases;
++    # the group is bound to this process's device, so it connects now, with the trainer, rather
++    # than on a device guessed from the rank.
++    if pg_options is None and backend == Backend.NCCL:
++        from torch.distributed import ProcessGroupNCCL
++
++        nccl_options = ProcessGroupNCCL.Options()
++        if hasattr(nccl_options, "lazy_init"):
++            nccl_options.lazy_init = True
++            pg_options = nccl_options
++            if device_id is None:
++                device_id = torch.device("cuda", torch.cuda.current_device())
+     pg, _ = _new_process_group_helper(
+         world_size,
+         rank,

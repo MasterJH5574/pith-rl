@@ -52,6 +52,27 @@ def set_gloo_group(group):
 
 # Copy from pytorch to allow creating multiple main groups.
 # https://github.com/pytorch/pytorch/blob/main/torch/distributed/distributed_c10d.py
+def lazy_nccl_options(backend: str | Backend) -> Any | None:
+    """
+    NCCL options that keep a group spanning processes outside this one's default group (another
+    job's ranks, rendezvoused through init_method) from being split off the default group.
+
+    torch 2.15 creates every new NCCL group by splitting the default group's communicator once that
+    group is bound to a device, which happens on its first collective. A split is collective over
+    the default group and yields a communicator of its ranks only, so a weight-sync group with
+    engine ranks would hang, or on a one-rank default group silently connect nobody. lazy_init
+    opts out, the group then initializes its own communicator from the store, as every group did
+    before. None where the option does not exist.
+    """
+    if str(backend).lower() != "nccl" or not hasattr(dist, "ProcessGroupNCCL"):
+        return None
+    options = dist.ProcessGroupNCCL.Options()
+    if not hasattr(options, "lazy_init"):
+        return None
+    options.lazy_init = True
+    return options
+
+
 def init_process_group(
     backend: str | Backend = None,
     init_method: str | None = None,
@@ -92,6 +113,13 @@ def init_process_group(
     # https://github.com/pytorch/pytorch/commit/a0c7029a75628cd5fa8df83c0de0ea98ee7fd844
     # We need to determine the appropriate parameter name based on PyTorch version
     pg_options_param_name = "backend_options" if V(torch.__version__) >= V("2.6") else "pg_options"
+    device_id = None
+    if pg_options is None:
+        pg_options = lazy_nccl_options(backend)
+        if pg_options is not None:
+            # Bound to this process's device, so the communicator connects now (with the other
+            # ranks, which do the same) rather than on a device guessed from the rank.
+            device_id = torch.device("cuda", torch.cuda.current_device())
     pg, _ = _new_process_group_helper(
         world_size,
         rank,
@@ -101,6 +129,7 @@ def init_process_group(
         group_name=group_name,
         **{pg_options_param_name: pg_options},
         timeout=timeout,
+        **({"device_id": device_id} if device_id is not None else {}),
     )
 
     _world.pg_group_ranks[pg] = {i: i for i in range(world_size)}

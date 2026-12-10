@@ -348,6 +348,19 @@ def test_send_bucket_announces_then_broadcasts_from_rank0():
     assert results["receiver"][0] == [t.float().tolist() for _, t in named]
 
 
+def test_external_nccl_groups_are_lazy_where_torch_splits_them():
+    # torch 2.15 would split a weight-sync group off the default group's communicator; the
+    # helper opts out with lazy_init wherever the option exists, and only for NCCL.
+    from slime.utils.distributed_utils import lazy_nccl_options
+
+    assert lazy_nccl_options("gloo") is None
+    options = lazy_nccl_options("nccl")
+    if hasattr(dist, "ProcessGroupNCCL") and hasattr(dist.ProcessGroupNCCL.Options(), "lazy_init"):
+        assert options is not None and options.lazy_init
+    else:
+        assert options is None
+
+
 class ResumeGuardsTest(unittest.TestCase):
     def test_publication_seed_through_startup(self):
         # Execute the production methods without importing Ray/PithTrain/CUDA.
