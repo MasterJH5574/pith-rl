@@ -623,6 +623,7 @@ def parse_action(text, edit_tool=False):
 NOT_RUN_LIMIT = 'Not run: a turn runs at most {limit} tool calls.'
 NOT_RUN_AFTER = 'Not run: calls after {name} in the same turn do not run.'
 NOT_RUN_INVALID = 'Not run: an earlier call in this turn was invalid.'
+NOT_RUN_TIME = "Not run: the episode's time limit was reached."
 TOOL_CALL_BLOCK = re.compile(r'<tool_call>.*?</tool_call>', re.DOTALL)
 
 
@@ -813,6 +814,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         sample.metadata.pop("tirx_report", None)
         sample.metadata.pop("tirx_termination", None)
         sample.metadata.pop("tirx_best", None)
+        sample.metadata.pop("tirx_first_correct_results", None)
         sample.metadata.pop("tirx_terminal_evaluation", None)
         sample.metadata["tirx_candidates"] = []
         sample.metadata["tirx_drafts"] = {}
@@ -831,7 +833,12 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             raise ValueError('Continuation must preserve the original prompt and token prefix')
         best = deepcopy(sample.metadata['tirx_best'])
         previous_elapsed = sample.metadata['tirx_token_costs']['elapsed_seconds']
-        suffix = (format_observation(continuation_observation) if format_observation else
+        several = isinstance(continuation_observation, list)
+        if several and format_observation and not format_observations:
+            raise ValueError('A continuation of several tool results needs format_observations')
+        # A first-correct turn of several calls continues with one response for each of its calls.
+        suffix = (format_observations(continuation_observation) if several and format_observations else
+                  format_observation(continuation_observation) if format_observation and not several else
                   '\n[tool observation]\n' + json.dumps(continuation_observation) + '\n[next assistant JSON action]\n')
         observation_ids = tokenizer.encode(suffix, add_special_tokens=False)
         if len(observation_ids) > max_observation_tokens or len(sample.tokens) + len(observation_ids) >= max_context:
@@ -982,12 +989,17 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             starts.append(context_prefix + e['response_end'] - (generated-previous)
                           - e.get('thinking_closed_by_controller', 0))
             previous = generated
-        if not starts or events[-1].get('action',{}).get('name') not in ('evaluate','submit'):
+        # The boundary is the last call of the turn: with several calls, the evaluate that passed.
+        calls = [e.get('action', {}).get('name') for e in (events[-1:] + events[-1].get('parallel_calls', [])
+                                                            if events else [])]
+        if not starts or not calls or calls[-1] not in ('evaluate','submit'):
             raise ValueError('Expected a complete acquisition/evaluation boundary')
         compaction.tail = [sample.tokens[a:b] for a, b in zip(starts, starts[1:])]
         compaction.tail_generated = [None] * len(compaction.tail)
         compaction.exchanges=len(starts)-1
-        compaction.verified = verified_incumbent(continuation_observation.get('tool_result') or {})
+        shown = (continuation_observation[calls.index('evaluate') if 'evaluate' in calls else 0]
+                 if isinstance(continuation_observation, list) else continuation_observation)
+        compaction.verified = verified_incumbent(shown.get('tool_result') or {})
         await compaction.after_exchange(sample, starts[-1], infer, tokenizer,
             [{'role':'system','content':instructions},{'role':'user','content':prompt}],
             template_args,max_context,max_generated_tokens,force=True,
@@ -1190,6 +1202,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     results.append(call_error(call))
                     stop = NOT_RUN_INVALID
                     continue
+                if index and expired():
+                    # The deadline is checked before each further call, not only at the turn's start.
+                    stop = NOT_RUN_TIME
+                    results.append({'error': stop})
+                    continue
                 call_event = event if index == 0 else {}
                 if index:
                     event.setdefault('parallel_calls', []).append(call_event)
@@ -1197,8 +1214,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 results.append(result)
                 if ending is not None or call[0] in ('evaluate', 'submit'):
                     stop = NOT_RUN_AFTER.format(name=call[0])
-                    if ending is not None:
-                        break
+                    if ending is not None and ending[0] != 'first_correct':
+                        break  # the episode ends here; no observation follows
             if len(calls) > 1:
                 event['tool_calls'] = len(calls)
                 for call_event, result in zip(event.get('parallel_calls', []), results[1:]):
@@ -1211,6 +1228,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             if ending is not None:
                 if ending[0] == 'first_correct':
                     event.setdefault('observation', results[0])
+                    if len(calls) > 1:
+                        # The continuation answers every call of this turn (generate.py).
+                        sample.metadata['tirx_first_correct_results'] = deepcopy(results)
                 return await finalize(*ending)
             observation = results[0] if len(calls) == 1 else results
 

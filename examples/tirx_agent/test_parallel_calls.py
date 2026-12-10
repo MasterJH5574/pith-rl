@@ -9,8 +9,9 @@ import types
 import unittest
 from unittest import mock
 
-from .core import NOT_RUN_AFTER, NOT_RUN_INVALID, NOT_RUN_LIMIT, parse_action, parse_actions, run_episode
-from .test_core import Environment, Sample, Tokenizer
+from .core import NOT_RUN_AFTER, NOT_RUN_INVALID, NOT_RUN_LIMIT, NOT_RUN_TIME, parse_action, parse_actions, run_episode
+from . import test_core as core_tests
+from .test_core import Environment, Sample, Tokenizer, qwen_observation
 
 # The chat template of Qwen3.8-27B (its tokenizer's chat_template.jinja), to check the frames
 # against what the template itself renders.
@@ -186,6 +187,36 @@ class ParallelEpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(NOT_RUN_INVALID, appended)
         self.assertEqual(result.metadata['tirx_events'][0]['tool_calls'], 3)
 
+    async def test_the_deadline_is_checked_before_each_call(self):
+        import asyncio
+        import time
+
+        class Slow(Environment):
+            async def run(self, command):
+                await asyncio.sleep(.2)
+                return await super().run(command)
+        first = turn(native('run_command', command='slow'), native('run_command', command='late'))
+        sample, tokenizer, requests = Sample(), Tokenizer(), []
+        turns = [first]
+
+        async def infer(ids, remaining):
+            requests.append(list(ids))
+            tokens = tokenizer.encode(turns.pop(0))
+            return {'meta_info': {'output_token_logprobs': [[-0.25, t, None] for t in tokens],
+                                  'finish_reason': {'type': 'stop'}}}
+
+        async def evaluate(source, metadata):
+            return {'correct': True, 'baseline_ms': 2., 'latency_ms': 1.}
+        env = Slow()
+        result = await run_episode(None, sample, tokenizer, infer, env, evaluate, max_context=100000, max_turns=4,
+                                   tools=[{}], format_observation=self.frame, include_progress=True,
+                                   parallel_tool_calls=4, format_observations=self.frames,
+                                   deadline=time.monotonic() + .1)
+        self.assertEqual(env.commands, ['slow'])
+        self.assertEqual(result.metadata['tirx_termination'], 'wall_clock')
+        self.assertEqual(result.metadata['tirx_events'][0]['tool_calls'], 2)
+        self.assertIn(NOT_RUN_TIME, tokenizer.decode(result.tokens))
+
     async def test_off_by_default_several_calls_are_rejected(self):
         first = turn(native('run_command', command='a'), native('run_command', command='b'))
         result, env, requests, _, _ = await self.episode([first, turn(native('submit'))], parallel=None)
@@ -250,6 +281,76 @@ class AccountingTests(unittest.TestCase):
         self.assertIn('Tools (up to 4 calls per turn, run in order; calls after evaluate or submit do not run;', stated)
         with self.assertRaises(ValueError):
             parallel_instructions('no tool line', 4)
+
+
+def qwen_observations(observations):
+    """test_core.qwen_observation for several results: one user turn of tool responses."""
+    return ('\n<|im_start|>user\n' + '\n'.join('<tool_response>' + json.dumps(item) + '</tool_response>'
+                                              for item in observations)
+            + '<|im_end|>\n<|im_start|>assistant\n')
+
+
+def calls(*blocks):
+    return ''.join(blocks) + '<|im_end|>'
+
+
+def json_call(name, **arguments):
+    return '<tool_call>' + json.dumps({'name': name, 'arguments': arguments}) + '</tool_call>'
+
+
+class FirstCorrectTests(unittest.IsolatedAsyncioTestCase):
+    """A first passing evaluate that is not the turn's first call (stop_on_correct): the continuation
+    answers every call of the turn, and a compaction at the boundary finds the evaluate."""
+    # CompactionTests' helpers (not its tests, which run in test_core).
+    SUMMARY = core_tests.CompactionTests.SUMMARY
+    setUp = core_tests.CompactionTests.setUp
+    infer_from = core_tests.CompactionTests.infer_from
+    run_phase = core_tests.CompactionTests.run_phase
+    assert_exact = core_tests.CompactionTests.assert_exact
+    command = core_tests.CompactionTests.command
+
+    async def acquisition(self, checkpoint):
+        sample = Sample()
+        turn = calls(json_call('run_command', command='write'), json_call('evaluate'),
+                     json_call('run_command', command='never'))
+        await self.run_phase(sample, [turn], [], checkpoint, max_turns=10, stop_on_correct=True,
+                             parallel_tool_calls=4, format_observations=qwen_observations)
+        return sample
+
+    def continuation(self, sample):
+        from .generate import continuation_frame, continuation_observation
+        results = sample.metadata['tirx_first_correct_results']
+        frame = continuation_frame({'format_observation': qwen_observation, 'format_observations': qwen_observations})
+        observation = continuation_observation(results, 1, 1000, lambda o: len(frame(o)))
+        return observation, frame(observation)
+
+    async def test_without_compaction_every_call_gets_its_response(self):
+        sample = await self.acquisition(None)
+        self.assertEqual(sample.metadata['tirx_termination'], 'first_correct')
+        results = sample.metadata['tirx_first_correct_results']
+        self.assertEqual([r.get('status') or r.get('error') for r in results[1:]],
+                         ['passed', NOT_RUN_AFTER.format(name='evaluate')])
+        observation, text = self.continuation(sample)
+        before = len(sample.tokens)
+        result = await self.run_phase(sample, [calls(json_call('submit'))], [], None, max_turns=1,
+                                      continuation_observation=observation, parallel_tool_calls=4,
+                                      format_observations=qwen_observations)
+        # Right after the sampled turn: one user turn of three responses, exactly the frame.
+        self.assertEqual(self.tokenizer.decode(result.tokens[before:before + len(text)]), text)
+        self.assertEqual(text.count('<tool_response>'), 3)
+        self.assert_exact(result)
+
+    async def test_with_compaction_the_boundary_is_the_turns_evaluate(self):
+        checkpoint = core_tests.Checkpoint(.5, tail_tokens=0)
+        sample = await self.acquisition(checkpoint)
+        self.assertEqual(checkpoint.attempts, 0)
+        observation, _ = self.continuation(sample)
+        result = await self.run_phase(sample, [self.command(9)], [('Optimization checkpoint.', 'stop')], checkpoint,
+                                      max_turns=1, continuation_observation=observation, parallel_tool_calls=4,
+                                      format_observations=qwen_observations)
+        self.assertEqual(checkpoint.attempts, 1)  # it compacted at the boundary instead of raising
+        self.assertEqual(checkpoint.verified['candidate'], 1)
+        self.assert_exact(result)
 
 
 if __name__ == '__main__':
