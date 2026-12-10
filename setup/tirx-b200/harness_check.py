@@ -58,6 +58,36 @@ INCOMPLETE = ('Incomplete CPU analysis is not evidence of a defect in the kernel
               'after both CPU checks are clean.')
 
 
+# What to do next for each result of the model's own check (main); generic, nothing task-specific.
+# The CPU gate's results carry none, and verdicts and exit codes do not depend on it.
+NEXT_STEPS = {
+    'source_contract': 'The error names the source rule that failed and, where it can be located, its line; '
+                       'this has not reached GPU evaluation.',
+    'trace_error': 'Fix the reported Python/DSL API or launch-shape error, then rerun probe.',
+    'compile_error': 'Inspect the compiler error and original source; successful tracing alone is insufficient.',
+    'checker_unsupported': 'CPU analysis is incomplete, not proof of a bad numerical result. Inspect the '
+                           'unsupported operation; use a supported equivalent or report the coverage gap. Do not '
+                           'bypass checking.',
+    'checker_findings': 'Inspect the finding and source sites; repair the reported synchronization or memory '
+                        'hazard and rerun this checker.',
+    'checker_execution': 'Analysis did not establish a clean result. Inspect the engine error and failing '
+                         'operation; do not treat this as numerical correctness.',
+    'numerical_mismatch': 'The NumSim outputs differ from the expected outputs of the reported case. This is one '
+                          'CPU case, not the full GPU correctness suite.',
+}
+PASSED_STEP = 'This CPU result is not full GPU correctness; use evaluate on the actual task candidate.'
+
+
+def with_next_steps(result):
+    """The result with next_step on it and on each probe step (from its failure_kind)."""
+    report = result.get('report')
+    if isinstance(report, dict) and isinstance(report.get('steps'), dict):
+        report['steps'] = {name: with_next_steps(step) for name, step in report['steps'].items()}
+    if 'failure_kind' in result:
+        result['next_step'] = NEXT_STEPS.get(result['failure_kind'], PASSED_STEP)
+    return result
+
+
 def with_facts(result):
     """The result with INCOMPLETE appended to the error (or the report summary) of every failed or
     unsupported step whose analysis did not finish."""
@@ -722,7 +752,7 @@ def bound_result(result, budget):
 
     for keep, findings in ((512, FALLBACK_FINDINGS), (128, FALLBACK_FINDINGS), (64, 0)):
         small = {k: bounded[k] for k in PROTECTED if k in bounded and not isinstance(bounded[k], (dict, list))}
-        for key in ('error',):
+        for key in ('next_step', 'error'):
             if isinstance(bounded.get(key), str):
                 small[key] = _string(bounded[key], keep * 2)
         small['report'] = fallback(bounded.get('report'), keep, findings) if 'report' in bounded else None
@@ -748,7 +778,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     result = check(options.path, options.mode)
     report = result.get('report', {})
     failed = 'error' in result or (report.get('verdict', 'clean') != 'clean') or report.get('ok') is False
-    result = with_facts(result)
+    result = with_next_steps(with_facts(result))
     # Saved reports keep up to 50 findings and bounded strings; the printed result fits the tool output.
     result = bound_result(result, SAVED_BUDGET)
     artifact = str(workspace / (options.mode + '-report.json'))

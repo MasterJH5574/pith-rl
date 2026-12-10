@@ -400,7 +400,41 @@ def unsupported_operation(check):
     return {k: v for k, v in shown.items() if v}
 
 
-def tool_result(report, candidate_id, best, messages='v9'):
+# "evaluate_next_step" (generate.py; off by default): each evaluate result also says what to do next,
+# by status and stage. Generic process guidance, nothing task-specific; the verdict is unchanged.
+NEXT_STEP_PASSED = ('The kernel passed every GPU test case. Faster is better: change the kernel and evaluate each '
+                    'new version; the fastest passing candidate is scored.')
+NEXT_STEP_NOT_GRADED = ('No verdict was reached and nothing was found wrong with the kernel. Evaluate again, or '
+                        'change the kernel if this repeats.')
+NEXT_STEPS = {
+    'source_rules': 'Fix the reported source rule at its line, check with python /opt/harness_check.py probe '
+                    '/workspace/kernel.py, then evaluate again.',
+    'trace': 'Fix the reported Python/DSL API or launch-shape error, check with python /opt/harness_check.py '
+             'probe /workspace/kernel.py, then evaluate again.',
+    'compile': 'Inspect the compiler error and the source lines it names; successful tracing alone is '
+               'insufficient. Check with python /opt/harness_check.py dump /workspace/kernel.py.',
+    'sync_check': 'Inspect the finding and its source sites; repair the reported synchronization hazard and rerun '
+                  'python /opt/harness_check.py synccheck /workspace/kernel.py before evaluating again.',
+    'race_check': 'Inspect the finding and its source sites; repair the reported memory hazard and rerun '
+                  'python /opt/harness_check.py racecheck /workspace/kernel.py before evaluating again.',
+    'numerics': 'Compare the failing case with the kernel\'s indexing and arithmetic; python /opt/harness_check.py '
+                'numsim /workspace/kernel.py runs one case on the CPU.',
+    'gpu_run': 'Inspect pointer bounds and alignment of emitted memory instructions, including vectorized accesses '
+               'and shared-memory row strides, and any host code (outside the device entry) that touches device '
+               'memory. CPU logical-access checks do not establish hardware vector alignment.',
+}
+
+
+def next_step(shown):
+    """The next_step of a tool_result (evaluate_next_step)."""
+    if shown.get('status') == 'passed':
+        return NEXT_STEP_PASSED
+    if shown.get('status') == 'not_graded':
+        return NEXT_STEP_NOT_GRADED
+    return NEXT_STEPS.get(shown.get('stage'), 'Fix the reported problem, then evaluate again.')
+
+
+def tool_result(report, candidate_id, best, messages='v9', next_steps=False):
     """What the model sees for one evaluation: the candidate's id, its status (passed, failed or
     not_graded), for a failure its stage, message and details, for a pass its latency, and the
     fastest passing candidate so far (best: that candidate's record, or None). messages selects
@@ -479,6 +513,8 @@ def tool_result(report, candidate_id, best, messages='v9'):
     if best:
         timing = _timing(best['report'])
         shown['best'] = {'candidate': best['id'], **{k: timing[k] for k in ('latency_ms', 'speedup') if k in timing}}
+    if next_steps:
+        shown['next_step'] = next_step(shown)
     return shown
 
 
@@ -730,7 +766,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       evaluate_messages='v9', episode_messages='v10', kernel_probe=False,
                       cut_turn_note=False, warning_forecast=False, thinking_budget=None,
                       think_close=THINK_CLOSE, seeded_kernel=None, cut_turn_close='bare',
-                      parallel_tool_calls=None, format_observations=None):
+                      parallel_tool_calls=None, format_observations=None, evaluate_next_step=False):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -926,7 +962,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         # must use the same task and benchmark settings.
         if report["correct"] and report.get("eligible", True) and (best is None or float(report["latency_ms"]) < float(best["report"]["latency_ms"])):
             best = {**deepcopy(record), "source": source}
-        return tool_result(report, record["id"], best, messages=evaluate_messages)
+        return tool_result(report, record["id"], best, messages=evaluate_messages, next_steps=evaluate_next_step)
 
     async def record_draft(event):
         """Keep the workspace kernel after a tool that may have changed it; its digest, or None."""
