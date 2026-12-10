@@ -602,7 +602,71 @@ def oom_kills():
     return None
 
 
-def execute(argv, *, timeout, limit, input_bytes=None, env=None):
+# How often execute samples the CPU time of a request's processes, and the share of the per-process
+# CPU-time limit (RLIMIT_CPU, enroot_entry.py) a process that then vanished must have reached to count
+# as killed at it (core.CPU_LIMIT_FRACTION). Between samples a process gains at most the interval
+# times its threads (the sandbox's CPUs, at most 8): 4 s, under 5% of any command limit (>= 180 s).
+CPU_SAMPLE_SECONDS = .5
+CPU_LIMIT_FRACTION = .95
+
+
+def process_table():
+    """{pid: (parent pid, CPU seconds of all its threads)} of the processes this worker can see."""
+    ticks = os.sysconf('SC_CLK_TCK')
+    table = {}
+    for entry in os.scandir('/proc'):
+        if not entry.name.isdigit():
+            continue
+        try:
+            with open(f'/proc/{entry.name}/stat', 'rb') as handle:
+                fields = handle.read().rsplit(b')', 1)[1].split()
+        except (OSError, IndexError):
+            continue  # exited while being read
+        # After the command name: state, ppid, ... utime and stime are fields 14 and 15 of stat(5).
+        table[int(entry.name)] = (int(fields[1]), (int(fields[11]) + int(fields[12])) / ticks)
+    return table
+
+
+class CpuLimitWatch:
+    """Counts the descendants of one process that vanished after using nearly the per-process
+    CPU-time limit: the kernel killed them at RLIMIT_CPU. It is the sandbox's own evidence of such a
+    kill, which a pipe or a later command hides from the exit status. A process that ends by itself
+    within the last 5% of the limit counts too; the limit is the command's wall-clock limit, so such
+    a process is rare."""
+
+    def __init__(self, root, limit):
+        self.root, self.threshold = root, CPU_LIMIT_FRACTION * limit
+        self.seen, self.kills, self.next = {}, 0, 0.
+
+    def sample(self, final=False):
+        if not final and time.monotonic() < self.next:
+            return
+        self.next = time.monotonic() + CPU_SAMPLE_SECONDS
+        table = process_table() if not final else {}
+        live, frontier = {}, {self.root}
+        while frontier:  # the root's descendants, breadth first
+            frontier = {pid for pid, (parent, _) in table.items() if parent in frontier and pid not in live}
+            live.update((pid, table[pid][1]) for pid in frontier)
+        self.kills += sum(1 for pid, cpu in self.seen.items() if pid not in live and cpu >= self.threshold)
+        self.seen = live
+
+
+def cpu_time_limit(method, wall_seconds, cpus):
+    """The per-process CPU-time limit (RLIMIT_CPU, seconds) of a request whose wall-clock limit is
+    wall_seconds, in a sandbox allotted `cpus` hardware threads. The CPU gate's budget is wall-clock
+    time: RLIMIT_CPU counts every thread of a process, so a limit equal to the budget stopped a
+    multithreaded checker at about budget / cpus of wall time (v12d/v12e: 133 gates killed at about
+    156 s of a 600 s budget). The model's commands (run) are timed the same way and run the same
+    checker (harness_check; v12e: 106 killed at the per-command limit's CPU time, none timed out).
+    Their limit is therefore the wall-clock limit on every allotted thread, and the wall-clock limit
+    (execute's timeout) is the one that binds. Other requests (artifact, snapshot) keep the wall-clock
+    limit as their CPU-time limit."""
+    return wall_seconds * cpus if method in ('cpu_gate', 'run') else wall_seconds
+
+
+def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None):
+    """Run argv with a wall-clock timeout and capped output. cpu_limit: the per-process CPU-time
+    limit of argv's processes; the result then counts the processes killed at it (CpuLimitWatch)."""
     # A regular temporary input file avoids deadlocks when source is larger
     # than a pipe buffer. It is never mounted into the candidate filesystem.
     import tempfile
@@ -616,6 +680,7 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None):
         totals = {'stdout': 0, 'stderr': 0}
         deadline = time.monotonic() + timeout
         timed_out = False
+        watch = CpuLimitWatch(proc.pid, cpu_limit) if cpu_limit else None
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(proc.stdout, selectors.EVENT_READ, 'stdout')
@@ -625,6 +690,8 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None):
                         timed_out = True
                         proc.kill()
                         break
+                    if watch:
+                        watch.sample()
                     for key, _ in selector.select(.1):
                         chunk = os.read(key.fileobj.fileno(), 8192)
                         if not chunk:
@@ -644,7 +711,14 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None):
             proc.wait()
             proc.stdout.close()
             proc.stderr.close()
+        cpu_limit_kills = None
+        if watch:
+            # Processes still running at the wall-clock limit were killed by it, not by RLIMIT_CPU.
+            if not timed_out:
+                watch.sample(final=True)
+            cpu_limit_kills = watch.kills
         return {'exit_code': proc.returncode, 'timed_out': timed_out,
+                **({} if cpu_limit_kills is None else {'cpu_limit_kills': cpu_limit_kills}),
                 'truncated': totals['stdout'] > limit or totals['stderr'] > 16000,
                 'stdout_bytes': totals['stdout'], 'stderr_bytes': totals['stderr'],
                 'stdout_limit': limit, 'stderr_limit': 16000,
@@ -820,6 +894,8 @@ def main():
     subprocess.run(['mount', '-t', 'tmpfs', '-o', 'size=16m,mode=0755,nosuid,nodev,noexec', 'tmpfs', str(specs)],
                    check=True)
     os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:args.cpus])
+    # The hardware threads the sandbox's processes may run on: its Slurm step's allotment, cut to --cpus.
+    allotted_cpus = len(os.sched_getaffinity(0))
     # Trusted setup in the empty tmpfs, before any candidate request.
     if args.cold_numsim:
         seed = {'seeded': False, 'reason': 'disabled (--cold-numsim)', 'seconds': 0}
@@ -862,7 +938,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
         '--net', '--ipc', '--uts', args.enroot, 'start', '--root', '--rc', str(rc), rootfs.name,
         '/usr/bin/env', '-i', *sandbox_environment(args.task, args.cpus),
         '/usr/bin/python3', '/opt/tirx-exec.py', str(max(args.memory, SANDBOX_ADDRESS_SPACE)),
-        str(args.workspace_size), str(args.timeout)]
+        str(args.workspace_size), str(args.timeout)]  # last: RLIMIT_CPU, which a request may replace
     position = base.index(rootfs.name)
     # The image's /opt through a mount of its own: enroot mounts the view over <rootfs>/opt before the
     # image entries, and a source path under <rootfs>/opt would then resolve to the view's placeholder.
@@ -910,12 +986,14 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
             else:
                 raise ValueError('Unknown RPC method')
             # The CPU time of the request's processes, as judge_prepare reports it: each process runs
-            # under RLIMIT_CPU = --timeout (enroot_entry.py), so a kill at that limit is told apart
-            # from other kills by this time (core.cpu_limit_kill).
+            # under RLIMIT_CPU (enroot_entry.py), so a kill at that limit is told apart from other kills
+            # by this time (core.cpu_limit_kill). --timeout is the wall-clock limit of every request.
+            cpu_seconds = cpu_time_limit(method, args.timeout, allotted_cpus)
             before = resource.getrusage(resource.RUSAGE_CHILDREN)
             killed_before = oom_kills()
-            result = execute(base + argv, timeout=args.timeout, limit=limit, env=environment,
-                             input_bytes=request.get('source', '').encode())
+            result = execute(base[:-1] + [str(cpu_seconds)] + argv, timeout=args.timeout, limit=limit,
+                             env=environment, input_bytes=request.get('source', '').encode(), cpu_limit=cpu_seconds)
+            result['cpu_time_limit'] = cpu_seconds
             after = resource.getrusage(resource.RUSAGE_CHILDREN)
             killed_after = oom_kills()
             result['worker_cpu_seconds'] = {'user': round(after.ru_utime - before.ru_utime, 3),

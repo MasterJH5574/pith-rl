@@ -353,8 +353,9 @@ def verified_incumbent(result):
 # The model-facing wording of evaluate results: "evaluate_messages" in TIRX_RL_CONFIG (generate.py).
 # v9 (the default) is the wording above. v10 also names the operation a CPU checker could not analyze
 # and its kernel line (unsupported_operation), which the checker's findings record.
-# v11 is v10 and also names the CPU-time limit and its value when it stopped the CPU gate
-# (report['cpu_limit_kill'], checked_evaluator); the failure_kind and grade are unchanged.
+# v11 is v10 and also named the CPU-time limit and its value when it stopped the CPU gate
+# (report['cpu_limit_kill'], checked_evaluator); every version does since 2026-12-10, so v11 is now
+# v10. The failure_kind and grade are unchanged.
 EVALUATE_MESSAGES = ('v9', 'v10', 'v11')
 CPU_GATE_KILLED = 'The CPU safety checks reached their per-process CPU-time limit of {limit} s and were stopped.'
 # v10 and v11 add to cpu_check_memory_exceeded what the memory use grows with, nothing about how
@@ -462,8 +463,11 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False):
                 shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + NOT_GRADED
             if messages in ('v10', 'v11') and kind == 'cpu_check_memory_exceeded':
                 shown["message"] = MEMORY_EXCEEDED_V10 + NOT_GRADED
+            # A CPU gate the per-process CPU-time limit killed (checked_evaluator's cpu_limit_kill) is
+            # named under every message version, as a command's kill is (CPU_LIMIT_NOTE): v9 and v10
+            # said only that the checker stopped before finishing until 2026-12-10.
             kill = report.get('cpu_limit_kill') or {}
-            if messages == 'v11' and kind == 'cpu_check_execution' and kill.get('limit_seconds'):
+            if kind == 'cpu_check_execution' and kill.get('limit_seconds'):
                 shown['message'] = CPU_GATE_KILLED.format(limit=kill['limit_seconds']) + NOT_GRADED
             unsupported = (unsupported_operation(check) if messages in ('v10', 'v11') and kind == 'checker_unsupported'
                            else None)
@@ -547,6 +551,16 @@ def native_parameters(body, pattern):
 
 # Format rejects in words the model can act on (every message version).
 NO_TOOL_CALL = 'No tool call found in this turn; call one of {tools}.'
+INCOMPLETE_CALL = ('The tool call is incomplete: the turn ended before its closing </tool_call> tag, so the call '
+                   'was cut off and nothing ran.')
+
+
+def unclosed_call(text):
+    """Whether the turn's text (after its thinking) ends inside a <tool_call> it never closed: the
+    generation stopped mid-call, not a turn with several calls."""
+    if '</think>' in text:
+        text = text.rsplit('</think>', 1)[1]
+    return text.rfind('<tool_call>') > text.rfind('</tool_call>')
 UNKNOWN_TOOL = ("There is no tool named {name}; the tools are {tools}. Use run_command to read and write files "
                 "(for example sed -n '1,80p' FILE to read lines 1-80).")
 
@@ -584,6 +598,8 @@ def parse_action(text, edit_tool=False):
         text = text.rsplit("</think>", 1)[1].strip()
     if "<tool_call>" in text or "</tool_call>" in text:
         if text.count("<tool_call>") != 1 or text.count("</tool_call>") != 1:
+            if text.count("<tool_call>") == text.count("</tool_call>") + 1 and unclosed_call(text):
+                raise ValueError(INCOMPLETE_CALL)
             raise ValueError("Return exactly one tool call per turn.")
         match = re.search(r"<tool_call>\s*(.*?)\s*</tool_call>", text, flags=re.DOTALL)
         if not match:
@@ -687,7 +703,9 @@ def parse_actions(text, edit_tool=False):
     calls = []
     for block in blocks:
         if block is None:
-            calls.append(ValueError('Malformed native tool call: a <tool_call> tag is not closed.'))
+            # The last call cut off by the end of the turn, or a stray tag.
+            calls.append(ValueError(INCOMPLETE_CALL if block is blocks[-1] and unclosed_call(text)
+                                    else 'Malformed native tool call: a <tool_call> tag is not closed.'))
             continue
         try:
             calls.append(parse_action(block, edit_tool))
@@ -1211,21 +1229,31 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 if used:
                     call_event['command_cpu'] = used
                 limit = used.get('time_limit_seconds')
+                # The per-process CPU-time limit: the wall-clock limit on every allotted CPU when the
+                # worker reports it (enroot_worker.cpu_time_limit), else the wall-clock limit.
+                cpu_limit = used.get('cpu_time_limit_seconds', limit)
+                notes = []
                 if observation.get("timed_out"):
                     # The sandbox killed the command at its time limit; say so in words, since a
-                    # bare exit code with partial or empty output reads like a crash.
-                    observation = {**observation, "note": TIMEOUT_NOTE_V11.format(limit=limit)
-                                   if v11 and limit else TIMEOUT_NOTE}
-                elif cpu_limit_kill(observation.get('exit_code'), False, used.get('cpu_seconds'), limit):
+                    # bare exit code with partial or empty output reads like a crash. The worker's
+                    # kill at that limit is never counted as a CPU-time or memory kill.
+                    notes.append(TIMEOUT_NOTE_V11.format(limit=limit) if v11 and limit else TIMEOUT_NOTE)
+                elif cpu_limit and (used.get('cpu_limit_kills', 0) > 0 if isinstance(used.get('cpu_limit_kills'), int)
+                                    else cpu_limit_kill(observation.get('exit_code'), False, used.get('cpu_seconds'),
+                                                        cpu_limit)):
                     # Each process may use `limit` seconds of CPU time (RLIMIT_CPU), counted over all its
                     # threads, so a multithreaded checker meets it before the wall-clock limit. Every
                     # episode_messages version says so (v10 left such a kill bare until 2026-12-09).
-                    observation = {**observation, "note": CPU_LIMIT_NOTE.format(limit=limit)}
-                elif isinstance(used.get('oom_kills'), int) and used['oom_kills'] > 0 and used.get('memory_limit_bytes'):
+                    # The worker's count of processes killed at that limit (enroot_worker.CpuLimitWatch)
+                    # decides whatever the exit status, which a pipe or a later command hides; a worker
+                    # without the count leaves the exit status and the command's CPU time.
+                    notes.append(CPU_LIMIT_NOTE.format(limit=cpu_limit))
+                if isinstance(used.get('oom_kills'), int) and used['oom_kills'] > 0 and used.get('memory_limit_bytes'):
                     # The step's OOM killer ended a process of this command (the worker's cgroup count),
                     # e.g. a check killed with no output; whatever the exit status, as a pipe hides it.
-                    observation = {**observation, "note": MEMORY_LIMIT_NOTE.format(
-                        limit=memory_size(used['memory_limit_bytes']))}
+                    notes.append(MEMORY_LIMIT_NOTE.format(limit=memory_size(used['memory_limit_bytes'])))
+                if notes:
+                    observation = {**observation, "note": ' '.join(notes)}
                 if observation.get('truncated') and isinstance(observation.get('output'), str):
                     # The sandbox kept only the start of a long output; say how much and how to read on.
                     # Names of its own: `cut`, `text` and `kept` belong to the turn.
