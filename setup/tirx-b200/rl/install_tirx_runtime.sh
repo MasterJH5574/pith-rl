@@ -149,14 +149,16 @@ mv /opt/tirx-docs/TIRX_API_INDEX.md.partial /opt/tirx-docs/TIRX_API_INDEX.md
 grep -q '^- `txl.ptx.and_' /opt/tirx-docs/TIRX_API_INDEX.md
 install -m 755 /input/apply_patch.py /usr/local/bin/apply_patch
 # tirx-kernels (0.1.3, and the pinned main) and tirx-harness pin apache-tvm-tirx==0.1.0 (the judge's own kcoral server
-# extra does too); the source build above replaces it on purpose. Any other mismatch fails.
+# extra does too); the source build above replaces it on purpose, and tirx-harness also pins tirx-kernels==0.1.3, which
+# the pinned main replaces. Any other mismatch fails.
 if ! check=$(uv pip check --python /opt/venv/bin/python 2>&1); then
   echo "$check"
   python3 - "$check" <<'PY'
 import sys
 # A problem line names packages (uv quotes them in backticks) or says "requires"; summary lines do not.
 problems = [line for line in sys.argv[1].splitlines() if '`' in line or ' requires ' in line or 'requirement' in line]
-allowed = [line for line in problems if 'apache-tvm-tirx' in line and ('tirx-kernels' in line or 'tirx-harness' in line)]
+allowed = [line for line in problems if 'apache-tvm-tirx' in line and ('tirx-kernels' in line or 'tirx-harness' in line)
+           or '`tirx-harness` requires `tirx-kernels==' in line]  # tirx-kernels is the pinned main, not 0.1.3
 if not problems or len(problems) != len(allowed):
     sys.exit(f'Unexpected dependency problems: {sorted(set(problems) - set(allowed)) or sys.argv[1]}')
 PY
