@@ -89,6 +89,16 @@ TIMEOUT_NOTE_V11 = ("The command reached the sandbox's per-command time limit of
 CPU_LIMIT_NOTE = ("A process of this command reached the sandbox's per-process CPU-time limit of {limit} s "
                   "(the CPU time of all its threads) and was killed; the output shows only what it printed "
                   "before then.")
+# What a cut observation says: how much was cut and how to read the rest (the token cap of what
+# the model sees, and the sandbox's byte cap of what a command prints).
+TOKEN_CUT = ("Observation truncated: {total} tokens, over the {limit}-token cap. Read long output in parts, "
+             "e.g. save it under /workspace and print a range with sed -n '1,80p' FILE.")
+OUTPUT_CUT = ("[... output cut: the command printed {printed} bytes and the sandbox kept only the first {kept} "
+              "bytes of its output and of its errors. Save long output to a file under /workspace and read it "
+              "in parts, for example sed -n '1,100p' FILE or rg -n PATTERN FILE.]\n")
+OUTPUT_CUT_UNSIZED = ("[... output cut: the command printed more than the sandbox keeps. Save long output to a file "
+                      "under /workspace and read it in parts, for example sed -n '1,100p' FILE or rg -n PATTERN "
+                      "FILE.]\n")
 MEMORY_LIMIT_NOTE = ("A process of this command was killed because the sandbox ran out of memory (its limit is "
                      "{limit}); the output shows only what it printed before then.")
 # Exit statuses of a process the CPU-time limit ended: the sandbox sets RLIMIT_CPU with soft = hard
@@ -1079,6 +1089,12 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     # e.g. a check killed with no output; whatever the exit status, as a pipe hides it.
                     observation = {**observation, "note": MEMORY_LIMIT_NOTE.format(
                         limit=memory_size(used['memory_limit_bytes']))}
+                if observation.get('truncated') and isinstance(observation.get('output'), str):
+                    # The sandbox kept only the start of a long output; say how much and how to read on.
+                    printed, kept = used.get('output_bytes'), used.get('output_limit_bytes')
+                    cut = (OUTPUT_CUT.format(printed=printed, kept=kept) if printed and kept else OUTPUT_CUT_UNSIZED)
+                    text = observation['output']
+                    observation = {**observation, 'output': text + ('' if not text or text.endswith('\n') else '\n') + cut}
                 if max_output_lines is not None and isinstance(observation.get('output'), str):
                     observation = {**observation, 'output': limit_lines(observation['output'], max_output_lines)}
                 observation = await probe_if_changed(event, observation)
@@ -1093,10 +1109,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             # The subprocess byte cap limits transport; this cap limits model context.
             if len(observation_ids) <= max_observation_tokens:
                 return closer + observation_ids, True
-            notice = "Observation truncated: narrow your search or read a smaller line range."
             if format_observation:
                 # Truncate content before wrapping it, preserving chat boundaries.
                 content = tokenizer.encode(json.dumps(observation), add_special_tokens=False)
+                notice = TOKEN_CUT.format(total=len(content), limit=max_observation_tokens)
                 lo, hi = 0, min(len(content), max_observation_tokens)
                 while lo <= hi:
                     middle = (lo + hi) // 2
@@ -1111,6 +1127,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 if hi < 0:
                     raise ValueError("Observation cap too small for this tokenizer.")
             else:
+                notice = TOKEN_CUT.format(total=len(observation_ids), limit=max_observation_tokens)
                 marker = tokenizer.encode("\n[" + notice + "]\n[next assistant JSON action]\n",
                                           add_special_tokens=False)
                 if len(marker) >= max_observation_tokens:

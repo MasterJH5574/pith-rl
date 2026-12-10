@@ -958,6 +958,34 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         ], environment=VerboseEnvironment(), max_observation_tokens=256)
         self.assertEqual(result.loss_mask.count(0), 256)
         self.assertIn("Observation truncated", Tokenizer().decode(requests[1]))
+        # The notice says how much the observation was and how to read the rest.
+        total = len(Tokenizer().encode("\n[tool observation]\n" + json.dumps(result.metadata['tirx_events'][0]['observation'])
+                                       + "\n[next assistant JSON action]\n", add_special_tokens=False))
+        self.assertIn(f"truncated: {total} tokens, over the 256-token cap", Tokenizer().decode(requests[1]))
+
+    async def test_a_cut_command_output_says_how_much_and_how_to_read_on(self):
+        # v12c: 163 commands printed more than the sandbox's 16,000-byte capture (e.g. cat of the
+        # tirx-lite README) and showed only truncated: true.
+        class CutEnvironment(Environment):
+            def __init__(self, sized):
+                super().__init__()
+                self.sized = sized
+
+            async def run(self, command):
+                await super().run(command)
+                self.last_run = {'cpu_seconds': .1, 'time_limit_seconds': 220}
+                if self.sized:
+                    self.last_run.update(output_bytes=26093, output_limit_bytes=16000)
+                return {'exit_code': 0, 'timed_out': False, 'truncated': True, 'output': 'line\n' * 10}
+        actions = ['{"name":"run_command","arguments":{"command":"cat README.md"}}', '{"name":"submit","arguments":{}}']
+        result, _, _, _ = await self.episode(list(actions), environment=CutEnvironment(True))
+        output = result.metadata['tirx_events'][0]['observation']['output']
+        self.assertTrue(output.startswith('line\n' * 10))
+        self.assertIn('the command printed 26093 bytes and the sandbox kept only the first 16000 bytes', output)
+        self.assertIn("sed -n '1,100p' FILE", output)
+        result, _, _, _ = await self.episode(list(actions), environment=CutEnvironment(False))
+        self.assertIn('printed more than the sandbox keeps',
+                      result.metadata['tirx_events'][0]['observation']['output'])
 
     async def test_timeout(self):
         result = await bounded_process([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.05)
