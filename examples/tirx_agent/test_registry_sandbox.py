@@ -499,6 +499,13 @@ class TaskMountTests(unittest.TestCase):
         asyncio.run(env.run('python harness_check.py probe'))
         self.assertEqual(env.last_run, {'cpu_seconds': 11., 'time_limit_seconds': 220, 'oom_kills': 1,
                                         'memory_limit_bytes': 16 * 1024**3})
+        # A cut output: run() keeps how much the command printed and the capture limit.
+        replies.append({'exit_code': 0, 'timed_out': False, 'truncated': True, 'stdout': b'x', 'stderr': '',
+                        'stdout_bytes': 26093, 'stderr_bytes': 7, 'stdout_limit': 16000,
+                        'worker_cpu_seconds': {'user': .1, 'system': 0.}})
+        asyncio.run(env.run('cat README.md'))
+        self.assertEqual(env.last_run, {'cpu_seconds': .1, 'time_limit_seconds': 220, 'output_bytes': 26100,
+                                        'output_limit_bytes': 16000})
 
     def test_worker_counts_oom_kills_under_its_binding_step_limit(self):
         # memory.events counts the subtree's OOM kills; the worker reads the cgroup whose memory.max

@@ -174,6 +174,10 @@ class EnrootEnvironment:
             # Processes the sandbox's memory limit killed during the command (enroot_worker.oom_kills).
             if isinstance(result.get('oom_kills'), int):
                 self.last_run.update(oom_kills=result['oom_kills'], memory_limit_bytes=self.memory)
+            # How much a cut output printed (stdout and stderr) and the per-stream capture limit.
+            if result.get('truncated') and isinstance(result.get('stdout_bytes'), int):
+                self.last_run.update(output_bytes=result['stdout_bytes'] + result.get('stderr_bytes', 0),
+                                     output_limit_bytes=result.get('stdout_limit'))
         output = result['stdout'].decode(errors='replace') + result['stderr']
         if self.log_dir:
             stem = self.log_dir / f'command-{self.command_count:03d}'
