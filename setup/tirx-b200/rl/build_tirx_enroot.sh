@@ -107,6 +107,29 @@ scm_version="$major.$minor.$((patch + 1)).dev${BASH_REMATCH[2]}+g${BASH_REMATCH[
 [[ -n ${TIRX_TVM_TIRX_COMMIT:-} ]] && tvm_tirx_version=$scm_version
 [[ $scm_version == "$tvm_tirx_version" ]] || { echo "tvm-tirx $described is version $scm_version, not release.json's $tvm_tirx_version" >&2; exit 1; }
 
+# TIRx-kernels at release.json tirx_kernels.commit (no release has it yet). As for TVM TIRx, the
+# version setuptools-scm derives from the tags must be release.json's; the wheel build gets it as a
+# pretend version (the container's copy has no git metadata).
+tirx_kernels_commit=$(pin "d['tirx_kernels']['commit']")
+tirx_kernels_repository=$(pin "d['tirx_kernels']['repository']")
+tirx_kernels_version=$(pin "d['versions']['tirx-kernels']")
+[[ $tirx_kernels_commit =~ ^[0-9a-f]{40}$ ]] || { echo 'release.json tirx_kernels.commit is not a full commit' >&2; exit 1; }
+tirx_kernels="$store/tirx-kernels"
+if [[ ! -d "$tirx_kernels/.git" ]]; then
+  git clone --filter=blob:none "$tirx_kernels_repository" "$tirx_kernels"
+fi
+git -C "$tirx_kernels" fetch --tags origin
+git -C "$tirx_kernels" cat-file -e "$tirx_kernels_commit^{commit}" 2>/dev/null || git -C "$tirx_kernels" fetch origin "$tirx_kernels_commit"
+git -C "$tirx_kernels" checkout --force --detach "$tirx_kernels_commit"
+git -C "$tirx_kernels" clean -ffdx
+[[ $(git -C "$tirx_kernels" rev-parse HEAD) == "$tirx_kernels_commit" ]]
+described=$(git -C "$tirx_kernels" describe --tags --long --abbrev=9 --match 'v[0-9]*')
+[[ $described =~ ^v([0-9.]+)-([0-9]+)-g([0-9a-f]+)$ ]] || { echo "Unexpected tirx-kernels describe $described" >&2; exit 1; }
+IFS=. read -r major minor patch <<< "${BASH_REMATCH[1]}"
+kernels_scm="$major.$minor.$((patch + 1)).dev${BASH_REMATCH[2]}+g${BASH_REMATCH[3]}"
+(( BASH_REMATCH[2] > 0 )) || kernels_scm=${BASH_REMATCH[1]}
+[[ $kernels_scm == "$tirx_kernels_version" ]] || { echo "tirx-kernels $described is version $kernels_scm, not release.json's $tirx_kernels_version" >&2; exit 1; }
+
 # Read-only copy of the pinned Ubuntu squashfs, verified.
 cp "$ubuntu_image" "$store/ubuntu24.sqsh.partial"
 [[ $(sha256sum "$store/ubuntu24.sqsh.partial" | cut -d ' ' -f 1) == "$ubuntu_sha256" ]] || { echo 'Ubuntu image checksum mismatch' >&2; exit 1; }
@@ -119,12 +142,14 @@ enroot start --root --rw \
   --mount "$REPO/setup/tirx-b200:/input:none:bind,ro,x-create=dir" \
   --mount "$harness:/harness-source:none:bind,ro,x-create=dir" \
   --mount "$tvm_tirx:/tvm-tirx-source:none:bind,ro,x-create=dir" \
+  --mount "$tirx_kernels:/tirx-kernels-source:none:bind,ro,x-create=dir" \
   --mount "$store/cache:/build-cache:none:bind,rw,x-create=dir" \
   --mount "$cuda_source/usr/local/cuda-$cuda_version:/cuda-source:none:bind,ro,x-create=dir" \
   --mount "$uv:/usr/local/bin/uv:none:bind,ro,x-create=file" \
   --env "CARGO_BUILD_JOBS=$ENROOT_MAX_PROCESSORS" --env "TIRX_CUDA_VERSION=$cuda_version" \
   --env "TIRX_APT_SNAPSHOT=$apt_snapshot" --env "TIRX_SANDBOX_ADDITIONS=${TIRX_SANDBOX_ADDITIONS:-0}" \
   --env "TIRX_TVM_TIRX_COMMIT=$tvm_tirx_commit" --env "TIRX_TVM_TIRX_VERSION=$tvm_tirx_version" \
+  --env "TIRX_KERNELS_COMMIT=$tirx_kernels_commit" --env "TIRX_KERNELS_VERSION=$tirx_kernels_version" \
   tirx-base /bin/bash /input/rl/install_tirx_runtime.sh
 # Export only after all installation steps succeed. This is a NEW image identity.
 enroot export --force --output "$store/tirx-base.partial.sqsh" tirx-base
@@ -147,6 +172,7 @@ read = lambda p: open(os.path.join(root, p.lstrip('/'))).read()
 json.dump({'image': '$image', 'sha256': '$digest', 'image_bytes': os.path.getsize('$image'),
            'harness_commit': read('/opt/harness-commit.txt').strip(), 'cuda_image': '$cuda_ref',
            'tvm_tirx': json.loads(read('/opt/tvm-tirx-build.json')),
+           'tirx_kernels': json.loads(read('/opt/tirx-kernels-build.json')),
            'cuda_image_sha256': open('$cuda_image.sha256').read().split()[0],
            'cuda_toolchain': read('/opt/cuda-toolchain.txt'), 'ubuntu_sha256': '$ubuntu_sha256',
            'apt_snapshot': '$apt_snapshot', 'runtime_versions': json.loads(read('/opt/runtime-versions.json')),

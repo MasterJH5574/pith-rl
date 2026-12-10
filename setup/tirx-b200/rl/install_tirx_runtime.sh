@@ -77,6 +77,26 @@ json.dump({'commit': os.environ['TIRX_TVM_TIRX_COMMIT'], 'version': os.environ['
 PY
   rm -rf "$build"
 fi
+# TIRx-kernels at release.json tirx_kernels.commit, built from its source as a wheel and installed over
+# the lock's release without touching its dependencies.
+if [[ ! -e /opt/tirx-kernels-build.json ]] || ! grep -q "\"$TIRX_KERNELS_COMMIT\"" /opt/tirx-kernels-build.json; then
+  build=/build-cache/tirx-kernels-build
+  rm -rf "$build"
+  mkdir -p "$build"
+  cp -a /tirx-kernels-source "$build/source"
+  rm -rf "$build/source/.git"
+  SETUPTOOLS_SCM_PRETEND_VERSION="$TIRX_KERNELS_VERSION" uv build --wheel --python /usr/bin/python3 \
+    --out-dir "$build/wheel" "$build/source"
+  wheel=$(ls "$build"/wheel/tirx_kernels-*.whl)
+  uv pip install --python /opt/venv/bin/python --reinstall-package tirx-kernels --no-deps "$wheel"
+  python3 -c "
+import hashlib, json, os, sys
+wheel = sys.argv[1]
+json.dump({'commit': os.environ['TIRX_KERNELS_COMMIT'], 'version': os.environ['TIRX_KERNELS_VERSION'],
+           'wheel': os.path.basename(wheel), 'wheel_sha256': hashlib.sha256(open(wheel, 'rb').read()).hexdigest()},
+          open('/opt/tirx-kernels-build.json', 'w'), indent=2)" "$wheel"
+  rm -rf "$build"
+fi
 if [[ ! -e /opt/harness-installed ]] || ! cmp -s /opt/harness-commit.txt <(git -C /harness-source rev-parse HEAD); then
   rm -rf /opt/harness-source /opt/wheels
   mkdir -p /opt/wheels
@@ -96,9 +116,9 @@ fi
 # check that the installed one is the wheel's and behaves as the patched source (accepts a 10x10 CTA
 # and a bare-tensor CTA reduction scratch).
 python /input/rl/check_numsim_frontend.py /opt/wheels/tirx_harness-*.whl
-# dir(txl.ptx) and dir(txl.cuda) list the instruction names (patch_tirx_lite.py), patched before the
-# knowledge base copies the package below.
-python /input/rl/patch_tirx_lite.py /opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite/__init__.py \
+# TIRx-lite fixes not yet upstream (patch_tirx_lite.py: dir() of txl.ptx/txl.cuda, host scratch
+# rejected, constant reinterpret folded), patched before the knowledge base copies the package below.
+python /input/rl/patch_tirx_lite.py /opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite \
   /opt/tirx-lite-patch.json
 # The TIRx-lite README the guides cite as the txl API reference, with the spelling, operand, ptr_to,
 # scalar-math and signature sections (install_tirx_lite_readme.py), and the task-neutral examples
@@ -122,8 +142,12 @@ for file in factory_contract.py exploration_contract.py checker_compat.py harnes
 done
 cp /input/docs/GEMM.md /opt/tirx-docs/GEMM.md
 cp /input/docs/ATTENTION.md /opt/tirx-docs/ATTENTION.md
+# The API index every guide cites, generated from this image's own libraries (build_api_index.py).
+python /input/rl/build_api_index.py > /opt/tirx-docs/TIRX_API_INDEX.md.partial
+mv /opt/tirx-docs/TIRX_API_INDEX.md.partial /opt/tirx-docs/TIRX_API_INDEX.md
+grep -q '^- `txl.ptx.and_' /opt/tirx-docs/TIRX_API_INDEX.md
 install -m 755 /input/apply_patch.py /usr/local/bin/apply_patch
-# tirx-kernels 0.1.3 and tirx-harness pin apache-tvm-tirx==0.1.0 (the judge's own kcoral server
+# tirx-kernels (0.1.3, and the pinned main) and tirx-harness pin apache-tvm-tirx==0.1.0 (the judge's own kcoral server
 # extra does too); the source build above replaces it on purpose. Any other mismatch fails.
 if ! check=$(uv pip check --python /opt/venv/bin/python 2>&1); then
   echo "$check"

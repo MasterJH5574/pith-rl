@@ -14,6 +14,7 @@ without a kernel; public reference kernels remain available in the knowledge bas
 - TIRx-lite guide and public kernel patterns:
   `/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/`.
 - Installed, executable API source: `/opt/venv/lib/python3.12/site-packages/tirx_kernels/`.
+- API index (every public txl, txl.ptx and T name): `/opt/tirx-docs/TIRX_API_INDEX.md`.
 - Debug tools: `/opt/tirx-docs/tirx-debug-kernel/references/`.
 - B200 engineering articles: `/opt/tirx-docs/tirx-wiki/references/blogs/colfax/`.
 
