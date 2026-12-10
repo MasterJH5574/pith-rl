@@ -17,6 +17,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import sys
 import time
 
 from .compaction import COMPACTION_REASONING, REATTACH_MODES, REATTACH_TOKENS, Checkpoint, prompt_version
@@ -123,6 +124,19 @@ async def snapshot_workspace(env, directory, metadata):
         print(f'{directory.name}: workspace snapshot skipped: {error}', flush=True)
 
 
+def mark_interrupted(sample, error):
+    """Mark a sample whose episode an exception or a cancellation ended before generate returned it
+    (error: what ended it; None when generate returned). Such a sample never reaches training: the
+    exception reaches slime, and the fully-async worker drops a cancelled task's result and stops on
+    a failed one. Its trace (episode.json) would otherwise read as a completed episode without a
+    reward; it says so instead, with slime's ABORTED status for a sample that was not finished."""
+    if error is None:
+        return
+    reason = 'cancelled' if isinstance(error, asyncio.CancelledError) else 'error'
+    sample.metadata['tirx_interrupted'] = {'reason': reason, 'error': f'{type(error).__name__}: {error}'[:2000]}
+    sample.status = sample.Status.ABORTED
+
+
 def optimization_follows(metadata):
     """Whether the optimization phase continues from this acquisition. Only a first-correct kernel
     whose final recheck passed is a verified checkpoint. When the recheck fails (a flaky winner), the
@@ -168,6 +182,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
            ('partial_rollout', 'group_rm', 'use_rollout_routing_replay', 'use_score_centering')):
         raise ValueError('Initial TIRx integration does not support partial rollout, group RM, R3 or score centering')
     validate_sampling(sampling_params)
+    # An exception a caller is handling around this call is not this episode's (mark_interrupted).
+    handled_outside = sys.exc_info()[1]
     started = time.monotonic()
     config = json.loads(Path(os.environ['TIRX_RL_CONFIG']).read_text())
     # Past episode_seconds of wall time from here, the episode ends before its next turn as the turn
@@ -491,4 +507,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
         sample.metadata['tirx_sandbox_failure'] = evidence
         return [exclude_ungraded(sample, error, directory, causes=[sandbox_failure_cause(evidence)])]
     finally:
+        # A run stop or cancel ends an in-flight episode here with its exception still propagating.
+        ending = sys.exc_info()[1]
+        mark_interrupted(sample, None if ending is handled_outside else ending)
         save(directory / 'episode.json', sample.to_dict())

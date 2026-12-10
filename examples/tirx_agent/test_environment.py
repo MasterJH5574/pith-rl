@@ -372,6 +372,65 @@ class SandboxFailureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((cause['failure_kind'], cause['stage']), ('sandbox_infrastructure', 'start'))
 
 
+class InterruptedEpisodeTests(unittest.IsolatedAsyncioTestCase):
+    """An episode a run stop or cancel ends in flight is dumped by generate's finally (2026-12-09:
+    5231244.846 episodes 7 and 8 read as completed without a reward); its trace says so."""
+
+    def sample(self):
+        status = SimpleNamespace(COMPLETED='completed', ABORTED='aborted')
+        return SimpleNamespace(Status=status, status=status.COMPLETED, metadata={})
+
+    def test_an_exception_or_a_cancel_marks_the_sample_aborted(self):
+        from .generate import mark_interrupted
+        sample = self.sample()
+        mark_interrupted(sample, None)  # generate returned: unchanged
+        self.assertEqual((sample.status, sample.metadata), ('completed', {}))
+        mark_interrupted(sample, asyncio.CancelledError())
+        self.assertEqual(sample.status, 'aborted')
+        self.assertEqual(sample.metadata['tirx_interrupted']['reason'], 'cancelled')
+        sample = self.sample()
+        mark_interrupted(sample, RuntimeError("{'kind': 'runtime', 'message': 'judge failed'}"))
+        self.assertEqual(sample.metadata['tirx_interrupted'],
+                         {'reason': 'error', 'error': "RuntimeError: {'kind': 'runtime', 'message': 'judge failed'}"})
+
+    async def test_a_cancelled_task_reaches_the_finally_with_its_cancel(self):
+        # generate's own pattern: the finally reads the propagating exception, and one a caller
+        # handles around the call is not the episode's.
+        import sys
+        from .generate import mark_interrupted
+        started = asyncio.Event()
+
+        async def episode(sample):
+            outside = sys.exc_info()[1]
+            try:
+                started.set()
+                await asyncio.sleep(60)
+            finally:
+                ending = sys.exc_info()[1]
+                mark_interrupted(sample, None if ending is outside else ending)
+
+        cancelled = self.sample()
+        task = asyncio.create_task(episode(cancelled))
+        await started.wait()
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(cancelled.metadata['tirx_interrupted']['reason'], 'cancelled')
+
+        async def finished(sample):
+            outside = sys.exc_info()[1]
+            try:
+                return sample
+            finally:
+                ending = sys.exc_info()[1]
+                mark_interrupted(sample, None if ending is outside else ending)
+        try:
+            raise ValueError('handled by the caller')
+        except ValueError:
+            done = await finished(self.sample())
+        self.assertEqual((done.status, done.metadata), ('completed', {}))
+
+
 class SnapshotTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_workspace_too_large_to_snapshot_skips_the_snapshot(self):
         from .generate import snapshot_workspace
