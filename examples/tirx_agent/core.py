@@ -511,6 +511,16 @@ def native_parameters(body, pattern):
 
 # Format rejects in words the model can act on (every message version).
 NO_TOOL_CALL = 'No tool call found in this turn; call one of {tools}.'
+INCOMPLETE_CALL = ('The tool call is incomplete: the turn ended before its closing </tool_call> tag, so the call '
+                   'was cut off and nothing ran.')
+
+
+def unclosed_call(text):
+    """Whether the turn's text (after its thinking) ends inside a <tool_call> it never closed: the
+    generation stopped mid-call, not a turn with several calls."""
+    if '</think>' in text:
+        text = text.rsplit('</think>', 1)[1]
+    return text.rfind('<tool_call>') > text.rfind('</tool_call>')
 UNKNOWN_TOOL = ("There is no tool named {name}; the tools are {tools}. Use run_command to read and write files "
                 "(for example sed -n '1,80p' FILE to read lines 1-80).")
 
@@ -548,6 +558,8 @@ def parse_action(text, edit_tool=False):
         text = text.rsplit("</think>", 1)[1].strip()
     if "<tool_call>" in text or "</tool_call>" in text:
         if text.count("<tool_call>") != 1 or text.count("</tool_call>") != 1:
+            if text.count("<tool_call>") == text.count("</tool_call>") + 1 and unclosed_call(text):
+                raise ValueError(INCOMPLETE_CALL)
             raise ValueError("Return exactly one tool call per turn.")
         match = re.search(r"<tool_call>\s*(.*?)\s*</tool_call>", text, flags=re.DOTALL)
         if not match:
@@ -651,7 +663,9 @@ def parse_actions(text, edit_tool=False):
     calls = []
     for block in blocks:
         if block is None:
-            calls.append(ValueError('Malformed native tool call: a <tool_call> tag is not closed.'))
+            # The last call cut off by the end of the turn, or a stray tag.
+            calls.append(ValueError(INCOMPLETE_CALL if block is blocks[-1] and unclosed_call(text)
+                                    else 'Malformed native tool call: a <tool_call> tag is not closed.'))
             continue
         try:
             calls.append(parse_action(block, edit_tool))

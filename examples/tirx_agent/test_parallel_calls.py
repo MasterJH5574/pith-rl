@@ -9,7 +9,8 @@ import types
 import unittest
 from unittest import mock
 
-from .core import NOT_RUN_AFTER, NOT_RUN_INVALID, NOT_RUN_LIMIT, NOT_RUN_TIME, parse_action, parse_actions, run_episode
+from .core import (INCOMPLETE_CALL, NOT_RUN_AFTER, NOT_RUN_INVALID, NOT_RUN_LIMIT, NOT_RUN_TIME, parse_action,
+                   parse_actions, run_episode)
 from . import test_core as core_tests
 from .test_core import Environment, Sample, Tokenizer, qwen_observation
 
@@ -95,9 +96,26 @@ class ParseTests(unittest.TestCase):
                                    '<tool_call>\n<function=evaluate>'))
         self.assertEqual(calls[0], ('run_command', {'command': 'ls'}))
         self.assertIsInstance(calls[1], ValueError)
+        self.assertEqual(str(calls[2]), INCOMPLETE_CALL)
+        # A stray closing tag is not a cut-off call.
+        calls = parse_actions(turn(native('evaluate'), native('submit'), '</tool_call>'))
         self.assertIn('not closed', str(calls[2]))
         # A call inside the thinking is not a call.
         self.assertIsNone(parse_actions('<think>\n' + native('evaluate') + '\n</think>\n\n' + native('evaluate')))
+
+
+    def test_a_call_cut_off_by_the_end_of_the_turn_is_incomplete(self):
+        # The generation stopped inside the call, e.g. at the end-of-turn token: not several calls.
+        cut_off = native('run_command', command='ls').removesuffix('</tool_call>')
+        for text in (turn(cut_off), turn('<tool_call>\n<function=run_command>\n<parameter=command>\nls'),
+                     turn(native('evaluate'), cut_off)):
+            with self.subTest(text=text), self.assertRaises(ValueError) as raised:
+                parse_action(text)
+            self.assertEqual(str(raised.exception), INCOMPLETE_CALL)
+        self.assertEqual(parse_actions(turn(native('evaluate'), cut_off))[1].args[0], INCOMPLETE_CALL)
+        # Two complete calls stay a several-call reject.
+        with self.assertRaisesRegex(ValueError, 'exactly one tool call'):
+            parse_action(turn(native('evaluate'), native('submit')))
 
 
 class ParallelEpisodeTests(unittest.IsolatedAsyncioTestCase):
@@ -279,6 +297,16 @@ class ParallelEpisodeTests(unittest.IsolatedAsyncioTestCase):
         result, env, requests, _, _ = await self.episode([first, turn(native('submit'))], parallel=None)
         self.assertEqual(env.commands, [])
         self.assertIn('Return exactly one tool call per turn.', self.appended(requests, 0, first))
+
+    async def test_an_unclosed_call_is_reported_incomplete(self):
+        first = turn(native('run_command', command='a').removesuffix('</tool_call>'))
+        for parallel in (None, 4):
+            with self.subTest(parallel=parallel):
+                result, env, requests, _, _ = await self.episode([first, turn(native('submit'))], parallel=parallel)
+                self.assertEqual(env.commands, [])
+                shown = self.appended(requests, 0, first)
+                self.assertIn(INCOMPLETE_CALL, shown)
+                self.assertNotIn('exactly one tool call', shown)
 
     async def test_responses_share_the_token_cap(self):
         class Verbose(Environment):
