@@ -463,9 +463,52 @@ class GpuFaultFeedbackTests(unittest.TestCase):
      else:
       with self.assertRaises(EvaluationInfrastructureError): evaluate(evaluator,'candidate',Path(root)/'evaluation')
 
+ def test_a_teardown_failure_of_the_judge_is_a_retryable_outage(self):
+  # 2026-12-09 v12c recheck (5231244.846 episode 8): the same bytes had passed three times, then kcoral
+  # failed the completed request because its worker left processes behind. No outcome was observed,
+  # so the identical request may be resubmitted (generate's judge retry); before, the run stopped.
+  import tempfile
+  from dataclasses import make_dataclass
+  from unittest.mock import MagicMock
+  from .kcoral_evaluator import EvaluationInfrastructureError,JUDGE_TEARDOWN,RETRYABLE_JUDGE_ERRORS
+  error={'kind':'runtime','message':'program left background processes running; they were terminated',
+         'instruction_index':7,'instruction_id':None,'instruction_op':'return','traceback':''}
+  with tempfile.TemporaryDirectory() as root:
+   evaluator = make_evaluator(root)
+   client = MagicMock()
+   client.__enter__.return_value = client
+   client.health.return_value = {'versions':{'tvm_tirx':COMPILER},'target':{'arch':'sm_100a'},'load':{'requests_in_progress':0,'requests_waiting':0},'instance_id':'test'}
+   Failed = make_dataclass('Failed', ['status','results','request_id','error'])
+   client.execute.return_value = Failed('FAILED',{},'request',error)
+   with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
+    with self.assertRaises(EvaluationInfrastructureError) as caught: evaluate(evaluator,'candidate',Path(root)/'evaluation')
+   self.assertEqual(str(caught.exception),JUDGE_TEARDOWN)
+   self.assertIn(str(caught.exception),RETRYABLE_JUDGE_ERRORS)
+   self.assertEqual(client.execute.call_count,1)
+
 if __name__=='__main__': unittest.main()
 
 class KcoralAvailabilityTests(unittest.TestCase):
+ def test_only_teardown_failures_of_a_completed_program_are_resubmitted(self):
+  from .kcoral_evaluator import judge_teardown_failed
+  ok=[{'kind':'runtime','message':'program left background processes running; they were terminated'},
+      {'kind':'runtime','message':'worker exited with code -11 during teardown'}]
+  for error in ok: self.assertTrue(judge_teardown_failed(error))
+  for error in ({'kind':'engine','message':'program left background processes running'},
+                {'kind':'runtime','message':'ZeroDivisionError: division by zero'},
+                {'kind':'runtime','message':'worker exited with code 1 during teardown; extra'},None):
+   self.assertFalse(judge_teardown_failed(error))
+
+ def test_judge_retries_stop_at_the_window_and_the_teardown_limit(self):
+  from .kcoral_evaluator import (JUDGE_BUSY,JUDGE_TEARDOWN,JUDGE_RETRY_LIMITS,EvaluationInfrastructureError,
+                                 judge_retry)
+  busy,teardown=EvaluationInfrastructureError(JUDGE_BUSY),EvaluationInfrastructureError(JUDGE_TEARDOWN)
+  self.assertTrue(judge_retry(busy,50,True))  # busy: only the wait window bounds it
+  self.assertFalse(judge_retry(busy,1,False))
+  self.assertEqual(JUDGE_RETRY_LIMITS[JUDGE_TEARDOWN],2)
+  self.assertEqual([judge_retry(teardown,n,True) for n in (1,2,3)],[True,True,False])
+  self.assertFalse(judge_retry(EvaluationInfrastructureError('Service used an unexpected physical GPU'),1,True))
+
  def test_saturated_kcoral_is_reported_as_busy(self):
   from kcoral.errors import KCoralError
   from .kcoral_evaluator import EvaluationInfrastructureError,execute_or_busy

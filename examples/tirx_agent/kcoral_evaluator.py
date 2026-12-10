@@ -57,9 +57,33 @@ class EvaluationInfrastructureError(RuntimeError):
 
 JUDGE_BUSY = 'kcoral is busy; retry when idle'
 JUDGE_DISCONNECTED = 'kcoral connection lost before a response; retry'
+JUDGE_TEARDOWN = 'kcoral failed the request at its worker teardown; retry'
 # Conditions where the judge returned no result, so resubmitting the identical request is
 # safe: no verdict or timing was observed, so a retry cannot pick a better outcome.
-RETRYABLE_JUDGE_ERRORS = frozenset({JUDGE_BUSY, JUDGE_DISCONNECTED})
+RETRYABLE_JUDGE_ERRORS = frozenset({JUDGE_BUSY, JUDGE_DISCONNECTED, JUDGE_TEARDOWN})
+# How often one evaluation may retry an error, besides the judge wait window (judge_wait_seconds).
+# A teardown failure that repeats on the same request is not a transient one.
+JUDGE_RETRY_LIMITS = {JUDGE_TEARDOWN: 2}
+
+
+def judge_teardown_failed(error):
+    """Whether kcoral failed a request after the program had completed, because its worker left
+    processes running or exited nonzero at teardown (kcoral runtime/worker.py turns COMPLETED into
+    FAILED then). The outcome is discarded, so, as after a 503, resubmitting the identical request is
+    safe. The 2026-12-09 v12c recheck that failed so had passed three times on the same bytes."""
+    kind = error.get('kind') if isinstance(error, dict) else getattr(error, 'kind', None)
+    message = str((error.get('message') if isinstance(error, dict) else getattr(error, 'message', None)) or '')
+    return kind == 'runtime' and (message.startswith('program left background processes running')
+                                  or re.fullmatch(r'worker exited with code -?\d+ during teardown', message) is not None)
+
+
+def judge_retry(error, attempts, window_open):
+    """Whether generate() resubmits after this EvaluationInfrastructureError: a retryable error, inside
+    the wait window, and at most JUDGE_RETRY_LIMITS times for this evaluation (attempts counts this
+    error's occurrences so far, this one included)."""
+    message = str(error)
+    return (message in RETRYABLE_JUDGE_ERRORS and window_open
+            and attempts <= JUDGE_RETRY_LIMITS.get(message, attempts))
 
 
 # An exception while the worker runs the candidate (failure_kind 'execution') is classified by its
@@ -490,6 +514,8 @@ class KcoralEvaluator:
             timing['execute_returned'] = time.time()
         stem.with_suffix('.service.json').write_text(json.dumps({'health':health,'result':asdict(result),'client_timing':timing},indent=2))
         if result.status!='COMPLETED':
+            if judge_teardown_failed(result.error):
+                raise EvaluationInfrastructureError(JUDGE_TEARDOWN)
             if not judge_timed_out(result.error):
                 raise EvaluationInfrastructureError(str(result.error))
             # No retry: a kernel that hangs would hold a shared judge slot for the whole limit again.
