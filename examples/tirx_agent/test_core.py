@@ -1659,6 +1659,98 @@ class CompactionTriggerTests(unittest.TestCase):
         self.assertEqual(quiet.attempts, 0)
 
 
+class CompactionLimitTests(unittest.IsolatedAsyncioTestCase):
+    """generate.compaction_limits: trigger_fraction, summary_tokens, tail_tokens and last_exchange_tokens
+    as optional RL config keys; a config without them builds the Checkpoint it built before."""
+    DEFAULTS = {'trigger_fraction': .8, 'summary_tokens': 2048, 'tail_tokens': 1536, 'last_exchange_tokens': 4096}
+    SUMMARY = CompactionTests.SUMMARY
+    setUp = CompactionTests.setUp
+    infer_from = CompactionTests.infer_from
+    run_phase = CompactionTests.run_phase
+    assert_exact = CompactionTests.assert_exact
+    command = CompactionTests.command
+
+    @staticmethod
+    def configs():
+        root = PROMPT.parents[1] / 'rl'
+        return {path.name: json.loads(path.read_text()) for path in sorted(root.glob('*config.json'))}
+
+    def test_committed_configs_build_the_default_checkpoint(self):
+        from .generate import compaction_limits
+        default = vars(Checkpoint(turn_tokens=6144, tail_bound=True, retry=True))
+        for name, config in self.configs().items():
+            if 'compaction' not in config:
+                continue
+            limits = compaction_limits(config)
+            with self.subTest(config=name):
+                self.assertEqual(limits, {})
+                self.assertEqual(vars(Checkpoint(**limits, turn_tokens=6144, tail_bound=True, retry=True)), default)
+        # Stating every default builds the same Checkpoint as stating none.
+        stated = compaction_limits({'compaction': True, **self.DEFAULTS})
+        self.assertEqual(stated, self.DEFAULTS)
+        self.assertEqual(vars(Checkpoint(**stated, turn_tokens=6144, tail_bound=True, retry=True)), default)
+
+    async def episode(self, limits):
+        from .generate import compaction_limits
+        self.generated, self.summaries = [], []
+        checkpoint = Checkpoint(**compaction_limits({'compaction': True, **limits}), turn_tokens=400,
+                                max_compactions=2, tail_bound=True, retry=True, state=True)
+        summaries = [('1. Objective\n- write the kernel\n2. Next action\n- run step %d' % n, 'stop') for n in range(8)]
+        sample = Sample()
+        result = await self.run_phase(sample, [self.command(n) for n in range(60)], summaries, checkpoint,
+                                      max_turns=60, max_context=12000)
+        self.assert_exact(result)
+        return result, list(self.summaries)
+
+    async def test_stated_defaults_run_a_byte_identical_episode(self):
+        before, before_summaries = await self.episode({})
+        self.assertGreaterEqual(len(before.metadata['tirx_compactions']), 2)
+        after, after_summaries = await self.episode(self.DEFAULTS)
+        self.assertEqual(after.tokens, before.tokens)
+        self.assertEqual(after.loss_mask, before.loss_mask)
+        self.assertEqual(after.rollout_log_probs, before.rollout_log_probs)
+        self.assertEqual(self.untimed(after.metadata), self.untimed(before.metadata))
+        self.assertEqual(after_summaries, before_summaries)
+
+    @classmethod
+    def untimed(cls, value):
+        """The episode record without its wall-clock readings (elapsed_seconds and the like)."""
+        if isinstance(value, dict):
+            return {k: cls.untimed(v) for k, v in value.items() if not k.endswith('_seconds')}
+        if isinstance(value, list):
+            return [cls.untimed(v) for v in value]
+        return value
+
+    async def test_each_limit_takes_effect(self):
+        windows = lambda result: [len(c['tokens']) for c in result.metadata['tirx_closed_segments']  # noqa: E731
+                                  if c['kind'] == 'execution']
+        resumed = lambda result: [(c['resume_tokens'], c['tail_exchanges'])  # noqa: E731
+                                  for c in result.metadata['tirx_compactions']]
+        before, caps = await self.episode({})
+        self.assertTrue(all(w < .8 * 12000 + 400 + 512 for w in windows(before)))
+        self.assertEqual(resumed(before), [(2699, 2)] * 2)
+        self.assertTrue(all(256 < cap < 2048 for _, cap in caps))
+        _, capped = await self.episode({'summary_tokens': 300})
+        self.assertEqual([cap for _, cap in capped], [300, 300])
+        early, raised = await self.episode({'trigger_fraction': .5, 'summary_tokens': 4096})
+        self.assertTrue(all(w < .5 * 12000 + 400 + 512 for w in windows(early)))
+        self.assertEqual([cap for _, cap in raised], [4096, 4096])
+        tail, _ = await self.episode({'tail_tokens': 0})
+        self.assertEqual(resumed(tail), [(2181, 1)] * 2)
+        bounded, _ = await self.episode({'last_exchange_tokens': 100})
+        self.assertEqual(resumed(bounded), [(2805, 3)] * 2)
+
+    def test_invalid_limits_are_refused(self):
+        from .generate import compaction_limits
+        for config in ({'trigger_fraction': 1}, {'trigger_fraction': True}, {'summary_tokens': 0},
+                       {'summary_tokens': 2048.0}, {'tail_tokens': -1}, {'last_exchange_tokens': 0}):
+            with self.subTest(**config), self.assertRaises(ValueError):
+                compaction_limits({'compaction': True, **config})
+        with self.assertRaises(ValueError):
+            compaction_limits({'compaction': False, 'summary_tokens': 4096})
+        self.assertEqual(compaction_limits({'compaction': False}), {})
+
+
 class CompactionPromptTests(unittest.TestCase):
     def test_config_selects_the_prompt(self):
         self.assertEqual(prompt_version({}), 'v2')
