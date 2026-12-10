@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 import time
-from .core import cpu_limit_kill
+from .core import cpu_limit_kill, memory_kill
 from .kcoral_evaluator import KcoralEvaluator
 from .performance_reward import INVALID
 from .environment import SandboxInfrastructureError, make_environment, sandbox_runtime
@@ -96,8 +96,16 @@ def _cpu_limit(result):
     return {'cpu_limit_kill': kill} if kill else {}
 
 
+def _memory(result):
+    kill = getattr(result, 'memory_kill', None)
+    return {'memory_kill': kill} if kill else {}
+
+
 def _out_of_memory(result):
-    return 'MemoryError' in (result.stderr or '')[-2500:]
+    """The gate ran out of its sandbox's memory: Python's MemoryError, or the memory cgroup's OOM
+    killer ending the checker (memory_kill: exit 137 with "Killed", that neither the budget nor the
+    CPU-time limit explains)."""
+    return 'MemoryError' in (result.stderr or '')[-2500:] or bool(getattr(result, 'memory_kill', None))
 
 
 # How the checker reports running out of the sandbox's memory inside a check: Rust's allocator
@@ -227,6 +235,7 @@ class CheckedEvaluator:
                 report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                           'failure_kind': 'cpu_check_memory_exceeded', 'stage': 'cpu_analysis',
                           'exit_code': result.returncode, 'sha256': source_hash,
+                          'memory_limit': CPU_GATE_MEMORY, **_memory(result),
                           'error': 'CPU safety analysis ran out of its memory twice on these exact bytes; '
                                    'GPU numerical evaluation was not run.'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
@@ -331,6 +340,13 @@ class CheckedEvaluator:
                             result.cpu_limit_kill = {'exit_code': code, 'cpu_seconds': cpu,
                                                      'limit_seconds': self.cpu_gate_seconds}
                             timing['cpu_limit_kill'] = result.cpu_limit_kill
+                        elif memory_kill(code, checked['timed_out'], checked.get('oom_kills')):
+                            # A SIGKILL neither limit above explains: the step's memory limit, which
+                            # the worker's OOM-kill count confirms (or, unreported, nothing else
+                            # explains). The OOM path retries it once, as a MemoryError.
+                            result.memory_kill = {'exit_code': code, 'oom_kills': checked.get('oom_kills'),
+                                                  'memory_limit': CPU_GATE_MEMORY}
+                            timing['memory_kill'] = result.memory_kill
                     raw_stderr = checked['stderr']
                 else:
                     result = await asyncio.to_thread(subprocess.run, argv, input=source, text=True,

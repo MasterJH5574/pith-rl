@@ -171,6 +171,9 @@ class EnrootEnvironment:
         if isinstance(cpu, dict):
             self.last_run = {'cpu_seconds': round(cpu.get('user', 0) + cpu.get('system', 0), 3),
                              'time_limit_seconds': self.timeout}
+            # Processes the sandbox's memory limit killed during the command (enroot_worker.oom_kills).
+            if isinstance(result.get('oom_kills'), int):
+                self.last_run.update(oom_kills=result['oom_kills'], memory_limit_bytes=self.memory)
         output = result['stdout'].decode(errors='replace') + result['stderr']
         if self.log_dir:
             stem = self.log_dir / f'command-{self.command_count:03d}'

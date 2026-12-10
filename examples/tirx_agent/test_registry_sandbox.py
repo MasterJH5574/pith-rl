@@ -493,6 +493,31 @@ class TaskMountTests(unittest.TestCase):
         self.assertEqual(env.last_run, {'cpu_seconds': 220.75, 'time_limit_seconds': 220})
         asyncio.run(env.run('true'))
         self.assertIsNone(env.last_run)  # a worker reply without CPU time
+        # A worker that counts OOM kills: run() keeps the count and the sandbox's memory limit.
+        replies.append({'exit_code': 137, 'timed_out': False, 'truncated': False, 'stdout': b'', 'stderr': '',
+                        'worker_cpu_seconds': {'user': 10., 'system': 1.}, 'oom_kills': 1})
+        asyncio.run(env.run('python harness_check.py probe'))
+        self.assertEqual(env.last_run, {'cpu_seconds': 11., 'time_limit_seconds': 220, 'oom_kills': 1,
+                                        'memory_limit_bytes': 16 * 1024**3})
+
+    def test_worker_counts_oom_kills_under_its_binding_step_limit(self):
+        # memory.events counts the subtree's OOM kills; the worker reads the cgroup whose memory.max
+        # binds (the smallest finite one of its Slurm step) and reports None when it cannot.
+        worker = load(Path(__file__).with_name('enroot_worker.py'), 'enroot_worker_under_test')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            step, task = root / 'step_0', root / 'step_0' / 'task_0'
+            task.mkdir(parents=True)
+            (step / 'memory.max').write_text('17179869184\n')
+            (step / 'memory.events').write_text('low 0\nhigh 0\nmax 4\noom 2\noom_kill 2\n')
+            (task / 'memory.max').write_text('max\n')
+            with mock.patch.object(worker, 'step_memory_cgroups', return_value=[(17179869184, step)]):
+                self.assertEqual(worker.oom_kills(), 2)
+            (step / 'memory.events').unlink()
+            with mock.patch.object(worker, 'step_memory_cgroups', return_value=[(17179869184, step)]):
+                self.assertIsNone(worker.oom_kills())
+            with mock.patch.object(worker, 'step_memory_cgroups', return_value=[]):
+                self.assertIsNone(worker.oom_kills())
 
     def test_a_cpu_time_limit_kill_shows_in_the_exit_and_the_children_cpu_time(self):
         # What the worker measures around a request (RUSAGE_CHILDREN) and core.cpu_limit_kill reads:

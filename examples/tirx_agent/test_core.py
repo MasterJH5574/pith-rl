@@ -1005,6 +1005,34 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         result, _, _, _ = await self.episode(list(actions), environment=Environment(), episode_messages='v11')
         self.assertNotIn('note', result.metadata['tirx_events'][0]['observation'])
 
+    async def test_a_command_the_memory_limit_killed_is_noted(self):
+        # v12c probes: harness_check probe killed by the sandbox's memory limit printed nothing (exit
+        # 137). The worker's OOM-kill count names the cause, whatever the exit status (a pipe's last
+        # command hides it) and the episode_messages version.
+        class MemoryKilledEnvironment(Environment):
+            def __init__(self, exit_code, oom_kills):
+                super().__init__()
+                self.exit_code, self.oom_kills = exit_code, oom_kills
+
+            async def run(self, command):
+                await super().run(command)
+                self.last_run = {'cpu_seconds': 12.5, 'time_limit_seconds': 220}
+                if self.oom_kills is not None:
+                    self.last_run.update(oom_kills=self.oom_kills, memory_limit_bytes=16 * 1024**3)
+                return {'exit_code': self.exit_code, 'timed_out': False, 'truncated': False, 'output': ''}
+        note = ("A process of this command was killed because the sandbox ran out of memory (its limit is 16 GiB); "
+                "the output shows only what it printed before then.")
+        actions = ['{"name":"run_command","arguments":{"command":"python harness_check.py probe | tail"}}',
+                   '{"name":"submit","arguments":{}}']
+        for exit_code, messages in ((137, 'v10'), (0, 'v10'), (-9, 'v11')):
+            result, _, _, _ = await self.episode(list(actions), environment=MemoryKilledEnvironment(exit_code, 1),
+                                                 episode_messages=messages)
+            self.assertEqual(result.metadata['tirx_events'][0]['observation']['note'], note)
+        # No OOM kill counted, or a worker that does not count them: no note.
+        for oom_kills in (0, None):
+            result, _, _, _ = await self.episode(list(actions), environment=MemoryKilledEnvironment(137, oom_kills))
+            self.assertNotIn('note', result.metadata['tirx_events'][0]['observation'])
+
     async def test_v11_timeout_note_names_the_limit(self):
         actions = ['{"name":"run_command","arguments":{"command":"racecheck kernel.py"}}',
                    '{"name":"submit","arguments":{}}']
