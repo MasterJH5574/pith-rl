@@ -319,7 +319,7 @@ class OverflowDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('details', shown)
 
 
-def killed_gate(exit_code=137, checks_seconds=599.76, clean=False, cpu_seconds=None, oom_kills=0):
+def killed_gate(exit_code=137, checks_seconds=599.76, clean=False, cpu_seconds=None, oom_kills=0, cpu_time_limit=None):
     """An Enroot gate as the 2026-11-24 step-9 episode's: RLIMIT_CPU (enroot_entry.py) killed the
     checker at its budget; the shell exited 128 + SIGKILL and printed "Killed"; the worker's own
     wall-clock limit did not fire (timed_out False). clean: a gate that passed instead. cpu_seconds:
@@ -352,6 +352,8 @@ def killed_gate(exit_code=137, checks_seconds=599.76, clean=False, cpu_seconds=N
             used = {} if cpu_seconds is None else {'worker_cpu_seconds': {'user': cpu_seconds - 2., 'system': 2.}}
             if oom_kills is not None:
                 used['oom_kills'] = oom_kills
+            if cpu_time_limit is not None:
+                used['cpu_time_limit'] = cpu_time_limit
             return {'exit_code': exit_code, 'timed_out': False, 'truncated': False, 'stdout': b'',
                     'stderr': marks + f'Killed\ntirx-gate-timing python_done {start + checks_seconds}\n', **used}
     return Gate()
@@ -418,6 +420,15 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
             report, _, _, _ = await self.evaluate(gate)
             self.assertEqual(report['failure_kind'], 'cpu_check_execution')
             self.assertNotIn('cpu_limit_kill', report)
+
+    async def test_the_worker_reported_cpu_time_limit_decides_a_cpu_time_kill(self):
+        # The worker sets the gate's RLIMIT_CPU to the budget on every allotted CPU (4 x 600 s) and
+        # reports it: 612.5 s of CPU is then no CPU-time kill, and a kill at 2400 s is one, at that limit.
+        report, _, _, _ = await self.evaluate(killed_gate(checks_seconds=209.6, cpu_seconds=612.5, cpu_time_limit=2400))
+        self.assertEqual(report['failure_kind'], 'cpu_check_execution')
+        self.assertNotIn('cpu_limit_kill', report)
+        report, _, _, _ = await self.evaluate(killed_gate(checks_seconds=300., cpu_seconds=2400.4, cpu_time_limit=2400))
+        self.assertEqual(report['cpu_limit_kill'], {'exit_code': 137, 'cpu_seconds': 2400.4, 'limit_seconds': 2400})
 
     async def test_checker_crashing_twice_is_ungraded(self):
         # The 2026-11-24 six-task step-1 candidate: NumSim aborted (exit 134) after 244 s.

@@ -651,6 +651,17 @@ class CpuLimitWatch:
         self.seen = live
 
 
+def cpu_time_limit(method, wall_seconds, cpus):
+    """The per-process CPU-time limit (RLIMIT_CPU, seconds) of a request whose wall-clock limit is
+    wall_seconds, in a sandbox allotted `cpus` hardware threads. The CPU gate's budget is wall-clock
+    time: RLIMIT_CPU counts every thread of a process, so a limit equal to the budget stopped a
+    multithreaded checker at about budget / cpus of wall time (v12d/v12e: 133 gates killed at about
+    156 s of a 600 s budget). The gate's limit is therefore the budget on every allotted thread, and
+    the wall-clock limit (execute's timeout) is the one that binds. Other requests keep the wall-clock
+    limit as their CPU-time limit."""
+    return wall_seconds * cpus if method == 'cpu_gate' else wall_seconds
+
+
 def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None):
     """Run argv with a wall-clock timeout and capped output. cpu_limit: the per-process CPU-time
     limit of argv's processes; the result then counts the processes killed at it (CpuLimitWatch)."""
@@ -881,6 +892,8 @@ def main():
     subprocess.run(['mount', '-t', 'tmpfs', '-o', 'size=16m,mode=0755,nosuid,nodev,noexec', 'tmpfs', str(specs)],
                    check=True)
     os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:args.cpus])
+    # The hardware threads the sandbox's processes may run on: its Slurm step's allotment, cut to --cpus.
+    allotted_cpus = len(os.sched_getaffinity(0))
     # Trusted setup in the empty tmpfs, before any candidate request.
     if args.cold_numsim:
         seed = {'seeded': False, 'reason': 'disabled (--cold-numsim)', 'seconds': 0}
@@ -923,7 +936,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
         '--net', '--ipc', '--uts', args.enroot, 'start', '--root', '--rc', str(rc), rootfs.name,
         '/usr/bin/env', '-i', *sandbox_environment(args.task, args.cpus),
         '/usr/bin/python3', '/opt/tirx-exec.py', str(max(args.memory, SANDBOX_ADDRESS_SPACE)),
-        str(args.workspace_size), str(args.timeout)]
+        str(args.workspace_size), str(args.timeout)]  # last: RLIMIT_CPU, which a request may replace
     position = base.index(rootfs.name)
     # The image's /opt through a mount of its own: enroot mounts the view over <rootfs>/opt before the
     # image entries, and a source path under <rootfs>/opt would then resolve to the view's placeholder.
@@ -971,13 +984,14 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
             else:
                 raise ValueError('Unknown RPC method')
             # The CPU time of the request's processes, as judge_prepare reports it: each process runs
-            # under RLIMIT_CPU = --timeout (enroot_entry.py), so a kill at that limit is told apart
-            # from other kills by this time (core.cpu_limit_kill).
+            # under RLIMIT_CPU (enroot_entry.py), so a kill at that limit is told apart from other kills
+            # by this time (core.cpu_limit_kill). --timeout is the wall-clock limit of every request.
+            cpu_seconds = cpu_time_limit(method, args.timeout, allotted_cpus)
             before = resource.getrusage(resource.RUSAGE_CHILDREN)
             killed_before = oom_kills()
-            # Every request's processes run under RLIMIT_CPU = --timeout (enroot_entry.py).
-            result = execute(base + argv, timeout=args.timeout, limit=limit, env=environment,
-                             input_bytes=request.get('source', '').encode(), cpu_limit=args.timeout)
+            result = execute(base[:-1] + [str(cpu_seconds)] + argv, timeout=args.timeout, limit=limit,
+                             env=environment, input_bytes=request.get('source', '').encode(), cpu_limit=cpu_seconds)
+            result['cpu_time_limit'] = cpu_seconds
             after = resource.getrusage(resource.RUSAGE_CHILDREN)
             killed_after = oom_kills()
             result['worker_cpu_seconds'] = {'user': round(after.ru_utime - before.ru_utime, 3),
