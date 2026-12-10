@@ -331,14 +331,17 @@ class CheckedEvaluator:
                         result.budget_kill = killed
                         timing['budget_kill'] = killed
                     else:
-                        # RLIMIT_CPU is the budget too, counted over all threads of a process, so a
-                        # multithreaded check can meet it well before the wall clock does.
+                        # RLIMIT_CPU counts all threads of a process. The worker sets it to the budget
+                        # on every allotted CPU (enroot_worker.cpu_time_limit) and reports it; a worker
+                        # without the report set it to the budget, which a multithreaded check can meet
+                        # well before the wall clock does.
                         cpu = checked.get('worker_cpu_seconds')
                         cpu = (round(cpu.get('user', 0) + cpu.get('system', 0), 3)
                                if isinstance(cpu, dict) else None)
-                        if cpu_limit_kill(code, checked['timed_out'], cpu, self.cpu_gate_seconds):
+                        cpu_limit = checked.get('cpu_time_limit', self.cpu_gate_seconds)
+                        if cpu_limit_kill(code, checked['timed_out'], cpu, cpu_limit):
                             result.cpu_limit_kill = {'exit_code': code, 'cpu_seconds': cpu,
-                                                     'limit_seconds': self.cpu_gate_seconds}
+                                                     'limit_seconds': cpu_limit}
                             timing['cpu_limit_kill'] = result.cpu_limit_kill
                         elif memory_kill(code, checked['timed_out'], checked.get('oom_kills')):
                             # A SIGKILL neither limit above explains: the step's memory limit, which

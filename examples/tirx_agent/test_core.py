@@ -527,20 +527,20 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         return {'correct': False, 'eligible': False, 'numerically_correct': None, 'evaluated_by': 'cpu_gate',
                 'failure_kind': 'cpu_check_execution', 'exit_code': 137, 'error': 'Killed\n', **kill}
 
-    def test_v11_names_the_cpu_time_limit_that_stopped_the_gate(self):
+    def test_every_version_names_the_cpu_time_limit_that_stopped_the_gate(self):
         # claude-grouped_fp8_gemm-1, preflight-001: killed (137) after 209.6 s of wall time on a 600 s
-        # budget, so not the wall-clock budget; its CPU time had reached RLIMIT_CPU.
+        # budget, so not the wall-clock budget; its CPU time had reached RLIMIT_CPU. v12d/v12e (v10):
+        # all 133 gates that exited 137 were such kills, and v10 said only "stopped before finishing".
         killed = self.cpu_killed_gate(cpu_limit_kill={'exit_code': 137, 'cpu_seconds': 600.4, 'limit_seconds': 600})
         old = ('The CPU safety checker stopped before finishing. This is a limit of the evaluation system, not '
                'a defect found in the kernel. The kernel was not graded.')
-        for messages in ('v9', 'v10'):
-            self.assertEqual(tool_result(killed, 2, None, messages=messages)['message'], old)
-        self.assertEqual(tool_result(killed, 2, None, messages='v11'), {
-            'candidate': 2, 'status': 'not_graded', 'stage': 'cpu_check',
-            'message': 'The CPU safety checks reached their per-process CPU-time limit of 600 s and were stopped. '
-                       'This is a limit of the evaluation system, not a defect found in the kernel. The kernel '
-                       'was not graded.', 'best': None})
-        # Without the evidence (another kill), v11 keeps the v10 message; other kinds are unchanged.
+        for messages in ('v9', 'v10', 'v11'):
+            self.assertEqual(tool_result(killed, 2, None, messages=messages), {
+                'candidate': 2, 'status': 'not_graded', 'stage': 'cpu_check',
+                'message': 'The CPU safety checks reached their per-process CPU-time limit of 600 s and were stopped. '
+                           'This is a limit of the evaluation system, not a defect found in the kernel. The kernel '
+                           'was not graded.', 'best': None})
+        # Without the evidence (another kill), every version keeps the generic message; other kinds are unchanged.
         self.assertEqual(tool_result(self.cpu_killed_gate(), 2, None, messages='v11')['message'], old)
         overrun = {'correct': False, 'eligible': False, 'evaluated_by': 'cpu_gate', 'budget_seconds': 600,
                    'failure_kind': 'cpu_check_budget_exceeded', 'stage': 'cpu_analysis'}
@@ -1131,6 +1131,62 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         for oom_kills in (0, None):
             result, _, _, _ = await self.episode(list(actions), environment=MemoryKilledEnvironment(137, oom_kills))
             self.assertNotIn('note', result.metadata['tirx_events'][0]['observation'])
+
+    async def test_the_worker_count_of_cpu_time_limit_kills_decides_the_note(self):
+        # v12e: 106 harness_check runs killed at RLIMIT_CPU behind `; echo exit=$?` (exit 0) got no note,
+        # since the note keyed on the exit status. The worker's count names the kill whatever the status;
+        # with the count present, a 137 the count does not confirm gets no CPU-time note.
+        class Counted(Environment):
+            def __init__(self, exit_code, kills, timed_out=False, oom_kills=0):
+                super().__init__()
+                self.result = (exit_code, kills, timed_out, oom_kills)
+
+            async def run(self, command):
+                await super().run(command)
+                exit_code, kills, timed_out, oom_kills = self.result
+                self.last_run = {'cpu_seconds': 230., 'time_limit_seconds': 220, 'cpu_limit_kills': kills,
+                                 'oom_kills': oom_kills, 'memory_limit_bytes': 16 * 1024**3}
+                return {'exit_code': exit_code, 'timed_out': timed_out, 'truncated': False, 'output': 'exit=137\n'}
+        cpu = ("A process of this command reached the sandbox's per-process CPU-time limit of 220 s (the CPU "
+               "time of all its threads) and was killed; the output shows only what it printed before then.")
+        memory = ("A process of this command was killed because the sandbox ran out of memory (its limit is 16 GiB); "
+                  "the output shows only what it printed before then.")
+        actions = ['{"name":"run_command","arguments":{"command":"python harness_check.py probe; echo exit=$?"}}',
+                   '{"name":"submit","arguments":{}}']
+        for exit_code, kills, oom_kills, note in ((0, 1, 0, cpu), (1, 2, 0, cpu), (137, 0, 0, None),
+                                                  (0, 0, 1, memory), (0, 1, 1, cpu + ' ' + memory)):
+            with self.subTest(exit_code=exit_code, kills=kills, oom_kills=oom_kills):
+                result, _, _, _ = await self.episode(list(actions), environment=Counted(exit_code, kills, oom_kills=oom_kills))
+                self.assertEqual(result.metadata['tirx_events'][0]['observation'].get('note'), note)
+
+    async def test_the_cpu_time_note_names_the_limit_the_worker_set(self):
+        # The worker sets a command's RLIMIT_CPU to its wall-clock limit on every allotted CPU (4 x 220 s).
+        class Scaled(Environment):
+            def __init__(self, exit_code, cpu_seconds):
+                super().__init__()
+                self.result = exit_code, cpu_seconds
+
+            async def run(self, command):
+                await super().run(command)
+                self.last_run = {'cpu_seconds': self.result[1], 'time_limit_seconds': 220, 'cpu_time_limit_seconds': 880}
+                return {'exit_code': self.result[0], 'timed_out': False, 'truncated': False, 'output': ''}
+        actions = ['{"name":"run_command","arguments":{"command":"python harness_check.py probe"}}',
+                   '{"name":"submit","arguments":{}}']
+        # 230 s of CPU in under 220 s of wall time no longer reaches the limit; 880 s does, and is named.
+        result, _, _, _ = await self.episode(list(actions), environment=Scaled(0, 230.))
+        self.assertNotIn('note', result.metadata['tirx_events'][0]['observation'])
+        result, _, _, _ = await self.episode(list(actions), environment=Scaled(137, 880.2))
+        self.assertIn('per-process CPU-time limit of 880 s', result.metadata['tirx_events'][0]['observation']['note'])
+
+    async def test_a_timeout_is_never_reported_as_memory_or_cpu_time(self):
+        # v12d/v12e: the real exit-137 results were the sandbox's wall-clock limit (worker kill, no OOM count).
+        actions = ['{"name":"run_command","arguments":{"command":"sleep 999 | cat"}}', '{"name":"submit","arguments":{}}']
+        result, _, _, _ = await self.episode(list(actions), environment=self.cpu_environment(-9, 300., True),
+                                             episode_messages='v11')
+        note = result.metadata['tirx_events'][0]['observation']['note']
+        self.assertTrue(note.startswith("The command reached the sandbox's per-command time limit of 220 s"))
+        self.assertNotIn('memory', note)
+        self.assertNotIn('CPU-time', note)
 
     async def test_v11_timeout_note_names_the_limit(self):
         actions = ['{"name":"run_command","arguments":{"command":"racecheck kernel.py"}}',
