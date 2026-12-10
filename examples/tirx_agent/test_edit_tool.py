@@ -211,7 +211,9 @@ class EditParseTests(unittest.TestCase):
             with self.subTest(text=text[:20]):
                 with self.assertRaisesRegex(ValueError, 'run_command|Unsupported'):
                     parse_action(text)
-        with self.assertRaisesRegex(ValueError, r'^Expected run_command\(command: str\), evaluate\(\), or submit\(\)\.$'):
+        # Named as a tool the episode does not have, with the ones it has.
+        with self.assertRaisesRegex(ValueError, r'^There is no tool named edit_file; the tools are run_command / '
+                                                r'evaluate / submit\.'):
             parse_action(json.dumps({'name': 'edit_file', 'arguments': EXPECTED}))
 
     def test_other_tools_parse_as_before_with_the_option(self):

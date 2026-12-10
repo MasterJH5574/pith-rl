@@ -640,6 +640,24 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         result = await run_episode(None, sample, tokenizer, infer, env, evaluate, **kwargs)
         return result, env, generated, requests
 
+    def test_format_rejects_say_what_to_do(self):
+        # v12c: 862 turns without a tool call read "Expecting value: line 1 column 1 (char 0)", and
+        # invented tools (read_file 126, write_file, read) an unsupported call.
+        for text in ('I will now read the file.', '<think>\nplan\n</think>\n\nLet me look first.', ''):
+            with self.subTest(text=text), self.assertRaisesRegex(
+                    ValueError, r'^No tool call found in this turn; call one of run_command / evaluate / submit\.$'):
+                parse_action(text)
+        with self.assertRaisesRegex(ValueError, 'call one of run_command / edit_file / evaluate / submit'):
+            parse_action('Done thinking.', edit_tool=True)
+        for text in ('<tool_call>\n<function=read_file>\n<parameter=path>\n/x\n</parameter>\n</function>\n</tool_call>',
+                     json.dumps({'name': 'write_file', 'arguments': {'path': '/x'}})):
+            with self.subTest(text=text[:30]), self.assertRaisesRegex(ValueError, r'^There is no tool named (read|write)_file; '
+                                                                     r"the tools are .*sed -n '1,80p' FILE"):
+                parse_action(text)
+        # A malformed call keeps its own error.
+        with self.assertRaises(json.JSONDecodeError):
+            parse_action('{"name": "run_command", "arguments": {')
+
     async def test_command_submit_and_masking(self):
         result, env, generated, requests = await self.episode([
             '{"name":"run_command","arguments":{"command":"write kernel"}}',
