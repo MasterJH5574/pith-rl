@@ -187,6 +187,44 @@ class ParallelEpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(NOT_RUN_INVALID, appended)
         self.assertEqual(result.metadata['tirx_events'][0]['tool_calls'], 3)
 
+    async def capped(self, outputs, cap, max_context=100000):
+        """An episode whose first turn runs one command per output, each printing it, under this cap."""
+        class Printing(Environment):
+            async def run(self, command):
+                await super().run(command)
+                return {'exit_code': 0, 'output': outputs[int(command)]}
+        sample, tokenizer, requests = Sample(), Tokenizer(), []
+        turns = [turn(*(native('run_command', command=str(i)) for i in range(len(outputs)))), turn(native('submit'))]
+
+        async def infer(ids, remaining):
+            requests.append(list(ids))
+            tokens = tokenizer.encode(turns.pop(0))
+            return {'meta_info': {'output_token_logprobs': [[-0.25, t, None] for t in tokens],
+                                  'finish_reason': {'type': 'stop'}}}
+
+        async def evaluate(source, metadata):
+            return {'correct': True, 'baseline_ms': 2., 'latency_ms': 1.}
+        result = await run_episode(None, sample, tokenizer, infer, Printing(), evaluate, max_context=max_context,
+                                   max_turns=4, tools=[{}], format_observation=self.frame,
+                                   parallel_tool_calls=8, format_observations=self.frames, max_observation_tokens=cap)
+        first = requests[0]
+        return result, bytes(result.tokens[len(first):]).decode()
+
+    async def test_a_short_response_is_never_replaced_by_its_longer_warning(self):
+        result, text = await self.capped(['ok', 'y' * 5000], 600)
+        self.assertTrue(result.metadata['tirx_events'][0]['observation_truncated'])
+        self.assertIn('{"exit_code": 0, "output": "ok"}', text)  # whole, not a warning
+        self.assertEqual(text.count('Observation truncated'), 1)
+
+    async def test_a_cap_too_small_for_any_excerpt_degrades_instead_of_raising(self):
+        # Two long responses at the minimum cap: a bare notice for each.
+        result, text = await self.capped(['a' * 3000, 'b' * 3000], 128)
+        self.assertIn('{"warning": "Observation truncated."}|{"warning": "Observation truncated."}', text)
+        # Eight do not fit even bare: the whole frame follows, and a window it overfills ends the episode
+        # at the context limit (as under compaction_tail_bound) rather than raising.
+        result, _ = await self.capped(['c' * 400] * 8, 128, max_context=3000)
+        self.assertEqual(result.metadata['tirx_termination'], 'context_limit')
+
     async def test_the_deadline_is_checked_before_each_call(self):
         import asyncio
         import time
@@ -339,6 +377,20 @@ class FirstCorrectTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.tokenizer.decode(result.tokens[before:before + len(text)]), text)
         self.assertEqual(text.count('<tool_response>'), 3)
         self.assert_exact(result)
+
+    async def test_a_cut_turn_still_hands_compaction_its_whole_evaluate(self):
+        async def verbose(env, command):
+            env.commands.append(command)
+            env.source = '# mock kernel'
+            return {'exit_code': 0, 'output': 'z' * 4000}
+        checkpoint = core_tests.Checkpoint(.9, tail_tokens=0)
+        turn = calls(json_call('run_command', command='write'), json_call('evaluate'))
+        with mock.patch.object(core_tests.Environment, 'run', verbose):
+            sample = Sample()
+            await self.run_phase(sample, [turn, calls(json_call('submit'))], [], checkpoint, max_turns=3,
+                                 parallel_tool_calls=4, format_observations=qwen_observations, max_context=20000)
+        self.assertTrue(sample.metadata['tirx_events'][0]['observation_truncated'])
+        self.assertEqual(checkpoint.verified['candidate'], 1)
 
     async def test_with_compaction_the_boundary_is_the_turns_evaluate(self):
         checkpoint = core_tests.Checkpoint(.5, tail_tokens=0)

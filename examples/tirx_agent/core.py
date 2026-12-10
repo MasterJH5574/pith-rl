@@ -1251,22 +1251,34 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 return closer + observation_ids, True
             if several and format_observations:
                 # Each tool response longer than a shared length shows an excerpt of that length,
-                # the longest that fits; shorter ones stay whole.
+                # the longest that fits; shorter ones, and any whose excerpt form would not be
+                # shorter than itself, stay whole.
                 contents = [tokenizer.encode(json.dumps(item), add_special_tokens=False) for item in observation]
                 notice = TOKEN_CUT.format(total=sum(map(len, contents)), limit=max_observation_tokens)
+
+                def shorten(item, content, length):
+                    if len(content) <= length:
+                        return item
+                    cut = {"warning": notice, "excerpt": tokenizer.decode(content[:length])}
+                    return cut if len(tokenizer.encode(json.dumps(cut), add_special_tokens=False)) < len(content) else item
                 lo, hi, found = 0, max(map(len, contents)), None
                 while lo <= hi:
                     middle = (lo + hi) // 2
-                    shown = [item if len(content) <= middle else
-                             {"warning": notice, "excerpt": tokenizer.decode(content[:middle])}
-                             for item, content in zip(observation, contents)]
+                    shown = [shorten(item, content, middle) for item, content in zip(observation, contents)]
                     candidate_ids = tokenizer.encode(format_observations(shown), add_special_tokens=False)
                     if len(candidate_ids) <= max_observation_tokens:
                         found, lo = candidate_ids, middle + 1
+                        # The responses shown whole (compaction may read the turn's evaluate from them).
+                        encode.whole = [a is b for a, b in zip(shown, observation)]
                     else:
                         hi = middle - 1
                 if found is None:
-                    raise ValueError("Observation cap too small for this tokenizer.")
+                    # Not even empty excerpts fit (a small window under compaction_tail_bound): a bare
+                    # notice for every response; if even that does not fit, the whole frame, which the
+                    # caller cuts at the window, ending the episode at the context limit. Never an error.
+                    bare = tokenizer.encode(format_observations([{"warning": "Observation truncated."}] * len(observation)),
+                                            add_special_tokens=False)
+                    found = bare if len(bare) <= max_observation_tokens else observation_ids
                 return closer + found, False
             if format_observation and not several:
                 # Truncate content before wrapping it, preserving chat boundaries.
@@ -1374,12 +1386,21 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 call_event['observation'] = item
         else:
             event["observation"] = observation
-        observation_ids, complete = settled or encode(observation)
+        encode.whole = None
+        if settled is None:
+            observation_ids, complete = encode(observation)
+        else:
+            observation_ids, complete = settled
+            if not complete and isinstance(observation, list):
+                encode(observation)  # which responses the settled frame showed whole
         delivered = observation if complete else None
-        if isinstance(delivered, list):
-            # Compaction reads one result: the turn's evaluate if it ran one, else the first.
+        if isinstance(observation, list):
+            # Compaction reads one result: the turn's evaluate if it ran one, else the first; a
+            # cut turn still gives it the evaluate's result when that response was shown whole.
             names = [e.get('action', {}).get('name') for e in (event, *event.get('parallel_calls', []))]
-            delivered = delivered[names.index('evaluate')] if 'evaluate' in names else delivered[0]
+            index = names.index('evaluate') if 'evaluate' in names else 0
+            whole = complete or (encode.whole is not None and encode.whole[index])
+            delivered = observation[index] if whole else None
         if not complete:
             event['observation_truncated'] = True  # The model saw an excerpt (reattach reads count on it).
         remaining = max(0, max_context - len(sample.tokens))
