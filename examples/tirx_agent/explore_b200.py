@@ -48,6 +48,40 @@ def observation_formatter(tokenizer, thinking):
     return lambda observation: prefix + json.dumps(observation) + suffix
 
 
+def observations_formatter(tokenizer, thinking):
+    """The frame of several tool results after one assistant turn of several tool calls, cut from the
+    chat template as observation_formatter cuts one: a function of a list of observations. Qwen
+    renders consecutive tool messages as one user turn of <tool_response> blocks; the frame is
+    checked against the template's own rendering of two and three results."""
+    marker = 'OBSERVATION_SENTINEL_564957_{}'
+
+    def tail(count):
+        """The template's text after the assistant turn of `count` calls, as the frame starts it."""
+        messages = [{'role': 'user', 'content': 'probe'},
+                    {'role': 'assistant', 'content': '', 'tool_calls': [
+                        {'type': 'function', 'function': {'name': 'evaluate', 'arguments': {}}}] * count},
+                    *({'role': 'tool', 'content': marker.format(index)} for index in range(count))]
+        rendered = tokenizer.apply_chat_template(messages, tools=TOOLS, enable_thinking=thinking,
+                                                 tokenize=False, add_generation_prompt=True)
+        start = rendered.rfind('<|im_start|>user\n')
+        if start < 1 or rendered[start - 1] != '\n':
+            raise ValueError('Unsupported native tool response template')
+        return '\n' + rendered[start:]
+    two = tail(2)
+    first, second = marker.format(0), marker.format(1)
+    if two.count(first) != 1 or two.count(second) != 1:
+        raise ValueError('Unsupported native tool response template')
+    prefix, rest = two.split(first)
+    separator, suffix = rest.split(second)
+    for count in (2, 3):
+        if prefix + separator.join(marker.format(index) for index in range(count)) + suffix != tail(count):
+            raise ValueError(f'The template renders {count} tool results differently')
+    single = observation_formatter(tokenizer, thinking)
+    if single('x') != prefix + json.dumps('x') + suffix:
+        raise ValueError('The several-result frame differs from the single-result frame')
+    return lambda observations: prefix + separator.join(json.dumps(item) for item in observations) + suffix
+
+
 def assistant_turn_end(tokenizer, thinking):
     """The text the chat template puts between an assistant tool call and the observation_formatter
     prefix: on Qwen the <|im_end|> the model samples to end its turn. A turn cut at the per-turn
