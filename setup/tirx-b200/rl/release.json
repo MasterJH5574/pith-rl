@@ -7,6 +7,11 @@
     "repository": "https://github.com/apache/tvm-tirx.git",
     "note": "apache/tvm-tirx main at #268 (traced `if x == 0:` raises instead of dropping the branch), 17 commits past v0.1.0: the commit the kcoral judge runs since 2026-12-07. No wheel is published for it, so install_tirx_runtime.sh builds it from source (the CUDA runtime sidecar, then the wheel with it bundled, as publish_wheel.yml does) and installs it over the lock's 0.1.0. tirx-kernels 0.1.3 and tirx-harness still declare apache-tvm-tirx==0.1.0; those two requirement mismatches are the only ones uv pip check may report."
   },
+  "tirx_kernels": {
+    "commit": "4ce92291523a525a4110d2ae1841cf71cabe2480",
+    "repository": "https://github.com/mlc-ai/TIRx-kernels.git",
+    "note": "mlc-ai/TIRx-kernels main at #32 (txl.ptx proxies expose __wrapped__ and __doc__, so inspect.getsource, signature and getdoc see the wrapped builder), 8 commits past v0.1.3. No release has it, so install_tirx_runtime.sh builds the wheel from this commit and installs it over the lock's 0.1.3 without its dependencies. It still declares apache-tvm-tirx==0.1.0, like 0.1.3."
+  },
   "harness_commit": "efc8110d734a16af15f33b60ae4ae717b8ffde06",
   "harness_fork": "https://github.com/MasterJH5574/tirx-harness.git",
   "harness_commit_note": "The fork's ruihang/image-v12 (efc8110): image v11's b6383df (upstream main 2584833 plus the user's open PRs #71-#74: checker-gaps caf9179, address_of 2d53a1c, checker-memory 61d3319/e50f18b) and two commits for tvm-tirx 3b42a814: a97ae8f rejects tirx.ptx.tcgen05_mma_ashift_ts (#257, the only PTX/tirx.cuda op added since v0.1.0; the frontend refuses to load without a row for every table op) as unreviewed, and efc8110 models the float32 prim.exp2/sqrt/tanh/pow/erf intrinsics, which were unregistered so synccheck stayed incomplete. build_tirx_enroot.sh fetches it from harness_fork. The harness still declares apache-tvm-tirx==0.1.0 and its Rust frontend builds against the 0.1.0 crate; check_numsim_frontend.py and the CPU controls run it on the installed 3b42a814.",
@@ -24,7 +29,7 @@
     "apache-tvm-tirx": "0.1.1.dev17+g3b42a814f",
     "apache-tvm-ffi": "0.1.16",
     "tirx-harness": "0.1.3",
-    "tirx-kernels": "0.1.3",
+    "tirx-kernels": "0.1.4.dev8+g4ce922915",
     "kcoral": "0.1.2",
     "nvidia-cuda-nvrtc": "13.4.59"
   }

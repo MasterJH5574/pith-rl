@@ -1,4 +1,4 @@
-"""Install this checkout's TIRx-lite README over the release's (image build; tirx-kernels 0.1.3 only).
+"""Install this checkout's TIRx-lite README over the release's (image build; tirx-kernels 0.1.3 and 4ce92291, whose README is the same).
 
 The guides name tirx_kernels/tirx_lite/README.md as the API reference for txl. The release README
 leaves out rules that rollouts kept failing on: the txl.ptx spelling and destination-first operand
