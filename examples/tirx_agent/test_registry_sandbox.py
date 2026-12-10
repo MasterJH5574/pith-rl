@@ -202,6 +202,8 @@ class TaskMountTests(unittest.TestCase):
             mounts = task_registry.task_mounts(task)
             expected = {f'/opt/tirx-tasks/{task}.json', f"/opt/tirx-docs/{spec.sandbox['docs']}",
                         *(f'/opt/{f}' for f in spec.trusted_files)}
+            if (BASE / 'docs' / task_registry.API_INDEX).is_file():
+                expected.add(f'/opt/tirx-docs/{task_registry.API_INDEX}')
             self.assertEqual(set(mounts), expected)
             self.assertIn(f"/opt/{spec.oracle['module']}", mounts)
             pins = task_registry.task_file_pins([task])[task]
