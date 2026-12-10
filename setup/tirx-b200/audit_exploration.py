@@ -59,21 +59,23 @@ def audit(directory):
     commands = [p.read_text() for p in sorted((directory / 'commands').glob('*.sh'))]
     assert not model_commands or commands[-len(model_commands):] == model_commands
     findings = []
-    for index, event in enumerate(sample['metadata']['tirx_events'], 1):
+    for index, turn_event in enumerate(sample['metadata']['tirx_events'], 1):
         from examples.tirx_agent.core import parse_action
-        try:
-            if 'action' in event:
-                name, args = event['action']['name'], event['action']['arguments']
-            else:
-                name, args = parse_action(event['assistant_text'])
-        except ValueError:
-            continue
-        if name == 'run_command':
-            command = args['command']
-            matches = re.finditer(r'python(?:3)?\s+/opt/harness_check.py\s+(synccheck|racecheck|dump|numsim)\b', command)
-            for match in matches:
-                findings.append({'turn': index, 'tool': match.group(1), 'command': command,
-                                 'observation': event.get('observation')})
+        # A turn's further calls (parallel_tool_calls) count like its first.
+        for event in [turn_event, *turn_event.get('parallel_calls', [])]:
+            try:
+                if 'action' in event:
+                    name, args = event['action']['name'], event['action']['arguments']
+                else:
+                    name, args = parse_action(event['assistant_text'])
+            except ValueError:
+                continue
+            if name == 'run_command':
+                command = args['command']
+                matches = re.finditer(r'python(?:3)?\s+/opt/harness_check.py\s+(synccheck|racecheck|dump|numsim)\b', command)
+                for match in matches:
+                    findings.append({'turn': index, 'tool': match.group(1), 'command': command,
+                                     'observation': event.get('observation')})
     best = sample['metadata'].get('tirx_best')
     if result.get('success'):
         source = (directory / 'kernel.py').read_bytes()
