@@ -96,6 +96,9 @@ ENVIRONMENT_REQUEST = ('Also keep an Environment section, just before the refere
                        'worked for checking and inspecting. The sandbox does not change at a compaction: paths and '
                        'names found earlier stay valid.')
 ENVIRONMENT_NAMES = 12
+ENVIRONMENT_CHARS = 120
+ENVIRONMENT_ERROR_LINES = 40  # the end of a failed command's output, where its traceback ends
+ERROR_LINE = re.compile(r'^\s*(?:[\w.]+(?:Error|Exception)|Error):')
 MISSING_ATTRIBUTE = re.compile(r"(?:module|type object) '([\w.]+)' has no attribute '(\w+)'"
                                r"|'(\w+)' object has no attribute '(\w+)'")
 MISSING_MODULE = re.compile(r"No module named '([\w.]+)'")
@@ -800,31 +803,60 @@ def _reads(events):
 
 
 def environment_lines(events, limit=ENVIRONMENT_NAMES):
-    """(workspace paths the episode's successful commands named, names its tool output reported
-    missing), most recent last, at most `limit` of each: what the controller observed, for the
-    environment_facts record."""
+    """(workspace paths the episode's successful calls named, names its failed commands' error lines
+    reported missing and no later successful command used), most recent last, at most `limit` of
+    each and ENVIRONMENT_CHARS characters per entry: what the controller observed, for the
+    environment_facts record. A read command's output (a document that quotes an error) is not
+    scanned; neither is the output of a command that succeeded."""
     paths, missing = {}, {}
+
+    def add(found, key):
+        if len(key) <= ENVIRONMENT_CHARS:
+            found.pop(key, None)
+            found[key] = True
+
     for event in _calls(events):
         action, body = event.get('action') or {}, _body(event)
         arguments = action.get('arguments') or {}
-        named = [str(arguments.get('path', ''))] if action.get('name') == 'edit_file' else []
-        if action.get('name') == 'run_command' and body.get('exit_code') == 0:
-            named = PATH.findall(str(arguments.get('command', '')))
+        command = str(arguments.get('command', ''))
+        succeeded = body.get('exit_code') == 0 and not body.get('error')
+        named = []
+        if action.get('name') == 'edit_file' and succeeded:
+            named = [str(arguments.get('path', ''))]
+        elif action.get('name') == 'run_command' and succeeded:
+            named = PATH.findall(command)
         for path in named:
             path = path.rstrip('.,;:')
             if path.startswith('/workspace/') and path != KERNEL and '*' not in path:
-                paths.pop(path, None)
-                paths[path] = True
-        text = ' '.join(str(body.get(key, '')) for key in ('output', 'error'))
-        for match in MISSING_ATTRIBUTE.finditer(text):
-            owner, attribute, kind, name = match.groups()
-            label = f'{owner}.{attribute}' if owner else f'{name} (on a {kind} object)'
-            missing.pop(label, None)
-            missing[label] = True
-        for match in MISSING_MODULE.finditer(text):
-            missing.pop(match.group(1) + ' (module)', None)
-            missing[match.group(1) + ' (module)'] = True
+                add(paths, path)
+        if action.get('name') != 'run_command':
+            continue
+        if succeeded:
+            # A name a later successful command uses or imports is no longer missing.
+            for label in [label for label, used in ((label, _used(label, command)) for label in missing) if used]:
+                missing.pop(label)
+            continue
+        if READ_COMMAND.match(command):
+            continue
+        for line in str(body.get('output', '')).splitlines()[-ENVIRONMENT_ERROR_LINES:]:
+            if not ERROR_LINE.match(line):
+                continue
+            for match in MISSING_ATTRIBUTE.finditer(line):
+                owner, attribute, kind, name = match.groups()
+                add(missing, f'{owner}.{attribute}' if owner else f'{name} (on a {kind} object)')
+            for match in MISSING_MODULE.finditer(line):
+                add(missing, match.group(1) + ' (module)')
     return list(paths)[-limit:], list(missing)[-limit:]
+
+
+def _used(label, command):
+    """Whether a command names this missing name as code: its last attribute after a dot, or the
+    module in an import."""
+    if label.endswith(' (module)'):
+        module = re.escape(label[:-len(' (module)')])
+        return re.search(rf'\b(?:import|from)\s+{module}\b', command) is not None
+    attribute = label.split(' ', 1)[0].rsplit('.', 1)[-1]
+    return re.search(rf'\.{re.escape(attribute)}\b', command) is not None
 
 
 def state_block(metadata, kernel, *, turns_used, turns_total, generated_left, generated_total,
