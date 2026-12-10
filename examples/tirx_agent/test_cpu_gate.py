@@ -410,8 +410,8 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(timing['cpu_limit_kill'], report['cpu_limit_kill'])
         self.assertNotIn('cpu_check_timeouts', report)
         gpu.assert_not_called()
-        self.assertIn('stopped before finishing', tool_result(report, 1, None, messages='v10')['message'])
-        self.assertIn('per-process CPU-time limit of 600 s', tool_result(report, 1, None, messages='v11')['message'])
+        for messages in ('v9', 'v10', 'v11'):
+            self.assertIn('per-process CPU-time limit of 600 s', tool_result(report, 1, None, messages=messages)['message'])
         # The same early kill with little CPU time, or from a worker that does not report CPU time,
         # records no CPU-time limit.
         for gate in (killed_gate(checks_seconds=30., cpu_seconds=80.), killed_gate(checks_seconds=209.6)):

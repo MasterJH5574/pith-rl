@@ -527,20 +527,20 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         return {'correct': False, 'eligible': False, 'numerically_correct': None, 'evaluated_by': 'cpu_gate',
                 'failure_kind': 'cpu_check_execution', 'exit_code': 137, 'error': 'Killed\n', **kill}
 
-    def test_v11_names_the_cpu_time_limit_that_stopped_the_gate(self):
+    def test_every_version_names_the_cpu_time_limit_that_stopped_the_gate(self):
         # claude-grouped_fp8_gemm-1, preflight-001: killed (137) after 209.6 s of wall time on a 600 s
-        # budget, so not the wall-clock budget; its CPU time had reached RLIMIT_CPU.
+        # budget, so not the wall-clock budget; its CPU time had reached RLIMIT_CPU. v12d/v12e (v10):
+        # all 133 gates that exited 137 were such kills, and v10 said only "stopped before finishing".
         killed = self.cpu_killed_gate(cpu_limit_kill={'exit_code': 137, 'cpu_seconds': 600.4, 'limit_seconds': 600})
         old = ('The CPU safety checker stopped before finishing. This is a limit of the evaluation system, not '
                'a defect found in the kernel. The kernel was not graded.')
-        for messages in ('v9', 'v10'):
-            self.assertEqual(tool_result(killed, 2, None, messages=messages)['message'], old)
-        self.assertEqual(tool_result(killed, 2, None, messages='v11'), {
-            'candidate': 2, 'status': 'not_graded', 'stage': 'cpu_check',
-            'message': 'The CPU safety checks reached their per-process CPU-time limit of 600 s and were stopped. '
-                       'This is a limit of the evaluation system, not a defect found in the kernel. The kernel '
-                       'was not graded.', 'best': None})
-        # Without the evidence (another kill), v11 keeps the v10 message; other kinds are unchanged.
+        for messages in ('v9', 'v10', 'v11'):
+            self.assertEqual(tool_result(killed, 2, None, messages=messages), {
+                'candidate': 2, 'status': 'not_graded', 'stage': 'cpu_check',
+                'message': 'The CPU safety checks reached their per-process CPU-time limit of 600 s and were stopped. '
+                           'This is a limit of the evaluation system, not a defect found in the kernel. The kernel '
+                           'was not graded.', 'best': None})
+        # Without the evidence (another kill), every version keeps the generic message; other kinds are unchanged.
         self.assertEqual(tool_result(self.cpu_killed_gate(), 2, None, messages='v11')['message'], old)
         overrun = {'correct': False, 'eligible': False, 'evaluated_by': 'cpu_gate', 'budget_seconds': 600,
                    'failure_kind': 'cpu_check_budget_exceeded', 'stage': 'cpu_analysis'}

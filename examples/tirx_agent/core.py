@@ -353,8 +353,9 @@ def verified_incumbent(result):
 # The model-facing wording of evaluate results: "evaluate_messages" in TIRX_RL_CONFIG (generate.py).
 # v9 (the default) is the wording above. v10 also names the operation a CPU checker could not analyze
 # and its kernel line (unsupported_operation), which the checker's findings record.
-# v11 is v10 and also names the CPU-time limit and its value when it stopped the CPU gate
-# (report['cpu_limit_kill'], checked_evaluator); the failure_kind and grade are unchanged.
+# v11 is v10 and also named the CPU-time limit and its value when it stopped the CPU gate
+# (report['cpu_limit_kill'], checked_evaluator); every version does since 2026-12-10, so v11 is now
+# v10. The failure_kind and grade are unchanged.
 EVALUATE_MESSAGES = ('v9', 'v10', 'v11')
 CPU_GATE_KILLED = 'The CPU safety checks reached their per-process CPU-time limit of {limit} s and were stopped.'
 # v10 and v11 add to cpu_check_memory_exceeded what the memory use grows with, nothing about how
@@ -428,8 +429,11 @@ def tool_result(report, candidate_id, best, messages='v9'):
                 shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + NOT_GRADED
             if messages in ('v10', 'v11') and kind == 'cpu_check_memory_exceeded':
                 shown["message"] = MEMORY_EXCEEDED_V10 + NOT_GRADED
+            # A CPU gate the per-process CPU-time limit killed (checked_evaluator's cpu_limit_kill) is
+            # named under every message version, as a command's kill is (CPU_LIMIT_NOTE): v9 and v10
+            # said only that the checker stopped before finishing until 2026-12-10.
             kill = report.get('cpu_limit_kill') or {}
-            if messages == 'v11' and kind == 'cpu_check_execution' and kill.get('limit_seconds'):
+            if kind == 'cpu_check_execution' and kill.get('limit_seconds'):
                 shown['message'] = CPU_GATE_KILLED.format(limit=kill['limit_seconds']) + NOT_GRADED
             unsupported = (unsupported_operation(check) if messages in ('v10', 'v11') and kind == 'checker_unsupported'
                            else None)
