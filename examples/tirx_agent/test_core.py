@@ -983,20 +983,22 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                 return {'exit_code': exit_code, 'timed_out': timed_out, 'truncated': False, 'output': 'Killed\n'}
         return LimitedEnvironment()
 
-    async def test_v11_notes_a_command_killed_at_the_cpu_time_limit(self):
+    async def test_a_command_killed_at_the_cpu_time_limit_is_noted(self):
         # claude-grouped_fp8_gemm-1: harness_check killed (137) by the sandbox's 220 s RLIMIT_CPU.
         note = ("A process of this command reached the sandbox's per-process CPU-time limit of 220 s (the CPU "
                 "time of all its threads) and was killed; the output shows only what it printed before then.")
         actions = ['{"name":"run_command","arguments":{"command":"python harness_check.py probe"}}',
                    '{"name":"submit","arguments":{}}']
-        for exit_code in (137, -9, 152, -24):
+        # v12c (episode_messages v10): a harness_check killed at 180.1 of 180 s printed nothing and got no
+        # note; every version now names the limit.
+        for exit_code, messages in ((137, 'v11'), (-9, 'v11'), (152, 'v10'), (-24, 'v10'), (137, 'v10')):
             result, _, _, _ = await self.episode(list(actions), environment=self.cpu_environment(exit_code, 220.4),
-                                                 episode_messages='v11')
+                                                 episode_messages=messages)
             event = result.metadata['tirx_events'][0]
             self.assertEqual(event['observation']['note'], note)
             self.assertEqual(event['command_cpu'], {'cpu_seconds': 220.4, 'time_limit_seconds': 220})
-        # v10 keeps the bare result; so does v11 for a kill with little CPU time or another exit.
-        for exit_code, cpu, messages in ((137, 220.4, 'v10'), (137, 30., 'v11'), (1, 220.4, 'v11')):
+        # A kill with little CPU time, or another exit, keeps the bare result.
+        for exit_code, cpu, messages in ((137, 30., 'v10'), (137, 30., 'v11'), (1, 220.4, 'v11')):
             result, _, _, _ = await self.episode(list(actions), environment=self.cpu_environment(exit_code, cpu),
                                                  episode_messages=messages)
             self.assertEqual(result.metadata['tirx_events'][0]['observation'],
