@@ -328,6 +328,7 @@ def controls():
 # Changing a task therefore means re-validating and re-promoting the executor, not a new image.
 # GEMM and attention keep their files in the image.
 API_INDEX = 'TIRX_API_INDEX.md'
+SANDBOX_ORACLES = BASE / 'sandbox-oracles'
 
 
 def task_mounts(name):
@@ -339,7 +340,11 @@ def task_mounts(name):
     mounts = {f'/opt/tirx-tasks/{name}.json': REGISTRY / f'{name}.json'}
     for file in task.trusted_files:
         _check('/' not in file, f'{name}: trusted file {file} is not a top-level file')
-        mounts[f'/opt/{file}'] = BASE / file
+        # The tool sandbox gets the copies strip_sandbox_oracles.py makes: only what its NumSim
+        # check runs, without the judge's case generators, Torch baseline, docstrings and comments.
+        stripped = SANDBOX_ORACLES / file
+        _check(stripped.is_file(), f'{name}: no sandbox copy of {file}; run rl/strip_sandbox_oracles.py --write')
+        mounts[f'/opt/{file}'] = stripped
     docs = task.sandbox['docs']
     _check('/' not in docs, f'{name}: guide {docs} is not a top-level file')
     mounts[f'/opt/tirx-docs/{docs}'] = BASE / 'docs' / docs
