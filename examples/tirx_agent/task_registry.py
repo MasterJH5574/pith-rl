@@ -193,7 +193,8 @@ def _inside(path, directory):
 def _check_mask(name, mask, docs, trusted):
     _check(isinstance(mask, list) and all(isinstance(p, str) for p in mask), f'{name}: sandbox.mask is a list of paths')
     _check(mask == sorted(set(mask)), f'{name}: sandbox.mask must be sorted, without duplicates')
-    protected = (*MASK_PROTECTED, f'/opt/tirx-docs/{docs}', *(f'/opt/{file}' for file in trusted),
+    protected = (*MASK_PROTECTED, f'/opt/tirx-docs/{docs}', f'/opt/tirx-docs/{API_INDEX}',
+                 *(f'/opt/{file}' for file in trusted),
                  *(f'/opt/{file}' for file in GATE_FILES))
     for path in mask:
         parts = path.split('/')
@@ -326,6 +327,9 @@ def controls():
 # promote_enroot_runtime.py writes from the validated checkout) and refuses to start on a mismatch.
 # Changing a task therefore means re-validating and re-promoting the executor, not a new image.
 # GEMM and attention keep their files in the image.
+API_INDEX = 'TIRX_API_INDEX.md'
+
+
 def task_mounts(name):
     """{sandbox path: checkout file} of a task's specification: its task file, its trusted files
     (the oracle module and its helpers) and its guide. Empty for GEMM and attention."""
@@ -339,6 +343,10 @@ def task_mounts(name):
     docs = task.sandbox['docs']
     _check('/' not in docs, f'{name}: guide {docs} is not a top-level file')
     mounts[f'/opt/tirx-docs/{docs}'] = BASE / 'docs' / docs
+    # The generated API index of the image's DSL libraries (rl/build_api_index.py), once generated and
+    # committed: in every registry task's sandbox, pinned like the guide.
+    if (BASE / 'docs' / API_INDEX).is_file():
+        mounts[f'/opt/tirx-docs/{API_INDEX}'] = BASE / 'docs' / API_INDEX
     return mounts
 
 
