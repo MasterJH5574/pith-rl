@@ -37,9 +37,23 @@ def shape_rows(config):
     return out
 
 
-if __name__ == '__main__':
-    config = json.loads(Path(__file__).with_name('config.json').read_text())
+def write(config, directory):
     output = rows(config)
     for stem, row in {**output, **shape_rows(config)}.items():
-        Path(__file__).with_name(stem + '.jsonl').write_text(row)
-    Path(__file__).with_name('tasks.jsonl').write_text(''.join(output.values()))
+        (directory / (stem + '.jsonl')).write_text(row)
+    (directory / 'tasks.jsonl').write_text(''.join(output.values()))
+
+
+if __name__ == '__main__':
+    # With no arguments, the rows of config.json beside this file. With an RL arm config, the rows
+    # its prompts state (episode_turns, context_tokens) go to data/t<turns>-c<context>/, as an arm
+    # whose budget differs from config.json's needs them (generate() checks each row's prompt).
+    here = Path(__file__).parent
+    if len(sys.argv) > 1:
+        config = json.loads(Path(sys.argv[1]).read_text())
+        directory = here / 'data' / f"t{config['episode_turns']}-c{config['context_tokens']}"
+        directory.mkdir(parents=True, exist_ok=True)
+        write(config, directory)
+        print(directory)
+    else:
+        write(json.loads((here / 'config.json').read_text()), here)

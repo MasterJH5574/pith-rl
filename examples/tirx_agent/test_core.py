@@ -1598,6 +1598,9 @@ class CompactionLimitTests(unittest.IsolatedAsyncioTestCase):
                 continue
             limits = compaction_limits(config)
             with self.subTest(config=name):
+                if name.startswith('v12-lc') and name != 'v12-lc32ctl-config.json':
+                    self.assertEqual(limits, {'summary_tokens': 4096})
+                    continue
                 self.assertEqual(limits, {})
                 self.assertEqual(vars(Checkpoint(**limits, turn_tokens=6144, tail_bound=True, retry=True)), default)
         # Stating every default builds the same Checkpoint as stating none.
@@ -1664,6 +1667,30 @@ class CompactionLimitTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             compaction_limits({'compaction': False, 'summary_tokens': 4096})
         self.assertEqual(compaction_limits({'compaction': False}), {})
+
+    def test_long_context_arms_are_the_v12e_config_plus_their_keys(self):
+        configs = self.configs()
+        tools = configs['v12-probe-nocut-effortmed-tools-config.json']
+        control = configs['v12-lc32ctl-config.json']
+        self.assertEqual(control, {**tools, 'environment_facts': False})
+        lc128 = {**control, 'context_tokens': 131072, 'summary_tokens': 4096, 'episode_seconds': 3600}
+        self.assertEqual(configs['v12-lc128-config.json'], lc128)
+        lc128b = {**lc128, 'episode_generated_tokens': 163840, 'episode_turns': 180, 'episode_seconds': 5400}
+        self.assertEqual(configs['v12-lc128b-config.json'], lc128b)
+        self.assertEqual(configs['v12-lc256b-config.json'], {**lc128b, 'context_tokens': 262144})
+
+    def test_long_context_datasets_state_their_budget(self):
+        from .task_registry import task_ids, task_prompt
+        root = PROMPT.parents[1] / 'rl'
+        for name in ('v12-lc128', 'v12-lc128b', 'v12-lc256b'):
+            config = self.configs()[f'{name}-config.json']
+            directory = root / 'data' / f"t{config['episode_turns']}-c{config['context_tokens']}"
+            for task, task_id in task_ids().items():
+                with self.subTest(arm=name, task=task):
+                    row = json.loads((directory / f'{task}.jsonl').read_text())
+                    self.assertEqual(row['metadata'], {'task': task, 'task_id': task_id})
+                    self.assertEqual(row['prompt'], task_prompt(task, None, config['episode_turns'],
+                                                                config['context_tokens']))
 
 
 class CompactionPromptTests(unittest.TestCase):
