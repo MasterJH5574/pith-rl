@@ -107,8 +107,10 @@ class HarnessCheckFindingsCapTests(unittest.TestCase):
                              (10_000, True, 'error'))
         result = json.loads(printed)
         reference = flood(Path(__file__), 'racecheck')
-        for key in ('tool', 'status', 'stage', 'failure_kind', 'next_step'):
+        for key in ('tool', 'status', 'stage', 'failure_kind'):
             self.assertEqual(result[key], reference[key])
+        # The model's own check says what to do next by failure_kind (harness_check.NEXT_STEPS).
+        self.assertEqual(result['next_step'], tool.NEXT_STEPS['checker_findings'])
         self.assertEqual(saved, archived)
 
     def test_probe_steps_are_capped_and_clean_reports_untouched(self):
