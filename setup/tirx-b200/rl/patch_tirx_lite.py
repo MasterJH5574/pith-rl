@@ -13,7 +13,7 @@ upstream and the pin moves past it), remove it from ENABLED and record the new P
   txl.local_scalar, txl.alloc_local and a non-global txl.alloc_tensor traced as host code (before
   txl.device_entry, or after a with-block entry closes) raise at trace time. On the host they lowered
   to a CUDA workspace the host then wrote through: the 2026-12-10 judge segfaults.
-- reinterpret_constant: the user's fork commit 0013f14 (ruihang/txl-reinterpret-rvalue), under review
+- reinterpret_constant: the user's fork commit 6547c50 (ruihang/txl-reinterpret-rvalue), under review
   upstream: txl.reinterpret of a constant folds to the target constant (or goes through a local
   temporary for a NaN), so CUDA codegen no longer prints *(T *)(&(-65536)), which nvcc rejected
   ("expression must be an lvalue").
@@ -30,7 +30,7 @@ import sys
 
 SOURCE_SHA256 = {'__init__.py': '4342e3d098e227633c14c577d653aed15353bb745973871d29719534cfd46901',
                  'entry.py': '32f570dd876516b554486c67b0e8e99c608e01043f63e755ae7c8c3ca33c177d'}
-PATCHED_SHA256 = {'__init__.py': 'e836cf2051851a7fbd0dc6b0cba46f12a9cdebf92caef021169a7c451b8a5417',
+PATCHED_SHA256 = {'__init__.py': 'd3a1be1acbb7a88d271c7c76a8989e3a478ef57f1b165eb8785c779a1f412e8a',
                   'entry.py': '12047ea8018d9dfa6996657ade8240479f0f16662880d07dbe690d5588c0bed6'}
 
 DIR_PATCHES = [
@@ -174,18 +174,20 @@ FORK_PATCHES = {'host_scratch': [('__init__.py',
                            'def reinterpret(value, *args, **kwargs):\n'
                            '    """Bit-cast ``value`` to ``ty``, also when ``value`` is a constant.\n'
                            '\n'
-                           '    CUDA codegen prints the native op as ``*(T *)(&(value))``. A non-constant\n'
-                           '    operand is always bound to a named temporary first, but a constant is\n'
+                           '    CUDA codegen prints the native op as ``*(T *)(&(value))``. Most operands\n'
+                           '    are bound to a named temporary first, but a plain int or float constant is\n'
                            '    printed in place, and ``&(-65536)`` is not an lvalue, so nvcc rejects it.\n'
-                           '    A constant operand therefore folds to the target constant here, or goes\n'
-                           '    through a local temporary when the result is a NaN, whose payload a\n'
-                           '    printed constant would lose.\n'
+                           '    A constant of an 8- to 64-bit int or float dtype therefore folds to the\n'
+                           '    target constant here, or goes through a local temporary when the result is\n'
+                           '    a NaN, whose payload a printed constant would lose. Other operand and\n'
+                           '    target dtypes (handles, bfloat16, ...) keep the native op.\n'
                            '    """\n'
                            '    call = _T.reinterpret(value, *args, **kwargs)\n'
                            '    operand = call.args[0]\n'
                            '    if not isinstance(operand, _IntImm | _FloatImm):\n'
                            '        return call\n'
-                           '    if str(call.ty) not in _BITCAST_FORMATS:\n'
+                           '    if str(operand.ty) not in _BITCAST_FORMATS or str(call.ty) not in '
+                           '_BITCAST_FORMATS:\n'
                            '        return call  # handles and narrow floats have their own codegen\n'
                            '    folded = _fold_bitcast(operand, str(call.ty))\n'
                            '    if folded is not None:\n'
