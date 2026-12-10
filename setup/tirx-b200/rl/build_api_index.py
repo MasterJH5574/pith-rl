@@ -22,11 +22,14 @@ HEADER = """# TIRx API index
 A generated listing of the public names of the installed DSL libraries: `txl` is
 `import tirx_kernels.tirx_lite as txl`, `T` is `from tvm_tirx.script import tirx as T`.
 Each line gives the name, its kind, its signature where Python reports one, the first line
-of its docstring, and the file that defines it (under the venv's site-packages). A name
-not listed here does not exist in this installation. Search with
-`rg -n 'NAME' /opt/tirx-docs/TIRX_API_INDEX.md`.
+of its docstring, and the file that defines it (under the venv's site-packages). It lists
+module-level public names and every `txl.ptx` call form; members of classes and deeper
+attributes are not listed. Search with `rg -n 'NAME' /opt/tirx-docs/TIRX_API_INDEX.md`.
 """
 DOC_CHARS = 140
+# The Enroot worker refuses a pinned specification file over enroot_worker.SPEC_FILE_LIMIT (4 MiB);
+# the index stays well below it.
+INDEX_LIMIT = 1024 * 1024
 
 
 def first_line(obj):
@@ -139,7 +142,10 @@ def build(txl, script, table, roots, escape=lambda token: token):
     lines += ptx_lines('txl.ptx', table, escape)
     lines += ['', '## `T` (tvm_tirx.script.tirx)', '']
     lines += namespace_lines('T', script, roots)
-    return '\n'.join(lines) + '\n'
+    text = '\n'.join(lines) + '\n'
+    if len(text.encode()) > INDEX_LIMIT:
+        raise ValueError(f'The API index is {len(text.encode())} bytes, over its {INDEX_LIMIT}-byte limit')
+    return text
 
 
 def main(argv=None):

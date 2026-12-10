@@ -75,6 +75,17 @@ class ApiIndexTests(unittest.TestCase):
         self.assertEqual(lines, ['- `txl.ptx.and_.{b32|b64}(d, a, b)`',
                                  '- `txl.ptx.ld.{global|shared}?.{v2}(d0, d1, addr)`'])
 
+    def test_the_index_says_what_it_omits_and_stays_far_below_the_spec_file_limit(self):
+        from .enroot_worker import SPEC_FILE_LIMIT
+        index = load()
+        self.assertNotIn('does not exist', index.HEADER)
+        self.assertIn('members of classes and deeper attributes are not listed', ' '.join(index.HEADER.split()))
+        self.assertLessEqual(index.INDEX_LIMIT * 4, SPEC_FILE_LIMIT)
+        text = index.build(fake_package(), fake_package(), {}, roots=[])
+        self.assertTrue(text.startswith(index.HEADER))
+        with mock.patch.object(index, 'INDEX_LIMIT', 100), self.assertRaisesRegex(ValueError, 'over its 100-byte'):
+            index.build(fake_package(), fake_package(), {}, roots=[])
+
     def test_the_index_ships_with_the_task_pins_once_generated(self):
         task = next(t for t in task_registry.tasks() if t not in task_registry.LEGACY_TASKS)
         absent = task_registry.task_mounts(task)
