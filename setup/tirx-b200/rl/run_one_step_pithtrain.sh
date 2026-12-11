@@ -38,7 +38,7 @@ exec python setup/tirx-b200/rl/one_step_driver.py \
   --data-source-path examples.tirx_agent.one_step.OneGroupDataSource \
   --prompt-data setup/tirx-b200/rl/gemm.jsonl --input-key prompt --metadata-key metadata \
   --num-rollout 1 --rollout-batch-size 1 --n-samples-per-prompt 20 --global-batch-size 20 \
-  --micro-batch-size 1 --rollout-max-context-len 32768 --rollout-max-response-len 8192 \
+  --micro-batch-size 1 --rollout-max-context-len "${TIRX_MAX_CONTEXT_LEN:-32768}" --rollout-max-response-len "${TIRX_MAX_RESPONSE_LEN:-8192}" \
   --rollout-temperature 1 --rollout-top-p 1 --rollout-top-k -1 \
   --advantage-estimator grpo --kl-coef 0 --entropy-coef 0 --eps-clip 0.2 --eps-clip-high 0.2 \
   --loss-type policy_loss "${correction_args[@]}" --clip-grad 1.0 \
