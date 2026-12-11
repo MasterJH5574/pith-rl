@@ -768,6 +768,7 @@ class ClusterScriptTests(unittest.TestCase):
         driver = load(BASE / 'rl/crosscheck_quant_oracles.py', 'crosscheck_quant_oracles_under_test')
         files = driver.oracle_files()
         self.assertEqual(set(files), {'task_worker.py', 'oracle_common.py', 'quant_formats.py',
-                                      'mxfp8_reference.py', 'nvfp4_reference.py'})
+                                      'mxfp8_reference.py', 'nvfp4_reference.py',
+                                      'mxfp8_quantize_t512_d14336_reference.py'})
         instructions = json.dumps(driver.program(files).instructions)
         self.assertIn('crosscheck', instructions)

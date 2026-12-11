@@ -23,7 +23,7 @@
     "cases": ["random_0", "random_1", "random_2", "scaled_rows", "permutation", "zeros", "ones", "cancellation"],
     "tolerance": "abs(C - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_K sum|products| (u = 2^-24, K = 4096); bit-exact bf16(ref) where every FP32 partial sum is exact"
   },
-  "trusted_files": ["task_worker.py", "oracle_common.py", "gemm_mlp_reference.py"],
+  "trusted_files": ["task_worker.py", "oracle_common.py", "gemm_mlp_reference.py", "gemm_mlp_m128_n14336_k4096_reference.py"],
   "default_shape": "m256_n8192_k4096",
   "shapes": {
     "m256_n8192_k4096": {
@@ -33,6 +33,46 @@
       "reference": "gemm_mlp_reference.py",
       "generated_files": {"gemm_mlp_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('gemm_mlp_reference')))\n"},
       "artifacts": ["prepare.json", "candidate.so"]
+    },
+    "m128_n14336_k4096": {
+      "task_id": "gemm_mlp_bf16_b200_128_14336_4096_v1",
+      "prompt_fields": {},
+      "worker": "gemm_mlp_m128_n14336_k4096_worker.py",
+      "reference": "gemm_mlp_m128_n14336_k4096_reference.py",
+      "generated_files": {
+        "gemm_mlp_m128_n14336_k4096_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('gemm_mlp_m128_n14336_k4096_reference')))\n"
+      },
+      "artifacts": [
+        "prepare.json",
+        "candidate.so"
+      ],
+      "summary": "BF16 C = A @ B.T at the Llama 3.1 8B MLP projection shape: row-major A [128, 4096], B [14336, 4096], C [128, 14336], FP32 accumulation.",
+      "prompt": "gemm-mlp-m128-n14336-k4096.txt",
+      "docs": "GEMM_MLP_M128_N14336_K4096.md",
+      "oracle": {
+        "module": "gemm_mlp_m128_n14336_k4096_reference.py",
+        "cases": [
+          "random_0",
+          "random_1",
+          "random_2",
+          "scaled_rows",
+          "permutation",
+          "zeros",
+          "ones",
+          "cancellation"
+        ],
+        "tolerance": "abs(C - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_K sum|products| (u = 2^-24, K = 4096); bit-exact bf16(ref) where every FP32 partial sum is exact"
+      },
+      "cpu_gate": {
+        "seconds": 600,
+        "reference_seconds": 101.1,
+        "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/image-v12n/budgets/repo-3d41693e/workspace/cpu-gate-budget/5398090.2-gemm_mlp",
+        "checks": [
+          "synccheck",
+          "racecheck"
+        ],
+        "numsim": "gemm_mlp_m128_n14336_k4096_reference.numsim_case (random_1), assessed by gemm_mlp_m128_n14336_k4096_reference.assess"
+      }
     }
   },
   "banned_paths": []

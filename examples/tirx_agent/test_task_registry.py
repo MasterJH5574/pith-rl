@@ -304,6 +304,63 @@ class RegistryRefusalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unknown task'):
             task_registry.split('nope')
 
+    def test_size_variant_shapes_resolve_their_overrides(self):
+        variants = {'gemm_mlp': 'm128_n14336_k4096', 'gemv_decode': 'm16_n4096_k14336',
+                    'silu_and_mul': 't512_d14336', 'add_rmsnorm': 't768_d7168', 'mxfp8_quantize': 't512_d14336'}
+        self.assertEqual(set(task_registry.shape_controls()), set(variants.items()))
+        shape_pins = task_registry.shape_file_pins()
+        for name, label in variants.items():
+            with self.subTest(task=name):
+                task = task_registry.get_task(name)
+                default, shape = task.shape(), task.shape(label)
+                # The default shape keeps the task's values; the variant has its own.
+                self.assertEqual((default.oracle, default.prompt, default.docs, default.cpu_gate),
+                                 (task.oracle, task.prompt, task.sandbox['docs'], task.cpu_gate))
+                self.assertNotEqual(shape.oracle['module'], task.oracle['module'])
+                self.assertIn(shape.oracle['module'], task.trusted_files)
+                self.assertEqual(task_registry.sandbox_shape(name), None)
+                self.assertEqual(task_registry.sandbox_shape(name, default.label), None)
+                self.assertEqual(task_registry.sandbox_shape(name, label), label)
+                # Its guide is mounted at the task's guide path; every other mount is the default's.
+                guide = f"/opt/tirx-docs/{task.sandbox['docs']}"
+                pins = shape_pins[name][label]
+                self.assertEqual(pins[guide]['source'], f'docs/{shape.docs}')
+                default_pins = task_registry.task_file_pins([name])[name]
+                self.assertEqual({k: v for k, v in pins.items() if k != guide},
+                                 {k: v for k, v in default_pins.items() if k != guide})
+                self.assertIn(f'/opt/tirx-docs/{task.sandbox["docs"]}', task_registry.task_prompt(name, label))
+                self.assertNotEqual(task_registry.task_prompt(name, label), task_registry.task_prompt(name))
+        self.assertIsNone(task_registry.sandbox_shape('gemm', 1024))
+        self.assertEqual(task_registry.shape_file_pins(['gemm']), {})
+
+    def test_shape_overrides_are_validated(self):
+        task = json.loads((task_registry.REGISTRY / 'silu_and_mul.json').read_text())
+        label = 't512_d14336'
+        bad = {
+            'default overrides': lambda d: d['shapes'][d['default_shape']].update(summary='x'),
+            'unknown field': lambda d: d['shapes'][label].update(colour='red'),
+            'missing prompt': lambda d: d['shapes'][label].update(prompt='nope.txt'),
+            'missing docs': lambda d: d['shapes'][label].update(docs='NOPE.md'),
+            'untrusted oracle': lambda d: d['shapes'][label]['oracle'].update(module='gemm_mlp_reference.py'),
+            'unmeasured budget': lambda d: d['shapes'][label]['cpu_gate'].update(seconds=700),
+            'bad label': lambda d: d['shapes'].update({'Big!': d['shapes'][label]}),
+        }
+        for name, change in bad.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                registry = Path(directory)
+                for path in task_registry.REGISTRY.glob('*.json'):
+                    (registry / path.name).write_text(path.read_text())
+                data = json.loads(json.dumps(task))
+                change(data)
+                (registry / 'silu_and_mul.json').write_text(json.dumps(data))
+                task_registry._registry.cache_clear()
+                try:
+                    with mock.patch.object(task_registry, 'REGISTRY', registry), \
+                            self.assertRaisesRegex(ValueError, 'Invalid task registry'):
+                        task_registry._registry()
+                finally:
+                    task_registry._registry.cache_clear()
+
     def test_heldout_must_name_registered_tasks_once(self):
         index = json.loads((task_registry.REGISTRY / 'index.json').read_text())
         for bad in (['gemm', 'gemm'], ['nope'], 'gemm', None):
