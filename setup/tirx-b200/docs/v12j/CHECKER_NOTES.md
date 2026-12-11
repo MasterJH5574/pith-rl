@@ -1,0 +1,20 @@
+# API version and CPU checker notes
+
+The CPU checks model these float32 scalar math intrinsics: `txl.exp`, `txl.exp2`, `txl.log`, `txl.log2`,
+`txl.log1p`, `txl.sqrt`, `txl.rsqrt`, `txl.tanh`, `txl.pow`, `txl.erf`, `txl.sigmoid`, `txl.fabs`,
+`txl.max`, `txl.min`, `txl.Select` and `txl.if_then_else`, and the PTX math instructions (`ex2`, `lg2`,
+`rcp`, `sqrt`, `rsqrt`, `tanh`, `div`, `fma`). Unsupported CPU analysis does not establish a numerical
+failure. Full reports remain on disk. Use the installed rc0 APIs. Export `@T.function` with `T.Tensor`
+parameters, then declare launch geometry with `T.device_entry(launch=T.cuda.LaunchConfig(...))`. For
+TIRx-lite use `@txl.kernel()` with `txl.Tensor` parameters and an explicit `txl.device_entry` inside the
+body. The former `@T.prim_func`, `T.Buffer`, `txl.gptr` and launch arguments on `@txl.kernel` are
+removed in this version. Use documented `T.cuda.cta_sync()` / PTX barriers for synchronization.
+
+The native rc0 checker does not support vectorized For nodes yet. Our adapter scalarizes only simple,
+independent stores into ordinary contiguous tensors. It rejects opaque calls, unproved aliases and
+read/write overlap. Large literal loops are refolded only when fully expanding the result reproduces the
+original IR. GPU compilation always uses your original function. Unsupported analysis, engine failures
+and timeouts remain ungraded; compilation alone cannot establish safety. GPU numerical checks still
+require clean synchronization and race checks. GPU alignment faults return feedback. Other
+infrastructure errors remain distinct from an incorrect kernel. Check generated instruction widths and
+pointer alignment.

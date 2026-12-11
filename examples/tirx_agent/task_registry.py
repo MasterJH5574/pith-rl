@@ -326,9 +326,12 @@ def controls():
 # as executor.json knowledge_base) and an RL config names the same set ("knowledge_base"), which
 # generate.py checks. knowledge_base_mounts gives the options' mounts {sandbox path: file under
 # setup/tirx-b200}, which may replace the task's own files (its guide).
-KNOWLEDGE_BASE_OPTIONS = ()
+# - guide_layout: the task's guide rebuilt by rl/build_task_guides.py, and the notes file it points to.
+KNOWLEDGE_BASE_OPTIONS = ('guide_layout',)
 KNOWLEDGE_BASE_ENV = 'TIRX_KNOWLEDGE_BASE'
 DOCS = '/opt/tirx-docs'
+KNOWLEDGE_BASE_DIR = BASE / 'docs/v12j'
+GUIDE_OPTIONS = ('guide_layout',)
 
 
 def knowledge_base(options=None):
@@ -348,7 +351,14 @@ def knowledge_base(options=None):
 
 def knowledge_base_mounts(name, options):
     """{sandbox path: checkout file} of a registry task's knowledge-base options (canonical)."""
-    return {}
+    docs = get_task(name).sandbox['docs']
+    mounts = {}
+    guide = [option for option in options if option in GUIDE_OPTIONS]
+    if guide:
+        mounts[f'{DOCS}/{docs}'] = KNOWLEDGE_BASE_DIR / '+'.join(guide) / docs
+    if 'guide_layout' in options:
+        mounts[f'{DOCS}/CHECKER_NOTES.md'] = KNOWLEDGE_BASE_DIR / 'CHECKER_NOTES.md'
+    return mounts
 
 
 # Task specifications reach a sandbox when it starts, not through the image. The Enroot worker

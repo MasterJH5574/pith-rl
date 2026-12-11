@@ -725,6 +725,16 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(limit_lines('a\nb\nc', 1).splitlines()[0], 'a')
         self.assertEqual(len(limit_lines('a\nb\nc', 1).splitlines()), 2)
 
+    def test_v12j_elision_shows_an_output_one_line_over_the_cap_whole(self):
+        output = ''.join(f'line {n}\n' for n in range(1, 122))
+        self.assertIn('output lines 101-101 of 121 not shown', limit_lines(output, 120))
+        self.assertEqual(limit_lines(output, 120, 'v12j'), output)
+        longer = output + 'line 122\n'
+        self.assertEqual(limit_lines(longer, 120, 'v12j'), limit_lines(longer, 120))
+        self.assertIn('output lines 101-102 of 122 not shown', limit_lines(longer, 120, 'v12j'))
+        with self.assertRaises(ValueError):
+            limit_lines(output, 120, 'v13')
+
     async def test_observations_are_tool_results_and_records_stay_full(self):
         class LongEnvironment(Environment):
             async def run(self, command):

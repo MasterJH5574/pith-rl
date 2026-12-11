@@ -21,8 +21,9 @@ import sys
 import time
 
 from .compaction import COMPACTION_REASONING, REATTACH_MODES, REATTACH_TOKENS, Checkpoint, prompt_version
-from .core import (CUT_TURN_CLOSES, THINK_CLOSES, budget_instructions, budget_prompt, episode_messages,
-                   evaluate_messages, next_step_setting, run_episode, tool_result, turn_cap_instructions)
+from .core import (CUT_TURN_CLOSES, OBSERVATION_ELISIONS, THINK_CLOSES, budget_instructions, budget_prompt,
+                   episode_messages, evaluate_messages, next_step_setting, run_episode, tool_result,
+                   turn_cap_instructions)
 from .credit import resolve as resolve_credit
 from . import kernel_stub
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
@@ -501,6 +502,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
     evaluate_cpu_time = config.get('evaluate_cpu_time', False)
     if not isinstance(evaluate_cpu_time, bool):
         raise ValueError('evaluate_cpu_time must be true or false')
+    # "observation_elision": "v12j" shows a command output exactly one line over observation_lines whole
+    # instead of replacing that line with the cut note (core.limit_lines); absent or "v10" keeps v10's.
+    observation_elision = config.get('observation_elision', 'v10')
+    if observation_elision not in OBSERVATION_ELISIONS:
+        raise ValueError(f'observation_elision must be one of {list(OBSERVATION_ELISIONS)}')
     # "kernel_probe": true appends the source_contract and trace stages of harness_check probe to the
     # observation of a tool call that changed /workspace/kernel.py (core.KERNEL_PROBE_COMMAND); off
     # by default.
@@ -536,6 +542,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
         format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,
         evaluate_messages=messages, episode_messages=limits, kernel_probe=kernel_probe,
         evaluate_next_step=evaluate_next_step, evaluate_cpu_time=evaluate_cpu_time, turn_cap_note=turn_cap_note,
+        observation_elision=observation_elision,
         enable_thinking=True, include_progress=True, evaluate_final_candidate=True,
         instruction_text=instructions, compaction=checkpoint,
         low_context_tokens=config['low_context_tokens'],

@@ -581,10 +581,18 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     return shown
 
 
-def limit_lines(output, max_lines):
+# "observation_elision" (generate.py): how limit_lines cuts a long command output. "v10" (the default)
+# cuts any output over the line cap; "v12j" also shows an output exactly one line over it whole, since
+# the note that would replace that one line takes a line itself ("lines 101-101 of 121 not shown").
+OBSERVATION_ELISIONS = ('v10', 'v12j')
+
+
+def limit_lines(output, max_lines, elision='v10'):
     """Command output cut to max_lines: its head and its last lines, with a note on the rest."""
+    if elision not in OBSERVATION_ELISIONS:
+        raise ValueError(f'observation_elision must be one of {list(OBSERVATION_ELISIONS)}')
     lines = output.splitlines(keepends=True)
-    if len(lines) <= max_lines:
+    if len(lines) <= max_lines + (elision == 'v12j'):
         return output
     tail = min(20, max_lines // 4)
     head = max_lines - tail
@@ -878,7 +886,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       cut_turn_note=False, warning_forecast=False, thinking_budget=None,
                       think_close=THINK_CLOSE, seeded_kernel=None, cut_turn_close='bare',
                       parallel_tool_calls=None, format_observations=None, evaluate_next_step=False,
-                      evaluate_cpu_time=False, turn_cap_note=False):
+                      evaluate_cpu_time=False, turn_cap_note=False, observation_elision='v10'):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -927,7 +935,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     (kernel_stub.py): those bytes count as unchanged for kernel_probe, the forecast words them as
     FORECAST_STUB, and the finalizer does not evaluate them.
     turn_cap_note reports max_turn_tokens as tokens_per_turn in every episode_progress (the caller
-    states it in the instructions, turn_cap_instructions).
+    states it in the instructions, turn_cap_instructions). observation_elision (OBSERVATION_ELISIONS)
+    is how limit_lines cuts a command output over max_output_lines.
     """
     prompt = sample.prompt if isinstance(sample.prompt, str) else json.dumps(sample.prompt)
     instructions = INSTRUCTIONS if instruction_text is None else instruction_text
@@ -935,6 +944,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         raise ValueError('Instruction text must be a nonempty string')
     if episode_messages not in EPISODE_MESSAGES:
         raise ValueError(f'episode_messages must be one of {list(EPISODE_MESSAGES)}')
+    if observation_elision not in OBSERVATION_ELISIONS:
+        raise ValueError(f'observation_elision must be one of {list(OBSERVATION_ELISIONS)}')
     v11 = episode_messages == 'v11'
     if cut_turn_note:
         if compaction is None:
@@ -1358,7 +1369,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     observation = {**observation,
                                    'output': shown + ('' if not shown or shown.endswith('\n') else '\n') + cut_note}
                 if max_output_lines is not None and isinstance(observation.get('output'), str):
-                    observation = {**observation, 'output': limit_lines(observation['output'], max_output_lines)}
+                    observation = {**observation, 'output': limit_lines(observation['output'], max_output_lines,
+                                                                        observation_elision)}
                 observation = await probe_if_changed(call_event, observation)
             return observation, None
 
