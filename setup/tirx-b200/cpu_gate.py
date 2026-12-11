@@ -44,8 +44,54 @@ def bounded(checks):
     return out
 
 
+PREWARM = r'''
+import sys
+sys.path.insert(0, "/opt")
+import harness_check as hc
+from pathlib import Path
+path, mode = sys.argv[1], sys.argv[2]
+spec = hc.registry_task()
+source = Path(path).read_text()
+if spec is None:
+    raise SystemExit(0)
+entry, parameters = spec["entry"], tuple(spec["parameters"])
+hc.validate(source, entry=entry, parameters=parameters)
+func = hc.load_kernel(path, entry=entry, parameters=parameters)
+import numpy as np
+inputs = {str(p.name): np.zeros(hc.static_shape(p, spec), dtype=hc.storage_dtype(p.dtype)) for p in func.params}
+analysis_func, _ = hc.checked_loop_form(path, source, func, entry=entry, parameters=parameters)
+normalized, _ = hc.normalize_for_checks(analysis_func)
+from tirx_harness.numsim import checker_runner as cr
+shaped, shaped_inputs, _ = cr._concretize_checker_shapes(normalized, inputs)
+concrete, _, _ = cr._concretize_checker_launch(shaped, shaped_inputs)
+cr.transpile_native_checker_artifact(mode, concrete)
+'''
+
+
+def prewarm(path, mode):
+    """Build `mode`'s native artifact into the shared NumSim build cache in a child process.
+
+    The child repeats the check's own steps up to transpilation, so the artifact it leaves in the
+    cache is the one the check would build itself (same source, same key). The check later loads it
+    from the cache, and still builds it if the child failed; nothing else is shared, so verdicts and
+    findings cannot depend on the child."""
+    import subprocess
+    return subprocess.Popen([sys.executable, '-c', PREWARM, str(path), mode],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def preflight(path):
-    checks = {name: check(path, name) for name in ('synccheck', 'racecheck')}
+    # Racecheck's trace and native build overlap synccheck: on large unrolled kernels the build
+    # (single-threaded tracing, rustc) leaves most of the sandbox's CPUs idle.
+    child = prewarm(path, 'racecheck')
+    try:
+        checks = {'synccheck': check(path, 'synccheck')}
+        child.wait()
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+    checks['racecheck'] = check(path, 'racecheck')
     blocked = [c for c in checks.values() if c.get('failure_kind') == 'checker_unsupported']
     if blocked and not any(c.get('failure_kind') in ('compile_error','checker_findings','trace_error','source_contract')
                            for c in checks.values()):
