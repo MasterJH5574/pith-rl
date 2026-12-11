@@ -91,6 +91,33 @@ async def main():
     def save():
         (output / 'results.json').write_text(json.dumps(results, indent=1, default=str))
 
+    if os.environ.get('LOADTEST_MODE') == 'hang':
+        # The follow-up: the never-terminating kernel (90 s kill, then the GPU check), one ordinary run,
+        # one evaluation; in that order, one at a time.
+        env = gpu_run.RunnerEnvironment(fake_workspace(output / 'run-workspace'),
+                                        gpu_run.GpuRunner(url, output / 'gpu-runs', limit=10))
+        for index, command in enumerate((HANG, RUN_MIX[0])):
+            started = time.monotonic()
+            result = await env.run(command)
+            results['gpu_runs'].append({'index': index, 'command': command, 'at': time.time(),
+                                        'seconds': round(time.monotonic() - started, 2),
+                                        'exit_code': result['exit_code'], 'output': result['output'][-1500:]})
+            print('run', index, result['exit_code'], results['gpu_runs'][-1]['seconds'], flush=True)
+            print(result['output'][-800:], flush=True)
+            save()
+        evaluator = KcoralEvaluator(output / 'evaluations', url=url, task=task, execution_runtime=runtime,
+                                    image=runtime['tasks'][task]['source_image'])
+        report, seconds = await evaluate(evaluator, controls()[task].read_text())
+        results['evaluations'].append(row('after_hang', 0, report, seconds))
+        print('evaluation', results['evaluations'][-1], flush=True)
+        for path in sorted((output / 'gpu-runs').glob('gpu-run-*.json')):
+            record = json.loads(path.read_text())
+            envelope = record.get('envelope') or {}
+            print(path.name, {k: envelope.get(k) for k in ('timed_out', 'exit_code', 'wall_seconds')},
+                  'canary', envelope.get('canary'), flush=True)
+        save()
+        return
+
     # 0. The runner's own GPU cases.
     env = gpu_run.RunnerEnvironment(fake_workspace(output / 'smoke-workspace'),
                                     gpu_run.GpuRunner(url, output / 'smoke-runs', limit=100))
@@ -125,7 +152,8 @@ async def main():
 
     async def run_traffic():
         for index in range(runs):
-            command = HANG if index == runs // 2 else RUN_MIX[index % len(RUN_MIX)]
+            # The hang goes early: the traffic stops once the evaluations are done.
+            command = HANG if index == min(2, runs - 1) else RUN_MIX[index % len(RUN_MIX)]
             started = time.monotonic()
             result = await env.run(command)
             results['gpu_runs'].append({'index': index, 'command': command, 'at': time.time(),

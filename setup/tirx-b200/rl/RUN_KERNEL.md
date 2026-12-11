@@ -271,6 +271,34 @@ the judge. It:
 `baseline_ms` and speedup per phase (median, min, max, stdev), evaluation wall time, the hang's
 result and every canary.
 
+## Load test (2026-12-11, fs-mbz-gpu-136, 17:11-17:29Z, live judge)
+
+Phase 1: 21 of 21 GPU cases passed. nsys was left out pending the judge check. The cases covered
+run_kernel; kcoral_python (-c, script, exit code, argument errors, and the isolation check:
+`/work` holds only the script and kcoral's `.kcoral`, uid 65534, network blocked, `/opt` = nvidia
+and trusted); kcoral_ncu (report and details page); compute-sanitizer memcheck (0 errors); and
+kcoral_iket (works on the judge, returns a .pftrace). The judge's ncu is 2026.3.1.0.
+
+Phases 2 and 3, the silu_and_mul control, 20 evaluations each:
+
+| | verdicts | latency_ms median (min-max) | stdev | speedup median (stdev) | evaluation wall s median (max) |
+|---|---|---|---|---|---|
+| alone | all correct | 0.009672 (0.009600-0.009824) | 7.7e-5 | 5.81 (0.39) | 16.4 (39.1) |
+| with runs | all correct | 0.009744 (0.009600-0.009889) | 7.6e-5 | 5.76 (0.06) | 17.3 (65.2) |
+
+The verdicts are identical. The latency medians differ by 0.7%, inside each phase's spread.
+Evaluations took longer to come back while runs were queued (median +0.9 s, max 65 s). 20 runs
+went during phase 3, all exit 0: run_kernel values, layouts, --bench and --profile, kcoral_python
+and kcoral_ncu. The never-terminating kernel was not reached: the run loop stopped with the
+evaluations, and the hang was 21st. It now goes third.
+
+Follow-up on the same node (17:30-17:32Z, `LOADTEST_MODE=hang`):
+- The never-terminating kernel was stopped after 89.1 s in its sandbox (SIGXCPU: the host thread
+  spins in the CUDA sync, so the CPU-time limit fires just before the 90 s wall kill).
+- The GPU check ran and passed (2.1 s), and no unhealthy marker was written.
+- The next run was a normal MATCH (1.8 s on the GPU).
+- An evaluation right after was correct, at 0.009665 ms (inside the alone range).
+
 ## Prototype results (2026-12-11)
 
 **GPU path, live judge.** `probe_gpu_run.py` ran in one plain CPU step of allocation 5395309 on
