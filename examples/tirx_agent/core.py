@@ -462,11 +462,18 @@ def next_step(shown, kind=None, version=True):
     return NEXT_STEPS.get(shown.get('stage'), 'Fix the reported problem, then evaluate again.')
 
 
-def tool_result(report, candidate_id, best, messages='v9', next_steps=False):
+# "evaluate_cpu_time" (generate.py; off by default): every evaluate result whose CPU gate ran also says
+# how long the CPU checks took against their time limit (checked_evaluator's cpu_gate_time), as the
+# gate measured it; nothing about how the checks work. The verdict is unchanged.
+CPU_CHECK_TIME = '{seconds} s of {limit} s limit'
+
+
+def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu_time=False):
     """What the model sees for one evaluation: the candidate's id, its status (passed, failed or
     not_graded), for a failure its stage, message and details, for a pass its latency, and the
     fastest passing candidate so far (best: that candidate's record, or None). messages selects
-    the wording version (EVALUATE_MESSAGES); next_steps is the evaluate_next_step setting."""
+    the wording version (EVALUATE_MESSAGES); next_steps is the evaluate_next_step setting; cpu_time
+    adds cpu_check_time (CPU_CHECK_TIME) when the report has the gate's time."""
     from .performance_reward import failure_credit
 
     kind = report.get('failure_kind')
@@ -540,6 +547,9 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False):
                 details['where'] = frames
         if details:
             shown['details'] = details
+    gate = report.get('cpu_gate_time') or {}
+    if cpu_time and gate.get('seconds') is not None and gate.get('limit_seconds'):
+        shown['cpu_check_time'] = CPU_CHECK_TIME.format(seconds=round(gate['seconds']), limit=gate['limit_seconds'])
     shown['best'] = None
     if best:
         timing = _timing(best['report'])
@@ -811,7 +821,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       evaluate_messages='v9', episode_messages='v10', kernel_probe=False,
                       cut_turn_note=False, warning_forecast=False, thinking_budget=None,
                       think_close=THINK_CLOSE, seeded_kernel=None, cut_turn_close='bare',
-                      parallel_tool_calls=None, format_observations=None, evaluate_next_step=False):
+                      parallel_tool_calls=None, format_observations=None, evaluate_next_step=False,
+                      evaluate_cpu_time=False):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -1007,7 +1018,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         # must use the same task and benchmark settings.
         if report["correct"] and report.get("eligible", True) and (best is None or float(report["latency_ms"]) < float(best["report"]["latency_ms"])):
             best = {**deepcopy(record), "source": source}
-        return tool_result(report, record["id"], best, messages=evaluate_messages, next_steps=evaluate_next_step)
+        return tool_result(report, record["id"], best, messages=evaluate_messages, next_steps=evaluate_next_step,
+                           cpu_time=evaluate_cpu_time)
 
     async def record_draft(event):
         """Keep the workspace kernel after a tool that may have changed it; its digest, or None."""
