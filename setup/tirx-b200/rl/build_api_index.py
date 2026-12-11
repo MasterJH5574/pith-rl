@@ -11,10 +11,13 @@ there, not in the controller venv), for example as a command in a TIRx sandbox:
 then commit the output as setup/tirx-b200/docs/TIRX_API_INDEX.md. task_registry.task_mounts
 mounts that file at /opt/tirx-docs/TIRX_API_INDEX.md in every registry task's sandbox, pinned by
 the executor, so it ships with a re-promotion; rerun it whenever the image's libraries change.
+With --literal it writes the index of knowledge-base option api_index_literal, committed as
+setup/tirx-b200/docs/v12j/TIRX_API_INDEX.md.
 """
 import argparse
 import importlib
 import inspect
+import itertools
 import sys
 
 HEADER = """# TIRx API index
@@ -26,10 +29,17 @@ of its docstring, and the file that defines it (under the venv's site-packages).
 module-level public names and every `txl.ptx` call form; members of classes and deeper
 attributes are not listed. Search with `rg -n 'NAME' /opt/tirx-docs/TIRX_API_INDEX.md`.
 """
+# --literal (knowledge-base option api_index_literal) lists, under each txl.ptx form, its literal
+# spellings: every combination of its required slots' choices, alone and with one choice of one optional
+# slot. A form's every spelling would be millions of lines (ld alone has 2.6 million); these are the
+# ones that name each modifier in its place, so a search for a name as code spells it finds its form.
+LITERAL_NOTE = ('Under each form, its literal spellings are listed: every combination of its required '
+                'slots, alone and with one choice of one optional slot; each takes the operands of its form.')
 DOC_CHARS = 140
 # The Enroot worker refuses a pinned specification file over enroot_worker.SPEC_FILE_LIMIT (4 MiB);
-# the index stays well below it.
+# the index stays below it (the literal spellings take about 2.4 MB).
 INDEX_LIMIT = 1024 * 1024
+LITERAL_INDEX_LIMIT = 3_500_000
 
 
 def first_line(obj):
@@ -107,10 +117,24 @@ def namespace_lines(prefix, obj, roots, depth=1, seen=None):
     return lines
 
 
-def ptx_lines(prefix, table, escape=lambda token: token):
+def literal_names(head, slots, escape):
+    """The literal spellings of one form (head plus its slots in order): every combination of the
+    required slots' choices, alone and with one choice of one optional slot, in that order, once each."""
+    required = [i for i, slot in enumerate(slots) if not slot.optional]
+    names = []
+    for combination in itertools.product(*(slots[i].choices for i in required)):
+        chosen = dict(zip(required, combination))
+        variants = [chosen] + [{**chosen, i: choice} for i, slot in enumerate(slots) if slot.optional
+                               for choice in slot.choices]
+        for variant in variants:
+            names.append(head + ''.join(f'.{escape(variant[i])}' for i in range(len(slots)) if i in variant))
+    return list(dict.fromkeys(names))
+
+
+def ptx_lines(prefix, table, escape=lambda token: token, literal=False):
     """One line per call form of each PTX instruction family of the table: its modifier slots and operands.
     escape spells a token as an attribute (the table's escape_token: a Python keyword gains a
-    trailing underscore)."""
+    trailing underscore). literal adds, under each form, its literal_names."""
     families = {}
     for entry in table.values():
         families.setdefault(entry.family, []).append(entry)
@@ -127,35 +151,42 @@ def ptx_lines(prefix, table, escape=lambda token: token):
                                 ', '.join(f'{slot.name}{i}' for i in range(lanes)) if lanes > 1 else slot.name)
             slots = ''.join(f".{{{'|'.join(escape(choice) for choice in slot.choices)}}}" + ('?' if slot.optional else '')
                              for slot in entry.slots)
-            forms.append(f'{prefix}.{escape(family)}{slots}(' + ', '.join(operands) + ')')
-        lines += [f'- `{form}`' for form in dict.fromkeys(forms)]
+            form = f'{prefix}.{escape(family)}{slots}(' + ', '.join(operands) + ')'
+            names = literal_names(f'{prefix}.{escape(family)}', entry.slots, escape) if literal else []
+            forms.append((form, tuple(names)))
+        for form, names in dict.fromkeys(forms):
+            lines.append(f'- `{form}`')
+            lines += [f'  - `{name}`' for name in names]
     return lines
 
 
-def build(txl, script, table, roots, escape=lambda token: token):
+def build(txl, script, table, roots, escape=lambda token: token, literal=False):
     lines = [HEADER, '## `txl` (tirx_kernels.tirx_lite)', '']
     lines += namespace_lines('txl', txl, roots)
     lines += ['', '## `txl.ptx` instruction families', '',
               'Each form is `txl.ptx.<family>.<modifier>...(<operands>)`: `.{a|b}` is one attribute chosen '
               'from a slot, in the order shown, and `?` marks an optional slot. `T.ptx` has the same '
-              'families.', '']
-    lines += ptx_lines('txl.ptx', table, escape)
+              'families.' + (' ' + LITERAL_NOTE if literal else ''), '']
+    lines += ptx_lines('txl.ptx', table, escape, literal)
     lines += ['', '## `T` (tvm_tirx.script.tirx)', '']
     lines += namespace_lines('T', script, roots)
     text = '\n'.join(lines) + '\n'
-    if len(text.encode()) > INDEX_LIMIT:
-        raise ValueError(f'The API index is {len(text.encode())} bytes, over its {INDEX_LIMIT}-byte limit')
+    limit = LITERAL_INDEX_LIMIT if literal else INDEX_LIMIT
+    if len(text.encode()) > limit:
+        raise ValueError(f'The API index is {len(text.encode())} bytes, over its {limit}-byte limit')
     return text
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    parser.parse_args(argv)
+    parser.add_argument('--literal', action='store_true', help='list each txl.ptx form\'s literal spellings')
+    args = parser.parse_args(argv)
     txl = importlib.import_module('tirx_kernels.tirx_lite')
     script = importlib.import_module('tvm_tirx.script.tirx')
     ptx = importlib.import_module('tvm_tirx.backend.cuda.ptx.table')
     roots = sorted({path for path in sys.path if path.endswith('site-packages')}, key=len, reverse=True)
-    sys.stdout.write(build(txl, script, ptx.TABLE, roots, getattr(ptx, 'escape_token', lambda token: token)))
+    sys.stdout.write(build(txl, script, ptx.TABLE, roots, getattr(ptx, 'escape_token', lambda token: token),
+                           args.literal))
 
 
 if __name__ == '__main__':

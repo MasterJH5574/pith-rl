@@ -328,6 +328,8 @@ def controls():
 # setup/tirx-b200}, which may replace the task's own files (its guide).
 # - guide_layout, guide_factory: the task's guide rebuilt by rl/build_task_guides.py (both together:
 #   docs/v12j/guide_factory+guide_layout/); guide_layout also mounts the notes file its guides point to.
+# - api_index_literal: the API index with each txl.ptx form's literal spellings (rl/build_api_index.py
+#   --literal, generated with the image's Python) in place of the image's.
 # - instruction_examples: short single-tile examples of instruction families (kb/instruction_examples),
 #   beside the image's tirx-lite examples in the knowledge base's copy of the package.
 # - ptx_layouts: the PTX ISA manual with a text form after each figure-only fragment or lane layout it
@@ -335,7 +337,7 @@ def controls():
 #   kb/generated/ptx_layouts from the image's copies; they are not committed).
 # - kernel_catalog: the task's view of the public kernel catalogue (rl/build_kernel_catalog.py), which
 #   leaves out the files its masks hide, as KERNEL_CATALOG.md.
-KNOWLEDGE_BASE_OPTIONS = ('guide_factory', 'guide_layout', 'instruction_examples', 'kernel_catalog', 'ptx_layouts')
+KNOWLEDGE_BASE_OPTIONS = ('api_index_literal', 'guide_factory', 'guide_layout', 'instruction_examples', 'kernel_catalog', 'ptx_layouts')
 KNOWLEDGE_BASE_ENV = 'TIRX_KNOWLEDGE_BASE'
 DOCS = '/opt/tirx-docs'
 KNOWLEDGE_BASE_DIR = BASE / 'docs/v12j'
@@ -368,6 +370,8 @@ def knowledge_base_mounts(name, options):
         mounts[f'{DOCS}/{docs}'] = KNOWLEDGE_BASE_DIR / '+'.join(guide) / docs
     if 'guide_layout' in options:
         mounts[f'{DOCS}/CHECKER_NOTES.md'] = KNOWLEDGE_BASE_DIR / 'CHECKER_NOTES.md'
+    if 'api_index_literal' in options:
+        mounts[f'{DOCS}/{API_INDEX}'] = KNOWLEDGE_BASE_DIR / API_INDEX
     if 'instruction_examples' in options:
         for source in sorted((BASE / 'kb/instruction_examples').glob('*.py')):
             mounts[f'{DOCS}/{EXAMPLES}/{source.name}'] = source

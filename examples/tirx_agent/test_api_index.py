@@ -75,12 +75,40 @@ class ApiIndexTests(unittest.TestCase):
         self.assertEqual(lines, ['- `txl.ptx.and_.{b32|b64}(d, a, b)`',
                                  '- `txl.ptx.ld.{global|shared}?.{v2}(d0, d1, addr)`'])
 
+    def test_literal_spellings_follow_each_form(self):
+        index = load()
+        slot = types.SimpleNamespace
+        table = {
+            'ld': slot(family='ld', slots=(slot(name='ss', choices=('global_', 'shared'), optional=True),
+                                           slot(name='nc', choices=('nc',), optional=True),
+                                           slot(name='type', choices=('b32', 'f32'), optional=False)),
+                       operands=(slot(name='d', lanes=1, kind='reg'), slot(name='addr', lanes=1, kind='reg'))),
+            'and': slot(family='and', slots=(slot(name='type', choices=('b32',), optional=False),),
+                        operands=(slot(name='d', lanes=1, kind='reg'), slot(name='a', lanes=1, kind='reg'))),
+        }
+        lines = index.ptx_lines('txl.ptx', table, escape=lambda token: token + '_' if token == 'and' else token,
+                                literal=True)
+        self.assertEqual(lines, [
+            '- `txl.ptx.and_.{b32}(d, a)`', '  - `txl.ptx.and_.b32`',
+            '- `txl.ptx.ld.{global_|shared}?.{nc}?.{b32|f32}(d, addr)`',
+            '  - `txl.ptx.ld.b32`', '  - `txl.ptx.ld.global_.b32`', '  - `txl.ptx.ld.shared.b32`',
+            '  - `txl.ptx.ld.nc.b32`',
+            '  - `txl.ptx.ld.f32`', '  - `txl.ptx.ld.global_.f32`', '  - `txl.ptx.ld.shared.f32`',
+            '  - `txl.ptx.ld.nc.f32`'])
+        # Without --literal the forms are listed as before.
+        self.assertEqual(index.ptx_lines('txl.ptx', table)[0], '- `txl.ptx.and.{b32}(d, a)`')
+        self.assertEqual(len(index.ptx_lines('txl.ptx', table)), 2)
+        text = index.build(fake_package(), fake_package(), table, roots=[], literal=True)
+        self.assertIn(index.LITERAL_NOTE, text)
+        self.assertNotIn(index.LITERAL_NOTE, index.build(fake_package(), fake_package(), table, roots=[]))
+
     def test_the_index_says_what_it_omits_and_stays_far_below_the_spec_file_limit(self):
         from .enroot_worker import SPEC_FILE_LIMIT
         index = load()
         self.assertNotIn('does not exist', index.HEADER)
         self.assertIn('members of classes and deeper attributes are not listed', ' '.join(index.HEADER.split()))
         self.assertLessEqual(index.INDEX_LIMIT * 4, SPEC_FILE_LIMIT)
+        self.assertLess(index.LITERAL_INDEX_LIMIT, SPEC_FILE_LIMIT)
         text = index.build(fake_package(), fake_package(), {}, roots=[])
         self.assertTrue(text.startswith(index.HEADER))
         with mock.patch.object(index, 'INDEX_LIMIT', 100), self.assertRaisesRegex(ValueError, 'over its 100-byte'):
@@ -96,6 +124,17 @@ class ApiIndexTests(unittest.TestCase):
         self.assertEqual(pins['/opt/tirx-docs/GEMM.md']['source'], 'docs/GEMM.md')
         self.assertEqual(set(mounts) - set(absent), {'/opt/tirx-docs/GEMM.md'})
 
+
+    def test_the_literal_option_replaces_the_image_index(self):
+        task = next(t for t in task_registry.tasks() if t not in task_registry.LEGACY_TASKS)
+        mounts = task_registry.task_mounts(task, ['api_index_literal'])
+        index = task_registry.KNOWLEDGE_BASE_DIR / task_registry.API_INDEX
+        self.assertEqual(mounts['/opt/tirx-docs/TIRX_API_INDEX.md'], index)
+        text = index.read_text()
+        self.assertIn(load().LITERAL_NOTE, text)
+        self.assertIn('\n  - `txl.ptx.ld.global_.f32`\n', text)
+        self.assertIn('\n  - `txl.ptx.cp.async_.ca.shared.global_`\n', text)
+        self.assertLess(len(text.encode()), load().LITERAL_INDEX_LIMIT)
 
 if __name__ == '__main__':
     unittest.main()
