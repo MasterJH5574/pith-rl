@@ -1853,7 +1853,7 @@ class CompactionLimitTests(unittest.IsolatedAsyncioTestCase):
                 continue
             limits = compaction_limits(config)
             with self.subTest(config=name):
-                if name.startswith(('v12-lc', 'v12g-lc', 'v12i-lc')) and not name.endswith('lc32ctl-config.json'):
+                if name.startswith(('v12-lc', 'v12g-lc', 'v12i-lc', 'v12j-lc')) and not name.endswith('lc32ctl-config.json'):
                     self.assertEqual(limits, {'summary_tokens': 4096})
                     continue
                 self.assertEqual(limits, {})
@@ -1951,6 +1951,22 @@ class CompactionLimitTests(unittest.IsolatedAsyncioTestCase):
                            ('v12g-lc256b', 'v12i-lc256b')):
             with self.subTest(arm=v12i):
                 self.assertEqual(configs[f'{v12i}-config.json'], {**configs[f'{v12g}-config.json'], **options})
+
+    def test_v12j_arms_are_v12i_lc256b_plus_the_v12j_options_less_one_fix(self):
+        configs = self.configs()
+        knowledge = ['api_index_literal', 'guide_factory', 'guide_layout', 'instruction_examples', 'kernel_catalog',
+                     'ptx_layouts']
+        on = {**configs['v12i-lc256b-config.json'], 'turn_cap_note': True, 'observation_elision': 'v12j',
+              'knowledge_base': knowledge}
+        self.assertEqual(configs['v12j-lc256b-config.json'], on)
+        left_out = {'turncap': {'turn_cap_note': False}, 'layout': {'observation_elision': 'v10'}}
+        for fix, option in (('layout', 'guide_layout'), ('factory', 'guide_factory'), ('ptxlayouts', 'ptx_layouts'),
+                            ('apiindex', 'api_index_literal'), ('catalog', 'kernel_catalog'),
+                            ('examples', 'instruction_examples')):
+            left_out[fix] = {**left_out.get(fix, {}), 'knowledge_base': [k for k in knowledge if k != option]}
+        for fix, changes in left_out.items():
+            with self.subTest(fix=fix):
+                self.assertEqual(configs[f'v12j-lc256b-no-{fix}-config.json'], {**on, **changes})
 
     def test_long_context_datasets_state_their_budget(self):
         from .task_registry import task_ids, task_prompt
