@@ -5,11 +5,7 @@
   "entry": "paged_gqa_decode",
   "parameters": ["Q", "K_CACHE", "V_CACHE", "PAGE_TABLE", "KV_LEN", "O"],
   "prompt": "paged-gqa-decode.txt",
-  "sandbox": {"image": "gemm", "tirx_task": "paged_gqa_decode", "docs": "PAGED_GQA_DECODE.md",
-    "mask": [
-      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/dense_attention/rubin_paged_decode.py",
-      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/dense_attention/rubin_paged_decode.py"
-    ]},
+  "sandbox": {"image": "gemm", "tirx_task": "paged_gqa_decode", "docs": "PAGED_GQA_DECODE.md"},
   "cpu_gate": {
     "seconds": 600,
     "reference_seconds": 16.8,

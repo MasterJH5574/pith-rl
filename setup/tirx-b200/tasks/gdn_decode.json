@@ -8,12 +8,10 @@
   "sandbox": {"image": "gemm", "tirx_task": "gdn_decode", "docs": "GDN_DECODE.md",
     "mask": [
       "/opt/tirx-docs/tirx-wiki/references/repos/flash-linear-attention/fla/ops/gated_delta_rule",
-      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/flash_next/_flash_next_tp4/gdn_decode_pw.py",
       "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/gdn_decode/gdn_decode_bf16_ilp4.py",
       "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/gdn_decode/gdn_decode_bf16_wide_vec_mtp.py",
       "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/gdn_decode/gdn_decode_bf16_wide_vec_t1.py",
       "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/flashinfer/gdn_decode/gdn_decode_fp32_mtp_warp.py",
-      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/flash_next/_flash_next_tp4/gdn_decode_pw.py",
       "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/gdn_decode/gdn_decode_bf16_ilp4.py",
       "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/gdn_decode/gdn_decode_bf16_wide_vec_mtp.py",
       "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/gdn_decode/gdn_decode_bf16_wide_vec_t1.py",
