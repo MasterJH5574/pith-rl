@@ -387,6 +387,37 @@ def shape_controls():
             and (BASE / 'rl/controls' / f'{name}_{label}.py').is_file()}
 
 
+# Knowledge-base options: files that replace or add to the image's /opt/tirx-docs in a registry
+# task's sandboxes, mounted and pinned like its guide, so each is an A/B option without a new image.
+# An executor is promoted for one set of them (TIRX_KNOWLEDGE_BASE, a comma-separated list; recorded
+# as executor.json knowledge_base) and an RL config names the same set ("knowledge_base"), which
+# generate.py checks. knowledge_base_mounts gives the options' mounts {sandbox path: file under
+# setup/tirx-b200}, which may replace the task's own files (its guide).
+KNOWLEDGE_BASE_OPTIONS = ()
+KNOWLEDGE_BASE_ENV = 'TIRX_KNOWLEDGE_BASE'
+DOCS = '/opt/tirx-docs'
+
+
+def knowledge_base(options=None):
+    """The canonical (sorted, validated) tuple of knowledge-base options: `options` (an iterable of
+    names, or a comma-separated string), or TIRX_KNOWLEDGE_BASE when None."""
+    import os
+    if options is None:
+        options = os.environ.get(KNOWLEDGE_BASE_ENV, '')
+    if isinstance(options, str):
+        options = [part.strip() for part in options.split(',') if part.strip()]
+    options = list(options)
+    unknown = sorted(set(options) - set(KNOWLEDGE_BASE_OPTIONS))
+    _check(not unknown, f'Unknown knowledge-base options {unknown}; known: {list(KNOWLEDGE_BASE_OPTIONS)}')
+    _check(len(options) == len(set(options)), f'Repeated knowledge-base option in {options}')
+    return tuple(sorted(options))
+
+
+def knowledge_base_mounts(name, options):
+    """{sandbox path: checkout file} of a registry task's knowledge-base options (canonical)."""
+    return {}
+
+
 # Task specifications reach a sandbox when it starts, not through the image. The Enroot worker
 # bind-mounts each registry task's files read-only, from a private copy of this checkout's files,
 # at the paths harness_check.py and the tools read (shadowing any copy an older image carries).
@@ -397,10 +428,11 @@ def shape_controls():
 API_INDEX = 'TIRX_API_INDEX.md'
 
 
-def task_mounts(name, size=None):
+def task_mounts(name, size=None, options=None):
     """{sandbox path: checkout file} of a task shape's specification: its task file, its trusted files
-    (the oracle modules and their helpers) and its guide (the shape's, at the task's guide path).
-    Empty for GEMM and attention."""
+    (the oracle modules and their helpers) and its guide (the shape's, at the task's guide path), with
+    the knowledge-base `options` (default: TIRX_KNOWLEDGE_BASE) applied. Empty for GEMM and attention."""
+    options = knowledge_base(options)
     if name in LEGACY_TASKS:
         return {}
     task = get_task(name)
@@ -416,6 +448,13 @@ def task_mounts(name, size=None):
     # committed: in every registry task's sandbox, pinned like the guide.
     if (BASE / 'docs' / API_INDEX).is_file():
         mounts[f'/opt/tirx-docs/{API_INDEX}'] = BASE / 'docs' / API_INDEX
+    for destination, source in knowledge_base_mounts(name, options).items():
+        _check(destination.startswith(DOCS + '/') and not _inside(destination, DOCS + '/EXPLORATION.md'),
+               f'{name}: knowledge-base path {destination} is not under {DOCS}')
+        _check(source.is_file(), f'{name}: knowledge-base file {source} is missing; build it first')
+        _check(not any(_inside(destination, mask) for mask in task.sandbox.get('mask', [])),
+               f'{name}: knowledge-base path {destination} lies in one of its sandbox masks')
+        mounts[destination] = source
     return mounts
 
 
@@ -452,16 +491,16 @@ def _pins(mounts):
             for destination, source in mounts.items()}
 
 
-def task_file_pins(names=None):
+def task_file_pins(names=None, options=None):
     """{task: {sandbox path: {'source': path under setup/tirx-b200, 'sha256': digest}}} for these
-    tasks' default shapes (default: every task): what an executor pins and its worker verifies
-    before mounting."""
-    return {name: _pins(task_mounts(name)) for name in (tasks() if names is None else names)}
+    tasks' default shapes (default: every task) and knowledge-base options (default: TIRX_KNOWLEDGE_BASE):
+    what an executor pins and its worker verifies before mounting."""
+    return {name: _pins(task_mounts(name, options=options)) for name in (tasks() if names is None else names)}
 
 
-def shape_file_pins(names=None):
+def shape_file_pins(names=None, options=None):
     """{task: {shape: pins}}, as task_file_pins, for each non-default shape of these registry tasks
     (default: every task): what an executor pins as shape_files for sandboxes of that shape."""
-    return {name: {label: _pins(task_mounts(name, label)) for label in get_task(name).shapes
+    return {name: {label: _pins(task_mounts(name, label, options)) for label in get_task(name).shapes
                    if label != get_task(name).default_shape}
             for name in (tasks() if names is None else names) if name not in LEGACY_TASKS}
