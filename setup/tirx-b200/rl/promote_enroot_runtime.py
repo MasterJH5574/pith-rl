@@ -8,7 +8,7 @@ import socket
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from examples.tirx_agent.task_registry import controls, gate_file_pins, get_task, task_file_pins, task_masks, tasks as registry_tasks  # noqa: E402
+from examples.tirx_agent.task_registry import controls, gate_file_pins, get_task, knowledge_base, task_file_pins, task_masks, tasks as registry_tasks  # noqa: E402
 
 
 def main():
@@ -57,6 +57,12 @@ def main():
     # others from their specification files, mounted at sandbox start and pinned here. The pins must
     # be the ones the controls were validated with, and this checkout must still match them.
     tasks = list(registry_tasks())
+    # The knowledge-base options (TIRX_KNOWLEDGE_BASE) the controls were validated with, recorded in the
+    # executor for generate.py to check against the RL config's.
+    options = list(knowledge_base())
+    if results.get('knowledge_base', []) != options:
+        raise RuntimeError(f"Validated with knowledge-base options {results.get('knowledge_base', [])}, "
+                           f'promoting with {options}; set TIRX_KNOWLEDGE_BASE as validated')
     pins = task_file_pins(tasks)
     if results.get('task_files') != pins:
         raise RuntimeError('Task specification files changed since validation; re-run validate_tirx_runtime.py')
@@ -88,7 +94,7 @@ def main():
                                  'node': None} for task in tasks},
                 'cpu_validation': str(Path(args.results).resolve()), 'image_path': str(image),
                 'execution_sha256': results['execution_sha256'], 'task_files': pins,
-                'gate_files': gate_pins, 'task_masks': masks}
+                'gate_files': gate_pins, 'task_masks': masks, 'knowledge_base': options}
     original = Path(__file__).with_name('config.json')
     config = json.loads(original.read_text()) | {'runtime_id': runtime_id}
     for name, value in [('task-runtime.json', task_runtime), ('executor.json', executor), ('config.json', config)]:

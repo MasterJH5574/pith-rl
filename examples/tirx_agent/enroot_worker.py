@@ -108,19 +108,30 @@ IMAGE_TOOL_FILES = {'harness_check.py', 'cpu_gate.py', 'factory_contract.py', 'e
                     'checker_compat.py', 'tirx-exec.py'}
 
 
+# Knowledge-base files (task_registry.knowledge_base_mounts) may replace or add documents anywhere
+# under /opt/tirx-docs: these suffixes, plain path components only.
+KNOWLEDGE_BASE_SUFFIXES = ('.md', '.rst', '.py')
+
+
+def _plain_component(part):
+    return bool(part) and not part.startswith('.') and part.replace('_', '').replace('-', '').replace('.', '').isalnum()
+
+
 def _spec_destination(task, destination):
     """Whether a pinned sandbox path is one a task specification may occupy."""
     if not isinstance(destination, str):
         return False
     parts = destination.split('/')
     name = parts[-1]
-    if not name or name.startswith('.') or not name.replace('_', '').replace('-', '').replace('.', '').isalnum():
+    if not _plain_component(name):
         return False
     return (destination == f'/opt/tirx-tasks/{task}.json'
             or (len(parts) == 3 and parts[:2] == ['', 'opt'] and name.endswith('.py')
                 and name not in IMAGE_TOOL_FILES)
             or (len(parts) == 4 and parts[:3] == ['', 'opt', 'tirx-docs'] and name.endswith('.md')
-                and destination != GENERIC_GUIDE))
+                and destination != GENERIC_GUIDE)
+            or (len(parts) > 4 and parts[:3] == ['', 'opt', 'tirx-docs'] and name.endswith(KNOWLEDGE_BASE_SUFFIXES)
+                and all(_plain_component(part) for part in parts[3:])))
 
 
 def _read_spec_file(root, source):

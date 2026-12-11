@@ -211,6 +211,48 @@ class TaskMountTests(unittest.TestCase):
                 self.assertEqual(pins[destination], {'source': source.relative_to(BASE).as_posix(),
                                                      'sha256': hashlib.sha256(source.read_bytes()).hexdigest()})
 
+    def test_knowledge_base_options_are_validated_and_canonical(self):
+        self.assertEqual(task_registry.knowledge_base([]), ())
+        self.assertEqual(task_registry.knowledge_base(''), ())
+        with self.assertRaises(ValueError):
+            task_registry.knowledge_base(['no_such_option'])
+        with mock.patch.dict(os.environ, {task_registry.KNOWLEDGE_BASE_ENV: 'no_such_option'}):
+            with self.assertRaises(ValueError):
+                task_registry.task_mounts(REGISTRY_TASKS[0])
+        options = task_registry.KNOWLEDGE_BASE_OPTIONS
+        self.assertEqual(task_registry.knowledge_base(','.join(reversed(options))), tuple(sorted(options)))
+        if options:
+            with self.assertRaises(ValueError):
+                task_registry.knowledge_base([options[0], options[0]])
+
+    def test_repin_changes_knowledge_base_documents_only(self):
+        spec = importlib.util.spec_from_file_location('repin_under_test', BASE / 'rl/repin_knowledge_base.py')
+        repin = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(repin)
+        executor = {'runtime_id': 'x', 'task_files': task_registry.task_file_pins(options=[]), 'knowledge_base': []}
+        options = task_registry.KNOWLEDGE_BASE_OPTIONS
+        result = repin.repin(executor, ','.join(options))
+        self.assertEqual(result['knowledge_base'], sorted(options))
+        self.assertEqual(result['task_files'], task_registry.task_file_pins(options=options))
+        self.assertEqual(repin.repin(result, '')['task_files'], executor['task_files'])
+        stale = json.loads(json.dumps(executor))
+        stale['task_files'][REGISTRY_TASKS[0]][f'/opt/tirx-tasks/{REGISTRY_TASKS[0]}.json']['sha256'] = '0' * 64
+        with self.assertRaises(RuntimeError):
+            repin.repin(stale, '')
+
+    def test_worker_accepts_knowledge_base_paths_under_the_docs_only(self):
+        worker = self.worker()
+        accepted = ['/opt/tirx-docs/KERNEL_CATALOG.md',
+                    '/opt/tirx-docs/tirx-wiki/references/manuals/ptx_isa.rst',
+                    '/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/tirx_lite/examples/x_y.py']
+        refused = ['/opt/tirx-docs/EXPLORATION.md', '/opt/tirx-docs/a/.hidden.md', '/opt/tirx-docs/a/b.sh',
+                   '/opt/tirx-docs/a/../b.md', '/opt/tirx-docs/a//b.md', '/opt/venv/lib/x.py', '/opt/a/b.md',
+                   '/opt/tirx-docs/a b/c.md']
+        for path in accepted:
+            self.assertTrue(worker._spec_destination('silu_and_mul', path), path)
+        for path in refused:
+            self.assertFalse(worker._spec_destination('silu_and_mul', path), path)
+
     def test_worker_mounts_exactly_the_pinned_bytes(self):
         worker = self.worker()
         self.assertEqual(worker.task_specification('gemm', {}), ({}, None))

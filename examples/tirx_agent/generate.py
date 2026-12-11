@@ -27,7 +27,8 @@ from .credit import resolve as resolve_credit
 from . import kernel_stub
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
                           open_sandbox, sandbox_runtime)
-from .task_registry import command_timeout, get_task, require_runnable, row_shape, task_ids, task_prompt
+from .task_registry import (command_timeout, get_task, knowledge_base, require_runnable, row_shape, task_ids,
+                            task_prompt)
 from .training import UngradedEpisode, excluded_episode, exclusion_causes, export_episode
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
@@ -325,6 +326,13 @@ async def generate(args, sample, sampling_params, evaluation=False):
         instructions = turn_cap_instructions(instructions, config['turn_generation_tokens'], edit_tool)
     image = runtime['images'][get_task(task).sandbox['image']]
     execution_runtime = sandbox_runtime()
+    # "knowledge_base": the knowledge-base options (task_registry.KNOWLEDGE_BASE_OPTIONS) the sandbox
+    # documents carry. They are pinned in the executor (executor.json knowledge_base), which must have
+    # been promoted with exactly these; absent means none.
+    options = knowledge_base(config.get('knowledge_base', []))
+    if execution_runtime['backend'] == 'enroot' and tuple(execution_runtime.get('knowledge_base', [])) != options:
+        raise ValueError(f"The executor's knowledge-base options {execution_runtime.get('knowledge_base', [])} "
+                         f'are not the configuration\'s {list(options)}')
     if runtime.get('image_format') == 'enroot-squashfs' and execution_runtime['backend'] != 'enroot':
         raise ValueError('The selected task runtime requires the Enroot execution backend')
     save(directory / 'manifest.json', {'config':config, 'runtime':runtime, 'image':image,
