@@ -284,25 +284,38 @@ class RegistryRefusalTests(unittest.TestCase):
 
     def test_only_the_heldout_split_runs_masked(self):
         """Held-out tasks cover their sandbox.mask; training tasks cover nothing, so the public kernels
-        of their own operator (tirx-kernels, flash-linear-attention, zoo_reference.py) stay readable."""
+        of their own operator (tirx-kernels, flash-linear-attention, zoo_reference.py) stay readable.
+        The held-out split is empty for now (every task trains); a patched one shows the rule."""
         index = json.loads((task_registry.REGISTRY / 'index.json').read_text())
-        heldout = index['heldout']
-        self.assertEqual(heldout, ['gemm', 'gqa_causal_prefill', 'nvfp4_quantize', 'gdn_verify'])
-        masks = task_registry.task_masks()
-        self.assertEqual(list(masks), list(task_registry.tasks()))
-        for name, task in task_registry.tasks().items():
-            with self.subTest(task=name):
-                expected = 'heldout' if name in heldout else 'train'
-                self.assertEqual(task_registry.split(name), expected)
-                self.assertIn(task_registry.split(name), task_registry.SPLITS)
-                self.assertEqual(masks[name], list(task.sandbox.get('mask', [])) if expected == 'heldout' else [])
-        for name in heldout:
-            self.assertTrue(masks[name], name)
-        self.assertIn('/opt/zoo_reference.py', masks['gemm'])
-        self.assertEqual(task_registry.task_masks(['gemm_mlp', 'gdn_verify']),
-                         {'gemm_mlp': [], 'gdn_verify': task_registry.get_task('gdn_verify').sandbox['mask']})
-        with self.assertRaisesRegex(ValueError, 'Unknown task'):
-            task_registry.split('nope')
+        self.assertEqual(index['heldout'], [])
+        self.assertEqual(task_registry.task_masks(), {name: [] for name in task_registry.tasks()})
+        heldout = ['gemm', 'gqa_causal_prefill', 'nvfp4_quantize', 'gdn_verify']
+        with tempfile.TemporaryDirectory() as directory:
+            registry = Path(directory)
+            for path in task_registry.REGISTRY.glob('*.json'):
+                (registry / path.name).write_text(path.read_text())
+            (registry / 'index.json').write_text(json.dumps({**index, 'heldout': heldout}))
+            task_registry._registry.cache_clear()
+            try:
+                with mock.patch.object(task_registry, 'REGISTRY', registry):
+                    masks = task_registry.task_masks()
+                    self.assertEqual(list(masks), list(task_registry.tasks()))
+                    for name, task in task_registry.tasks().items():
+                        with self.subTest(task=name):
+                            expected = 'heldout' if name in heldout else 'train'
+                            self.assertEqual(task_registry.split(name), expected)
+                            self.assertIn(task_registry.split(name), task_registry.SPLITS)
+                            self.assertEqual(masks[name], list(task.sandbox.get('mask', []))
+                                             if expected == 'heldout' else [])
+                    for name in heldout:
+                        self.assertTrue(masks[name], name)
+                    self.assertIn('/opt/zoo_reference.py', masks['gemm'])
+                    self.assertEqual(task_registry.task_masks(['gemm_mlp', 'gdn_verify']),
+                                     {'gemm_mlp': [], 'gdn_verify': task_registry.get_task('gdn_verify').sandbox['mask']})
+                    with self.assertRaisesRegex(ValueError, 'Unknown task'):
+                        task_registry.split('nope')
+            finally:
+                task_registry._registry.cache_clear()
 
     def test_size_variant_shapes_resolve_their_overrides(self):
         variants = {'gemm_mlp': 'm128_n14336_k4096', 'gemv_decode': 'm16_n4096_k14336',
