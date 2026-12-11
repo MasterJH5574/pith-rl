@@ -709,6 +709,31 @@
       "worker": "gemm_2048_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gemm_bf16_b200_open_nt_2048_stable_harness_v11 was, then move this entry into tasks"
+    },
+    "gemm_mlp_bf16_b200_128_14336_4096_v1": {
+      "worker": "gemm_mlp_m128_n14336_k4096_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): shape m128_n14336_k4096 of gemm_mlp; calibrate with calibrate_registry_task.sh gemm_mlp --shape m128_n14336_k4096 (control rl/controls/gemm_mlp_m128_n14336_k4096.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
+    },
+    "gemv_decode_bf16_b200_16_4096_14336_v1": {
+      "worker": "gemv_decode_m16_n4096_k14336_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): shape m16_n4096_k14336 of gemv_decode; calibrate with calibrate_registry_task.sh gemv_decode --shape m16_n4096_k14336 (control rl/controls/gemv_decode_m16_n4096_k14336.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
+    },
+    "silu_and_mul_bf16_b200_512_14336_v1": {
+      "worker": "silu_and_mul_t512_d14336_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): shape t512_d14336 of silu_and_mul; calibrate with calibrate_registry_task.sh silu_and_mul --shape t512_d14336 (control rl/controls/silu_and_mul_t512_d14336.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
+    },
+    "gemma_add_rmsnorm_bf16_b200_768_7168_v1": {
+      "worker": "add_rmsnorm_t768_d7168_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): shape t768_d7168 of add_rmsnorm; calibrate with calibrate_registry_task.sh add_rmsnorm --shape t768_d7168 (control rl/controls/add_rmsnorm_t768_d7168.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
+    },
+    "mxfp8_quantize_bf16_b200_512_14336_v1": {
+      "worker": "mxfp8_quantize_t512_d14336_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): shape t512_d14336 of mxfp8_quantize; calibrate with calibrate_registry_task.sh mxfp8_quantize --shape t512_d14336 (control rl/controls/mxfp8_quantize_t512_d14336.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
     }
   }
 }

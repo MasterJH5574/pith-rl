@@ -23,7 +23,7 @@
     "cases": ["random_0", "random_1", "random_2", "scaled_rows", "permutation", "zeros", "ones", "cancellation"],
     "tolerance": "abs(C - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_K sum|products| (u = 2^-24, K = 4096); bit-exact bf16(ref) where every FP32 partial sum is exact"
   },
-  "trusted_files": ["task_worker.py", "oracle_common.py", "gemm_mlp_reference.py", "gemv_decode_reference.py"],
+  "trusted_files": ["task_worker.py", "oracle_common.py", "gemm_mlp_reference.py", "gemv_decode_reference.py", "gemv_decode_m16_n4096_k14336_reference.py"],
   "default_shape": "m16_n16384_k4096",
   "shapes": {
     "m16_n16384_k4096": {
@@ -33,6 +33,46 @@
       "reference": "gemv_decode_reference.py",
       "generated_files": {"gemv_decode_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('gemv_decode_reference')))\n"},
       "artifacts": ["prepare.json", "candidate.so"]
+    },
+    "m16_n4096_k14336": {
+      "task_id": "gemv_decode_bf16_b200_16_4096_14336_v1",
+      "prompt_fields": {},
+      "worker": "gemv_decode_m16_n4096_k14336_worker.py",
+      "reference": "gemv_decode_m16_n4096_k14336_reference.py",
+      "generated_files": {
+        "gemv_decode_m16_n4096_k14336_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('gemv_decode_m16_n4096_k14336_reference')))\n"
+      },
+      "artifacts": [
+        "prepare.json",
+        "candidate.so"
+      ],
+      "summary": "Skinny decode BF16 GEMM C = A @ B.T at the Llama 3.1 8B down-projection shape: row-major A [16, 14336], B [4096, 14336], C [16, 4096], FP32 accumulation.",
+      "prompt": "gemv-decode-m16-n4096-k14336.txt",
+      "docs": "GEMV_DECODE_M16_N4096_K14336.md",
+      "oracle": {
+        "module": "gemv_decode_m16_n4096_k14336_reference.py",
+        "cases": [
+          "random_0",
+          "random_1",
+          "random_2",
+          "scaled_rows",
+          "permutation",
+          "zeros",
+          "ones",
+          "cancellation"
+        ],
+        "tolerance": "abs(C - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_K sum|products| (u = 2^-24, K = 14336); bit-exact bf16(ref) where every FP32 partial sum is exact"
+      },
+      "cpu_gate": {
+        "seconds": 600,
+        "reference_seconds": 104.8,
+        "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/image-v12n/budgets/repo-3d41693e/workspace/cpu-gate-budget/5398090.17-gemv_decode",
+        "checks": [
+          "synccheck",
+          "racecheck"
+        ],
+        "numsim": "gemv_decode_m16_n4096_k14336_reference.numsim_case (random_1), assessed by gemv_decode_m16_n4096_k14336_reference.assess"
+      }
     }
   },
   "banned_paths": []

@@ -26,7 +26,7 @@
     "cases": ["random_1", "random_0.001", "random_1000", "block_magnitudes", "amax_at_e4m3_max", "amax_power_of_two_negative", "rounding_ties", "sparse_blocks", "bf16_extremes", "tiny_and_subnormal"],
     "tolerance": "bit-exact E4M3 codes (+0 == -0) and UE8M0 scales, per block under as-is or FTZ subnormal reading"
   },
-  "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "mxfp8_reference.py"],
+  "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "mxfp8_reference.py", "mxfp8_quantize_t512_d14336_reference.py"],
   "default_shape": "t2048_d4096",
   "shapes": {
     "t2048_d4096": {
@@ -36,6 +36,48 @@
       "reference": "mxfp8_reference.py",
       "generated_files": {"mxfp8_quantize_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('mxfp8_reference')))\n"},
       "artifacts": ["prepare.json", "candidate.so"]
+    },
+    "t512_d14336": {
+      "task_id": "mxfp8_quantize_bf16_b200_512_14336_v1",
+      "prompt_fields": {},
+      "worker": "mxfp8_quantize_t512_d14336_worker.py",
+      "reference": "mxfp8_quantize_t512_d14336_reference.py",
+      "generated_files": {
+        "mxfp8_quantize_t512_d14336_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('mxfp8_quantize_t512_d14336_reference')))\n"
+      },
+      "artifacts": [
+        "prepare.json",
+        "candidate.so"
+      ],
+      "summary": "MXFP8 quantization at the Llama 3.1 8B MLP width: BF16 [512, 14336] to E4M3 codes and UE8M0 per-32 scales in one uint8 buffer.",
+      "prompt": "mxfp8-quantize-t512-d14336.txt",
+      "docs": "MXFP8_QUANTIZE_T512_D14336.md",
+      "oracle": {
+        "module": "mxfp8_quantize_t512_d14336_reference.py",
+        "cases": [
+          "random_1",
+          "random_0.001",
+          "random_1000",
+          "block_magnitudes",
+          "amax_at_e4m3_max",
+          "amax_power_of_two_negative",
+          "rounding_ties",
+          "sparse_blocks",
+          "bf16_extremes",
+          "tiny_and_subnormal"
+        ],
+        "tolerance": "bit-exact E4M3 codes (+0 == -0) and UE8M0 scales, per block under as-is or FTZ subnormal reading"
+      },
+      "cpu_gate": {
+        "seconds": 600,
+        "reference_seconds": 15.0,
+        "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/image-v12n/budgets/repo-3d41693e/workspace/cpu-gate-budget/5398090.10-mxfp8_quantize",
+        "checks": [
+          "synccheck",
+          "racecheck"
+        ],
+        "numsim": "mxfp8_quantize_t512_d14336_reference.numsim_case (block_magnitudes), assessed by mxfp8_quantize_t512_d14336_reference.assess"
+      }
     }
   },
   "banned_paths": []

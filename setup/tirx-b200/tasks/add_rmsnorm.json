@@ -26,7 +26,7 @@
     "cases": ["random_1.0", "random_8.0", "unit_offset_weight", "small_rows", "cancelling_rows", "rounding_ties", "dominant_element", "row_scales", "subnormal_inputs"],
     "tolerance": "residual exactly bf16(fp32(x+r)) or bf16(x+r); output abs error <= 2^-7 |ref| + 2^-126 against float64 from z or bf16(z); padding and W bit-identical"
   },
-  "trusted_files": ["task_worker.py", "oracle_common.py", "add_rmsnorm_reference.py"],
+  "trusted_files": ["task_worker.py", "oracle_common.py", "add_rmsnorm_reference.py", "add_rmsnorm_t768_d7168_reference.py"],
   "default_shape": "t1536_d4096",
   "shapes": {
     "t1536_d4096": {
@@ -36,6 +36,47 @@
       "reference": "add_rmsnorm_reference.py",
       "generated_files": {"add_rmsnorm_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('add_rmsnorm_reference')))\n"},
       "artifacts": ["prepare.json", "candidate.so"]
+    },
+    "t768_d7168": {
+      "task_id": "gemma_add_rmsnorm_bf16_b200_768_7168_v1",
+      "prompt_fields": {},
+      "worker": "add_rmsnorm_t768_d7168_worker.py",
+      "reference": "add_rmsnorm_t768_d7168_reference.py",
+      "generated_files": {
+        "add_rmsnorm_t768_d7168_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('add_rmsnorm_t768_d7168_reference')))\n"
+      },
+      "artifacts": [
+        "prepare.json",
+        "candidate.so"
+      ],
+      "summary": "In-place fused residual add + RMSNorm with (1 + w) scaling at hidden size 7168 (DeepSeek-V3) on a stacked BF16 [2, 768, 7168 + 64] buffer.",
+      "prompt": "add-rmsnorm-t768-d7168.txt",
+      "docs": "ADD_RMSNORM_T768_D7168.md",
+      "oracle": {
+        "module": "add_rmsnorm_t768_d7168_reference.py",
+        "cases": [
+          "random_1.0",
+          "random_8.0",
+          "unit_offset_weight",
+          "small_rows",
+          "cancelling_rows",
+          "rounding_ties",
+          "dominant_element",
+          "row_scales",
+          "subnormal_inputs"
+        ],
+        "tolerance": "residual exactly bf16(fp32(x+r)) or bf16(x+r); output abs error <= 2^-7 |ref| + 2^-126 against float64 from z or bf16(z); padding and W bit-identical"
+      },
+      "cpu_gate": {
+        "seconds": 600,
+        "reference_seconds": 28.2,
+        "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/image-v12n/budgets/repo-6d4594b3/workspace/cpu-gate-budget/5400868.1-add_rmsnorm",
+        "checks": [
+          "synccheck",
+          "racecheck"
+        ],
+        "numsim": "add_rmsnorm_t768_d7168_reference.numsim_case (unit_offset_weight), assessed by add_rmsnorm_t768_d7168_reference.assess"
+      }
     }
   },
   "banned_paths": []

@@ -22,7 +22,7 @@
     "cases": ["random_0.125", "random_1.0", "random_8.0", "distinct_halves", "saturated_gate", "zero_gate", "large_products", "subnormal", "row_magnitudes"],
     "tolerance": "abs(Y - float64 silu(a)*b) <= 2 BF16 ULP + 2^-126, subnormal inputs read as-is or as zero"
   },
-  "trusted_files": ["task_worker.py", "oracle_common.py", "silu_mul_reference.py"],
+  "trusted_files": ["task_worker.py", "oracle_common.py", "silu_mul_reference.py", "silu_and_mul_t512_d14336_reference.py"],
   "default_shape": "t768_d8192",
   "shapes": {
     "t768_d8192": {
@@ -32,6 +32,47 @@
       "reference": "silu_mul_reference.py",
       "generated_files": {"silu_and_mul_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('silu_mul_reference')))\n"},
       "artifacts": ["prepare.json", "candidate.so"]
+    },
+    "t512_d14336": {
+      "task_id": "silu_and_mul_bf16_b200_512_14336_v1",
+      "prompt_fields": {},
+      "worker": "silu_and_mul_t512_d14336_worker.py",
+      "reference": "silu_and_mul_t512_d14336_reference.py",
+      "generated_files": {
+        "silu_and_mul_t512_d14336_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('silu_and_mul_t512_d14336_reference')))\n"
+      },
+      "artifacts": [
+        "prepare.json",
+        "candidate.so"
+      ],
+      "summary": "SiLU-and-multiply at the Llama 3.1 8B MLP width: BF16 X [512, 28672] (gate, then up) to Y [512, 14336] = silu(gate) * up.",
+      "prompt": "silu-and-mul-t512-d14336.txt",
+      "docs": "SILU_AND_MUL_T512_D14336.md",
+      "oracle": {
+        "module": "silu_and_mul_t512_d14336_reference.py",
+        "cases": [
+          "random_0.125",
+          "random_1.0",
+          "random_8.0",
+          "distinct_halves",
+          "saturated_gate",
+          "zero_gate",
+          "large_products",
+          "subnormal",
+          "row_magnitudes"
+        ],
+        "tolerance": "abs(Y - float64 silu(a)*b) <= 2 BF16 ULP + 2^-126, subnormal inputs read as-is or as zero"
+      },
+      "cpu_gate": {
+        "seconds": 600,
+        "reference_seconds": 16.7,
+        "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/image-v12n/budgets/repo-3d41693e/workspace/cpu-gate-budget/5398090.1-silu_and_mul",
+        "checks": [
+          "synccheck",
+          "racecheck"
+        ],
+        "numsim": "silu_and_mul_t512_d14336_reference.numsim_case (distinct_halves), assessed by silu_and_mul_t512_d14336_reference.assess"
+      }
     }
   },
   "banned_paths": []

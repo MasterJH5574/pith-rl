@@ -20,9 +20,10 @@ BF16 = ml_dtypes.bfloat16
 NEW_TASKS = {}
 
 
-def oracle_for(task_name):
+def oracle_for(task_name, shape=None):
+    """(task, the oracle module of its shape)."""
     task = task_registry.get_task(task_name)
-    return task, importlib.import_module(task.oracle['module'].removesuffix('.py'))
+    return task, importlib.import_module(task.shape(shape).oracle['module'].removesuffix('.py'))
 
 
 def run_torch(oracle):
@@ -38,14 +39,18 @@ def run_torch(oracle):
 
 class OracleContract:
     """Checks every registry oracle module must pass; subclasses set TASK (and ACTIVE once the
-    task is calibrated on the B200 and activated)."""
+    task is calibrated on the B200 and activated), and SHAPE for a non-default shape (CALIBRATED once
+    that shape has its B200 reference time)."""
     TASK = None
     ACTIVE = False
+    SHAPE = None
+    CALIBRATED = False
 
     @classmethod
     def setUpClass(cls):
-        cls.task, cls.oracle = oracle_for(cls.TASK)
-        cls.shape = cls.task.shape()
+        cls.task, cls.oracle = oracle_for(cls.TASK, cls.SHAPE)
+        cls.shape = cls.task.shape(cls.SHAPE)
+        cls.spec = cls.shape.oracle
 
     def kernel_result(self, run, seed=0):
         return worker.check_cases(self.oracle, seed, run, 'cpu')
@@ -72,13 +77,13 @@ class OracleContract:
         self.assertEqual(oracle.TASK_ID, shape.task_id)
         self.assertEqual(oracle.ENTRY, task.entry)
         self.assertEqual(worker.parameter_names(oracle), task.parameters)
-        self.assertEqual([name for name, _ in oracle.cases(0)], task.oracle['cases'])
-        self.assertEqual(oracle.TOLERANCE, task.oracle['tolerance'])
-        self.assertEqual(shape.reference, task.oracle['module'])
+        self.assertEqual([name for name, _ in oracle.cases(0)], self.spec['cases'])
+        self.assertEqual(oracle.TOLERANCE, self.spec['tolerance'])
+        self.assertEqual(shape.reference, self.spec['module'])
         self.assertEqual(shape.generated_files, {shape.worker: (
             "import json\nfrom task_worker import main\nprint(json.dumps(main('"
-            + task.oracle['module'].removesuffix('.py') + "')))\n")})
-        self.assertTrue({'task_worker.py', 'oracle_common.py', task.oracle['module']} <= set(task.trusted_files))
+            + self.spec['module'].removesuffix('.py') + "')))\n")})
+        self.assertTrue({'task_worker.py', 'oracle_common.py', self.spec['module']} <= set(task.trusted_files))
         for _, buffer_shape, dtype, role in oracle.BUFFERS:
             self.assertIn(dtype, worker.DTYPES)
             self.assertIn(role, ('input', 'output', 'inout'))
@@ -87,16 +92,16 @@ class OracleContract:
                         'the source contract lets a kernel write only its last parameter')
 
     def test_prompt_states_the_shapes_and_the_entry(self):
-        prompt = task_registry.task_prompt(self.TASK, None, 48, 32768)
+        prompt = task_registry.task_prompt(self.TASK, self.SHAPE, 48, 32768)
         self.assertIn(f'exporting {self.oracle.ENTRY}({",".join(self.task.parameters)})', prompt)
         for _, buffer_shape, _, _ in self.oracle.BUFFERS:
             self.assertIn('[' + ','.join(map(str, buffer_shape)) + ']', prompt)
         self.assertIn('Budget: 48 turns, 32768 context tokens.', prompt)
 
     def test_trusted_files_and_entry_are_complete(self):
-        task_id, entry, reference, files = task_registry.trusted_files(self.TASK)
+        task_id, entry, reference, files = task_registry.trusted_files(self.TASK, self.SHAPE)
         self.assertEqual((task_id, entry, reference), (self.shape.task_id, self.shape.worker, self.shape.reference))
-        for module in ('task_worker', 'oracle_common', self.task.oracle['module'].removesuffix('.py')):
+        for module in ('task_worker', 'oracle_common', self.spec['module'].removesuffix('.py')):
             self.assertIn(module + '.py', files)
         imported = {line.split()[1] for source in files.values() for line in source.splitlines()
                     if line.startswith('from ') and not line.startswith('from .')}
@@ -104,6 +109,14 @@ class OracleContract:
         self.assertTrue({m for m in imported if (BASE / f'{m}.py').exists()} <= local)
 
     def test_real_runs_are_refused_until_calibrated(self):
+        if self.SHAPE is not None:
+            self.assertEqual(task_registry.sandbox_shape(self.TASK, self.SHAPE), self.SHAPE)
+            if self.CALIBRATED:
+                self.assertEqual(task_registry.require_runnable(self.TASK, self.SHAPE).task_id, self.shape.task_id)
+                return
+            with self.assertRaisesRegex(task_registry.UncalibratedTask, 'TODO\\(B200\\)'):
+                task_registry.require_runnable(self.TASK, self.SHAPE)
+            return
         if self.ACTIVE:
             self.assertEqual(task_registry.require_runnable(self.TASK).task_id, self.shape.task_id)
             self.assertGreater(task_registry.calibration(self.shape.task_id)['reference_ms'], 0)
@@ -135,14 +148,14 @@ class OracleContract:
             with self.subTest(seed=seed):
                 reports, failure, _ = self.kernel_result(run_torch(self.oracle), seed)
                 self.assertIsNone(failure)
-                self.assertEqual(len(reports), len(self.task.oracle['cases']))
+                self.assertEqual(len(reports), len(self.spec['cases']))
 
     def test_untouched_outputs_never_pass(self):
-        self.assert_rejected(lambda state: state, cases=self.task.oracle['cases'])
+        self.assert_rejected(lambda state: state, cases=self.spec['cases'])
 
     def test_numsim_case_is_one_of_the_cases(self):
         name, inputs = self.oracle.numsim_case()
-        self.assertIn(name, self.task.oracle['cases'])
+        self.assertIn(name, self.spec['cases'])
         reference = dict(self.oracle.cases(0))[name]
         for buffer, value in inputs.items():
             self.assertTrue(np.array_equal(value.view(np.uint8), reference[buffer].view(np.uint8)))
@@ -352,7 +365,7 @@ class AddRmsnormTests(OracleContract, unittest.TestCase):
         for name, change in (('padding_zeroed', padding_zeroed), ('one_padding_element', one_padding_element),
                              ('weight_written', weight_written)):
             with self.subTest(kernel=name):
-                self.assert_rejected(mutate(o, change), cases=self.task.oracle['cases'])
+                self.assert_rejected(mutate(o, change), cases=self.spec['cases'])
 
 
 qf = importlib.import_module('quant_formats')
@@ -742,7 +755,7 @@ class GdnDecodeTests(OracleContract, unittest.TestCase):
             with self.subTest(kernel=name):
                 reports, failure, _ = self.kernel_result(run)
                 self.assertIsNone(failure)
-                self.assertEqual(len(reports), len(self.task.oracle['cases']))
+                self.assertEqual(len(reports), len(self.spec['cases']))
 
     def test_wrong_kernels_are_rejected(self):
         wrong = {
@@ -796,7 +809,7 @@ class GdnDecodeTests(OracleContract, unittest.TestCase):
                              ('last_output_missing', last_output_missing),
                              ('input_written', input_written), ('gate_parameter_written', gate_parameter_written)):
             with self.subTest(kernel=name):
-                self.assert_rejected(mutate(o, change), cases=self.task.oracle['cases'])
+                self.assert_rejected(mutate(o, change), cases=self.spec['cases'])
         # A skipped state row is wrong wherever the update changes it.
         self.assert_rejected(mutate(o, last_state_row_missing))
 
@@ -910,7 +923,7 @@ class GdnVerifyTests(OracleContract, unittest.TestCase):
             with self.subTest(kernel=name):
                 reports, failure, _ = self.kernel_result(run)
                 self.assertIsNone(failure)
-                self.assertEqual(len(reports), len(self.task.oracle['cases']))
+                self.assertEqual(len(reports), len(self.spec['cases']))
 
     def test_wrong_kernels_are_rejected(self):
         wrong = {
@@ -956,7 +969,7 @@ class GdnVerifyTests(OracleContract, unittest.TestCase):
                              ('first_token_state_row_missing', first_token_state_row_missing),
                              ('initial_state_committed', initial_state_committed), ('input_written', input_written)):
             with self.subTest(kernel=name):
-                self.assert_rejected(mutate(o, change), cases=self.task.oracle['cases'])
+                self.assert_rejected(mutate(o, change), cases=self.spec['cases'])
 
 
 def gdn_prefill_numpy(o, state, *, dtype='float32', reset=True, initial=True, u_from_decayed=True,
@@ -1170,7 +1183,7 @@ class KdaDecodeTests(OracleContract, unittest.TestCase):
             with self.subTest(kernel=name):
                 reports, failure, _ = self.kernel_result(run)
                 self.assertIsNone(failure)
-                self.assertEqual(len(reports), len(self.task.oracle['cases']))
+                self.assertEqual(len(reports), len(self.spec['cases']))
 
     def test_wrong_kernels_are_rejected(self):
         wrong = {
@@ -1222,7 +1235,7 @@ class KdaDecodeTests(OracleContract, unittest.TestCase):
         for name, change in (('padding_zeroed', padding_zeroed), ('last_output_missing', last_output_missing),
                              ('input_written', input_written), ('gate_parameter_written', gate_parameter_written)):
             with self.subTest(kernel=name):
-                self.assert_rejected(mutate(o, change), cases=self.task.oracle['cases'])
+                self.assert_rejected(mutate(o, change), cases=self.spec['cases'])
         self.assert_rejected(mutate(o, last_state_row_missing))
 
 
@@ -1505,13 +1518,13 @@ class GemmMlpTests(OracleContract, unittest.TestCase):
         a = np.zeros((o.M, o.K), BF16)
         b = np.zeros((o.N, o.K), BF16)
         a[0, :] = 1.0
-        b[3, :] = 1.0  # C[0, 3] = 4096, exact in FP32
+        b[3, :] = 1.0  # C[0, 3] = K, exact in FP32
         a[1, 0], b[5, 0] = 3.0, 0.1  # one product: exact
-        a[2, :] = 0.1  # 4096 products of 0.1 * 1: multiples of 2^-11 below 2^13, exact in FP32
+        a[2, :] = 0.1  # K products of 0.1 * 1: multiples of 2^-11 below 2^13 (K < 2^16), exact in FP32
         a[4, 0], a[4, 1] = 1.0, 2.0**-30  # 1 + 2^-30 needs 31 bits: not exact
         expected = o.reference({'A': a, 'B': b})
-        self.assertEqual(expected['C'][0, 3], 4096.0)
-        self.assertEqual(expected['sumabs'][0, 3], 4096.0)
+        self.assertEqual(expected['C'][0, 3], float(o.K))
+        self.assertEqual(expected['sumabs'][0, 3], float(o.K))
         self.assertTrue(expected['exact'][0, 3] and expected['exact'][1, 5] and expected['exact'][7, 7])
         self.assertTrue(expected['exact'][2, 3])
         self.assertFalse(expected['exact'][4, 3])
@@ -1556,7 +1569,7 @@ class GemmMlpTests(OracleContract, unittest.TestCase):
             return after
         for name, change in (('last_row_missing', last_row_missing), ('input_written', input_written)):
             with self.subTest(kernel=name):
-                self.assert_rejected(mutate(self.oracle, change), cases=self.task.oracle['cases'])
+                self.assert_rejected(mutate(self.oracle, change), cases=self.spec['cases'])
 
 
 def fp8_gemm_numpy(o, state, *, flush_fp8_subnormals=False, sfa_first_k_block=False, sfb_first_n_block=False,
@@ -1708,6 +1721,77 @@ class GemmSwigluTests(OracleContract, unittest.TestCase):
         for name, (options, cases) in wrong.items():
             with self.subTest(kernel=name):
                 self.assert_rejected(self.kernel(**options), cases=cases)
+
+
+# The size variants: a non-default shape of the task, its oracle a copy of the task's oracle module
+# with the shape's constants (gemv_decode's is the GEMM oracle, gemm_mlp_reference, at K = 14336).
+class GemmMlpM128N14336K4096Tests(GemmMlpTests):
+    SHAPE = 'm128_n14336_k4096'
+
+
+class GemvDecodeM16N4096K14336Tests(GemmMlpTests):
+    TASK = 'gemv_decode'
+    SHAPE = 'm16_n4096_k14336'
+
+
+class SiluAndMulT512D14336Tests(SiluAndMulTests):
+    SHAPE = 't512_d14336'
+
+
+class AddRmsnormT768D7168Tests(AddRmsnormTests):
+    SHAPE = 't768_d7168'
+
+
+class Mxfp8T512D14336Tests(Mxfp8Tests):
+    SHAPE = 't512_d14336'
+
+
+class ShapeOracleCopyTests(unittest.TestCase):
+    """Each size variant's oracle is its base module statement for statement, except the docstring
+    and the assignments that name the shape: its constants, TASK_ID, ENTRY and TOLERANCE."""
+    COPIES = {('gemm_mlp', 'm128_n14336_k4096'): ('gemm_mlp_reference', {'M': 128, 'N': 14336, 'K': 4096}),
+              ('gemv_decode', 'm16_n4096_k14336'): ('gemm_mlp_reference', {'M': 16, 'N': 4096, 'K': 14336}),
+              ('silu_and_mul', 't512_d14336'): ('silu_mul_reference', {'T': 512, 'D': 14336}),
+              ('add_rmsnorm', 't768_d7168'): ('add_rmsnorm_reference', {'T': 768, 'D': 7168, 'PAD': 64}),
+              ('mxfp8_quantize', 't512_d14336'): ('mxfp8_reference', {'T': 512, 'D': 14336, 'BLOCK': 32})}
+    NAMED = {'TASK_ID', 'ENTRY', 'TOLERANCE'}
+
+    @staticmethod
+    def statements(module):
+        import ast
+        tree = ast.parse((BASE / f'{module}.py').read_text())
+        body = tree.body[1:] if isinstance(tree.body[0], ast.Expr) else tree.body
+        named = {}
+        rest = []
+        for node in body:
+            targets = [t.id for t in getattr(node, 'targets', []) if isinstance(t, ast.Name)]
+            elements = [e.id for t in getattr(node, 'targets', []) if isinstance(t, ast.Tuple)
+                        for e in t.elts if isinstance(e, ast.Name)]
+            if isinstance(node, ast.Assign) and (set(targets) & ShapeOracleCopyTests.NAMED
+                                                  or (elements and set(elements) <= {'M', 'N', 'K', 'T', 'D', 'PAD', 'BLOCK'})):
+                named[tuple(targets or elements)] = ast.literal_eval(node.value)
+            else:
+                rest.append(ast.dump(node))
+        return named, rest
+
+    def test_copies_differ_from_their_base_only_in_the_shape(self):
+        self.assertEqual(set(self.COPIES), {(name, label) for name, task in task_registry.tasks().items()
+                                            for label in task.shapes if label != task.default_shape
+                                            and name not in task_registry.LEGACY_TASKS})
+        for (task, label), (base, constants) in self.COPIES.items():
+            with self.subTest(task=task, shape=label):
+                shape = task_registry.get_task(task).shape(label)
+                copy, copy_rest = self.statements(shape.oracle['module'].removesuffix('.py'))
+                original, base_rest = self.statements(base)
+                self.assertEqual(copy_rest, base_rest)
+                self.assertEqual(copy[tuple(constants)], tuple(constants.values()))
+                self.assertEqual(copy[('TASK_ID',)], shape.task_id)
+                self.assertEqual(copy[('ENTRY',)], task_registry.get_task(task).entry)
+                old_k, new_k = original.get(('M', 'N', 'K'), (0, 0, 0))[2], constants.get('K')
+                expected = original[('TOLERANCE',)]
+                if new_k and new_k != old_k:
+                    expected = expected.replace(f'K = {old_k}', f'K = {new_k}')
+                self.assertEqual(copy[('TOLERANCE',)], expected)
 
 
 if __name__ == '__main__':
