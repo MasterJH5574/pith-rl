@@ -328,7 +328,9 @@ def controls():
 # setup/tirx-b200}, which may replace the task's own files (its guide).
 # - guide_layout, guide_factory: the task's guide rebuilt by rl/build_task_guides.py (both together:
 #   docs/v12j/guide_factory+guide_layout/); guide_layout also mounts the notes file its guides point to.
-KNOWLEDGE_BASE_OPTIONS = ('guide_factory', 'guide_layout')
+# - kernel_catalog: the task's view of the public kernel catalogue (rl/build_kernel_catalog.py), which
+#   leaves out the files its masks hide, as KERNEL_CATALOG.md.
+KNOWLEDGE_BASE_OPTIONS = ('guide_factory', 'guide_layout', 'kernel_catalog')
 KNOWLEDGE_BASE_ENV = 'TIRX_KNOWLEDGE_BASE'
 DOCS = '/opt/tirx-docs'
 KNOWLEDGE_BASE_DIR = BASE / 'docs/v12j'
@@ -359,6 +361,8 @@ def knowledge_base_mounts(name, options):
         mounts[f'{DOCS}/{docs}'] = KNOWLEDGE_BASE_DIR / '+'.join(guide) / docs
     if 'guide_layout' in options:
         mounts[f'{DOCS}/CHECKER_NOTES.md'] = KNOWLEDGE_BASE_DIR / 'CHECKER_NOTES.md'
+    if 'kernel_catalog' in options:
+        mounts[f'{DOCS}/KERNEL_CATALOG.md'] = KNOWLEDGE_BASE_DIR / 'kernel_catalog' / f'{name}.md'
     return mounts
 
 
