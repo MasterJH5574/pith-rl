@@ -772,6 +772,40 @@ def compute_reward(report):
     return 1.0 + max(-0.5, min(1.0, math.log2(baseline / latency)))
 
 
+# The evaluate tool's result for a workspace kernel.py the evaluator cannot take; none records a
+# candidate, and at the episode's end each is a missing kernel.py.
+KERNEL_ERRORS = {
+    'missing': 'Write /workspace/kernel.py before evaluating.',
+    'too_large': '/workspace/kernel.py exceeds the 1 MB size limit the evaluator accepts. '
+                 'Make it smaller before evaluating.',
+    'unreadable': '/workspace/kernel.py could not be read as UTF-8 text. '
+                  'Write it as a regular text file before evaluating.',
+}
+
+
+async def read_kernel(environment):
+    """(source, None) of the workspace kernel.py, or (None, its KERNEL_ERRORS kind).
+
+    The sandboxes' artifact() (enroot_environment.py, environment.py; pinned, so handled here)
+    raises a bare RuntimeError for a file over its 1 MB read limit or a read that timed out (e.g. a
+    FIFO), and UnicodeDecodeError for bytes that are not UTF-8. Those are the model's file, never the
+    episode's or its group's end. The sandbox's own failures (SandboxInfrastructureError, a
+    RuntimeError subclass) and any other error still raise.
+    """
+    try:
+        return await environment.artifact(), None
+    except FileNotFoundError:
+        return None, 'missing'
+    except UnicodeDecodeError:
+        return None, 'unreadable'
+    except RuntimeError as error:
+        if type(error) is RuntimeError and str(error).startswith('Artifact exceeds'):
+            return None, 'too_large'
+        if type(error) is RuntimeError and str(error).startswith('Artifact read timed out'):
+            return None, 'unreadable'
+        raise
+
+
 async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       max_turns=16, max_context=8192, max_observation_tokens=2048,
                       format_observation=None, tools=None, enable_thinking=None,
@@ -965,10 +999,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         the best and return the model's tool_result."""
         nonlocal best
         if source is None:
-            try:
-                source = await environment.artifact()
-            except FileNotFoundError:
-                return {"error": "Write /workspace/kernel.py before evaluating."}
+            source, problem = await read_kernel(environment)
+            if problem:
+                return {"error": KERNEL_ERRORS[problem]}
         report = deepcopy(await evaluate(source, deepcopy(task_metadata)))
         compute_reward(report)  # Validate the trusted evaluator contract.
         record = {"id": len(sample.metadata["tirx_candidates"]) + 1,
@@ -984,9 +1017,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
 
     async def record_draft(event):
         """Keep the workspace kernel after a tool that may have changed it; its digest, or None."""
-        try:
-            source = await environment.artifact()
-        except FileNotFoundError:
+        source, problem = await read_kernel(environment)
+        if problem:
+            if problem != 'missing':
+                event['artifact_error'] = problem  # Logs only; the model sees it when it evaluates.
             return None
         digest = hashlib.sha256(source.encode()).hexdigest()
         event['artifact_sha256'] = digest
@@ -1014,10 +1048,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
 
     async def finalize(reason, status):
         if evaluate_final_candidate:
-            try:
-                source = await environment.artifact()
-            except FileNotFoundError:
-                source = None
+            # A kernel.py the evaluator cannot take ends as a missing one.
+            source, problem = await read_kernel(environment)
+            if problem and problem != 'missing':
+                sample.metadata['tirx_terminal_artifact_error'] = problem
             # Judge newly saved bytes once, without giving the model another turn
             # or retrying an already failed candidate as a correctness lottery.
             if source is not None and source != seeded_kernel:
@@ -1061,10 +1095,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
 
     async def workspace_kernel():
         """The workspace kernel.py as the controller reads it now, or None (compaction_state)."""
-        try:
-            return await environment.artifact()
-        except FileNotFoundError:
-            return None
+        return (await read_kernel(environment))[0]
 
     if (compaction and compaction.available and continuation_observation is not None and not expired()
             and (not compaction.attempted or len(sample.tokens) >= compaction.trigger(max_context))):
