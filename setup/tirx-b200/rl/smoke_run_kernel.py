@@ -63,7 +63,8 @@ CASES = [
     ('nsys-export-offline', f'nsys export --type sqlite --output /workspace/a.sqlite {S}affine.nsys-rep && '
      "python -c \"import sqlite3; print(sqlite3.connect('/workspace/a.sqlite').execute("
      "'select count(*) from CUPTI_ACTIVITY_KIND_KERNEL').fetchone())\"", 0, ['('], []),
-    ('ncu-import-offline', f'ncu --import {S}affine.ncu-rep --page raw | head -60', 0, ['gpu__time_duration'], []),
+    ('ncu-import-offline', f'ncu --import {S}affine.ncu-rep --page raw | grep -E "Metric Name|gpu__time_duration.sum"',
+     0, ['Metric Name', 'gpu__time_duration.sum'], []),
     ('python-api', 'cd /workspace/samples && python driver.py', 0, ["'Y': ('float32', (8, 8))", 'max error 0.0'], []),
     ('not-whole-command', f"cd /workspace && {GPU} {S}affine.py", 2, ['whole command', '--cpu'], ['[GPU run']),
     ('choose-entry-refused', f'{RUN} two.py', 2, ['defines 2 kernels', '--entry'], []),
