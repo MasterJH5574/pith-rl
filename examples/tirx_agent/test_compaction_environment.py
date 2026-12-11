@@ -84,3 +84,31 @@ class EnvironmentFactsTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ReadFactsTests(unittest.TestCase):
+    """summary_read_facts (compaction.READ_FACTS): CPU-only."""
+
+    def test_the_request_splits_verified_from_read_facts(self):
+        from .compaction import READ_FACTS, STATE_FIRST
+        on = Checkpoint(prompt='v3', summary_order='state_first', read_facts=True, edit_tool=True).request()
+        off = Checkpoint(prompt='v3', summary_order='state_first', edit_tool=True).request()
+        self.assertTrue(on.startswith(READ_FACTS.read_text().rstrip('\n')))
+        self.assertTrue(off.startswith(STATE_FIRST.read_text().rstrip('\n')))
+        self.assertEqual(on.removeprefix(READ_FACTS.read_text().rstrip('\n')),
+                         off.removeprefix(STATE_FIRST.read_text().rstrip('\n')))
+        self.assertIn('5. Verified by running:', on)
+        self.assertIn('compiled or ran in this episode', on)
+        self.assertIn('6. Read in docs or source: up to 10 facts', on)
+        self.assertIn('(path) of the file it was read in', on)
+        self.assertIn('8. References:', on)
+        self.assertIn('at most about 1,000 tokens', on)
+        self.assertNotIn('Verified API facts', on)
+        self.assertNotRegex(on.lower(), r'rmsnorm|silu|gemm|attention|quant|gdn|kda|tirx|tma|tcgen')
+        numbers = [int(line.split('.')[0]) for line in on.splitlines() if line[:1].isdigit()]
+        self.assertEqual(numbers, list(range(1, 9)))
+
+    def test_it_needs_the_state_first_order(self):
+        for options in ({'prompt': 'v3'}, {'prompt': 'v2'}, {'prompt': 'v3', 'summary_template': 'facts'}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                Checkpoint(read_facts=True, **options)
