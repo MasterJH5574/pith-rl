@@ -27,7 +27,8 @@ from .credit import resolve as resolve_credit
 from . import kernel_stub
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
                           open_sandbox, sandbox_runtime)
-from .task_registry import command_timeout, get_task, require_runnable, row_shape, task_ids, task_prompt
+from .task_registry import (command_timeout, get_task, require_runnable, row_shape, sandbox_shape, task_ids,
+                            task_prompt)
 from .training import UngradedEpisode, excluded_episode, exclusion_causes, export_episode
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
@@ -535,7 +536,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
     try:
         async with open_sandbox(lambda: make_environment(image, task=task, runtime=execution_runtime,
                                     log_dir=directory / 'commands', memory='16g', workspace_size='4g',
-                                    command_timeout=command_timeout(task)),
+                                    command_timeout=command_timeout(task, shape),
+                                    shape=sandbox_shape(task, shape)),
                                 directory / 'commands', tracker, retries=SANDBOX_RETRIES) as env:
             bootstrap = await env.run('mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && test -x /usr/local/bin/apply_patch && test ! -e /workspace/kernel.py')
             if bootstrap['exit_code'] or bootstrap['timed_out']:

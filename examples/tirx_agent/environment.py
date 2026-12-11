@@ -162,10 +162,15 @@ def sandbox_runtime():
     return runtime | {'backend': 'enroot'}
 
 
-def make_environment(image, *, task, runtime=None, **kwargs):
+def make_environment(image, *, task, runtime=None, shape=None, **kwargs):
+    """A sandbox of the task; shape names a non-default shape of a registry task (Enroot only)."""
     runtime = runtime if runtime is not None else sandbox_runtime()
     if runtime['backend'] == 'docker':
+        if shape is not None:
+            raise SandboxInfrastructureError('Non-default task shapes need the Enroot backend')
         return DockerEnvironment(image, **kwargs)
+    if shape is not None:
+        kwargs['shape'] = shape
     if runtime['backend'] != 'enroot':
         raise SandboxInfrastructureError(f"Unknown sandbox backend: {runtime['backend']}")
     from .enroot_environment import EnrootEnvironment

@@ -426,6 +426,55 @@ class TaskMountTests(unittest.TestCase):
         self.assertEqual(json.loads(cmd[cmd.index('--gate-files') + 1]), runtime['gate_files'])
         self.assertEqual(json.loads(cmd[cmd.index('--masks') + 1]), runtime['task_masks']['gemm'])
 
+    def test_select_shape_narrows_the_task_file_to_one_non_default_shape(self):
+        worker = self.worker()
+        spec = {'name': 't', 'summary': 'old', 'oracle': {'module': 'a.py', 'cases': [], 'tolerance': 'x'},
+                'sandbox': {'docs': 'T.md'}, 'default_shape': 'base',
+                'shapes': {'base': {'task_id': 'b'},
+                           'big': {'task_id': 'g', 'summary': 'new', 'docs': 'T_BIG.md',
+                                   'oracle': {'module': 'b.py', 'cases': [], 'tolerance': 'y'}}}}
+        files = {'/opt/tirx-tasks/t.json': json.dumps(spec).encode(), '/opt/tirx-docs/T.md': b'guide'}
+        self.assertIs(worker.select_shape('t', files, None), files)
+        shown = worker.select_shape('t', files, 'big')
+        narrowed = json.loads(shown['/opt/tirx-tasks/t.json'])
+        self.assertEqual((narrowed['summary'], narrowed['oracle']['module'], narrowed['default_shape']),
+                         ('new', 'b.py', 'big'))
+        self.assertEqual(narrowed['shapes'], {'big': {'task_id': 'g'}})
+        self.assertNotIn('docs', narrowed)
+        self.assertEqual(narrowed['sandbox'], {'docs': 'T.md'})
+        self.assertEqual(shown['/opt/tirx-docs/T.md'], b'guide')
+        for bad in ('base', 'nope', '../x', 3):
+            with self.subTest(shape=bad), self.assertRaises(RuntimeError):
+                worker.select_shape('t', files, bad)
+
+    def test_enroot_environment_passes_a_shape_and_its_pins(self):
+        from .enroot_environment import EnrootEnvironment
+        from .environment import SandboxInfrastructureError
+        runtime = {'validated': True, 'runtime_id': 'x', 'tasks': {'silu_and_mul': {'source_image': 'img', 'rootfs': '/r'}},
+                   'python': sys.executable, 'gate_files': {}, 'task_files': {'silu_and_mul': {'/opt/a': {}}},
+                   'shape_files': {'silu_and_mul': {'big': {'/opt/b': {}}}}}
+        captured = {}
+
+        async def spawn(*cmd, **kwargs):
+            captured['cmd'] = cmd
+            raise RuntimeError('stop before launching')
+        import asyncio
+        for shape, pins in ((None, {'/opt/a': {}}), ('big', {'/opt/b': {}})):
+            with self.subTest(shape=shape), tempfile.TemporaryDirectory() as directory:
+                env = EnrootEnvironment('img', task='silu_and_mul', runtime={**runtime, 'state_directory': directory},
+                                        shape=shape)
+                with mock.patch.dict(os.environ, {'SLURM_JOB_ID': '1'}), \
+                        mock.patch('asyncio.create_subprocess_exec', spawn), self.assertRaises(RuntimeError):
+                    asyncio.run(env.__aenter__())
+                cmd = list(captured['cmd'])
+                self.assertEqual(json.loads(cmd[cmd.index('--task-files') + 1]), pins)
+                self.assertEqual(cmd[cmd.index('--shape') + 1] if shape else None,
+                                 None if '--shape' in cmd and not shape else shape)
+                if not shape:
+                    self.assertNotIn('--shape', cmd)
+        with self.assertRaises(SandboxInfrastructureError):
+            EnrootEnvironment('img', task='silu_and_mul', runtime=runtime, shape='other')
+
     def test_masks_become_read_only_mounts_and_leave_the_task_file(self):
         """sandbox.mask paths are covered by an empty directory or file, after every other mount; the
         sandbox's task file omits the list; a path the image lacks, a symbolic link on the way, or a path

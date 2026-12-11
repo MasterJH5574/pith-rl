@@ -16,10 +16,10 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / 'setup/tirx-b200'))
 from examples.tirx_agent.enroot_environment import EnrootEnvironment
-from examples.tirx_agent.enroot_worker import sandbox_masks
+from examples.tirx_agent.enroot_worker import sandbox_masks, select_shape
 from examples.tirx_agent.kcoral_evaluator import trusted_files
-from examples.tirx_agent.task_registry import (BASE, controls, gate_file_pins, get_task, task_file_pins, task_masks,
-                                               tasks as registry_tasks)
+from examples.tirx_agent.task_registry import (BASE, controls, gate_file_pins, get_task, shape_controls,
+                                               shape_file_pins, task_file_pins, task_masks, tasks as registry_tasks)
 from test_rc0 import SOURCE
 
 
@@ -35,6 +35,7 @@ async def main():
     # after all controls and the separate documentation/provenance gate pass. The registry tasks'
     # specification files are this checkout's, pinned as promotion will pin them.
     pins = task_file_pins()
+    shape_pins = shape_file_pins()
     gate_pins = gate_file_pins()
     masks = task_masks()
     runtime = {'runtime_id': 'tirx-enroot-validation-only', 'validated': True,
@@ -42,22 +43,29 @@ async def main():
         'python': sys.executable, 'state_directory': str(output / 'workers'),
         'tasks': {task: {'rootfs': str(rootfs), 'source_image': 'validation-only',
                          'node': socket.gethostname()} for task in registry_tasks()},
-        'task_files': pins, 'gate_files': gate_pins, 'task_masks': masks}
+        'task_files': pins, 'shape_files': shape_pins, 'gate_files': gate_pins, 'task_masks': masks}
     results = {'host': socket.gethostname(), 'allocation': os.environ['SLURM_JOB_ID'], 'rootfs': str(rootfs),
                'sandbox_cpus': runtime['sandbox_cpus'],
                'execution_sha256': {name: hashlib.sha256((REPO / 'examples/tirx_agent' / name).read_bytes()).hexdigest()
                     for name in ('enroot_entry.py', 'enroot_worker.py', 'enroot_environment.py')},
-               'task_files': pins, 'gate_files': gate_pins, 'task_masks': masks, 'controls': {}, 'passed': False}
+               'task_files': pins, 'shape_files': shape_pins, 'gate_files': gate_pins, 'task_masks': masks,
+               'controls': {}, 'passed': False}
 
-    async def check(name, source, task='gemm', modes=('synccheck', 'racecheck'), expected=None):
+    # Every control: the default shape's (rl/controls/<task>.py) and each non-default shape's
+    # (rl/controls/<task>_<shape>.py), the latter in a sandbox of its shape.
+    control_names = {**{task: (task, None) for task in controls()},
+                     **{f'{task}_{shape}': (task, shape) for task, shape in shape_controls()}}
+
+    async def check(name, source, task='gemm', modes=('synccheck', 'racecheck'), expected=None, shape=None):
         directory = output / name
         directory.mkdir(exist_ok=True)
         (directory / 'kernel.py').write_text(source)
         expected = expected or {mode: 'passed' for mode in modes}
         # A control's CPU gate runs under its task's gate budget, as CheckedEvaluator runs it
         # (RLIMIT_CPU = the command timeout); gemm_swiglu's 885 s gate needs more than 600 CPU s.
-        timeout = max(600, get_task(task).cpu_gate['seconds']) if name in controls() else 600
-        async with EnrootEnvironment('validation-only', task=task, runtime=runtime,
+        timeout = max(600, get_task(task).shape(shape).cpu_gate['seconds']) if name in control_names else 600
+        task_pins = shape_pins[task][shape] if shape else pins.get(task)
+        async with EnrootEnvironment('validation-only', task=task, runtime=runtime, shape=shape,
                 log_dir=directory / 'commands', memory='16g', workspace_size='2g', command_timeout=timeout) as env:
             bootstrap = await env.run('test -x /usr/local/cuda/bin/nvcc && mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/')
             if bootstrap['exit_code'] or bootstrap['timed_out']:
@@ -84,17 +92,18 @@ async def main():
             if seen['exit_code'] or digests != {path: pin['sha256'] for path, pin in gate_pins.items()}:
                 raise RuntimeError(f'{name}: the sandbox does not see the pinned gate files: {seen}')
             reports['mounted_gate_files'] = digests
-            if pins.get(task):
+            if task_pins:
                 # The sandbox sees this checkout's pinned specification, not the image's copy, and its
                 # guide only under its own name (no generic EXPLORATION.md).
-                listed = ' '.join(shlex.quote(path) for path in sorted(pins[task]))
+                listed = ' '.join(shlex.quote(path) for path in sorted(task_pins))
                 seen = await env.run(f'sha256sum {listed} && test ! -e /opt/tirx-docs/EXPLORATION.md')
                 if seen['exit_code']:
                     raise RuntimeError(f'{name}: mounted task files unreadable, or a generic guide is present: {seen}')
                 digests = {line.split()[1]: line.split()[0] for line in seen['output'].splitlines() if line.strip()}
-                # The task file as the worker mounts it: without its sandbox.mask list.
+                # The task file as the worker mounts it: without its sandbox.mask list, narrowed to the shape.
                 shown, _ = sandbox_masks(task, {path: (BASE / pin['source']).read_bytes()
-                                                for path, pin in pins[task].items()}, masks[task])
+                                                for path, pin in task_pins.items()}, masks[task])
+                shown = select_shape(task, shown, shape)
                 expected_digests = {path: hashlib.sha256(data).hexdigest() for path, data in shown.items()}
                 if {path: digests.get(path) for path in expected_digests} != expected_digests:
                     raise RuntimeError(f'{name}: the sandbox does not see the pinned task files: {digests}')
@@ -117,7 +126,7 @@ async def main():
                 if seen['exit_code'] or seen['timed_out']:
                     raise RuntimeError(f'{name}: an unmasked path is missing or empty in the sandbox: {seen}')
                 reports['unmasked_paths'] = len(own)
-            if name in controls():
+            if name in control_names:
                 gate = await env.request('cpu_gate', source=source)
                 if gate['exit_code'] or gate['timed_out'] or gate['truncated']:
                     raise RuntimeError(f'{name}: CPU gate RPC failed: {gate}')
@@ -127,9 +136,9 @@ async def main():
                     assert checked[mode]['report']['verdict'] == 'clean', checked
                 reports['cpu_gate'] = checked
                 # The judge's prepare step on this control, as the evaluator runs it before a request.
-                _, entry, _, files = trusted_files(task)
+                _, entry, _, files = trusted_files(task, shape)
                 built = await env.judge_prepare({**files, 'kernel.py': source}, entry)
-                expected = set(get_task(task).shape().artifacts)
+                expected = set(get_task(task).shape(shape).artifacts)
                 if (built['exit_code'] or built['timed_out'] or json.loads(built['stdout']) != {'prepared': True}
                         or set(built['artifacts']) != expected):
                     raise RuntimeError(f"{name}: judge build failed: {built['exit_code']} {built['stderr'][-2000:]}")
@@ -155,6 +164,9 @@ async def main():
                     modes=('numsim',), expected={'numsim': 'numerical_mismatch'})
         for task, control in controls().items():
             await check(task, control.read_text(), task, modes=('synccheck', 'racecheck', 'dump'))
+        for (task, shape), control in shape_controls().items():
+            await check(f'{task}_{shape}', control.read_text(), task, modes=('synccheck', 'racecheck', 'dump'),
+                        shape=shape)
         results['passed'] = True
     except BaseException as error:
         results['error'] = str(error)

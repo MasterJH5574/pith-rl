@@ -8,7 +8,8 @@ import socket
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from examples.tirx_agent.task_registry import controls, gate_file_pins, get_task, task_file_pins, task_masks, tasks as registry_tasks  # noqa: E402
+from examples.tirx_agent.task_registry import (controls, gate_file_pins, get_task, shape_controls, shape_file_pins,  # noqa: E402
+                                               task_file_pins, task_masks, tasks as registry_tasks)
 
 
 def main():
@@ -22,9 +23,9 @@ def main():
         raise RuntimeError('Image verification belongs in a CPU Slurm step')
     root = Path(args.rootfs).resolve(strict=True)
     results = json.loads(Path(args.results).read_text())
-    # The checker controls, and the reference kernel of every task that has one.
+    # The checker controls, and the reference kernel of every task (and non-default shape) that has one.
     expected = {'safe-shared', 'race', 'barrier', 'bounds', 'bad-api', 'source-contract',
-                'wrong-numerics', *controls()}
+                'wrong-numerics', *controls(), *(f'{task}_{shape}' for task, shape in shape_controls())}
     if not results.get('passed') or set(results['controls']) != expected:
         raise RuntimeError('All CPU controls must pass before promotion')
     if results['rootfs'] != str(root):
@@ -48,7 +49,7 @@ def main():
     for path, digest in provenance.items():
         if hashlib.sha256((root / path.lstrip('/')).read_bytes()).hexdigest() != digest:
             raise RuntimeError(f'Task provenance mismatch: {path}')
-    for task in controls():
+    for task in [*controls(), *(f'{task}_{shape}' for task, shape in shape_controls())]:
         report = results['controls'][task]['reports']['cpu_gate']
         assert all(report[mode]['report']['verdict'] == 'clean' for mode in ('synccheck', 'racecheck'))
         # The evaluator's own build of each control (the judge's prepare step) exported its libraries.
@@ -60,6 +61,10 @@ def main():
     pins = task_file_pins(tasks)
     if results.get('task_files') != pins:
         raise RuntimeError('Task specification files changed since validation; re-run validate_tirx_runtime.py')
+    # Each non-default shape's files (its guide at the task's guide path), pinned as validated.
+    shape_pins = shape_file_pins(tasks)
+    if results.get('shape_files') != shape_pins:
+        raise RuntimeError('Task shape files changed since validation; re-run validate_tirx_runtime.py')
     # The CPU gate's files are mounted from this checkout the same way, pinned as validated.
     gate_pins = gate_file_pins()
     if results.get('gate_files') != gate_pins:
@@ -87,7 +92,7 @@ def main():
                 'tasks': {task: {'rootfs': str(root), 'source_image': identity,
                                  'node': None} for task in tasks},
                 'cpu_validation': str(Path(args.results).resolve()), 'image_path': str(image),
-                'execution_sha256': results['execution_sha256'], 'task_files': pins,
+                'execution_sha256': results['execution_sha256'], 'task_files': pins, 'shape_files': shape_pins,
                 'gate_files': gate_pins, 'task_masks': masks}
     original = Path(__file__).with_name('config.json')
     config = json.loads(original.read_text()) | {'runtime_id': runtime_id}

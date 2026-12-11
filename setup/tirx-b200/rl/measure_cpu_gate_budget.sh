@@ -4,7 +4,7 @@
 # node holding the executor's local extraction (the image's prebuilt NumSim cache is built for that
 # node's CPU), with 2 + sandbox_cpus free CPUs and 20 GB. Evidence:
 # workspace/cpu-gate-budget/<job>.<step>-<task>/ (summary.json, per-run timing and reports).
-# usage: measure_cpu_gate_budget.sh <executor.json> <task> [--kernel PATH] [--repeats N]
+# usage: measure_cpu_gate_budget.sh <executor.json> <task> [--shape LABEL] [--kernel PATH] [--repeats N]
 #   e.g. $S --cpus-per-task=6 --mem=20G --time=120 --job-name=pith-rl/cpu-gate-budget \
 #          bash setup/tirx-b200/rl/measure_cpu_gate_budget.sh "$C/executor/executor.json" silu_and_mul
 set -euo pipefail

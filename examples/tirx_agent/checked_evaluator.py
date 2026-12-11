@@ -11,7 +11,7 @@ from .core import cpu_limit_kill, memory_kill
 from .kcoral_evaluator import KcoralEvaluator
 from .performance_reward import INVALID
 from .environment import SandboxInfrastructureError, make_environment, sandbox_runtime
-from .task_registry import CPU_GATE_MIN_SECONDS, get_task
+from .task_registry import CPU_GATE_MIN_SECONDS, get_task, sandbox_shape
 
 # The CPU analysis budget of a task whose reference gate time is not measured yet (GEMM and
 # attention today). Each task's budget is its registry cpu_gate.seconds: clamp(4 x the reference
@@ -159,7 +159,9 @@ class CheckedEvaluator:
         self.cpu_gate_times = {}  # sha256 -> the cpu_gate_time of the gate run that cleared those bytes
         self.cpu_overruns = {}  # sha256 -> (cpu_check_budget_exceeded report, its preflight)
         self.task = task
-        self.cpu_gate_seconds = get_task(task).cpu_gate['seconds']
+        self.cpu_gate_seconds = get_task(task).shape(size).cpu_gate['seconds']
+        # A non-default registry shape's gate sandbox mounts that shape's oracle (sandbox_shape).
+        self.shape = sandbox_shape(task, size)
         self.execution_runtime = execution_runtime if execution_runtime is not None else sandbox_runtime()
         # The judge's prepare step runs in this backend's sandbox from the same pinned image.
         self.gpu = KcoralEvaluator(directory / 'gpu', url=url, size=size, task=task,
@@ -330,7 +332,7 @@ class CheckedEvaluator:
                 if self.execution_runtime['backend'] == 'enroot':
                     env = make_environment(self.image, task=self.task, runtime=self.execution_runtime,
                             log_dir=stem.with_suffix('.sandbox'), memory=CPU_GATE_MEMORY, workspace_size='2g',
-                            command_timeout=self.cpu_gate_seconds)
+                            command_timeout=self.cpu_gate_seconds, shape=self.shape)
                     async with env:
                         checked = await env.request('cpu_gate', source=source)
                     timing['exit_done'] = time.time()

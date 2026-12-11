@@ -31,7 +31,11 @@ task is in the training split and runs unmasked (:func:`split`, :func:`task_mask
   one. A shape has its ``task_id``, ``prompt_fields``, ``worker`` (judge entry), ``reference``
   (the file whose sha256 reports carry as ``reference_sha256``), ``artifacts`` (what the prepare
   step exports) and optional ``generated_files`` (literal trusted files, such as a worker entry
-  that calls a shared worker with an argument).
+  that calls a shared worker with an argument). A shape may override the task's ``summary``,
+  ``prompt``, ``docs`` (its guide, mounted at the task's guide path), ``oracle`` (whose module must be
+  one of the task's trusted files) and ``cpu_gate``; :class:`Shape` carries the resolved values. A
+  non-default shape's sandboxes mount its files (:func:`shape_file_pins`) and see a task file
+  narrowed to it, and its control is rl/controls/<task>_<shape>.py (:func:`shape_controls`).
 - ``banned_paths``: optional; recorded only. Nothing enforces it yet.
 
 The B200 reference time of a shape is its ``task_id`` entry in harness-calibration.json ``tasks``.
@@ -44,6 +48,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 REGISTRY = BASE / 'tasks'
@@ -60,6 +65,8 @@ CPU_GATE_FACTOR = 4
 TASK_FIELDS = {'name', 'status', 'summary', 'entry', 'parameters', 'prompt', 'sandbox', 'cpu_gate',
                'oracle', 'trusted_files', 'default_shape', 'shapes', 'banned_paths'}
 SHAPE_FIELDS = {'task_id', 'prompt_fields', 'worker', 'reference', 'artifacts', 'generated_files'}
+# What a shape may override (the task's value otherwise).
+SHAPE_OVERRIDES = {'summary', 'prompt', 'docs', 'oracle', 'cpu_gate'}
 SANDBOX_FIELDS = {'image', 'tirx_task', 'docs'}
 # sandbox.mask entries: absolute, normalized image paths under /opt, sorted, none inside another.
 # A mask may neither be nor contain nor lie inside a protected path: what tool commands, the CPU
@@ -90,9 +97,9 @@ COMMAND_MAX_SECONDS = 600
 COMMAND_FACTOR = 2
 
 
-def command_timeout(name):
-    """The sandbox command time limit (whole seconds) of a task's episodes."""
-    reference = get_task(name).cpu_gate['reference_seconds']
+def command_timeout(name, size=None):
+    """The sandbox command time limit (whole seconds) of a task shape's episodes."""
+    reference = get_task(name).shape(size).cpu_gate['reference_seconds']
     if reference is None:
         return COMMAND_MAX_SECONDS
     return min(max(math.ceil(COMMAND_FACTOR * reference), COMMAND_MIN_SECONDS), COMMAND_MAX_SECONDS)
@@ -111,6 +118,12 @@ class Shape:
     reference: str
     artifacts: frozenset
     generated_files: dict
+    # The task's values unless the shape overrides them (SHAPE_OVERRIDES).
+    summary: str
+    prompt: str
+    docs: str
+    oracle: dict
+    cpu_gate: dict
 
 
 @dataclass(frozen=True)
@@ -154,7 +167,48 @@ def _load_task(name):
            f'{name}: sandbox needs image, tirx_task and docs, and may have mask')
     _check(data['sandbox']['tirx_task'] == name, f'{name}: sandbox.tirx_task must be the task name')
     _check((BASE / 'docs' / data['sandbox']['docs']).is_file(), f'{name}: missing docs/{data["sandbox"]["docs"]}')
-    gate = data['cpu_gate']
+    _check_cpu_gate(name, data['cpu_gate'])
+    _check({'module', 'cases', 'tolerance'} <= set(data['oracle']), f'{name}: oracle fields')
+    _check_mask(name, data['sandbox'].get('mask', []), data['sandbox']['docs'], data['trusted_files'])
+    banned = data.get('banned_paths', [])
+    _check(isinstance(banned, list) and all(isinstance(p, str) for p in banned), f'{name}: banned_paths')
+    shapes = {}
+    for label, shape in data['shapes'].items():
+        where = f'{name}/{label}'
+        _check({'task_id', 'prompt_fields', 'worker', 'reference', 'artifacts'} <= set(shape)
+               <= SHAPE_FIELDS | SHAPE_OVERRIDES, f'{where}: fields {sorted(shape)}')
+        _check(re.fullmatch(r'[a-z0-9][a-z0-9_]*', label) is not None, f'{where}: shape label')
+        _check(label != data['default_shape'] or not SHAPE_OVERRIDES & set(shape),
+               f'{where}: the default shape takes the task\'s own values')
+        if 'prompt' in shape:
+            _check((BASE / 'prompts' / shape['prompt']).is_file(), f'{where}: missing prompt {shape["prompt"]}')
+        if 'docs' in shape:
+            _check('/' not in shape['docs'] and (BASE / 'docs' / shape['docs']).is_file(), f'{where}: missing docs')
+        if 'oracle' in shape:
+            _check({'module', 'cases', 'tolerance'} == set(shape['oracle'])
+                   and shape['oracle']['module'] in data['trusted_files'], f'{where}: oracle fields or module')
+        if 'cpu_gate' in shape:
+            _check_cpu_gate(where, shape['cpu_gate'])
+        oracle = shape.get('oracle', data['oracle'])
+        generated = dict(shape.get('generated_files', {}))
+        for file in (shape['worker'], shape['reference'], oracle['module']):
+            _check(file in generated or file in data['trusted_files'] or (BASE / file).is_file(),
+                   f'{where}: missing {file}')
+        _check({'prepare.json', 'candidate.so'} <= set(shape['artifacts']), f'{where}: artifacts')
+        shapes[label] = Shape(label, shape['task_id'], dict(shape['prompt_fields']), shape['worker'],
+                              shape['reference'], frozenset(shape['artifacts']), generated,
+                              shape.get('summary', data['summary']), shape.get('prompt', data['prompt']),
+                              shape.get('docs', data['sandbox']['docs']), dict(oracle),
+                              dict(shape.get('cpu_gate', data['cpu_gate'])))
+    _check(data['default_shape'] in shapes, f'{name}: default_shape')
+    for file in data['trusted_files']:
+        _check((BASE / file).is_file(), f'{name}: missing trusted file {file}')
+    return Task(name, data['status'], data['summary'], data['entry'], tuple(data['parameters']),
+                data['prompt'], dict(data['sandbox']), dict(data['cpu_gate']), dict(data['oracle']),
+                tuple(data['trusted_files']), data['default_shape'], shapes, tuple(banned))
+
+
+def _check_cpu_gate(name, gate):
     _check({'seconds', 'reference_seconds', 'reference_evidence', 'checks', 'numsim'} == set(gate), f'{name}: cpu_gate fields')
     if gate['reference_seconds'] is None:
         _check(gate['seconds'] == CPU_GATE_MIN_SECONDS and gate['reference_evidence'] is None,
@@ -166,27 +220,6 @@ def _load_task(name):
             raise ValueError(f'Invalid task registry: {name}: {error}') from None
         _check(gate['seconds'] == budget and isinstance(gate['reference_evidence'], str) and gate['reference_evidence'],
                f'{name}: cpu_gate.seconds must be {budget} (from reference_seconds) with its reference_evidence')
-    _check({'module', 'cases', 'tolerance'} <= set(data['oracle']), f'{name}: oracle fields')
-    _check_mask(name, data['sandbox'].get('mask', []), data['sandbox']['docs'], data['trusted_files'])
-    banned = data.get('banned_paths', [])
-    _check(isinstance(banned, list) and all(isinstance(p, str) for p in banned), f'{name}: banned_paths')
-    shapes = {}
-    for label, shape in data['shapes'].items():
-        _check({'task_id', 'prompt_fields', 'worker', 'reference', 'artifacts'} <= set(shape) <= SHAPE_FIELDS,
-               f'{name}/{label}: fields {sorted(shape)}')
-        generated = dict(shape.get('generated_files', {}))
-        for file in (shape['worker'], shape['reference'], data['oracle']['module']):
-            _check(file in generated or file in data['trusted_files'] or (BASE / file).is_file(),
-                   f'{name}/{label}: missing {file}')
-        _check({'prepare.json', 'candidate.so'} <= set(shape['artifacts']), f'{name}/{label}: artifacts')
-        shapes[label] = Shape(label, shape['task_id'], dict(shape['prompt_fields']), shape['worker'],
-                              shape['reference'], frozenset(shape['artifacts']), generated)
-    _check(data['default_shape'] in shapes, f'{name}: default_shape')
-    for file in data['trusted_files']:
-        _check((BASE / file).is_file(), f'{name}: missing trusted file {file}')
-    return Task(name, data['status'], data['summary'], data['entry'], tuple(data['parameters']),
-                data['prompt'], dict(data['sandbox']), dict(data['cpu_gate']), dict(data['oracle']),
-                tuple(data['trusted_files']), data['default_shape'], shapes, tuple(banned))
 
 
 def _inside(path, directory):
@@ -248,6 +281,16 @@ def get_task(name, *, status=None):
     return task
 
 
+def sandbox_shape(name, size=None):
+    """The shape label a sandbox of this task and size takes (EnrootEnvironment shape): a registry
+    task's non-default shape, else None (the default shape, and every GEMM or attention size)."""
+    if name in LEGACY_TASKS:
+        return None
+    task = get_task(name)
+    label = task.shape(size).label
+    return None if label == task.default_shape else label
+
+
 def task_ids(status='active'):
     """{task name: default-shape task_id}; the RL dataset identities."""
     return {name: task.shape().task_id for name, task in tasks(status).items()}
@@ -275,7 +318,7 @@ def task_prompt(name, size=None, max_turns=48, max_context=131072, *, status=Non
     shape = task.shape(size)
     if max_turns < 1 or max_context < 1:
         raise ValueError('Use positive budgets')
-    return (BASE / 'prompts' / task.prompt).read_text().format(
+    return (BASE / 'prompts' / shape.prompt).read_text().format(
         **shape.prompt_fields, max_turns=max_turns, max_context=max_context)
 
 
@@ -335,6 +378,15 @@ def controls():
             if (BASE / 'rl/controls' / f'{name}.py').is_file()}
 
 
+def shape_controls():
+    """{(task, shape): its control (rl/controls/<task>_<shape>.py)} for the non-default shapes of
+    registry tasks that have one; promotion validates each in a sandbox of that shape."""
+    return {(name, label): BASE / 'rl/controls' / f'{name}_{label}.py'
+            for name, task in tasks().items() if name not in LEGACY_TASKS
+            for label in task.shapes if label != task.default_shape
+            and (BASE / 'rl/controls' / f'{name}_{label}.py').is_file()}
+
+
 # Task specifications reach a sandbox when it starts, not through the image. The Enroot worker
 # bind-mounts each registry task's files read-only, from a private copy of this checkout's files,
 # at the paths harness_check.py and the tools read (shadowing any copy an older image carries).
@@ -345,19 +397,21 @@ def controls():
 API_INDEX = 'TIRX_API_INDEX.md'
 
 
-def task_mounts(name):
-    """{sandbox path: checkout file} of a task's specification: its task file, its trusted files
-    (the oracle module and its helpers) and its guide. Empty for GEMM and attention."""
+def task_mounts(name, size=None):
+    """{sandbox path: checkout file} of a task shape's specification: its task file, its trusted files
+    (the oracle modules and their helpers) and its guide (the shape's, at the task's guide path).
+    Empty for GEMM and attention."""
     if name in LEGACY_TASKS:
         return {}
     task = get_task(name)
+    shape = task.shape(size)
     mounts = {f'/opt/tirx-tasks/{name}.json': REGISTRY / f'{name}.json'}
     for file in task.trusted_files:
         _check('/' not in file, f'{name}: trusted file {file} is not a top-level file')
         mounts[f'/opt/{file}'] = BASE / file
     docs = task.sandbox['docs']
     _check('/' not in docs, f'{name}: guide {docs} is not a top-level file')
-    mounts[f'/opt/tirx-docs/{docs}'] = BASE / 'docs' / docs
+    mounts[f'/opt/tirx-docs/{docs}'] = BASE / 'docs' / shape.docs
     # The generated API index of the image's DSL libraries (rl/build_api_index.py), once generated and
     # committed: in every registry task's sandbox, pinned like the guide.
     if (BASE / 'docs' / API_INDEX).is_file():
@@ -392,12 +446,22 @@ def task_masks(names=None):
             for name in (tasks() if names is None else names)}
 
 
+def _pins(mounts):
+    return {destination: {'source': source.relative_to(BASE).as_posix(),
+                          'sha256': hashlib.sha256(source.read_bytes()).hexdigest()}
+            for destination, source in mounts.items()}
+
+
 def task_file_pins(names=None):
     """{task: {sandbox path: {'source': path under setup/tirx-b200, 'sha256': digest}}} for these
-    tasks (default: every task): what an executor pins and its worker verifies before mounting."""
-    pins = {}
-    for name in (tasks() if names is None else names):
-        pins[name] = {destination: {'source': source.relative_to(BASE).as_posix(),
-                                    'sha256': hashlib.sha256(source.read_bytes()).hexdigest()}
-                      for destination, source in task_mounts(name).items()}
-    return pins
+    tasks' default shapes (default: every task): what an executor pins and its worker verifies
+    before mounting."""
+    return {name: _pins(task_mounts(name)) for name in (tasks() if names is None else names)}
+
+
+def shape_file_pins(names=None):
+    """{task: {shape: pins}}, as task_file_pins, for each non-default shape of these registry tasks
+    (default: every task): what an executor pins as shape_files for sandboxes of that shape."""
+    return {name: {label: _pins(task_mounts(name, label)) for label in get_task(name).shapes
+                   if label != get_task(name).default_shape}
+            for name in (tasks() if names is None else names) if name not in LEGACY_TASKS}
