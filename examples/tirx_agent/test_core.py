@@ -189,6 +189,94 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.reward, -1)
         self.assertEqual(reports, [])
 
+    class UnusableKernelEnvironment(Environment):
+        """A sandbox whose kernel.py artifact() refuses with `error` while `source` is 'unusable'."""
+        def __init__(self, error):
+            super().__init__()
+            self.error = error
+
+        async def run(self, command):
+            self.commands.append(command)
+            self.source = command
+            return {'exit_code': 0, 'output': 'written'}
+
+        async def artifact(self):
+            if self.source == 'unusable':
+                raise self.error
+            return await super().artifact()
+
+    # The pinned sandboxes' own errors (enroot_environment.py and environment.py artifact()).
+    UNUSABLE = {'too_large': [RuntimeError("Artifact exceeds prototype's 1 MB limit"),
+                              RuntimeError("Artifact exceeds prototype's 1 MB limit.")],
+                'unreadable': [RuntimeError('Artifact read timed out'), RuntimeError('Artifact read timed out.'),
+                               UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')]}
+
+    def test_unusable_kernel_errors_match_the_pinned_sandboxes(self):
+        from pathlib import Path
+        here = Path(__file__).parent
+        for name in ('enroot_environment.py', 'environment.py'):
+            text = here.joinpath(name).read_text()
+            self.assertRegex(text, r"""raise RuntimeError\(['"]Artifact exceeds """)
+            self.assertRegex(text, r"""raise RuntimeError\(['"]Artifact read timed out""")
+
+    async def test_unusable_kernel_is_a_tool_error_not_a_crash(self):
+        from .core import KERNEL_ERRORS
+        for kind, errors in self.UNUSABLE.items():
+            for error in errors:
+                with self.subTest(error=error):
+                    result, env, _, requests = await self.episode([
+                        '{"name":"run_command","arguments":{"command":"unusable"}}',
+                        '{"name":"evaluate","arguments":{}}',
+                        '{"name":"submit","arguments":{}}',
+                    ], environment=self.UnusableKernelEnvironment(error), evaluate_final_candidate=True,
+                       report=[])
+                    shown = bytes(requests[2]).decode()
+                    self.assertIn(json.dumps({'error': KERNEL_ERRORS[kind]}), shown)
+                    self.assertNotIn('Artifact', shown)
+                    self.assertEqual(result.metadata['tirx_candidates'], [])
+                    self.assertEqual(result.metadata['tirx_drafts'], {})
+                    self.assertEqual(result.metadata['tirx_events'][0]['artifact_error'], kind)
+                    # At the end it is a missing kernel.py: nothing judged, the no-candidate reward.
+                    self.assertEqual(result.metadata['tirx_termination'], 'submitted')
+                    self.assertEqual(result.status, 'completed')
+                    self.assertEqual(result.reward, -1)
+                    self.assertNotIn('tirx_terminal_evaluation', result.metadata)
+                    self.assertEqual(result.metadata['tirx_terminal_artifact_error'], kind)
+
+    async def test_unusable_kernel_messages_are_short_and_generic(self):
+        from .core import KERNEL_ERRORS
+        self.assertIn('1 MB', KERNEL_ERRORS['too_large'])
+        for text in KERNEL_ERRORS.values():
+            self.assertLess(len(text), 120)
+            self.assertNotRegex(text.lower(), r'prototype|artifact|harness|checker|timed out|truncat')
+
+    async def test_unusable_kernel_leaves_a_later_candidate_and_the_incumbent_unchanged(self):
+        good = {'correct': True, 'baseline_ms': 2, 'latency_ms': 1}
+        reports = [('good', good), ('good', good)]
+        result, _, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"good"}}',
+            '{"name":"evaluate","arguments":{}}',
+            '{"name":"run_command","arguments":{"command":"unusable"}}',
+            '{"name":"evaluate","arguments":{}}',
+        ], environment=self.UnusableKernelEnvironment(self.UNUSABLE['too_large'][0]), max_turns=4,
+           evaluate_final_candidate=True, report=reports)
+        self.assertEqual(reports, [])  # One evaluation and its recheck; the oversize file never judged.
+        self.assertEqual(result.reward, 2)
+        self.assertEqual(result.metadata['tirx_best']['source'], 'good')
+        self.assertEqual([c['source'] for c in result.metadata['tirx_candidates']], ['good'])
+        self.assertEqual(result.metadata['tirx_terminal_artifact_error'], 'too_large')
+
+    async def test_sandbox_failures_reading_kernel_still_raise(self):
+        from .environment import SandboxInfrastructureError
+        for error in (SandboxInfrastructureError('Enroot worker disconnected'),
+                      SandboxInfrastructureError("Artifact exceeds prototype's 1 MB limit"),
+                      RuntimeError('Some other failure'), OSError('disk')):
+            with self.subTest(error=error):
+                with self.assertRaises(type(error)):
+                    await self.episode([
+                        '{"name":"run_command","arguments":{"command":"unusable"}}',
+                    ], environment=self.UnusableKernelEnvironment(error), max_turns=1)
+
     async def test_terminal_option_preserves_incumbent_when_new_source_fails(self):
         class ChangingEnvironment(Environment):
             async def run(self, command):
