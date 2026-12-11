@@ -335,9 +335,15 @@ def controls():
 # - ptx_layouts: the PTX ISA manual with a text form after each figure-only fragment or lane layout it
 #   covers, and its manuals/INDEX.md listing them (kb/build_ptx_overlay.py writes both into
 #   kb/generated/ptx_layouts from the image's copies; they are not committed).
+# - sandbox_skill_notes: the debug and profile skills' SKILL.md with a sandbox note (the environment is
+#   /workspace; the remote B200 commands /workspace/.tirx/kcoral_*.py take the place of ncu and
+#   compute-sanitizer) and without their request to file bug reports (kb/build_skill_notes.py writes
+#   them into kb/generated/sandbox_skill_notes; not committed). Only for an arm whose episodes have
+#   those commands (the v12k run tool); every v12j config leaves it off.
 # - kernel_catalog: the task's view of the public kernel catalogue (rl/build_kernel_catalog.py), which
 #   leaves out the files its masks hide, as KERNEL_CATALOG.md.
-KNOWLEDGE_BASE_OPTIONS = ('api_index_literal', 'guide_factory', 'guide_layout', 'instruction_examples', 'kernel_catalog', 'ptx_layouts')
+KNOWLEDGE_BASE_OPTIONS = ('api_index_literal', 'guide_factory', 'guide_layout', 'instruction_examples', 'kernel_catalog',
+                          'ptx_layouts', 'sandbox_skill_notes')
 KNOWLEDGE_BASE_ENV = 'TIRX_KNOWLEDGE_BASE'
 DOCS = '/opt/tirx-docs'
 KNOWLEDGE_BASE_DIR = BASE / 'docs/v12j'
@@ -378,6 +384,9 @@ def knowledge_base_mounts(name, options):
     if 'ptx_layouts' in options:
         for manual in ('ptx_isa.rst', 'INDEX.md'):
             mounts[f'{DOCS}/{MANUALS}/{manual}'] = BASE / 'kb/generated/ptx_layouts' / MANUALS / manual
+    if 'sandbox_skill_notes' in options:
+        for skill in ('tirx-debug-kernel', 'tirx-profile-kernel'):
+            mounts[f'{DOCS}/{skill}/SKILL.md'] = BASE / 'kb/generated/sandbox_skill_notes' / skill / 'SKILL.md'
     if 'kernel_catalog' in options:
         mounts[f'{DOCS}/KERNEL_CATALOG.md'] = KNOWLEDGE_BASE_DIR / 'kernel_catalog' / f'{name}.md'
     return mounts
