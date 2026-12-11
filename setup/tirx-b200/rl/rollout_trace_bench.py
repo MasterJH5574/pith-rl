@@ -28,6 +28,9 @@ import time
 
 import httpx
 
+sys.path.append(str(Path(__file__).resolve().parents[3]))
+from examples.tirx_agent.inference_records import reconstruct  # noqa: E402
+
 
 def free_port():
     with socket.socket() as sock:
@@ -42,8 +45,7 @@ def load_trace(run, limit_episodes=None):
         start = os.stat(directory / 'manifest.json').st_mtime
         end = os.stat(directory / 'episode.json').st_mtime
         requests = []
-        for path in sorted((directory / 'inference').glob('generation-*.json')):
-            data = json.loads(path.read_text())
+        for _, data in reconstruct(directory):
             if 'output' not in data:
                 continue
             meta = data['output']['meta_info']
