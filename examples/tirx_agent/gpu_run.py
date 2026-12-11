@@ -281,7 +281,7 @@ class GpuRunner:
             lines.append(_tail(stderr, SHOWN_BYTES // 2))
         code = outcome.get('returncode')
         code = 1 if not isinstance(code, int) else (code if code >= 0 else 128 - code)
-        if outcome.get('timed_out'):
+        if outcome.get('timed_out') or code in (128 + 9, 128 + 24):
             lines.append(f'{tool}: stopped at the time limit of a GPU run; nothing more ran.')
         if tool in ('kcoral_ncu', 'kcoral_nsys'):
             if outcome.get('tool_version'):
@@ -334,7 +334,9 @@ class GpuRunner:
         code = envelope.get('exit_code')
         lines = [header, stdout.rstrip()]
         signal = -code if isinstance(code, int) and code < 0 else (code - 128 if isinstance(code, int) and code > 128 else None)
-        if signal in CRASH_SIGNALS:
+        if signal in (9, 24):  # the sandbox's CPU-time or wall-clock kill
+            lines.append(f'run_kernel: the {what} was stopped at its time limit; the kernel may not terminate.')
+        elif signal in CRASH_SIGNALS:
             lines.append(f'run_kernel: the {what} process ended with {CRASH_SIGNALS[signal]}.')
         if code not in (0, 2) and stderr.strip():
             lines.append('stderr (last lines):\n' + '\n'.join(stderr.strip().splitlines()[-15:]))
