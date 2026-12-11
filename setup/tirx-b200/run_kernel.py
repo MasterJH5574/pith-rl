@@ -1,0 +1,665 @@
+"""Run a TIRx or TIRx-lite kernel on a B200 GPU, on inputs you choose, and see its outputs and timing.
+
+Run it as a command of its own (not inside a pipeline, `cd ... &&` or a script):
+
+  python /workspace/.tirx/run_kernel.py FILE [--entry NAME] [inputs] [what to show] [--bench]
+
+The kernel is compiled for sm_100a and launched once on a B200 with the inputs you give. Nothing
+is graded: this only shows what the kernel writes and, with --bench, how long it takes.
+
+  FILE                 a Python file under /workspace with one or more kernels (@txl.kernel() or
+                       @T.function), or an exported Function; any entry name, parameters, shapes and
+                       launch. Python files in the same directory are sent with it, for imports.
+  --entry NAME         the kernel to run (required only when FILE defines several).
+  Inputs (every kernel parameter gets a value; unset parameters are filled with --fill):
+  --set NAME=EXPR      a NumPy expression for parameter NAME, e.g. --set 'X=np.arange(64).reshape(8, 8)'.
+                       `np` and `ml_dtypes` are available, and so are the parameters set before it.
+  --inputs FILE.npz    arrays keyed by parameter name (np.savez); --set values override them.
+  --fill VALUE         value of every parameter not set (default 0; e.g. nan shows unwritten elements).
+  --raw NAME           pass NAME's array as raw bits (its itemsize must match the parameter's dtype)
+                       instead of converting its values to the parameter's dtype.
+  What to show (outputs are the parameters whose contents the kernel changed):
+  --show EXPR          print an expression of the parameters after the launch and of the inputs as
+                       given, e.g. --show 'Y[:4, :8]'; repeatable. Without --show or --expect, a
+                       preview of every output is printed.
+  --expect NAME=EXPR   compare parameter NAME after the launch with an array computed from the inputs,
+                       e.g. --expect 'Y=2 * X + 1'; prints the largest error and the first
+                       mismatching indices. Repeatable.
+  --atol X --rtol Y    tolerance of --expect (default 0 and 0: exact).
+  --save FILE.npz      where the parameters after the launch are saved (default /workspace/run-output.npz).
+  Timing and profiling:
+  --bench              after the checked launch, time the kernel: the median time per launch over
+                       repeated launches on the same buffers (they keep the values the launches leave).
+  --profile            after the checked launch, profile one more launch and print its hardware
+                       counters (duration, throughput, occupancy), when the profiler is available.
+  --cpu                run on the CPU in NumSim instead (the simulator of harness_check.py numsim);
+                       --check then also runs synccheck and racecheck, and --ctas 0,1,... simulates
+                       only those CTAs. This mode also works inside pipelines and scripts.
+
+Values: inputs are converted by value to each parameter's declared dtype (bfloat16, float8 and
+the other narrow types through ml_dtypes). In the saved .npz and in --show/--expect, narrow float
+types are widened to float32 (packed 4-bit types stay raw uint8 bytes). Parameters keep their
+declared shapes, so an array must have exactly that shape.
+
+Limits: each GPU run has a time limit of about a minute on the GPU and its compile has its own; an
+episode has a limited number of GPU runs (a --profile run counts as two), and each result says how
+many remain. The files sent are
+FILE, the Python files beside it and --inputs (32 MiB in all); --set expressions run on the GPU
+machine, so read inputs from those files rather than from other paths. The saved .npz is kept
+only when it is at most 4 MiB. A GPU run may wait while the GPU is busy. A run that hangs is
+stopped at its limit.
+"""
+import argparse
+import importlib.util
+import os
+from pathlib import Path
+import re
+import sys
+import traceback
+
+DEFAULT_SAVE = '/workspace/run-output.npz'
+MAX_BYTES = 512 * 1024**2
+PRINT_LINES = 90  # the printed result stays well inside what a tool result shows
+PREVIEW_LINES = 12
+ERROR_CHARS = 3000
+MISMATCHES = 8
+# Gate files in the image (checker_compat.py): the same loop rolling and lowering for the
+# simulator as harness_check.py numsim uses.
+sys.path.insert(0, '/opt')
+
+
+class RunError(Exception):
+    """A problem with the request (file, entry, inputs); reported without a traceback."""
+
+
+def _numpy():
+    import numpy as np
+    return np
+
+
+def logical_dtype(name):
+    """The NumPy dtype of a declared TIRx dtype for values, or None when NumPy has none."""
+    np = _numpy()
+    import ml_dtypes
+    if hasattr(ml_dtypes, name):
+        return np.dtype(getattr(ml_dtypes, name))
+    try:
+        return np.dtype(name)
+    except TypeError:
+        return None
+
+
+DTYPE_BITS = {'float4_e2m1fnx2': 8, 'uint6': 8, 'float32_ftz': 32, 'tf32': 32, 'tf32_ftz': 32,
+              'uint32x2': 64}
+
+
+def storage_dtype(name):
+    """The unsigned-integer (or native) dtype NumSim reads and writes for a declared dtype."""
+    np = _numpy()
+    logical = logical_dtype(name)
+    if logical is not None and logical.kind in 'biuf' and logical.type.__module__ == 'numpy':
+        return logical
+    bits = DTYPE_BITS.get(name) or (logical.itemsize * 8 if logical is not None else None)
+    if bits is None:
+        match = re.search(r'(\d+)$', name)
+        bits = int(match.group(1)) if match else None
+    if bits not in (8, 16, 32, 64):
+        raise RunError(f'Unsupported parameter dtype {name}')
+    return np.dtype(f'uint{bits}')
+
+
+def load(path, entry=None):
+    """(entry name, Function) of the kernel `entry` in the Python file `path`."""
+    path = Path(path)
+    if not path.is_file():
+        raise RunError(f'{path} is not a file')
+    import tvm_tirx  # noqa: F401  (the DSLs register their types on import)
+    name = 'run_kernel_' + re.sub(r'\W', '_', path.stem)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    sys.path.insert(0, str(path.resolve().parent))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.pop(0)
+
+    def function(value):
+        value = getattr(value, 'func', value)
+        return value if hasattr(value, 'params') and hasattr(value, 'body') and hasattr(value, 'attrs') else None
+
+    kernels = {key: function(value) for key, value in vars(module).items()
+               if not key.startswith('_') and function(value) is not None}
+    if entry is None:
+        if len(kernels) != 1:
+            raise RunError(f'{path} defines {len(kernels)} kernels ({", ".join(sorted(kernels)) or "none"}); '
+                           'choose one with --entry')
+        entry = next(iter(kernels))
+    if entry not in kernels:
+        raise RunError(f'{path} has no kernel named {entry}; kernels: {", ".join(sorted(kernels)) or "none"}')
+    return entry, kernels[entry]
+
+
+def parameters(func):
+    """[(name, shape or None for a scalar, declared dtype)] of a kernel's parameters."""
+    found = []
+    for param in func.params:
+        name, dtype = str(param.name), str(param.dtype)
+        shape = getattr(param, 'shape', None)
+        if shape is None:
+            found.append((name, None, dtype))
+            continue
+        try:
+            found.append((name, tuple(int(x) for x in shape), dtype))
+        except (TypeError, ValueError):
+            raise RunError(f'Parameter {name} has a symbolic shape {tuple(str(x) for x in shape)}; '
+                           'give parameters literal sizes') from None
+    return found
+
+
+def to_storage(name, shape, dtype, value, raw):
+    """The array NumSim binds for one parameter, from a value given for it."""
+    np = _numpy()
+    storage = storage_dtype(dtype)
+    array = np.asarray(value)
+    if shape is None:
+        if array.ndim:
+            raise RunError(f'Parameter {name} is a scalar; got an array of shape {array.shape}')
+        logical = logical_dtype(dtype)
+        return int(array.item()) if logical is not None and logical.kind in 'iub' else float(array.item())
+    if array.ndim == 0:
+        array = np.full(shape, array.item())
+    if tuple(array.shape) != shape:
+        raise RunError(f'Parameter {name} has shape {shape}; the value given has shape {tuple(array.shape)}')
+    if raw:
+        if array.dtype.itemsize != storage.itemsize:
+            raise RunError(f'--raw {name}: the array has itemsize {array.dtype.itemsize}, '
+                           f'{dtype} has {storage.itemsize}')
+        return np.ascontiguousarray(array).view(storage)
+    logical = logical_dtype(dtype)
+    if logical is None or logical.kind not in 'biufV':
+        if array.dtype.itemsize != storage.itemsize or array.dtype.kind not in 'iu':
+            raise RunError(f'Parameter {name} ({dtype}) has no NumPy value type; give its raw bytes '
+                           f'as {storage} and pass --raw {name}')
+        return np.ascontiguousarray(array).view(storage)
+    converted = np.ascontiguousarray(array.astype(logical))
+    return converted if converted.dtype == storage else converted.view(storage)
+
+
+def from_storage(shape, dtype, array):
+    """An output in its declared dtype (raw storage for types NumPy cannot hold)."""
+    np = _numpy()
+    array = np.ascontiguousarray(np.asarray(array))
+    logical = logical_dtype(dtype)
+    if logical is not None and logical.itemsize == array.dtype.itemsize and logical != array.dtype:
+        array = array.view(logical)
+    return array.reshape(shape)
+
+
+def widened(array):
+    """Values for display and comparison: narrow floats as float32."""
+    np = _numpy()
+    if array.dtype.kind == 'V' or (array.dtype.type.__module__ != 'numpy' and array.dtype.kind != 'u'):
+        return array.astype(np.float32)
+    return array
+
+
+def run_kernel(path, inputs=None, *, entry=None, fill=0.0, raw=(), ctas=None, checks=False, report=None):
+    """Simulate one kernel on the CPU. Returns {parameter name: output array} in declared dtypes.
+
+    inputs: {parameter name: array or scalar}; unset parameters are filled with `fill`.
+    raw: names whose arrays are passed as raw bits. ctas: flattened CTA ids to simulate (default all).
+    checks: also run synccheck and racecheck. report: a dict that receives details of the run.
+    """
+    np = _numpy()
+    report = {} if report is None else report
+    inputs = dict(inputs or {})
+    entry, func = load(path, entry)
+    report['entry'] = entry
+    params = parameters(func)
+    names = [name for name, _, _ in params]
+    unknown = sorted(set(inputs) - set(names))
+    if unknown:
+        raise RunError(f'{entry} has no parameter {", ".join(unknown)}; its parameters: {", ".join(names)}')
+    for name in raw:
+        if name not in names:
+            raise RunError(f'--raw {name}: {entry} has no such parameter')
+    total = sum(storage_dtype(dtype).itemsize * int(np.prod(shape)) for _, shape, dtype in params if shape)
+    if total > MAX_BYTES:
+        raise RunError(f'The parameters take {total / 1024**2:.0f} MiB; the limit is {MAX_BYTES // 1024**2} MiB')
+    bound = {}
+    for name, shape, dtype in params:
+        value = inputs.get(name, fill)
+        if name not in inputs and not np.isfinite(fill) and (logical_dtype(dtype) is None
+                                                             or logical_dtype(dtype).kind in 'iub'):
+            value = 0  # integer parameters cannot hold nan or inf
+        bound[name] = to_storage(name, shape, dtype, value, name in raw and name in inputs)
+    report['parameters'] = [(name, shape, dtype, 'given' if name in inputs else f'fill {fill}')
+                            for name, shape, dtype in params]
+    # NumSim may write into the bound arrays themselves; keep the initial bytes to tell outputs apart.
+    initial = {name: value.tobytes() for name, value in bound.items() if isinstance(value, np.ndarray)}
+    simulated = lowered(path, func, entry, names)
+    from tirx_harness.numsim import Engine, transpile
+    subset = None
+    if ctas is not None:
+        from tirx_harness.numsim.api import ExecutionSubset
+        subset = ExecutionSubset(cta_ids=tuple(ctas))
+    module = transpile(simulated)
+    result = Engine(max_workers=max(1, len(os.sched_getaffinity(0)))).run(module, dict(bound), subset=subset)
+    shapes = {name: (shape, dtype) for name, shape, dtype in params}
+    outputs = {name: from_storage(*shapes[name], value) for name, value in result.outputs.items()}
+    report['changed'] = [name for name in names if name in outputs and name in initial
+                         and np.ascontiguousarray(outputs[name]).tobytes() != initial[name]]
+    if result.diagnostics:
+        report['diagnostics'] = result.diagnostics
+    if checks:
+        import tirx_harness
+        report['checks'] = {mode: getattr(tirx_harness, mode)(simulated, dict(bound)).to_dict()
+                            for mode in ('synccheck', 'racecheck')}
+    return {name: outputs[name] for name in names if name in outputs}
+
+
+def lowered(path, func, entry, names):
+    """The function as harness_check.py numsim simulates it (rolled loops, scalarized vector stores)."""
+    from checker_compat import checked_loop_form, normalize_for_checks
+    try:
+        source = Path(path).read_text()
+        func, _ = checked_loop_form(path, source, func, entry=entry, parameters=tuple(names))
+    except Exception:
+        pass
+    normalized, _ = normalize_for_checks(func)
+    return normalized
+
+
+# ---- command line ---------------------------------------------------------------------------
+
+class Printer:
+    def __init__(self, limit=PRINT_LINES):
+        self.lines, self.limit, self.dropped = [], limit, 0
+
+    def add(self, text, keep=None):
+        lines = str(text).splitlines() or ['']
+        if keep is not None and len(lines) > keep:
+            lines = lines[:keep] + [f'  ... ({len(lines) - keep} more lines; see the saved .npz)']
+        room = self.limit - len(self.lines)
+        if room <= 0:
+            self.dropped += len(lines)
+            return
+        self.lines += lines[:room]
+        self.dropped += max(0, len(lines) - room)
+
+    def text(self):
+        tail = [f'... ({self.dropped} more lines not shown)'] if self.dropped else []
+        return '\n'.join(self.lines + tail)
+
+
+def formatted(array):
+    np = _numpy()
+    with np.printoptions(threshold=256, edgeitems=4, linewidth=110, precision=6, suppress=True):
+        return np.array2string(np.asarray(array), separator=' ')
+
+
+def namespace(values):
+    np = _numpy()
+    import ml_dtypes
+    return {'np': np, 'ml_dtypes': ml_dtypes, **values}
+
+
+def evaluate(expression, values, what):
+    try:
+        return eval(expression, {'__builtins__': __builtins__}, namespace(values))
+    except Exception as error:
+        raise RunError(f'{what} {expression!r}: {type(error).__name__}: {error}') from None
+
+
+def assignment(text, flag):
+    name, sep, expression = text.partition('=')
+    if not sep or not name.strip().isidentifier():
+        raise RunError(f'{flag} takes NAME=EXPR, got {text!r}')
+    return name.strip(), expression
+
+
+def compare(printer, name, actual, expected, atol, rtol):
+    np = _numpy()
+    actual = np.asarray(widened(actual), dtype=np.float64)
+    try:
+        expected = np.broadcast_to(np.asarray(expected, dtype=np.float64), actual.shape)
+    except ValueError:
+        raise RunError(f'--expect {name}: expected shape {np.shape(expected)}, output shape {actual.shape}') from None
+    same_nan = np.isnan(actual) & np.isnan(expected)
+    close = np.isclose(actual, expected, rtol=rtol, atol=atol, equal_nan=True) | same_nan
+    bad = np.argwhere(~close)
+    difference = np.abs(actual - expected)
+    finite = np.isfinite(difference)
+    largest = float(difference[finite].max()) if finite.any() else 0.0
+    status = 'MATCH' if not len(bad) else 'MISMATCH'
+    printer.add(f'expect {name}: {status}: {len(bad)} of {actual.size} elements differ '
+                f'(atol={atol}, rtol={rtol}); max |actual-expected| = {largest:.6g}'
+                + ('' if finite.all() else f'; {int((~finite).sum())} non-finite differences'))
+    for index in bad[:MISMATCHES]:
+        at = tuple(int(i) for i in index)
+        printer.add(f'  {name}{list(at)}: actual {actual[at]:.8g}, expected {expected[at]:.8g}')
+    if len(bad) > MISMATCHES:
+        printer.add(f'  ... {len(bad) - MISMATCHES} more')
+
+
+def saved(outputs, path):
+    np = _numpy()
+    arrays = {name: widened(value) for name, value in outputs.items()}
+    with open(path, 'wb') as handle:
+        np.savez(handle, **arrays)
+
+
+# ---- GPU stages: run on the GPU machine by the controller's request, never in the workspace --------
+
+# Exit codes of the stages, which the controller reads: 0 ran, 2 a problem with the request,
+# 3 the kernel did not compile, 1 anything else.
+COMPILE_FAILED = 3
+SAVE_LIMIT = 4 * 1024**2
+PROFILE_METRICS = {
+    'gpu__time_duration.sum': 'duration',
+    'sm__throughput.avg.pct_of_peak_sustained_elapsed': 'SM throughput %',
+    'gpu__compute_memory_throughput.avg.pct_of_peak_sustained_elapsed': 'memory throughput %',
+    'dram__throughput.avg.pct_of_peak_sustained_elapsed': 'DRAM throughput %',
+    'sm__warps_active.avg.pct_of_peak_sustained_active': 'achieved occupancy %',
+    'launch__registers_per_thread': 'registers per thread',
+    'launch__shared_mem_per_block': 'shared memory per block',
+    'launch__grid_size': 'grid size',
+    'launch__block_size': 'block size',
+}
+GPU_ONLY_HERE = ('run_kernel: GPU runs go to a B200 only when this is the whole command, e.g.\n'
+                 '  python /workspace/.tirx/run_kernel.py /workspace/probe.py --set ... --show ...\n'
+                 'with absolute paths and no cd, pipes, redirection or && around it. Add --cpu to run it '
+                 'here on the CPU in NumSim instead.')
+
+
+def compile_stage(options, stdout):
+    """Compile FILE's entry for sm_100a into OUT/kernel.so, with OUT/kernel.json describing it."""
+    import json
+    import tvm_tirx as tvm
+    import tvm_tirx.tirx  # noqa: F401
+    entry, func = load(options.file, options.entry)
+    params = parameters(func)
+    target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_100a'})
+    try:
+        executable = tvm.compile(tvm.IRModule({'main': func}), target=target)
+    except Exception as error:
+        print(f'run_kernel: {entry} did not compile: {type(error).__name__}: {error}'[-ERROR_CHARS:], file=stdout)
+        return COMPILE_FAILED
+    out = Path(options.out)
+    out.mkdir(parents=True, exist_ok=True)
+    executable.export_library(str(out / 'kernel.so'))
+    (out / 'kernel.json').write_text(json.dumps({'entry': entry, 'parameters': params}))
+    print(f'compiled {entry}', file=stdout)
+    return 0
+
+
+def device_value(name, shape, dtype, value, raw):
+    """(host array for a parameter's device buffer, or a Python scalar for a scalar parameter)."""
+    np = _numpy()
+    if shape is None:
+        return to_storage(name, shape, dtype, value, raw)
+    stored = to_storage(name, shape, dtype, value, raw)
+    logical = logical_dtype(dtype)
+    if logical is not None and logical.itemsize == stored.dtype.itemsize and logical != stored.dtype:
+        return np.ascontiguousarray(stored).view(logical)
+    return np.ascontiguousarray(stored)
+
+
+def gpu_stage(options, values, fill, printer):
+    """Launch the compiled kernel once on the GPU, then optionally time and profile it."""
+    import json
+    np = _numpy()
+    import tvm_ffi
+    import tvm_tirx as tvm
+    from tvm_tirx.codegen import Executable
+    compiled = Path(options.compiled)
+    meta = json.loads((compiled / 'kernel.json').read_text())
+    entry = meta['entry']
+    params = [(name, None if shape is None else tuple(shape), dtype) for name, shape, dtype in meta['parameters']]
+    names = [name for name, _, _ in params]
+    unknown = sorted(set(values) - set(names))
+    if unknown:
+        raise RunError(f'{entry} has no parameter {", ".join(unknown)}; its parameters: {", ".join(names)}')
+    total = sum(storage_dtype(dtype).itemsize * int(np.prod(shape)) for _, shape, dtype in params if shape)
+    if total > MAX_BYTES:
+        raise RunError(f'The parameters take {total / 1024**2:.0f} MiB; the limit is {MAX_BYTES // 1024**2} MiB')
+    dev = tvm.cuda(0)
+    host, args, arrays = {}, [], {}
+    for name, shape, dtype in params:
+        value = values.get(name, fill)
+        if name not in values and not np.isfinite(fill) and (logical_dtype(dtype) is None
+                                                             or logical_dtype(dtype).kind in 'iub'):
+            value = 0
+        host[name] = device_value(name, shape, dtype, value, name in options.raw and name in values)
+        if shape is None:
+            args.append(host[name])
+            continue
+        array = tvm.runtime.empty(shape, dtype, dev)
+        try:
+            array.copyfrom(host[name])
+        except Exception:
+            array.copyfrom(np.ascontiguousarray(host[name]).view(storage_dtype(dtype)))
+        arrays[name] = array
+        args.append(array)
+    executable = Executable(tvm_ffi.load_module(str(compiled / 'kernel.so')))
+    executable(*args)
+    dev.sync()
+    after = {}
+    for name, array in arrays.items():
+        shape, dtype = next((s, d) for n, s, d in params if n == name)
+        try:
+            data = array.numpy()
+        except Exception:
+            data = np.empty(shape, storage_dtype(dtype))
+            array.copyto(data)
+        after[name] = from_storage(shape, dtype, data)
+    changed = [name for name in arrays
+               if np.ascontiguousarray(after[name]).tobytes() != np.ascontiguousarray(host[name]).tobytes()]
+    printer.add(f'ran {entry} once on {dev.device_name or "the GPU"}')
+    for name, shape, dtype in params:
+        source = 'given' if name in values else f'fill {options.fill}'
+        kind = 'scalar' if shape is None else ('output (changed)' if name in changed else 'unchanged')
+        printer.add(f'  {name}: {dtype}{list(shape) if shape is not None else ""} {kind}, {source}')
+    return entry, executable, args, after, changed
+
+
+def bench(printer, executable, args, reps):
+    from gpu_timing import samples_ms, BACKENDS
+    np = _numpy()
+    samples = samples_ms(executable, args, number=reps)
+    printer.add(f'bench: {np.median(samples) * 1000:.2f} us per launch (median of {len(samples)} samples, '
+                f'each the median of {reps} launches after 3 warm-up launches; timer: {", ".join(sorted(set(BACKENDS)))})')
+
+
+def profile(printer, options):
+    """Profile one launch with Nsight Compute in a child process; print the main counters."""
+    import csv
+    import shutil
+    import subprocess
+    tool = shutil.which('ncu') or next((str(p) for p in Path('/opt/nvidia/nsight-compute').glob('*/ncu')), None)
+    if tool is None:
+        printer.add('profile: unavailable (no profiler on the GPU machine)')
+        return
+    argv = [a for a in sys.argv[1:] if a not in ('--profile', '--bench', '--wait-go')]
+    command = [tool, '--csv', '--page', 'raw', '--metrics', ','.join(PROFILE_METRICS), '--launch-count', '1',
+               '--target-processes', 'all', sys.executable, sys.argv[0], *argv, '--profiled']
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=45)
+    except subprocess.TimeoutExpired:
+        printer.add('profile: the profiled launch did not finish within 45 s')
+        return
+    rows = [line for line in done.stdout.splitlines() if line.startswith('"')]
+    if done.returncode or len(rows) < 3:
+        reason = (done.stderr or done.stdout).strip().splitlines()
+        printer.add('profile: unavailable: ' + ' '.join((reason or ['no counters'])[-2:])[:400])
+        return
+    table = list(csv.reader(rows))
+    header, units, values = table[0], table[1], table[2]
+    for metric, label in PROFILE_METRICS.items():
+        if metric in header:
+            at = header.index(metric)
+            printer.add(f'profile: {label}: {values[at]} {units[at]}'.rstrip())
+
+
+# The GPU run's imports and compile happen before the GPU lease: remote_runner.compile_user compiles
+# in a sandbox without the GPU, then starts this process in the GPU sandbox during its cpu_only run,
+# and tool_launcher.wait_for_go (beside this file on the GPU machine) holds it at `ready`.
+
+
+def canary_stage(stdout):
+    """A tiny GPU computation with a known result: whether the GPU still works after a run that
+    hung or crashed."""
+    import torch
+    n = 1 << 20
+    x = torch.arange(n, device='cuda', dtype=torch.int64)
+    total = int((x * 2).sum().item())
+    torch.cuda.synchronize()
+    ok = total == n * (n - 1)
+    print('canary ' + ('ok' if ok else f'wrong result {total}'), file=stdout)
+    return 0 if ok else 1
+
+
+def main(argv=None, stdout=None):
+    stdout = stdout or sys.stdout
+    parser = argparse.ArgumentParser(prog='run_kernel.py', description=__doc__.split('\n\n')[0],
+                                     formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     epilog='\n\n'.join(__doc__.split('\n\n')[1:]), add_help=True)
+    parser.add_argument('file')
+    parser.add_argument('--entry')
+    parser.add_argument('--set', action='append', default=[], dest='assignments')
+    parser.add_argument('--inputs')
+    parser.add_argument('--fill', default='0')
+    parser.add_argument('--raw', action='append', default=[])
+    parser.add_argument('--show', action='append', default=[])
+    parser.add_argument('--expect', action='append', default=[])
+    parser.add_argument('--atol', type=float, default=0.0)
+    parser.add_argument('--rtol', type=float, default=0.0)
+    parser.add_argument('--save', default=DEFAULT_SAVE)
+    parser.add_argument('--bench', action='store_true')
+    parser.add_argument('--reps', type=int, default=50, help=argparse.SUPPRESS)
+    parser.add_argument('--profile', action='store_true')
+    parser.add_argument('--cpu', action='store_true')
+    parser.add_argument('--check', action='store_true')
+    parser.add_argument('--ctas')
+    # Set only by the controller's GPU request.
+    parser.add_argument('--stage', choices=['compile', 'run', 'canary'], help=argparse.SUPPRESS)
+    parser.add_argument('--wait-go', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--out', help=argparse.SUPPRESS)
+    parser.add_argument('--compiled', help=argparse.SUPPRESS)
+    parser.add_argument('--profiled', action='store_true', help=argparse.SUPPRESS)
+    options = parser.parse_args(argv)
+    printer = Printer()
+    report = {}
+    try:
+        if options.stage == 'compile':
+            return compile_stage(options, stdout)
+        if options.stage == 'canary':
+            return canary_stage(stdout)
+        if options.stage is None and not options.cpu:
+            print(GPU_ONLY_HERE, file=stdout)
+            return 2
+        if not options.cpu and (options.check or options.ctas is not None):
+            raise RunError('--check and --ctas apply to --cpu runs only')
+        if options.cpu and (options.bench or options.profile):
+            raise RunError('--bench and --profile need the GPU; drop --cpu')
+        if not 1 <= options.reps <= 1000:
+            raise RunError('--reps must be between 1 and 1000')
+        np = _numpy()
+        try:
+            fill = float(options.fill)
+        except ValueError:
+            raise RunError(f'--fill takes a number, got {options.fill!r}') from None
+        values = {}
+        if options.inputs:
+            try:
+                with np.load(options.inputs) as archive:
+                    values.update({key: archive[key] for key in archive.files})
+            except (OSError, ValueError) as error:
+                raise RunError(f'--inputs {options.inputs}: {error}') from None
+        for text in options.assignments:
+            name, expression = assignment(text, '--set')
+            values[name] = evaluate(expression, values, f'--set {name}=')
+        given = {name: widened(np.asarray(v)) if hasattr(v, 'dtype') else v for name, v in values.items()}
+        if options.stage == 'run':
+            if options.wait_go:
+                from tool_launcher import PRELOAD, wait_for_go
+                code = wait_for_go((*PRELOAD, 'harness_benchmark_common', 'gpu_timing'))
+                if code is not None:
+                    return code
+            entry, executable, args, outputs, changed = gpu_stage(options, values, fill, printer)
+            if options.profiled:
+                return 0
+            shown = {**given, **{name: widened(value) for name, value in outputs.items()}}
+            previews = changed
+        else:
+            ctas = None
+            if options.ctas is not None:
+                try:
+                    ctas = sorted({int(x) for x in options.ctas.split(',') if x.strip()})
+                except ValueError:
+                    raise RunError(f'--ctas takes comma-separated CTA ids, got {options.ctas!r}') from None
+            outputs = run_kernel(options.file, values, entry=options.entry, fill=fill,
+                                 raw=tuple(options.raw), ctas=ctas, checks=options.check, report=report)
+            printer.add(f'ran {report["entry"]} in NumSim on the CPU'
+                        + (f' (CTAs {options.ctas} only)' if ctas is not None else ''))
+            for name, shape, dtype, source in report['parameters']:
+                kind = 'scalar' if shape is None else ('output (changed)' if name in report['changed'] else 'unchanged')
+                printer.add(f'  {name}: {dtype}{list(shape) if shape is not None else ""} {kind}, {source}')
+            diagnostics = report.get('diagnostics', [])
+            for item in diagnostics[:3]:
+                text = item.get('message', item) if isinstance(item, dict) else item
+                printer.add(f'  simulator note: {str(text)[:200]}')
+            if len(diagnostics) > 3:
+                printer.add(f'  ... {len(diagnostics) - 3} more simulator notes')
+            shown = {**given, **{name: widened(value) for name, value in outputs.items()}}
+            previews = report['changed']
+        Path(options.save).parent.mkdir(parents=True, exist_ok=True)
+        saved(outputs, options.save)
+        size = Path(options.save).stat().st_size
+        if options.stage == 'run' and size > SAVE_LIMIT:
+            Path(options.save).unlink()
+            printer.add(f'not saved: the parameters take {size / 1024**2:.1f} MiB, over the {SAVE_LIMIT // 1024**2} MiB '
+                        'limit; use --show or --expect, or smaller shapes')
+        else:
+            printer.add(f'saved to {options.save} ({", ".join(outputs) or "none"}; narrow floats as float32)')
+        for text in options.expect:
+            name, expression = assignment(text, '--expect')
+            if name not in outputs:
+                raise RunError(f'--expect {name}: not a tensor parameter; they are: {", ".join(outputs) or "none"}')
+            compare(printer, name, outputs[name], evaluate(expression, given, f'--expect {name}='),
+                    options.atol, options.rtol)
+        for expression in options.show:
+            printer.add(f'{expression} =')
+            printer.add(formatted(evaluate(expression, shown, '--show')), keep=PREVIEW_LINES * 2)
+        if not options.show and not options.expect:
+            for name in previews:
+                printer.add(f'{name} =')
+                printer.add(formatted(widened(outputs[name])), keep=PREVIEW_LINES)
+        for mode, result in report.get('checks', {}).items():
+            findings = result.get('findings') or []
+            printer.add(f'{mode}: {result.get("verdict")}, {len(findings)} finding(s)')
+            for finding in findings[:3]:
+                printer.add(f'  {str(finding.get("message") or finding)[:400]}')
+        if options.stage == 'run' and options.bench:
+            bench(printer, executable, args, options.reps)
+        if options.stage == 'run' and options.profile:
+            profile(printer, options)
+        print(printer.text(), file=stdout)
+        return 0
+    except RunError as error:
+        print(printer.text() + '\n' if printer.lines else '', end='', file=stdout)
+        print(f'run_kernel: {error}', file=stdout)
+        return 2
+    except Exception as error:
+        text = traceback.format_exc()
+        print(printer.text() + '\n' if printer.lines else '', end='', file=stdout)
+        print(f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS], file=stdout)
+        frames = [line for line in text.splitlines() if line.startswith('  File ') and 'run_kernel.py' not in line]
+        if frames:
+            print('last frames:\n' + '\n'.join(frames[-4:]), file=stdout)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
