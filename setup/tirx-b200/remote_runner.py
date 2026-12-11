@@ -650,8 +650,15 @@ def _install_root(executable, marker):
 def nsys(trusted, archive, nsys_args, application, overrides):
     """Under the GPU lease: an Nsight Systems profile; the report comes back as bytes, with a text
     summary of its CUDA tables (nsys stats, rendered without the GPU)."""
-    tool = _executable('nsys', '/opt/nvidia/nsight-systems/*/bin/nsys', '/usr/local/cuda/bin/nsys')
+    import glob
+    import pathlib
+    # The install tree itself, not CUDA's `nsys` wrapper script, which looks for that tree in /opt/nvidia
+    # (a directory kcoral's sandbox does not bind); the tree is bound read-only below.
+    installed = sorted(glob.glob('/opt/nvidia/nsight-systems/*/bin/nsys'))
+    tool = installed[-1] if installed else _executable('nsys', '/usr/local/cuda/bin/nsys')
     root = _install_root(tool, 'nsight-systems')
+    if root is None and pathlib.Path('/opt/nvidia/nsight-systems').is_dir():
+        root = pathlib.Path('/opt/nvidia/nsight-systems')
     binds = (root,) if root is not None else ()
     options = list(nsys_args)
     # CPU sampling and context switches need host perf privileges the sandbox does not have.
