@@ -432,8 +432,10 @@ class TaskMountTests(unittest.TestCase):
         over a mounted file stops the sandbox."""
         worker = self.worker()
         task = 'silu_and_mul'
-        masks = task_registry.task_masks([task])[task]
+        # The task's own list, as a held-out executor would pin it (a training executor pins []).
+        masks = task_registry.get_task(task).sandbox['mask']
         self.assertTrue(masks)
+        self.assertEqual(task_registry.task_masks([task])[task], [])
         files, _ = worker.task_specification(task, task_registry.task_file_pins([task])[task], root=BASE)
         shown, checked = worker.sandbox_masks(task, files, masks)
         self.assertEqual(checked, masks)
@@ -442,7 +444,9 @@ class TaskMountTests(unittest.TestCase):
         self.assertFalse(any(path.encode() in data for path in masks for data in shown.values()))
         self.assertEqual({k: v for k, v in shown.items() if 'tirx-tasks' not in k},
                          {k: v for k, v in files.items() if 'tirx-tasks' not in k})
-        for bad in ([], masks[:1], [*masks, '/opt/zoo_reference.py'], list(reversed(masks)), None):
+        # Unmasked (the training split): nothing is covered, and the task file still omits the list.
+        self.assertEqual(worker.sandbox_masks(task, files, []), (shown, []))
+        for bad in (masks[:1], [*masks, '/opt/zoo_reference.py'], list(reversed(masks)), None):
             with self.subTest(masks=bad), self.assertRaises(RuntimeError):
                 worker.sandbox_masks(task, files, bad)
         self.assertEqual(worker.sandbox_masks('gemm', {}, ['/opt/zoo_reference.py']), ({}, ['/opt/zoo_reference.py']))

@@ -1,7 +1,10 @@
 """Kernel task registry: one JSON file per task under setup/tirx-b200/tasks, plus its oracle module.
 
 ``tasks/index.json`` lists the tasks in dataset order, the trusted files every judge request
-carries and ``cpu_only_pending``, what a CPU-only task still needs. Each ``tasks/<name>.json`` has:
+carries, ``cpu_only_pending`` (what a CPU-only task still needs) and ``heldout``: the held-out
+evaluation split, whose tasks run with their sandbox masks and are never trained on. Every other
+task is in the training split and runs unmasked (:func:`split`, :func:`task_masks`). Each
+``tasks/<name>.json`` has:
 
 - ``name``, ``status``: ``active`` (runs today) or ``cpu_only`` (oracle, cases and prompt are in
   place; the sandbox image, the judge allowlists and the B200 calibration are not).
@@ -14,9 +17,9 @@ carries and ``cpu_only_pending``, what a CPU-only task still needs. Each ``tasks
   ``docs`` (its guide under setup/tirx-b200/docs, mounted at /opt/tirx-docs/<docs> and only there;
   the task's prompt cites that path). The Enroot executor lists every task by
   name and pins its mounted files (:func:`task_mounts`, :func:`task_file_pins`). Optional ``mask``:
-  image paths under /opt that the task's tool sandboxes see as an empty read-only directory (or an
-  empty file), so that a ported kernel of the task's operator, and each copy of it, cannot be
-  copied (:func:`task_masks`, MASK_PROTECTED).
+  image paths under /opt that implement the task's own operator (a ported kernel and each copy of
+  it). A held-out task's tool sandboxes see each as an empty read-only directory (or an empty
+  file); a training task's sandboxes see them as they are (:func:`task_masks`, MASK_PROTECTED).
 - ``cpu_gate``: ``seconds`` (the published CPU analysis budget), ``reference_seconds`` (the measured
   gate time of the task's reference kernel with a warm NumSim cache, or null), ``reference_evidence``
   (where that measurement is recorded), ``checks`` and the NumSim case. ``seconds`` is
@@ -213,12 +216,24 @@ def _registry():
     index = json.loads((REGISTRY / 'index.json').read_text())
     _check(index.get('schema') == 1, 'schema')
     _check(isinstance(index.get('cpu_only_pending'), list), 'cpu_only_pending')
+    heldout = index.get('heldout')
+    _check(isinstance(heldout, list) and len(heldout) == len(set(heldout))
+           and set(heldout) <= set(index['tasks']), 'heldout must list registered tasks once each')
     tasks = {name: _load_task(name) for name in index['tasks']}
     listed = {path.stem for path in REGISTRY.glob('*.json')} - {'index'}
     _check(listed == set(tasks), f'task files {sorted(listed)} differ from index {index["tasks"]}')
     ids = [shape.task_id for task in tasks.values() for shape in task.shapes.values()]
     _check(len(ids) == len(set(ids)), 'duplicate task_id')
     return index, tasks
+
+
+SPLITS = ('train', 'heldout')
+
+
+def split(name):
+    """The task's split: 'heldout' (index.json heldout: run masked, never trained on) or 'train'."""
+    get_task(name)
+    return 'heldout' if name in _registry()[0]['heldout'] else 'train'
 
 
 def tasks(status=None):
@@ -368,10 +383,13 @@ def gate_file_pins():
 
 
 def task_masks(names=None):
-    """{task: [sandbox paths]} of the tasks' sandbox masks (default: every task; [] for none): what
-    an executor pins (executor.json task_masks) and its worker covers before a tool sandbox starts.
-    The registry's copy of the task file that a sandbox reads leaves them out."""
-    return {name: list(get_task(name).sandbox.get('mask', [])) for name in (tasks() if names is None else names)}
+    """{task: [sandbox paths]} that these tasks' tool sandboxes cover (default: every task): what an
+    executor pins (executor.json task_masks) and its worker covers before a tool sandbox starts. A
+    held-out task covers its sandbox.mask; a training task covers nothing ([]), so public kernels of
+    its own operator are references it may read and adapt. The copy of the task file that a sandbox
+    reads leaves sandbox.mask out either way."""
+    return {name: list(get_task(name).sandbox.get('mask', [])) if split(name) == 'heldout' else []
+            for name in (tasks() if names is None else names)}
 
 
 def task_file_pins(names=None):

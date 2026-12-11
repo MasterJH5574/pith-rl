@@ -185,15 +185,17 @@ def task_specification(task, pins, root=SPEC_ROOT):
 
 # Per-task masks (task_registry sandbox.mask, pinned as executor.json task_masks): image paths under
 # /opt that the task's tool sandboxes see as an empty read-only directory, or an empty file, so a
-# ported kernel of the task's operator and its copies are not there to copy. The sandbox's copy of
-# the task file leaves the list out, so nothing a command can read names what is covered. Judge
-# builds run on the image as it is: a submission may import only txl, which no mask touches.
+# ported kernel of the task's operator and its copies are not there to copy. The executor pins either
+# the task file's whole list (a held-out task) or none (a training task, which reads them as they
+# are: task_registry.task_masks). The sandbox's copy of the task file leaves the list out either way,
+# so nothing a command can read names what is or would be covered. Judge builds run on the image as
+# it is: a submission may import only txl, which no mask touches.
 MASK_LIMIT = 256
 
 
 def sandbox_masks(task, files, masks):
     """(files, masks): the verified sandbox files with the task file's sandbox.mask removed, and the
-    pinned mask paths, which must be the task file's own list for a registry task."""
+    pinned mask paths, which must be the task file's own list or none for a registry task."""
     if (not isinstance(masks, list) or len(masks) > MASK_LIMIT or masks != sorted(set(masks))
             or not all(isinstance(path, str) for path in masks)):
         raise RuntimeError(f'Invalid sandbox masks for task {task}: {masks!r}')
@@ -201,7 +203,7 @@ def sandbox_masks(task, files, masks):
     if spec_path not in files:
         return files, masks
     spec = json.loads(files[spec_path])
-    if spec.get('sandbox', {}).get('mask', []) != masks:
+    if masks and spec.get('sandbox', {}).get('mask', []) != masks:
         raise RuntimeError(f"The executor's masks for task {task} are not its task file's; re-validate and re-promote it")
     if 'mask' not in spec['sandbox']:
         return files, masks
