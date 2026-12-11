@@ -413,6 +413,17 @@ NEXT_STEP_PASSED = ('The kernel passed every GPU test case. Faster is better: ch
                     'new version; the fastest passing candidate is scored.')
 NEXT_STEP_NOT_GRADED = ('No verdict was reached and nothing was found wrong with the kernel. Evaluate again, or '
                         'change the kernel if this repeats.')
+# "evaluate_next_step": "v2" splits the not_graded next_step by whether evaluating the same bytes again
+# can reach a verdict. The CPU gate answers the kinds below the same way for the same kernel.py (an
+# overrun is reused for repeated bytes; a memory or crash result is already the second attempt), so
+# their next_step asks for a change; the other kinds (GPU faults, timeouts, worker limits) keep the v1
+# text. true is v1. The status and grade are unchanged.
+EVALUATE_NEXT_STEPS = (True, 'v2')
+DETERMINISTIC_UNGRADED = ('cpu_check_budget_exceeded', 'cpu_check_memory_exceeded', 'cpu_check_output_exceeded',
+                          'checker_unsupported', 'checker_execution', 'cpu_check_crashed')
+NEXT_STEP_NOT_GRADED_SAME = ('No verdict was reached and nothing was found wrong with the kernel. Evaluating the '
+                             'same kernel.py again gives the same result; change the kernel before evaluating '
+                             'again.')
 NEXT_STEPS = {
     'source_rules': 'Fix the reported source rule at its line, check with python /opt/harness_check.py probe '
                     '/workspace/kernel.py, then evaluate again.',
@@ -432,11 +443,21 @@ NEXT_STEPS = {
 }
 
 
-def next_step(shown):
-    """The next_step of a tool_result (evaluate_next_step)."""
+def next_step_setting(config):
+    """The evaluate_next_step setting of an RL config: False when absent, True (v1) or 'v2'."""
+    version = config.get('evaluate_next_step', False)
+    if version is not False and version not in EVALUATE_NEXT_STEPS:
+        raise ValueError(f'evaluate_next_step must be false, true or "v2", not {version!r}')
+    return version
+
+
+def next_step(shown, kind=None, version=True):
+    """The next_step of a tool_result (evaluate_next_step); kind is the report's failure_kind."""
     if shown.get('status') == 'passed':
         return NEXT_STEP_PASSED
     if shown.get('status') == 'not_graded':
+        if version == 'v2' and kind in DETERMINISTIC_UNGRADED:
+            return NEXT_STEP_NOT_GRADED_SAME
         return NEXT_STEP_NOT_GRADED
     return NEXT_STEPS.get(shown.get('stage'), 'Fix the reported problem, then evaluate again.')
 
@@ -445,7 +466,7 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False):
     """What the model sees for one evaluation: the candidate's id, its status (passed, failed or
     not_graded), for a failure its stage, message and details, for a pass its latency, and the
     fastest passing candidate so far (best: that candidate's record, or None). messages selects
-    the wording version (EVALUATE_MESSAGES)."""
+    the wording version (EVALUATE_MESSAGES); next_steps is the evaluate_next_step setting."""
     from .performance_reward import failure_credit
 
     kind = report.get('failure_kind')
@@ -524,7 +545,7 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False):
         timing = _timing(best['report'])
         shown['best'] = {'candidate': best['id'], **{k: timing[k] for k in ('latency_ms', 'speedup') if k in timing}}
     if next_steps:
-        shown['next_step'] = next_step(shown)
+        shown['next_step'] = next_step(shown, kind, next_steps)
     return shown
 
 
