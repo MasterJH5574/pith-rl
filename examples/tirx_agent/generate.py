@@ -474,6 +474,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # status and stage); "v2" also tells a not_graded result whose kind repeats on the same bytes to
     # change the kernel (core.DETERMINISTIC_UNGRADED); off by default.
     evaluate_next_step = next_step_setting(config)
+    # "evaluate_cpu_time": true adds to every evaluate result whose CPU gate ran how long the CPU checks
+    # took against their limit (core.CPU_CHECK_TIME); off by default.
+    evaluate_cpu_time = config.get('evaluate_cpu_time', False)
+    if not isinstance(evaluate_cpu_time, bool):
+        raise ValueError('evaluate_cpu_time must be true or false')
     # "kernel_probe": true appends the source_contract and trace stages of harness_check probe to the
     # observation of a tool call that changed /workspace/kernel.py (core.KERNEL_PROBE_COMMAND); off
     # by default.
@@ -508,7 +513,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     phase_options = dict(max_context=context, max_observation_tokens=4096,
         format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,
         evaluate_messages=messages, episode_messages=limits, kernel_probe=kernel_probe,
-        evaluate_next_step=evaluate_next_step,
+        evaluate_next_step=evaluate_next_step, evaluate_cpu_time=evaluate_cpu_time,
         enable_thinking=True, include_progress=True, evaluate_final_candidate=True,
         instruction_text=instructions, compaction=checkpoint,
         low_context_tokens=config['low_context_tokens'],
@@ -550,7 +555,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 generated_left = (config['episode_generated_tokens']
                                   - sample.metadata['tirx_token_costs']['generated_tokens'])
                 passed = tool_result(best['report'], best['id'], best, messages=messages,
-                                     next_steps=phase_options['evaluate_next_step'])
+                                     next_steps=phase_options['evaluate_next_step'],
+                                     cpu_time=phase_options['evaluate_cpu_time'])
                 # A first-correct turn of several calls continues with a response for each call.
                 results = sample.metadata.get('tirx_first_correct_results')
                 ids = continuation_ids(phase_options, tokenizer)

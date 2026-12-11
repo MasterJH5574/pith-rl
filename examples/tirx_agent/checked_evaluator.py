@@ -86,6 +86,15 @@ def budget_kill(exit_code, timing, seconds):
     return None
 
 
+def gate_seconds(durations):
+    """The wall-clock seconds one CPU gate run took (GATE_DURATIONS): its checks, else its whole request
+    when the checks did not finish, else the call; None when nothing was measured."""
+    for name in ('checks', 'gate_request', 'total'):
+        if isinstance(durations.get(name), (int, float)):
+            return durations[name]
+    return None
+
+
 def _killed(result):
     kill = getattr(result, 'budget_kill', None)
     return {'budget_kill': kill} if kill else {}
@@ -147,6 +156,7 @@ class CheckedEvaluator:
         self.image = image
         self.count = 0
         self.cpu_cache = {}
+        self.cpu_gate_times = {}  # sha256 -> the cpu_gate_time of the gate run that cleared those bytes
         self.cpu_overruns = {}  # sha256 -> (cpu_check_budget_exceeded report, its preflight)
         self.task = task
         self.cpu_gate_seconds = get_task(task).cpu_gate['seconds']
@@ -186,7 +196,7 @@ class CheckedEvaluator:
         report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                   'failure_kind': 'cpu_check_output_exceeded', 'stage': 'cpu_analysis',
                   'sha256': hashlib.sha256(source.encode()).hexdigest(),
-                  'checker_output_overflow': overflow.sizes, 'error': str(overflow)}
+                  'checker_output_overflow': overflow.sizes, 'error': str(overflow), **self._gate_time(overflow)}
         stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         print(f'CHECKER OUTPUT OVERFLOW (wrapper bug; the gate output is bounded by construction): '
               f'{stem}: {json.dumps(overflow.sizes)}', flush=True)
@@ -200,7 +210,8 @@ class CheckedEvaluator:
         if source_hash in self.cpu_cache:
             checks, original = self.cpu_cache[source_hash]
             report = await self._evaluate_clean(source, metadata, checks)
-            report.update(cpu_checks=checks, cpu_checks_reused_from=original)
+            report.update(cpu_checks=checks, cpu_checks_reused_from=original,
+                          **self.cpu_gate_times.get(source_hash, {}))
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
         if source_hash in self.cpu_overruns:
@@ -220,6 +231,7 @@ class CheckedEvaluator:
                       'failure_kind': 'cpu_check_budget_exceeded', 'stage': 'cpu_analysis',
                       'exit_code': 124, 'sha256': source_hash, 'budget_seconds': self.cpu_gate_seconds,
                       'cpu_check_timeouts': [{'attempt': stem.name, 'exit_code': 124, **_killed(result)}],
+                      **self._gate_time(result),
                       'error': f'CPU safety analysis exceeded its {self.cpu_gate_seconds} s budget '
                                'on these exact bytes; GPU numerical evaluation was not run.'}
             self.cpu_overruns[source_hash] = copy.deepcopy(report), stem.name
@@ -235,7 +247,7 @@ class CheckedEvaluator:
                 report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                           'failure_kind': 'cpu_check_memory_exceeded', 'stage': 'cpu_analysis',
                           'exit_code': result.returncode, 'sha256': source_hash,
-                          'memory_limit': CPU_GATE_MEMORY, **_memory(result),
+                          'memory_limit': CPU_GATE_MEMORY, **_memory(result), **self._gate_time(result),
                           'error': 'CPU safety analysis ran out of its memory twice on these exact bytes; '
                                    'GPU numerical evaluation was not run.'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
@@ -252,7 +264,7 @@ class CheckedEvaluator:
             if second := _checker_crash(result):
                 report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                           'failure_kind': 'cpu_check_crashed', 'stage': 'cpu_analysis',
-                          'exit_codes': [first, second], 'sha256': source_hash,
+                          'exit_codes': [first, second], 'sha256': source_hash, **self._gate_time(result),
                           'error': 'The CPU safety checker crashed twice on these exact bytes '
                                    f'({first}, then {second}); GPU numerical evaluation was not run.'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
@@ -279,6 +291,7 @@ class CheckedEvaluator:
                         for name in ('synccheck', 'racecheck'))
             if clean:
                 self.cpu_cache[source_hash] = checks, stem.name
+                self.cpu_gate_times[source_hash] = self._gate_time(result)
                 report = await self._evaluate_clean(source, metadata, checks)
                 report['cpu_checks'] = checks
             else:
@@ -290,12 +303,21 @@ class CheckedEvaluator:
                           'failure_kind': failed.get('failure_kind') or 'cpu_checks',
                           'stage': failed.get('stage', failed['tool']), 'cpu_checks': checks}
         report['sha256'] = source_hash
+        report.update(self._gate_time(result))
         stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         return report
 
+    def _gate_time(self, run):
+        """{'cpu_gate_time': {seconds, limit_seconds}} of a gate run (its result or overflow): the
+        wall-clock seconds it measured and the gate's time limit; {} when it measured none."""
+        seconds = getattr(run, 'gate_seconds', None)
+        if seconds is None:
+            return {}
+        return {'cpu_gate_time': {'seconds': round(seconds, 1), 'limit_seconds': self.cpu_gate_seconds}}
+
     async def _run_cpu_gate(self, source, stem):
         """One trusted CPU preflight in a fresh sandbox; a timeout is returned as exit 124."""
-        timing, env, checked = {'call_start': time.time()}, None, None
+        timing, env, checked, overflow = {'call_start': time.time()}, None, None, None
         argv = ['docker', 'run', '--rm', '-i', '--runtime=runc', '--network=none',
                 '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges',
                 '--user=65534:65534', f'--memory={CPU_GATE_MEMORY}', '--cpus=4', '--pids-limit=256',
@@ -358,15 +380,22 @@ class CheckedEvaluator:
             except subprocess.TimeoutExpired:
                 result = subprocess.CompletedProcess(argv, 124, '', 'CPU analysis timed out')
                 raw_stderr = result.stderr
+            except CheckerOutputOverflow as error:
+                overflow = error
         finally:
-            self._write_gate_timing(stem, timing, env, checked)
+            seconds = gate_seconds(self._write_gate_timing(stem, timing, env, checked))
+        if overflow is not None:
+            overflow.gate_seconds = seconds
+            raise overflow
+        result.gate_seconds = seconds
         stem.with_suffix('.stdout').write_text(result.stdout)
         stem.with_suffix('.stderr').write_text(raw_stderr)
         return result
 
     @staticmethod
     def _write_gate_timing(stem, timing, env, checked):
-        """Diagnostics only: wall-clock marks and the NumSim cache outcome, never in the report."""
+        """Diagnostics: wall-clock marks and the NumSim cache outcome, never in the report. Returns the
+        durations; the report keeps only gate_seconds of them (cpu_gate_time)."""
         timing.setdefault('exit_done', time.time())
         marks = getattr(env, 'timing', None)
         record = {**(marks if isinstance(marks, dict) else {}), **timing}
@@ -385,3 +414,4 @@ class CheckedEvaluator:
                 {'cache_hit': record.get('numsim_cache', {}).get('cache_hit', False),
                  'prebuilt': record.get('numsim_prebuilt'), 'gate': record.get('numsim_cache'),
                  'durations': record['durations']}), file=sys.stderr, flush=True)
+        return record['durations']

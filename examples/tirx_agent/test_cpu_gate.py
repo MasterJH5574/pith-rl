@@ -309,6 +309,7 @@ class OverflowDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((report['failure_kind'], report['evaluated_by'], report['correct']),
                              ('cpu_check_output_exceeded', 'cpu_gate', False))
             self.assertEqual(report['checker_output_overflow']['stderr_bytes'], 2_345_678)
+            self.assertEqual(report['cpu_gate_time']['limit_seconds'], 600)
             self.assertIsNone(failure_credit(report))
             self.assertIn('CHECKER OUTPUT OVERFLOW', log.getvalue())
             saved = json.loads((Path(directory) / 'preflight-001.json').read_text())
@@ -532,6 +533,39 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((report['failure_kind'], report['evaluated_by'], gates), ('cpu_check_execution', 'cpu_gate', 1))
         report, _, gpu, _ = await self.evaluate(killed_gate(clean=True))
         self.assertEqual(report['evaluated_by'], 'gpu')
+
+    async def test_reports_carry_the_gate_time_and_results_show_it_when_asked(self):
+        # evaluate_cpu_time: every result whose gate ran says how long the checks took of their limit.
+        from .core import tool_result
+        cases = ((killed_gate(clean=True), 'passed', '300 s of 600 s limit'),
+                 (killed_gate(checks_seconds=209.6, cpu_seconds=612.5), 'not_graded', '210 s of 600 s limit'),
+                 (killed_gate(checks_seconds=599.76), 'not_graded', '600 s of 600 s limit'))
+        for gate, status, shown_time in cases:
+            report, _, _, _ = await self.evaluate(gate)
+            report.setdefault('latency_ms', 1.)  # the stub GPU report of a pass has no timing
+            with self.subTest(status=status, shown=shown_time):
+                self.assertEqual(report['cpu_gate_time']['limit_seconds'], 600)
+                shown = tool_result(report, 1, None, messages='v10', cpu_time=True)
+                self.assertEqual((shown['status'], shown['cpu_check_time']), (status, shown_time))
+                off = tool_result(report, 1, None, messages='v10')
+                self.assertNotIn('cpu_check_time', off)
+                self.assertEqual({k: v for k, v in shown.items() if k != 'cpu_check_time'}, off)
+        # A failed result (checker findings) shows it too; a report without the gate's time does not.
+        findings = {'correct': False, 'eligible': False, 'failure_kind': 'checker_findings', 'evaluated_by': 'cpu_gate',
+                    'cpu_checks': {'racecheck': {'tool': 'racecheck', 'failure_kind': 'checker_findings',
+                                                 'report': {'verdict': 'findings', 'summary': 'race', 'findings': []}}},
+                    'cpu_gate_time': {'seconds': 412.4, 'limit_seconds': 600}}
+        shown = tool_result(findings, 2, None, messages='v10', cpu_time=True)
+        self.assertEqual((shown['status'], shown['cpu_check_time']), ('failed', '412 s of 600 s limit'))
+        gpu_only = {'correct': False, 'failure_kind': 'gpu_timeout', 'evaluated_by': 'gpu'}
+        self.assertNotIn('cpu_check_time', tool_result(gpu_only, 3, None, cpu_time=True))
+
+    def test_gate_seconds_prefers_the_checks_then_the_request(self):
+        from .checked_evaluator import gate_seconds
+        self.assertEqual(gate_seconds({'checks': 6., 'gate_request': 70.2, 'total': 90.}), 6.)
+        self.assertEqual(gate_seconds({'gate_request': 70.2, 'total': 90.}), 70.2)
+        self.assertEqual(gate_seconds({'total': 90.}), 90.)
+        self.assertIsNone(gate_seconds({}))
 
     def test_budget_kill_needs_a_kill_signal_and_the_elapsed_budget(self):
         from .checked_evaluator import budget_kill
