@@ -151,7 +151,15 @@ async def main():
         boot = await env.run('mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/')
         assert not boot['exit_code'], boot
         await run_tool.seed(env)
-        for path in sorted(p for p in SAMPLES.iterdir() if p.is_file()):
+        # SMOKE_FIXTURES: a directory of extra sample files (e.g. profiler reports from a GPU run).
+        extra = Path(os.environ['SMOKE_FIXTURES']) if os.environ.get('SMOKE_FIXTURES') else None
+        files = [p for p in SAMPLES.iterdir() if p.is_file()] + ([p for p in extra.iterdir() if p.is_file()]
+                                                                  if extra else [])
+        for path in sorted(files):
+            if path.stat().st_size > 64 * 1024:  # over one argument's size: through stdin, in chunks
+                error = await gpu_run.write_back(env, '/workspace/samples/' + path.name, path.read_bytes(), True)
+                assert error is None, error
+                continue
             written = await env.run(write_command(path.name, path.read_bytes()))
             assert not written['exit_code'], written
         listing = await env.run('ls -la /workspace/.tirx && sha256sum /workspace/.tirx/run_kernel.py')
