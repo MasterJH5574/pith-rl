@@ -5,7 +5,13 @@
   "entry": "fp8_blockwise_gemm",
   "parameters": ["A", "SFA", "B", "SFB", "D"],
   "prompt": "fp8-blockwise-gemm.txt",
-  "sandbox": {"image": "gemm", "tirx_task": "fp8_blockwise_gemm", "docs": "FP8_BLOCKWISE_GEMM.md"},
+  "sandbox": {"image": "gemm", "tirx_task": "fp8_blockwise_gemm", "docs": "FP8_BLOCKWISE_GEMM.md",
+    "mask": [
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/deepgemm/_sm100_fp8_fp4_gemm_1d1d",
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/deepgemm/fp8_gemm_1d1d.py",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/deepgemm/_sm100_fp8_fp4_gemm_1d1d",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/deepgemm/fp8_gemm_1d1d.py"
+    ]},
   "cpu_gate": {
     "seconds": 600,
     "reference_seconds": 86.1,
