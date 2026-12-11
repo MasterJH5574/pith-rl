@@ -319,7 +319,9 @@ class GateReportTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(code=code, stdout=stdout[:20]):
                 cold, cold_timing, _ = await self.gate(source, stdout, stderr, exit_code=code, seeded=False)
                 warm, warm_timing, saved = await self.gate(source, stdout, stderr, exit_code=code, seeded=True)
-                self.assertEqual(cold, warm)
+                # The reported CPU-check time (cpu_gate_time) is a measurement, not part of the verdict.
+                untimed = lambda report: {k: v for k, v in report.items() if k != 'cpu_gate_time'}  # noqa: E731
+                self.assertEqual(untimed(cold), untimed(warm))
                 self.assertNotIn('numsim', json.dumps(warm))
                 self.assertIn('tirx-gate-timing python_done', saved)
                 self.assertEqual(warm_timing['numsim_cache'], {'seeded': True, 'cache_hit': True,
