@@ -25,6 +25,7 @@ from .core import (CUT_TURN_CLOSES, THINK_CLOSES, budget_instructions, budget_pr
                    evaluate_messages, next_step_setting, run_episode, tool_result)
 from .credit import resolve as resolve_credit
 from . import kernel_stub
+from . import gpu_run, run_tool
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
                           open_sandbox, sandbox_runtime)
 from .task_registry import command_timeout, get_task, require_runnable, row_shape, task_ids, task_prompt
@@ -303,6 +304,13 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # "edit_tool": true adds the edit_file tool (edit_tool.py) and its instructions; an A/B arm.
     # "workflow_note": true (requires edit_tool) adds edit_tool.WORKFLOW_NOTE after those instructions.
     edit_tool, tools, instructions = edit.configure(config, TOOLS, instructions)
+    # "run_kernel": true writes the kernel runner into the workspace and appends run_tool.INSTRUCTIONS;
+    # its whole-command GPU runs go to the judge (gpu_run.py), at most "gpu_run_limit" (default 40) per
+    # episode. Off by default.
+    runner, instructions = run_tool.configure(config, instructions)
+    gpu_run_limit = config.get('gpu_run_limit', gpu_run.DEFAULT_LIMIT)
+    if isinstance(gpu_run_limit, bool) or not isinstance(gpu_run_limit, int) or gpu_run_limit < 0:
+        raise ValueError('gpu_run_limit must be a non-negative integer')
     if limits == 'v11':
         instructions = budget_instructions(instructions, config['episode_turns'], context,
                                            config['episode_generated_tokens'])
@@ -540,6 +548,10 @@ async def generate(args, sample, sampling_params, evaluation=False):
             bootstrap = await env.run('mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && test -x /usr/local/bin/apply_patch && test ! -e /workspace/kernel.py')
             if bootstrap['exit_code'] or bootstrap['timed_out']:
                 raise RuntimeError('Empty-workspace bootstrap failed: ' + str(bootstrap))
+            if runner:
+                await run_tool.seed(env)
+                env = gpu_run.RunnerEnvironment(env, gpu_run.GpuRunner(config['judge_url'], directory / 'gpu-runs',
+                                                                       limit=gpu_run_limit))
             if stub is not None:
                 await kernel_stub.seed(env, stub)
                 (directory / 'kernel-stub.py').write_text(stub)

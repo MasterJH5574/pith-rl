@@ -1,0 +1,692 @@
+"""Trusted kcoral entry points of the kernel runner (run_kernel.py): the model's own GPU runs.
+
+Separate from remote_executor.py, which evaluations upload unchanged: a run request never uploads
+or reaches an evaluator worker, an oracle, a reference or a test case. One request is one kcoral
+program in two runs, the split of remote_executor's prepare_measure/measure_prepared:
+
+- ``compile_user`` (``cpu_only``: no GPU lease) verifies the model's uploaded files, compiles the
+  kernel for sm_100a in a fresh bwrap without a GPU device, then starts the run sandbox (with the
+  GPU device) whose runner imports its runtime without touching the GPU and reports ``ready``;
+- ``run_user`` (under the GPU lease) sends ``go``: the kernel is launched once with the model's
+  inputs, then optionally timed or profiled, and the printed result and saved arrays come back.
+
+Both sandboxes are kcoral's (remote_executor's layout): uid 65534, no network, read-only runtime,
+this request's private /work, prlimit on CPU time, address space and file size. A compile failure
+returns from ``run_user`` before any GPU work. The launch is killed at RUN_SECONDS.
+
+Canary: after a run that timed out or ended by a signal or a CUDA error, ``run_user`` runs a
+tiny GPU computation with a known result in a fresh sandbox. If it fails, a marker on this host
+makes later run requests check the GPU first and refuse while it still fails; evaluations are not
+affected by the marker.
+"""
+
+import time as _time
+
+LOADED = _time.monotonic()
+TRUSTED = ('run_kernel.py', 'gpu_timing.py', 'harness_benchmark_common.py', 'tool_launcher.py')
+UPLOADS = 'user'
+ISOLATION = 'fresh bubblewrap: unshared PID/network/user/mount; readonly runtime; the model\'s files only'
+COMPILE_SECONDS = 120
+RUN_SECONDS = 90
+FILE_LIMIT = 32 * 1024**2
+ARRAYS = '.out/run-output.npz'
+ARRAY_LIMIT = 4 * 1024**2
+TEXT_LIMIT = 24000
+
+
+def _children():
+    import pathlib
+    found = set()
+    for task in pathlib.Path('/proc/self/task').iterdir():
+        try:
+            found.update(map(int, (task / 'children').read_text().split()))
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+    return found
+
+
+def _reap_new_children(existing, grace=2.0):
+    import os
+    import signal
+    deadline, killed = _time.monotonic() + grace, False
+    while True:
+        for pid in _children() - existing:
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                pass
+        pending = _children() - existing
+        if not pending:
+            return
+        if _time.monotonic() >= deadline:
+            if killed:
+                return
+            for pid in pending:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            deadline, killed = _time.monotonic() + grace, True
+        _time.sleep(0.005)
+
+
+class _Reaped:
+    """Adopt and reap the bwrap namespace init, as remote_executor._ReapedSandboxTree does."""
+
+    def __enter__(self):
+        import ctypes
+        self._libc = ctypes.CDLL(None, use_errno=True)
+        previous = ctypes.c_int(0)
+        self._libc.prctl(37, ctypes.byref(previous), 0, 0, 0)
+        self._restore = previous.value == 0
+        self._adopting = self._libc.prctl(36, 1, 0, 0, 0) == 0
+        self._existing = _children()
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if self._adopting:
+                _reap_new_children(self._existing)
+        finally:
+            if self._adopting and self._restore:
+                self._libc.prctl(36, 0, 0, 0, 0)
+        return False
+
+
+def _relative(name):
+    import pathlib
+    path = pathlib.PurePosixPath(name)
+    if path.is_absolute() or not path.parts or any(part in ('', '.', '..') for part in path.parts):
+        raise ValueError('Invalid user file path: ' + name)
+    return path
+
+
+def _user_files(manifest):
+    """{relative path: bytes} of the uploaded files, each checked against its manifest digest."""
+    import hashlib
+    import os
+    import pathlib
+    import stat
+    files, total = {}, 0
+    for name, digest in sorted(manifest['files'].items()):
+        relative = _relative(name)
+        fd = os.open(pathlib.Path(UPLOADS) / relative, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, 'rb') as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise RuntimeError('Uploaded file is not a regular file: ' + name)
+            data = handle.read()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise RuntimeError('Uploaded file does not match its manifest: ' + name)
+        total += len(data)
+        files[str(relative)] = data
+    if total > FILE_LIMIT:
+        raise RuntimeError('Uploaded files exceed the limit')
+    return files
+
+
+READY_SECONDS = 120
+CANARY_SECONDS = 60
+UNHEALTHY = 'tirx-run-gpu-unhealthy.json'
+CUDA_ERRORS = ('CUDA_ERROR', 'cudaError', 'illegal memory access', 'illegal instruction', 'misaligned address',
+               'unspecified launch failure', 'an illegal', 'Xid')
+
+
+def _until_ready(proc, deadline):
+    """(first stdout line or None, stdout after it, stderr so far), draining both pipes."""
+    import os
+    import selectors
+    out, err = bytearray(), bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(proc.stdout, selectors.EVENT_READ, out)
+        selector.register(proc.stderr, selectors.EVENT_READ, err)
+        while b'\n' not in out and selector.get_map():
+            remaining = deadline - _time.monotonic()
+            if remaining <= 0:
+                break
+            for key, _ in selector.select(remaining):
+                chunk = os.read(key.fd, 65536)
+                if chunk:
+                    key.data.extend(chunk)
+                else:
+                    selector.unregister(key.fileobj)
+    if b'\n' not in out:
+        return None, bytes(out), bytes(err)
+    line, _, rest = bytes(out).partition(b'\n')
+    return line, rest, bytes(err)
+
+
+def _text(data):
+    return data.decode(errors='replace')[-TEXT_LIMIT:]
+
+
+class _Prepared:
+    """One request's compiled kernel and started run sandbox, from compile_user to run_user."""
+
+    def __init__(self):
+        self.result = None      # set when there is nothing to run on the GPU
+        self.compile = None
+        self.proc = self.box = self.tree = self.artifacts = None
+        self.stdout = self.stderr = b''
+        self.ready = None
+
+    def close(self):
+        import shutil
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait()
+        if self.tree is not None:
+            self.tree.__exit__(None, None, None)
+            self.tree = None
+        if self.box is not None:
+            self.box.close()
+            self.box = None
+        if self.artifacts is not None:
+            shutil.rmtree(self.artifacts, ignore_errors=True)
+            self.artifacts = None
+
+
+def _command(trusted, files, args, *, gpu, artifacts=None, program=None, env_extra=None, binds=()):
+    """(box, command, environment) of a fresh sandbox holding the model's files in /work that runs
+    run_kernel.py with ``args`` (or ``program``, an argv); the caller closes the box."""
+    import os
+    import pathlib
+    import sys
+    import tvm_tirx as tvm
+    import tvm_tirx.base
+    from kcoral.support.sandbox import Sandbox
+    if set(trusted) != set(TRUSTED):
+        raise ValueError('Unexpected trusted files')
+    tvm_python = pathlib.Path(tvm.__file__).parent.parent
+    tvm_lib = pathlib.Path(tvm.base._LOADED_LIBS['tvm_tirx_compiler']._name).resolve().parent
+    box = Sandbox((tvm_python, tvm_lib))
+    try:
+        directory = box.root / 'trusted'
+        directory.mkdir()
+        for name, source in trusted.items():
+            (directory / name).write_text(source)
+        for name, data in files.items():
+            target = box.workspace / _relative(name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        program = ('/usr/bin/prlimit', '--as=34359738368', '--cpu=90:95', '--fsize=1073741824', '--',
+                   *(program or (sys.executable, '/opt/trusted/run_kernel.py', *args)))
+        cmd = box.command(0 if gpu else None, program=program)
+        cmd[1:1] = ['--uid', '65534', '--gid', '65534']
+        end = len(cmd) - 1 - cmd[::-1].index('--remount-ro')
+        mounts = ['--ro-bind', str(directory), '/opt/trusted']
+        if artifacts is not None:
+            mounts += ['--ro-bind', str(artifacts), '/opt/artifacts']
+        for path in binds:  # a tool's own install tree, read-only at its host path
+            mounts += ['--ro-bind', str(path), str(path)]
+        cmd[end:end] = mounts
+        env = {k: os.environ[k] for k in ('PATH', 'LD_LIBRARY_PATH', 'CUDA_VISIBLE_DEVICES') if k in os.environ}
+        env['OMP_NUM_THREADS'] = '2'
+        env['OPENBLAS_NUM_THREADS'] = '2'
+        env.update(env_extra or {})
+        return box, cmd, env
+    except BaseException:
+        box.close()
+        raise
+
+
+def _launch(trusted, files, args, *, gpu, timeout, artifacts=None, program=None, env_extra=None, binds=()):
+    """Run run_kernel.py (or ``program``) to completion in a fresh sandbox; returns (result, box), the
+    caller closes it."""
+    import subprocess
+    box, cmd, env = _command(trusted, files, args, gpu=gpu, artifacts=artifacts, program=program,
+                             env_extra=env_extra, binds=binds)
+    started = _time.monotonic()
+    try:
+        with _Reaped():
+            proc = subprocess.run(cmd, env=env, capture_output=True, timeout=timeout)
+        result = {'exit_code': proc.returncode, 'stdout': _text(proc.stdout), 'stderr': _text(proc.stderr),
+                  'timed_out': False}
+    except subprocess.TimeoutExpired as expired:
+        result = {'exit_code': None, 'timed_out': True, 'stdout': _text(expired.stdout or b''),
+                  'stderr': _text(expired.stderr or b'')}
+    except BaseException:
+        box.close()
+        raise
+    result['wall_seconds'] = round(_time.monotonic() - started, 3)
+    return result, box
+
+
+def compile_user(trusted, manifest, args):
+    """cpu_only: compile the model's kernel without a GPU device, then start the run sandbox up to
+    its `ready` (imports done, GPU untouched). Returns the handle for run_user."""
+    import hashlib
+    import pathlib
+    import shutil
+    import subprocess
+    import tempfile
+    started = _time.monotonic()
+    prepared = _Prepared()
+    try:
+        files = _user_files(manifest)
+        result, box = _launch(trusted, files, ['--stage', 'compile', '--out', '/work/.compiled', *args],
+                              gpu=False, timeout=COMPILE_SECONDS)
+        try:
+            prepared.compile = {**result, 'step': 'compile'}
+            if result['exit_code'] != 0:
+                prepared.result = prepared.compile
+                return prepared
+            prepared.artifacts = pathlib.Path(tempfile.mkdtemp(prefix='tirx-run-'))
+            for name in ('kernel.so', 'kernel.json'):
+                shutil.copyfile(box.workspace / '.compiled' / name, prepared.artifacts / name)
+                (prepared.artifacts / name).chmod(0o444)
+            prepared.compile['kernel_sha256'] = hashlib.sha256((prepared.artifacts / 'kernel.so').read_bytes()).hexdigest()
+        finally:
+            box.close()
+        prepared.box, cmd, env = _command(trusted, files,
+                                          ['--stage', 'run', '--wait-go', '--compiled', '/opt/artifacts', *args],
+                                          gpu=True, artifacts=prepared.artifacts)
+        prepared.tree = _Reaped().__enter__()
+        launched = _time.monotonic()
+        prepared.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE)
+        line, prepared.stdout, prepared.stderr = _until_ready(prepared.proc, launched + READY_SECONDS)
+        if line is not None and line.startswith(b'ready '):
+            import json
+            prepared.ready = {**json.loads(line[len(b'ready '):]), 'seconds': round(_time.monotonic() - launched, 3)}
+        else:
+            # It exited (or printed something else) before ready: e.g. an input the runner refused.
+            try:
+                out, err = prepared.proc.communicate(timeout=max(1.0, launched + READY_SECONDS - _time.monotonic()))
+            except subprocess.TimeoutExpired:
+                prepared.proc.kill()
+                out, err = prepared.proc.communicate()
+            text = (line + b'\n' if line else b'') + prepared.stdout + out
+            prepared.result = {'exit_code': prepared.proc.returncode, 'stdout': _text(text),
+                               'stderr': _text(prepared.stderr + err), 'timed_out': False, 'step': 'run',
+                               'wall_seconds': round(_time.monotonic() - launched, 3)}
+            prepared.close()
+        prepared.compile['marks'] = [started, _time.monotonic()]
+        return prepared
+    except BaseException:
+        prepared.close()
+        raise
+
+
+def _device_uuid():
+    import torch
+    return str(torch.cuda.get_device_properties(0).uuid)
+
+
+def _unhealthy_path():
+    import pathlib
+    import tempfile
+    return pathlib.Path(tempfile.gettempdir()) / UNHEALTHY
+
+
+def _canary(trusted):
+    result, box = _launch(trusted, {}, ['--stage', 'canary', '-'], gpu=True, timeout=CANARY_SECONDS)
+    box.close()
+    return {**result, 'ok': result['exit_code'] == 0 and 'canary ok' in result['stdout']}
+
+
+def _suspect(result):
+    """Whether a run's end could have left the GPU unusable: a timeout, a signal or a CUDA error."""
+    code = result.get('exit_code')
+    if result.get('timed_out') or not isinstance(code, int) or code < 0 or code > 128:
+        return True
+    return code not in (0, 2, 3) and any(word in result.get('stderr', '') + result.get('stdout', '')
+                                         for word in CUDA_ERRORS)
+
+
+def run_user(prepared, trusted, manifest, args):
+    """Under the GPU lease: `go` to the prepared sandbox, collect the result, check the GPU after a
+    suspect end."""
+    import base64
+    import json
+    import subprocess
+    started = _time.monotonic()
+    marks = {'module': LOADED}
+    try:
+        marker = _unhealthy_path()
+        if marker.exists():
+            check = _canary(trusted)
+            if not check['ok']:
+                return {'step': 'unavailable', 'error': 'the GPU failed its check after an earlier run',
+                        'canary': check, 'marks': marks}
+            marker.unlink(missing_ok=True)
+        if prepared.result is not None:
+            return {**prepared.result, 'compile': _brief(prepared.compile), 'marks': marks}
+        prepared.proc.stdin.write(b'go\n')
+        prepared.proc.stdin.flush()
+        try:
+            out, err = prepared.proc.communicate(timeout=RUN_SECONDS)
+            result = {'exit_code': prepared.proc.returncode, 'timed_out': False}
+        except subprocess.TimeoutExpired:
+            prepared.proc.kill()
+            out, err = prepared.proc.communicate()
+            result = {'exit_code': None, 'timed_out': True}
+        result.update(stdout=_text(prepared.stdout + out), stderr=_text(prepared.stderr + err), step='run',
+                      wall_seconds=round(_time.monotonic() - started, 3), ready=prepared.ready)
+        arrays = prepared.box.workspace / ARRAYS
+        if arrays.is_file() and not arrays.is_symlink() and arrays.stat().st_size <= ARRAY_LIMIT:
+            result['arrays'] = base64.b64encode(arrays.read_bytes()).decode()
+        prepared.close()
+        if _suspect(result):
+            result['canary'] = _canary(trusted)
+            if not result['canary']['ok']:
+                marker.write_text(json.dumps({'at': _time.time(), 'canary': result['canary']}))
+        marks['run'] = [started, _time.monotonic()]
+        return {**result, 'compile': _brief(prepared.compile), 'device_uuid': _device_uuid(),
+                'isolation': ISOLATION, 'marks': marks}
+    finally:
+        prepared.close()
+
+
+def _brief(compiled):
+    return {k: compiled.get(k) for k in ('exit_code', 'wall_seconds', 'kernel_sha256', 'marks')} if compiled else None
+
+
+# ---- the tirx-harness kcoral tools (evolution/remote): their requests, run in our sandboxes ------
+#
+# Same functions and outcome dictionaries as tirx-harness's kcoral_tool_worker.py, whose requests the
+# workspace shims build with the harness's own code; but each command runs in a fresh kcoral bwrap
+# (uid 65534, no network, the request's files only in /work) under RUN_SECONDS, never as the server's
+# user in a host temporary directory. A Python request is split like run_kernel's: its sandbox starts
+# and imports in the cpu_only prepare_python, and run_python runs it under the lease.
+
+TOOL_TEXT_LIMIT = 64 * 1024
+REPORT_LIMIT = 32 * 1024**2
+FETCH_LIMIT = 16 * 1024**2
+REPORT = '/tmp/capture.ncu-rep'          # /tmp in the sandbox is /work/.kcoral/tmp on this host
+IKET_OUTPUT = '/tmp/iket-output'
+
+
+def _archive_files(archive):
+    """{relative path: bytes} of a harness inputs archive (kcoral_tool.pack_inputs)."""
+    import io
+    import tarfile
+    files, total = {}, 0
+    with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as tar:
+        for member in tar:
+            if not member.isfile():
+                raise ValueError(f'input is not a regular file: {member.name!r}')
+            data = tar.extractfile(member).read()
+            total += len(data)
+            files[str(_relative(member.name))] = data
+    if total > FILE_LIMIT:
+        raise RuntimeError('Uploaded files exceed the limit')
+    return files
+
+
+def _tool_env(overrides):
+    env = {k: v for k, v in (overrides or {}).items() if k not in ('CUDA_VISIBLE_DEVICES', 'KCORAL_DIR')}
+    env['KCORAL_DIR'] = '/work'
+    return env
+
+
+def _tool_text(data):
+    return data.decode(errors='replace')[-TOOL_TEXT_LIMIT:]
+
+
+def _executable(name, *fallbacks):
+    import glob
+    import os
+    import shutil
+    found = shutil.which(name)
+    for pattern in fallbacks:
+        if found is None:
+            found = next(iter(sorted(glob.glob(pattern))), None)
+    if found is None:
+        raise RuntimeError(f'{name} is not installed in the remote server environment')
+    return os.path.abspath(found)
+
+
+def _worker_python(application):
+    import sys
+    if application and application[0] in ('python', 'python3'):
+        return [sys.executable, *application[1:]]
+    return application
+
+
+def _check_gpu(trusted):
+    """None when GPU runs may go ahead, else the 'unavailable' outcome (the GPU failed its check)."""
+    marker = _unhealthy_path()
+    if marker.exists():
+        check = _canary(trusted)
+        if not check['ok']:
+            return {'step': 'unavailable', 'error': 'the GPU failed its check after an earlier run',
+                    'canary': check, 'returncode': 1, 'stdout': '', 'stderr': ''}
+        marker.unlink(missing_ok=True)
+    return None
+
+
+def _after(trusted, result):
+    """The GPU check after a suspect end; marks the GPU unhealthy when it fails."""
+    import json
+    if _suspect(result):
+        result['canary'] = _canary(trusted)
+        if not result['canary']['ok']:
+            _unhealthy_path().write_text(json.dumps({'at': _time.time(), 'canary': result['canary']}))
+    return result
+
+
+def _tool_run(trusted, archive, program, overrides, *, collect, binds=()):
+    """Run ``program`` once with the GPU in a fresh sandbox holding the request's files; ``collect``
+    (box workspace -> dict) gathers its artifacts. Returns the outcome."""
+    import subprocess
+    started = _time.monotonic()
+    unavailable = _check_gpu(trusted)
+    if unavailable:
+        return unavailable
+    box, cmd, env = _command(trusted, _archive_files(archive), (), gpu=True, program=program,
+                             env_extra=_tool_env(overrides), binds=binds)
+    try:
+        try:
+            with _Reaped():
+                proc = subprocess.run(cmd, env=env, capture_output=True, timeout=RUN_SECONDS)
+            result = {'exit_code': proc.returncode, 'timed_out': False, 'stdout': _tool_text(proc.stdout),
+                      'stderr': _tool_text(proc.stderr)}
+        except subprocess.TimeoutExpired as expired:
+            result = {'exit_code': None, 'timed_out': True, 'stdout': _tool_text(expired.stdout or b''),
+                      'stderr': _tool_text(expired.stderr or b'')}
+        result.update(collect(box.workspace))
+    finally:
+        box.close()
+    result['wall_seconds'] = round(_time.monotonic() - started, 3)
+    _after(trusted, result)
+    result['returncode'] = 124 if result['timed_out'] else result['exit_code']
+    return {**result, 'device_uuid': _device_uuid(), 'isolation': ISOLATION}
+
+
+def _collect(root, names, limit):
+    """(files, missing) under ``root`` for the relative ``names`` (files or directories), as the
+    harness's collect_files, within ``limit`` bytes in all."""
+    files, missing, total = {}, [], 0
+    for name in names:
+        path = root.joinpath(*_relative(name).parts)
+        if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+            raise ValueError(f'artifact escapes input directory or is a symlink: {name}')
+        found = False
+        for entry in sorted(path.rglob('*')) if path.is_dir() else [path]:
+            if entry.is_symlink() or not entry.resolve().is_relative_to(root.resolve()) or not entry.is_file():
+                continue
+            total += entry.stat().st_size
+            if total > limit:
+                raise RuntimeError(f'returned files exceed {limit // 1024**2} MiB')
+            files[entry.relative_to(root).as_posix()] = entry.read_bytes()
+            found = True
+        if not found:
+            missing.append(name)
+    return files, missing
+
+
+def prepare_python(trusted, archive, arguments, overrides):
+    """cpu_only: start the request's Python sandbox up to `ready` (imports done, GPU untouched)."""
+    import subprocess
+    prepared = _Prepared()
+    try:
+        prepared.box, cmd, env = _command(trusted, _archive_files(archive), (), gpu=True,
+                                          program=(__import__('sys').executable, '/opt/trusted/tool_launcher.py',
+                                                   *arguments),
+                                          env_extra=_tool_env(overrides))
+        prepared.tree = _Reaped().__enter__()
+        launched = _time.monotonic()
+        prepared.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE)
+        line, prepared.stdout, prepared.stderr = _until_ready(prepared.proc, launched + READY_SECONDS)
+        if line is not None and line.startswith(b'ready '):
+            import json
+            prepared.ready = {**json.loads(line[len(b'ready '):]), 'seconds': round(_time.monotonic() - launched, 3)}
+        else:
+            try:
+                out, err = prepared.proc.communicate(timeout=max(1.0, launched + READY_SECONDS - _time.monotonic()))
+            except subprocess.TimeoutExpired:
+                prepared.proc.kill()
+                out, err = prepared.proc.communicate()
+            text = (line + b'\n' if line else b'') + prepared.stdout + out
+            prepared.result = {'exit_code': prepared.proc.returncode, 'stdout': _tool_text(text),
+                               'stderr': _tool_text(prepared.stderr + err), 'timed_out': False,
+                               'wall_seconds': round(_time.monotonic() - launched, 3)}
+            prepared.close()
+        return prepared
+    except BaseException:
+        prepared.close()
+        raise
+
+
+def run_python(prepared, trusted):
+    """Under the GPU lease: run the prepared Python request; harness outcome plus stdout/stderr."""
+    import subprocess
+    started = _time.monotonic()
+    try:
+        unavailable = _check_gpu(trusted)
+        if unavailable:
+            return unavailable
+        if prepared.result is not None:
+            result = prepared.result
+        else:
+            prepared.proc.stdin.write(b'go\n')
+            prepared.proc.stdin.flush()
+            try:
+                out, err = prepared.proc.communicate(timeout=RUN_SECONDS)
+                result = {'exit_code': prepared.proc.returncode, 'timed_out': False}
+            except subprocess.TimeoutExpired:
+                prepared.proc.kill()
+                out, err = prepared.proc.communicate()
+                result = {'exit_code': None, 'timed_out': True}
+            result.update(stdout=_tool_text(prepared.stdout + out), stderr=_tool_text(prepared.stderr + err),
+                          wall_seconds=round(_time.monotonic() - started, 3), ready=prepared.ready)
+            prepared.close()
+            _after(trusted, result)
+        result['returncode'] = 124 if result['timed_out'] else result['exit_code']
+        return {**result, 'files': {}, 'missing': [], 'device_uuid': _device_uuid(), 'isolation': ISOLATION}
+    finally:
+        prepared.close()
+
+
+def ncu(trusted, archive, ncu_args, application, overrides):
+    """Under the GPU lease: an Nsight Compute capture; the report comes back as bytes."""
+    tool = _executable('ncu', '/opt/nvidia/nsight-compute/*/ncu', '/usr/local/cuda/bin/ncu')
+
+    def collect(workspace):
+        path = workspace / '.kcoral' / 'tmp' / 'capture.ncu-rep'
+        if path.is_file() and not path.is_symlink():
+            if path.stat().st_size > REPORT_LIMIT:
+                return {'report': None, 'report_error': f'the report exceeds {REPORT_LIMIT // 1024**2} MiB'}
+            return {'report': path.read_bytes()}
+        return {'report': None}
+
+    outcome = _tool_run(trusted, archive, [tool, '--config-file', '0', '--export', REPORT, *ncu_args,
+                                           *_worker_python(application)], overrides, collect=collect)
+    outcome['tool_version'] = _version(tool)
+    if outcome.get('report'):
+        # The workspace has no Nsight Compute to open the report, so its details page comes back as
+        # text too, rendered in a sandbox without the GPU (the report is the model's data).
+        details, box = _launch(trusted, {'capture.ncu-rep': outcome['report']}, (), gpu=False, timeout=60,
+                               program=[tool, '--import', '/work/capture.ncu-rep', '--page', 'details'])
+        box.close()
+        if details['exit_code'] == 0:
+            outcome['details'] = details['stdout']
+    return outcome
+
+
+def compute_sanitizer(trusted, archive, arguments, fetch, overrides):
+    """Under the GPU lease: Compute Sanitizer; ``fetch`` names files under /work to return."""
+    tool = _executable('compute-sanitizer', '/usr/local/cuda/bin/compute-sanitizer')
+
+    def collect(workspace):
+        files, missing = _collect(workspace, fetch, FETCH_LIMIT)
+        return {'files': files, 'missing': missing}
+
+    return _tool_run(trusted, archive, [tool, *arguments], overrides, collect=collect)
+
+
+def iket(trusted, archive, arguments, overrides):
+    """Under the GPU lease: an IKET profile; its output directory comes back as files."""
+    import sys
+    tool = _executable('run-iket', str(__import__('pathlib').Path(sys.executable).with_name('run-iket')))
+    boundary = arguments.index('--')
+    arguments = [*arguments[:boundary + 1], *_worker_python(arguments[boundary + 1:])]
+    overrides = {'TVM_IKET_OFFICIAL_PROFILE': 'cutlass-4.6.0', **(overrides or {})}
+
+    def collect(workspace):
+        root = workspace / '.kcoral' / 'tmp' / 'iket-output'
+        names = [p.name for p in sorted(root.iterdir())] if root.is_dir() else []
+        files, _ = _collect(root, names, FETCH_LIMIT)
+        return {'files': files, 'missing': [] if files else ['IKET output']}
+
+    return _tool_run(trusted, archive, [tool, '--output-dir', IKET_OUTPUT, *arguments], overrides, collect=collect)
+
+
+NSYS_REPORT = '/tmp/capture'            # nsys adds .nsys-rep
+NSYS_SUMMARY = ('cuda_gpu_kern_sum', 'cuda_api_sum', 'cuda_gpu_mem_time_sum')
+
+
+def _install_root(executable, marker):
+    """The install tree of a tool outside what kcoral's sandbox binds (``marker`` in its path)."""
+    import pathlib
+    real = pathlib.Path(executable).resolve()
+    for parent in real.parents:
+        if parent.parent.name == marker:
+            return parent
+    return None
+
+
+def nsys(trusted, archive, nsys_args, application, overrides):
+    """Under the GPU lease: an Nsight Systems profile; the report comes back as bytes, with a text
+    summary of its CUDA tables (nsys stats, rendered without the GPU)."""
+    tool = _executable('nsys', '/opt/nvidia/nsight-systems/*/bin/nsys', '/usr/local/cuda/bin/nsys')
+    root = _install_root(tool, 'nsight-systems')
+    binds = (root,) if root is not None else ()
+    options = list(nsys_args)
+    # CPU sampling and context switches need host perf privileges the sandbox does not have.
+    if not any(o.split('=', 1)[0] in ('-s', '--sample') for o in options):
+        options += ['--sample=none']
+    if not any(o.split('=', 1)[0] == '--cpuctxsw' for o in options):
+        options += ['--cpuctxsw=none']
+
+    def collect(workspace):
+        path = workspace / '.kcoral' / 'tmp' / 'capture.nsys-rep'
+        if path.is_file() and not path.is_symlink():
+            if path.stat().st_size > REPORT_LIMIT:
+                return {'report': None, 'report_error': f'the report exceeds {REPORT_LIMIT // 1024**2} MiB'}
+            return {'report': path.read_bytes()}
+        return {'report': None}
+
+    outcome = _tool_run(trusted, archive, [tool, 'profile', '--output', NSYS_REPORT, '--force-overwrite', 'true',
+                                           *options, *_worker_python(application)],
+                        overrides, collect=collect, binds=binds)
+    outcome['tool_version'] = _version(tool)
+    if outcome.get('report'):
+        details, box = _launch(trusted, {'capture.nsys-rep': outcome['report']}, (), gpu=False, timeout=90,
+                               program=[tool, 'stats', '--report', ','.join(NSYS_SUMMARY), '--format', 'column',
+                                        '--force-export', 'true', '/work/capture.nsys-rep'], binds=binds)
+        box.close()
+        if details['exit_code'] == 0:
+            outcome['details'] = details['stdout']
+    return outcome
+
+
+def _version(tool):
+    """The tool's own version line (the trusted binary, run on this host)."""
+    import subprocess
+    try:
+        done = subprocess.run([tool, '--version'], capture_output=True, text=True, timeout=30)
+        return ' '.join((done.stdout or done.stderr).split())[-200:]
+    except Exception as error:  # informational only
+        return f'unknown ({type(error).__name__})'

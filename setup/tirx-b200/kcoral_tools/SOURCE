@@ -1,0 +1,3 @@
+tirx-harness 7ec7e40fe0e8ab51fddebfbdf77c0f314972f415 evolution/__init__.py and evolution/remote/{__init__,kcoral_tool,kcoral_python,kcoral_ncu,kcoral_compute_sanitizer,kcoral_iket}.py, verbatim.
+The workspace shims (shims/) reuse their parsers and input packing; the GPU side is remote_runner.py, not kcoral_tool_worker.py.
+evolution/remote/kcoral_nsys.py is ours (tirx-harness has no nsys tool): kcoral_ncu.py's CLI shape for `nsys profile`.
