@@ -1188,18 +1188,31 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('memory', note)
         self.assertNotIn('CPU-time', note)
 
-    async def test_v11_timeout_note_names_the_limit(self):
+    async def test_timeout_note_names_the_limit(self):
         actions = ['{"name":"run_command","arguments":{"command":"racecheck kernel.py"}}',
                    '{"name":"submit","arguments":{}}']
         result, _, _, _ = await self.episode(list(actions), environment=self.cpu_environment(-9, 300., True),
                                              episode_messages='v11')
-        self.assertEqual(result.metadata['tirx_events'][0]['observation']['note'],
-                         "The command reached the sandbox's per-command time limit of 220 s (wall clock) and was "
-                         "stopped; the output shows only what it printed before then.")
+        sized = ("The command reached the sandbox's per-command time limit of 220 s (wall clock) and was "
+                 "stopped; the output shows only what it printed before then. A longer timeout inside the "
+                 "command does not extend this limit.")
+        self.assertEqual(result.metadata['tirx_events'][0]['observation']['note'], sized)
+        # Every version names the limit the sandbox reports (v10 left it out until 2026-12-11).
         result, _, _, _ = await self.episode(list(actions), environment=self.cpu_environment(-9, 300., True))
+        self.assertEqual(result.metadata['tirx_events'][0]['observation']['note'], sized)
+
+    async def test_timeout_note_without_a_reported_limit(self):
+        class TimedOutEnvironment(Environment):
+            async def run(self, command):
+                await super().run(command)
+                return {'exit_code': -9, 'timed_out': True, 'truncated': False, 'output': ''}
+        actions = ['{"name":"run_command","arguments":{"command":"timeout 900 racecheck kernel.py"}}',
+                   '{"name":"submit","arguments":{}}']
+        result, _, _, _ = await self.episode(list(actions), environment=TimedOutEnvironment())
         self.assertEqual(result.metadata['tirx_events'][0]['observation']['note'],
                          "The command reached the sandbox's per-command time limit and was stopped; the output "
-                         "shows only what it printed before then.")
+                         "shows only what it printed before then. A longer timeout inside the command does not "
+                         "extend this limit.")
 
     def test_cpu_limit_kill_needs_a_kill_signal_and_the_limit_in_cpu_time(self):
         from .core import cpu_limit_kill

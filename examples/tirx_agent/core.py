@@ -46,7 +46,9 @@ LOW_CONTEXT = ('Context is nearly exhausted and no candidate has been evaluated:
 # episode_progress only once fewer remain than context, and warns on context alone. v11 also states
 # the generated-token budget in the system text and the prompt, reports it in every episode_progress,
 # bases the low-budget warning (budget_warning) on whichever of context and generated tokens has
-# less left, and names the limit and its value when the sandbox stops a command.
+# less left. Every version names the per-command time limit and its value when the sandbox stops a
+# command (v11 alone did until 2026-12-11), and says that a longer timeout inside the command does not
+# extend it.
 EPISODE_MESSAGES = ('v10', 'v11')
 BUDGET_PARAGRAPH = ('Budget\n- Turns and context tokens are limited, and every tool result reports what remains. The\n'
                     '  episode ends when either runs out, and is scored as above.')
@@ -82,10 +84,14 @@ CUT_TURN_NOTE = CUT_TURN + " The controller removed the turn's text from the con
 # next context holds where the turn ended up (a decision, a half-written command) and not its preamble.
 CUT_TURN_ELIDED = '[... the start of this turn was removed from the context ...]\n'
 CUT_TURN_TAIL = CUT_TURN + " The controller kept only the end of the turn's text in the context."
+# The note on a command the sandbox stopped at its per-command (wall-clock) time limit: its value when
+# the sandbox reports it (environment.last_run time_limit_seconds, the task's command_timeout).
 TIMEOUT_NOTE = ("The command reached the sandbox's per-command time limit and was stopped; the output "
-                "shows only what it printed before then.")
-TIMEOUT_NOTE_V11 = ("The command reached the sandbox's per-command time limit of {limit} s (wall clock) and was "
-                    "stopped; the output shows only what it printed before then.")
+                "shows only what it printed before then. A longer timeout inside the command does not "
+                "extend this limit.")
+TIMEOUT_NOTE_LIMIT = ("The command reached the sandbox's per-command time limit of {limit} s (wall clock) and "
+                      "was stopped; the output shows only what it printed before then. A longer timeout "
+                      "inside the command does not extend this limit.")
 CPU_LIMIT_NOTE = ("A process of this command reached the sandbox's per-process CPU-time limit of {limit} s "
                   "(the CPU time of all its threads) and was killed; the output shows only what it printed "
                   "before then.")
@@ -813,9 +819,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     cut_turn_keep_tokens tokens instead, and the error says so (CUT_TURN_TAIL).
     evaluate_messages is the tool_result wording version (EVALUATE_MESSAGES). episode_messages
     (EPISODE_MESSAGES) v11 reports generated_tokens_remaining in every episode_progress, warns
-    (budget_warning) on whichever of context and generated tokens has less left, and notes the
-    limit and its value on a command the sandbox stopped (environment.last_run); the caller states
-    the budget in the instructions and prompt (budget_instructions, budget_prompt).
+    (budget_warning) on whichever of context and generated tokens has less left; the caller states
+    the budget in the instructions and prompt (budget_instructions, budget_prompt). Every version
+    notes the limit and its value on a command the sandbox stopped (environment.last_run).
     kernel_probe appends the source_contract and trace stages of harness_check probe
     (KERNEL_PROBE_COMMAND) to the observation of a tool call that changed /workspace/kernel.py.
     cut_turn_note (requires compaction) drops a cut turn's whole text from the live context, as
@@ -1237,7 +1243,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     # The sandbox killed the command at its time limit; say so in words, since a
                     # bare exit code with partial or empty output reads like a crash. The worker's
                     # kill at that limit is never counted as a CPU-time or memory kill.
-                    notes.append(TIMEOUT_NOTE_V11.format(limit=limit) if v11 and limit else TIMEOUT_NOTE)
+                    notes.append(TIMEOUT_NOTE_LIMIT.format(limit=limit) if limit else TIMEOUT_NOTE)
                 elif cpu_limit and (used.get('cpu_limit_kills', 0) > 0 if isinstance(used.get('cpu_limit_kills'), int)
                                     else cpu_limit_kill(observation.get('exit_code'), False, used.get('cpu_seconds'),
                                                         cpu_limit)):
