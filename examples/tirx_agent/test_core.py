@@ -656,6 +656,37 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         for text in (NEXT_STEP_PASSED, NEXT_STEP_NOT_GRADED, *NEXT_STEPS.values()):
             self.assertNotRegex(text.lower(), r'rmsnorm|silu|gemm|attention|quant|gdn|kda')
 
+    def test_evaluate_next_step_v2_splits_not_graded_by_retry(self):
+        from .core import (DETERMINISTIC_UNGRADED, NEXT_STEP_NOT_GRADED, NEXT_STEP_NOT_GRADED_SAME, NEXT_STEPS,
+                           next_step_setting)
+        for kind in DETERMINISTIC_UNGRADED:
+            report = {'correct': False, 'eligible': False, 'failure_kind': kind, 'evaluated_by': 'cpu_gate',
+                      'budget_seconds': 600}
+            v1 = tool_result(report, 1, None, messages='v10', next_steps=True)
+            v2 = tool_result(report, 1, None, messages='v10', next_steps='v2')
+            with self.subTest(kind=kind):
+                self.assertEqual(v2['status'], 'not_graded')
+                self.assertEqual(v1['next_step'], NEXT_STEP_NOT_GRADED)
+                self.assertEqual(v2['next_step'], NEXT_STEP_NOT_GRADED_SAME)
+                self.assertEqual({k: v for k, v in v2.items() if k != 'next_step'},
+                                 {k: v for k, v in v1.items() if k != 'next_step'})
+        for kind in ('gpu_timeout', 'gpu_worker_killed', 'gpu_environment_error', 'cpu_check_execution'):
+            report = {'correct': False, 'eligible': False, 'failure_kind': kind,
+                      'evaluated_by': 'gpu' if kind.startswith('gpu') else 'cpu_gate'}
+            with self.subTest(kind=kind):
+                self.assertEqual(tool_result(report, 1, None, messages='v10', next_steps='v2')['next_step'],
+                                 NEXT_STEP_NOT_GRADED)
+        failed = {'correct': False, 'failure_kind': 'correctness', 'evaluated_by': 'gpu',
+                  'correctness_cases': [{'case': 'random', 'ok': False}]}
+        self.assertEqual(tool_result(failed, 1, None, messages='v10', next_steps='v2')['next_step'],
+                         NEXT_STEPS['numerics'])
+        self.assertNotRegex(NEXT_STEP_NOT_GRADED_SAME.lower(), r'rmsnorm|silu|gemm|attention|quant|gdn|kda')
+        self.assertEqual([next_step_setting(c) for c in ({}, {'evaluate_next_step': True},
+                                                         {'evaluate_next_step': 'v2'})], [False, True, 'v2'])
+        for bad in ('v3', 'true', 1.5):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                next_step_setting({'evaluate_next_step': bad})
+
     def test_format_rejects_say_what_to_do(self):
         # v12c: 862 turns without a tool call read "Expecting value: line 1 column 1 (char 0)", and
         # invented tools (read_file 126, write_file, read) an unsupported call.

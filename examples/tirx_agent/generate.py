@@ -22,7 +22,7 @@ import time
 
 from .compaction import COMPACTION_REASONING, REATTACH_MODES, REATTACH_TOKENS, Checkpoint, prompt_version
 from .core import (CUT_TURN_CLOSES, THINK_CLOSES, budget_instructions, budget_prompt, episode_messages,
-                   evaluate_messages, run_episode, tool_result)
+                   evaluate_messages, next_step_setting, run_episode, tool_result)
 from .credit import resolve as resolve_credit
 from . import kernel_stub
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
@@ -471,10 +471,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # evaluate results (core.tool_result); absent or "v9" keeps the v9 wording.
     messages = evaluate_messages(config)
     # "evaluate_next_step": true adds a generic next_step to every evaluate result (core.NEXT_STEPS, by
-    # status and stage); off by default.
-    evaluate_next_step = config.get('evaluate_next_step', False)
-    if not isinstance(evaluate_next_step, bool):
-        raise ValueError('evaluate_next_step must be true or false')
+    # status and stage); "v2" also tells a not_graded result whose kind repeats on the same bytes to
+    # change the kernel (core.DETERMINISTIC_UNGRADED); off by default.
+    evaluate_next_step = next_step_setting(config)
     # "kernel_probe": true appends the source_contract and trace stages of harness_check probe to the
     # observation of a tool call that changed /workspace/kernel.py (core.KERNEL_PROBE_COMMAND); off
     # by default.
