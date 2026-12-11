@@ -46,7 +46,7 @@ def numsim_layer(runtime, task):
 
 class EnrootEnvironment:
     def __init__(self, image, *, task, runtime, log_dir=None, memory='16g',
-                 workspace_size='4g', command_timeout=600):
+                 workspace_size='4g', command_timeout=600, shape=None):
         if not runtime.get('validated') or not runtime.get('runtime_id'):
             raise SandboxInfrastructureError('Enroot task runtime has not passed promotion checks')
         if task not in runtime['tasks']:
@@ -54,6 +54,12 @@ class EnrootEnvironment:
         if task not in ('gemm', 'attention') and not runtime.get('task_files', {}).get(task):
             raise SandboxInfrastructureError(f'The Enroot task runtime does not pin the files of task {task}; '
                                              're-validate and re-promote it')
+        # A non-default shape of a registry task (task_registry.Shape; None for the default shape):
+        # its sandboxes mount the executor's shape_files pins and see the task file narrowed to it.
+        self.shape = shape
+        if shape is not None and not runtime.get('shape_files', {}).get(task, {}).get(shape):
+            raise SandboxInfrastructureError(f'The Enroot task runtime does not pin the files of shape {shape} of '
+                                             f'task {task}; re-validate and re-promote it')
         prepared = runtime['tasks'][task]
         if prepared['source_image'] != image:
             raise SandboxInfrastructureError('Enroot rootfs and pinned task image disagree')
@@ -102,11 +108,14 @@ class EnrootEnvironment:
                '--timeout', str(self.timeout), '--task', self.task, '--cpus', str(self.cpus),
                '--loader', json.dumps(TOOL_LOADER),
                # The executor's pins of this task's specification files; the worker checks and mounts them.
-               '--task-files', json.dumps(self.runtime.get('task_files', {}).get(self.task, {})),
+               '--task-files', json.dumps(self.runtime['shape_files'][self.task][self.shape] if self.shape
+                                          else self.runtime.get('task_files', {}).get(self.task, {})),
                # The executor's pins of the CPU gate's files (none: the image's copies).
                '--gate-files', json.dumps(self.runtime.get('gate_files', {})),
                # The executor's pinned masks of this task (task_registry.task_masks); the worker covers them.
                '--masks', json.dumps(self.runtime.get('task_masks', {}).get(self.task, []))]
+        if self.shape:
+            cmd += ['--shape', self.shape]
         # The worker seeds every workspace with the image's prebuilt NumSim cache; a validation
         # runtime may set numsim_prebuilt: false to compare against cold builds.
         if self.runtime.get('numsim_prebuilt', True) is False:

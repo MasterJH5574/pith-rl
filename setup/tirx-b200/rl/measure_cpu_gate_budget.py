@@ -12,8 +12,9 @@ Nothing is graded or written into the registry: record the printed reference_sec
 reference_evidence and seconds in setup/tirx-b200/tasks/<task>.json by hand.
 
 usage (inside a CPU step of the allocation; see measure_cpu_gate_budget.sh):
-  measure_cpu_gate_budget.py <executor.json> <output_dir> <task> [--kernel PATH] [--repeats N]
-The kernel defaults to setup/tirx-b200/rl/controls/<task>.py. The executor need not be activated (a
+  measure_cpu_gate_budget.py <executor.json> <output_dir> <task> [--shape LABEL] [--kernel PATH] [--repeats N]
+The kernel defaults to setup/tirx-b200/rl/controls/<task>.py, or <task>_<shape>.py with --shape (a
+non-default shape, gated in a sandbox of that shape; record its numbers in the shape's cpu_gate). The executor need not be activated (a
 candidate's executor/executor.json works); it must list the task (promote_enroot_runtime.py lists
 every registry task) and use the prebuilt NumSim cache.
 """
@@ -76,14 +77,17 @@ async def main():
     parser.add_argument('executor')
     parser.add_argument('output')
     parser.add_argument('task')
-    parser.add_argument('--kernel', help='reference kernel (default: rl/controls/<task>.py)')
+    parser.add_argument('--shape', help='a non-default shape of the task (default: the default shape)')
+    parser.add_argument('--kernel', help='reference kernel (default: rl/controls/<task>[_<shape>].py)')
     parser.add_argument('--repeats', type=int, default=3)
     parser.add_argument('--evidence', help='where the evidence is published (default: output)')
     args = parser.parse_args()
     task = get_task(args.task)
-    kernel = Path(args.kernel) if args.kernel else HERE / 'controls' / f'{task.name}.py'
+    shape = task.shape(args.shape)
+    stem = task.name if shape.label == task.default_shape else f'{task.name}_{shape.label}'
+    kernel = Path(args.kernel) if args.kernel else HERE / 'controls' / f'{stem}.py'
     if not kernel.is_file():
-        raise SystemExit(f'No reference kernel for {task.name}: write rl/controls/{task.name}.py '
+        raise SystemExit(f'No reference kernel for {stem}: write rl/controls/{stem}.py '
                          '(a correct, clean kernel, validated through the judge) or pass --kernel')
     if args.repeats < 1:
         raise SystemExit('--repeats must be positive')
@@ -101,7 +105,7 @@ async def main():
     runtime |= {'runtime_id': 'cpu-gate-budget-measurement-only', 'validated': True, 'backend': 'enroot',
                 'state_directory': str(output / 'workers')}
     evaluator = CheckedEvaluator(output, default_image(runtime, task.name), 'http://unused',
-                                 task=task.name, execution_runtime=runtime)
+                                 size=args.shape, task=task.name, execution_runtime=runtime)
     # Measure without the current budget cutting the run short.
     evaluator.cpu_gate_seconds = CPU_GATE_MAX_SECONDS
     runs = []
@@ -118,9 +122,9 @@ async def main():
                'problem': check_run(result, timing, digest)}
         runs.append(row)
         print(json.dumps(row), flush=True)
-    summary = {'task': task.name, 'kernel': str(kernel), 'kernel_sha256': digest, 'host': socket.gethostname(),
+    summary = {'task': task.name, 'shape': shape.label, 'kernel': str(kernel), 'kernel_sha256': digest, 'host': socket.gethostname(),
                'runtime_id': json.loads(Path(args.executor).read_text()).get('runtime_id'),
-               'sandbox_cpus': runtime.get('sandbox_cpus', 2), 'current_budget': task.cpu_gate['seconds'],
+               'sandbox_cpus': runtime.get('sandbox_cpus', 2), 'current_budget': shape.cpu_gate['seconds'],
                'rule': 'clamp(ceil(4 x median gate seconds), 600, 1800)', 'runs': runs, **derive(runs)}
     (output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
     if 'refused' in summary:

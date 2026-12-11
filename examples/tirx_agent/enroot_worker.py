@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import resource
 import selectors
 import shutil
@@ -209,6 +210,32 @@ def sandbox_masks(task, files, masks):
         return files, masks
     del spec['sandbox']['mask']
     return {**files, spec_path: (json.dumps(spec, indent=2) + '\n').encode()}, masks
+
+
+# The task fields a non-default shape may override (task_registry.SHAPE_OVERRIDES), copied onto the
+# top level of the sandbox's task file so the CPU gate reads the shape's oracle.
+SHAPE_OVERRIDES = ('summary', 'prompt', 'docs', 'oracle', 'cpu_gate')
+
+
+def select_shape(task, files, shape):
+    """The sandbox files with the task file narrowed to one non-default shape (None: unchanged): its
+    overrides at the top level, default_shape and shapes naming only it. The executor's shape pins
+    already put the shape's guide at the task's guide path."""
+    if shape is None:
+        return files
+    spec_path = f'/opt/tirx-tasks/{task}.json'
+    if not isinstance(shape, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_]*', shape) or spec_path not in files:
+        raise RuntimeError(f'Invalid shape {shape!r} for task {task}')
+    spec = json.loads(files[spec_path])
+    entry = spec.get('shapes', {}).get(shape)
+    if not isinstance(entry, dict) or shape == spec.get('default_shape'):
+        raise RuntimeError(f'Task {task} has no non-default shape {shape!r}')
+    for key in SHAPE_OVERRIDES:
+        if key in entry:
+            spec[key] = entry.pop(key)
+    spec.pop('docs', None)  # the guide path stays sandbox.docs; the shape's guide is mounted there
+    spec['default_shape'], spec['shapes'] = shape, {shape: entry}
+    return {**files, spec_path: (json.dumps(spec, indent=2) + '\n').encode()}
 
 
 def mask_mounts(image_opt, empty, masks, occupied):
@@ -863,6 +890,7 @@ def main():
                         help="JSON {sandbox path: {source, sha256}}: the executor's pins of the gate files")
     parser.add_argument('--masks', default='[]',
                         help="JSON [sandbox path]: the executor's pinned masks of the task (sandbox_masks)")
+    parser.add_argument('--shape', help="a non-default shape of the registry task (select_shape)")
     parser.add_argument('--loader', required=True, help='JSON {library name: path in the rootfs}')
     # Validation only: leave the image's prebuilt NumSim cache unused (a cold build, as before).
     parser.add_argument('--cold-numsim', action='store_true')
@@ -881,6 +909,7 @@ def main():
     # Refuse a task whose pinned specification does not match before anything starts.
     spec_files, _ = task_specification(args.task, json.loads(args.task_files))
     spec_files, masks = sandbox_masks(args.task, spec_files, json.loads(args.masks))
+    spec_files = select_shape(args.task, spec_files, args.shape)
     spec_files = {**spec_files, **gate_files(json.loads(args.gate_files))}
     loader = check_loader(json.loads(args.loader), rootfs, TOOL_LOADER_NAMES)
     # mount is trusted setup, before reading any candidate request. This mount

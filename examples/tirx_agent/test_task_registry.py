@@ -77,6 +77,15 @@ def snapshot():
     return out
 
 
+def with_gate(task, **gate):
+    """The task with these cpu_gate fields changed, on the task and its default shape (which carries the
+    resolved budget the evaluator and command_timeout read)."""
+    import dataclasses
+    default = task.shape()
+    shapes = {**task.shapes, default.label: dataclasses.replace(default, cpu_gate={**default.cpu_gate, **gate})}
+    return dataclasses.replace(task, cpu_gate={**task.cpu_gate, **gate}, shapes=shapes)
+
+
 def prepare_data():
     import importlib.util
     spec = importlib.util.spec_from_file_location('prepare_data', ROOT / 'setup/tirx-b200/rl/prepare_data.py')
@@ -180,14 +189,14 @@ class CpuGateBudgetTests(unittest.TestCase):
         self.assertEqual({name: task_registry.command_timeout(name) for name in task_registry.tasks()}, expected)
         task = task_registry.get_task('silu_and_mul')
         for reference, seconds in ((None, 600), (16.1, 180), (90, 180), (90.1, 181), (250.2, 501), (300, 600), (900, 600)):
-            changed = task.__class__(**{**task.__dict__, 'cpu_gate': {**task.cpu_gate, 'reference_seconds': reference}})
+            changed = with_gate(task, reference_seconds=reference)
             with self.subTest(reference=reference), mock.patch.object(task_registry, 'get_task', return_value=changed):
                 self.assertEqual(task_registry.command_timeout('silu_and_mul'), seconds)
 
     def test_evaluator_uses_the_task_budget(self):
         from .checked_evaluator import CheckedEvaluator
         task = task_registry.get_task('silu_and_mul')
-        changed = task.__class__(**{**task.__dict__, 'cpu_gate': {**task.cpu_gate, 'seconds': 1234}})
+        changed = with_gate(task, seconds=1234)
         with tempfile.TemporaryDirectory() as directory, \
                 mock.patch('examples.tirx_agent.checked_evaluator.get_task', return_value=changed):
             evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused', task='silu_and_mul',
