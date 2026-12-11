@@ -1714,7 +1714,7 @@ class CompactionLimitTests(unittest.IsolatedAsyncioTestCase):
                 continue
             limits = compaction_limits(config)
             with self.subTest(config=name):
-                if name.startswith(('v12-lc', 'v12g-lc')) and not name.endswith('lc32ctl-config.json'):
+                if name.startswith(('v12-lc', 'v12g-lc', 'v12i-lc')) and not name.endswith('lc32ctl-config.json'):
                     self.assertEqual(limits, {'summary_tokens': 4096})
                     continue
                 self.assertEqual(limits, {})
@@ -1805,10 +1805,19 @@ class CompactionLimitTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(configs['v12g-lc128b-config.json'], lc128b)
         self.assertEqual(configs['v12g-lc256b-config.json'], {**lc128b, 'context_tokens': 262144})
 
+    def test_v12i_arms_are_the_v12g_arms_plus_the_three_message_options(self):
+        configs = self.configs()
+        options = {'evaluate_next_step': 'v2', 'evaluate_cpu_time': True, 'summary_read_facts': True}
+        for v12g, v12i in (('v12g-tools', 'v12i-tools'), ('v12g-lc128', 'v12i-lc128'),
+                           ('v12g-lc256b', 'v12i-lc256b')):
+            with self.subTest(arm=v12i):
+                self.assertEqual(configs[f'{v12i}-config.json'], {**configs[f'{v12g}-config.json'], **options})
+
     def test_long_context_datasets_state_their_budget(self):
         from .task_registry import task_ids, task_prompt
         root = PROMPT.parents[1] / 'rl'
-        for name in ('v12-lc128', 'v12-lc128b', 'v12-lc256b', 'v12g-lc128', 'v12g-lc128b', 'v12g-lc256b'):
+        for name in ('v12-lc128', 'v12-lc128b', 'v12-lc256b', 'v12g-lc128', 'v12g-lc128b', 'v12g-lc256b',
+                     'v12i-lc128', 'v12i-lc256b'):
             config = self.configs()[f'{name}-config.json']
             directory = root / 'data' / f"t{config['episode_turns']}-c{config['context_tokens']}"
             for task, task_id in task_ids().items():
