@@ -1,4 +1,4 @@
-"""Build the registry tasks' guide variants of the knowledge-base option guide_layout.
+"""Build the registry tasks' guide variants of the knowledge-base options guide_layout and guide_factory.
 
 Each registry task's guide (setup/tirx-b200/docs/<TASK>.md, the v12i text) is parsed into its
 task-specific parts (title, introduction, the NumSim/GPU paragraph of its Submission ABI section)
@@ -11,10 +11,15 @@ checked by rebuilding the v12i guide byte for byte, so nothing task-specific is 
   move to one notes file, CHECKER_NOTES.md, which the guide points to. The words are the v12i
   guide's, less two sentences each guide said twice. Every guide then fits the 120-line command
   output cap, so one read shows it whole.
+- guide_factory: the Submission ABI states both accepted forms, inline and factory, and what each
+  accepts, as the source contract (factory_contract.py, exploration_contract.py) does; it replaces
+  the v12i authoring-boundary paragraph, which listed the inline rules only and named the factory as
+  `native_factory(...)` without saying what that is.
 
 usage: build_task_guides.py [--check]
-Writes docs/v12j/guide_layout/<TASK>.md and docs/v12j/CHECKER_NOTES.md; --check only verifies that
-the written files are current.
+Writes docs/v12j/<variant>/<TASK>.md for the variants guide_layout, guide_factory and
+guide_factory+guide_layout, and docs/v12j/CHECKER_NOTES.md; --check only verifies that the written
+files are current.
 """
 import argparse
 import json
@@ -26,7 +31,7 @@ BASE = Path(__file__).resolve().parents[1]
 DOCS = BASE / 'docs'
 OUTPUT = DOCS / 'v12j'
 LEGACY = ('gemm', 'attention')
-OPTIONS = ('guide_layout',)
+OPTIONS = ('guide_factory', 'guide_layout')
 WIDTH = 104
 MAX_LINES = 120
 
@@ -168,6 +173,44 @@ GPU alignment faults return feedback. Other infrastructure errors remain distinc
 from an incorrect kernel. Check generated instruction widths and pointer alignment.
 '''
 
+# guide_factory: the Submission ABI's statement of the two accepted forms (factory_contract.validate:
+# a module-level def of the entry is checked by exploration_contract.validate, anything else as a
+# factory export). <ENTRY>, <PARAMETERS>, <SIGNATURE> and <OUTPUT> are the task's.
+FORMS = '''## Submission ABI
+
+Export `<ENTRY>` from `/workspace/kernel.py` in one of two forms. Its kernel takes `<PARAMETERS>`
+in this order and writes only `<OUTPUT>`.
+- Inline form: a module-level `def <SIGNATURE>` decorated with `@txl.kernel()` or `@T.function`.
+  Other functions are undecorated helpers that run while it is traced.
+- Factory form: no module-level `def <ENTRY>`, but one module-level assignment `<ENTRY> = make(...)`,
+  where `make` is any function defined in the file (written `native_factory(...)` elsewhere; it is
+  not a library function). It runs on import, traces a nested `@txl.kernel()` or `@T.function`
+  kernel with the parameters above and returns that Kernel or Function, which the evaluator compiles.
+
+Both forms accept only these imports, at module level: `from tvm_tirx.script import tirx as T`,
+`import tirx_kernels.tirx_lite as txl`, `from tvm_tirx.backend.cuda.layout import mma_shared_layout`
+and `from tvm_tirx.backend.cuda.lang import SMEMPool`. Calls are limited to `T.*` and `txl.*`
+(including `txl.ptx[...]`), functions defined in the file, `mma_shared_layout`, `SMEMPool`, `range`,
+`min`, `max`, `int`, `float`, `len`, the offset function returned by `.encode`, and the methods
+`.alloc`, `.arrive`, `.commit`, `.encode`, `.init`, `.mma_desc`, `.move_base_to`, `.ptr_to`,
+`.reinterpret`, `.reshape`, `.slice`, `.view` and `.wait`. The factory form also accepts `tuple`,
+`list`, `str`, `bool`, the methods `.role`, `.register_scope`, `.worker`, `.remote_view`, `.emit`,
+`.advance`, `.run_scheduler`, `.advance_coords`, `.consume`, `.consume_wg`, `.mark_done_if_drained`,
+`.valid` and `.reset`, assignments to a defined function's `__annotations__`, and one host call,
+`T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (or `txl.call_packed`) with that literal
+first argument, to encode a tensor map. Refused: other methods (a list's `.append`, `.offset_of`,
+`.permute`, `.rearrange`, ...), `while`, `lambda`, `class`, `try`/`raise`, `del`,
+`global`/`nonlocal`, `async`, set or dict comprehensions, generator expressions, names starting with
+`__`, attributes starting with `_`, other attribute assignments, rebinding an import, and the
+attributes `evaluate`, `macro`, `compile`, `jit`, `extern`, `call_extern`, `call_intrin`,
+`llvm_intrin`, `call_cpacked` and `call_packed` otherwise. In the inline form, module-level
+assignments are literal constants, other assignments target new local names, tuples of them, or
+subscripts of `<OUTPUT>` or of local buffers; parameters,
+imports, the entry and helpers cannot be rebound, and helper names are distinct from each other and
+from those names. The source is at most 100 KB; a literal `__all__` naming the entry is accepted.
+'''
+
+
 # The first sentence of every guide's NumSim/GPU paragraph; guide_layout drops it, since the checking
 # tools section right beside it lists the same commands.
 CHECKS_PREFIX = ('Use `python /opt/harness_check.py synccheck`, `racecheck`, `dump`, or `numsim`\n'
@@ -203,6 +246,13 @@ def parse(task):
 
 def rebuild_v12i(parts):
     return build(parts, ())
+
+
+def forms(parts):
+    entry, parameters = parts['entry'], parts['parameters']
+    return (FORMS.replace('<SIGNATURE>', f'{entry}({", ".join(parameters)})')
+            .replace('<PARAMETERS>', f'({", ".join(parameters)})').replace('<OUTPUT>', parameters[-1])
+            .replace('<ENTRY>', entry))
 
 
 def wrap(text, width):
@@ -262,12 +312,19 @@ def build(parts, options):
     """The guide of these knowledge-base options (a subset of OPTIONS; none is the v12i guide)."""
     entry = parts['entry']
     if 'guide_layout' not in options:
-        abi = substitute(BOUNDARY, entry) + '\n\n## Submission ABI\n\n' + parts['export'] + ABI_FORMS + '\n'
+        if 'guide_factory' in options:
+            abi = forms(parts) + '\n'
+        else:
+            abi = (substitute(BOUNDARY, entry) + '\n\n## Submission ABI\n\n' + parts['export'] + ABI_FORMS
+                   + '\n')
         return (parts['head'] + '\n' + KNOWLEDGE_BASE + '\n' + EXPLORE + '\n' + TOOLS + '\n' + abi
                 + CHECKS_PREFIX + parts['checks'] + '\n' + PROBE + '\n' + NOTES)
     # guide_layout: the interface and the checking tools first, then the knowledge base, exploring and
     # the checker notes, wrapped at WIDTH; the v12i words but for two sentences said twice.
-    abi = '## Submission ABI\n\n' + substitute(BOUNDARY, entry) + '\n' + parts['export'] + ABI_FORMS
+    if 'guide_factory' in options:
+        abi = forms(parts)
+    else:
+        abi = '## Submission ABI\n\n' + substitute(BOUNDARY, entry) + '\n' + parts['export'] + ABI_FORMS
     tools = TOOLS.replace('## Runnable tools', '## Checking tools').replace(
         '```\npython /opt/harness_check.py synccheck', '```\npython /opt/harness_check.py probe /workspace/kernel.py\n'
         'python /opt/harness_check.py synccheck')
@@ -284,7 +341,7 @@ def notes():
     return reflow(NOTES_TITLE + NOTES)
 
 
-VARIANTS = (('guide_layout',),)
+VARIANTS = (('guide_factory',), ('guide_layout',), ('guide_factory', 'guide_layout'))
 
 
 def outputs():

@@ -1,4 +1,5 @@
-"""The guide variants of the knowledge-base option guide_layout (rl/build_task_guides.py)."""
+"""The guide variants of the knowledge-base options guide_layout and guide_factory (rl/build_task_guides.py)."""
+import ast
 import importlib.util
 import json
 from pathlib import Path
@@ -14,6 +15,17 @@ SPEC.loader.exec_module(guides)
 REGISTRY_TASKS = [task for task in task_registry.tasks() if task not in task_registry.LEGACY_TASKS]
 
 
+def contract_names():
+    """(inline METHODS, FORBIDDEN, IMPORTS, the factory form's extra methods) read from the contract sources."""
+    inline = ast.parse((BASE / 'exploration_contract.py').read_text())
+    values = {node.targets[0].id: ast.literal_eval(node.value) for node in inline.body
+              if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+              and node.targets[0].id in ('METHODS', 'FORBIDDEN', 'IMPORTS')}
+    factory = (BASE / 'factory_contract.py').read_text()
+    extra = re.search(r"node\.func\.attr in METHODS \| (\{[^}]*\})", factory)
+    return values['METHODS'], values['FORBIDDEN'], values['IMPORTS'], ast.literal_eval(extra.group(1))
+
+
 class TaskGuideTests(unittest.TestCase):
     def test_written_variants_are_current(self):
         guides.main(['--check'])
@@ -27,7 +39,7 @@ class TaskGuideTests(unittest.TestCase):
     def test_layout_guides_are_read_whole_with_the_interface_first(self):
         for task in REGISTRY_TASKS:
             parts = guides.parse(task)
-            for options in (('guide_layout',),):
+            for options in (('guide_layout',), ('guide_factory', 'guide_layout')):
                 lines = guides.build(parts, options).splitlines()
                 self.assertLessEqual(len(lines), guides.MAX_LINES, (task, options))
                 self.assertLessEqual(max(map(len, lines)), 110, (task, options))
@@ -54,12 +66,33 @@ class TaskGuideTests(unittest.TestCase):
                           '- API version and CPU checker notes: `/opt/tirx-docs/CHECKER_NOTES.md`.')
             self.assertEqual(sorted(old + added), sorted(new + removed), task)
 
+    def test_factory_guides_state_both_forms_as_the_contract_accepts(self):
+        methods, forbidden, imports, extra = contract_names()
+        for task in REGISTRY_TASKS:
+            spec = task_registry.get_task(task)
+            for options in (('guide_factory',), ('guide_factory', 'guide_layout')):
+                text = ' '.join(guides.build(guides.parse(task), options).split())
+                self.assertNotIn('The authoring boundary', text)
+                self.assertIn(f"`def {spec.entry}({', '.join(spec.parameters)})`", text)
+                self.assertIn(f'`{spec.entry} = make(...)`', text)
+                self.assertIn('`native_factory(...)` elsewhere; it is not a library function', text)
+                abi = text.split('## Submission ABI', 1)[1].split('## ', 1)[0]
+                for name in imports:
+                    self.assertIn(f'`{name}`', abi)
+                for name in methods | extra:
+                    self.assertIn(f'`.{name}`', abi)
+                for name in forbidden:
+                    self.assertIn(f'`{name}`', abi)
+                listed = set(re.findall(r'`\.(\w+)`', abi.split('Refused:')[0]))
+                self.assertEqual(listed, methods | extra)
+
     def test_options_mount_their_guide_variant(self):
         for task in REGISTRY_TASKS:
             docs = task_registry.get_task(task).sandbox['docs']
             guide = f'/opt/tirx-docs/{docs}'
             self.assertEqual(task_registry.task_mounts(task, [])[guide], BASE / 'docs' / docs)
-            for options, directory in ((['guide_layout'], 'guide_layout'),):
+            for options, directory in ((['guide_layout'], 'guide_layout'), (['guide_factory'], 'guide_factory'),
+                                       (['guide_layout', 'guide_factory'], 'guide_factory+guide_layout')):
                 mounts = task_registry.task_mounts(task, options)
                 self.assertEqual(mounts[guide], task_registry.KNOWLEDGE_BASE_DIR / directory / docs)
                 self.assertEqual('/opt/tirx-docs/CHECKER_NOTES.md' in mounts, 'guide_layout' in options)
