@@ -22,7 +22,7 @@ import time
 
 from .compaction import COMPACTION_REASONING, REATTACH_MODES, REATTACH_TOKENS, Checkpoint, prompt_version
 from .core import (CUT_TURN_CLOSES, THINK_CLOSES, budget_instructions, budget_prompt, episode_messages,
-                   evaluate_messages, next_step_setting, run_episode, tool_result)
+                   evaluate_messages, next_step_setting, run_episode, tool_result, turn_cap_instructions)
 from .credit import resolve as resolve_credit
 from . import kernel_stub
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
@@ -208,13 +208,16 @@ def continuation_ids(options, tokenizer):
     return ids
 
 
-def continuation_observation(result, turns, context_left, length, generated_left=None):
+def continuation_observation(result, turns, context_left, length, generated_left=None, turn_tokens=None):
     """The observation that continues the episode after its first passing evaluate: exactly what
     that evaluate returns (its tool_result) with the usual episode_progress, so the model sees one
     seamless episode. turns is what the episode's turn budget has left; the context left is counted after
     the observation itself (`length(observation)` tokens), as core.run_episode counts it.
-    generated_left (episode_messages v11) also reports the generated tokens left."""
+    generated_left (episode_messages v11) also reports the generated tokens left; turn_tokens
+    (turn_cap_note) the per-turn generation cap, as core.run_episode reports it."""
     progress = {'turns_remaining': turns, 'context_tokens_remaining': context_left}
+    if turn_tokens is not None:
+        progress['tokens_per_turn'] = turn_tokens
     if generated_left is not None:
         progress['generated_tokens_remaining'] = generated_left
     if isinstance(result, list):
@@ -312,6 +315,14 @@ async def generate(args, sample, sampling_params, evaluation=False):
     parallel = parallel_tool_calls(config)
     if parallel:
         instructions = parallel_instructions(instructions, parallel)
+    # "turn_cap_note": true states the per-turn generation cap at the end of the Budget paragraph, with
+    # generic advice to keep derived facts in a workspace file and build the kernel in steps
+    # (core.turn_cap_instructions), and reports it as tokens_per_turn in every episode_progress.
+    turn_cap_note = config.get('turn_cap_note', False)
+    if not isinstance(turn_cap_note, bool):
+        raise ValueError('turn_cap_note must be true or false')
+    if turn_cap_note:
+        instructions = turn_cap_instructions(instructions, config['turn_generation_tokens'], edit_tool)
     image = runtime['images'][get_task(task).sandbox['image']]
     execution_runtime = sandbox_runtime()
     if runtime.get('image_format') == 'enroot-squashfs' and execution_runtime['backend'] != 'enroot':
@@ -516,7 +527,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     phase_options = dict(max_context=context, max_observation_tokens=4096,
         format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,
         evaluate_messages=messages, episode_messages=limits, kernel_probe=kernel_probe,
-        evaluate_next_step=evaluate_next_step, evaluate_cpu_time=evaluate_cpu_time,
+        evaluate_next_step=evaluate_next_step, evaluate_cpu_time=evaluate_cpu_time, turn_cap_note=turn_cap_note,
         enable_thinking=True, include_progress=True, evaluate_final_candidate=True,
         instruction_text=instructions, compaction=checkpoint,
         low_context_tokens=config['low_context_tokens'],
@@ -565,7 +576,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 ids = continuation_ids(phase_options, tokenizer)
                 initial = continuation_observation(results or passed,
                     turns_left, context - len(sample.tokens), lambda observation: len(ids(observation)),
-                    generated_left=generated_left if limits == 'v11' else None)
+                    generated_left=generated_left if limits == 'v11' else None,
+                    turn_tokens=config['turn_generation_tokens'] if turn_cap_note else None)
                 observation_ids = ids(initial)
                 if len(observation_ids) > 4096:
                     raise ValueError('Continuation observation exceeds the fixed observation cap')

@@ -226,6 +226,28 @@ def budget_instructions(instructions, turns, context, generated):
         turns=turns, context=context, generated=generated))
 
 
+# "turn_cap_note": true (generate.py; off by default) states the per-turn generation cap: a bullet at the
+# end of the system text's Budget paragraph (turn_cap_instructions), with generic advice to keep derived
+# facts in a workspace file and to build the kernel in steps, and tokens_per_turn in every episode_progress.
+TURN_CAP_BULLET = (
+    '- A turn ends after {cap} generated tokens, reasoning included; a turn cut there runs no\n'
+    '  tool call. Record facts you derive in a notes file under /workspace, and build the kernel\n'
+    '  up in steps {steps} rather than writing it whole in one turn.')
+TURN_CAP_STEPS = ('with edit_file', 'with small edits')
+
+
+def turn_cap_instructions(instructions, cap, edit_tool):
+    """The instructions with TURN_CAP_BULLET ending the Budget paragraph (v10's or v11's). Refuses
+    text without exactly one Budget paragraph."""
+    if instructions.count('\nBudget\n- ') != 1:
+        raise ValueError('The instructions lack the Budget paragraph that turn_cap_note extends')
+    start = instructions.index('\nBudget\n- ')
+    end = instructions.find('\n\n', start + 1)
+    end = len(instructions) if end < 0 else end
+    bullet = TURN_CAP_BULLET.format(cap=cap, steps=TURN_CAP_STEPS[0 if edit_tool else 1])
+    return instructions[:end] + '\n' + bullet + instructions[end:]
+
+
 def budget_prompt(prompt, turns, context, generated):
     """The prompt of episode_messages v11: its budget line also states the generated-token budget.
     Refuses a prompt without exactly one v10 budget line of these turns and context tokens."""
@@ -856,7 +878,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       cut_turn_note=False, warning_forecast=False, thinking_budget=None,
                       think_close=THINK_CLOSE, seeded_kernel=None, cut_turn_close='bare',
                       parallel_tool_calls=None, format_observations=None, evaluate_next_step=False,
-                      evaluate_cpu_time=False):
+                      evaluate_cpu_time=False, turn_cap_note=False):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -904,6 +926,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     seeded_kernel is the stub source the caller wrote to /workspace/kernel.py before the episode
     (kernel_stub.py): those bytes count as unchanged for kernel_probe, the forecast words them as
     FORECAST_STUB, and the finalizer does not evaluate them.
+    turn_cap_note reports max_turn_tokens as tokens_per_turn in every episode_progress (the caller
+    states it in the instructions, turn_cap_instructions).
     """
     prompt = sample.prompt if isinstance(sample.prompt, str) else json.dumps(sample.prompt)
     instructions = INSTRUCTIONS if instruction_text is None else instruction_text
@@ -1472,6 +1496,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                                    max_generated_tokens - (generated_count() - generated_before))
             progress = {'turns_remaining': max_turns - turn - 1,
                         'context_tokens_remaining': max_context - len(sample.tokens)}
+            if turn_cap_note and max_turn_tokens is not None:
+                progress['tokens_per_turn'] = max_turn_tokens
             if v11 and generated_remaining is not None:
                 progress['generated_tokens_remaining'] = generated_remaining
             windows = compaction is not None and compaction.report_windows
