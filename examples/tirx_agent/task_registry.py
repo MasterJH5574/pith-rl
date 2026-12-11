@@ -328,13 +328,16 @@ def controls():
 # setup/tirx-b200}, which may replace the task's own files (its guide).
 # - guide_layout, guide_factory: the task's guide rebuilt by rl/build_task_guides.py (both together:
 #   docs/v12j/guide_factory+guide_layout/); guide_layout also mounts the notes file its guides point to.
+# - instruction_examples: short single-tile examples of instruction families (kb/instruction_examples),
+#   beside the image's tirx-lite examples in the knowledge base's copy of the package.
 # - kernel_catalog: the task's view of the public kernel catalogue (rl/build_kernel_catalog.py), which
 #   leaves out the files its masks hide, as KERNEL_CATALOG.md.
-KNOWLEDGE_BASE_OPTIONS = ('guide_factory', 'guide_layout', 'kernel_catalog')
+KNOWLEDGE_BASE_OPTIONS = ('guide_factory', 'guide_layout', 'instruction_examples', 'kernel_catalog')
 KNOWLEDGE_BASE_ENV = 'TIRX_KNOWLEDGE_BASE'
 DOCS = '/opt/tirx-docs'
 KNOWLEDGE_BASE_DIR = BASE / 'docs/v12j'
 GUIDE_OPTIONS = ('guide_factory', 'guide_layout')
+EXAMPLES = 'tirx-wiki/references/repos/tirx-kernels/tirx_kernels/tirx_lite/examples'
 
 
 def knowledge_base(options=None):
@@ -361,6 +364,9 @@ def knowledge_base_mounts(name, options):
         mounts[f'{DOCS}/{docs}'] = KNOWLEDGE_BASE_DIR / '+'.join(guide) / docs
     if 'guide_layout' in options:
         mounts[f'{DOCS}/CHECKER_NOTES.md'] = KNOWLEDGE_BASE_DIR / 'CHECKER_NOTES.md'
+    if 'instruction_examples' in options:
+        for source in sorted((BASE / 'kb/instruction_examples').glob('*.py')):
+            mounts[f'{DOCS}/{EXAMPLES}/{source.name}'] = source
     if 'kernel_catalog' in options:
         mounts[f'{DOCS}/KERNEL_CATALOG.md'] = KNOWLEDGE_BASE_DIR / 'kernel_catalog' / f'{name}.md'
     return mounts
