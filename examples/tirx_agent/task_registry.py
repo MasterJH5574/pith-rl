@@ -326,12 +326,13 @@ def controls():
 # as executor.json knowledge_base) and an RL config names the same set ("knowledge_base"), which
 # generate.py checks. knowledge_base_mounts gives the options' mounts {sandbox path: file under
 # setup/tirx-b200}, which may replace the task's own files (its guide).
-# - guide_layout: the task's guide rebuilt by rl/build_task_guides.py, and the notes file it points to.
-KNOWLEDGE_BASE_OPTIONS = ('guide_layout',)
+# - guide_layout, guide_factory: the task's guide rebuilt by rl/build_task_guides.py (both together:
+#   docs/v12j/guide_factory+guide_layout/); guide_layout also mounts the notes file its guides point to.
+KNOWLEDGE_BASE_OPTIONS = ('guide_factory', 'guide_layout')
 KNOWLEDGE_BASE_ENV = 'TIRX_KNOWLEDGE_BASE'
 DOCS = '/opt/tirx-docs'
 KNOWLEDGE_BASE_DIR = BASE / 'docs/v12j'
-GUIDE_OPTIONS = ('guide_layout',)
+GUIDE_OPTIONS = ('guide_factory', 'guide_layout')
 
 
 def knowledge_base(options=None):
