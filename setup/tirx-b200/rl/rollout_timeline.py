@@ -34,6 +34,10 @@ import os
 from pathlib import Path
 import re
 import statistics
+import sys
+
+sys.path.append(str(Path(__file__).resolve().parents[3]))
+from examples.tirx_agent.inference_records import reconstruct  # noqa: E402
 
 
 def mtime(path):
@@ -63,8 +67,7 @@ def union_length(intervals):
 
 def episode_events(directory):
     events = []
-    for path in sorted((directory / 'inference').glob('generation-*.json')):
-        data = json.loads(path.read_text())
+    for _, data in reconstruct(directory, verify=False):
         if 'output' not in data:
             continue  # interrupted request
         meta = data['output']['meta_info']

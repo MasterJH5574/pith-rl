@@ -21,6 +21,10 @@ import argparse
 import json
 import math
 from pathlib import Path
+import sys
+
+sys.path.append(str(Path(__file__).resolve().parents[3]))
+from examples.tirx_agent.inference_records import reconstruct  # noqa: E402
 
 
 def export(run, destination, recipe):
@@ -86,8 +90,7 @@ def export_trace(run, destination, recipe):
 
     for directory in episodes:
         segment = None
-        for path in sorted((directory / 'inference').glob('generation-*.json')):
-            data = json.loads(path.read_text())
+        for _, data in reconstruct(directory):
             if 'output' not in data:
                 continue
             ids = data['request']['input_ids']
