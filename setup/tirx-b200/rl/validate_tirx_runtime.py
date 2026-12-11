@@ -107,6 +107,16 @@ async def main():
                 if seen['exit_code'] or seen['timed_out']:
                     raise RuntimeError(f'{name}: a masked path is not empty in the sandbox: {seen}')
                 reports['masked_paths'] = len(masks[task])
+            elif get_task(task).sandbox.get('mask'):
+                # A training task runs unmasked: each path its held-out mask would cover is there,
+                # a non-empty file or directory, as in the image.
+                own = get_task(task).sandbox['mask']
+                listed = ' '.join(shlex.quote(path) for path in own)
+                seen = await env.run(f'for p in {listed}; do if [ -d "$p" ]; then [ -n "$(ls -A "$p")" ]; '
+                                     f'else [ -s "$p" ]; fi || {{ echo "$p"; exit 1; }}; done')
+                if seen['exit_code'] or seen['timed_out']:
+                    raise RuntimeError(f'{name}: an unmasked path is missing or empty in the sandbox: {seen}')
+                reports['unmasked_paths'] = len(own)
             if name in controls():
                 gate = await env.request('cpu_gate', source=source)
                 if gate['exit_code'] or gate['timed_out'] or gate['truncated']:

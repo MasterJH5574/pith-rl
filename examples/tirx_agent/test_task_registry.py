@@ -253,17 +253,16 @@ class RegistryRefusalTests(unittest.TestCase):
                     task_registry.calibration(task_id)
 
     def test_sandbox_masks_are_plain_sorted_paths_that_spare_what_sandboxes_need(self):
-        masks = task_registry.task_masks()
-        self.assertEqual(set(masks), set(task_registry.tasks()))
-        for task, paths in masks.items():
+        own = {name: list(task.sandbox.get('mask', [])) for name, task in task_registry.tasks().items()}
+        for task, paths in own.items():
             self.assertEqual(paths, sorted(set(paths)), task)
         # Every copy of the GEMM kernel a GEMM task could copy, in the package and the knowledge base.
         for task in ('gemm', 'gemm_mlp'):
-            self.assertIn('/opt/zoo_reference.py', masks[task])
+            self.assertIn('/opt/zoo_reference.py', own[task])
             # File level since v12g: the GEMM kernel itself, not its directory.
-            self.assertIn('/opt/venv/lib/python3.12/site-packages/tirx_kernels/gemm/fp16_bf16_gemm.py', masks[task])
+            self.assertIn('/opt/venv/lib/python3.12/site-packages/tirx_kernels/gemm/fp16_bf16_gemm.py', own[task])
             self.assertIn('/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/gemm/fp16_bf16_gemm.py',
-                          masks[task])
+                          own[task])
         check = task_registry._check_mask
         check('t', ['/opt/a/b', '/opt/a/c'], 'T.md', [])
         lite = '/opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite'
@@ -273,6 +272,44 @@ class RegistryRefusalTests(unittest.TestCase):
                     ['/opt/tirx-docs/T.md'], ['/opt/tirx-tasks'], ['/opt/cpu_gate.py'], ['/opt/oracle.py']):
             with self.subTest(mask=bad), self.assertRaisesRegex(ValueError, 'sandbox.mask'):
                 check('t', bad, 'T.md', ['oracle.py'])
+
+    def test_only_the_heldout_split_runs_masked(self):
+        """Held-out tasks cover their sandbox.mask; training tasks cover nothing, so the public kernels
+        of their own operator (tirx-kernels, flash-linear-attention, zoo_reference.py) stay readable."""
+        index = json.loads((task_registry.REGISTRY / 'index.json').read_text())
+        heldout = index['heldout']
+        self.assertEqual(heldout, ['gemm', 'gqa_causal_prefill', 'nvfp4_quantize', 'gdn_verify'])
+        masks = task_registry.task_masks()
+        self.assertEqual(list(masks), list(task_registry.tasks()))
+        for name, task in task_registry.tasks().items():
+            with self.subTest(task=name):
+                expected = 'heldout' if name in heldout else 'train'
+                self.assertEqual(task_registry.split(name), expected)
+                self.assertIn(task_registry.split(name), task_registry.SPLITS)
+                self.assertEqual(masks[name], list(task.sandbox.get('mask', [])) if expected == 'heldout' else [])
+        for name in heldout:
+            self.assertTrue(masks[name], name)
+        self.assertIn('/opt/zoo_reference.py', masks['gemm'])
+        self.assertEqual(task_registry.task_masks(['gemm_mlp', 'gdn_verify']),
+                         {'gemm_mlp': [], 'gdn_verify': task_registry.get_task('gdn_verify').sandbox['mask']})
+        with self.assertRaisesRegex(ValueError, 'Unknown task'):
+            task_registry.split('nope')
+
+    def test_heldout_must_name_registered_tasks_once(self):
+        index = json.loads((task_registry.REGISTRY / 'index.json').read_text())
+        for bad in (['gemm', 'gemm'], ['nope'], 'gemm', None):
+            with self.subTest(heldout=bad), tempfile.TemporaryDirectory() as directory:
+                registry = Path(directory)
+                for path in task_registry.REGISTRY.glob('*.json'):
+                    (registry / path.name).write_text(path.read_text())
+                (registry / 'index.json').write_text(json.dumps({**index, 'heldout': bad}))
+                task_registry._registry.cache_clear()
+                try:
+                    with mock.patch.object(task_registry, 'REGISTRY', registry), \
+                            self.assertRaisesRegex(ValueError, 'heldout'):
+                        task_registry._registry()
+                finally:
+                    task_registry._registry.cache_clear()
 
     def test_banned_paths_are_recorded_not_enforced(self):
         for task in task_registry.tasks().values():
