@@ -330,14 +330,18 @@ def controls():
 #   docs/v12j/guide_factory+guide_layout/); guide_layout also mounts the notes file its guides point to.
 # - instruction_examples: short single-tile examples of instruction families (kb/instruction_examples),
 #   beside the image's tirx-lite examples in the knowledge base's copy of the package.
+# - ptx_layouts: the PTX ISA manual with a text form after each figure-only fragment or lane layout it
+#   covers, and its manuals/INDEX.md listing them (kb/build_ptx_overlay.py writes both into
+#   kb/generated/ptx_layouts from the image's copies; they are not committed).
 # - kernel_catalog: the task's view of the public kernel catalogue (rl/build_kernel_catalog.py), which
 #   leaves out the files its masks hide, as KERNEL_CATALOG.md.
-KNOWLEDGE_BASE_OPTIONS = ('guide_factory', 'guide_layout', 'instruction_examples', 'kernel_catalog')
+KNOWLEDGE_BASE_OPTIONS = ('guide_factory', 'guide_layout', 'instruction_examples', 'kernel_catalog', 'ptx_layouts')
 KNOWLEDGE_BASE_ENV = 'TIRX_KNOWLEDGE_BASE'
 DOCS = '/opt/tirx-docs'
 KNOWLEDGE_BASE_DIR = BASE / 'docs/v12j'
 GUIDE_OPTIONS = ('guide_factory', 'guide_layout')
 EXAMPLES = 'tirx-wiki/references/repos/tirx-kernels/tirx_kernels/tirx_lite/examples'
+MANUALS = 'tirx-wiki/references/manuals'
 
 
 def knowledge_base(options=None):
@@ -367,6 +371,9 @@ def knowledge_base_mounts(name, options):
     if 'instruction_examples' in options:
         for source in sorted((BASE / 'kb/instruction_examples').glob('*.py')):
             mounts[f'{DOCS}/{EXAMPLES}/{source.name}'] = source
+    if 'ptx_layouts' in options:
+        for manual in ('ptx_isa.rst', 'INDEX.md'):
+            mounts[f'{DOCS}/{MANUALS}/{manual}'] = BASE / 'kb/generated/ptx_layouts' / MANUALS / manual
     if 'kernel_catalog' in options:
         mounts[f'{DOCS}/KERNEL_CATALOG.md'] = KNOWLEDGE_BASE_DIR / 'kernel_catalog' / f'{name}.md'
     return mounts

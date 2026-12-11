@@ -205,3 +205,6 @@ _examples_synced/
 # TIRx raw evidence is preserved in checksummed handoff bundles.
 # Curated reports and bundle parts are explicitly tracked.
 /artifacts/
+
+# Generated knowledge-base overlays (setup/tirx-b200/kb/build_ptx_overlay.py), built from image files.
+setup/tirx-b200/kb/generated/

@@ -221,6 +221,7 @@ class TaskMountTests(unittest.TestCase):
                 task_registry.task_mounts(REGISTRY_TASKS[0])
         options = task_registry.KNOWLEDGE_BASE_OPTIONS
         self.assertEqual(task_registry.knowledge_base(','.join(reversed(options))), tuple(sorted(options)))
+        self.assertEqual(options, tuple(sorted(options)))
         if options:
             with self.assertRaises(ValueError):
                 task_registry.knowledge_base([options[0], options[0]])
@@ -230,7 +231,14 @@ class TaskMountTests(unittest.TestCase):
         repin = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(repin)
         executor = {'runtime_id': 'x', 'task_files': task_registry.task_file_pins(options=[]), 'knowledge_base': []}
-        options = task_registry.KNOWLEDGE_BASE_OPTIONS
+        # The options whose files exist in this checkout (generated overlays may not be built).
+        options = []
+        for option in task_registry.KNOWLEDGE_BASE_OPTIONS:
+            try:
+                task_registry.task_file_pins(options=[option])
+            except ValueError:
+                continue
+            options.append(option)
         result = repin.repin(executor, ','.join(options))
         self.assertEqual(result['knowledge_base'], sorted(options))
         self.assertEqual(result['task_files'], task_registry.task_file_pins(options=options))
