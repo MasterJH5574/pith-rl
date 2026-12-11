@@ -56,9 +56,12 @@ nsys=$(cd "$root" && ls -d opt/nvidia/nsight-systems/*/bin/nsys | head -n 1)
 ln -s "/$nsys" "$root/usr/local/bin/nsys"
 echo "== unpacked $(date -u +%FT%TZ): /$nsys; $(du -sh "$root/opt/nvidia" | cut -f1) under /opt/nvidia"
 enroot export --output "$work/candidate.sqsh" build
+# The intermediates go as soon as the squashfs exists: the unpacked tree and the build rootfs.
+rm -rf "$work/unpack"; enroot remove --force build
 digest=$(sha256sum "$work/candidate.sqsh" | cut -d ' ' -f 1)
 image=$out/tirx-$digest.sqsh
 cp "$work/candidate.sqsh" "$image.tmp" && echo "$digest  $image.tmp" | sha256sum -c - && mv "$image.tmp" "$image"
+rm -f "$work/candidate.sqsh"
 # The file-tree diff against the base: additions only, all under /opt/nvidia, plus the link.
 unsquashfs -l "$base_image" | sort > "$work/base.list"
 unsquashfs -l "$image" | sort > "$work/candidate.list"
