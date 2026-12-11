@@ -19,6 +19,10 @@ VERSIONS = {'v2': PROMPT, 'v3': PROMPTS/'compaction-v3.txt'}
 # latest attempts) before the next action, so a note cut at its limit loses plans, not facts.
 STATE_FIRST = PROMPTS/'compaction-v3-state-first.txt'
 SUMMARY_ORDERS = ('v3', 'state_first')
+# "summary_read_facts" (state_first only; off by default): a v12g checkpoint listed 10 "observed" API
+# facts before anything had compiled. This request splits section 5 into facts verified by running
+# and facts read in docs or source, each with its path, and allows about 1,000 tokens instead of 800.
+READ_FACTS = PROMPTS/'compaction-v3-state-first-read-facts.txt'
 # "summary_template": "facts" (v3 only) replaces the request with a fact-only template of about 500
 # tokens (kernel.py state, the last result verbatim, errors fixed, dead ends, facts tagged [ran] or
 # [read <path>], one next action) and caps the summary at FACTS_SUMMARY_TOKENS. It sets its own
@@ -1004,8 +1008,11 @@ class Checkpoint:
                  summary_template='v3', resume_wording='episode', summary_overflow='truncate',
                  thinking=False, think_tokens=THINK_TOKENS, ledger=False, ledger_tokens=LEDGER_TOKENS,
                  last_exchange_tokens=LAST_EXCHANGE_TOKENS, generated_total=None, reattach=None,
-                 reattach_tokens=REATTACH_TOKENS, reasoning='marker', environment_facts=False):
+                 reattach_tokens=REATTACH_TOKENS, reasoning='marker', environment_facts=False,
+                 read_facts=False):
         if not 0 < trigger_fraction < 1: raise ValueError('Invalid compaction trigger')
+        if read_facts and summary_order != 'state_first':
+            raise ValueError('summary_read_facts needs summary_order state_first')
         if environment_facts and prompt == 'v2':
             raise ValueError('environment_facts needs the v3 prompt')
         if turn_tokens is not None and turn_tokens < 1: raise ValueError('Invalid turn token limit')
@@ -1036,6 +1043,7 @@ class Checkpoint:
                              'with report_windows')
         self.prompt = prompt
         self.environment_facts = environment_facts
+        self.read_facts = read_facts
         self.edit_tool = edit_tool
         self.report_windows = report_windows
         self.fraction = trigger_fraction
@@ -1117,7 +1125,8 @@ class Checkpoint:
         if self.summary_template == 'facts':
             text = FACTS.read_text()
         else:
-            text = (STATE_FIRST if self.summary_order == 'state_first' else VERSIONS[self.prompt]).read_text()
+            text = (READ_FACTS if self.read_facts else STATE_FIRST if self.summary_order == 'state_first'
+                    else VERSIONS[self.prompt]).read_text()
         if self.prompt != 'v2' and self.edit_tool:
             text = text.rstrip('\n') + '\n\n' + EDIT_TOOL_NOTE + '\n'
         if self.environment_facts:
