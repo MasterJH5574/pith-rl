@@ -24,7 +24,7 @@ from .compaction import COMPACTION_REASONING, REATTACH_MODES, REATTACH_TOKENS, C
 from .core import (CUT_TURN_CLOSES, THINK_CLOSES, budget_instructions, budget_prompt, episode_messages,
                    evaluate_messages, next_step_setting, run_episode, tool_result)
 from .credit import resolve as resolve_credit
-from . import kernel_stub
+from . import inference_records, kernel_stub
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
                           open_sandbox, sandbox_runtime)
 from .task_registry import command_timeout, get_task, require_runnable, row_shape, task_ids, task_prompt
@@ -325,6 +325,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # policy; each token keeps the log-prob of the policy that sampled it. Otherwise it must finish
     # under the one policy it started with.
     crossing = allows_policy_crossing(args) and not evaluation
+    # "inference_records": "delta" (the default) stores a request that extends the previous one as
+    # its appended input_ids; "full" stores every request's whole input_ids (inference_records.py).
+    records = inference_records.RecordWriter(inference_records.mode(config))
 
     async def infer(ids, remaining):
         nonlocal generation
@@ -334,10 +337,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
                    and getattr(args, 'router_policy', None) == 'consistent_hashing' else None)
         request = {'input_ids':ids, 'sampling_params':params, 'return_logprob':True}
         path = directory / 'inference' / f'generation-{generation:04d}.json'
-        save(path, {'request':request})
+        stored = records.stored(generation, request)
+        save(path, {'request':stored})
         output = await post(f'http://{args.sglang_router_ip}:{args.sglang_router_port}/generate',
                             request, headers=headers)
-        save(path, {'request':request, 'output':output})
+        save(path, {'request':stored, 'output':output})
         versions.update(policy_versions(output['meta_info'], allow_crossing=crossing))
         sample.metadata['tirx_policy_versions'] = sorted(versions, key=lambda v: (len(str(v)), str(v)))
         if len(versions) != 1 and not crossing:
