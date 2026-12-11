@@ -91,6 +91,21 @@ async def main():
     def save():
         (output / 'results.json').write_text(json.dumps(results, indent=1, default=str))
 
+    if os.environ.get('LOADTEST_MODE') == 'nsys':
+        # The kcoral_nsys check: one capture on the judge, its summary, the judge's nsys version.
+        env = gpu_run.RunnerEnvironment(fake_workspace(output / 'run-workspace'),
+                                        gpu_run.GpuRunner(url, output / 'gpu-runs', limit=10))
+        for name, command, code, present, absent in TOOL_CASES:
+            if 'nsys' not in name:
+                continue
+            result = await env.run(command)
+            ok = (code is None or result['exit_code'] == code) and all(x in result['output'] for x in present)
+            results['smoke'].append({'name': name, 'ok': ok, 'exit_code': result['exit_code'], 'output': result['output']})
+            print(f"{'ok  ' if ok else 'FAIL'} {name} exit={result['exit_code']}", flush=True)
+            print(result['output'][-2500:], flush=True)
+            save()
+        return
+
     if os.environ.get('LOADTEST_MODE') == 'hang':
         # The follow-up: the never-terminating kernel (90 s kill, then the GPU check), one ordinary run,
         # one evaluation; in that order, one at a time.
