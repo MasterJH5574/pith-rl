@@ -18,7 +18,7 @@ sys.path.insert(0, str(REPO / 'setup/tirx-b200'))
 from examples.tirx_agent.enroot_environment import EnrootEnvironment
 from examples.tirx_agent.enroot_worker import sandbox_masks, select_shape
 from examples.tirx_agent.kcoral_evaluator import trusted_files
-from examples.tirx_agent.task_registry import (BASE, controls, gate_file_pins, get_task, shape_controls,
+from examples.tirx_agent.task_registry import (BASE, controls, gate_file_pins, get_task, knowledge_base, shape_controls,
                                                shape_file_pins, task_file_pins, task_masks, tasks as registry_tasks)
 from test_rc0 import SOURCE
 
@@ -49,6 +49,7 @@ async def main():
                'execution_sha256': {name: hashlib.sha256((REPO / 'examples/tirx_agent' / name).read_bytes()).hexdigest()
                     for name in ('enroot_entry.py', 'enroot_worker.py', 'enroot_environment.py')},
                'task_files': pins, 'shape_files': shape_pins, 'gate_files': gate_pins, 'task_masks': masks,
+               'knowledge_base': list(knowledge_base()),
                'controls': {}, 'passed': False}
 
     # Every control: the default shape's (rl/controls/<task>.py) and each non-default shape's
