@@ -85,12 +85,24 @@ def _children():
     return found
 
 
-def _reap_new_children(existing, grace=2.0):
-    """Wait for (and after ``grace`` kill) every child not in ``existing``; never block."""
+# How long _reap_new_children waits for the bwrap namespace init. The init exits only once every
+# process of its namespace has, and a CUDA process can take tens of seconds to tear down on the
+# shared B200 host: of 711 requests on 2026-12-12, all but five reaped within 0.35 s, but the two
+# that kcoral failed at teardown needed about 12 s and 41 s (v12glc 5399099.795, v12i
+# 5399099.830). kcoral waits for that tree without bound while holding the GPU lease, so waiting
+# here costs no lease time; it only keeps kcoral from discarding the result.
+REAP_GRACE_SECONDS = 2.0
+REAP_LIMIT_SECONDS = 90.0
+
+
+def _reap_new_children(existing, grace=REAP_GRACE_SECONDS, limit=REAP_LIMIT_SECONDS):
+    """Wait for every child not in ``existing``: SIGKILL those left after ``grace`` seconds, then
+    keep reaping until ``limit`` seconds in all. Returns the seconds spent; never blocks."""
     import os
     import signal
     import time
-    deadline, killed = time.monotonic() + grace, False
+    started = time.monotonic()
+    deadline, killed = started + grace, False
     while True:
         pending = _children() - existing
         for pid in pending:
@@ -100,16 +112,17 @@ def _reap_new_children(existing, grace=2.0):
                 pass
         pending = _children() - existing
         if not pending:
-            return
+            return time.monotonic() - started
         if time.monotonic() >= deadline:
             if killed:
-                return  # kcoral still sees it and retires this worker, as before
+                return time.monotonic() - started  # kcoral still sees it and retires this worker
             for pid in pending:
                 try:
                     os.kill(pid, signal.SIGKILL)  # our unreaped child: its PID cannot be reused
                 except ProcessLookupError:
                     pass
-            deadline, killed = time.monotonic() + grace, True
+            # A killed namespace init exits only after the rest of its namespace.
+            deadline, killed = max(time.monotonic(), started + limit), True
         time.sleep(0.005)
 
 
@@ -133,12 +146,13 @@ class _ReapedSandboxTree:
         # PR_SET_CHILD_SUBREAPER; if refused, launch exactly as before.
         self._adopting = self._libc.prctl(36, 1, 0, 0, 0) == 0
         self._existing = _children()
+        self.reap_seconds = None
         return self
 
     def __exit__(self, *exc):
         try:
             if self._adopting:
-                _reap_new_children(self._existing)
+                self.reap_seconds = round(_reap_new_children(self._existing), 3)
         finally:
             if self._adopting and self._restore:
                 self._libc.prctl(36, 0, 0, 0, 0)
@@ -448,6 +462,7 @@ class _PreparedMeasure:
             tree, self.tree = self.tree, None
             if tree is not None:
                 tree.__exit__(None, None, None)
+                self.marks['reap_seconds'] = tree.reap_seconds
 
     def cpu(self):
         import resource
@@ -524,7 +539,7 @@ def prepare_measure(files, entry, manifest):
                                'stderr':_text(prepared.stderr + err), 'worker_cpu_seconds':prepared.cpu(),
                                'wall_seconds':round(prepared.wall, 3), 'trusted_paths':prepared.trusted_paths}
             prepared.close()
-        prepared.marks = {'module':LOADED, 'prepare':[started, _time.monotonic()]}
+        prepared.marks.update(module=LOADED, prepare=[started, _time.monotonic()])
         if prepared.result is None:
             prepared.marks['launcher'] = prepared.launcher
         return prepared
