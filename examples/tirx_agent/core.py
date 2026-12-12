@@ -276,7 +276,8 @@ STAGES = {'source_contract': 'source_rules', 'trace_error': 'trace', 'compile_er
           'correctness': 'numerics', 'numerical_mismatch': 'numerics',
           'gpu_runtime_error': 'gpu_run', 'gpu_execution_error': 'gpu_run', 'gpu_environment_error': 'gpu_run',
           'gpu_execution_unconfirmed': 'gpu_run', 'gpu_evaluator_error': 'gpu_run', 'gpu_timeout': 'gpu_run',
-          'gpu_worker_cpu_limit': 'gpu_run', 'gpu_worker_killed': 'gpu_run', 'runtime_crash': 'gpu_run'}
+          'gpu_worker_cpu_limit': 'gpu_run', 'gpu_worker_killed': 'gpu_run', 'gpu_worker_teardown': 'gpu_run',
+          'runtime_crash': 'gpu_run'}
 CHECK_STAGES = {'synccheck': 'sync_check', 'racecheck': 'race_check'}
 NOT_GRADED = ' This is a limit of the evaluation system, not a defect found in the kernel. The kernel was not graded.'
 # What happened, for each way the evaluation system can end an evaluation without a verdict.
@@ -291,6 +292,7 @@ UNGRADED = {
     'checker_execution': "The CPU safety checker's analysis engine failed on this kernel.",
     'gpu_worker_cpu_limit': 'The GPU evaluation worker ran out of its CPU time.',
     'gpu_worker_killed': 'The GPU evaluation worker was killed.',
+    'gpu_worker_teardown': 'The GPU evaluation worker failed at its shutdown, so its result was discarded.',
     'gpu_environment_error': 'The GPU or its driver failed during the run.',
     'gpu_execution_unconfirmed': 'The GPU run raised an error that a second run did not reproduce.',
     'gpu_evaluator_error': "The GPU evaluator's own code raised an error while running the kernel.",
