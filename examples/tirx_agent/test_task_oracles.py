@@ -1727,23 +1727,28 @@ class GemmSwigluTests(OracleContract, unittest.TestCase):
 # with the shape's constants (gemv_decode's is the GEMM oracle, gemm_mlp_reference, at K = 14336).
 class GemmMlpM128N14336K4096Tests(GemmMlpTests):
     SHAPE = 'm128_n14336_k4096'
+    CALIBRATED = True
 
 
 class GemvDecodeM16N4096K14336Tests(GemmMlpTests):
     TASK = 'gemv_decode'
     SHAPE = 'm16_n4096_k14336'
+    CALIBRATED = True
 
 
 class SiluAndMulT512D14336Tests(SiluAndMulTests):
     SHAPE = 't512_d14336'
+    CALIBRATED = True
 
 
 class AddRmsnormT768D7168Tests(AddRmsnormTests):
     SHAPE = 't768_d7168'
+    CALIBRATED = True
 
 
 class Mxfp8T512D14336Tests(Mxfp8Tests):
     SHAPE = 't512_d14336'
+    CALIBRATED = True
 
 
 class ShapeOracleCopyTests(unittest.TestCase):

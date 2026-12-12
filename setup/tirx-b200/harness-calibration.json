@@ -692,6 +692,76 @@
         "cupti",
         "cupti"
       ]
+    },
+    "gemm_mlp_bf16_b200_128_14336_4096_v1": {
+      "reference_ms": 0.036432,
+      "worker": "gemm_mlp_m128_n14336_k4096_worker.py",
+      "worker_sha256": "e3f6fa1c4231058a651b41c9f3c79921daeebbf5db4f912f3090e3a21a880b86",
+      "reference_sha256": "3670c52bedcefe05fccd6badef8039fcfd78784e7a79d9eef8abe15c7ae68201",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemv_decode_bf16_b200_16_4096_14336_v1": {
+      "reference_ms": 0.608384,
+      "worker": "gemv_decode_m16_n4096_k14336_worker.py",
+      "worker_sha256": "fa8cd136150bf41e8f757c3c39a47b76c168c99b4f4ca6ec8be8a62b694f2be7",
+      "reference_sha256": "bba871d08d309ff3fd1defee4b5e31a1f2b9c8445acc26b7dc5367e7dfecf815",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "silu_and_mul_bf16_b200_512_14336_v1": {
+      "reference_ms": 0.01104,
+      "worker": "silu_and_mul_t512_d14336_worker.py",
+      "worker_sha256": "409bb32d94c685726a2129296aa2cf407bb7c592376d7137e90e257a6911cd0b",
+      "reference_sha256": "8f1724d47ef0b5258f761c331eadbda4fe9c7cff18cf29389064c64f6f2b668a",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "gemma_add_rmsnorm_bf16_b200_768_7168_v1": {
+      "reference_ms": 0.011056,
+      "worker": "add_rmsnorm_t768_d7168_worker.py",
+      "worker_sha256": "dbed3ba5f5c362dce65a406d09077168eaabe1eb645ebf8a68b5696d8ceb8c16",
+      "reference_sha256": "487dcac00c105dc4e0865e3c5c4129f408053e0055cc084e8c293ccd3a6c9d94",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "mxfp8_quantize_bf16_b200_512_14336_v1": {
+      "reference_ms": 0.006432,
+      "worker": "mxfp8_quantize_t512_d14336_worker.py",
+      "worker_sha256": "c1d3f6d2a1c38c0fe78f87e983df01c0268f4a5a13242d18156ca133faf5121c",
+      "reference_sha256": "7fe6cde5c99c84b5832d4f59bceef28f29ddc9bd9f1105906dd6068da472fc5f",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
   },
   "pending": {
@@ -709,31 +779,6 @@
       "worker": "gemm_2048_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): image v12 (tvm-tirx 3b42a814, judge GPU 5cf3b76b): recalibrate as gemm_bf16_b200_open_nt_2048_stable_harness_v11 was, then move this entry into tasks"
-    },
-    "gemm_mlp_bf16_b200_128_14336_4096_v1": {
-      "worker": "gemm_mlp_m128_n14336_k4096_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): shape m128_n14336_k4096 of gemm_mlp; calibrate with calibrate_registry_task.sh gemm_mlp --shape m128_n14336_k4096 (control rl/controls/gemm_mlp_m128_n14336_k4096.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
-    },
-    "gemv_decode_bf16_b200_16_4096_14336_v1": {
-      "worker": "gemv_decode_m16_n4096_k14336_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): shape m16_n4096_k14336 of gemv_decode; calibrate with calibrate_registry_task.sh gemv_decode --shape m16_n4096_k14336 (control rl/controls/gemv_decode_m16_n4096_k14336.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
-    },
-    "silu_and_mul_bf16_b200_512_14336_v1": {
-      "worker": "silu_and_mul_t512_d14336_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): shape t512_d14336 of silu_and_mul; calibrate with calibrate_registry_task.sh silu_and_mul --shape t512_d14336 (control rl/controls/silu_and_mul_t512_d14336.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
-    },
-    "gemma_add_rmsnorm_bf16_b200_768_7168_v1": {
-      "worker": "add_rmsnorm_t768_d7168_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): shape t768_d7168 of add_rmsnorm; calibrate with calibrate_registry_task.sh add_rmsnorm --shape t768_d7168 (control rl/controls/add_rmsnorm_t768_d7168.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
-    },
-    "mxfp8_quantize_bf16_b200_512_14336_v1": {
-      "worker": "mxfp8_quantize_t512_d14336_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): shape t512_d14336 of mxfp8_quantize; calibrate with calibrate_registry_task.sh mxfp8_quantize --shape t512_d14336 (control rl/controls/mxfp8_quantize_t512_d14336.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
     }
   }
 }
