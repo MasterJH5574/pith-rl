@@ -99,6 +99,34 @@ class DiagnosticsTests(unittest.TestCase):
             r=diagnostic({'tool':'racecheck','report':{'verdict':'error','findings':[finding]}})
             self.assertEqual(r['failure_kind'],expected)
 
+    def test_misaligned_vector_store_is_a_finding(self):
+        # The engine names st.v2/v4 "vector store" (io.rs raw_store_vector_physical_ptr_warp).
+        prefix = 'warp 0 failed: kernel:0/warp:0/seq:4/source:op:98/loops:[] kind:%s active_mask:0xffffffff: '
+        for kind, op, msg, expected in [
+                ('store', 'tirx.ptx.st_vec', 'vector store requires 16-byte alignment on lane 1', 'checker_findings'),
+                ('load', 'tirx.ptx.st_vec', 'vector store requires 16-byte alignment on lane 1', 'checker_execution'),
+                ('store', 'tirx.ptx.st_vec', 'vector store requires at least one value', 'checker_execution'),
+                ('store', 'tirx.ptx.st_vec', 'cp.async source requires 16-byte alignment on lane 1', 'checker_execution')]:
+            finding = {'kind': 'engine_error', 'message': prefix % kind + msg,
+                       'details': {'operation': {'source': {'op_name': op}}}}
+            r = diagnostic({'tool': 'racecheck', 'report': {'verdict': 'error', 'findings': [finding]}})
+            self.assertEqual(r['failure_kind'], expected, msg)
+        source = """import tirx_kernels.tirx_lite as txl
+@txl.kernel()
+def gemm(A: txl.Tensor((128,128),'bfloat16'), B: txl.Tensor((128,128),'bfloat16'), C: txl.Tensor((128,128),'bfloat16')):
+    txl.device_entry(launch=txl.cuda.LaunchConfig(grid=1,block=32))
+    t = txl.cast(txl.thread_id(), 'int64')
+    w = txl.alloc_local([4], 'uint32')
+    txl.ptx.ld.global_.nc.v4.b32(w[0], w[1], w[2], w[3], A.ptr_to([t, txl.int64(0)]))
+    txl.ptx.st.global_.v4.b32(C.ptr_to([t, txl.int64(COL)]), w[0], w[1], w[2], w[3])
+"""
+        for col, expected in ((2, 'checker_findings'), (8, None)):  # 4 bytes into a row; 16 bytes
+            self.path.write_text(source.replace('COL', str(col)))
+            for mode in ('synccheck', 'racecheck'):
+                with self.subTest(col=col, mode=mode):
+                    r = check(self.path, mode)
+                    self.assertEqual(r['failure_kind'], expected, r.get('report', {}).get('findings'))
+
     def test_refolding_requires_equal_expansion_and_preserves_race(self):
         from checker_compat import checked_loop_form
         import tirx_harness
