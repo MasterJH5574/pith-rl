@@ -239,7 +239,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     from .explore_b200 import assistant_turn_end, observation_formatter, observations_formatter
     from .inference import TOOLS
     from . import edit_tool as edit
-    from .kcoral_evaluator import BUSY_RETRIES, EvaluationInfrastructureError, judge_retry, judge_wait_seconds
+    from .kcoral_evaluator import BUSY_RETRIES, EvaluationInfrastructureError, JudgeWindow, judge_retry, judge_wait_seconds
     from .async_steps import allows_policy_crossing
 
     if any(getattr(args, flag, False) for flag in
@@ -355,7 +355,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
 
     async def evaluate(source, metadata):
         started = time.monotonic()
-        deadline = started + judge_wait_seconds()
+        # Busy/disconnect retries stop once the judge has had the request this long (JudgeWindow).
+        window = JudgeWindow(judge_wait_seconds())
         retries = 0
         sandbox_failures = 0
         while True:
@@ -373,7 +374,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 print(f'{directory.name}: evaluation sandbox failed: {error}; retry {sandbox_failures} '
                       f'of {SANDBOX_RETRIES} in a fresh sandbox', flush=True)
             except EvaluationInfrastructureError as error:
-                if not judge_retry(error, time.monotonic() < deadline):
+                window.spend(error)
+                if not judge_retry(error, window.open()):
                     if retries:
                         print(f'{directory.name}: evaluation failed after {retries} kcoral busy retries, '
                               f'{time.monotonic() - started:.1f}s: {error}', flush=True)

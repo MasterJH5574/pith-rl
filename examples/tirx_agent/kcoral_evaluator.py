@@ -77,6 +77,25 @@ def judge_teardown_failed(error):
                                   or re.fullmatch(r'worker exited with code -?\d+ during teardown', message) is not None)
 
 
+class JudgeWindow:
+    """One evaluation's retry window for busy and disconnected judge errors (judge_wait_seconds).
+    It counts only time spent with the judge: from each attempt leaving the client slot queue
+    (submitted_at, set by _measure) to its error. Time before submission (the CPU gate, the build)
+    and time queued for a slot never use it up: on 2026-12-12 a request queued 81 min for a slot,
+    which closed a window that counted from the evaluate call before the judge had answered once."""
+
+    def __init__(self, seconds):
+        self.seconds, self.used = seconds, 0.0
+
+    def spend(self, error):
+        submitted = getattr(error, 'submitted_at', None)
+        if submitted is not None:
+            self.used += max(0.0, time.monotonic() - submitted)
+
+    def open(self):
+        return self.used < self.seconds
+
+
 def judge_retry(error, window_open):
     """Whether generate() resubmits after this EvaluationInfrastructureError: a retryable error, inside
     the wait window."""
@@ -525,13 +544,18 @@ class KcoralEvaluator:
         # Wall-clock (epoch) client timestamps; the slot wait is otherwise invisible in traces.
         timing = {'request_written': time.time(), 'busy_retries': BUSY_RETRIES.get()}
         with kcoral_slot(timing=timing), Client(self.url, headers=KCORAL_HEADERS) as client:
+            submitted = time.monotonic()  # left the slot queue: the judge retry window counts from here
             try:
-                health = check_judge(client)
-            except TransportError as error:  # e.g. the server is restarting
-                raise EvaluationInfrastructureError(JUDGE_DISCONNECTED) from error
-            timing['health_checked'] = time.time()
-            result=execute_or_busy(client,p,timeout_seconds=895 if large_compile else 600,
-                                   busy_path=stem.with_suffix('.busy.json'),timing=timing)
+                try:
+                    health = check_judge(client)
+                except TransportError as error:  # e.g. the server is restarting
+                    raise EvaluationInfrastructureError(JUDGE_DISCONNECTED) from error
+                timing['health_checked'] = time.time()
+                result=execute_or_busy(client,p,timeout_seconds=895 if large_compile else 600,
+                                       busy_path=stem.with_suffix('.busy.json'),timing=timing)
+            except EvaluationInfrastructureError as error:
+                error.submitted_at = submitted  # JudgeWindow
+                raise
             timing['execute_returned'] = time.time()
         stem.with_suffix('.service.json').write_text(json.dumps({'health':health,'result':asdict(result),'client_timing':timing},indent=2))
         if result.status!='COMPLETED':
