@@ -539,8 +539,7 @@ def check_registry_task(path, mode, spec):
             normalized, normalization = normalize_for_checks(analysis_func)
             normalization['verified_refolded_loops'] = refolded
         if mode in ('synccheck', 'racecheck'):
-            report = (representative_check(mode, normalized, inputs, normalization,
-                                           key=identity['source_sha256'])
+            report = (representative_check(mode, normalized, inputs, normalization)
                       or getattr(tirx_harness, mode)(normalized, inputs).to_dict())
             report['analysis_normalization'] = normalization
         elif mode == 'numsim':
@@ -620,8 +619,7 @@ def check(path, mode):
             normalization['verified_refolded_loops'] = refolded
         if mode in ('synccheck', 'racecheck'):
             stage = 'checker_execution'
-            report = (representative_check(mode, normalized, inputs, normalization,
-                                           key=identity['source_sha256'])
+            report = (representative_check(mode, normalized, inputs, normalization)
                       or getattr(tirx_harness, mode)(normalized, inputs).to_dict())
             report['analysis_normalization'] = normalization
         elif mode == 'numsim':
