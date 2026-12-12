@@ -533,6 +533,20 @@ class KcoralAvailabilityTests(unittest.TestCase):
    self.assertFalse(judge_retry(EvaluationInfrastructureError(message),False))
   self.assertFalse(judge_retry(EvaluationInfrastructureError('Service used an unexpected physical GPU'),True))
 
+ def test_the_judge_window_counts_only_time_after_submission(self):
+  import time
+  from .kcoral_evaluator import JUDGE_BUSY,EvaluationInfrastructureError,JudgeWindow
+  def error(seconds_ago):
+   e=EvaluationInfrastructureError(JUDGE_BUSY)
+   if seconds_ago is not None: e.submitted_at=time.monotonic()-seconds_ago
+   return e
+  window=JudgeWindow(900)
+  window.spend(error(None))  # never submitted: uses none of it
+  window.spend(error(10))
+  self.assertTrue(window.open())
+  window.spend(error(600)); self.assertTrue(window.open())
+  window.spend(error(300)); self.assertFalse(window.open())
+
  def test_saturated_kcoral_is_reported_as_busy(self):
   from kcoral.errors import KCoralError
   from .kcoral_evaluator import EvaluationInfrastructureError,execute_or_busy
@@ -760,6 +774,28 @@ class KcoralQueueTests(unittest.TestCase):
   self.assertEqual((timing['busy_retries'],timing['queue']),(2,'fifo'))
   self.assertIn(timing['slot_index'],range(module.KCORAL_MAX_IN_FLIGHT))
   self.assertIsInstance(timing['queue_position'],int)
+
+ def test_the_retry_window_starts_when_the_request_leaves_the_slot_queue(self):
+  # 2026-12-12 v12i: 81 min in the slot queue closed a window counted from the evaluate call.
+  import tempfile,time
+  from contextlib import contextmanager
+  from kcoral.errors import KCoralError
+  from . import kcoral_evaluator as module
+  @contextmanager
+  def slow_slot(timing=None):
+   time.sleep(0.5)  # queued for a slot
+   yield 0
+  with tempfile.TemporaryDirectory() as root:
+   evaluator,client,src=self.evaluator_and_client(root)
+   client.execute.side_effect=KCoralError(503,'no worker slot',request_id='req-7')
+   with patch.object(module,'Client',return_value=client),patch.object(module,'kcoral_slot',slow_slot):
+    queued=time.monotonic()
+    with self.assertRaises(module.EvaluationInfrastructureError) as caught:
+     evaluate(evaluator,src,Path(root)/'evaluation')
+  self.assertGreaterEqual(caught.exception.submitted_at-queued,0.5)
+  window=module.JudgeWindow(0.4)
+  window.spend(caught.exception)
+  self.assertTrue(window.open())  # the 0.5 s in the queue did not count
 
  def test_busy_rejection_leaves_a_record(self):
   import json,tempfile
