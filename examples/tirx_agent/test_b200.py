@@ -863,6 +863,23 @@ BURNING_BWRAP = ['import os, time', 'if os.fork() == 0:', '    os.close(1); os.c
                  '    end = time.process_time() + 0.6',
                  '    while time.process_time() < end: pass', '    os._exit(0)', 'print("ran")']
 
+# A namespace init that outlives SIGKILL for a while, as one does while the CUDA processes of its
+# namespace tear down: the child sleeps and the kill is a no-op.
+SLOW_INIT = r"""
+import json, os, sys, time, types
+executor = types.ModuleType('remote_executor')
+exec(open(sys.argv[1]).read(), executor.__dict__)
+seconds, limit = float(sys.argv[2]), float(sys.argv[3])
+existing = executor._children()
+child = os.fork()
+if child == 0:
+    time.sleep(seconds)
+    os._exit(0)
+os.kill = lambda pid, sig: None
+spent = executor._reap_new_children(existing, limit=limit)
+print(json.dumps({'spent': spent, 'left': sorted(executor._children() - existing)}))
+"""
+
 class SandboxReapingTests(unittest.TestCase):
  """A judge request must leave no child for kcoral's supervisor, or kcoral retires the worker."""
  def supervise(self,command,reap):
@@ -902,6 +919,25 @@ class SandboxReapingTests(unittest.TestCase):
   report=self.supervise(command,reap=True)
   self.assertEqual((report['exit_code'],report['stdout']),(0,'ran\n'))
   self.assertEqual((report['runner_children'],report['adopted']),([],[]))
+
+ def test_a_slow_namespace_init_is_waited_for_within_the_limit(self):
+  # 2026-12-12: two namespace inits took ~12 s and ~41 s to exit; the old 2+2 s grace gave up, and
+  # kcoral discarded those results. The reap now waits up to REAP_LIMIT_SECONDS, and no longer.
+  import json,subprocess,sys
+  def run(seconds,limit):
+   out=subprocess.run([sys.executable,'-c',SLOW_INIT,str(BASE/'remote_executor.py'),str(seconds),str(limit)],
+                      capture_output=True,text=True,timeout=60)
+   self.assertEqual(out.returncode,0,out.stderr)
+   return json.loads(out.stdout)
+  reaped=run(5,10)
+  self.assertEqual(reaped['left'],[])
+  self.assertGreaterEqual(reaped['spent'],5)
+  bounded=run(4,1)
+  self.assertEqual(len(bounded['left']),1)
+  self.assertLess(bounded['spent'],3)
+  namespace={}
+  exec((BASE/'remote_executor.py').read_text(),namespace)
+  self.assertGreaterEqual(namespace['REAP_LIMIT_SECONDS'],60)
 
  def measure(self,command):
   import json,subprocess,sys
