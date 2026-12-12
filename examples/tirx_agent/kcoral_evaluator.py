@@ -15,6 +15,7 @@ import errno
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import socket
@@ -172,6 +173,46 @@ WORKER_TEARDOWN = 'gpu_worker_teardown'
 WORKER_RETRIED = {**{kind: 'worker_kill_retries' for kind in WORKER_KILLED},
                   WORKER_TEARDOWN: 'worker_teardown_retries'}
 WORKER_KILL_RETRIES = 2
+
+# Bytes this evaluator (one episode) has already measured correct are "proven": a later evaluation
+# of them (the final rechecks, or the model evaluating them again) is not a test of whether the
+# kernel finishes, so a judge-side limit must not take their verdict away. Their measure budget is
+# PROVEN_K x the slowest correct measure of those bytes, never below the usual wall backstop and at
+# most PROVEN_MAX_SECONDS, with the sandbox's CPU limit 30 s below it (the CPU clock too is inflated
+# on the shared host: kills there showed ~89 s of system time in direct reclaim), and a timeout or a
+# worker kill is repeated until a verdict, while this episode's proven retries have used at most
+# PROVEN_RETRY_SECONDS of measure budget.
+# Derivation (2026-12-12, 31 v12glc/v12i runs): of 420 later correct measures of bytes already measured
+# correct, the ratio to the slowest earlier measure was p90 1.34, p99 2.83, max 4.43, and above 3x for
+# 0.71%. So one attempt at 3x fails about 1 in 140; the retries make a lost verdict need several
+# such host episodes in a row. Correct measures are at most ~91 s (the 90 s CPU limit), so 3x stays
+# under PROVEN_MAX_SECONDS, which with the prepare step and the reap keeps kcoral's request timeout
+# under its 900 s maximum.
+PROVEN_K = 3
+PROVEN_MAX_SECONDS = 600
+PROVEN_RETRY_SECONDS = 1800
+# What a proven evaluation repeats, each kind under its own report key.
+PROVEN_RETRIED = {**WORKER_RETRIED, 'gpu_timeout': 'proven_timeout_retries'}
+
+
+def measured_seconds(report):
+    """Wall seconds of the report's measure step (from go to its end), or None."""
+    marks = report.get('worker_marks') or {}
+    if isinstance(marks.get('go'), (int, float)) and isinstance(marks.get('measure'), list) and len(marks['measure']) == 2:
+        return marks['measure'][1] - marks['go']
+    return None
+
+
+def proven_budget(slowest, large_compile):
+    """The measure budget of proven bytes whose slowest correct measure took ``slowest`` seconds."""
+    base = 875 if large_compile else 240  # remote_executor._budget
+    return max(base, min(PROVEN_MAX_SECONDS, math.ceil(PROVEN_K * slowest)))
+
+
+def request_timeout(large_compile, measure_seconds=None):
+    """kcoral's timeout for a measure request: room for the prepare step, the measure and the reap."""
+    usual = 895 if large_compile else 600
+    return usual if measure_seconds is None else max(usual, min(measure_seconds + 250, 895))
 # kcoral has eight worker slots shared by all clients and one GPU lease. Our request holds the
 # lease only for its measure step (we compile before submitting), but it occupies a worker
 # throughout. A request that finds no free slot waits up to worker_wait_timeout_seconds (1800 s)
@@ -410,6 +451,10 @@ class KcoralEvaluator:
         # Builds of identical trusted bytes are reproducible (byte-identical libraries), so the
         # three final rechecks of one kernel share one build; each still has its own judge request.
         self.builds = {}
+        # sha256 -> {'slowest_seconds', 'measured_in'}: bytes measured correct (PROVEN_K).
+        self.proven = {}
+        # Measure budget the proven retries of this episode have used (PROVEN_RETRY_SECONDS).
+        self.proven_retry_seconds = 0
 
     async def __call__(self, source, metadata, *, large_compile=False):
         if metadata.get('task_id') != self.task_id:
@@ -426,22 +471,47 @@ class KcoralEvaluator:
         # repeat the identical request a bounded number of times; likewise a measure the
         # judge discarded at its worker teardown. Never retry on a verdict or a measured
         # speed; every attempt keeps its own evidence files. One that persists stays this
-        # candidate's ungraded outcome inside its episode.
-        retried = {}
-        for attempt in range(WORKER_KILL_RETRIES + 1):
+        # candidate's ungraded outcome inside its episode. Bytes already measured correct get
+        # a longer budget and are repeated, timeouts too, until a verdict (PROVEN_K).
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        proof = self.proven.get(digest)
+        budget = proven_budget(proof['slowest_seconds'], large_compile) if proof else None
+        retryable = PROVEN_RETRIED if proof else WORKER_RETRIED
+        retried, attempt = {}, 0
+        while True:
             attempt_stem = stem if attempt == 0 else stem.with_name(f'{stem.name}-retry{attempt}')
-            report = await self._evaluate_once(source, attempt_stem, large_compile)
-            if report.get('failure_kind') not in WORKER_RETRIED or attempt == WORKER_KILL_RETRIES:
+            report = await self._evaluate_once(source, attempt_stem, large_compile, budget)
+            kind = report.get('failure_kind')
+            if kind not in retryable or report.get('numerically_correct') is not None:
                 break
-            retried.setdefault(WORKER_RETRIED[report['failure_kind']], []).append(
-                {'exit_code': report.get('exit_code'), 'failure_kind': report['failure_kind'],
+            if proof is None:
+                if attempt == WORKER_KILL_RETRIES:
+                    break
+            elif self.proven_retry_seconds + budget > PROVEN_RETRY_SECONDS:
+                report['proven_retries_exhausted'] = {'used_seconds': self.proven_retry_seconds,
+                                                      'limit_seconds': PROVEN_RETRY_SECONDS}
+                break
+            else:
+                self.proven_retry_seconds += budget
+            retried.setdefault(retryable[kind], []).append(
+                {'attempt': attempt_stem.name, 'exit_code': report.get('exit_code'), 'failure_kind': kind,
                  'worker_step': report.get('worker_step'),
                  'worker_cpu_seconds': report.get('worker_cpu_seconds'),
                  'host_pressure_suspected': report.get('host_pressure_suspected'),
+                 'timeout_detail': report.get('timeout_detail'), 'measure_seconds': budget,
                  'service_request_id': report.get('service_request_id')})
+            attempt += 1
         report.update(retried)
+        if proof:
+            report['proven_budget'] = {'measure_seconds': budget, 'k': PROVEN_K, **proof}
+        if retried or proof:
+            stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         if report.get('failure_kind') == 'execution':
             report = await self._execution_verdict(report, source, stem, large_compile)
+        seconds = measured_seconds(report)
+        if report.get('numerically_correct') is True and seconds is not None:
+            if proof is None or seconds > proof['slowest_seconds']:
+                self.proven[digest] = {'slowest_seconds': round(seconds, 3), 'measured_in': stem.name}
         return report
 
     async def _execution_verdict(self, report, source, stem, large_compile):
@@ -500,7 +570,7 @@ class KcoralEvaluator:
                 'host_pressure_suspected': bool(cpu) and cpu.get('system', 0) > cpu.get('user', 0),
                 'error': 'The isolated evaluation worker exhausted its CPU allowance before reporting a numerical verdict.'}
 
-    async def _evaluate_once(self, source, stem, large_compile=False):
+    async def _evaluate_once(self, source, stem, large_compile=False, measure_seconds=None):
         files={**self.files,'kernel.py':source}
         expected_hashes={**self.hashes,'kernel.py':hashlib.sha256(source.encode()).hexdigest()}
         build = await self._build(files, stem, large_compile)
@@ -528,15 +598,18 @@ class KcoralEvaluator:
             report.setdefault('worker_cpu_seconds', build.get('worker_cpu_seconds'))
             stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
             return report
-        return await asyncio.to_thread(self._measure, source, stem, files, build, prepare_step, large_compile)
+        return await asyncio.to_thread(self._measure, source, stem, files, build, prepare_step, large_compile,
+                                       measure_seconds)
 
-    def _measure(self, source, stem, files, build, prepare_step, large_compile):
+    def _measure(self, source, stem, files, build, prepare_step, large_compile, measure_seconds=None):
         # File uploads release the GPU lease and the module upload takes it. In the split measure
         # the cpu_only prepare run releases it again while the sandbox starts and imports, and the
         # measure run takes it back to load, test and time, so the lease is held for GPU work.
         split = SPLIT_MEASURE
         judge_files = {**files, LAUNCHER: self.launcher} if split else files
         manifest = {'artifact_sha256':build['artifact_sha256'],'large_compile':large_compile}
+        if measure_seconds is not None:
+            manifest['measure_seconds'] = measure_seconds  # remote_executor._measure_seconds
         p=Program()
         for name, data in sorted(build['artifacts'].items()):
             p.upload_file(blob=data, path='prepared/'+name)
@@ -559,7 +632,7 @@ class KcoralEvaluator:
                 except TransportError as error:  # e.g. the server is restarting
                     raise EvaluationInfrastructureError(JUDGE_DISCONNECTED) from error
                 timing['health_checked'] = time.time()
-                result=execute_or_busy(client,p,timeout_seconds=895 if large_compile else 600,
+                result=execute_or_busy(client,p,timeout_seconds=request_timeout(large_compile, measure_seconds),
                                        busy_path=stem.with_suffix('.busy.json'),timing=timing)
             except EvaluationInfrastructureError as error:
                 error.submitted_at = submitted  # JudgeWindow
