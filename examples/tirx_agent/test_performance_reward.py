@@ -210,6 +210,31 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
             await final_evaluation(evaluate,SOURCE,{'task_id':TASK})
             self.assertEqual(evaluate.await_count,1)
 
+    async def test_a_recheck_timeout_repeats_its_slot_once(self):
+        # 2026-12-12 v12i 5399099.964 episode 8: a winner passed its first two rechecks, then the
+        # third measure ran out of its wall budget and the episode lost its reward.
+        timeout={'correct':False,'eligible':False,'numerically_correct':None,'failure_kind':'gpu_timeout'}
+        good=reports([.002,.00201,.00202])
+        evaluate=AsyncMock(side_effect=[good[0],good[1],timeout,good[2]])
+        r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK})
+        self.assertEqual(evaluate.await_count,4)
+        self.assertEqual(r['performance_score']['median_latency_ms'],.00201)
+        self.assertEqual(r['performance_score']['infrastructure_retries'],
+                         [{'slot':2,'failure_kind':'gpu_timeout','exit_code':None}])
+        # A second timeout in the slot leaves it without a verdict: no reward.
+        evaluate=AsyncMock(side_effect=[good[0],timeout,timeout,good[1]])
+        r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK})
+        self.assertEqual(evaluate.await_count,3)
+        self.assertIsNone(r['performance_score']['reward'])
+        self.assertEqual(r['performance_score']['failure_kind'],'gpu_timeout')
+        # A timeout after a CPU-limit kill in the same slot still gets its one repeat; the slot's
+        # attempts stay bounded by INFRA_RETRY_LIMIT.
+        kill={'correct':False,'eligible':False,'numerically_correct':None,'failure_kind':'gpu_worker_cpu_limit'}
+        evaluate=AsyncMock(side_effect=[kill,timeout,timeout])
+        r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK})
+        self.assertEqual(evaluate.await_count,3)
+        self.assertIsNone(r['performance_score']['reward'])
+
     def test_disagreeing_timings_scored_and_flagged(self):
         score = score_rechecks(TASK, SHA, reports([.01084288, .01503168, .01692576]))
         self.assertAlmostEqual(score['reward'], math.log1p(CALIBRATION[TASK][0]/.01503168))
