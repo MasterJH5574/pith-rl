@@ -513,6 +513,111 @@ class GpuFaultFeedbackTests(unittest.TestCase):
     else:
      self.assertTrue(r['correct']); self.assertEqual(r['latency_ms'], 0.1)
 
+class ProvenBytesTests(unittest.TestCase):
+ """A judge-side limit never takes the verdict of bytes this episode already measured correct."""
+ def client(self,evaluator,source,responses):
+  import json
+  from dataclasses import make_dataclass
+  from unittest.mock import MagicMock
+  from .performance_reward import COMPILER
+  Result=make_dataclass('Result',['status','results','request_id'])
+  Failed=make_dataclass('Failed',['status','results','request_id','error'])
+  report={'sha256':judge_hashes(evaluator,source)['kernel.py'],'task_id':evaluator.task_id,
+          'reference_sha256':evaluator.hashes[evaluator.reference_name],'compiler_version':COMPILER,
+          'numerically_correct':True,'correct':True,'eligible':True,'latency_ms':0.1,'baseline_ms':1.0}
+  def response(i,item):
+   if item=='timeout':
+    return Failed('FAILED',{},f'r{i}',{'kind':'engine','message':"TimeoutExpired: Command 'measure: last phase "
+                  "trusted_timing; sandbox cpu user 20.0 s system 70.0 s' timed out after 150 seconds"})
+   envelope={'exit_code':0,'stdout':json.dumps(report),'stderr':'','source_hashes':judge_hashes(evaluator,source),
+             'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS,
+             'marks':{'go':100.0,'measure':[100.0,100.0+item]}}
+   return Result('COMPLETED',{'evaluation':envelope},f'r{i}')
+  client=MagicMock();client.__enter__.return_value=client
+  client.health.return_value={'versions':{'tvm_tirx':COMPILER},'target':{'arch':'sm_100a'},'instance_id':'test'}
+  client.execute.side_effect=[response(i,item) for i,item in enumerate(responses)]
+  return client
+
+ def test_proven_bytes_get_a_longer_budget_and_are_repeated_until_a_verdict(self):
+  import json,tempfile
+  from .kcoral_evaluator import PROVEN_K
+  with tempfile.TemporaryDirectory() as root:
+   evaluator=make_evaluator(root);source='candidate'
+   client=self.client(evaluator,source,[50.0,'timeout','timeout',40.0])
+   with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
+    first=evaluate(evaluator,source,Path(root)/'evaluation-001')
+    self.assertNotIn('proven_budget',first)
+    self.assertEqual(evaluator.proven[first['sha256']]['slowest_seconds'],50.0)
+    again=evaluate(evaluator,source,Path(root)/'evaluation-002')
+   self.assertTrue(again['correct'])
+   self.assertEqual(again['proven_budget'],{'measure_seconds':240,'k':PROVEN_K,'slowest_seconds':50.0,
+                                            'measured_in':'evaluation-001'})
+   retries=again['proven_timeout_retries']
+   self.assertEqual([r['attempt'] for r in retries],['evaluation-002','evaluation-002-retry1'])
+   self.assertTrue(retries[0]['timeout_detail'].startswith('measure: last phase trusted_timing'))
+   self.assertEqual(evaluator.proven_retry_seconds,480)
+   timeouts=[call.kwargs['timeout_seconds'] for call in client.execute.call_args_list]
+   self.assertEqual(timeouts,[600,600,600,600])  # 240 + 250 stays under the usual 600
+   def manifest(name):
+    found=[]
+    def walk(x):
+     if isinstance(x,dict):
+      if 'artifact_sha256' in x: found.append(x)
+      for v in x.values(): walk(v)
+     elif isinstance(x,list):
+      for v in x: walk(v)
+    walk(json.loads((Path(root)/f'{name}.request.json').read_text()))
+    return found[0]
+   for name in ('evaluation-002','evaluation-002-retry1','evaluation-002-retry2'):
+    self.assertEqual(manifest(name)['measure_seconds'],240)
+   self.assertNotIn('measure_seconds',manifest('evaluation-001'))
+   self.assertIn('proven_budget',json.loads((Path(root)/'evaluation-002.json').read_text()))
+
+ def test_the_episode_allowance_bounds_the_retries(self):
+  import tempfile
+  from .kcoral_evaluator import PROVEN_RETRY_SECONDS
+  from .performance_reward import failure_credit
+  with tempfile.TemporaryDirectory() as root:
+   evaluator=make_evaluator(root);source='candidate'
+   client=self.client(evaluator,source,[100.0]+['timeout']*8)
+   with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
+    evaluate(evaluator,source,Path(root)/'evaluation-001')
+    again=evaluate(evaluator,source,Path(root)/'evaluation-002')
+   # 300 s budget: six retries use the 1800 s allowance; the seventh attempt's timeout stands.
+   self.assertEqual(client.execute.call_count,1+7)
+   self.assertEqual((again['failure_kind'],again['numerically_correct'],failure_credit(again)),('gpu_timeout',None,None))
+   self.assertEqual(len(again['proven_timeout_retries']),6)
+   self.assertEqual(again['proven_retries_exhausted'],{'used_seconds':PROVEN_RETRY_SECONDS,'limit_seconds':PROVEN_RETRY_SECONDS})
+
+ def test_unproven_bytes_keep_the_usual_budget_and_no_timeout_retry(self):
+  import tempfile
+  with tempfile.TemporaryDirectory() as root:
+   evaluator=make_evaluator(root)
+   client=self.client(evaluator,'candidate',['timeout'])
+   with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
+    report=evaluate(evaluator,'candidate',Path(root)/'evaluation-001')
+   self.assertEqual((report['failure_kind'],client.execute.call_count),('gpu_timeout',1))
+   self.assertNotIn('proven_budget',report)
+
+ def test_budget_and_timeout_bounds(self):
+  from .kcoral_evaluator import proven_budget,request_timeout
+  self.assertEqual([proven_budget(s,False) for s in (10,50,91,300)],[240,240,273,600])
+  self.assertEqual(proven_budget(400,True),875)
+  self.assertEqual([request_timeout(False),request_timeout(False,273),request_timeout(False,600),request_timeout(True,875)],
+                   [600,600,850,895])
+
+ def test_the_executor_only_raises_a_measure_budget(self):
+  import types
+  executor=types.ModuleType('remote_executor')
+  exec((BASE/'remote_executor.py').read_text(),executor.__dict__)
+  self.assertEqual(executor._measure_seconds({},False),240)
+  self.assertEqual((executor._raised_cpu({},240),executor._raised_cpu({'measure_seconds':240},240)),({},{'seconds':240}))
+  self.assertEqual(executor._measure_seconds({'measure_seconds':273},False),273)
+  self.assertEqual(executor._measure_seconds({'measure_seconds':875},True),875)
+  for bad in (120,876,250.0,True,'300'):
+   with self.subTest(bad=bad),self.assertRaises(ValueError):
+    executor._measure_seconds({'measure_seconds':bad},False)
+
 if __name__=='__main__': unittest.main()
 
 class KcoralAvailabilityTests(unittest.TestCase):
