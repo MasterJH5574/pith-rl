@@ -72,7 +72,7 @@ def load_tool(check):
     """The model-facing harness_check.py with check() replaced; its own imports stubbed."""
     stubs = {name: types.ModuleType(name) for name in ('factory_contract', 'checker_compat')}
     stubs['factory_contract'].load_kernel = stubs['factory_contract'].validate = None
-    for name in ('CheckerUnsupportedError', 'normalize_for_checks', 'checked_loop_form'):
+    for name in ('CheckerUnsupportedError', 'normalize_for_checks', 'checked_loop_form', 'representative_check'):
         setattr(stubs['checker_compat'], name, None)
     with patch.dict(sys.modules, stubs):
         spec = importlib.util.spec_from_file_location('harness_check_under_test', TOOL)
@@ -143,6 +143,88 @@ def huge(path, mode):
     report['findings'][0]['details']['trace'] = ['step'] * 500_000
     report['analysis_normalization'] = {'verified_refolded_loops': 2, 'notes': ['n'] * 100_000}
     return result
+
+
+class ConcurrentChecksTests(unittest.TestCase):
+    """The gate runs racecheck in a forked child while synccheck runs: same results as one after the other."""
+
+    def checks(self, check):
+        gate = load_gate(check)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'kernel.py'
+            path.write_text('kernel source')
+            return gate, gate.run_checks(path), {mode: check(path, mode) for mode in ('synccheck', 'racecheck')}
+
+    def test_results_equal_the_sequential_checks_exactly(self):
+        def check(path, mode):
+            report = {'verdict': 'error', 'findings': [{'kind': 'data_race', 'tuple': (1, 2), 'nan': float('inf')}],
+                      'counts': {7: 'int key'}, 'mode': mode}
+            return {'tool': mode, 'status': 'failed', 'failure_kind': 'checker_findings', 'report': report}
+        _, concurrent, sequential = self.checks(check)
+        self.assertEqual(list(concurrent), ['synccheck', 'racecheck'])
+        self.assertEqual(concurrent, sequential)
+        self.assertEqual(type(concurrent['racecheck']['report']['findings'][0]['tuple']), tuple)
+
+    def test_the_checks_overlap(self):
+        import time
+
+        def slow(path, mode):
+            time.sleep(1.0)
+            return flood(path, mode, count=1)
+        gate = load_gate(slow)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'kernel.py'
+            path.write_text('kernel source')
+            start = time.monotonic()
+            gate.run_checks(path)
+            self.assertLess(time.monotonic() - start, 1.8)
+
+    def test_a_child_that_dies_is_rerun_here(self):
+        parent = os.getpid()
+        calls = []
+
+        def check(path, mode):
+            if os.getpid() != parent:
+                os._exit(9)  # the child dies (e.g. the memory cgroup killed it)
+            calls.append(mode)
+            return flood(path, mode, count=2)
+        _, concurrent, _ = self.checks(check)
+        self.assertEqual(calls[:2], ['synccheck', 'racecheck'])
+        self.assertEqual(len(concurrent['racecheck']['report']['findings']), 2)
+
+    def test_a_check_that_raises_still_ends_the_gate(self):
+        def broken(path, mode):
+            if mode == 'racecheck':
+                raise RuntimeError('racecheck exploded')
+            return flood(path, mode, count=1)
+        gate = load_gate(broken)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'kernel.py'
+            path.write_text('kernel source')
+            with self.assertRaisesRegex(RuntimeError, 'racecheck exploded'):
+                gate.run_checks(path)
+
+    def test_child_output_follows_the_synccheck_output(self):
+        import time
+
+        def noisy(path, mode):
+            if mode == 'synccheck':
+                time.sleep(0.5)
+            os.write(2, f'<{mode}>'.encode())
+            return flood(path, mode, count=1)
+        gate = load_gate(noisy)
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as err:
+            path = Path(directory) / 'kernel.py'
+            path.write_text('kernel source')
+            saved = os.dup(2)
+            os.dup2(err.fileno(), 2)
+            try:
+                gate.run_checks(path)
+            finally:
+                os.dup2(saved, 2)
+                os.close(saved)
+            err.seek(0)
+            self.assertEqual(err.read(), b'<synccheck><racecheck>')
 
 
 class BoundedGateOutputTests(unittest.TestCase):
