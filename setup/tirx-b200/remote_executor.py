@@ -187,10 +187,11 @@ def _run_reaped(cmd, env, timeout):
                            'system':round(after.ru_stime-before.ru_stime, 3)}
 
 
-def _sandbox_launch(files, program, *, gpu, large_compile, artifacts=None):
+def _sandbox_launch(files, program, *, gpu, large_compile, artifacts=None, seconds=None):
     """A fresh sandbox holding ``files``, and the command that runs ``program`` in it.
 
-    The program runs as uid 65534 under prlimit, with the GPU when ``gpu``. Returns
+    The program runs as uid 65534 under prlimit, with the GPU when ``gpu``; ``seconds`` (a measure
+    budget the client set, _raised_cpu) sets its CPU limit 30 s below that. Returns
     (sandbox, command, environment, trusted_paths); the caller closes the sandbox.
     """
     import os
@@ -205,6 +206,8 @@ def _sandbox_launch(files, program, *, gpu, large_compile, artifacts=None):
         for name, source in files.items():
             (trusted / name).write_text(source)
         cpu_budget = '--cpu=850:855' if large_compile else '--cpu=90:95'
+        if seconds is not None:
+            cpu_budget = f'--cpu={seconds - 30}:{seconds - 25}'
         cmd = box.command(0 if gpu else None, program=('/usr/bin/prlimit', '--as=34359738368', cpu_budget, '--fsize=1073741824', '--', sys.executable, *program))
         cmd[1:1] = ['--uid', '65534', '--gid', '65534']
         # Mount trusted programs and immutable input separately from writable /work.
@@ -222,13 +225,13 @@ def _sandbox_launch(files, program, *, gpu, large_compile, artifacts=None):
         raise
 
 
-def _sandboxed(files, entry, args, *, gpu, large_compile, timeout, artifacts=None):
+def _sandboxed(files, entry, args, *, gpu, large_compile, timeout, artifacts=None, **cpu):
     """Run one trusted worker in a fresh bwrap as uid 65534 under prlimit.
 
     Returns the worker's result and its sandbox; the caller closes the sandbox.
     """
     box, cmd, env, trusted_paths = _sandbox_launch(files, ('/opt/trusted/' + entry, *args), gpu=gpu,
-                                                   large_compile=large_compile, artifacts=artifacts)
+                                                   large_compile=large_compile, artifacts=artifacts, **cpu)
     try:
         proc, elapsed, cpu = _run_reaped(cmd, env, timeout)
         return {'exit_code':proc.returncode, 'stdout':proc.stdout, 'stderr':proc.stderr,
@@ -326,8 +329,35 @@ def _stage_artifacts(entry, manifest):
 
 
 def _budget(large_compile):
-    """Wall seconds a measure may run, matching its prlimit CPU budget."""
-    return 875 if large_compile else 120
+    """Wall seconds a measure may run. The sandbox's prlimit CPU limit (90 s; 850 s for a large
+    compile) is the measure's real budget: a kernel that hangs with its host thread spinning in a
+    CUDA wait burns CPU and meets it. The wall clock is the backstop for one that hangs without
+    burning CPU, set well above the CPU limit, because on the shared judge host (load 300-450 on
+    224 threads, 2026-12-12) a starved measure's wall time runs far past its CPU time."""
+    return 875 if large_compile else 240
+
+
+# The most a client may raise a measure's budget to (manifest measure_seconds): the large-compile
+# budget, which kcoral's request timeout (at most 900 s) already allows for.
+MEASURE_SECONDS_MAX = 875
+
+
+def _raised_cpu(manifest, seconds):
+    """The keyword that raises the sandbox's CPU limit with a client-set budget, else nothing."""
+    return {'seconds': seconds} if manifest.get('measure_seconds') is not None else {}
+
+
+def _measure_seconds(manifest, large_compile):
+    """The measure's wall budget: the manifest's measure_seconds, which the client raises for bytes
+    it has already measured correct (kcoral_evaluator.proven_budget), else _budget. It may only
+    raise the budget, never lower it, and never past MEASURE_SECONDS_MAX."""
+    base = _budget(large_compile)
+    seconds = manifest.get('measure_seconds')
+    if seconds is None:
+        return base
+    if type(seconds) is not int or not base <= seconds <= max(base, MEASURE_SECONDS_MAX):
+        raise ValueError(f'measure_seconds must be an integer from {base} to {MEASURE_SECONDS_MAX}')
+    return seconds
 
 
 # The phase lines task_worker.measure writes to stderr (task_worker.PHASE): this file imports
@@ -395,10 +425,11 @@ def measure_isolated(files, entry, manifest):
     import shutil
     started = _time.monotonic()
     _check(files, entry)
+    seconds = _measure_seconds(manifest, manifest.get('large_compile') is True)
     artifacts, digests, large_compile = _stage_artifacts(entry, manifest)
     try:
         result, box = _sandboxed(files, entry, ('measure',), gpu=True, large_compile=large_compile,
-                                 timeout=_budget(large_compile), artifacts=artifacts)
+                                 timeout=seconds, artifacts=artifacts, **_raised_cpu(manifest, seconds))
         box.close()
     finally:
         shutil.rmtree(artifacts, ignore_errors=True)
@@ -455,6 +486,8 @@ class _PreparedMeasure:
         self.proc = self.tree = self.box = self.artifacts = None
         self.cpu_before = self.launcher = self.trusted_paths = None
         self.large_compile, self.wall, self.marks = False, 0.0, {}
+        self.seconds = None  # the measure's wall budget (_measure_seconds)
+        self.raised = False  # whether the client set it (and so the CPU limit, _raised_cpu)
         self.stdout, self.stderr = b'', b''
         self.result = None  # set when the launcher exited before go
         self.closed = False
@@ -520,13 +553,15 @@ def prepare_measure(files, entry, manifest):
     _check(files, entry)
     if LAUNCHER not in files:
         raise ValueError('The split measure needs the trusted launcher')
+    seconds = _measure_seconds(manifest, manifest.get('large_compile') is True)
     artifacts, digests, large_compile = _stage_artifacts(entry, manifest)
     prepared = _PreparedMeasure(files, entry, digests)
-    prepared.artifacts, prepared.large_compile = artifacts, large_compile
+    prepared.artifacts, prepared.large_compile, prepared.seconds = artifacts, large_compile, seconds
+    prepared.raised = manifest.get('measure_seconds') is not None
     try:
         prepared.box, cmd, env, prepared.trusted_paths = _sandbox_launch(
             files, ('/opt/trusted/' + LAUNCHER, entry, str(GO_TIMEOUT)), gpu=True,
-            large_compile=large_compile, artifacts=artifacts)
+            large_compile=large_compile, artifacts=artifacts, **_raised_cpu(manifest, seconds))
         prepared.cpu_before = resource.getrusage(resource.RUSAGE_CHILDREN)
         prepared.tree = _ReapedSandboxTree().__enter__()
         launched = _time.monotonic()
@@ -553,7 +588,7 @@ def prepare_measure(files, entry, manifest):
                                'stderr':_text(prepared.stderr + err), 'worker_cpu_seconds':prepared.cpu(),
                                'wall_seconds':round(prepared.wall, 3), 'trusted_paths':prepared.trusted_paths}
             prepared.close()
-        prepared.marks.update(module=LOADED, prepare=[started, _time.monotonic()])
+        prepared.marks.update(module=LOADED, prepare=[started, _time.monotonic()], measure_seconds=seconds)
         if prepared.result is None:
             prepared.marks['launcher'] = prepared.launcher
         return prepared
@@ -587,7 +622,7 @@ def measure_prepared(prepared):
         elif prepared.result is None:
             go = _time.monotonic()
             try:
-                out, err = prepared.proc.communicate(b'go\n', timeout=_budget(prepared.large_compile))
+                out, err = prepared.proc.communicate(b'go\n', timeout=prepared.seconds)
             except subprocess.TimeoutExpired:
                 prepared.proc.kill()
                 _, err = prepared.proc.communicate()
@@ -596,7 +631,7 @@ def measure_prepared(prepared):
                 # sandbox's CPU split, so a hang in the candidate's code and a slow host differ.
                 raise subprocess.TimeoutExpired(
                     _timeout_summary(_phases(_text(prepared.stderr + err))[1], prepared.cpu()),
-                    _budget(prepared.large_compile)) from None
+                    prepared.seconds) from None
             ended = _time.monotonic()
             prepared.reap()
             prepared.result = {'exit_code':prepared.proc.returncode, 'stdout':_text(prepared.stdout + out),
@@ -608,7 +643,9 @@ def measure_prepared(prepared):
         prepared.close()
     if fallback is not None:
         envelope = measure_isolated(prepared.files, prepared.entry, {'artifact_sha256':prepared.digests,
-                                                                     'large_compile':prepared.large_compile})
+                                                                     'large_compile':prepared.large_compile,
+                                                                     **({'measure_seconds':prepared.seconds}
+                                                                        if prepared.raised else {})})
         envelope['marks'] = {**prepared.marks, 'fallback':fallback, 'measure':[started, _time.monotonic()]}
         return envelope
     device_uuid = _device_uuid()

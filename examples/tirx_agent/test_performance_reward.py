@@ -235,6 +235,15 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(evaluate.await_count,3)
         self.assertIsNone(r['performance_score']['reward'])
 
+    async def test_proven_reports_are_not_repeated_again_by_the_slot(self):
+        # The evaluator already repeated proven bytes until its allowance ran out.
+        timeout={'correct':False,'eligible':False,'numerically_correct':None,'failure_kind':'gpu_timeout',
+                 'proven_budget':{'measure_seconds':300},'proven_retries_exhausted':{}}
+        evaluate=AsyncMock(return_value=timeout)
+        r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK})
+        self.assertEqual(evaluate.await_count,1)
+        self.assertIsNone(r['performance_score']['reward'])
+
     def test_disagreeing_timings_scored_and_flagged(self):
         score = score_rechecks(TASK, SHA, reports([.01084288, .01503168, .01692576]))
         self.assertAlmostEqual(score['reward'], math.log1p(CALIBRATION[TASK][0]/.01503168))
