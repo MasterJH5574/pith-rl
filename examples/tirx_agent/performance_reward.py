@@ -222,7 +222,10 @@ async def final_evaluation(evaluate, source, metadata, earlier=()):
             report=await evaluate(source,deepcopy(metadata))
             if task not in CALIBRATION:return report
             kind=report.get('failure_kind')
-            repeat=kind in INFRA_RETRY or (kind=='gpu_timeout' and timeouts<RECHECK_TIMEOUT_RETRIES)
+            # Proven bytes were already repeated until a verdict or the episode's proven allowance
+            # ran out (kcoral_evaluator.PROVEN_K); this slot does not repeat them again.
+            repeat=('proven_budget' not in report
+                    and (kind in INFRA_RETRY or (kind=='gpu_timeout' and timeouts<RECHECK_TIMEOUT_RETRIES)))
             if not repeat or report.get('numerically_correct') is not None or attempt==INFRA_RETRY_LIMIT:
                 break
             timeouts+=kind=='gpu_timeout'
