@@ -32,22 +32,55 @@ def gemm(
     pool = txl.smem_pool()
     s = pool.alloc((64,), "uint16")
     word = txl.local_scalar("uint16")
+    PRELUDE
     for k in range(2):
         txl.ptx.ld.global_.nc.b16(word, A.ptr_to([ROW, tid + 64 * k]))
         txl.ptx.st.shared.b16(s.ptr_to([tid]), word)
         BARRIER
         txl.ptx.ld.shared.b16(word, s.ptr_to([(tid + 1) % 64]))
         txl.ptx.st.global_.b16(C.ptr_to([ROW, tid + 64 * k]), word)
+        EXTRA
         txl.cuda.cta_sync()
 '''
-CLEAN = {'ROW': 'cta * 8', 'BARRIER': 'txl.cuda.cta_sync()'}
-
+# A column-major view of C: its addresses are not the row-major flattening of its indices.
+LAYOUT = '''from tvm_tirx.script import tirx as T
+@T.function
+def gemm(A: T.Tensor((128, 128), "bfloat16"), B: T.Tensor((128, 128), "bfloat16"), C: T.Tensor((128, 128), "bfloat16")):
+    T.device_entry(launch=T.cuda.LaunchConfig(grid=16, block=64))
+    b = T.cuda.block_idx("x")
+    t = T.cuda.thread_idx("x")
+    Ct = T.decl_tensor(C.data, ty_args=[T.Tensor((128, 128), T.bfloat16, layout=T.TileLayout.from_iters(shard=[T.Iter(128, 1, "m"), T.Iter(128, 128, "m")], replica=[]))])
+    Ct[b * 8, t] = A[b * 8, t]
+'''
+CLEAN = {'ROW': 'cta * 8', 'BARRIER': 'txl.cuda.cta_sync()', 'PRELUDE': 'pass', 'EXTRA': 'pass'}
 
 def kernel(**changes):
     source = TILED
     for name, value in {**CLEAN, **changes}.items():
         source = source.replace(name, value)
     return source
+
+
+# Kernels whose reduced launch would have been clean although the full launch is not, had the
+# analysis missed what they do (the 2026-12-12 review): each must be refused, and keep its verdict.
+UNSEEN = {
+    # the CTA index read through a special register: only CTA 5 skips the barrier (a race)
+    'ctaid_special_register': (kernel(BARRIER='with txl.if_(txl.cuda.mov_sreg(32, "ctaid.x") != 5), txl.then_():\n'
+                                              '            txl.cuda.cta_sync()'), 'operation'),
+    # a uint32 guard that wraps for threads 0-31: every CTA also writes row 0 of C. The guard cannot
+    # be evaluated exactly, so it is not used to drop the store; the store itself then refuses.
+    'wrapping_guard': (kernel(EXTRA='with txl.if_(txl.cast(txl.thread_id(), "uint32") - txl.uint32(32) '
+                                    '>= txl.uint32(1024)), txl.then_():\n'
+                                    '            txl.ptx.st.global_.b16(C.ptr_to([0, tid]), word)'), 'C:'),
+    # an int8 cast that wraps: CTAs 0 and 8 write the same rows
+    'wrapping_address': (kernel(ROW='txl.cast(txl.cast(cta * 16, "int8"), "int64") % 128'), 'range'),
+    # a local written through its address: the last CTA's row is outside C
+    'local_written_through_its_address': (kernel(
+        PRELUDE='idx = txl.alloc_local([1], "int32")\n    txl.assign(idx[0], txl.int32(0))\n'
+                '    txl.ptx.st.b32(idx.ptr_to([0]), txl.int32(64))',
+        ROW='cta * 8 + txl.cast(idx[0], "int64") // 8'), 'may write'),
+}
+
 
 
 class CtaClassTests(unittest.TestCase):
@@ -82,23 +115,19 @@ class CtaClassTests(unittest.TestCase):
         self.assertEqual(self.full(self.normalized(kernel())), {'synccheck': 'clean', 'racecheck': 'clean'})
 
     def test_seeded_bugs_keep_their_full_launch_verdict(self):
-        # name: (source, how many CTAs the gate's checks cover: all 16 when the analysis refuses)
+        # Only a clean reduced launch is used: every non-clean verdict comes from the full launch.
         cases = {
-            # a shared-memory race inside every CTA: one representative shows it
-            'intra_cta_race': (kernel(BARRIER='pass'), 1),
-            # only the last CTA skips the barrier: a class of its own, and its representative shows it
-            'last_cta_race': (kernel(BARRIER='with txl.if_(cta != 15), txl.then_():\n            txl.cuda.cta_sync()'), 2),
-            # two CTAs write the same row, a race only between CTAs: the analysis refuses
-            'cross_cta_race': (kernel(ROW='cta // 2 * 8'), None),
-            # only the last CTA's row is outside C: the analysis refuses
-            'last_cta_out_of_bounds': (kernel(ROW='cta * 8 + 8'), None),
+            'intra_cta_race': kernel(BARRIER='pass'),  # a shared-memory race in every CTA
+            'last_cta_race': kernel(BARRIER='with txl.if_(cta != 15), txl.then_():\n            txl.cuda.cta_sync()'),
+            'cross_cta_race': kernel(ROW='cta // 2 * 8'),  # two CTAs write the same row
+            'last_cta_out_of_bounds': kernel(ROW='cta * 8 + 8'),
         }
-        for name, (source, checked) in cases.items():
+        for name, source in cases.items():
             with self.subTest(name):
                 gate, full = self.gate(source), self.full(self.normalized(source))
                 self.assertEqual({m: v for m, (v, _) in gate.items()}, full)
                 self.assertNotEqual(full['racecheck'], 'clean')
-                self.assertEqual(gate['racecheck'][1], checked)
+                self.assertEqual(gate['racecheck'][1], None)
 
     def test_refusals(self):
         refused = {
@@ -118,6 +147,25 @@ class CtaClassTests(unittest.TestCase):
                     self.assertIsNone(reason, plan)
                     self.assertEqual(plan['classes'], 16)
 
+    def test_what_the_analysis_cannot_see_is_refused(self):
+        for name, (source, reason) in UNSEEN.items():
+            with self.subTest(name):
+                with self.assertRaises(CtaRefuse) as refused:
+                    analyze_ctas(self.normalized(source))
+                self.assertIn(reason, str(refused.exception))
+                gate, full = self.gate(source), self.full(self.normalized(source))
+                self.assertEqual({m: v for m, (v, _) in gate.items()}, full)
+                self.assertNotEqual(full['racecheck'], 'clean')
+                self.assertEqual(gate['racecheck'][1], None)
+
+    def test_a_global_layout_is_refused(self):
+        source = LAYOUT
+        self.path.write_text(source)
+        func = normalize_for_checks(load_kernel(self.path))[0]
+        with self.assertRaises(CtaRefuse) as refused:
+            analyze_ctas(func)
+        self.assertIn('layout', str(refused.exception))
+
     def test_nonzero_inputs_and_analysis_faults_check_the_full_launch(self):
         func = self.normalized(kernel())
         inputs = {str(p.name): np.zeros((128, 128), dtype='uint16') for p in func.params}
@@ -132,16 +180,29 @@ class CtaClassTests(unittest.TestCase):
         from checker_compat import _within_limits
         report = {'native': {'coverage': {'resource_usage': {'total_events': 10, 'wall_time_ms': 100},
                                           'resource_limits': {'max_total_events': 1000, 'max_wall_time_ms': 30000}}}}
-        self.assertTrue(_within_limits(report, 100))
-        self.assertFalse(_within_limits(report, 301))
+        # Scaled by the largest class and checker_compat.SEARCH_MARGIN (4).
+        self.assertTrue(_within_limits(report, 25))
+        self.assertFalse(_within_limits(report, 26))
         # A clean result's effect journal is summarized, never over its limit; with findings it counts.
         report['native']['coverage']['resource_usage']['diagnostic_bytes'] = 10 ** 6
         report['native']['coverage']['resource_limits']['max_diagnostic_bytes'] = 16 * 2 ** 20
-        self.assertFalse(_within_limits(report, 100))
-        self.assertTrue(_within_limits({**report, 'verdict': 'clean'}, 100))
+        self.assertFalse(_within_limits(report, 25))
+        self.assertTrue(_within_limits({**report, 'verdict': 'clean'}, 25))
         report['native']['coverage']['resource_usage']['new_counter'] = 1
         self.assertFalse(_within_limits(report, 1))
         self.assertTrue(_within_limits({'native': {}}, 1000))
+
+
+class ExactEvaluationTests(unittest.TestCase):
+    def test_values_outside_their_type_refuse(self):
+        from checker_compat import _fit
+        for value, dtype in ((-1, 'uint32'), (2 ** 32, 'uint32'), (200, 'int8'), (-40000, 'int16'), (2 ** 31, 'int32')):
+            with self.subTest(dtype=dtype, value=value), self.assertRaises(CtaRefuse):
+                _fit(np.array([0, value]), dtype)
+        for value, dtype in ((5, 'uint32'), (-128, 'int8'), (2 ** 31 - 1, 'int32'), (1, 'bool')):
+            _fit(np.array([value]), dtype)
+        with self.assertRaises(CtaRefuse):
+            _fit(np.array([1.5]), 'float32')
 
 
 class DisjointTests(unittest.TestCase):
