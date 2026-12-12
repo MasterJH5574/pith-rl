@@ -265,29 +265,34 @@ SEARCH_MARGIN = 4
 
 # Calls a kernel may make, by exact op name; anything else refuses the reduction. Each one acts only
 # on its own CTA (registers, shared memory, its own barriers) or is a plain global access the
-# analysis enumerates (ld, st, cp.async). Left out on purpose: special-register reads (mov_sreg,
-# mov), mbarriers, fences, TMA and tensor maps, atomics and reductions, cluster launch control,
-# thread_rank and anything else that reads the launch or reaches another CTA.
+# analysis enumerates (ld, st, cp.async). Left out on purpose: special-register reads (mov_sreg;
+# a string operand naming a %register refuses too), mbarriers, fences, TMA and tensor maps,
+# atomics and reductions, cluster launch control, thread_rank and anything else that reads the
+# launch or reaches another CTA.
 _PURE = {
     'tirx.if_then_else', 'tirx.reinterpret', 'tirx.max', 'tirx.min',
     'prim.if_then_else', 'prim.max', 'prim.min', 'prim.exp', 'prim.exp2', 'prim.log', 'prim.log2',
     'prim.sqrt', 'prim.rsqrt', 'prim.tanh', 'prim.erf', 'prim.pow', 'prim.fabs', 'prim.floor',
-    'prim.ceil', 'prim.round', 'prim.nearbyint', 'prim.sigmoid',
+    'prim.ceil', 'prim.round', 'prim.nearbyint', 'prim.sigmoid', 'prim.fma', 'tirx.cuda.uint_as_float',
 }
 _ALLOWED = _PURE | {
     'tirx.address_of', 'tirx.tensor_data_ptr', 'tirx.decl_tensor', 'tirx.alloc_tensor', 'tirx.ptr_byte_offset',
     'tirx.cuda.block_idx', 'tirx.cuda.warp_id', 'tirx.cuda.lane_id', 'tirx.cuda.linear_thread_id',
     'tirx.cuda.thread_idx', 'tirx.cuda.cta_sync', 'tirx.cuda.warp_sync', 'tirx.cuda.cvta_generic_to_shared',
     # register arithmetic and conversion
-    'tirx.ptx.add', 'tirx.ptx.add_int', 'tirx.ptx.sub', 'tirx.ptx.mul', 'tirx.ptx.fma', 'tirx.ptx.and',
+    'tirx.ptx.add', 'tirx.ptx.sub', 'tirx.ptx.mul', 'tirx.ptx.fma', 'tirx.ptx.and',
     'tirx.ptx.or', 'tirx.ptx.xor', 'tirx.ptx.shl', 'tirx.ptx.shr', 'tirx.ptx.max', 'tirx.ptx.min',
     'tirx.ptx.div_f', 'tirx.ptx.rcp', 'tirx.ptx.ex2', 'tirx.ptx.cvt', 'tirx.ptx.cvt_bf16x2_f32',
+    'tirx.ptx.cvt_bf16x2_f8x2', 'tirx.ptx.cvt_f16x2_f8x2', 'tirx.ptx.mov', 'tirx.ptx.mov_pack_b32x2',
+    'tirx.ptx.mov_unpack_b16x2', 'tirx.ptx.mov_unpack_b32x2', 'tirx.ptx.prmt', 'tirx.ptx.add_int',
+    'tirx.ptx.sub_int', 'tirx.ptx.mul_int', 'tirx.ptx.mad_int',
     # warp and CTA collectives, tensor-core math on registers and shared memory
-    'tirx.ptx.bar_sync', 'tirx.ptx.bar_sync_count', 'tirx.ptx.shfl_sync', 'tirx.ptx.ldmatrix', 'tirx.ptx.mma',
+    'tirx.ptx.bar_sync', 'tirx.ptx.bar_sync_count', 'tirx.ptx.shfl_sync', 'tirx.ptx.redux_sync_f32',
+    'tirx.ptx.ldmatrix', 'tirx.ptx.mma',
     # memory: shared/local, or global through an enumerated address operand
     'tirx.ptx.ld', 'tirx.ptx.ld_vec', 'tirx.ptx.st', 'tirx.ptx.st_vec', 'tirx.ptx.cp',
     'tirx.ptx.cp_async_cg', 'tirx.ptx.cp_async_cg_src_size', 'tirx.ptx.cp_async_ca_src_size',
-    'tirx.ptx.cp_async_commit_group', 'tirx.ptx.cp_async_wait_group',
+    'tirx.ptx.cp_async_commit_group', 'tirx.ptx.cp_async_wait_group', 'tirx.ptx.cp_async_wait_all',
 }
 # Thread queries of a 1-D block (tirx-lite blocks are one-dimensional).
 _THREAD_CALLS = {'tirx.cuda.linear_thread_id': 'tid', 'tirx.cuda.warp_id': 'warp', 'tirx.cuda.lane_id': 'lane',
@@ -583,6 +588,8 @@ class _Analysis:
         op = _op(e)
         if not _allowed(op):
             raise CtaRefuse(f'operation {op}')
+        if any(_cls(a) == 'StringImm' and '%' in str(a.value) for a in e.args):
+            raise CtaRefuse(f'register name passed to {op}')
         if op == 'tirx.cuda.block_idx':
             return
         if op in ('tirx.address_of', 'tirx.tensor_data_ptr', 'tirx.ptr_byte_offset'):
