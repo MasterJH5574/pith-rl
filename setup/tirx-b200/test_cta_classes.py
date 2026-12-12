@@ -74,6 +74,17 @@ UNSEEN = {
                                     '            txl.ptx.st.global_.b16(C.ptr_to([0, tid]), word)'), 'C:'),
     # an int8 cast that wraps: CTAs 0 and 8 write the same rows
     'wrapping_address': (kernel(ROW='txl.cast(txl.cast(cta * 16, "int8"), "int64") % 128'), 'range'),
+    # an int32 shift by 33 is a shift by 1 in the checker (the amount wraps): the guard is true for
+    # threads 2-63, so every CTA also writes row 0 of C
+    'wide_shift_guard': (kernel(EXTRA='with txl.if_((txl.cast(txl.thread_id(), "int32") >> (txl.cast(cta, "int32") // txl.int32(64) + txl.int32(33))) '
+                                      '> txl.int32(0)), '
+                                      'txl.then_():\n'
+                                      '            txl.ptx.st.global_.b16(C.ptr_to([0, tid]), word)'), 'C:'),
+    # a cast to bool is a test against zero: the guard is true for every thread, so every CTA also
+    # writes row 0 of C
+    'bool_cast_guard': (kernel(EXTRA='with txl.if_(txl.cast(txl.cast(txl.cast(txl.thread_id(), "int32") + txl.int32(2), '
+                                     '"bool"), "int32") == txl.int32(1)), txl.then_():\n'
+                                     '            txl.ptx.st.global_.b16(C.ptr_to([0, tid]), word)'), 'C:'),
     # a local written through its address: the last CTA's row is outside C
     'local_written_through_its_address': (kernel(
         PRELUDE='idx = txl.alloc_local([1], "int32")\n    txl.assign(idx[0], txl.int32(0))\n'
@@ -173,6 +184,7 @@ class CtaClassTests(unittest.TestCase):
         inputs['A'][3, 3] = 1
         self.assertIsNone(representative_check('racecheck', func, inputs, {}))
         inputs['A'][3, 3] = 0
+        checker_compat._PLANS.clear()  # the plan above is cached by the function's structure
         with patch('checker_compat.analyze_ctas', side_effect=RuntimeError('bug')):
             self.assertIsNone(representative_check('racecheck', func, inputs, {}))
 
