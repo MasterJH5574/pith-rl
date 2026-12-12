@@ -351,6 +351,14 @@ def _phases(stderr):
     return ''.join(kept), last
 
 
+def _timeout_summary(last, cpu):
+    """What a measure that ran out of its wall budget was doing: its last phase line and the
+    sandbox's user/system CPU seconds. Short, since it replaces the bwrap command line in the
+    TimeoutExpired text the client reads (kcoral_evaluator.judge_timed_out)."""
+    phase = ' '.join(part for part in last if part) if last else 'none'
+    return f"measure: last phase {phase}; sandbox cpu user {cpu['user']} s system {cpu['system']} s"
+
+
 def crash_signal(exit_code):
     """The name of the crash signal a sandbox exit status reports (128 + N, or -N), or None."""
     if isinstance(exit_code, int) and (exit_code < 0 or exit_code > 128):
@@ -582,8 +590,13 @@ def measure_prepared(prepared):
                 out, err = prepared.proc.communicate(b'go\n', timeout=_budget(prepared.large_compile))
             except subprocess.TimeoutExpired:
                 prepared.proc.kill()
-                prepared.proc.communicate()
-                raise
+                _, err = prepared.proc.communicate()
+                prepared.reap()
+                # kcoral reports only this exception's text: name where the measure was and the
+                # sandbox's CPU split, so a hang in the candidate's code and a slow host differ.
+                raise subprocess.TimeoutExpired(
+                    _timeout_summary(_phases(_text(prepared.stderr + err))[1], prepared.cpu()),
+                    _budget(prepared.large_compile)) from None
             ended = _time.monotonic()
             prepared.reap()
             prepared.result = {'exit_code':prepared.proc.returncode, 'stdout':_text(prepared.stdout + out),
