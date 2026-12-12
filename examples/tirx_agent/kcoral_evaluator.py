@@ -57,33 +57,30 @@ class EvaluationInfrastructureError(RuntimeError):
 
 JUDGE_BUSY = 'kcoral is busy; retry when idle'
 JUDGE_DISCONNECTED = 'kcoral connection lost before a response; retry'
-JUDGE_TEARDOWN = 'kcoral failed the request at its worker teardown; retry'
 # Conditions where the judge returned no result, so resubmitting the identical request is
 # safe: no verdict or timing was observed, so a retry cannot pick a better outcome.
-RETRYABLE_JUDGE_ERRORS = frozenset({JUDGE_BUSY, JUDGE_DISCONNECTED, JUDGE_TEARDOWN})
-# How often one evaluation may retry an error, besides the judge wait window (judge_wait_seconds).
-# A teardown failure that repeats on the same request is not a transient one.
-JUDGE_RETRY_LIMITS = {JUDGE_TEARDOWN: 2}
+RETRYABLE_JUDGE_ERRORS = frozenset({JUDGE_BUSY, JUDGE_DISCONNECTED})
 
 
 def judge_teardown_failed(error):
     """Whether kcoral failed a request after the program had completed, because its worker left
     processes running or exited nonzero at teardown (kcoral runtime/worker.py turns COMPLETED into
     FAILED then). The outcome is discarded, so, as after a 503, resubmitting the identical request is
-    safe. The 2026-12-09 v12c recheck that failed so had passed three times on the same bytes."""
+    safe; _evaluate does so (WORKER_RETRIED), and one that keeps failing is the candidate's ungraded
+    outcome (gpu_worker_teardown), not an outage that stops the run. The 2026-12-09 v12c recheck that
+    failed so had passed three times on the same bytes. Both failures seen by 2026-12-12 (v12glc
+    5399099.795, v12i 5399099.830) came with ~0 s of measure CPU and 8-37 s of lease held after the
+    measure ended: the sandbox's namespace init outlived remote_executor's reap grace."""
     kind = error.get('kind') if isinstance(error, dict) else getattr(error, 'kind', None)
     message = str((error.get('message') if isinstance(error, dict) else getattr(error, 'message', None)) or '')
     return kind == 'runtime' and (message.startswith('program left background processes running')
                                   or re.fullmatch(r'worker exited with code -?\d+ during teardown', message) is not None)
 
 
-def judge_retry(error, attempts, window_open):
+def judge_retry(error, window_open):
     """Whether generate() resubmits after this EvaluationInfrastructureError: a retryable error, inside
-    the wait window, and at most JUDGE_RETRY_LIMITS times for this evaluation (attempts counts this
-    error's occurrences so far, this one included)."""
-    message = str(error)
-    return (message in RETRYABLE_JUDGE_ERRORS and window_open
-            and attempts <= JUDGE_RETRY_LIMITS.get(message, attempts))
+    the wait window."""
+    return str(error) in RETRYABLE_JUDGE_ERRORS and window_open
 
 
 # An exception while the worker runs the candidate (failure_kind 'execution') is classified by its
@@ -141,6 +138,12 @@ def same_error(first, second):
 
 
 WORKER_KILLED = {'gpu_worker_cpu_limit', 'gpu_worker_killed'}
+# The judge discarded a completed measure at its worker teardown (judge_teardown_failed).
+WORKER_TEARDOWN = 'gpu_worker_teardown'
+# Worker outcomes without a verdict that _evaluate repeats on the identical request, each kind
+# recorded under its own report key.
+WORKER_RETRIED = {**{kind: 'worker_kill_retries' for kind in WORKER_KILLED},
+                  WORKER_TEARDOWN: 'worker_teardown_retries'}
 WORKER_KILL_RETRIES = 2
 # kcoral has eight worker slots shared by all clients and one GPU lease. Our request holds the
 # lease only for its measure step (we compile before submitting), but it occupies a worker
@@ -393,21 +396,23 @@ class KcoralEvaluator:
     async def _evaluate(self, source, stem, large_compile=False):
         # A worker killed by its CPU-time limit reports no verdict. The same bytes have
         # passed in seconds and then been killed at ~100 s on the shared B200 host, so
-        # repeat the identical request a bounded number of times. Never retry on a
-        # verdict or a measured speed; every attempt keeps its own evidence files.
-        kills = []
+        # repeat the identical request a bounded number of times; likewise a measure the
+        # judge discarded at its worker teardown. Never retry on a verdict or a measured
+        # speed; every attempt keeps its own evidence files. One that persists stays this
+        # candidate's ungraded outcome inside its episode.
+        retried = {}
         for attempt in range(WORKER_KILL_RETRIES + 1):
             attempt_stem = stem if attempt == 0 else stem.with_name(f'{stem.name}-retry{attempt}')
             report = await self._evaluate_once(source, attempt_stem, large_compile)
-            if report.get('failure_kind') not in WORKER_KILLED or attempt == WORKER_KILL_RETRIES:
+            if report.get('failure_kind') not in WORKER_RETRIED or attempt == WORKER_KILL_RETRIES:
                 break
-            kills.append({'exit_code': report.get('exit_code'), 'failure_kind': report['failure_kind'],
-                          'worker_step': report.get('worker_step'),
-                          'worker_cpu_seconds': report.get('worker_cpu_seconds'),
-                          'host_pressure_suspected': report.get('host_pressure_suspected'),
-                          'service_request_id': report.get('service_request_id')})
-        if kills:
-            report['worker_kill_retries'] = kills
+            retried.setdefault(WORKER_RETRIED[report['failure_kind']], []).append(
+                {'exit_code': report.get('exit_code'), 'failure_kind': report['failure_kind'],
+                 'worker_step': report.get('worker_step'),
+                 'worker_cpu_seconds': report.get('worker_cpu_seconds'),
+                 'host_pressure_suspected': report.get('host_pressure_suspected'),
+                 'service_request_id': report.get('service_request_id')})
+        report.update(retried)
         if report.get('failure_kind') == 'execution':
             report = await self._execution_verdict(report, source, stem, large_compile)
         return report
@@ -531,7 +536,18 @@ class KcoralEvaluator:
         stem.with_suffix('.service.json').write_text(json.dumps({'health':health,'result':asdict(result),'client_timing':timing},indent=2))
         if result.status!='COMPLETED':
             if judge_teardown_failed(result.error):
-                raise EvaluationInfrastructureError(JUDGE_TEARDOWN)
+                # kcoral discarded the outcome, so nothing of it is read: no verdict was reached.
+                # Ungraded (performance_reward.failure_credit); _evaluate repeats the request.
+                report = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                          'failure_kind': WORKER_TEARDOWN, 'stage': 'gpu_worker',
+                          'sha256': hashlib.sha256(source.encode()).hexdigest(), 'task_id': self.task_id,
+                          'reference_sha256': self.hashes[self.reference_name],
+                          'service_request_id': result.request_id, 'service_instance_id': health['instance_id'],
+                          'judge_error': result.error,
+                          'error': 'The GPU evaluation worker failed at its shutdown, so the evaluation '
+                                   'service discarded its result; no verdict was reached.'}
+                stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
+                return report
             if not judge_timed_out(result.error):
                 raise EvaluationInfrastructureError(str(result.error))
             # No retry: a kernel that hangs would hold a shared judge slot for the whole limit again.

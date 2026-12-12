@@ -44,9 +44,10 @@ for task, calibration in HARNESS_CALIBRATION['tasks'].items():
     CALIBRATION[task] = (calibration['reference_ms'], calibration['worker'],
                          calibration['worker_sha256'], calibration['reference_sha256'])
 
-# A recheck of an already-correct winner killed by the worker CPU-time limit
-# carries no numerical verdict. Repeat that slot; never retry on speed or verdict.
-INFRA_RETRY = {'gpu_worker_cpu_limit', 'gpu_worker_killed'}
+# A recheck of an already-correct winner killed by the worker CPU-time limit, or discarded by
+# the judge at its worker teardown, carries no numerical verdict. Repeat that slot; never retry
+# on speed or verdict.
+INFRA_RETRY = {'gpu_worker_cpu_limit', 'gpu_worker_killed', 'gpu_worker_teardown'}
 INFRA_RETRY_LIMIT = 2
 
 # Not here: cpu_check_memory_exceeded, the trusted CPU analysis out of its memory twice on the
