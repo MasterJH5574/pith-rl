@@ -51,6 +51,14 @@ def judge_timed_out(error):
     return kind == 'engine' and str(message or '').startswith('TimeoutExpired')
 
 
+def timeout_detail(error):
+    """The measure's last phase and sandbox CPU split that remote_executor puts in the text of a
+    timed-out measure ('measure: last phase ...'), or None from an older executor."""
+    message = error.get('message') if isinstance(error, dict) else getattr(error, 'message', None)
+    found = re.search(r"Command '(measure: [^']*)' timed out", str(message or ''))
+    return found.group(1) if found else None
+
+
 class EvaluationInfrastructureError(RuntimeError):
     pass
 
@@ -581,6 +589,7 @@ class KcoralEvaluator:
                       'sha256': hashlib.sha256(source.encode()).hexdigest(), 'task_id': self.task_id,
                       'reference_sha256': self.hashes[self.reference_name],
                       'service_request_id': result.request_id, 'service_instance_id': health['instance_id'],
+                      'timeout_detail': timeout_detail(result.error),
                       'error': 'The GPU evaluation did not finish within its time limit; no numerical verdict '
                                'was reached.'}
             stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
