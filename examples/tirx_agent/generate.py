@@ -378,7 +378,6 @@ async def generate(args, sample, sampling_params, evaluation=False):
         deadline = started + judge_wait_seconds()
         retries = 0
         sandbox_failures = 0
-        seen = {}  # each judge error's occurrences in this evaluation (JUDGE_RETRY_LIMITS)
         while True:
             # Each attempt's .service.json/.busy.json records how many busy retries preceded it.
             token = BUSY_RETRIES.set(retries)
@@ -394,8 +393,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 print(f'{directory.name}: evaluation sandbox failed: {error}; retry {sandbox_failures} '
                       f'of {SANDBOX_RETRIES} in a fresh sandbox', flush=True)
             except EvaluationInfrastructureError as error:
-                seen[str(error)] = seen.get(str(error), 0) + 1
-                if not judge_retry(error, seen[str(error)], time.monotonic() < deadline):
+                if not judge_retry(error, time.monotonic() < deadline):
                     if retries:
                         print(f'{directory.name}: evaluation failed after {retries} kcoral busy retries, '
                               f'{time.monotonic() - started:.1f}s: {error}', flush=True)
