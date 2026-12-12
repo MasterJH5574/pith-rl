@@ -44,8 +44,106 @@ def bounded(checks):
     return out
 
 
+class ConcurrentCheck:
+    """check(path, mode) in a forked child while the parent runs another check.
+
+    The child is a fork of this process taken before any check has run: the same code, imports and
+    path. It runs exactly check(path, mode), pickles the result (so its types and order are kept)
+    into a file and exits, which frees its memory at once. Its stdout and stderr go to a file of
+    their own; result() copies that to fd 2, so the stream reads as if the checks had run one after
+    the other. The child is the cgroup's preferred out-of-memory victim and dies with the parent.
+
+    result() is None when the child delivered no result (killed, crashed or raised). The caller then
+    runs the check itself as the gate always did, so a check that fails ends the gate exactly as it
+    did before; only the child's time is lost."""
+
+    def __init__(self, path, mode):
+        import pickle
+        import signal
+        self.data, self.output = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        self.pid = os.fork()
+        if self.pid == 0:
+            status = 1
+            try:
+                _die_with_parent(signal.SIGKILL)
+                try:
+                    with open('/proc/self/oom_score_adj', 'w') as adj:
+                        adj.write('1000')
+                except OSError:
+                    pass
+                os.dup2(self.output.fileno(), 1)
+                os.dup2(self.output.fileno(), 2)
+                pickle.dump(check(path, mode), self.data, protocol=pickle.HIGHEST_PROTOCOL)
+                self.data.flush()
+                status = 0
+            except BaseException:
+                traceback.print_exc()
+            finally:
+                sys.stdout.flush()
+                sys.stderr.flush()
+                os._exit(status)
+
+    def result(self):
+        import pickle
+        _, status = os.waitpid(self.pid, 0)
+        self.pid = None
+        if os.waitstatus_to_exitcode(status) != 0:
+            return None
+        self.data.seek(0)
+        result = pickle.load(self.data)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        self.output.seek(0)
+        while chunk := self.output.read(1 << 20):
+            while chunk:
+                chunk = chunk[os.write(2, chunk):]
+        return result
+
+    def close(self):
+        """Kill and reap the child if result() did not, and drop its files."""
+        import signal
+        if self.pid is not None:
+            try:
+                os.kill(self.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            os.waitpid(self.pid, 0)
+            self.pid = None
+        self.data.close()
+        self.output.close()
+
+
+def _die_with_parent(sig):
+    """prctl(PR_SET_PDEATHSIG): the kernel sends sig to this process when its parent exits."""
+    import ctypes
+    try:
+        ctypes.CDLL(None, use_errno=True).prctl(1, int(sig), 0, 0, 0)
+    except (OSError, AttributeError):
+        pass
+
+
+def run_checks(path):
+    """{'synccheck': check(path, 'synccheck'), 'racecheck': check(path, 'racecheck')}.
+
+    Racecheck runs in a forked child while synccheck runs here, so their traces, native builds and
+    executions overlap instead of following each other. They share nothing but the NumSim build
+    cache, whose artifacts are content-addressed: each result is the one its check computes alone.
+    """
+    child = ConcurrentCheck(path, 'racecheck')
+    try:
+        synccheck = check(path, 'synccheck')
+        racecheck = child.result()
+    finally:
+        child.close()
+    if racecheck is None:
+        racecheck = check(path, 'racecheck')
+    return {'synccheck': synccheck, 'racecheck': racecheck}
+
+
 def preflight(path):
-    checks = {name: check(path, name) for name in ('synccheck', 'racecheck')}
+    checks = run_checks(path)
     blocked = [c for c in checks.values() if c.get('failure_kind') == 'checker_unsupported']
     if blocked and not any(c.get('failure_kind') in ('compile_error','checker_findings','trace_error','source_contract')
                            for c in checks.values()):
