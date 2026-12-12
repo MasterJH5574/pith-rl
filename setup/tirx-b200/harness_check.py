@@ -36,8 +36,11 @@ def diagnostic(result):
             # The native engine reports instruction-level faults under the
             # same umbrella as infrastructure errors. Require both a specific
             # execution witness and its matching emitted PTX memory operation.
+            # A misaligned address: the engine's validate_physical_access names the operation
+            # ("load", "store", "vector store" for st.v2/v4) and the lane whose physical address
+            # is not a multiple of the access width.
             op = f.get('details', {}).get('operation', {}).get('source', {}).get('op_name', '')
-            m = re.fullmatch(r'warp \d+ failed: kernel:\d+/warp:\d+/seq:\d+/source:op:\d+/loops:\[[^\]]*\] kind:(load|store) active_mask:0x[0-9a-fA-F]+: \1 requires [1-9]\d*-byte alignment on lane \d+', f.get('message', ''))
+            m = re.fullmatch(r'warp \d+ failed: kernel:\d+/warp:\d+/seq:\d+/source:op:\d+/loops:\[[^\]]*\] kind:(load|store) active_mask:0x[0-9a-fA-F]+: (?:vector (?=store))?\1 requires [1-9]\d*-byte alignment on lane \d+', f.get('message', ''))
             return bool(f.get('kind') == 'engine_error' and m and
                         op.startswith('tirx.ptx.' + ('ld' if m[1] == 'load' else 'st')))
         kind = ('checker_execution' if any(f.get('kind') == 'engine_error' for f in findings)
