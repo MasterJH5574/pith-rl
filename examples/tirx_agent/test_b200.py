@@ -1422,6 +1422,8 @@ print('ready {"import_seconds": 0.1}', flush=True)
 if sys.stdin.readline() != 'go\n': sys.exit(0)
 if mode == 'crash_after_go': sys.stderr.write('boom\n'); sys.exit(70)
 if mode == 'hang_after_go': time.sleep(30)
+if mode == 'hang_in_candidate':
+    sys.stderr.write('tirx-measure-phase candidate_run case 1\n'); sys.stderr.flush(); time.sleep(30)
 print('{"correct": true}')
 """
 
@@ -1535,6 +1537,19 @@ class SplitMeasureTests(unittest.TestCase):
   self.assertEqual((report['envelope']['exit_code'],report['envelope']['stderr']),(70,'importing\nboom\n'))
   report=self.run_split('ok','uuid_fails')
   self.assertIn('ZeroDivisionError',report['error'])
+
+ def test_a_measure_timeout_names_its_last_phase_and_cpu(self):
+  # kcoral reports only the exception text, so it carries where the measure was and its CPU split.
+  from .kcoral_evaluator import judge_timed_out, timeout_detail
+  for mode,phase in (('hang_in_candidate','candidate_run case 1'),('hang_after_go','none')):
+   with self.subTest(mode):
+    error=self.run_split(mode)['error']
+    self.assertTrue(error.startswith('TimeoutExpired: '),error)
+    message={'kind':'engine','message':error}
+    self.assertTrue(judge_timed_out(message))
+    detail=timeout_detail(message)
+    self.assertTrue(detail.startswith(f'measure: last phase {phase}; sandbox cpu user '),detail)
+  self.assertIsNone(timeout_detail({'kind':'engine','message':"TimeoutExpired: Command '['/usr/bin/bwrap']' timed out"}))
 
  def test_launcher_gone_before_go_falls_back_to_a_single_run(self):
   # The lease wait outlasted the go timeout, or the launcher died: measure_prepared runs the
