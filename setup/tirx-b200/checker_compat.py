@@ -170,11 +170,21 @@ def _within_limits(report, scale):
     return True
 
 
-# Plans of the kernels this process analyzed, by source hash: the gate checks one kernel twice.
+# Plans of the kernels this process analyzed, by task and the normalized function's structural
+# hash: the gate checks one kernel twice.
 _PLANS = {}
 
 
-def representative_check(mode, func, inputs, normalization, key=None):
+def _plan_key(func):
+    import os
+    from tvm_ffi import structural_hash
+    try:
+        return os.environ.get('TIRX_TASK', ''), int(structural_hash(func))
+    except Exception:
+        return None
+
+
+def representative_check(mode, func, inputs, normalization):
     """The clean report of `mode` on one CTA per equivalence class (analyze_ctas); None to check
     the full launch instead.
 
@@ -184,9 +194,13 @@ def representative_check(mode, func, inputs, normalization, key=None):
     launch's CTAs), non-zero inputs, and search usage that could reach a limit on the full launch
     all return None, and the caller checks every CTA as before."""
     import tirx_harness
+    from tvm_ffi import structural_equal
     if any(np.asarray(value).any() for value in inputs.values()):
         return None
     try:
+        key = _plan_key(func)
+        if key is not None and key in _PLANS and not structural_equal(_PLANS[key][0], func):
+            key = None  # a hash collision: analyze this function on its own
         if key is None or key not in _PLANS:
             try:
                 plan = analyze_ctas(func)
@@ -194,9 +208,9 @@ def representative_check(mode, func, inputs, normalization, key=None):
             except CtaRefuse:
                 plan = None
             if key is not None:
-                _PLANS[key] = plan
+                _PLANS[key] = (func, plan)
         else:
-            plan = _PLANS[key]
+            plan = _PLANS[key][1]
         if plan is None:
             return None
         report = getattr(tirx_harness, mode)(plan['reduced'], dict(inputs)).to_dict()
@@ -270,8 +284,7 @@ SEARCH_MARGIN = 4
 # atomics and reductions, cluster launch control, thread_rank and anything else that reads the
 # launch or reaches another CTA.
 _PURE = {
-    'tirx.if_then_else', 'tirx.reinterpret', 'tirx.max', 'tirx.min',
-    'prim.if_then_else', 'prim.max', 'prim.min', 'prim.exp', 'prim.exp2', 'prim.log', 'prim.log2',
+    'tirx.reinterpret', 'prim.if_then_else', 'prim.exp', 'prim.exp2', 'prim.log', 'prim.log2',
     'prim.sqrt', 'prim.rsqrt', 'prim.tanh', 'prim.erf', 'prim.pow', 'prim.fabs', 'prim.floor',
     'prim.ceil', 'prim.round', 'prim.nearbyint', 'prim.sigmoid', 'prim.fma', 'tirx.cuda.uint_as_float',
 }
@@ -290,7 +303,7 @@ _ALLOWED = _PURE | {
     'tirx.ptx.bar_sync', 'tirx.ptx.bar_sync_count', 'tirx.ptx.shfl_sync', 'tirx.ptx.redux_sync_f32',
     'tirx.ptx.ldmatrix', 'tirx.ptx.mma',
     # memory: shared/local, or global through an enumerated address operand
-    'tirx.ptx.ld', 'tirx.ptx.ld_vec', 'tirx.ptx.st', 'tirx.ptx.st_vec', 'tirx.ptx.cp',
+    'tirx.ptx.ld', 'tirx.ptx.ld_vec', 'tirx.ptx.st', 'tirx.ptx.st_vec',
     'tirx.ptx.cp_async_cg', 'tirx.ptx.cp_async_cg_src_size', 'tirx.ptx.cp_async_ca_src_size',
     'tirx.ptx.cp_async_commit_group', 'tirx.ptx.cp_async_wait_group', 'tirx.ptx.cp_async_wait_all',
 }
@@ -607,11 +620,12 @@ class _Analysis:
 
     def _mark_operand(self, op, a):
         """A local element passed to an operation that is not a pure value function may be written."""
-        if op in _PURE or _cls(a) != 'TensorLoad':
+        if op in _PURE or _cls(a) not in ('TensorLoad', 'Var'):
             return
-        info = self.tensors.get(_key(a.source))
+        target = a.source if _cls(a) == 'TensorLoad' else a
+        info = self.tensors.get(_key(target))
         if info is not None and info['kind'] == 'local':
-            self.touched.add(_key(a.source))
+            self.touched.add(_key(target))
 
     # ---- addresses ----------------------------------------------------------------------------
     def _global_address(self, a):
@@ -778,7 +792,7 @@ def _fit(value, dtype):
     (int64), so a value outside its type's range is one the kernel would wrap or truncate."""
     dtype = str(dtype)
     if dtype == 'bool':
-        return value
+        return np.asarray(value) != 0  # a cast to bool is a test against zero
     match = _INT.fullmatch(dtype)
     if match is None:
         raise CtaRefuse(f'non-integer value of type {dtype} in an address or condition')
@@ -837,12 +851,9 @@ class _Eval:
                     raise CtaRefuse('thread_idx of a second dimension')
                 tid = self.env['tid']
                 return {'tid': tid, 'warp': tid // 32, 'lane': tid % 32}[_THREAD_CALLS[op]]
-            if op in ('tirx.if_then_else', 'prim.if_then_else'):
+            if op == 'prim.if_then_else':
                 c, t, f = (self(x) for x in e.args)
                 return _fit(np.where(c, t, f), _dtype(e))
-            if op in ('tirx.max', 'tirx.min', 'prim.max', 'prim.min'):
-                x, y = (self(v) for v in e.args)
-                return _fit(np.maximum(x, y) if op.endswith('max') else np.minimum(x, y), _dtype(e))
             raise CtaRefuse(f'cannot evaluate {op}')
         if name == 'Cast':
             return _fit(self(e.value), _dtype(e))
@@ -877,8 +888,11 @@ class _Eval:
             elif name == 'BitwiseOr': r = np.bitwise_or(x, y)
             elif name == 'BitwiseXor': r = np.bitwise_xor(x, y)
             elif name in ('LShift', 'RShift'):
-                if np.any(np.asarray(y) < 0) or np.any(np.asarray(y) >= 62):
-                    raise CtaRefuse('shift amount out of range')
+                # The checker shifts modulo the operand's width (Rust wrapping_shl/shr): only amounts
+                # inside the width mean the same thing here.
+                width = _INT.fullmatch(_dtype(e.a))
+                if width is None or np.any(np.asarray(y) < 0) or np.any(np.asarray(y) >= int(width[2])):
+                    raise CtaRefuse('shift amount outside the operand width')
                 r = np.left_shift(x, y) if name == 'LShift' else np.right_shift(x, y)
             return _fit(_exact(r), _dtype(e))
         if name == 'Not':
