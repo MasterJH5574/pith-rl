@@ -150,6 +150,12 @@
    "703cfcb2f09c1fc2473214c0b26041591eb03d14caa9dc53c8c70476d3e1f211",
    "3aa3c1f8bcd34b4635d99982752ae4ffd64e183b1c9d9c3917a93a76445154d3"
   ],
+  "gemm_mlp_bf16_b200_128_14336_4096_v1": [
+   0.036432,
+   "gemm_mlp_m128_n14336_k4096_worker.py",
+   "e3f6fa1c4231058a651b41c9f3c79921daeebbf5db4f912f3090e3a21a880b86",
+   "3670c52bedcefe05fccd6badef8039fcfd78784e7a79d9eef8abe15c7ae68201"
+  ],
   "gemm_mlp_bf16_b200_256_8192_4096_v1": [
    0.0326085,
    "gemm_mlp_worker.py",
@@ -192,6 +198,12 @@
    "df3106725df22cd044bacd404da8b55c1776857b8fc8afbacf67da64ded1c684",
    "697bffaf3b2bef4dd462505781b8b9625c86d449c78033331dfdac94eb547d8b"
   ],
+  "gemma_add_rmsnorm_bf16_b200_768_7168_v1": [
+   0.011056,
+   "add_rmsnorm_t768_d7168_worker.py",
+   "dbed3ba5f5c362dce65a406d09077168eaabe1eb645ebf8a68b5696d8ceb8c16",
+   "487dcac00c105dc4e0865e3c5c4129f408053e0055cc084e8c293ccd3a6c9d94"
+  ],
   "gemv_decode_bf16_b200_16_16384_4096_v1": [
    0.1565595,
    "gemv_decode_worker.py",
@@ -203,6 +215,12 @@
    "gemv_decode_worker.py",
    "1e5f8c89a2545c0efd1ee77da630353807ec8d92e7ed1421f50f814fc4301bd4",
    "e0c9b182891e58cb621b5630bdeba99c2edad21fea064d3510f42d1e5267dd39"
+  ],
+  "gemv_decode_bf16_b200_16_4096_14336_v1": [
+   0.608384,
+   "gemv_decode_m16_n4096_k14336_worker.py",
+   "fa8cd136150bf41e8f757c3c39a47b76c168c99b4f4ca6ec8be8a62b694f2be7",
+   "bba871d08d309ff3fd1defee4b5e31a1f2b9c8445acc26b7dc5367e7dfecf815"
   ],
   "gqa_causal_prefill_bf16_b200_1024_32_8_128_v1": [
    0.044687500000000005,
@@ -300,6 +318,12 @@
    "c0f57e362e9ab65191acc2b50a27bac6d840a0116b82db58afc94254e6a632d4",
    "7a5ef7d76a2389263d4a3bab766aae9dbf642d7cf8967733863a358cfd1e906f"
   ],
+  "mxfp8_quantize_bf16_b200_512_14336_v1": [
+   0.006432,
+   "mxfp8_quantize_t512_d14336_worker.py",
+   "c1d3f6d2a1c38c0fe78f87e983df01c0268f4a5a13242d18156ca133faf5121c",
+   "7fe6cde5c99c84b5832d4f59bceef28f29ddc9bd9f1105906dd6068da472fc5f"
+  ],
   "mxfp8_quantize_bf16_b200_512_4096_v1": [
    0.0035685,
    "mxfp8_quantize_worker.py",
@@ -329,6 +353,12 @@
    "silu_and_mul_worker.py",
    "74fc3755dfe55c6a15410fc0e276f279b03e617572ade608f337a0328c3c48ed",
    "bf0b279dbd6ed3cf7f86e0e86b26561c7d835fbddd1885d06692a36c40acf6a6"
+  ],
+  "silu_and_mul_bf16_b200_512_14336_v1": [
+   0.01104,
+   "silu_and_mul_t512_d14336_worker.py",
+   "409bb32d94c685726a2129296aa2cf407bb7c592376d7137e90e257a6911cd0b",
+   "8f1724d47ef0b5258f761c331eadbda4fe9c7cff18cf29389064c64f6f2b668a"
   ],
   "silu_and_mul_bf16_b200_768_8192_v3": [
    0.009728500000000001,
@@ -369,6 +399,7 @@
   "gemm_bf16_b200_open_nt_128_stable_harness_v9": "9a6292a66b7c67e2b3c928207683191bd9f87e15ce63ed8d6ad53e4dfb9add6e",
   "gemm_bf16_b200_open_nt_128_stable_v7": "50fe87e3119ad52c871b6c187a3339f522da316440d16b42c6672342c484ab47",
   "gemm_bf16_b200_open_nt_128_v4": "f831515ef8a0e6e552f2432f7a20512e471db9579a68bab1970b2e1c7990771b",
+  "gemm_mlp_bf16_b200_128_14336_4096_v1": "6943b0bd20d42b0c94a447fb3a83a663d3a26def996ad27e5951ef8c17ed89a8",
   "gemm_mlp_bf16_b200_256_8192_4096_v1": "88a0eeccafdec2697e5f39868e8aba0d853b58e1acda8432358cf58329571ba8",
   "gemm_mlp_bf16_b200_256_8192_4096_v2": "cc14ec3d14e316f61f48eec309524e473b0538c4e4b9e99334dc835f8c8202a7",
   "gemm_swiglu_bf16_b200_4096_1024_2048_v1": "77a916d5ac010870a5b672f9a2577fdfabb0a3fc7c79f7c6679a2aa14104c6e7",
@@ -376,8 +407,10 @@
   "gemma_add_rmsnorm_bf16_b200_1536_4096_v2": "088c13bf7e304c80ba8ac32c0edbb91fc21b41aab918e9c3786fd92373d9dce6",
   "gemma_add_rmsnorm_bf16_b200_1536_4096_v3": "3e64301b0ad848a839141cdc9cdce3419c2787acf596aaf4330f3617e6359b3b",
   "gemma_add_rmsnorm_bf16_b200_256_4096_v1": "f8ebadd91bc9d91ab33ddd4ee7e9f9355fd77c66d9ef60d749adbb866d4769a1",
+  "gemma_add_rmsnorm_bf16_b200_768_7168_v1": "abf3942a50f7cd7be688d358f79c153019a47073cbb81088ae717f9703763ae0",
   "gemv_decode_bf16_b200_16_16384_4096_v1": "af129631ca3500f653f1a2447a2f6637a91a2f14f8d7aacb87cde6a2f75a58b9",
   "gemv_decode_bf16_b200_16_16384_4096_v2": "edc50e16d80108976db25f72fadc3e120e726d962e6e0ffd160382894b31014e",
+  "gemv_decode_bf16_b200_16_4096_14336_v1": "b20c21439048f517f143e1aa0fca17e45c922830daec0710baca466ce884b8b0",
   "gqa_causal_prefill_bf16_b200_1024_32_8_128_v1": "b04d3bb2da5c615b1e31dea941eba67e2c362abe0589e3cf62ef6eee29087923",
   "gqa_causal_prefill_bf16_b200_1024_32_8_128_v2": "9a7996ef380e52b2fbc386a613b80e73727a7075d1d27d13606a6b19e697c9fc",
   "gqa_prefill_d256_bf16_b200_1024_32_8_256_v1": "9f00ca1c64db5b3b47110e6d2cfee5fe249df405ee11729644b78b4024be8058",
@@ -394,11 +427,13 @@
   "kda_prefill_fp32_b200_3_4096_16_128_v2": "0c59ffa925d2d50b1a8b382d8fbb19c2c5c459b0cc2f9391d5c60227a0ad2624",
   "mxfp8_quantize_bf16_b200_2048_4096_v2": "fa152dceec5c8cd8d131f7b5b28ea7fbb9577b9f57806212e2a0e6e47b7172a6",
   "mxfp8_quantize_bf16_b200_2048_4096_v3": "dd2245a4cf68214957156fbf5baa2e65979b43a142e4948f5fab95c4090f8b13",
+  "mxfp8_quantize_bf16_b200_512_14336_v1": "05f3c14698821ee0a86f23ff08254b6b6d1a9025259dd15ca180d8324c37659c",
   "mxfp8_quantize_bf16_b200_512_4096_v1": "61624969f0d781718d370e1e79aee73eeb047b11b6ee901123df73039b2beb12",
   "nvfp4_quantize_bf16_b200_512_4096_v1": "bb5b794c7d133f46d139497e1c539c24a0c7d89f3afeefbd07c1abbf12dde410",
   "nvfp4_quantize_bf16_b200_512_4096_v2": "9e03cedd10704677204c4ae7a19b6002d9152694fc2fdb3e258b2d06c18d010e",
   "silu_and_mul_bf16_b200_1536_8192_v2": "c8d5e94ba24b3d65aa83473a6f5d22902ca603d23503c60b81d829502484426a",
   "silu_and_mul_bf16_b200_256_8192_v1": "8c463799b5082a85e7a7f7424975e4c070e69a299c86755a92ca317301bfb1a6",
+  "silu_and_mul_bf16_b200_512_14336_v1": "f172db6cfa7247f9538d14ac6fe63026aea4bc0e3ffae8b0ea9cb58eca1e9703",
   "silu_and_mul_bf16_b200_768_8192_v3": "3a568cd232d49c76d3006cb71e6d819ae2b8e62a738c2e6fc25faea32c4a330e",
   "silu_and_mul_bf16_b200_768_8192_v4": "b31dcb1becb648c5bb90f6015b819fb6833d33989d6a9b79a6af0ba4c12e4afa"
  },
@@ -473,6 +508,7 @@
   "gemm_bf16_b200_open_nt_128_stable_harness_v12",
   "gemm_bf16_b200_open_nt_128_stable_harness_v8",
   "gemm_bf16_b200_open_nt_128_stable_harness_v9",
+  "gemm_mlp_bf16_b200_128_14336_4096_v1",
   "gemm_mlp_bf16_b200_256_8192_4096_v1",
   "gemm_mlp_bf16_b200_256_8192_4096_v2",
   "gemm_swiglu_bf16_b200_4096_1024_2048_v1",
@@ -480,8 +516,10 @@
   "gemma_add_rmsnorm_bf16_b200_1536_4096_v2",
   "gemma_add_rmsnorm_bf16_b200_1536_4096_v3",
   "gemma_add_rmsnorm_bf16_b200_256_4096_v1",
+  "gemma_add_rmsnorm_bf16_b200_768_7168_v1",
   "gemv_decode_bf16_b200_16_16384_4096_v1",
   "gemv_decode_bf16_b200_16_16384_4096_v2",
+  "gemv_decode_bf16_b200_16_4096_14336_v1",
   "gqa_causal_prefill_bf16_b200_1024_32_8_128_v1",
   "gqa_causal_prefill_bf16_b200_1024_32_8_128_v2",
   "gqa_prefill_d256_bf16_b200_1024_32_8_256_v1",
@@ -498,11 +536,13 @@
   "kda_prefill_fp32_b200_3_4096_16_128_v2",
   "mxfp8_quantize_bf16_b200_2048_4096_v2",
   "mxfp8_quantize_bf16_b200_2048_4096_v3",
+  "mxfp8_quantize_bf16_b200_512_14336_v1",
   "mxfp8_quantize_bf16_b200_512_4096_v1",
   "nvfp4_quantize_bf16_b200_512_4096_v1",
   "nvfp4_quantize_bf16_b200_512_4096_v2",
   "silu_and_mul_bf16_b200_1536_8192_v2",
   "silu_and_mul_bf16_b200_256_8192_v1",
+  "silu_and_mul_bf16_b200_512_14336_v1",
   "silu_and_mul_bf16_b200_768_8192_v3",
   "silu_and_mul_bf16_b200_768_8192_v4"
  ],
