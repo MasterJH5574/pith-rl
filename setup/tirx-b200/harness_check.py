@@ -11,7 +11,7 @@ import traceback
 import warnings
 
 from factory_contract import load_kernel, validate
-from checker_compat import CheckerUnsupportedError, normalize_for_checks, checked_loop_form
+from checker_compat import CheckerUnsupportedError, normalize_for_checks, checked_loop_form, representative_check
 
 # Registry tasks (setup/tirx-b200/tasks, installed by rl/install_task_registry.py): every TIRX_TASK
 # other than gemm and attention, whose paths below predate the registry and are unchanged.
@@ -539,7 +539,8 @@ def check_registry_task(path, mode, spec):
             normalized, normalization = normalize_for_checks(analysis_func)
             normalization['verified_refolded_loops'] = refolded
         if mode in ('synccheck', 'racecheck'):
-            report = getattr(tirx_harness, mode)(normalized, inputs).to_dict()
+            report = (representative_check(mode, normalized, inputs, normalization)
+                      or getattr(tirx_harness, mode)(normalized, inputs).to_dict())
             report['analysis_normalization'] = normalization
         elif mode == 'numsim':
             report = {**registry_numsim(spec, func, normalized, inputs), 'analysis_normalization': normalization}
@@ -618,7 +619,8 @@ def check(path, mode):
             normalization['verified_refolded_loops'] = refolded
         if mode in ('synccheck', 'racecheck'):
             stage = 'checker_execution'
-            report = getattr(tirx_harness, mode)(normalized, inputs).to_dict()
+            report = (representative_check(mode, normalized, inputs, normalization)
+                      or getattr(tirx_harness, mode)(normalized, inputs).to_dict())
             report['analysis_normalization'] = normalization
         elif mode == 'numsim':
             # One exact, asymmetric permutation case is an API/numerical probe,
