@@ -49,6 +49,12 @@ for task, calibration in HARNESS_CALIBRATION['tasks'].items():
 # on speed or verdict.
 INFRA_RETRY = {'gpu_worker_cpu_limit', 'gpu_worker_killed', 'gpu_worker_teardown'}
 INFRA_RETRY_LIMIT = 2
+# A recheck slot whose measure ran out of its wall budget (gpu_timeout) is repeated once. Only a
+# winner that already passed on the GPU is rechecked, and the same bytes' measures vary by up to
+# 8.5x on the shared judge host (139 kernels, 2026-12-11/12), so one timeout does not establish a
+# hang; one repeat costs at most another measure budget (120 s) of the lease. A second timeout
+# leaves the slot without a verdict, and the reward still needs three measured correct checks.
+RECHECK_TIMEOUT_RETRIES = 1
 
 # Not here: cpu_check_memory_exceeded, the trusted CPU analysis out of its memory twice on the
 # same bytes. That is the checker's limit, not evidence against the kernel (a kernel that hit it
@@ -211,12 +217,15 @@ async def final_evaluation(evaluate, source, metadata, earlier=()):
             return report
     reports,retried=[],[]
     for _ in range(3 if task in CALIBRATION else 1):
+        timeouts=0
         for attempt in range(INFRA_RETRY_LIMIT+1):
             report=await evaluate(source,deepcopy(metadata))
             if task not in CALIBRATION:return report
-            if (report.get('failure_kind') not in INFRA_RETRY or report.get('numerically_correct') is not None
-                    or attempt==INFRA_RETRY_LIMIT):
+            kind=report.get('failure_kind')
+            repeat=kind in INFRA_RETRY or (kind=='gpu_timeout' and timeouts<RECHECK_TIMEOUT_RETRIES)
+            if not repeat or report.get('numerically_correct') is not None or attempt==INFRA_RETRY_LIMIT:
                 break
+            timeouts+=kind=='gpu_timeout'
             retried.append({'slot':len(reports),'failure_kind':report['failure_kind'],
                             'exit_code':report.get('exit_code')})
         if not (report.get('correct') and report.get('eligible')):
