@@ -931,7 +931,7 @@ class SandboxReapingTests(unittest.TestCase):
    return json.loads(out.stdout)
   reaped=run(5,10)
   self.assertEqual(reaped['left'],[])
-  self.assertGreaterEqual(reaped['spent'],5)
+  self.assertGreater(reaped['spent'],4.5)  # the child slept from just before the reap started
   bounded=run(4,1)
   self.assertEqual(len(bounded['left']),1)
   self.assertLess(bounded['spent'],3)
