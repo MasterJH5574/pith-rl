@@ -230,6 +230,12 @@ KCORAL_HEADERS = {'X-KCoral-Client': 'tirx-rl'}
 # False restores the single GPU run of measure_isolated, with the same sandbox and result.
 SPLIT_MEASURE = True
 LAUNCHER = 'measure_launcher.py'
+# A registry task's split measure is also staged: its launcher derives the test cases (seed, inputs,
+# float64 reference, initial buffers) in the cpu_only run, so the GPU run holds the lease only to
+# load, run, check and time (remote_executor, staged_measure.py). The verdict, report and timing
+# are the unstaged measure's. False measures every registry task as before.
+STAGED_MEASURE = True
+STAGED = 'staged_measure.py'
 
 
 # generate()'s busy-retry loop publishes its retry count here; asyncio.to_thread copies the
@@ -442,9 +448,12 @@ class KcoralEvaluator:
         # Runs the worker's measure step on the judge in the split measure; not part of our build.
         self.launcher = (BASE/LAUNCHER).read_text()
         self.task_id, self.worker, self.reference_name, self.files = trusted_files(task, size)
+        # Registry tasks (task_worker.py entries) have the staged measure; GEMM and attention do not.
+        self.staged = (BASE/STAGED).read_text() if 'task_worker.py' in self.files else None
         trusted = self.directory/'trusted'
         trusted.mkdir()
-        for name, source in {**self.files, 'remote_executor.py':self.wrapper, LAUNCHER:self.launcher}.items():
+        judge_only = {'remote_executor.py':self.wrapper, LAUNCHER:self.launcher, **({STAGED:self.staged} if self.staged else {})}
+        for name, source in {**self.files, **judge_only}.items():
             (trusted/name).write_text(source)
         self.hashes={k:hashlib.sha256(v.encode()).hexdigest() for k,v in self.files.items()}
         (trusted/'sha256.json').write_text(json.dumps(self.hashes,indent=2))
@@ -610,8 +619,12 @@ class KcoralEvaluator:
         # the cpu_only prepare run releases it again while the sandbox starts and imports, and the
         # measure run takes it back to load, test and time, so the lease is held for GPU work.
         split = SPLIT_MEASURE
+        staged = split and STAGED_MEASURE and self.staged is not None
         judge_files = {**files, LAUNCHER: self.launcher} if split else files
         manifest = {'artifact_sha256':build['artifact_sha256'],'large_compile':large_compile}
+        if staged:
+            judge_files[STAGED] = self.staged
+            manifest['staged'] = True
         if measure_seconds is not None:
             manifest['measure_seconds'] = measure_seconds  # remote_executor._measure_seconds
         p=Program()
