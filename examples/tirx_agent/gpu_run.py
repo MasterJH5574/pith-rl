@@ -61,6 +61,10 @@ FILE_LIMIT = 32 * 1024**2
 DEFAULT_LIMIT = 40  # GPU runs per episode (config "gpu_run_limit")
 PROFILE_COST = 2
 REQUEST_SECONDS = 600
+# Expected GPU lease hold of a request, for our client queue order (kcoral_evaluator.queue_key): the
+# median holds of 2026-12-11..13 (judge-wait analysis: run_kernel 1.7 s, kcoral_python 4.9 s, the
+# profilers 5.1 s).
+GPU_RUN_LEASE_SECONDS = {'run_kernel': 2.0, 'kcoral_python': 5.0, 'profiler': 5.0}
 PYTHONS = ('python', 'python3', '/opt/venv/bin/python', '/opt/venv/bin/python3', '/usr/bin/python3')
 SHELL_SYNTAX = set('|&;<>()')
 CRASH_SIGNALS = {4: 'SIGILL', 5: 'SIGTRAP', 6: 'SIGABRT', 7: 'SIGBUS', 8: 'SIGFPE', 9: 'SIGKILL',
@@ -598,7 +602,7 @@ class GpuRunner:
         run = p.get_function(module=m, name='run_user')
         r = p.run(fn=run, args=[p.run(fn=compile_, args=[self.trusted, manifest, args]), self.trusted, manifest, args])
         p.return_(key='run', value=r)
-        return self.execute(p, REQUEST_SECONDS)
+        return self.execute(p, REQUEST_SECONDS, GPU_RUN_LEASE_SECONDS['run_kernel'])
 
     def tool_request(self, request, archive):
         """One kcoral program for a harness tool request (blocking; run in a thread)."""
@@ -626,15 +630,18 @@ class GpuRunner:
                       args=[self.trusted, inputs, request['arguments'], env])
         p.return_(key='run', value=r)
         timeout = max(120, min(int(request.get('timeout') or 300), REQUEST_SECONDS))
-        return self.execute(p, timeout)
+        return self.execute(p, timeout, GPU_RUN_LEASE_SECONDS['kcoral_python' if tool == 'kcoral_python' else 'profiler'])
 
-    def execute(self, p, timeout):
+    def execute(self, p, timeout, lease_seconds=None):
         from kcoral.client import Client
         deadline = time.monotonic() + judge_wait_seconds()
+        retry = False
         while True:
             timing = {'request_written': time.time()}
             try:
-                with kcoral_slot(timing=timing), Client(self.url, headers=KCORAL_HEADERS) as client:
+                # A resubmission after a busy refusal is a retry: the front of our client queue.
+                with kcoral_slot(timing=timing, lease_seconds=lease_seconds, retry=retry), \
+                        Client(self.url, headers=KCORAL_HEADERS) as client:
                     health = check_judge(client)
                     result = execute_or_busy(client, p, timeout_seconds=timeout, timing=timing)
                 break
@@ -645,6 +652,7 @@ class GpuRunner:
                 episode_clock.exclude('judge_busy', time.time() - timing.get('slot_acquired', time.time()) + 5)
                 episode_clock.check_cap()
                 time.sleep(5)
+                retry = True
         episode_clock.exclude('judge_queue', episode_clock.service_waits(result))
         service = asdict(result)
         results = service.pop('results', None) or {}
