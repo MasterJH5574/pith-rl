@@ -175,13 +175,13 @@ def runtime_crash_message(signal, phase):
 # worker without phase lines, an older executor) is ours: not graded, as before.
 KERNEL_PHASES = ('candidate_run', 'candidate_timing')
 # How many attempts of the same bytes must reach a limit in a kernel phase before it is the kernel's
-# failure (kernel_timeout, graded -1). One attempt is not enough: the measure's 90 s CPU limit is
-# shared with our own work in the same process (imports, the staged test cases), and the shared judge
-# host can use up a whole budget on its own: one attempt of a candidate whose other five attempts were
-# each killed in candidate_run spent its 90 s as system time (direct reclaim) in trusted_setup (v12i
-# 5399099.1417 episode 9). A second attempt costs at most one more measure budget of the lease (90 s
-# of CPU, or the 240 s wall backstop) and keeps one host episode from grading a kernel -1; a third, as
-# worker kills had, adds nothing once two attempts agree.
+# failure (kernel_timeout, graded -1). One attempt is not enough: the judge GPU can stall on its own:
+# one attempt of a candidate whose other five attempts were each killed in candidate_run spent 88 s of
+# system time inside the NVIDIA driver in trusted_setup (v12i 5399099.1417 episode 9). The kernel
+# phases keep their own 90 s CPU budget (task_worker.CpuBudget), but such a stall can also come while
+# the kernel runs. A second attempt costs at most one more measure budget of the lease (90 s of CPU in
+# the kernel phases, or the 240 s wall backstop) and keeps one host episode from grading a kernel -1;
+# a third, as worker kills had, adds nothing once two attempts agree.
 KERNEL_TIMEOUT_ATTEMPTS = 2
 
 
@@ -190,10 +190,12 @@ def hang_phase(report):
     the kernel's (KERNEL_PHASES) and the sandbox's CPU time was mostly its own (user) time; else None.
 
     A host thread waiting on a kernel that never finishes burns user time: every candidate_run kill in
-    the v12 arms had 87-89 s user and 1-3 s system. Mostly system time is the host's direct reclaim
-    (host_pressure_suspected), which can end the budget in any phase: one v12j kill (5408167.1417
-    episode 16) landed in candidate_timing with 21 s user and 70 s system, between two kills in our
-    own phases, and the same bytes then passed four times."""
+    the v12 arms had 87-89 s user and 1-3 s system. Mostly system time is the judge's, not the
+    kernel's (host_pressure_suspected): time inside the NVIDIA driver while the GPU is slow to set up
+    a context or allocate. It came in bursts across arms (2026-12-12/13: 98 of 109 v12 measure kills,
+    76 of them at the first allocation in trusted_setup with ~2 s user) and can land in any phase: one
+    v12j kill (5408167.1417 episode 16) landed in candidate_timing with 21 s user and 70 s system,
+    between two kills in our own phases, and the same bytes then passed four times."""
     kind = report.get('failure_kind')
     if kind == 'gpu_worker_cpu_limit' and report.get('worker_step') == 'measure':
         phase, cpu = report.get('phase'), report.get('worker_cpu_seconds') or {}
@@ -207,6 +209,16 @@ def hang_phase(report):
     if cpu.get('system', 0) > cpu.get('user', 0):
         return None
     return phase if str(phase or '').partition(' ')[0] in KERNEL_PHASES else None
+
+
+def own_phase_timeout(report):
+    """Whether this report is a wall timeout reached in one of our own measure phases (trusted_*).
+    Those phases are bounded by the wall budget, not by the kernel's CPU budget (task_worker.CpuBudget),
+    so a judge GPU stall there ends as such a timeout, where it used to end as a CPU-limit kill: it is
+    repeated as a worker kill is (WORKER_RETRIED). A timeout in a kernel phase is hang_phase's; one in no
+    known phase (an older executor) stays unrepeated."""
+    return (report.get('failure_kind') == 'gpu_timeout'
+            and str(report.get('phase') or '').startswith('trusted_'))
 
 
 def kernel_timeout_message(phase):
@@ -240,7 +252,7 @@ WORKER_KILL_RETRIES = 2
 # kernel finishes, so a judge-side limit must not take their verdict away. Their measure budget is
 # PROVEN_K x the slowest correct measure of those bytes, never below the usual wall backstop and at
 # most PROVEN_MAX_SECONDS, with the sandbox's CPU limit 30 s below it (the CPU clock too is inflated
-# on the shared host: kills there showed ~89 s of system time in direct reclaim), and a timeout or a
+# on the shared host: kills there showed ~89 s of system time in the GPU driver), and a timeout or a
 # worker kill is repeated until a verdict, while this episode's proven retries have used at most
 # PROVEN_RETRY_SECONDS of measure budget.
 # Derivation (2026-12-12, 31 v12glc/v12i runs): of 420 later correct measures of bytes already measured
@@ -635,7 +647,8 @@ class KcoralEvaluator:
                 if len(hangs) == KERNEL_TIMEOUT_ATTEMPTS:
                     report = self._kernel_timeout(report, hangs)
                     break
-            if (kind not in retryable and hang is None) or report.get('numerically_correct') is not None:
+            own = own_phase_timeout(report) and kind not in retryable
+            if (kind not in retryable and hang is None and not own) or report.get('numerically_correct') is not None:
                 break
             if proof is None:
                 if attempt == WORKER_KILL_RETRIES:
@@ -646,7 +659,8 @@ class KcoralEvaluator:
                 break
             else:
                 self.proven_retry_seconds += budget
-            retried.setdefault('kernel_timeout_retries' if hang is not None else retryable[kind], []).append(
+            key = 'kernel_timeout_retries' if hang is not None else 'own_phase_timeout_retries' if own else retryable[kind]
+            retried.setdefault(key, []).append(
                 {'attempt': attempt_stem.name, 'exit_code': report.get('exit_code'), 'failure_kind': kind,
                  'worker_step': report.get('worker_step'),
                  'worker_cpu_seconds': report.get('worker_cpu_seconds'),
@@ -730,8 +744,8 @@ class KcoralEvaluator:
                 'sha256': expected_hash, 'task_id': self.task_id,
                 'reference_sha256': self.hashes[self.reference_name],
                 'exit_code': exit_code, 'worker_cpu_seconds': cpu,
-                # Direct reclaim during other tenants' memory spikes is charged as
-                # system time; such kills are host pressure, not candidate work.
+                # Time inside the NVIDIA driver while the judge GPU stalls (hang_phase) is
+                # charged as system time; such kills are the judge's, not candidate work.
                 'host_pressure_suspected': bool(cpu) and cpu.get('system', 0) > cpu.get('user', 0),
                 'error': 'The isolated evaluation worker exhausted its CPU allowance before reporting a numerical verdict.'}
 
@@ -830,8 +844,9 @@ class KcoralEvaluator:
             if not judge_timed_out(result.error):
                 raise EvaluationInfrastructureError(str(result.error))
             # Ungraded (performance_reward.failure_credit): no numerical verdict was reached. Repeated
-            # only to confirm a limit reached in a kernel phase (_evaluate, hang_phase); otherwise a
-            # kernel that hangs would hold a shared judge slot for the whole limit again.
+            # to confirm a limit reached in a kernel phase (_evaluate, hang_phase), or as a worker kill
+            # when reached in our own phase (own_phase_timeout); a timeout in no known phase is not
+            # repeated, since a kernel that hangs would hold a shared judge slot for the whole limit again.
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'gpu_timeout', 'stage': 'gpu_execution',
                       'sha256': hashlib.sha256(source.encode()).hexdigest(), 'task_id': self.task_id,

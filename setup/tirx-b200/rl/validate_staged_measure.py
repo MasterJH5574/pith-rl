@@ -18,10 +18,14 @@ Strict budget, for a judge that rollouts share:
   client queue's live tickets in --rollout-runtime, plus kcoral's requests_waiting), it waits;
 - any judge error other than a measure's own timeout stops the run.
 
+With --baseline TREE both sides are staged, and the "old" side measures with TREE's judge files
+(setup/tirx-b200: remote_executor.py, the launcher, the staged measure and every trusted file such as
+task_worker.py) where this checkout's differ: a change to the measure against the tree before it.
+
 PLAN.json: [{"name", "category", "task", "shape" (or null), "source" (path), "large_compile", "repeats"}].
 
 usage (through with_kcoral_tunnel.sh): validate_staged_measure.py OUTPUT PLAN.json [--max-requests 60]
-       [--gap 30] [--max-waiting 2] [--rollout-runtime DIR] [--client tirx-lease-fix]
+       [--gap 30] [--max-waiting 2] [--rollout-runtime DIR] [--client tirx-lease-fix] [--baseline TREE]
 """
 import argparse
 from dataclasses import asdict
@@ -115,13 +119,23 @@ def main():
     parser.add_argument('--max-waiting', type=int, default=2)
     parser.add_argument('--rollout-runtime', default='/mnt/weka/shrd/ci/haok/pith-rl/tirx-rl-integration/workspace/runtime')
     parser.add_argument('--client', default='tirx-lease-fix')
+    parser.add_argument('--baseline', help='a checkout whose judge files the old side measures with (both staged)')
     args = parser.parse_args()
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
     counter = output / 'requests.count'
     plan = json.loads(Path(args.plan).read_text())
-    wrapper = (BASE / 'remote_executor.py').read_text() + BUILD
-    judge_only = {LAUNCHER: (BASE / LAUNCHER).read_text(), STAGED: (BASE / STAGED).read_text()}
+    baseline = Path(args.baseline) / 'setup/tirx-b200' if args.baseline else None
+
+    def judge_file(name, side):
+        """A judge file's text on one side: the baseline tree's for the old side of --baseline."""
+        if baseline is not None and side == 'old':
+            return (baseline / name).read_text()
+        return (BASE / name).read_text()
+
+    wrappers = {side: judge_file('remote_executor.py', side) + BUILD for side in ('old', 'new')}
+    judge_only = {side: {LAUNCHER: judge_file(LAUNCHER, side), STAGED: judge_file(STAGED, side)}
+                  for side in ('old', 'new')}
     records_path = output / 'records.json'
     records = json.loads(records_path.read_text()) if records_path.exists() else []
     done = {(r['name'], r['repeat'], r['side']) for r in records}
@@ -132,7 +146,11 @@ def main():
     for index, item in enumerate(plan):
         task_id, worker, reference, files = trusted_files(item['task'], item.get('shape'))
         source = Path(item['source']).read_text()
-        build_files = {**files, 'kernel.py': source}
+        # The task's trusted files (task_worker.py, the oracle) are the same task's on both sides.
+        # Generated entries (the one-line workers) are not files of either tree.
+        side_files = {side: {name: judge_file(name, side) if baseline is not None and side == 'old'
+                             and (baseline / name).exists() else text
+                             for name, text in files.items()} for side in ('old', 'new')}
         for repeat in range(item.get('repeats', 1)):
             order = ('old', 'new') if (index + repeat) % 2 == 0 else ('new', 'old')
             for side in order:
@@ -152,11 +170,12 @@ def main():
                         print(f'waiting: {waiting} rollout requests waiting ({tickets} tickets), '
                               f'gap {pause:.0f} s', flush=True)
                         time.sleep(max(pause, 30.0 if waiting > args.max_waiting else 0.0))
-                    staged = side == 'new'
-                    judge_files = {**build_files, LAUNCHER: judge_only[LAUNCHER],
-                                   **({STAGED: judge_only[STAGED]} if staged else {})}
+                    staged = side == 'new' or baseline is not None
+                    build_files = {**side_files[side], 'kernel.py': source}
+                    judge_files = {**build_files, LAUNCHER: judge_only[side][LAUNCHER],
+                                   **({STAGED: judge_only[side][STAGED]} if staged else {})}
                     p = Program()
-                    m = p.upload(kind='module', source=wrapper)
+                    m = p.upload(kind='module', source=wrappers[side])
                     build = p.get_function(module=m, name='build_for_validation', cpu_only=True)
                     prepare = p.get_function(module=m, name='prepare_measure', cpu_only=True)
                     measure = p.get_function(module=m, name='measure_prepared')
