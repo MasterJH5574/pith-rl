@@ -20,7 +20,8 @@ from pathlib import Path
 import sys
 import time
 
-from .compaction import COMPACTION_REASONING, REATTACH_MODES, REATTACH_TOKENS, Checkpoint, prompt_version
+from .compaction import (COMPACTION_REASONING, OBSERVATION_TOKENS, REATTACH_MODES, REATTACH_TOKENS, STATE_RECORDS,
+                         Checkpoint, prompt_version)
 from .core import (CUT_TURN_CLOSES, OBSERVATION_ELISIONS, THINK_CLOSES, budget_instructions, budget_prompt,
                    episode_messages, evaluate_messages, next_step_setting, run_episode, tool_result,
                    turn_cap_instructions)
@@ -50,8 +51,9 @@ def save(path, value):
 # "trigger_fraction" (the share of the context from which an exchange compacts, 0.8),
 # "summary_tokens" (the summary generation cap, 2048), "tail_tokens" (the earlier exchanges the
 # resumed context keeps verbatim, 1536) and "last_exchange_tokens" (the bound of the verbatim last
-# exchange under compaction_tail_bound, 4096). A longer context may want larger ones.
-COMPACTION_LIMITS = ('trigger_fraction', 'summary_tokens', 'tail_tokens', 'last_exchange_tokens')
+# exchange under compaction_tail_bound, 4096) and "tail_exchanges" (how many recent exchanges the kept
+# tail may hold, 4). A longer context may want larger ones.
+COMPACTION_LIMITS = ('trigger_fraction', 'summary_tokens', 'tail_tokens', 'last_exchange_tokens', 'tail_exchanges')
 
 
 def compaction_limits(config):
@@ -461,10 +463,14 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # "environment_facts" (v3 prompt) asks the note for the paths, names and commands learned and, with
     # state_block, adds the workspace paths and missing names the controller observed;
     # "summary_read_facts" (summary_order state_first) keeps facts read in docs or source, with their
-    # paths, apart from facts verified by running (compaction.READ_FACTS).
+    # paths, apart from facts verified by running (compaction.READ_FACTS);
+    # "compaction_fit_summary" (with the per-turn cap) moves the trigger early enough that a whole turn,
+    # a whole observation and the summary call all fit; "compaction_skip" does not compact an exchange
+    # past the trigger when the episode is expected to end in this window (compaction.skip_reason).
     switches = {key: config.get(key, False) for key in
                 ('compaction_tail_bound', 'summary_retry', 'state_block', 'cut_turn_note', 'warning_forecast',
-                 'summary_thinking', 'fact_ledger', 'environment_facts', 'summary_read_facts')}
+                 'summary_thinking', 'fact_ledger', 'environment_facts', 'summary_read_facts',
+                 'compaction_fit_summary', 'compaction_skip')}
     for key, value in switches.items():
         if not isinstance(value, bool):
             raise ValueError(f'{key} must be true or false')
@@ -501,6 +507,14 @@ async def generate(args, sample, sampling_params, evaluation=False):
         raise ValueError(f'compaction_reasoning must be one of {list(COMPACTION_REASONING)}')
     if compaction_reasoning != 'marker' and not config['compaction']:
         raise ValueError('compaction_reasoning requires compaction')
+    # "state_record": "v2" (with state_block; "v1" by default) makes the controller record the verified
+    # state the note must defer to: kernel.py's hash and whether it changed since its last evaluation,
+    # that evaluation's result, the best passing candidate and the episode's tools (compaction.verified_record).
+    state_record = config.get('state_record', 'v1')
+    if state_record not in STATE_RECORDS:
+        raise ValueError(f'state_record must be one of {list(STATE_RECORDS)}')
+    if state_record != 'v1' and not switches['state_block']:
+        raise ValueError('state_record v2 requires state_block')
     summary_prompt = prompt_version(config)
     # "trigger_fraction", "summary_tokens", "tail_tokens", "last_exchange_tokens": compaction_limits.
     limit_options = compaction_limits(config)
@@ -519,7 +533,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
                              generated_total=config['episode_generated_tokens'],
                              reattach=reattach, reattach_tokens=reattach_tokens,
                              reasoning=compaction_reasoning, environment_facts=switches['environment_facts'],
-                             read_facts=switches['summary_read_facts'])
+                             read_facts=switches['summary_read_facts'],
+                             fit_summary=switches['compaction_fit_summary'], skip=switches['compaction_skip'],
+                             state_record=state_record, observation_tokens=OBSERVATION_TOKENS)
                   if config['compaction'] else None)
     # "evaluate_messages": "v10" names the operation a CPU checker could not analyze and its line in
     # evaluate results (core.tool_result); absent or "v9" keeps the v9 wording.
@@ -569,7 +585,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     reasoning_effort = config.get('reasoning_effort')
     if reasoning_effort is not None and reasoning_effort not in ('xhigh', 'medium', 'low'):
         raise ValueError('reasoning_effort must be one of xhigh, medium, low')
-    phase_options = dict(max_context=context, max_observation_tokens=4096,
+    phase_options = dict(max_context=context, max_observation_tokens=OBSERVATION_TOKENS,
         format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,
         evaluate_messages=messages, episode_messages=limits, kernel_probe=kernel_probe,
         evaluate_next_step=evaluate_next_step, evaluate_cpu_time=evaluate_cpu_time, turn_cap_note=turn_cap_note,
