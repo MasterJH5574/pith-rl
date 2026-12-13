@@ -835,7 +835,10 @@ class _Eval:
     def __call__(self, e):
         name = _cls(e)
         if name == 'IntImm':
-            return _fit(np.int64(e.value), _dtype(e))
+            value = int(e.value)
+            if not -2 ** 62 <= value <= 2 ** 62:
+                raise CtaRefuse('constant too large to evaluate exactly')
+            return _fit(np.int64(value), _dtype(e))
         if name == 'Var':
             k = _key(e)
             if k in self.env:
