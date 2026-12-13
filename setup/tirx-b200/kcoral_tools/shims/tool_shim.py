@@ -2,29 +2,49 @@
 the controller sends to the GPU machine.
 
 Each tool keeps the harness CLI, except that the server is implicit (no --remote). Parsing, checks
-and input packing are the harness's own code. Run as the whole command, the controller runs the
-request on the GPU and returns its output; anywhere else (a pipeline, a script) this only checks the
-arguments and says so. `--prepare-request` is the controller's mode: it writes the parsed request
-and the packed inputs under .tirx/request/ for the controller to send.
+and input packing are the harness's own code. Run as the last command of a run_command, the
+controller runs the request on the GPU and returns its output; anywhere else (piped into another
+command, redirected, inside a script) this only checks the arguments and prints the command to run.
+`--prepare-request` is the controller's mode: it writes the parsed request and the packed inputs
+under .tirx/request/ for the controller to send. For kcoral_ncu and kcoral_nsys it first applies a
+profiler's own command line given after '--' (`-- ncu OPTIONS APP`) as capture options, matches a
+plain `-k NAME` as a kernel-name prefix, and sends run_kernel.py's FILE when the application is
+run_kernel.py.
 """
 import contextlib
 import io
 import json
 import os
 from pathlib import Path
+import posixpath
+import re
+import shlex
 import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 REQUEST = HERE / 'request'
 INPUT_LIMIT = 32 * 1024**2
-NOTE = ('In this workspace: the server is implicit (no --remote). Run the tool as the whole command, '
-        'with no cd, pipes, redirection or && around it. Each run is stopped after 90 s on the GPU and '
-        "counts against the episode's GPU runs; ncu, nsys, compute-sanitizer and iket runs count as two. "
-        'kcoral_ncu and kcoral_nsys also save a text summary of the report beside it, with .txt added.')
-WHOLE_COMMAND = ('{tool}: GPU tools run only as the whole command, e.g.\n'
-                 '  python /workspace/.tirx/{tool}.py --send /workspace/probe.py -- probe.py\n'
-                 'with no cd, pipes, redirection or && around it. Nothing ran.')
+NOTE = ('In this workspace: the server is implicit (no --remote). The tool runs on the GPU as the last '
+        'command of a run_command; only 2>&1 and | head -n N or | tail -n N may follow it. Each run is '
+        "stopped after 90 s on the GPU and counts against the episode's GPU runs; ncu, nsys, "
+        'compute-sanitizer and iket runs count as two. kcoral_ncu and kcoral_nsys print a short summary '
+        'of the report and save its text form beside it, with .txt added; with the application '
+        'python /workspace/.tirx/run_kernel.py FILE ..., they profile that kernel\'s launch.')
+EXAMPLES = {
+    'kcoral_python': '--send /workspace/kernel.py --send /workspace/test.py -- test.py',
+    'kcoral_ncu': ('--send /workspace/kernel.py -o /workspace/profile.ncu-rep -f -- '
+                   'python /workspace/.tirx/run_kernel.py /workspace/kernel.py --fill 1'),
+    'kcoral_nsys': ('--send /workspace/kernel.py -o /workspace/profile.nsys-rep -f -- '
+                    'python /workspace/.tirx/run_kernel.py /workspace/kernel.py --fill 1'),
+    'kcoral_compute_sanitizer': '--send /workspace/test.py -- --tool memcheck python test.py',
+    'kcoral_iket': '--send /workspace/test.py --output-dir /workspace/iket -- profile -- python test.py',
+}
+WHOLE_COMMAND = ('{tool}: a GPU tool runs on the GPU only as the last command of a run_command, with at most '
+                 '2>&1 and | head -n N or | tail -n N after it (not piped into other commands, redirected or '
+                 'run from a script). Nothing ran. Run it as:\n  {command}')
+PROFILERS = {'kcoral_ncu': 'ncu', 'kcoral_nsys': 'nsys'}
+PYTHON = re.compile(r'(\S*/)?python3?(\.\d+)?')  # python, python3, /opt/venv/bin/python, ...
 
 
 def module(tool):
@@ -55,7 +75,8 @@ def help_text(tool):
             continue
         skip = False
         lines.append(line)
-    return '\n'.join(lines) + '\n\n' + NOTE
+    example = f'Example:\n  python /workspace/.tirx/{tool}.py {EXAMPLES[tool]}'
+    return '\n'.join(lines) + '\n\n' + example + '\n\n' + NOTE
 
 
 class _Usage(io.TextIOBase):
@@ -71,9 +92,101 @@ class _Usage(io.TextIOBase):
         self.stream.flush()
 
 
+def _application_start(tokens):
+    """Index of the application in a profiler's own command line (its options come first), or None."""
+    for index, token in enumerate(tokens):
+        if PYTHON.fullmatch(token) or (token.endswith('.py') and not token.startswith('-')):
+            return index
+    return None
+
+
+def profiler_command_line(tool, argv, notes):
+    """argv with a profiler's own command line after '--' (`-- ncu OPTIONS APP ...`) applied: its
+    options move before '--', except the report path, which the tool's own -o names."""
+    if tool not in PROFILERS or '--' not in argv:
+        return argv
+    boundary = argv.index('--')
+    application = argv[boundary + 1:]
+    if not application or posixpath.basename(application[0]) != PROFILERS[tool]:
+        return argv
+    inner = application[1:]
+    if tool == 'kcoral_nsys' and inner[:1] == ['profile']:
+        inner = inner[1:]
+    start = _application_start(inner)
+    if start is None:
+        sys.exit(f'{tool}: put {PROFILERS[tool]} options before \'--\' and the application after it, e.g.\n'
+                 f'  python /workspace/.tirx/{tool}.py {EXAMPLES[tool]}')
+    options, skip = [], False
+    managed = {'-o', '--export', '--output', '-f', '--force-overwrite'}
+    for token in inner[:start]:
+        if skip:
+            skip = False
+            continue
+        name = token.split('=', 1)[0]
+        if name in managed:
+            # Every -o takes a value, and so does nsys's -f/--force-overwrite; ncu's -f does not.
+            takes = name in ('-o', '--export', '--output') or tool == 'kcoral_nsys'
+            skip = takes and '=' not in token
+            continue
+        options.append(token)
+    if options:
+        notes.append(f'{tool}: the {PROFILERS[tool]} options after \'--\' were applied: {shlex.join(options)}')
+    return [*argv[:boundary], *options, '--', *inner[start:]]
+
+
+def kernel_name_prefix(ncu_args, notes):
+    """A plain `-k NAME` (or --kernel-name NAME) as a prefix match of kernel names (regex:^NAME)."""
+    out, rewrite = [], False
+    for token in ncu_args:
+        if rewrite:
+            rewrite = False
+            if not re.match(r'(regex|mangled|demangled):', token):
+                notes.append(f'kcoral_ncu: -k {token} matches kernels whose name starts with {token}')
+                token = 'regex:^' + re.escape(token)
+            out.append(token)
+            continue
+        if token in ('-k', '--kernel-name'):
+            rewrite = True
+        elif token.startswith('--kernel-name=') and not re.match(r'--kernel-name=(regex|mangled|demangled):', token):
+            name = token.split('=', 1)[1]
+            notes.append(f'kcoral_ncu: -k {name} matches kernels whose name starts with {name}')
+            token = '--kernel-name=regex:^' + re.escape(name)
+        out.append(token)
+    return out
+
+
+RUN_KERNEL_VALUED = {'--entry', '--set', '--inputs', '--fill', '--raw', '--show', '--expect', '--atol', '--rtol',
+                     '--save', '--reps', '--ctas'}
+
+
+def run_kernel_inputs(application):
+    """The local files run_kernel.py reads (FILE, --inputs) when it is the profiled application."""
+    tokens = list(application)
+    if tokens[:1] and PYTHON.fullmatch(tokens[0]):
+        tokens = tokens[1:]
+    if not tokens or posixpath.basename(tokens[0]) != 'run_kernel.py':
+        return []
+    found, expect, positional = [], None, False
+    for token in tokens[1:]:
+        if expect is not None:
+            if expect == '--inputs':
+                found.append(token)
+            expect = None
+        elif token in RUN_KERNEL_VALUED:
+            expect = token
+        elif token.startswith('--inputs='):
+            found.append(token.split('=', 1)[1])
+        elif not token.startswith('-') and not positional:
+            found.append(token)
+            positional = True
+    return [Path(path) for path in found if Path(path).is_file()]
+
+
 def prepare(tool, argv):
     """Parse as the harness does, apply its local checks, pack the inputs; write the request."""
     from evolution.remote.kcoral_tool import pack_inputs
+    notes = []
+    argv = profiler_command_line(tool, argv, notes)
     parsed = module(tool).parse_args(with_remote(argv))
     request = {'tool': tool}
     if tool == 'kcoral_python':
@@ -86,8 +199,8 @@ def prepare(tool, argv):
             sys.exit(f'{tool}: ValueError: -o must name a local file, not a directory: {output}')
         if os.path.lexists(output) and not args.force_overwrite:
             sys.exit(f'{tool}: ValueError: output already exists (use -f to replace): {output}')
-        request.update(ncu_args=ncu_args, application=application, export=str(output),
-                       force_overwrite=args.force_overwrite)
+        request.update(ncu_args=kernel_name_prefix(ncu_args, notes), application=application,
+                       export=str(output), force_overwrite=args.force_overwrite)
     elif tool == 'kcoral_nsys':
         args, nsys_args, application = parsed
         output = args.output.absolute()
@@ -105,7 +218,14 @@ def prepare(tool, argv):
         args, forwarded = parsed
         request.update(arguments=forwarded, output_dir=str(args.output_dir.absolute()),
                        force_overwrite=args.force_overwrite)
-    request.update(env=args.env, timeout=args.timeout)
+    request.update(env=args.env, timeout=args.timeout, notes=notes)
+    if tool in PROFILERS:  # run_kernel.py's FILE and --inputs travel with it, as for a run
+        sent = {path.resolve() for path in args.send if path.exists()}
+        names = {path.name for path in args.send}
+        for path in run_kernel_inputs(request['application']):
+            if path.resolve() not in sent and path.name not in names:
+                args.send.append(path)
+                names.add(path.name)
     try:
         archive = pack_inputs(args.send)
     except ValueError as error:
@@ -123,11 +243,19 @@ def prepare(tool, argv):
 def main(tool):
     argv = sys.argv[1:]
     sys.stderr = _Usage(sys.stderr)
-    if argv[:1] == ['--prepare-request']:
-        return prepare(tool, argv[1:])
-    if '-h' in argv or '--help' in argv:
-        print(help_text(tool))
-        return 0
-    module(tool).parse_args(with_remote(argv))  # the harness's own argument errors
-    print(WHOLE_COMMAND.format(tool=tool), file=sys.stderr)
+    try:
+        if argv[:1] == ['--prepare-request']:
+            return prepare(tool, argv[1:])
+        if '-h' in argv or '--help' in argv:
+            print(help_text(tool))
+            return 0
+        module(tool).parse_args(with_remote(profiler_command_line(tool, argv, [])))  # the harness's own errors
+    except SystemExit as error:
+        if error.code == 2:  # an argument error: show a command that works
+            print(f'Example:\n  python /workspace/.tirx/{tool}.py {EXAMPLES[tool]}', file=sys.stderr)
+        raise
+    where = os.getcwd()
+    command = ('' if where == '/workspace' else f'cd {shlex.quote(where)} && ') + \
+        f'python /workspace/.tirx/{tool}.py {shlex.join(argv)}'
+    print(WHOLE_COMMAND.format(tool=tool, command=command), file=sys.stderr)
     return 2

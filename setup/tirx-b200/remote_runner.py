@@ -155,8 +155,8 @@ def _until_ready(proc, deadline):
     return line, rest, bytes(err)
 
 
-def _text(data):
-    return data.decode(errors='replace')[-TEXT_LIMIT:]
+def _text(data, limit=TEXT_LIMIT):
+    return data.decode(errors='replace')[-limit:]
 
 
 class _Prepared:
@@ -229,9 +229,10 @@ def _command(trusted, files, args, *, gpu, artifacts=None, program=None, env_ext
         raise
 
 
-def _launch(trusted, files, args, *, gpu, timeout, artifacts=None, program=None, env_extra=None, binds=()):
+def _launch(trusted, files, args, *, gpu, timeout, artifacts=None, program=None, env_extra=None, binds=(),
+            text_limit=TEXT_LIMIT):
     """Run run_kernel.py (or ``program``) to completion in a fresh sandbox; returns (result, box), the
-    caller closes it."""
+    caller closes it. Each output keeps its last ``text_limit`` characters."""
     import subprocess
     box, cmd, env = _command(trusted, files, args, gpu=gpu, artifacts=artifacts, program=program,
                              env_extra=env_extra, binds=binds)
@@ -239,11 +240,11 @@ def _launch(trusted, files, args, *, gpu, timeout, artifacts=None, program=None,
     try:
         with _Reaped():
             proc = subprocess.run(cmd, env=env, capture_output=True, timeout=timeout)
-        result = {'exit_code': proc.returncode, 'stdout': _text(proc.stdout), 'stderr': _text(proc.stderr),
-                  'timed_out': False}
+        result = {'exit_code': proc.returncode, 'stdout': _text(proc.stdout, text_limit),
+                  'stderr': _text(proc.stderr, text_limit), 'timed_out': False}
     except subprocess.TimeoutExpired as expired:
-        result = {'exit_code': None, 'timed_out': True, 'stdout': _text(expired.stdout or b''),
-                  'stderr': _text(expired.stderr or b'')}
+        result = {'exit_code': None, 'timed_out': True, 'stdout': _text(expired.stdout or b'', text_limit),
+                  'stderr': _text(expired.stderr or b'', text_limit)}
     except BaseException:
         box.close()
         raise
@@ -436,13 +437,6 @@ def _executable(name, *fallbacks):
     return os.path.abspath(found)
 
 
-def _worker_python(application):
-    import sys
-    if application and application[0] in ('python', 'python3'):
-        return [sys.executable, *application[1:]]
-    return application
-
-
 def _check_gpu(trusted):
     """None when GPU runs may go ahead, else the 'unavailable' outcome (the GPU failed its check)."""
     marker = _unhealthy_path()
@@ -465,16 +459,17 @@ def _after(trusted, result):
     return result
 
 
-def _tool_run(trusted, archive, program, overrides, *, collect, binds=()):
-    """Run ``program`` once with the GPU in a fresh sandbox holding the request's files; ``collect``
-    (box workspace -> dict) gathers its artifacts. Returns the outcome."""
+def _tool_run(trusted, archive, program, overrides, *, collect, binds=(), files=None, artifacts=None):
+    """Run ``program`` once with the GPU in a fresh sandbox holding the request's files (``files``, or
+    those of ``archive``) and, when given, a compiled kernel at /opt/artifacts; ``collect`` (box
+    workspace -> dict) gathers its artifacts. Returns the outcome."""
     import subprocess
     started = _time.monotonic()
     unavailable = _check_gpu(trusted)
     if unavailable:
         return unavailable
-    box, cmd, env = _command(trusted, _archive_files(archive), (), gpu=True, program=program,
-                             env_extra=_tool_env(overrides), binds=binds)
+    box, cmd, env = _command(trusted, _archive_files(archive) if files is None else files, (), gpu=True,
+                             program=program, env_extra=_tool_env(overrides), binds=binds, artifacts=artifacts)
     try:
         try:
             with _Reaped():
@@ -579,29 +574,219 @@ def run_python(prepared, trusted):
         prepared.close()
 
 
+DETAILS_LIMIT = 2 * 1024**2             # the saved text summary of a report (REPORT.txt)
+LOG_LINES = 30                          # of Nsight Compute's own log, after an error it reports
+SUMMARY_KERNELS = 12                    # profiled launches listed in the short summary
+# Details-page metrics of the short summary (sections of ncu's default set): (section, name, label).
+SUMMARY_METRICS = (
+    ('GPU Speed Of Light Throughput', 'Duration', 'duration'),
+    ('GPU Speed Of Light Throughput', 'Compute (SM) Throughput', 'SM throughput'),
+    ('GPU Speed Of Light Throughput', 'Memory Throughput', 'memory throughput'),
+    ('GPU Speed Of Light Throughput', 'DRAM Throughput', 'DRAM throughput'),
+    ('Occupancy', 'Achieved Occupancy', 'achieved occupancy'),
+    ('Occupancy', 'Theoretical Occupancy', 'theoretical occupancy'),
+    ('Launch Statistics', 'Registers Per Thread', 'registers/thread'),
+    ('Launch Statistics', 'Dynamic Shared Memory Per Block', 'dynamic shared memory/block'),
+)
+
+
+def _application(application):
+    """argv of a profiled application: this host's Python for `python`/`python3`, or for a bare
+    script (`app.py`, which is not executable as uploaded)."""
+    import re
+    import sys
+    if application and re.fullmatch(r'(\S*/)?python3?(\.\d+)?', application[0]):
+        return [sys.executable, *application[1:]]
+    if application and application[0].endswith('.py') and not application[0].startswith('-'):
+        return [sys.executable, *application]
+    return list(application)
+
+
+def _run_kernel_application(trusted, files, application):
+    """When the profiled application is run_kernel.py (`python [/workspace/.tirx/]run_kernel.py FILE
+    ...`): the kernel is compiled first, without the GPU, as for a run; returns (argv of the trusted
+    runner's run stage, the compiled kernel's directory, None), or (None, None, the compile outcome)
+    when it did not compile; (None, None, None) for any other application."""
+    import pathlib
+    import shutil
+    import sys
+    import tempfile
+    argv = _application(application)
+    if len(argv) < 2 or argv[0] != sys.executable or pathlib.PurePosixPath(argv[1]).name != 'run_kernel.py':
+        return None, None, None
+    args, skip = [], False
+    for arg in argv[2:]:
+        if skip:
+            skip = False
+            continue
+        if arg in ('--save', '--stage', '--out', '--compiled'):
+            skip = True
+            continue
+        if arg.split('=', 1)[0] in ('--save', '--stage', '--out', '--compiled') or arg in (
+                '--profile', '--profiled', '--wait-go', '--cpu'):
+            continue
+        # Workspace paths as uploaded: /workspace/X is /work/X here, or /work/<name> for a file sent
+        # by itself (--send uploads a file under its own name).
+        if arg.startswith('/workspace/'):
+            relative = arg[len('/workspace/'):]
+            if relative not in files and pathlib.PurePosixPath(relative).name in files:
+                relative = pathlib.PurePosixPath(relative).name
+            arg = '/work/' + relative
+        args.append(arg)
+    args += ['--save', '/work/.out/run-output.npz']
+    result, box = _launch(trusted, files, ['--stage', 'compile', '--out', '/work/.compiled', *args], gpu=False,
+                          timeout=COMPILE_SECONDS)
+    try:
+        if result['exit_code'] != 0:
+            return None, None, {**result, 'step': 'compile', 'returncode': result['exit_code'] or 1,
+                                'stdout': _tool_text(result['stdout'].encode()),
+                                'stderr': _tool_text(result['stderr'].encode())}
+        artifacts = pathlib.Path(tempfile.mkdtemp(prefix='tirx-run-'))
+        for name in ('kernel.so', 'kernel.json'):
+            shutil.copyfile(box.workspace / '.compiled' / name, artifacts / name)
+            (artifacts / name).chmod(0o444)
+    finally:
+        box.close()
+    return [sys.executable, '/opt/trusted/run_kernel.py', '--stage', 'run', '--compiled', '/opt/artifacts',
+            *args], artifacts, None
+
+
+SHIM = '.kcoral-profiler/launch_shim.so'
+
+
+def _launch_shim(trusted):
+    """run_kernel.LAUNCH_SHIM built in a sandbox without the GPU (bytes), or None: preloaded into a
+    profiled application, it lets Nsight Compute replay kernels with more than 48 KiB of dynamic
+    shared memory (see run_kernel.py)."""
+    import sys
+    code = ('import sys; sys.path.insert(0, "/opt/trusted"); import run_kernel; '
+            'print(run_kernel.launch_shim("/work/.shim") or "")')
+    result, box = _launch(trusted, {}, (), gpu=False, timeout=60, program=[sys.executable, '-c', code])
+    try:
+        path = box.workspace / '.shim' / 'launch_shim.so'
+        if result['exit_code'] == 0 and path.is_file() and not path.is_symlink():
+            return path.read_bytes()
+        return None
+    finally:
+        box.close()
+
+
+def _profiler_log(workspace):
+    """The end of Nsight Compute's own log files (it names them after an error), or ''."""
+    root = workspace / '.kcoral' / 'tmp'
+    lines = []
+    for path in sorted(root.glob('nsight-compute-*.log')) if root.is_dir() else []:
+        if path.is_file() and not path.is_symlink():
+            text = path.read_bytes()[-64 * 1024:].decode(errors='replace').splitlines()
+            lines += [f'{path.name}:'] + [line[:300] for line in text[-LOG_LINES:]]
+    return '\n'.join(lines)
+
+
+def _ncu_launches(details):
+    """{launch: {'name', 'grid', 'block', 'values': {(section, metric): (value, unit)}}} of an NCU
+    report's details page as text (``ncu --import R --page details``), in report order."""
+    import re
+    launches, launch, section, spans, header_seen = {}, None, '', None, False
+    for line in details.splitlines():
+        found = re.match(r'^  (\S.*?) \((\d+, \d+, \d+)\)x\((\d+, \d+, \d+)\), Context', line)
+        if found:
+            launch = launches.setdefault(len(launches), {'name': found.group(1), 'grid': f'({found.group(2)})',
+                                                         'block': f'({found.group(3)})', 'values': {}})
+            section, spans = '', None
+            continue
+        found = re.match(r'^\s+Section: (.+?)\s*$', line)
+        if found:
+            section, spans, header_seen = found.group(1), None, False
+            continue
+        if re.match(r'^\s*-+( +-+)+\s*$', line):
+            if spans is None:
+                spans = [match.span() for match in re.finditer(r'-+', line)]
+            else:
+                header_seen = not header_seen
+            continue
+        if launch is None or spans is None or not header_seen or len(spans) < 3:
+            continue
+        starts = [start for start, _ in spans] + [len(line)]
+        cells = [line[starts[i]:starts[i + 1]].strip() for i in range(len(spans))]
+        if cells[0] and cells[0] != 'Metric Name':
+            launch['values'][(section, cells[0])] = (cells[-1], cells[1])
+    return launches
+
+
+def _ncu_summary(details):
+    """A short text summary of an NCU report's details page: per profiled launch, its name, grid,
+    block, duration, throughputs, occupancy and resources (what its sections measured)."""
+    launches = _ncu_launches(details)
+    lines, failed = [], False
+    for key, launch in list(launches.items())[:SUMMARY_KERNELS]:
+        parts = []
+        for section, name, label in SUMMARY_METRICS:
+            found = launch['values'].get((section, name))
+            if found is None:
+                found = next((v for (s, n), v in launch['values'].items() if n == name), None)
+            if found is not None:
+                value, unit = found
+                failed = failed or 'nan' in value.lower()
+                parts.append(f'{label} {value} {unit}'.rstrip())
+        name = launch['name'] if len(launch['name']) <= 80 else launch['name'][:77] + '...'
+        lines.append(f'[{key}] {name} grid {launch["grid"]} block {launch["block"]}: '
+                     + ('; '.join(parts) or 'none of these sections measured; see the text form'))
+    if len(launches) > SUMMARY_KERNELS:
+        lines.append(f'... {len(launches) - SUMMARY_KERNELS} more profiled launches in the report')
+    if failed:
+        lines.append('nan values: the profiler could not measure that launch; its log is above when it wrote one')
+    return '\n'.join(lines)
+
+
 def ncu(trusted, archive, ncu_args, application, overrides):
-    """Under the GPU lease: an Nsight Compute capture; the report comes back as bytes."""
+    """Under the GPU lease: an Nsight Compute capture; the report comes back as bytes, with its details
+    page as text and a short summary of each profiled launch. An application that is run_kernel.py
+    profiles that kernel's launch: it is compiled first (without the GPU) as for a run."""
     tool = _executable('ncu', '/opt/nvidia/nsight-compute/*/ncu', '/usr/local/cuda/bin/ncu')
+    files = _archive_files(archive)
+    program, artifacts, failed = _run_kernel_application(trusted, files, application)
+    if failed is not None:
+        return {**failed, 'report': None, 'device_uuid': _device_uuid(), 'isolation': ISOLATION}
+    shim = _launch_shim(trusted)
+    preload = []
+    if shim is not None:  # set inside the sandbox (bwrap itself runs on the host, without /work)
+        files = {**files, SHIM: shim}
+        preload = ['/usr/bin/env', 'LD_PRELOAD=' + ' '.join(filter(None, [(overrides or {}).get('LD_PRELOAD'),
+                                                                           '/work/' + SHIM]))]
+        overrides = {k: v for k, v in (overrides or {}).items() if k != 'LD_PRELOAD'}
 
     def collect(workspace):
         path = workspace / '.kcoral' / 'tmp' / 'capture.ncu-rep'
+        found = {'log': _profiler_log(workspace)}
         if path.is_file() and not path.is_symlink():
-            if path.stat().st_size > REPORT_LIMIT:
-                return {'report': None, 'report_error': f'the report exceeds {REPORT_LIMIT // 1024**2} MiB'}
-            return {'report': path.read_bytes()}
-        return {'report': None}
+            return {**found, 'report': path.read_bytes()}
+        return {**found, 'report': None}
 
-    outcome = _tool_run(trusted, archive, [tool, '--config-file', '0', '--export', REPORT, *ncu_args,
-                                           *_worker_python(application)], overrides, collect=collect)
+    try:
+        outcome = _tool_run(trusted, archive, [*preload, tool, '--config-file', '0', '--export', REPORT, *ncu_args,
+                                               *(program or _application(application))],
+                            overrides, collect=collect, files=files, artifacts=artifacts)
+    finally:
+        if artifacts is not None:
+            __import__('shutil').rmtree(artifacts, ignore_errors=True)
     outcome['tool_version'] = _version(tool)
+    outcome['launch_shim'] = shim is not None
+    if not outcome.get('log'):
+        outcome.pop('log', None)
     if outcome.get('report'):
-        # The workspace has no Nsight Compute to open the report, so its details page comes back as
-        # text too, rendered in a sandbox without the GPU (the report is the model's data).
-        details, box = _launch(trusted, {'capture.ncu-rep': outcome['report']}, (), gpu=False, timeout=60,
+        # The details page (saved as text beside the report, and summarized) is rendered in a
+        # sandbox without the GPU: the report is the model's data.
+        report = {'capture.ncu-rep': outcome['report']}
+        details, box = _launch(trusted, report, (), gpu=False, timeout=60, text_limit=DETAILS_LIMIT,
                                program=[tool, '--import', '/work/capture.ncu-rep', '--page', 'details'])
         box.close()
         if details['exit_code'] == 0:
             outcome['details'] = details['stdout']
+            outcome['summary'] = _ncu_summary(details['stdout'])
+        if len(outcome['report']) > REPORT_LIMIT:
+            outcome['report'] = None
+            outcome['report_error'] = (f'the report exceeds {REPORT_LIMIT // 1024**2} MiB; profile fewer launches '
+                                       '(-k regex:NAME, -c COUNT) or fewer sections')
     return outcome
 
 
@@ -621,7 +806,7 @@ def iket(trusted, archive, arguments, overrides):
     import sys
     tool = _executable('run-iket', str(__import__('pathlib').Path(sys.executable).with_name('run-iket')))
     boundary = arguments.index('--')
-    arguments = [*arguments[:boundary + 1], *_worker_python(arguments[boundary + 1:])]
+    arguments = [*arguments[:boundary + 1], *_application(arguments[boundary + 1:])]
     overrides = {'TVM_IKET_OFFICIAL_PROFILE': 'cutlass-4.6.0', **(overrides or {})}
 
     def collect(workspace):
@@ -647,9 +832,30 @@ def _install_root(executable, marker):
     return None
 
 
+def _nsys_summary(stats):
+    """The kernel table of `nsys stats` output (cuda_gpu_kern_sum), cut to its first rows."""
+    lines = stats.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith(' ** ') and 'cuda_gpu_kern_sum' in line), None)
+    if start is None:
+        return ''
+    table = []
+    for line in lines[start + 1:]:
+        if line.startswith((' ** ', 'Processing [')):
+            break
+        table.append(line.rstrip()[:240])
+    while table and not table[-1].strip():
+        table.pop()
+    while table and not table[0].strip():
+        table.pop(0)
+    if len(table) > SUMMARY_KERNELS + 3:
+        table = table[:SUMMARY_KERNELS + 3] + [f'... {len(table) - SUMMARY_KERNELS - 3} more rows in the summary file']
+    return '\n'.join(table)
+
+
 def nsys(trusted, archive, nsys_args, application, overrides):
     """Under the GPU lease: an Nsight Systems profile; the report comes back as bytes, with a text
-    summary of its CUDA tables (nsys stats, rendered without the GPU)."""
+    summary of its CUDA tables (nsys stats, rendered without the GPU). An application that is
+    run_kernel.py is compiled first, as for ncu."""
     import glob
     import pathlib
     # The install tree itself, not CUDA's `nsys` wrapper script, which looks for that tree in /opt/nvidia
@@ -666,6 +872,10 @@ def nsys(trusted, archive, nsys_args, application, overrides):
         options += ['--sample=none']
     if not any(o.split('=', 1)[0] == '--cpuctxsw' for o in options):
         options += ['--cpuctxsw=none']
+    files = _archive_files(archive)
+    program, artifacts, failed = _run_kernel_application(trusted, files, application)
+    if failed is not None:
+        return {**failed, 'report': None, 'device_uuid': _device_uuid(), 'isolation': ISOLATION}
 
     def collect(workspace):
         path = workspace / '.kcoral' / 'tmp' / 'capture.nsys-rep'
@@ -675,17 +885,28 @@ def nsys(trusted, archive, nsys_args, application, overrides):
             return {'report': path.read_bytes()}
         return {'report': None}
 
-    outcome = _tool_run(trusted, archive, [tool, 'profile', '--output', NSYS_REPORT, '--force-overwrite', 'true',
-                                           *options, *_worker_python(application)],
-                        overrides, collect=collect, binds=binds)
+    try:
+        outcome = _tool_run(trusted, archive, [tool, 'profile', '--output', NSYS_REPORT, '--force-overwrite', 'true',
+                                               *options, *(program or _application(application))],
+                            overrides, collect=collect, binds=binds, files=files, artifacts=artifacts)
+    finally:
+        if artifacts is not None:
+            __import__('shutil').rmtree(artifacts, ignore_errors=True)
     outcome['tool_version'] = _version(tool)
+    # nsys redraws a progress bar with carriage returns while it writes the report; keep its last state.
+    for stream in ('stdout', 'stderr'):
+        if isinstance(outcome.get(stream), str):
+            outcome[stream] = '\n'.join(line.rsplit('\r', 1)[-1] if '\r' in line else line
+                                        for line in outcome[stream].split('\n'))
     if outcome.get('report'):
         details, box = _launch(trusted, {'capture.nsys-rep': outcome['report']}, (), gpu=False, timeout=90,
                                program=[tool, 'stats', '--report', ','.join(NSYS_SUMMARY), '--format', 'column',
-                                        '--force-export', 'true', '/work/capture.nsys-rep'], binds=binds)
+                                        '--force-export', 'true', '/work/capture.nsys-rep'], binds=binds,
+                               text_limit=DETAILS_LIMIT)
         box.close()
         if details['exit_code'] == 0:
             outcome['details'] = details['stdout']
+            outcome['summary'] = _nsys_summary(details['stdout'])
     return outcome
 
 
