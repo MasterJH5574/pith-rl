@@ -300,7 +300,7 @@ STAGES = {'source_contract': 'source_rules', 'trace_error': 'trace', 'compile_er
           'gpu_runtime_error': 'gpu_run', 'gpu_execution_error': 'gpu_run', 'gpu_environment_error': 'gpu_run',
           'gpu_execution_unconfirmed': 'gpu_run', 'gpu_evaluator_error': 'gpu_run', 'gpu_timeout': 'gpu_run',
           'gpu_worker_cpu_limit': 'gpu_run', 'gpu_worker_killed': 'gpu_run', 'gpu_worker_teardown': 'gpu_run',
-          'runtime_crash': 'gpu_run'}
+          'runtime_crash': 'gpu_run', 'kernel_timeout': 'gpu_run'}
 CHECK_STAGES = {'synccheck': 'sync_check', 'racecheck': 'race_check'}
 NOT_GRADED = ' This is a limit of the evaluation system, not a defect found in the kernel. The kernel was not graded.'
 # What happened, for each way the evaluation system can end an evaluation without a verdict.
@@ -449,6 +449,7 @@ DETERMINISTIC_UNGRADED = ('cpu_check_budget_exceeded', 'cpu_check_memory_exceede
 NEXT_STEP_NOT_GRADED_SAME = ('No verdict was reached and nothing was found wrong with the kernel. Evaluating the '
                              'same kernel.py again gives the same result; change the kernel before evaluating '
                              'again.')
+NEXT_STEP_DEFAULT = 'Fix the reported problem, then evaluate again.'
 NEXT_STEPS = {
     'source_rules': 'Fix the reported source rule at its line, check with python /opt/harness_check.py probe '
                     '/workspace/kernel.py, then evaluate again.',
@@ -484,7 +485,10 @@ def next_step(shown, kind=None, version=True):
         if version == 'v2' and kind in DETERMINISTIC_UNGRADED:
             return NEXT_STEP_NOT_GRADED_SAME
         return NEXT_STEP_NOT_GRADED
-    return NEXT_STEPS.get(shown.get('stage'), 'Fix the reported problem, then evaluate again.')
+    if kind == 'kernel_timeout':
+        # The gpu_run text is about memory faults, which a kernel that did not finish need not have.
+        return NEXT_STEP_DEFAULT
+    return NEXT_STEPS.get(shown.get('stage'), NEXT_STEP_DEFAULT)
 
 
 # "evaluate_reuse" (generate.py; off by default): an evaluate of kernel.py bytes this episode has already

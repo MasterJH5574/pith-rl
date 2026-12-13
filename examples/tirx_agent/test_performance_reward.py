@@ -283,6 +283,7 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
                ([wrong,over],(-1.,'no_verified_kernel',1)),
                ([over,kill,crash],(-1.,'no_verified_kernel',2)),
                ([over,wrong,over,wrong],(-1.,'no_verified_kernel',2)),
+               ([kill,{'report':{'failure_kind':'kernel_timeout'}}],(-1.,'no_verified_kernel',1)),
                ([over],(None,'ungraded',None)),
                ([over,kill],(None,'ungraded',None)),
                # No candidate at all is -1: excluding it would make not evaluating a way to avoid -1.
