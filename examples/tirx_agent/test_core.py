@@ -1615,6 +1615,43 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         self.assert_exact(result)
         return result, checkpoint, window, notice
 
+    async def optimization_without_acquisition_compaction(self, **options):
+        sample = Sample()
+        checkpoint = Checkpoint(.5, tail_tokens=0)
+        await self.run_phase(sample, [self.command(n) for n in range(2)] + [tool_call('evaluate')], [],
+                             checkpoint, max_turns=10, stop_on_correct=True)
+        self.assertEqual(sample.metadata['tirx_termination'], 'first_correct')
+        self.assertEqual(checkpoint.attempts, 0)
+        archived = list(sample.tokens)
+        notice = {'episode_progress': {'turns_remaining': 1, 'context_tokens_remaining': 1000},
+                  'tool_result': {'candidate': 1, 'status': 'passed', 'latency_ms': 1.,
+                                    'best': {'candidate': 1, 'latency_ms': 1.}}}
+        self.assertLess(len(sample.tokens) + len(qwen_observation(notice)), .5 * 5000)
+        result = await self.run_phase(sample, [self.command(9)], [('Optimization checkpoint.', 'stop')],
+                                      checkpoint, max_turns=1, continuation_observation=notice, **options)
+        self.assert_exact(result)
+        return result, checkpoint, archived
+
+    async def test_first_correct_compaction_summarizes_by_default(self):
+        result, checkpoint, _ = await self.optimization_without_acquisition_compaction()
+        self.assertEqual(checkpoint.attempts, 1)
+        self.assertEqual([s['kind'] for s in result.metadata['tirx_closed_segments']], ['execution', 'summary'])
+        prompt = self.tokenizer.decode(result.tokens[:len(result.tokens) - result.response_length])
+        self.assertIn('Optimization checkpoint.', prompt)
+
+    async def test_first_correct_compaction_off_keeps_the_full_history(self):
+        result, checkpoint, archived = await self.optimization_without_acquisition_compaction(
+            first_correct_compaction=False)
+        self.assertEqual(checkpoint.attempts, 0)
+        self.assertEqual(result.metadata.get('tirx_closed_segments', []), [])
+        # One context from the prompt on: the acquisition turns, the passing evaluate and the notice.
+        self.assertEqual(result.tokens[:len(archived)], archived)
+        text = self.tokenizer.decode(result.tokens)
+        self.assertIn('step 0', text)
+        self.assertNotIn('Optimization checkpoint.', text)
+        # The acquisition exchanges still entered the tail for a later compaction at the trigger.
+        self.assertTrue(checkpoint.tail)
+
     async def test_optimization_keeps_last_compaction_while_window_is_below_trigger(self):
         result, checkpoint, window, _ = await self.optimization_after_acquisition_compaction(
             ('Acquisition checkpoint.', 'stop'))
@@ -1974,6 +2011,7 @@ class CompactionLimitTests(unittest.IsolatedAsyncioTestCase):
         # v12k-nsight: the same arm on the image with the Nsight CLIs (build_nsight_layer.sh).
         self.assertEqual(configs['v12k-nsight-lc256b-config.json'],
                          {**configs['v12k-lc256b-config.json'], 'runtime_id': 'stable010-enroot-3f050f9a98a1'})
+
 
     def test_long_context_datasets_state_their_budget(self):
         from .task_registry import task_ids, task_prompt

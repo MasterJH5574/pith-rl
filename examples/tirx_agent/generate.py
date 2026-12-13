@@ -579,6 +579,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
         low_context_tokens=config['low_context_tokens'],
         max_turn_tokens=config['turn_generation_tokens'], turn_closer=assistant_turn_end(tokenizer, True),
         max_output_lines=config['observation_lines'], deadline=deadline,
+        # "first_correct_compaction": false keeps the full history into the optimization phase (it
+        # compacts only at the normal trigger); absent or true summarizes at the first correct kernel.
+        first_correct_compaction=config.get('first_correct_compaction', True),
         drop_cut_turns=config.get('drop_cut_turns', False) or cut_turn_keep == 'tail',
         cut_turn_keep=cut_turn_keep, cut_turn_keep_tokens=cut_turn_keep_tokens,
         cut_turn_note=switches['cut_turn_note'], warning_forecast=switches['warning_forecast'],

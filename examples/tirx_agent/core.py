@@ -883,6 +883,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       instruction_text=None, continuation_observation=None,
                       max_generated_tokens=None, compaction=None, low_context_tokens=None,
                       max_turn_tokens=None, turn_closer='', max_output_lines=None, deadline=None,
+                      first_correct_compaction=True,
                       edit_tool=False, drop_cut_turns=False, cut_turn_keep_tokens=256, cut_turn_keep='head',
                       evaluate_messages='v9', episode_messages='v10', kernel_probe=False,
                       cut_turn_note=False, warning_forecast=False, thinking_budget=None,
@@ -909,6 +910,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     'wall_clock': checked before each turn, so the turn in flight (bounded by the sandbox command
     timeout and the evaluator) completes, and the final evaluation grades the best candidate. An
     EpisodeClock past its real-time cap raises episode_clock.WaitCapExceeded at that check instead.
+    first_correct_compaction (default True): the optimization phase (continuation_observation) starts
+    from a summary unless acquisition already compacted and the window is below the trigger. False:
+    it keeps the full history and compacts only at the normal trigger; the archived first-correct
+    sample, its recheck and the phase split are the same either way.
     edit_tool accepts and runs edit_file calls (edit_tool.py) with the default parser; the caller
     also lists edit_tool.EDIT_TOOL in tools and adds its instructions.
     drop_cut_turns (requires compaction) removes a turn cut at max_turn_tokens from the live
@@ -1186,6 +1191,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         # Its matching tool result/objective has just been appended above.
         # The optimization phase starts from a summary unless acquisition already compacted
         # and the window is below the trigger: the episode's last compaction is kept for later.
+        # Without first_correct_compaction the exchanges still enter the tail, and the summary
+        # waits for the normal trigger.
         # Locate the turns of the current context; an earlier compaction started it after
         # prior_generated tokens, and its prefix is everything before the response.
         segment = len(sample.metadata.get('tirx_closed_segments', []))
@@ -1211,7 +1218,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         compaction.verified = verified_incumbent(shown.get('tool_result') or {})
         await compaction.after_exchange(sample, starts[-1], infer, tokenizer,
             [{'role':'system','content':instructions},{'role':'user','content':prompt}],
-            template_args,max_context,max_generated_tokens,force=True,
+            template_args,max_context,max_generated_tokens,force=first_correct_compaction,
             state=workspace_kernel, turns_remaining=max_turns, read_file=read_file)
 
     for turn in range(max_turns):
