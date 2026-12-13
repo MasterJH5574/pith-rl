@@ -63,6 +63,7 @@ def kernel(**changes):
 
 # Kernels whose reduced launch would have been clean although the full launch is not, had the
 # analysis missed what they do (the 2026-12-12 review): each must be refused, and keep its verdict.
+_C = 'txl.cast((txl.cast(txl.thread_id(), "int32") ^ txl.int32(5)) >= txl.int32(0), "int32")'
 UNSEEN = {
     # the CTA index read through a special register: only CTA 5 skips the barrier (a race)
     'ctaid_special_register': (kernel(BARRIER='with txl.if_(txl.cuda.mov_sreg(32, "ctaid.x") != 5), txl.then_():\n'
@@ -84,6 +85,12 @@ UNSEEN = {
     # writes row 0 of C
     'bool_cast_guard': (kernel(EXTRA='with txl.if_(txl.cast(txl.cast(txl.cast(txl.thread_id(), "int32") + txl.int32(2), '
                                      '"bool"), "int32") == txl.int32(1)), txl.then_():\n'
+                                     '            txl.ptx.st.global_.b16(C.ptr_to([0, tid]), word)'), 'C:'),
+    # an int32 made from a comparison is 1, so c + c is 2 and ~c is -2 (not numpy's logical bool
+    # arithmetic): both guards are true for every thread, so every CTA also writes row 0 of C
+    'bool_as_int_sum': (kernel(EXTRA=f'with txl.if_({_C} + {_C} == txl.int32(2)), txl.then_():\n'
+                                     '            txl.ptx.st.global_.b16(C.ptr_to([0, tid]), word)'), 'C:'),
+    'bool_as_int_not': (kernel(EXTRA=f'with txl.if_(~{_C} == txl.int32(-2)), txl.then_():\n'
                                      '            txl.ptx.st.global_.b16(C.ptr_to([0, tid]), word)'), 'C:'),
     # a local written through its address: the last CTA's row is outside C
     'local_written_through_its_address': (kernel(
