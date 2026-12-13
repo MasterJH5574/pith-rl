@@ -1,6 +1,6 @@
 """Run a TIRx or TIRx-lite kernel on a B200 GPU, on inputs you choose, and see its outputs and timing.
 
-Run it as a command of its own (not inside a pipeline, `cd ... &&` or a script):
+Run it as the last command of a run_command (only 2>&1 and | head -n N or | tail -n N may follow):
 
   python /workspace/.tirx/run_kernel.py FILE [--entry NAME] [inputs] [what to show] [--bench]
 
@@ -31,7 +31,9 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
   --bench              after the checked launch, time the kernel: the median time per launch over
                        repeated launches on the same buffers (they keep the values the launches leave).
   --profile            after the checked launch, profile one more launch and print its hardware
-                       counters (duration, throughput, occupancy), when the profiler is available.
+                       counters (duration, throughput, occupancy). For a full Nsight Compute or Nsight
+                       Systems report, run this command as kcoral_ncu.py's or kcoral_nsys.py's
+                       application (see their --help).
   --cpu                run on the CPU in NumSim instead (the simulator of harness_check.py numsim);
                        --check then also runs synccheck and racecheck, and --ctas 0,1,... simulates
                        only those CTAs. This mode also works inside pipelines and scripts.
@@ -367,10 +369,10 @@ PROFILE_METRICS = {
     'launch__grid_size': 'grid size',
     'launch__block_size': 'block size',
 }
-GPU_ONLY_HERE = ('run_kernel: GPU runs go to a B200 only when this is the whole command, e.g.\n'
-                 '  python /workspace/.tirx/run_kernel.py /workspace/probe.py --set ... --show ...\n'
-                 'with absolute paths and no cd, pipes, redirection or && around it. Add --cpu to run it '
-                 'here on the CPU in NumSim instead.')
+GPU_ONLY_HERE = ('run_kernel: a GPU run goes to a B200 only as the last command of a run_command, with at most '
+                 '2>&1 and | head -n N or | tail -n N after it (not piped into other commands, redirected or run '
+                 'from a script). Nothing ran. Run it as:\n  {command}\nor add --cpu to run it here on the CPU '
+                 'in NumSim.')
 
 
 def compile_stage(options, stdout):
@@ -472,6 +474,68 @@ def bench(printer, executable, args, reps):
                 f'each the median of {reps} launches after 3 warm-up launches; timer: {", ".join(sorted(set(BACKENDS)))})')
 
 
+# Nsight Compute replays a kernel launch without CUDA 13.2's shared-memory-mode launch attribute, which
+# TIRx's host code uses for more than 48 KiB of dynamic shared memory (most TMA/tcgen05 kernels), so
+# every replay of such a kernel fails with LaunchFailed. Under a profiler, this preloaded library moves
+# that opt-in to the function attribute that profilers carry over (the pre-13.2 way, same limit).
+LAUNCH_SHIM = r'''
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <cuda.h>
+typedef CUresult (*launch_fn)(const CUlaunchConfig *, CUfunction, void **, void **);
+typedef CUresult (*attribute_fn)(CUfunction, CUfunction_attribute, int);
+static CUresult forward(const char *name, const CUlaunchConfig *config, CUfunction f, void **params,
+                        void **extra) {
+  launch_fn real = (launch_fn)dlsym(RTLD_NEXT, name);
+  CUlaunchAttribute kept[32];
+  CUlaunchConfig copy = *config;
+  unsigned n = 0, optin = 0;
+  for (unsigned i = 0; i < config->numAttrs && i < 32; ++i) {
+    if (config->attrs[i].id == CU_LAUNCH_ATTRIBUTE_SHARED_MEMORY_MODE &&
+        config->attrs[i].value.sharedMemoryMode == 2) {
+      optin = 1;
+      continue;
+    }
+    kept[n++] = config->attrs[i];
+  }
+  if (optin && config->numAttrs <= 32) {
+    attribute_fn set = (attribute_fn)dlsym(RTLD_DEFAULT, "cuFuncSetAttribute");
+    if (set && set(f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, (int)config->sharedMemBytes) == CUDA_SUCCESS) {
+      copy.attrs = kept;
+      copy.numAttrs = n;
+      config = &copy;
+    }
+  }
+  return real(config, f, params, extra);
+}
+CUresult cuLaunchKernelEx(const CUlaunchConfig *c, CUfunction f, void **p, void **e) {
+  return forward("cuLaunchKernelEx", c, f, p, e);
+}
+CUresult cuLaunchKernelEx_ptsz(const CUlaunchConfig *c, CUfunction f, void **p, void **e) {
+  return forward("cuLaunchKernelEx_ptsz", c, f, p, e);
+}
+'''
+
+
+def launch_shim(directory):
+    """Build LAUNCH_SHIM into `directory`; its path, or None when it does not build here."""
+    import subprocess
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / 'launch_shim.c').write_text(LAUNCH_SHIM)
+    target = directory / 'launch_shim.so'
+    for compiler in ('cc', 'gcc', 'g++'):
+        try:
+            done = subprocess.run([compiler, '-shared', '-fPIC', '-O2', '-I/usr/local/cuda/include', '-x', 'c',
+                                   str(directory / 'launch_shim.c'), '-o', str(target), '-ldl'],
+                                  capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if done.returncode == 0:
+            return str(target)
+    return None
+
+
 def profile(printer, options):
     """Profile one launch with Nsight Compute in a child process; print the main counters."""
     import csv
@@ -484,17 +548,26 @@ def profile(printer, options):
     argv = [a for a in sys.argv[1:] if a not in ('--profile', '--bench', '--wait-go')]
     command = [tool, '--csv', '--page', 'raw', '--metrics', ','.join(PROFILE_METRICS), '--launch-count', '1',
                '--target-processes', 'all', sys.executable, sys.argv[0], *argv, '--profiled']
+    env = dict(os.environ)
+    import tempfile
+    shim = launch_shim(tempfile.mkdtemp(prefix='launch-shim-'))
+    if shim:
+        env['LD_PRELOAD'] = shim
     try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=45)
+        done = subprocess.run(command, capture_output=True, text=True, timeout=45, env=env)
     except subprocess.TimeoutExpired:
         printer.add('profile: the profiled launch did not finish within 45 s')
         return
     rows = [line for line in done.stdout.splitlines() if line.startswith('"')]
-    if done.returncode or len(rows) < 3:
-        reason = (done.stderr or done.stdout).strip().splitlines()
-        printer.add('profile: unavailable: ' + ' '.join((reason or ['no counters'])[-2:])[:400])
-        return
     table = list(csv.reader(rows))
+    measured = len(table) >= 3 and any(value.strip() not in ('', 'nan', 'n/a') for value in table[2])
+    if done.returncode or not measured:
+        # The profiler's own messages (==ERROR== lines first), never the empty CSV rows.
+        text = [line.strip() for line in (done.stdout + '\n' + done.stderr).splitlines()
+                if line.strip() and not line.startswith('"')]
+        reason = [line for line in text if line.startswith('==ERROR==')] or text
+        printer.add('profile: unavailable: ' + ' '.join((reason or ['no counters'])[-3:])[:400])
+        return
     header, units, values = table[0], table[1], table[2]
     for metric, label in PROFILE_METRICS.items():
         if metric in header:
@@ -557,7 +630,11 @@ def main(argv=None, stdout=None):
         if options.stage == 'canary':
             return canary_stage(stdout)
         if options.stage is None and not options.cpu:
-            print(GPU_ONLY_HERE, file=stdout)
+            import shlex
+            where = os.getcwd()
+            command = ('' if where == '/workspace' else f'cd {shlex.quote(where)} && ') + \
+                'python /workspace/.tirx/run_kernel.py ' + shlex.join(sys.argv[1:] if argv is None else argv)
+            print(GPU_ONLY_HERE.format(command=command), file=stdout)
             return 2
         if not options.cpu and (options.check or options.ctas is not None):
             raise RunError('--check and --ctas apply to --cpu runs only')

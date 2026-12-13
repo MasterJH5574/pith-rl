@@ -41,8 +41,9 @@ INSTRUCTIONS = f"""GPU tools
   come back into the workspace.
 - python {PATH} FILE runs one kernel in FILE on inputs you choose and prints
   the values it writes; --expect compares them, --bench times the kernel.
-- Each tool shows its usage with --help. Run a GPU tool as the whole command. They grade nothing
-  and record no candidate."""
+- Each tool shows its usage with --help. A GPU tool runs on the GPU as the last command of a
+  run_command (only 2>&1 and | head -n N or | tail -n N may follow it). They grade nothing and
+  record no candidate."""
 
 SCRIPT = r'''
 import base64, gzip, hashlib, io, os, sys, tarfile

@@ -29,6 +29,7 @@ import hashlib
 import io
 import json
 import posixpath
+import re
 import shlex
 import tarfile
 import tempfile
@@ -66,8 +67,9 @@ CRASH_SIGNALS = {4: 'SIGILL', 5: 'SIGTRAP', 6: 'SIGABRT', 7: 'SIGBUS', 8: 'SIGFP
                  11: 'SIGSEGV', 24: 'SIGXCPU', 31: 'SIGSYS'}
 
 
-def intercept(command):
-    """(tool, arguments) when `command` is a whole GPU run of a GPU tool, else None."""
+def intercept(command, cwd=WORKSPACE):
+    """(tool, arguments) when `command` is a whole GPU run of a GPU tool (its path as seen from
+    `cwd`), else None."""
     if '`' in command or '$' in command or '\n' in command:
         return None
     try:
@@ -76,10 +78,13 @@ def intercept(command):
         tokens = list(lexer)
     except ValueError:
         return None
-    if len(tokens) < 2 or tokens[0] not in PYTHONS or not tokens[1].startswith(TOOL_DIR + '/'):
+    if len(tokens) < 2 or tokens[0] not in PYTHONS:
         return None
-    tool = tokens[1][len(TOOL_DIR) + 1:].removesuffix('.py')
-    if tool not in ('run_kernel', *TOOLS) or tokens[1] != f'{TOOL_DIR}/{tool}.py':
+    path = posixpath.normpath(posixpath.join(cwd, tokens[1]))
+    if not path.startswith(TOOL_DIR + '/'):
+        return None
+    tool = path[len(TOOL_DIR) + 1:].removesuffix('.py')
+    if tool not in ('run_kernel', *TOOLS) or path != f'{TOOL_DIR}/{tool}.py':
         return None
     if any(token and set(token) <= SHELL_SYNTAX for token in tokens):
         return None
@@ -92,6 +97,96 @@ def intercept(command):
         if any(flag in wrapper for flag in ('-h', '--help', '--prepare-request')):
             return None
     return tool, argv
+
+
+# A GPU tool command at the end of a run_command: at the start of its last line or after && or ;.
+GPU_END = re.compile(r'(?:^|&&|;)[ \t]*((?:python3?|/opt/venv/bin/python3?|/usr/bin/python3)[ \t]+'
+                     r'\S*\.tirx/\w+\.py(?:[ \t].*)?)$')
+OUTPUT_FILTER = re.compile(r'[ \t]*\|[ \t]*(head|tail)(?:[ \t]+(?:-n[ \t]*|--lines=)?-?(\d+))?[ \t]*$')
+MERGED = re.compile(r'[ \t]+2>&1[ \t]*$')
+CWD_FILE = TOOL_DIR + '/.cwd'
+
+
+def split_command(command):
+    """(prefix, separator, GPU command, output filter) of a run_command whose last command is a GPU tool.
+
+    The commands before it (joined to it by &&, ; or a new line) run in the sandbox first, as the shell
+    would run them; after it only `2>&1` and one `| head [-n] N` or `| tail [-n] N` may follow, applied
+    to its output. The filter is (head|tail, lines) or None. None when the command does not end so.
+    """
+    text = command.rstrip()
+    head, newline, last = text.rpartition('\n')
+    match = GPU_END.search(last)
+    if match is None:
+        return None
+    gpu = match.group(1)
+    before = last[:match.start(1)].rstrip()
+    separator = '\n'
+    if before.endswith('&&'):
+        separator, before = '&&', before[:-2].rstrip()
+    elif before.endswith(';'):
+        separator, before = ';', before[:-1].rstrip()
+    elif before:
+        return None
+    if separator != '\n' and not before:
+        return None
+    prefix = head + newline + before if before else head
+    output_filter = None
+    found = OUTPUT_FILTER.search(gpu)
+    if found:
+        output_filter = (found.group(1), int(found.group(2) or 10))
+        gpu = gpu[:found.start()]
+    gpu = MERGED.sub('', gpu)
+    return prefix.strip() and prefix, separator, gpu, output_filter
+
+
+def filtered(text, output_filter):
+    """The output as `| head -n N` or `| tail -n N` would leave it, keeping the GPU-runs line."""
+    if output_filter is None:
+        return text
+    kind, count = output_filter
+    lines = text.splitlines()
+    header = lines[:1] if lines and lines[0].startswith('[GPU runs used') else []
+    body = lines[len(header):]
+    body = body[:count] if kind == 'head' else (body[-count:] if count else [])
+    return '\n'.join(header + body)
+
+
+def _tool_shaped(gpu):
+    """Whether `gpu` names a GPU tool by path (absolute, or relative to a directory still unknown)."""
+    try:
+        tokens = shlex.split(gpu)
+    except ValueError:
+        return False
+    if len(tokens) < 2 or tokens[0] not in PYTHONS:
+        return False
+    name = posixpath.basename(tokens[1]).removesuffix('.py')
+    return posixpath.basename(posixpath.dirname(tokens[1])) == '.tirx' and name in ('run_kernel', *TOOLS)
+
+
+def absolute_arguments(argv, cwd):
+    """run_kernel's FILE, --inputs and --save as workspace paths seen from `cwd`."""
+    if cwd == WORKSPACE:
+        return list(argv)
+    valued = {'--entry', '--set', '--inputs', '--fill', '--raw', '--show', '--expect', '--atol', '--rtol', '--save',
+              '--reps', '--ctas'}
+    out, expect, positional = [], None, False
+    for arg in argv:
+        if expect is not None:
+            out.append(posixpath.join(cwd, arg) if expect in ('--inputs', '--save') else arg)
+            expect = None
+        elif arg in valued:
+            out.append(arg)
+            expect = arg
+        elif arg.split('=', 1)[0] in ('--inputs', '--save') and '=' in arg:
+            option, value = arg.split('=', 1)
+            out.append(f'{option}={posixpath.join(cwd, value)}')
+        elif not arg.startswith('-') and not positional:
+            out.append(posixpath.join(cwd, arg))
+            positional = True
+        else:
+            out.append(arg)
+    return out
 
 
 def _parser():
@@ -218,14 +313,16 @@ class GpuRunner:
                 text += f'\n(the arrays could not be written to {save}: {error})'
         return {'exit_code': code, 'timed_out': False, 'truncated': False, 'output': text}
 
-    async def tool(self, environment, tool, argv):
-        """A harness tool request: the shim parses and packs it in the workspace, the GPU runs it."""
+    async def tool(self, environment, tool, argv, cwd=WORKSPACE):
+        """A harness tool request: the shim parses and packs it in the workspace (relative paths from
+        `cwd`), the GPU runs it."""
         cost = TOOL_COST[tool]
         if self.used + cost > self.limit:
             left = self.limit - self.used
             return self.refused(f'{tool}: not enough GPU runs left in this episode ({left} of {self.limit}; this run '
                                 f'needs {cost}).')
-        prepared = await environment.run(f'python {TOOL_DIR}/{tool}.py --prepare-request ' + shlex.join(argv))
+        where = '' if cwd == WORKSPACE else f'cd {shlex.quote(cwd)} && '
+        prepared = await environment.run(f'{where}python {TOOL_DIR}/{tool}.py --prepare-request ' + shlex.join(argv))
         if prepared.get('exit_code') or prepared.get('timed_out'):
             return prepared  # the harness's own argument and input errors, as the model would see them
         with tempfile.TemporaryDirectory() as scratch:
@@ -273,7 +370,7 @@ class GpuRunner:
             return self.refused(f'{tool}: the GPU is not available for runs right now; nothing ran and the run was '
                                 'not counted. Try again later.', code=1)
         left = self.limit - number
-        lines = [f'[GPU runs used: {number} of {self.limit}; {left} left]']
+        lines = [f'[GPU runs used: {number} of {self.limit}; {left} left]', *request.get('notes', [])]
         if service.get('status') != 'COMPLETED':
             error = service.get('error') or {}
             message = str(error.get('message') if isinstance(error, dict) else error)
@@ -289,24 +386,28 @@ class GpuRunner:
         if outcome.get('timed_out') or code in (128 + 9, 128 + 24):
             lines.append(f'{tool}: stopped at the time limit of a GPU run; nothing more ran.')
         if tool in ('kcoral_ncu', 'kcoral_nsys'):
+            if outcome.get('log'):
+                lines.append(f'{tool}: the profiler\'s log:\n' + _tail(outcome['log'], SHOWN_BYTES // 4))
             if outcome.get('tool_version'):
                 lines.append(f'{tool}: captured with {outcome["tool_version"]}')
+            if outcome.get('summary'):
+                lines.append(f'{tool}: summary of the report:\n' + _tail(outcome['summary'], SHOWN_BYTES // 3))
             if report is not None:
                 error = await write_back(environment, request['export'], report, request.get('force_overwrite'))
                 lines.append(f'{tool}: report saved to {request["export"]}' if not error
                              else f'{tool}: the report could not be saved: {error}')
                 code = code or (1 if error else 0)
-                details = outcome.get('details')
-                if details and not error:
-                    text = request['export'] + '.txt'
-                    error = await write_back(environment, text, details.encode(), True)
-                    lines.append(f'{tool}: summary saved to {text}' if not error
-                                 else f'{tool}: the summary could not be saved: {error}')
             else:
                 name = 'NCU' if tool == 'kcoral_ncu' else 'nsys'
                 lines.append(f'{tool}: {name} produced no report' + (f' ({outcome["report_error"]})'
                                                                      if outcome.get('report_error') else ''))
                 code = code or 1
+            details = outcome.get('details')
+            if details:
+                text = request['export'] + '.txt'
+                error = await write_back(environment, text, details.encode(), True)
+                lines.append(f'{tool}: its text form saved to {text}' if not error
+                             else f'{tool}: the text form could not be saved: {error}')
         elif files is not None:
             base = request.get('output_dir')
             for name, data in sorted(files.items()):
@@ -432,12 +533,43 @@ class RunnerEnvironment:
     async def run(self, command):
         found = intercept(command)
         self._intercepted = found is not None
-        if found is None:
+        if found is not None:
+            return await self._gpu(found, WORKSPACE)
+        split = split_command(command)
+        if split is None or not _tool_shaped(split[2]):
             return await self._environment.run(command)
+        # Commands before the GPU tool run in the sandbox first, as the shell would run them; the
+        # directory they leave is where the tool's relative paths start.
+        prefix, separator, gpu, output_filter = split
+        self._intercepted = True
+        before, cwd = None, WORKSPACE
+        if prefix:
+            join = {'&&': ' && ', ';': '; '}.get(separator, '\n')
+            before = await self._environment.run(f'rm -f {CWD_FILE}\n{prefix}{join}pwd > {CWD_FILE}')
+            where = await self._environment.run(f'cat {CWD_FILE} 2>/dev/null; rm -f {CWD_FILE}')
+            cwd = str(where.get('output') or '').strip()
+            if before.get('timed_out') or not cwd.startswith('/') or '\n' in cwd:
+                return before  # the commands before it stopped the chain (or did not finish): no GPU run
+        found = intercept(gpu, cwd)
+        if found is None and not prefix:
+            self._intercepted = False
+            return await self._environment.run(command)
+        if found is None:
+            result = await self._environment.run(f'cd {shlex.quote(cwd)} && {gpu}')  # the tool explains
+        else:
+            result = await self._gpu(found, cwd)
+        result = dict(result)
+        result['output'] = filtered(str(result.get('output') or ''), output_filter)
+        if before is not None and str(before.get('output') or '').strip():
+            result['output'] = str(before['output']).rstrip('\n') + '\n' + result['output']
+            result['truncated'] = bool(result.get('truncated') or before.get('truncated'))
+        return result
+
+    async def _gpu(self, found, cwd):
         tool, argv = found
         if tool == 'run_kernel':
-            return await self.runner(self._environment, argv)
-        return await self.runner.tool(self._environment, tool, argv)
+            return await self.runner(self._environment, absolute_arguments(argv, cwd))
+        return await self.runner.tool(self._environment, tool, argv, cwd=cwd)
 
 
 def _tail(text, keep):
