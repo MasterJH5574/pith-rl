@@ -658,17 +658,34 @@ def _launch_shim(trusted):
     """run_kernel.LAUNCH_SHIM built in a sandbox without the GPU (bytes), or None: preloaded into a
     profiled application, it lets Nsight Compute replay kernels with more than 48 KiB of dynamic
     shared memory (see run_kernel.py)."""
+    import hashlib
+    import os
+    import pathlib
     import sys
+    import tempfile
+    # Built once per runner source on this host (a sandbox start and a compile, about 0.6 s), then
+    # read back: the key is the trusted run_kernel.py that holds the shim's source.
+    key = hashlib.sha256(trusted['run_kernel.py'].encode()).hexdigest()[:16]
+    cached = pathlib.Path(tempfile.gettempdir()) / f'tirx-launch-shim-{key}.so'
+    if cached.is_file() and not cached.is_symlink() and cached.stat().st_size:
+        return cached.read_bytes()
     code = ('import sys; sys.path.insert(0, "/opt/trusted"); import run_kernel; '
             'print(run_kernel.launch_shim("/work/.shim") or "")')
     result, box = _launch(trusted, {}, (), gpu=False, timeout=60, program=[sys.executable, '-c', code])
     try:
         path = box.workspace / '.shim' / 'launch_shim.so'
-        if result['exit_code'] == 0 and path.is_file() and not path.is_symlink():
-            return path.read_bytes()
-        return None
+        if result['exit_code'] != 0 or not path.is_file() or path.is_symlink():
+            return None
+        data = path.read_bytes()
     finally:
         box.close()
+    try:  # written whole under a private name, then renamed: a reader never sees part of it
+        with tempfile.NamedTemporaryFile(dir=cached.parent, prefix='.tirx-launch-shim-', delete=False) as handle:
+            handle.write(data)
+        os.replace(handle.name, cached)
+    except OSError:
+        pass
+    return data
 
 
 def _profiler_log(workspace):
@@ -747,7 +764,9 @@ def ncu(trusted, archive, ncu_args, application, overrides):
     program, artifacts, failed = _run_kernel_application(trusted, files, application)
     if failed is not None:
         return {**failed, 'report': None, 'device_uuid': _device_uuid(), 'isolation': ISOLATION}
+    built = _time.monotonic()
     shim = _launch_shim(trusted)
+    built = round(_time.monotonic() - built, 3)
     preload = []
     if shim is not None:  # set inside the sandbox (bwrap itself runs on the host, without /work)
         files = {**files, SHIM: shim}
@@ -771,6 +790,7 @@ def ncu(trusted, archive, ncu_args, application, overrides):
             __import__('shutil').rmtree(artifacts, ignore_errors=True)
     outcome['tool_version'] = _version(tool)
     outcome['launch_shim'] = shim is not None
+    outcome['launch_shim_seconds'] = built
     if not outcome.get('log'):
         outcome.pop('log', None)
     if outcome.get('report'):

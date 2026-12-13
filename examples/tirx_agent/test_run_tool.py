@@ -368,6 +368,32 @@ class RemoteRunnerTest(unittest.TestCase):
         self.assertIn('sharedMemoryMode == 2', kernel.LAUNCH_SHIM)
         self.assertIn('CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES', kernel.LAUNCH_SHIM)
 
+    def test_the_launch_shim_is_built_once_per_runner_source(self):
+        from unittest import mock
+        runner = _module('remote_runner')
+        calls = []
+
+        class Box:
+            def __init__(self, root):
+                self.workspace = root
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            def launch(trusted, files, args, **kwargs):
+                calls.append(1)
+                (Path(directory) / 'box/.shim').mkdir(parents=True, exist_ok=True)
+                (Path(directory) / 'box/.shim/launch_shim.so').write_bytes(b'ELF%d' % len(calls))
+                return {'exit_code': 0}, Box(Path(directory) / 'box')
+
+            with mock.patch.object(runner, '_launch', launch), \
+                    mock.patch.object(tempfile, 'gettempdir', return_value=directory):
+                first = runner._launch_shim({'run_kernel.py': 'source one'})
+                second = runner._launch_shim({'run_kernel.py': 'source one'})
+                other = runner._launch_shim({'run_kernel.py': 'source two'})
+        self.assertEqual((first, second, other, len(calls)), (b'ELF1', b'ELF1', b'ELF2', 2))
+
     def test_suspect_ends_get_a_gpu_check(self):
         runner = _module('remote_runner')
         self.assertFalse(runner._suspect({'exit_code': 0, 'stdout': 'ok', 'stderr': ''}))
@@ -573,6 +599,126 @@ class ChannelTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual(list((self.root / 'r').iterdir()), [])
 
+
+FAKE_CUDA_H = r'''
+typedef int CUresult;
+#define CUDA_SUCCESS 0
+#define CUDA_ERROR_NOT_FOUND 500
+typedef struct CUfunc_st *CUfunction;
+typedef struct CUstream_st *CUstream;
+typedef enum { CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES = 8 } CUfunction_attribute;
+typedef enum { CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION = 4, CU_LAUNCH_ATTRIBUTE_SHARED_MEMORY_MODE = 99 } CUlaunchAttributeID;
+typedef union { struct { unsigned x, y, z; } clusterDim; int sharedMemoryMode; char pad[64]; } CUlaunchAttributeValue;
+typedef struct { CUlaunchAttributeID id; CUlaunchAttributeValue value; } CUlaunchAttribute;
+typedef struct {
+  unsigned gridDimX, gridDimY, gridDimZ, blockDimX, blockDimY, blockDimZ, sharedMemBytes;
+  CUstream hStream; CUlaunchAttribute *attrs; unsigned numAttrs;
+} CUlaunchConfig;
+'''
+# A stand-in driver: records what reaches it.
+FAKE_DRIVER = r'''
+#include "cuda.h"
+const CUlaunchConfig *seen_config; CUlaunchConfig seen; CUlaunchAttribute seen_attrs[8]; CUfunction seen_function;
+void **seen_params; int set_calls, set_value, set_attribute, set_result;
+CUfunction set_function;
+CUresult cuLaunchKernelEx(const CUlaunchConfig *c, CUfunction f, void **p, void **e) {
+  seen_config = c; seen = *c; seen_function = f; seen_params = p;
+  for (unsigned i = 0; i < c->numAttrs && i < 8; ++i) seen_attrs[i] = c->attrs[i];
+  return 0;
+}
+CUresult cuFuncSetAttribute(CUfunction f, CUfunction_attribute a, int v) {
+  set_calls++; set_function = f; set_attribute = a; set_value = v; return set_result;
+}
+'''
+
+
+HARNESS = r'''
+#include <stdio.h>
+#include <stdlib.h>
+#include "cuda.h"
+extern const CUlaunchConfig *seen_config; extern CUlaunchConfig seen; extern CUlaunchAttribute seen_attrs[8];
+extern int set_calls, set_value, set_attribute, set_result; extern CUfunction seen_function; extern void **seen_params;
+int main(int argc, char **argv) {
+  CUlaunchAttribute attrs[8]; unsigned n = 0;
+  set_result = atoi(argv[1]);
+  for (int i = 2; i < argc && n < 8; ++i, ++n) {
+    if (argv[i][0] == 'c') {
+      attrs[n].id = CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION;
+      sscanf(argv[i] + 2, "%u,%u,%u", &attrs[n].value.clusterDim.x, &attrs[n].value.clusterDim.y,
+             &attrs[n].value.clusterDim.z);
+    } else {
+      attrs[n].id = CU_LAUNCH_ATTRIBUTE_SHARED_MEMORY_MODE;
+      attrs[n].value.sharedMemoryMode = atoi(argv[i] + 2);
+    }
+  }
+  CUlaunchConfig c = {64, 2, 1, 256, 1, 1, 230400, (CUstream)0x1234, attrs, n};
+  void *params[2] = {(void *)0x10, (void *)0x20};
+  CUresult r = cuLaunchKernelEx(&c, (CUfunction)0xF00, params, 0);
+  printf("{\"code\": %d, \"same\": %d, \"grid\": [%u, %u, %u], \"block\": [%u, %u, %u], \"smem\": %u, "
+         "\"stream\": %lu, \"function\": %lu, \"params\": %d, \"set\": [%d, %d, %d], \"attrs\": [",
+         r, seen_config == &c, seen.gridDimX, seen.gridDimY, seen.gridDimZ, seen.blockDimX, seen.blockDimY,
+         seen.blockDimZ, seen.sharedMemBytes, (unsigned long)seen.hStream, (unsigned long)seen_function,
+         seen_params == params, set_calls, set_attribute, set_value);
+  for (unsigned i = 0; i < seen.numAttrs; ++i)
+    printf("%s[%d, %u, %u, %u, %d]", i ? ", " : "", seen_attrs[i].id, seen_attrs[i].value.clusterDim.x,
+           seen_attrs[i].value.clusterDim.y, seen_attrs[i].value.clusterDim.z, seen_attrs[i].value.sharedMemoryMode);
+  printf("]}\n");
+  return 0;
+}
+'''
+
+
+class LaunchShimTest(unittest.TestCase):
+    """run_kernel.LAUNCH_SHIM preloaded (LD_PRELOAD, as under the profiler) into a program linked to a
+    stand-in driver: it moves only the shared-memory opt-in (sharedMemoryMode == 2) to the function
+    attribute, with the launch's own byte count, and passes everything else (grid, block, bytes,
+    stream, function, parameters, other attributes) through unchanged."""
+
+    def setUp(self):
+        import shutil
+        compiler = shutil.which('cc') or shutil.which('gcc')
+        if compiler is None:
+            self.skipTest('no C compiler here')
+        self.scratch = tempfile.TemporaryDirectory()
+        root = self.root = Path(self.scratch.name)
+        (root / 'cuda.h').write_text(FAKE_CUDA_H)
+        (root / 'driver.c').write_text(FAKE_DRIVER)
+        (root / 'harness.c').write_text(HARNESS)
+        (root / 'shim.c').write_text(_module('run_kernel').LAUNCH_SHIM)
+        for name in ('driver', 'shim'):
+            subprocess.run([compiler, '-shared', '-fPIC', '-O2', f'-I{root}', str(root / f'{name}.c'),
+                            '-o', str(root / f'lib{name}.so'), '-ldl'], check=True)
+        subprocess.run([compiler, f'-I{root}', str(root / 'harness.c'), f'-L{root}', '-ldriver',
+                        f'-Wl,-rpath,{root}', '-o', str(root / 'harness')], check=True)
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def launch(self, *attributes, set_result=0, preload=True):
+        env = {**os.environ, 'LD_PRELOAD': str(self.root / 'libshim.so')} if preload else dict(os.environ)
+        done = subprocess.run([str(self.root / 'harness'), str(set_result), *attributes], capture_output=True,
+                              text=True, env=env, check=True)
+        return json.loads(done.stdout)
+
+    def test_only_the_opt_in_moves(self):
+        launch = self.launch('c:2,1,1', 'm:2')
+        self.assertEqual((launch['code'], launch['grid'], launch['block'], launch['smem'], launch['stream'],
+                          launch['function'], launch['params']),
+                         (0, [64, 2, 1], [256, 1, 1], 230400, 0x1234, 0xF00, 1))
+        self.assertEqual([a[:4] for a in launch['attrs']], [[4, 2, 1, 1]])  # the cluster dims pass through
+        self.assertEqual(launch['set'], [1, 8, 230400])  # MAX_DYNAMIC_SHARED_SIZE_BYTES = the launch's own bytes
+
+    def test_other_launches_are_untouched(self):
+        for attributes in ((), ('c:2,1,1',), ('m:1',), ('m:3',), ('c:1,1,1', 'm:0')):
+            launch, direct = self.launch(*attributes), self.launch(*attributes, preload=False)
+            self.assertEqual(launch['same'], 1, attributes)  # the very same config reaches the driver
+            self.assertEqual(launch['set'][0], 0, attributes)
+            self.assertEqual(launch, direct, attributes)  # exactly what the program does without the shim
+
+    def test_a_refused_attribute_leaves_the_launch_as_it_was(self):
+        launch = self.launch('m:2', set_result=1)
+        self.assertEqual((launch['same'], [a[0] for a in launch['attrs']]), (1, [99]))
+        self.assertEqual(launch['code'], 0)
 
 if __name__ == '__main__':
     unittest.main()
