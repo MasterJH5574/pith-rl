@@ -151,8 +151,10 @@ def _within_limits(report, scale):
     """The reduced launch's synccheck search usage, scaled to the full launch, is inside every limit.
 
     A class of n CTAs adds n times its representative's work to the full launch, so each counter is
-    scaled by the largest class, and SEARCH_MARGIN more in case a search counter grows faster than
-    the work; an unknown counter refuses. A clean result's diagnostic bytes are the effect journal, which the engine summarizes
+    scaled by the largest class. The execution counters (_ADDITIVE) are sums over the launch's warps,
+    and every CTA executes its representative's instructions, so that bound is exact; the search
+    counters get SEARCH_MARGIN more in case they grow faster than the work; an unknown counter
+    refuses. A clean result's diagnostic bytes are the effect journal, which the engine summarizes
     instead of exceeding its limit (sync_check_python SyncCheckEffectPayloadPlan); a result with
     findings is bounded like the other counters."""
     coverage = (report.get('native') or {}).get('coverage')
@@ -165,9 +167,14 @@ def _within_limits(report, scale):
         limit = limits.get(_SYNC_LIMITS.get(name, ''))
         if not isinstance(used, (int, float)) or not isinstance(limit, (int, float)):
             return False
-        if used * scale * SEARCH_MARGIN > limit:
+        if used * scale * (1 if name in _ADDITIVE else SEARCH_MARGIN) > limit:
             return False
     return True
+
+
+# Synccheck counters that add up over the warps of one run (the 2026-12-13 j-lc256b gqa_prefill_d256
+# kernel 0bb704: 40,320 events on 32 representatives, 322,560 = 8 x 40,320 on 256 CTAs).
+_ADDITIVE = ('events_in_current_run', 'total_events', 'loop_steps')
 
 
 # Plans of the kernels this process analyzed, by task and the normalized function's structural
