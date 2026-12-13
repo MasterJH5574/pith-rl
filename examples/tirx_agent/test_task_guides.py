@@ -107,10 +107,10 @@ class TaskGuideTests(unittest.TestCase):
         for task in REGISTRY_TASKS:
             docs = task_registry.get_task(task).sandbox['docs']
             guide = f'/opt/tirx-docs/{docs}'
-            self.assertEqual(task_registry.task_mounts(task, [])[guide], BASE / 'docs' / docs)
+            self.assertEqual(task_registry.task_mounts(task, options=[])[guide], BASE / 'docs' / docs)
             for options, directory in ((['guide_layout'], 'guide_layout'), (['guide_factory'], 'guide_factory'),
                                        (['guide_layout', 'guide_factory'], 'guide_factory+guide_layout')):
-                mounts = task_registry.task_mounts(task, options)
+                mounts = task_registry.task_mounts(task, options=options)
                 self.assertEqual(mounts[guide], task_registry.KNOWLEDGE_BASE_DIR / directory / docs)
                 self.assertEqual('/opt/tirx-docs/CHECKER_NOTES.md' in mounts, 'guide_layout' in options)
 
