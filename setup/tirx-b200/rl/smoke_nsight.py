@@ -65,8 +65,19 @@ CASES = [
      ['Not executable']),
     ('python-cd-chain', f"cd /workspace/k && python {T}kcoral_python.py -- -c 'import torch; "
      "print(torch.cuda.get_device_name(0))' 2>&1 | head -n 3", 0, ['B200'], []),
-    ('refusal-shows-command', f"python {T}kcoral_python.py -- -c 'print(1)' | grep 1", None,
-     ['Run it as:\n  python /workspace/.tirx/kcoral_python.py -- -c'], ['[GPU runs used']),
+    # GPU tools inside arbitrary commands (the request channel): the shapes the traces refused.
+    ('channel-pipe-grep', f"python {T}kcoral_python.py -- -c 'print(41 + 1)' | grep -x 42", 0, ['42'],
+     ['Run it as', 'GPU runs used']),
+    ('channel-trace-nsys', f'cd /workspace && python {T}kcoral_nsys.py --send /workspace/k/kernel.py '
+     '--send /workspace/k/bench.py -o /workspace/prof/t.nsys-rep -f -- bench.py | tail -15 && ls /workspace/prof',
+     0, ['gemm_mlp_kernel', 'report saved to /workspace/prof/t.nsys-rep', 't.nsys-rep.txt'], ['Run it as']),
+    ('channel-loop', 'for f in mlp fp8; do python /workspace/.tirx/run_kernel.py /workspace/k/$f.py --fill 1 '
+     '2>&1 | head -n 2; done', 0, ['ran gemm_mlp once on NVIDIA B200', 'ran fp8_blockwise_gemm once on NVIDIA B200'],
+     ['Run it as']),
+    ('channel-script', "printf '%s\\n' 'cd /workspace/k' 'python ../.tirx/kcoral_ncu.py -o /workspace/prof/s.ncu-rep -f "
+     "--section SpeedOfLight -- python /workspace/.tirx/run_kernel.py mlp.py --fill 1 > /workspace/prof/s.out 2>&1' "
+     "> /workspace/s.sh && bash /workspace/s.sh; grep -c 'gemm_mlp_kernel grid' /workspace/prof/s.out", 0, ['1'],
+     ['Run it as']),
 ]
 
 # Replay variants of one capture, run only when named: what each returns, with no expectation.
@@ -118,8 +129,7 @@ async def main():
         for name, command, code, present, absent in CASES + DIAGNOSTICS:
             if (wanted and name not in wanted) or (not wanted and name.startswith('diag-')):
                 continue
-            judged = gpu_run.split_command(command) and gpu_run.intercept(gpu_run.split_command(command)[2],
-                                                                           '/workspace/k') is not None
+            judged = '.tirx/' in command
             load = await asyncio.to_thread(judge_load) if judged else None
             while judged and load and load.get('requests_waiting', 0) > MAX_WAITING:
                 print(f'judge busy {load}; pausing', flush=True)

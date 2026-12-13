@@ -22,11 +22,12 @@ import shlex
 import sys
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+# The seeded tools keep evolution/ beside this file; the repository keeps it one level up.
+sys.path[:0] = [str(HERE)] + ([str(HERE.parent)] if not (HERE / 'evolution').is_dir() else [])
 REQUEST = HERE / 'request'
 INPUT_LIMIT = 32 * 1024**2
-NOTE = ('In this workspace: the server is implicit (no --remote). The tool runs on the GPU as the last '
-        'command of a run_command; only 2>&1 and | head -n N or | tail -n N may follow it. Each run is '
+NOTE = ('In this workspace: the server is implicit (no --remote). The tool works from any command, script '
+        'or pipeline; GPU runs go one at a time. Each run is '
         "stopped after 90 s on the GPU and counts against the episode's GPU runs; ncu, nsys, "
         'compute-sanitizer and iket runs count as two. kcoral_ncu and kcoral_nsys print a short summary '
         'of the report and save its text form beside it, with .txt added; with the application '
@@ -182,9 +183,15 @@ def run_kernel_inputs(application):
     return [Path(path) for path in found if Path(path).is_file()]
 
 
-def prepare(tool, argv):
-    """Parse as the harness does, apply its local checks, pack the inputs; write the request."""
-    from evolution.remote.kcoral_tool import pack_inputs
+def _absolute(path, cwd):
+    return posixpath.normpath(posixpath.join(cwd, str(path)))
+
+
+def request_for(tool, argv, cwd):
+    """(request, --send paths, notes) of a tool's command line run in directory `cwd`: parsed as the
+    harness does, with its checks. The controller rebuilds every request this way from the argv and
+    directory the tool sent, so a request is never more than this command line allows. Argument
+    errors exit (SystemExit) as argparse does."""
     notes = []
     argv = profiler_command_line(tool, argv, notes)
     parsed = module(tool).parse_args(with_remote(argv))
@@ -192,47 +199,88 @@ def prepare(tool, argv):
     if tool == 'kcoral_python':
         args, arguments = parsed
         request['arguments'] = arguments
-    elif tool == 'kcoral_ncu':
-        args, ncu_args, application = parsed
-        output = args.export.absolute()
-        if output.is_dir():
-            sys.exit(f'{tool}: ValueError: -o must name a local file, not a directory: {output}')
-        if os.path.lexists(output) and not args.force_overwrite:
-            sys.exit(f'{tool}: ValueError: output already exists (use -f to replace): {output}')
-        request.update(ncu_args=kernel_name_prefix(ncu_args, notes), application=application,
-                       export=str(output), force_overwrite=args.force_overwrite)
-    elif tool == 'kcoral_nsys':
-        args, nsys_args, application = parsed
-        output = args.output.absolute()
-        if output.is_dir():
-            sys.exit(f'{tool}: ValueError: -o must name a local file, not a directory: {output}')
-        if os.path.lexists(output) and not args.force_overwrite:
-            sys.exit(f'{tool}: ValueError: output already exists (use -f to replace): {output}')
-        request.update(nsys_args=nsys_args, application=application, export=str(output),
-                       force_overwrite=args.force_overwrite)
+    elif tool in PROFILERS:
+        args, profiler_args, application = parsed
+        output = _absolute(args.export if tool == 'kcoral_ncu' else args.output, cwd)
+        if tool == 'kcoral_ncu':
+            request.update(ncu_args=kernel_name_prefix(profiler_args, notes))
+        else:
+            request.update(nsys_args=profiler_args)
+        request.update(application=application, export=output, force_overwrite=args.force_overwrite)
     elif tool == 'kcoral_compute_sanitizer':
         args, forwarded = parsed
         request.update(arguments=forwarded, fetch=args.fetch, force_overwrite=args.force_overwrite,
-                       output_dir=str(args.output_dir.absolute()) if args.output_dir else None)
+                       output_dir=_absolute(args.output_dir, cwd) if args.output_dir else None)
     else:  # kcoral_iket
         args, forwarded = parsed
-        request.update(arguments=forwarded, output_dir=str(args.output_dir.absolute()),
+        request.update(arguments=forwarded, output_dir=_absolute(args.output_dir, cwd),
                        force_overwrite=args.force_overwrite)
     request.update(env=args.env, timeout=args.timeout, notes=notes)
+    return request, list(args.send), notes
+
+
+def resolved_environment(argv):
+    """argv with each wrapper `-e NAME` (copy the local value) written as NAME=VALUE, from this
+    sandbox's environment: the controller never reads its own environment for a request."""
+    out, boundary = [], argv.index('--') if '--' in argv else len(argv)
+    expect = False
+    for index, token in enumerate(argv):
+        if index >= boundary:
+            out.append(token)
+        elif expect:
+            expect = False
+            out.append(token if '=' in token or token not in os.environ else f'{token}={os.environ[token]}')
+        elif token in ('-e', '--env'):
+            expect = True
+            out.append(token)
+        elif token.startswith('--env=') and '=' not in token[len('--env='):]:
+            name = token[len('--env='):]
+            out.append(f'--env={name}={os.environ[name]}' if name in os.environ else token)
+        elif token.startswith('-e') and not token.startswith('--') and len(token) > 2 and '=' not in token:
+            name = token[2:]
+            out.append(f'-e{name}={os.environ[name]}' if name in os.environ else token)
+        else:
+            out.append(token)
+    return out
+
+
+def pack(tool, request, send):
+    """The inputs archive: the --send paths and, for a profiled run_kernel.py, its FILE and --inputs."""
+    from evolution.remote.kcoral_tool import pack_inputs
+    send = [Path(path) for path in send]
     if tool in PROFILERS:  # run_kernel.py's FILE and --inputs travel with it, as for a run
-        sent = {path.resolve() for path in args.send if path.exists()}
-        names = {path.name for path in args.send}
+        sent = {path.resolve() for path in send if path.exists()}
+        names = {path.name for path in send}
         for path in run_kernel_inputs(request['application']):
             if path.resolve() not in sent and path.name not in names:
-                args.send.append(path)
+                send.append(path)
                 names.add(path.name)
     try:
-        archive = pack_inputs(args.send)
+        archive = pack_inputs(send)
     except ValueError as error:
         sys.exit(f'{tool}: ValueError: {error}')
     if len(archive) > INPUT_LIMIT:
         sys.exit(f'{tool}: the --send inputs take {len(archive) / 1024**2:.1f} MiB; the limit is '
                  f'{INPUT_LIMIT // 1024**2} MiB')
+    return archive
+
+
+def check_output(tool, request):
+    """The local checks of the report path (as the harness CLI makes them)."""
+    if tool in PROFILERS:
+        output = Path(request['export'])
+        if output.is_dir():
+            sys.exit(f'{tool}: ValueError: -o must name a local file, not a directory: {output}')
+        if os.path.lexists(output) and not request['force_overwrite']:
+            sys.exit(f'{tool}: ValueError: output already exists (use -f to replace): {output}')
+
+
+def prepare(tool, argv):
+    """Parse as the harness does, apply its local checks, pack the inputs; write the request (the
+    controller's whole-command path)."""
+    request, send, _ = request_for(tool, argv, os.getcwd())
+    check_output(tool, request)
+    archive = pack(tool, request, send)
     REQUEST.mkdir(exist_ok=True)
     (REQUEST / 'inputs.tar').write_bytes(archive)
     (REQUEST / 'request.json').write_text(json.dumps(request))
@@ -249,11 +297,19 @@ def main(tool):
         if '-h' in argv or '--help' in argv:
             print(help_text(tool))
             return 0
-        module(tool).parse_args(with_remote(profiler_command_line(tool, argv, [])))  # the harness's own errors
+        argv = resolved_environment(argv)
+        request, send, _ = request_for(tool, argv, os.getcwd())  # the harness's own argument errors
+        check_output(tool, request)
+        archive = pack(tool, request, send)
     except SystemExit as error:
         if error.code == 2:  # an argument error: show a command that works
             print(f'Example:\n  python /workspace/.tirx/{tool}.py {EXAMPLES[tool]}', file=sys.stderr)
         raise
+    import gpu_channel
+    try:
+        return gpu_channel.run({'tool': tool, 'argv': argv, 'cwd': os.getcwd()}, archive)
+    except gpu_channel.Unavailable:
+        pass
     where = os.getcwd()
     command = ('' if where == '/workspace' else f'cd {shlex.quote(where)} && ') + \
         f'python /workspace/.tirx/{tool}.py {shlex.join(argv)}'

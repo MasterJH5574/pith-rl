@@ -104,6 +104,34 @@ model: run_command "python /workspace/.tirx/kcoral_python.py --send k.py --send 
 The sandbox has no network, so a sandbox command cannot reach the judge itself. The controller
 therefore takes over these command shapes. To the model they are ordinary commands.
 
+### The request channel (GPU tools inside any command)
+
+With an Enroot worker that serves it (`enroot_worker.GpuChannel`, `EnrootEnvironment.gpu_channel`),
+the whole-command rule is gone: a GPU tool works from any command, script, pipeline, loop or
+background job.
+
+```
+tool in the sandbox (gpu_channel.call): /workspace/.tirx/requests/<id>/{request.json, inputs.tar}
+  request = {tool, argv, cwd} (-e NAME resolved to NAME=VALUE in the sandbox); inputs = the --send
+  tar (kcoral_*) or FILE + the .py beside it + --inputs (run_kernel), at most 32 MiB
+worker (inside `execute`, every 0.1 s): one request at a time; opened with O_NOFOLLOW (a link is
+  never followed or answered), size-checked, marked `accepted`, sent as an event line on stdout;
+  the command's wall-clock limit pauses while it is out (GPU_PAUSE_CAP = 3600 s in all per command)
+controller (EnrootEnvironment.request -> GpuRunner.serve): the request is untrusted model input;
+  only tool/argv/cwd/inputs are read and the request is rebuilt from argv by the tool's own parser
+  (tool_shim.request_for), with the whole-command path's checks (paths under /workspace, the
+  harness option checks, -e only as NAME=VALUE, tar members regular and relative); one GpuRunner
+  per episode under a lock: quota, records in gpu-runs/, one judge request at a time
+reply (stdin line -> response.json): output, exit code and the files to save (report, text form,
+  arrays), which the tool writes as the sandbox user, prints and exits with
+```
+
+The tool waits at most 15 s to be accepted (else it prints the whole-command message: an older
+worker) and at most 3600 s for the answer. Without the channel (an older worker), the controller
+still takes over a tool that ends a command (after `&&`, `;` or a newline, with only `2>&1` and
+`| head`/`| tail` after it). The channel changes the pinned executor files `enroot_worker.py` and
+`enroot_environment.py`, so the executor is re-validated and re-promoted with the next image.
+
 The image (727db1697930) ships neither `evolution/remote` nor the shims, so both are seeded with
 `run_kernel.py`, and no image change is needed. The image already has `ncu`,
 `compute-sanitizer`, `run-iket` and the kcoral client, and `/opt/tirx-docs` already holds the
