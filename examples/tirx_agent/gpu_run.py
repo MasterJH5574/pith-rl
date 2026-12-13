@@ -393,6 +393,7 @@ class GpuRunner:
         try:
             envelope, service = await asyncio.to_thread(self.request, relative, args, stem)
         except episode_clock.WaitCapExceeded:
+            self.used -= cost  # the cap ended the wait: nothing ran, so the run is not counted
             raise
         except Exception as error:  # no result: a busy, restarting or unreachable service
             self.used -= cost
@@ -463,6 +464,7 @@ class GpuRunner:
         try:
             outcome, service = await asyncio.to_thread(self.tool_request, request, archive)
         except episode_clock.WaitCapExceeded:
+            self.used -= cost  # the cap ended the wait: nothing ran, so the run is not counted
             raise
         except Exception as error:  # no result: a busy, restarting or unreachable service
             self.used -= cost
