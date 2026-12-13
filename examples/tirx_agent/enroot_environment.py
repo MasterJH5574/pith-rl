@@ -8,6 +8,7 @@ import shutil
 import tempfile
 import time
 
+from . import episode_clock
 from .environment import SandboxInfrastructureError
 
 # CUDA libraries on a sandbox's private read-only loader path (LD_LIBRARY_PATH); the worker links
@@ -141,6 +142,8 @@ class EnrootEnvironment:
             self.timing['ready'] = time.time()
             if 'started' in ready:
                 self.timing['worker_started'] = ready['started']
+                # srun --exact pending for free CPUs of the shared allocation: not the model's time.
+                episode_clock.exclude('sandbox_queue', ready['started'] - self.timing['sandbox_enter_start'])
             return self
         except BaseException:
             await self.__aexit__(None, None, None)

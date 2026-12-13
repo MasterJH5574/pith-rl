@@ -36,6 +36,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
+from . import episode_clock
 from .kcoral_evaluator import (KCORAL_HEADERS, EvaluationInfrastructureError, JUDGE_BUSY, check_judge,
                                execute_or_busy, judge_wait_seconds, kcoral_slot)
 from . import run_tool
@@ -189,6 +190,8 @@ class GpuRunner:
                   'started': time.time()}
         try:
             envelope, service = await asyncio.to_thread(self.request, relative, args, stem)
+        except episode_clock.WaitCapExceeded:
+            raise
         except Exception as error:  # no result: a busy, restarting or unreachable service
             self.used -= cost
             record['infrastructure_error'] = str(error)
@@ -249,6 +252,8 @@ class GpuRunner:
                   'started': time.time()}
         try:
             outcome, service = await asyncio.to_thread(self.tool_request, request, archive)
+        except episode_clock.WaitCapExceeded:
+            raise
         except Exception as error:  # no result: a busy, restarting or unreachable service
             self.used -= cost
             record['infrastructure_error'] = str(error)
@@ -397,7 +402,11 @@ class GpuRunner:
             except EvaluationInfrastructureError as error:
                 if str(error) != JUDGE_BUSY or time.monotonic() > deadline:
                     raise
+                # Refused as busy: nothing ran. The attempt and the pause are the judge's time.
+                episode_clock.exclude('judge_busy', time.time() - timing.get('slot_acquired', time.time()) + 5)
+                episode_clock.check_cap()
                 time.sleep(5)
+        episode_clock.exclude('judge_queue', episode_clock.service_waits(result))
         service = asdict(result)
         results = service.pop('results', None) or {}
         service.update(health_instance=health.get('instance_id'), client_timing=timing)

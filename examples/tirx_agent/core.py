@@ -904,9 +904,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     sees (limit_lines). Candidates and command logs keep the full records.
     submit ends the episode without evaluating: with evaluate_final_candidate, the finalizer
     evaluates bytes saved since the last evaluation once, then grades the best candidate.
-    deadline (a time.monotonic() value) ends the episode as the turn limit does, termination
+    deadline (a time.monotonic() value, or an episode_clock.EpisodeClock counting the model's time
+    without shared-infrastructure waits) ends the episode as the turn limit does, termination
     'wall_clock': checked before each turn, so the turn in flight (bounded by the sandbox command
-    timeout and the evaluator) completes, and the final evaluation grades the best candidate.
+    timeout and the evaluator) completes, and the final evaluation grades the best candidate. An
+    EpisodeClock past its real-time cap raises episode_clock.WaitCapExceeded at that check instead.
     edit_tool accepts and runs edit_file calls (edit_tool.py) with the default parser; the caller
     also lists edit_tool.EDIT_TOOL in tools and adds its instructions.
     drop_cut_turns (requires compaction) removes a turn cut at max_turn_tokens from the live
@@ -1058,7 +1060,12 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     generated_before = sum(sample.loss_mask) + (compaction.prior_generated if compaction else 0)
 
     def expired():
-        return deadline is not None and time.monotonic() >= deadline
+        if deadline is None:
+            return False
+        if hasattr(deadline, 'expired'):  # an episode_clock.EpisodeClock: model time, with a real-time cap
+            deadline.check_cap()
+            return deadline.expired()
+        return time.monotonic() >= deadline
 
     def generated_count():
         return sum(sample.loss_mask) + (compaction.prior_generated if compaction else 0)

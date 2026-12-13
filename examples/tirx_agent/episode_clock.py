@@ -1,0 +1,109 @@
+"""The episode's clock: wall time less the waits for our shared infrastructure.
+
+An episode's time budget (RL config episode_seconds) is the model's time. Time an episode spends
+waiting for infrastructure that every episode of the run shares is not the model's, so with the
+config's "episode_clock": "model" it does not count:
+
+- judge_slot     waiting for one of our client's kcoral slots (kcoral_evaluator.kcoral_slot;
+                 rollout_timeline's judge_lock);
+- judge_queue    kcoral's own queue and its exclusive GPU lease wait inside a completed request
+                 (the service result's queue_ms and lease_wait_ms);
+- judge_busy     a judge request refused as busy or dropped before any answer (nothing ran), and the
+                 pause before it is resubmitted;
+- sandbox_queue  a sandbox step waiting for free CPUs of the allocation (srun --exact pending): the
+                 CPU gate's, a judge build's and the tool sandbox's start.
+
+The model's own work stays counted: generation, its commands, the CPU gate's and the judge's run time
+on its kernels, and its GPU runs. A hard cap on real time (default twice episode_seconds) still ends
+an episode whose waits never end: WaitCapExceeded, which generate.py turns into an exclusion from
+training (an infrastructure outcome, never a -1).
+
+The clock of the running episode is a context variable (CLOCK), so the evaluator, the GPU runner and
+the sandbox launcher, including their worker threads (asyncio.to_thread copies the context), record
+their waits on it without being passed it.
+"""
+import collections
+import contextvars
+import threading
+import time
+
+WAIT_KINDS = ('judge_slot', 'judge_queue', 'judge_busy', 'sandbox_queue')
+# Real time an episode may take, as a multiple of episode_seconds, however long it waited.
+DEFAULT_CAP_FACTOR = 2.0
+
+
+class WaitCapExceeded(Exception):
+    """The episode reached its hard cap on real time while waiting for shared infrastructure."""
+
+
+class EpisodeClock:
+    """Model time = real time since start, less the recorded infrastructure waits."""
+
+    def __init__(self, seconds, cap_seconds=None, now=time.monotonic):
+        if seconds <= 0 or (cap_seconds is not None and cap_seconds < seconds):
+            raise ValueError('An episode clock needs a positive budget and a cap of at least that budget')
+        self.seconds, self.cap_seconds, self._now = seconds, cap_seconds, now
+        self.started = now()
+        self.waits = collections.Counter()
+        self.counts = collections.Counter()
+        self._lock = threading.Lock()
+
+    def exclude(self, kind, seconds):
+        if kind not in WAIT_KINDS:
+            raise ValueError(f'Unknown wait kind {kind!r}')
+        if seconds and seconds > 0:
+            with self._lock:
+                self.waits[kind] += seconds
+                self.counts[kind] += 1
+
+    def real_seconds(self):
+        return self._now() - self.started
+
+    def excluded_seconds(self):
+        with self._lock:
+            return sum(self.waits.values())
+
+    def model_seconds(self):
+        # Waits overlap the real time they were measured in, so model time never runs backwards.
+        return max(0.0, self.real_seconds() - self.excluded_seconds())
+
+    def expired(self):
+        """Whether the model's time budget is used up."""
+        return self.model_seconds() >= self.seconds
+
+    def capped(self):
+        return self.cap_seconds is not None and self.real_seconds() >= self.cap_seconds
+
+    def check_cap(self):
+        if self.capped():
+            raise WaitCapExceeded(f'The episode reached its cap of {self.cap_seconds:.0f} s of real time '
+                                  f'({self.excluded_seconds():.0f} s of it waiting for shared infrastructure)')
+
+    def record(self):
+        return {'budget_seconds': self.seconds, 'cap_seconds': self.cap_seconds,
+                'real_seconds': round(self.real_seconds(), 1), 'model_seconds': round(self.model_seconds(), 1),
+                'excluded_seconds': {k: round(v, 1) for k, v in sorted(self.waits.items())},
+                'excluded_counts': dict(sorted(self.counts.items()))}
+
+
+CLOCK = contextvars.ContextVar('tirx_episode_clock', default=None)
+
+
+def exclude(kind, seconds):
+    """Record a wait on the running episode's clock (none: nothing to do)."""
+    clock = CLOCK.get()
+    if clock is not None:
+        clock.exclude(kind, seconds)
+
+
+def check_cap():
+    """Raise WaitCapExceeded when the running episode is past its real-time cap."""
+    clock = CLOCK.get()
+    if clock is not None:
+        clock.check_cap()
+
+
+def service_waits(result):
+    """Seconds kcoral itself queued a completed request: its queue and its GPU lease wait."""
+    get = result.get if isinstance(result, dict) else lambda name, default=None: getattr(result, name, default)
+    return ((get('queue_ms', None) or 0) + (get('lease_wait_ms', None) or 0)) / 1e3

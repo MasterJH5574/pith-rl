@@ -27,6 +27,7 @@ from pathlib import Path
 from kcoral.client import Client, Program
 from kcoral.errors import KCoralError, TransportError
 
+from . import episode_clock
 from .environment import sandbox_runtime
 from .judge_build import build_judge_artifacts, describe
 from .performance_reward import COMPILER, DEVICE
@@ -370,6 +371,7 @@ def kcoral_slot(poll_seconds=0.5, timing=None):
                 taken = _try_slot(directory)
                 if taken:
                     break
+            episode_clock.check_cap()  # a judge that never frees a slot cannot hold the episode forever
             time.sleep(poll_seconds)
     finally:
         if ticket is not None:
@@ -381,6 +383,8 @@ def kcoral_slot(poll_seconds=0.5, timing=None):
     index, handle = taken
     timing['slot_acquired'] = time.time()
     timing['slot_index'] = index
+    # The slots are shared by every episode of the run: waiting for one is not the model's time.
+    episode_clock.exclude('judge_slot', timing['slot_acquired'] - timing['slot_wait_start'])
     try:
         yield index
     finally:
@@ -638,6 +642,7 @@ class KcoralEvaluator:
                 error.submitted_at = submitted  # JudgeWindow
                 raise
             timing['execute_returned'] = time.time()
+        episode_clock.exclude('judge_queue', episode_clock.service_waits(result))
         stem.with_suffix('.service.json').write_text(json.dumps({'health':health,'result':asdict(result),'client_timing':timing},indent=2))
         if result.status!='COMPLETED':
             if judge_teardown_failed(result.error):

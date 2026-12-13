@@ -25,7 +25,8 @@ from .core import (CUT_TURN_CLOSES, OBSERVATION_ELISIONS, THINK_CLOSES, budget_i
                    episode_messages, evaluate_messages, next_step_setting, run_episode, tool_result,
                    turn_cap_instructions)
 from .credit import resolve as resolve_credit
-from . import inference_records, kernel_stub
+from . import episode_clock, inference_records, kernel_stub
+from .episode_clock import EpisodeClock, WaitCapExceeded
 from . import gpu_run, run_tool
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
                           open_sandbox, sandbox_runtime)
@@ -258,7 +259,21 @@ async def generate(args, sample, sampling_params, evaluation=False):
     config = json.loads(Path(os.environ['TIRX_RL_CONFIG']).read_text())
     # Past episode_seconds of wall time from here, the episode ends before its next turn as the turn
     # limit ends it ('wall_clock'): the final evaluation grades it; it is never excluded.
-    deadline = started + config['episode_seconds']
+    # "episode_clock": "model" counts the episode's time without its waits for shared infrastructure
+    # (episode_clock.py: judge slots, kcoral's queue, busy judges, sandbox CPUs), with a hard cap of
+    # episode_wait_cap (default 2) times episode_seconds of real time, past which the episode is
+    # excluded from training; absent or "wall" counts all wall time.
+    clock_mode = config.get('episode_clock', 'wall')
+    if clock_mode not in ('wall', 'model'):
+        raise ValueError('episode_clock must be "wall" or "model"')
+    if clock_mode == 'model':
+        clock = EpisodeClock(config['episode_seconds'], config['episode_seconds']
+                             * config.get('episode_wait_cap', episode_clock.DEFAULT_CAP_FACTOR))
+        deadline = clock
+        clock_token = episode_clock.CLOCK.set(clock)
+    else:
+        clock = clock_token = None
+        deadline = started + config['episode_seconds']
     config['judge_url'] = os.environ.get('TIRX_KCORAL_URL', config['judge_url'])
     runtime = json.loads(Path(os.environ.get('TIRX_TASK_RUNTIME', BASE / 'runtime.json')).read_text())
     if runtime['runtime_id'] != config['runtime_id']:
@@ -403,6 +418,10 @@ async def generate(args, sample, sampling_params, evaluation=False):
                       f'of {SANDBOX_RETRIES} in a fresh sandbox', flush=True)
             except EvaluationInfrastructureError as error:
                 window.spend(error)
+                if getattr(error, 'submitted_at', None) is not None and judge_retry(error, window.open()):
+                    # Refused as busy or dropped unanswered: nothing ran; the attempt and the pause
+                    # before the resubmission are the judge's time, not the model's.
+                    episode_clock.exclude('judge_busy', time.monotonic() - error.submitted_at + 5)
                 if not judge_retry(error, window.open()):
                     if retries:
                         print(f'{directory.name}: evaluation failed after {retries} kcoral busy retries, '
@@ -628,6 +647,15 @@ async def generate(args, sample, sampling_params, evaluation=False):
                         max_generated_tokens=generated_left,
                         continuation_observation=initial, **phase_options)
         return export_episode(sample, allow_crossing=crossing, credit_mode=credit[0], credit_options=credit[1])
+    except WaitCapExceeded as error:
+        # Our infrastructure held the episode past its real-time cap: excluded, never graded -1.
+        sample.metadata['tirx_termination'] = 'infrastructure_wait_cap'
+        cause = {'candidate_id': None, 'sha256': None, 'failure_kind': 'infrastructure_wait_cap',
+                 'stage': 'episode', 'exit_code': None, 'error': str(error)}
+        placeholder = exclude_ungraded(sample, error, directory, evaluation, causes=[cause])
+        if placeholder is None:
+            raise
+        return [placeholder]
     except UngradedEpisode as error:
         placeholder = exclude_ungraded(sample, error, directory, evaluation)
         if placeholder is None:
@@ -648,4 +676,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
         # A run stop or cancel ends an in-flight episode here with its exception still propagating.
         ending = sys.exc_info()[1]
         mark_interrupted(sample, None if ending is handled_outside else ending)
+        if clock is not None:
+            sample.metadata['tirx_episode_clock'] = clock.record()
+            episode_clock.CLOCK.reset(clock_token)
         save(directory / 'episode.json', sample.to_dict())
