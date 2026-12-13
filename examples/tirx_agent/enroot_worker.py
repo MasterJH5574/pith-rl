@@ -164,17 +164,28 @@ def _read_spec_file(root, source):
         return handle.read()
 
 
+LEGACY_GUIDES = {'gemm': '/opt/tirx-docs/GEMM.md', 'attention': '/opt/tirx-docs/ATTENTION.md'}
+
+
 def task_specification(task, pins, root=SPEC_ROOT):
     """(files {sandbox path: verified bytes}, the guide's sandbox path or None) for a task's sandboxes.
 
-    GEMM uses the image's guide and attention the image's ATTENTION.md. A registry task needs pins
-    for its task file and guide; every pinned file must match its sha256, or this raises and the
-    sandbox never starts.
+    GEMM and attention keep their task files in the image and mount only their pinned guide
+    (LEGACY_GUIDES; an executor that pins none uses the guide of an image that still carries it). A
+    registry task needs pins for its task file and guide; every pinned file must match its sha256, or
+    this raises and the sandbox never starts.
     """
-    if task == 'gemm':
-        return {}, None
-    if task == 'attention':
-        return {}, '/opt/tirx-docs/ATTENTION.md'
+    if task in LEGACY_GUIDES:
+        guide = LEGACY_GUIDES[task]
+        if not pins:
+            return {}, (None if task == 'gemm' else guide)
+        if not isinstance(pins, dict) or set(pins) != {guide} or not isinstance(pins[guide], dict):
+            raise RuntimeError(f'Task {task} may pin only its guide {guide}: {sorted(pins) if isinstance(pins, dict) else pins!r}')
+        data = _read_spec_file(root, pins[guide].get('source'))
+        if hashlib.sha256(data).hexdigest() != pins[guide].get('sha256'):
+            raise RuntimeError(f"Task file {pins[guide].get('source')} does not match the executor's pin for {guide}; "
+                               're-validate and re-promote the executor')
+        return {guide: data}, guide
     if not task.replace('_', '').isalnum() or not task[:1].isalpha() or task != task.lower():
         raise RuntimeError(f'Invalid task name: {task!r}')
     if not isinstance(pins, dict) or not pins:

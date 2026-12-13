@@ -14,7 +14,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from examples.tirx_agent.task_registry import knowledge_base, knowledge_base_mounts, task_file_pins  # noqa: E402
+from examples.tirx_agent.task_registry import LEGACY_TASKS, knowledge_base, knowledge_base_mounts, task_file_pins  # noqa: E402
 
 
 def repin(executor, options):
@@ -26,8 +26,8 @@ def repin(executor, options):
         raise RuntimeError(f'This checkout no longer gives the executor\'s pins for its options {list(own)}')
     pins = task_file_pins(tasks, options)
     for task in tasks:
-        if not executor['task_files'][task]:
-            continue  # GEMM and attention: image files only
+        if task in LEGACY_TASKS or not executor['task_files'][task]:
+            continue  # GEMM and attention: their guide only, which no option replaces
         documents = set(knowledge_base_mounts(task, own)) | set(knowledge_base_mounts(task, options))
         before = {path: pin for path, pin in executor['task_files'][task].items() if path not in documents}
         after = {path: pin for path, pin in pins[task].items() if path not in documents}

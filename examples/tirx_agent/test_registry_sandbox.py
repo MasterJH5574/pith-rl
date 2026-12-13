@@ -265,6 +265,15 @@ class TaskMountTests(unittest.TestCase):
         worker = self.worker()
         self.assertEqual(worker.task_specification('gemm', {}), ({}, None))
         self.assertEqual(worker.task_specification('attention', {}), ({}, '/opt/tirx-docs/ATTENTION.md'))
+        for task, guide in (('gemm', '/opt/tirx-docs/GEMM.md'), ('attention', '/opt/tirx-docs/ATTENTION.md')):
+            pins = task_registry.task_file_pins([task])[task]
+            self.assertEqual(set(pins), {guide})
+            self.assertEqual(worker.task_specification(task, pins, root=BASE),
+                             ({guide: (BASE / pins[guide]['source']).read_bytes()}, guide))
+            bad = {guide: {**pins[guide], 'sha256': '0' * 64}}
+            for wrong in (bad, {**pins, '/opt/tirx-docs/X.md': pins[guide]}):
+                with self.subTest(task=task, pins=wrong), self.assertRaises(RuntimeError):
+                    worker.task_specification(task, wrong, root=BASE)
         for task in REGISTRY_TASKS:
             pins = task_registry.task_file_pins([task])[task]
             files, guide = worker.task_specification(task, pins, root=BASE)

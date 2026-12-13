@@ -141,8 +141,8 @@ cp -a /opt/venv/lib/python3.12/site-packages/tirx_kernels/. /opt/tirx-docs/tirx-
 for file in factory_contract.py exploration_contract.py checker_compat.py harness_check.py cpu_gate.py attention_reference.py zoo_reference.py; do
   cp "/input/$file" "/opt/$file"
 done
-cp /input/docs/GEMM.md /opt/tirx-docs/GEMM.md
-cp /input/docs/ATTENTION.md /opt/tirx-docs/ATTENTION.md
+# GEMM.md and ATTENTION.md are not baked in: every task's guide, these two included, is mounted from
+# the checkout into that task's sandboxes only (task_registry.task_mounts).
 # The API index every guide cites, generated from this image's own libraries (build_api_index.py).
 python /input/rl/build_api_index.py > /opt/tirx-docs/TIRX_API_INDEX.md.partial
 mv /opt/tirx-docs/TIRX_API_INDEX.md.partial /opt/tirx-docs/TIRX_API_INDEX.md

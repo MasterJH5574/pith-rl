@@ -465,17 +465,20 @@ def knowledge_base_mounts(name, options):
 # It first checks every file against the executor's pin (executor.json task_files, which
 # promote_enroot_runtime.py writes from the validated checkout) and refuses to start on a mismatch.
 # Changing a task therefore means re-validating and re-promoting the executor, not a new image.
-# GEMM and attention keep their files in the image.
+# GEMM and attention keep their task files in the image; their guides are mounted the same way (the
+# image no longer carries GEMM.md or ATTENTION.md, which every other task's sandbox used to show).
 API_INDEX = 'TIRX_API_INDEX.md'
 
 
 def task_mounts(name, size=None, options=None):
     """{sandbox path: checkout file} of a task shape's specification: its task file, its trusted files
     (the oracle modules and their helpers) and its guide (the shape's, at the task's guide path), with
-    the knowledge-base `options` (default: TIRX_KNOWLEDGE_BASE) applied. Empty for GEMM and attention."""
+    the knowledge-base `options` (default: TIRX_KNOWLEDGE_BASE) applied. GEMM and attention keep their
+    task files in the image and mount only their guide."""
     options = knowledge_base(options)
     if name in LEGACY_TASKS:
-        return {}
+        docs = get_task(name).sandbox['docs']
+        return {f'/opt/tirx-docs/{docs}': BASE / 'docs' / docs}
     task = get_task(name)
     shape = task.shape(size)
     mounts = {f'/opt/tirx-tasks/{name}.json': REGISTRY / f'{name}.json'}
