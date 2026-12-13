@@ -66,7 +66,7 @@ def exclusion_causes(sample):
     """The candidates that left a training episode ungraded; None when it is not ungraded or an
     inference abort ended it (no candidate to blame), and the episode stops the run.
 
-    An episode is ungraded when it verified no kernel and a candidate reached no verdict
+    An episode is ungraded when it verified no kernel and none of its candidates reached a verdict
     (no_incumbent_score's 'ungraded'), or when the final recheck of its verified winner reached
     none. Whatever the cause (the CPU checker, the GPU worker, the GPU or the judge's time limit),
     the episode is excluded from training, not graded."""

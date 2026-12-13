@@ -62,6 +62,13 @@ def timeout_detail(error):
     return found.group(1) if found else None
 
 
+def timeout_phase(detail):
+    """The last measure phase named in a timeout_detail ('candidate_run case 1'), or None when it names
+    none or there is no detail."""
+    found = re.match(r'measure: last phase (.+?); sandbox cpu ', str(detail or ''))
+    return found.group(1) if found and found.group(1) != 'none' else None
+
+
 class EvaluationInfrastructureError(RuntimeError):
     pass
 
@@ -158,6 +165,58 @@ def runtime_crash_message(signal, phase):
         where += f' test {detail}'
     return (f'The kernel crashed the evaluation process with {signal or "a signal"} {where}, before it '
             'returned. No result was produced.')
+
+
+# The measure phases (task_worker.phase lines) in which the candidate's own kernel runs or is timed.
+# A limit the measure reaches in one of them is the kernel's: a kernel that never finishes keeps the
+# host thread waiting on the GPU (spinning: the CPU-time limit; blocked: the wall limit), and one
+# that finishes in time leaves the phase within milliseconds of GPU work. A limit reached in any other
+# phase (loading, test cases and reference, copies, checks, Torch timing) or in no known phase (a
+# worker without phase lines, an older executor) is ours: not graded, as before.
+KERNEL_PHASES = ('candidate_run', 'candidate_timing')
+# How many attempts of the same bytes must reach a limit in a kernel phase before it is the kernel's
+# failure (kernel_timeout, graded -1). One attempt is not enough: the measure's 90 s CPU limit is
+# shared with our own work in the same process (imports, the staged test cases), and the shared judge
+# host can use up a whole budget on its own: one attempt of a candidate whose other five attempts were
+# each killed in candidate_run spent its 90 s as system time (direct reclaim) in trusted_setup (v12i
+# 5399099.1417 episode 9). A second attempt costs at most one more measure budget of the lease (90 s
+# of CPU, or the 240 s wall backstop) and keeps one host episode from grading a kernel -1; a third, as
+# worker kills had, adds nothing once two attempts agree.
+KERNEL_TIMEOUT_ATTEMPTS = 2
+
+
+def hang_phase(report):
+    """The measure phase in which this report's CPU-time or wall limit was reached, when it is one of
+    the kernel's (KERNEL_PHASES) and the sandbox's CPU time was mostly its own (user) time; else None.
+
+    A host thread waiting on a kernel that never finishes burns user time: every candidate_run kill in
+    the v12 arms had 87-89 s user and 1-3 s system. Mostly system time is the host's direct reclaim
+    (host_pressure_suspected), which can end the budget in any phase: one v12j kill (5408167.1417
+    episode 16) landed in candidate_timing with 21 s user and 70 s system, between two kills in our
+    own phases, and the same bytes then passed four times."""
+    kind = report.get('failure_kind')
+    if kind == 'gpu_worker_cpu_limit' and report.get('worker_step') == 'measure':
+        phase, cpu = report.get('phase'), report.get('worker_cpu_seconds') or {}
+    elif kind == 'gpu_timeout':
+        detail = str(report.get('timeout_detail') or '')
+        found = re.search(r'sandbox cpu user ([\d.]+) s system ([\d.]+) s', detail)
+        phase = timeout_phase(detail)
+        cpu = {'user': float(found.group(1)), 'system': float(found.group(2))} if found else {}
+    else:
+        return None
+    if cpu.get('system', 0) > cpu.get('user', 0):
+        return None
+    return phase if str(phase or '').partition(' ')[0] in KERNEL_PHASES else None
+
+
+def kernel_timeout_message(phase):
+    """The error of a kernel_timeout report: where the kernel was when the limit was reached."""
+    name, _, detail = str(phase or '').partition(' ')
+    where = CRASH_WHERE.get(name, 'while running')
+    if name == 'candidate_run' and detail:
+        where += f' test {detail}'
+    return (f'The kernel did not finish within the time limit {where}, in {KERNEL_TIMEOUT_ATTEMPTS} separate '
+            'runs. No result was produced.')
 
 
 def same_error(first, second):
@@ -555,7 +614,7 @@ class KcoralEvaluator:
         proof = self.proven.get(digest)
         budget = proven_budget(proof['slowest_seconds'], large_compile) if proof else None
         retryable = PROVEN_RETRIED if proof else WORKER_RETRIED
-        retried, attempt = {}, 0
+        retried, attempt, hangs = {}, 0, []
         while True:
             attempt_stem = stem if attempt == 0 else stem.with_name(f'{stem.name}-retry{attempt}')
             # A repeat of an attempt without a verdict (or a recheck slot's repeat) is a retry: it
@@ -563,7 +622,20 @@ class KcoralEvaluator:
             report = await self._evaluate_once(source, attempt_stem, large_compile, budget,
                                                retry=attempt > 0 or RECHECK_RETRY.get())
             kind = report.get('failure_kind')
-            if kind not in retryable or report.get('numerically_correct') is not None:
+            # A limit reached while the kernel ran or was timed (hang_phase) is repeated to confirm it
+            # (KERNEL_TIMEOUT_ATTEMPTS). Not for proven bytes: they finished on the GPU before, so a
+            # limit is the host's, and they are repeated as above.
+            hang = hang_phase(report) if proof is None else None
+            if hang is not None:
+                hangs.append({'attempt': attempt_stem.name, 'failure_kind': kind, 'phase': hang,
+                              'exit_code': report.get('exit_code'),
+                              'worker_cpu_seconds': report.get('worker_cpu_seconds'),
+                              'timeout_detail': report.get('timeout_detail'),
+                              'service_request_id': report.get('service_request_id')})
+                if len(hangs) == KERNEL_TIMEOUT_ATTEMPTS:
+                    report = self._kernel_timeout(report, hangs)
+                    break
+            if (kind not in retryable and hang is None) or report.get('numerically_correct') is not None:
                 break
             if proof is None:
                 if attempt == WORKER_KILL_RETRIES:
@@ -574,7 +646,7 @@ class KcoralEvaluator:
                 break
             else:
                 self.proven_retry_seconds += budget
-            retried.setdefault(retryable[kind], []).append(
+            retried.setdefault('kernel_timeout_retries' if hang is not None else retryable[kind], []).append(
                 {'attempt': attempt_stem.name, 'exit_code': report.get('exit_code'), 'failure_kind': kind,
                  'worker_step': report.get('worker_step'),
                  'worker_cpu_seconds': report.get('worker_cpu_seconds'),
@@ -583,9 +655,11 @@ class KcoralEvaluator:
                  'service_request_id': report.get('service_request_id')})
             attempt += 1
         report.update(retried)
+        if hangs and report.get('failure_kind') != 'kernel_timeout':
+            report['kernel_phase_limits'] = hangs  # unconfirmed: the report keeps its own outcome
         if proof:
             report['proven_budget'] = {'measure_seconds': budget, 'k': PROVEN_K, **proof}
-        if retried or proof:
+        if retried or proof or hangs:
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         if report.get('failure_kind') == 'execution':
             report = await self._execution_verdict(report, source, stem, large_compile)
@@ -594,6 +668,14 @@ class KcoralEvaluator:
             if proof is None or seconds > proof['slowest_seconds']:
                 self.proven[digest] = {'slowest_seconds': round(seconds, 3), 'measured_in': stem.name}
         return report
+
+    def _kernel_timeout(self, report, hangs):
+        """The failed report of bytes whose measure reached its CPU-time or wall limit in a kernel phase
+        in KERNEL_TIMEOUT_ATTEMPTS attempts (hang_phase)."""
+        return {**report, 'failure_kind': 'kernel_timeout', 'stage': 'gpu_execution',
+                'numerically_correct': None, 'limit_kind': report.get('failure_kind'),
+                'phase': hangs[-1]['phase'], 'kernel_timeout_attempts': hangs,
+                'error': kernel_timeout_message(hangs[-1]['phase'])}
 
     async def _execution_verdict(self, report, source, stem, large_compile):
         """Classify an exception raised while running the candidate (execution_kind). An error only
@@ -639,10 +721,12 @@ class KcoralEvaluator:
                 self.builds.pop(next(iter(self.builds)))
         return build
 
-    def _killed(self, source, exit_code, cpu, step):
+    def _killed(self, source, exit_code, cpu, step, phase=None):
         expected_hash = hashlib.sha256(source.encode()).hexdigest()
         return {'correct': False, 'eligible': False, 'numerically_correct': None,
                 'failure_kind': KILLED_EXIT_CODES[exit_code], 'stage': 'gpu_worker', 'worker_step': step,
+                # The measure's last phase line when the limit stopped it (hang_phase), or None.
+                'phase': phase,
                 'sha256': expected_hash, 'task_id': self.task_id,
                 'reference_sha256': self.hashes[self.reference_name],
                 'exit_code': exit_code, 'worker_cpu_seconds': cpu,
@@ -745,14 +829,16 @@ class KcoralEvaluator:
                 return report
             if not judge_timed_out(result.error):
                 raise EvaluationInfrastructureError(str(result.error))
-            # No retry: a kernel that hangs would hold a shared judge slot for the whole limit again.
-            # Ungraded (performance_reward.failure_credit): no numerical verdict was reached.
+            # Ungraded (performance_reward.failure_credit): no numerical verdict was reached. Repeated
+            # only to confirm a limit reached in a kernel phase (_evaluate, hang_phase); otherwise a
+            # kernel that hangs would hold a shared judge slot for the whole limit again.
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'gpu_timeout', 'stage': 'gpu_execution',
                       'sha256': hashlib.sha256(source.encode()).hexdigest(), 'task_id': self.task_id,
                       'reference_sha256': self.hashes[self.reference_name],
                       'service_request_id': result.request_id, 'service_instance_id': health['instance_id'],
                       'timeout_detail': timeout_detail(result.error),
+                      'phase': timeout_phase(timeout_detail(result.error)),
                       'error': 'The GPU evaluation did not finish within its time limit; no numerical verdict '
                                'was reached.'}
             stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
@@ -769,7 +855,8 @@ class KcoralEvaluator:
             raise EvaluationInfrastructureError('Service used an unexpected physical GPU')
         cpu = envelope.get('worker_cpu_seconds')
         if envelope['exit_code'] in KILLED_EXIT_CODES:
-            report = self._killed(source, envelope['exit_code'], cpu, envelope.get('worker_step'))
+            report = self._killed(source, envelope['exit_code'], cpu, envelope.get('worker_step'),
+                                  envelope.get('phase'))
         elif envelope['exit_code']:
             # CUDA can abort the fresh worker before it serializes its report. A CUDA error the
             # kernel causes is its failure, a GPU or driver failure leaves it ungraded
