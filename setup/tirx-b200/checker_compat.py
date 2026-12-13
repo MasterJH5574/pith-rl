@@ -185,14 +185,16 @@ def _plan_key(func):
 
 
 def representative_check(mode, func, inputs, normalization):
-    """The clean report of `mode` on one CTA per equivalence class (analyze_ctas); None to check
-    the full launch instead.
+    """The report of `mode` on one CTA per equivalence class (analyze_ctas); None to check the full
+    launch instead.
 
     When the analysis proves every CTA equivalent to its class's representative and no two CTAs
-    share written memory, the full launch is clean exactly when the reduced launch is. Only a clean
-    reduced result is used: a refusal, any other result (its findings would name the reduced
-    launch's CTAs), non-zero inputs, and search usage that could reach a limit on the full launch
-    all return None, and the caller checks every CTA as before."""
+    share written memory, the full launch is clean exactly when the reduced launch is. A reduced
+    result with findings is used too when they are all defects of the representatives' own
+    execution (_reduced_findings_carry): each representative runs in the full launch exactly as in
+    the reduced one, so the full launch has the same findings and the same failure kind. A refusal,
+    an incomplete result, an engine error, non-zero inputs, and search usage that could reach a
+    limit on the full launch all return None, and the caller checks every CTA as before."""
     import tirx_harness
     from tvm_ffi import structural_equal
     if any(np.asarray(value).any() for value in inputs.values()):
@@ -216,11 +218,34 @@ def representative_check(mode, func, inputs, normalization):
         report = getattr(tirx_harness, mode)(plan['reduced'], dict(inputs)).to_dict()
     except Exception:  # an analysis or reduced-launch fault is never a verdict
         return None
-    if report.get('verdict') != 'clean' or not _within_limits(report, plan['max_class']):
+    if report.get('verdict') != 'clean' and not _reduced_findings_carry(report):
+        return None
+    if not _within_limits(report, plan['max_class']):
         return None
     normalization['checked_ctas'] = len(plan['reps'])
     normalization['launched_ctas'] = int(np.prod(plan['grid']))
+    if report.get('verdict') != 'clean':
+        # Findings name the reduced launch's CTAs (and their warps): CTA i is the launch's reps[i].
+        normalization['reduced_launch_ctas'] = [int(r) for r in plan['reps'][:64]]
     return report
+
+
+def _reduced_findings_carry(report):
+    """Whether a reduced launch's non-clean report is the full launch's too: a complete error or
+    review verdict whose findings are all kernel defects, none an engine error. The reduced launch
+    ran every representative to its end, and every other CTA runs as its representative with
+    translated, in-bounds, equally aligned addresses, so no CTA of the full launch hits an engine
+    error either; the full launch then has these findings (and their translations), and
+    harness_check.diagnostic gives both the same failure kind (checker_findings)."""
+    findings = report.get('findings')
+    if report.get('verdict') not in ('error', 'review') or not isinstance(findings, list) or not findings:
+        return False
+    if report.get('findings_truncated') or (report.get('findings_total') not in (None, len(findings))):
+        return False
+    if not all(isinstance(f, dict) for f in findings):
+        return False
+    kinds = {str(f.get('kind')) for f in findings}
+    return not kinds & {'engine_error', 'analysis_incomplete', 'None'}
 
 
 # ---- Representative CTAs ----------------------------------------------------------------------
