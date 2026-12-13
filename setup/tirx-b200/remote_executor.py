@@ -194,9 +194,9 @@ class _ReapedSandboxTree:
 def _run_reaped(cmd, env, timeout):
     """Run one sandbox launch; return it, its wall time and the sandbox tree's CPU time.
 
-    RLIMIT_CPU counts system time, which includes direct page reclaim under host memory
-    pressure; report both parts. The wall time ends when the launcher returns. The CPU
-    time is read after the namespace init is reaped: RUSAGE_CHILDREN only counts waited-for
+    RLIMIT_CPU counts system time, which includes time spent inside the NVIDIA driver (a slow
+    context setup or allocation on the judge GPU) and page reclaim; report both parts. The wall
+    time ends when the launcher returns. The CPU time is read after the namespace init is reaped: RUSAGE_CHILDREN only counts waited-for
     descendants, and the sandboxed program's CPU reaches this process through that init
     (bwrap itself never waits for it), so an earlier read sees almost nothing.
     """
@@ -213,12 +213,24 @@ def _run_reaped(cmd, env, timeout):
                            'system':round(after.ru_stime-before.ru_stime, 3)}
 
 
-def _sandbox_launch(files, program, *, gpu, large_compile, artifacts=None, seconds=None):
+def _cpu_limits(large_compile, seconds=None, wall=None):
+    """The sandbox's RLIMIT_CPU (soft, hard). ``seconds`` (a measure budget the client set,
+    _raised_cpu) puts both 30 and 25 s below it. ``wall`` (a measure's wall budget) raises the hard
+    limit to 25 s below it: the soft limit stays the kernel's budget, and a registry task's measure
+    moves it by phase (task_worker.CpuBudget), so our own phases are not stopped at that budget."""
+    soft, hard = (850, 855) if large_compile else (90, 95)
+    if seconds is not None:
+        soft, hard = seconds - 30, seconds - 25
+    if wall is not None:
+        hard = max(hard, wall - 25)
+    return soft, hard
+
+
+def _sandbox_launch(files, program, *, gpu, large_compile, artifacts=None, seconds=None, wall=None):
     """A fresh sandbox holding ``files``, and the command that runs ``program`` in it.
 
-    The program runs as uid 65534 under prlimit, with the GPU when ``gpu``; ``seconds`` (a measure
-    budget the client set, _raised_cpu) sets its CPU limit 30 s below that. Returns
-    (sandbox, command, environment, trusted_paths); the caller closes the sandbox.
+    The program runs as uid 65534 under prlimit (CPU time: _cpu_limits), with the GPU when ``gpu``.
+    Returns (sandbox, command, environment, trusted_paths); the caller closes the sandbox.
     """
     import os
     import sys
@@ -231,9 +243,7 @@ def _sandbox_launch(files, program, *, gpu, large_compile, artifacts=None, secon
         trusted.mkdir()
         for name, source in files.items():
             (trusted / name).write_text(source)
-        cpu_budget = '--cpu=850:855' if large_compile else '--cpu=90:95'
-        if seconds is not None:
-            cpu_budget = f'--cpu={seconds - 30}:{seconds - 25}'
+        cpu_budget = '--cpu=%d:%d' % _cpu_limits(large_compile, seconds, wall)
         cmd = box.command(0 if gpu else None, program=('/usr/bin/prlimit', '--as=34359738368', cpu_budget, '--fsize=1073741824', '--', sys.executable, *program))
         cmd[1:1] = ['--uid', '65534', '--gid', '65534']
         # Mount trusted programs and immutable input separately from writable /work.
@@ -356,10 +366,12 @@ def _stage_artifacts(entry, manifest):
 
 def _budget(large_compile):
     """Wall seconds a measure may run. The sandbox's prlimit CPU limit (90 s; 850 s for a large
-    compile) is the measure's real budget: a kernel that hangs with its host thread spinning in a
-    CUDA wait burns CPU and meets it. The wall clock is the backstop for one that hangs without
-    burning CPU, set well above the CPU limit, because on the shared judge host (load 300-450 on
-    224 threads, 2026-12-12) a starved measure's wall time runs far past its CPU time."""
+    compile) is the kernel's budget: a kernel that hangs with its host thread spinning in a CUDA
+    wait burns CPU and meets it. Our own phases of a registry task's measure are not held to it
+    (_cpu_limits, task_worker.CpuBudget): this wall budget, and a CPU cap 25 s below it, bound them.
+    The wall clock is also the backstop for a kernel that hangs without burning CPU, set well above
+    the CPU limit, because on the shared judge host (load 300-450 on 224 threads, 2026-12-12) a
+    starved measure's wall time runs far past its CPU time."""
     return 875 if large_compile else 240
 
 
@@ -455,7 +467,8 @@ def measure_isolated(files, entry, manifest):
     artifacts, digests, large_compile = _stage_artifacts(entry, manifest)
     try:
         result, box = _sandboxed(files, entry, ('measure',), gpu=True, large_compile=large_compile,
-                                 timeout=seconds, artifacts=artifacts, **_raised_cpu(manifest, seconds))
+                                 timeout=seconds, artifacts=artifacts, wall=seconds,
+                                 **_raised_cpu(manifest, seconds))
         box.close()
     finally:
         shutil.rmtree(artifacts, ignore_errors=True)
@@ -590,7 +603,8 @@ def prepare_measure(files, entry, manifest):
     try:
         prepared.box, cmd, env, prepared.trusted_paths = _sandbox_launch(
             files, ('/opt/trusted/' + LAUNCHER, entry, str(GO_TIMEOUT), *oracle), gpu=True,
-            large_compile=large_compile, artifacts=artifacts, **_raised_cpu(manifest, seconds))
+            large_compile=large_compile, artifacts=artifacts, wall=seconds,
+            **_raised_cpu(manifest, seconds))
         prepared.cpu_before = resource.getrusage(resource.RUSAGE_CHILDREN)
         prepared.tree = _ReapedSandboxTree().__enter__()
         launched = _time.monotonic()
@@ -637,8 +651,8 @@ def prepare_measure(files, entry, manifest):
 def measure_prepared(prepared):
     """GPU step of the split measure: start the prepared sandbox's measure and collect it.
 
-    Writes ``go``; the measure has its own CPU-and-wall budget (120 s, or 875 s for a large
-    compile) from that moment, so no wait for the lease counts against it. Then reaps the
+    Writes ``go``; the measure has its own wall budget (_measure_seconds) from that moment, so no
+    wait for the lease counts against it; the launcher only sleeps until then. Then reaps the
     sandbox and returns the envelope measure_isolated returns, with prepare/measure marks.
     wall_seconds is the sandbox's own time: launch to ready plus go to exit. A launcher that
     exited after ready (no go within GO_TIMEOUT, or killed) cannot measure: the measure then

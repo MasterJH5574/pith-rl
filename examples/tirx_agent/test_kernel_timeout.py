@@ -114,7 +114,7 @@ class HangPhaseTests(unittest.TestCase):
                  ({'failure_kind': 'gpu_timeout', 'timeout_detail': None}, None),
                  ({'failure_kind': 'gpu_worker_cpu_limit', 'worker_step': 'prepare', 'phase': 'candidate_run case 1'}, None),
                  ({'failure_kind': 'gpu_worker_killed', 'worker_step': 'measure', 'phase': 'candidate_run case 1'}, None),
-                 # Mostly system time is host pressure (direct reclaim), in whatever phase it ends.
+                 # Mostly system time is the judge's (the GPU driver), in whatever phase it ends.
                  ({'failure_kind': 'gpu_worker_cpu_limit', 'worker_step': 'measure', 'phase': 'candidate_timing',
                    'worker_cpu_seconds': {'user': 20.663, 'system': 69.67}}, None),
                  ({'failure_kind': 'gpu_worker_cpu_limit', 'worker_step': 'measure', 'phase': 'candidate_run case 1',
@@ -188,13 +188,27 @@ class KernelTimeoutTests(unittest.TestCase):
                 self.assertEqual(len(report['worker_kill_retries']), 2)
                 self.assertEqual(tool_result(report, 1, None)['status'], 'not_graded')
 
-    def test_a_timeout_in_our_own_or_an_unknown_phase_stays_ungraded_without_a_retry(self):
+    def test_a_timeout_in_an_unknown_phase_stays_ungraded_without_a_retry(self):
         from .performance_reward import failure_credit
-        for outcome in (('timeout', 'trusted_timing'), ('timeout', 'trusted_check case 1'), ('timeout', None),
-                        ('old_timeout', None)):
+        for outcome in (('timeout', None), ('old_timeout', None)):
             with self.subTest(outcome=outcome):
                 report, calls, _ = run([outcome] * 2)
                 self.assertEqual((report['failure_kind'], calls, failure_credit(report)), ('gpu_timeout', 1, None))
+
+    def test_a_timeout_in_our_own_phase_is_repeated_as_a_worker_kill(self):
+        # Our own phases are bounded by the wall budget, not the kernel's CPU budget, so a judge GPU
+        # stall there ends as a timeout: repeated as the CPU-limit kill it used to be, never graded.
+        from .performance_reward import failure_credit
+        for phase in ('trusted_setup', 'trusted_check case 1', 'trusted_timing'):
+            with self.subTest(phase=phase):
+                report, calls, _ = run([('timeout', phase)] * 3)
+                self.assertEqual((report['failure_kind'], calls, failure_credit(report)), ('gpu_timeout', 3, None))
+                self.assertEqual(len(report['own_phase_timeout_retries']), 2)
+                self.assertNotIn('kernel_phase_limits', report)
+        report, calls, _ = run([('timeout', 'trusted_setup'), ('kill', 'trusted_setup'), ('pass', 5.0)])
+        self.assertEqual((report['correct'], calls), (True, 3))
+        self.assertEqual(len(report['own_phase_timeout_retries']), 1)
+        self.assertEqual(len(report['worker_kill_retries']), 1)
 
     def test_one_kernel_phase_hang_then_a_verdict_keeps_the_verdict(self):
         report, calls, _ = run([('kill', 'candidate_run case 1'), ('pass', 5.0)])
@@ -220,6 +234,76 @@ class KernelTimeoutTests(unittest.TestCase):
         score = no_incumbent_score('gemm_bf16_b200_open_nt_128_v4', [{'report': ungraded}, {'report': report}])
         self.assertEqual((score['reward'], score['failure_kind'], score['ungraded_candidates']),
                          (-1., 'no_verified_kernel', 1))
+
+
+# A measure under RLIMIT_CPU (soft, hard) as prlimit starts it, running task_worker's phase lines:
+# CPU-bound spins stand in for our own work and for a kernel the host thread waits on.
+BUDGET_SCRIPT = r'''
+import resource, sys, time
+resource.setrlimit(resource.RLIMIT_CPU, (int(sys.argv[1]), int(sys.argv[2])))
+sys.path.insert(0, sys.argv[3])
+import task_worker
+
+def spin(seconds):
+    end = time.process_time() + seconds
+    while time.process_time() < end:
+        pass
+
+for name, detail, seconds in [('trusted_setup', '', 2.5), ('candidate_run', 'case 1', 0.3),
+                              ('trusted_check', 'case 1', 1.0), ('candidate_run', 'case 2', 30.0)]:
+    task_worker.phase(name, detail)
+    spin(seconds)
+print('finished')
+'''
+
+
+class CpuBudgetTests(unittest.TestCase):
+    def measure(self, soft, hard):
+        import subprocess
+        import sys
+        proc = subprocess.run([sys.executable, '-c', BUDGET_SCRIPT, str(soft), str(hard), str(BASE)],
+                              capture_output=True, text=True, timeout=120)
+        return proc, executor()._phases(proc.stderr)[1]
+
+    def test_our_phases_are_not_held_to_the_kernel_budget(self):
+        # The kernel has 2 s of CPU over its phases; ours run past it (3.5 s and more) up to the cap.
+        proc, last = self.measure(2, 12)
+        self.assertEqual((proc.returncode, last), (-24, ('candidate_run', 'case 2')), proc.stderr)
+
+    def test_an_older_sandbox_keeps_its_single_limit(self):
+        # Without room above the soft limit, the limit is untouched: our own phase reaches it.
+        proc, last = self.measure(2, 3)
+        self.assertEqual((proc.returncode, last), (-24, ('trusted_setup', '')), proc.stderr)
+
+    def test_the_kernel_budget_counts_every_kernel_phase(self):
+        import importlib.util
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location('task_worker_budget', BASE / 'task_worker.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        clock = [0.0]
+        limits = []
+        with mock.patch('resource.getrlimit', return_value=(90, 215)), \
+                mock.patch.object(module.CpuBudget, 'used', staticmethod(lambda: clock[0])), \
+                mock.patch('resource.setrlimit', side_effect=lambda kind, value: limits.append(value)):
+            budget = module.CpuBudget()
+            for name, cpu in (('trusted_plan', 3.0), ('candidate_load', 40.0), ('trusted_setup', 45.0),
+                              ('candidate_run', 100.0), ('trusted_check', 130.0), ('candidate_run', 150.0)):
+                clock[0] = cpu
+                budget.enter(name)
+        # candidate_load used 5 s and the first run 30 s, so the second run may use 55 s.
+        self.assertEqual(limits, [(210, 215), (130, 215), (210, 215), (185, 215), (210, 215), (205, 215)])
+        with mock.patch('resource.getrlimit', return_value=(90, 95)):
+            self.assertFalse(module.CpuBudget().enabled)
+        with mock.patch('resource.getrlimit', return_value=(570, 575)):
+            self.assertFalse(module.CpuBudget().enabled)
+
+    def test_a_measure_sandbox_raises_only_the_hard_limit(self):
+        limits = executor()._cpu_limits
+        self.assertEqual(limits(False, wall=240), (90, 215))
+        self.assertEqual(limits(False), (90, 95))  # probes and the prepare step
+        self.assertEqual(limits(True, wall=875), (850, 855))
+        self.assertEqual(limits(False, 600, wall=600), (570, 575))
 
 
 if __name__ == '__main__':
