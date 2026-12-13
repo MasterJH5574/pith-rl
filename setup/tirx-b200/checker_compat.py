@@ -237,7 +237,7 @@ def representative_check(mode, func, inputs, normalization):
 #
 # 1. Scope. One device entry, no clusters, and only operations on the allowlist below: plain
 #    ld/st/cp.async global accesses, shared/local memory, warp and CTA collectives. No atomics,
-#    TMA, tensor memory, mbarriers with cluster scope, grid queries or clocks: nothing through which
+#    TMA, tensor memory, cluster-scoped mbarriers, grid queries or clocks: nothing through which
 #    one CTA can observe another except plain global memory, and nothing that reads the launch shape.
 # 2. Classes. Every use of the CTA index outside a global address (loop bounds, conditions, shared
 #    and local indices, values stored or computed) is decomposed into its maximal subterms that
@@ -252,9 +252,13 @@ def representative_check(mode, func, inputs, normalization):
 #    range (a wrap, truncation or unsigned underflow) refuses. A condition guarding an access
 #    narrows the set when it evaluates exactly and is otherwise ignored, which only adds addresses.
 #    So c's accesses are r's accesses moved by T_B(c): the same intra-CTA aliasing and alignment.
-#    Global tensors must be plain row-major (no layout), and an address may be computed from a
-#    local only when that local is assigned once, up front, and never handed to an operation or
-#    addressed.
+#    Global tensors must be plain row-major (no layout; a typed view of a tensor's bytes,
+#    decl_tensor(reinterpret(X.data)), is X), and an address may be computed from a local only
+#    when that local is assigned once, up front, and never handed to an operation or addressed,
+#    or when it provably holds 0 (zero_locals: only ever loaded from a tensor no site writes).
+#    A tensor that no site writes needs no common translation: every read of it returns the
+#    gate's zero input and none can race, so each of its accesses only has to stay in bounds (5)
+#    and move by a multiple of the alignment, keeping the representative's alignment.
 # 4. Independence. For every tensor with at least one write site, the byte intervals that two
 #    different CTAs access are disjoint. So no CTA reads or writes what another CTA writes: no
 #    cross-CTA race exists, and every value a CTA reads is the zero the gate initializes memory to
@@ -273,14 +277,15 @@ MIN_REDUCTION = 2
 # Points (CTAs x threads x loop iterations) enumerated per access site per chunk of CTAs, and the
 # analysis's own wall-clock budget: past it the full launch is checked instead.
 CHUNK_POINTS = 1 << 20
-ANALYSIS_SECONDS = 60
+ANALYSIS_SECONDS = 150
 MAX_WRITE_POINTS = 1 << 25
 SEARCH_MARGIN = 4
 
 # Calls a kernel may make, by exact op name; anything else refuses the reduction. Each one acts only
 # on its own CTA (registers, shared memory, its own barriers) or is a plain global access the
 # analysis enumerates (ld, st, cp.async). Left out on purpose: special-register reads (mov_sreg;
-# a string operand naming a %register refuses too), mbarriers, fences, TMA and tensor maps,
+# a string operand naming a %register refuses too), mbarrier transaction counts (expect_tx) and
+# cluster-scoped mbarrier operations, fences other than fence.mbarrier_init, TMA and tensor maps,
 # atomics and reductions, cluster launch control, thread_rank and anything else that reads the
 # launch or reaches another CTA.
 _PURE = {
@@ -299,6 +304,10 @@ _ALLOWED = _PURE | {
     'tirx.ptx.cvt_bf16x2_f8x2', 'tirx.ptx.cvt_f16x2_f8x2', 'tirx.ptx.mov', 'tirx.ptx.mov_pack_b32x2',
     'tirx.ptx.mov_unpack_b16x2', 'tirx.ptx.mov_unpack_b32x2', 'tirx.ptx.prmt', 'tirx.ptx.add_int',
     'tirx.ptx.sub_int', 'tirx.ptx.mul_int', 'tirx.ptx.mad_int',
+    # mbarriers in the CTA's own shared memory (no cluster launch: no other CTA can address them;
+    # a global operand refuses in memory_op, cluster forms are separate ops or refuse by name below)
+    'tirx.ptx.mbarrier_init', 'tirx.ptx.mbarrier_arrive', 'tirx.ptx.mbarrier_try_wait_parity',
+    'tirx.cuda.mbarrier_wait', 'tirx.ptx.cp_async_mbarrier_arrive', 'tirx.ptx.fence_mbarrier_init',
     # warp and CTA collectives, tensor-core math on registers and shared memory
     'tirx.ptx.bar_sync', 'tirx.ptx.bar_sync_count', 'tirx.ptx.shfl_sync', 'tirx.ptx.redux_sync_f32',
     'tirx.ptx.ldmatrix', 'tirx.ptx.mma',
@@ -343,6 +352,8 @@ def _int(expr):
 
 def _dtype_bytes(dtype):
     text = str(dtype)
+    if text.startswith('float8_'):
+        return 1
     for bits in ('128', '64', '32', '16', '8'):
         if text.endswith(bits):
             return _TYPE_BYTES[bits]
@@ -396,8 +407,14 @@ class _Analysis:
                               for p in func.params}
         self.names = {_key(p): str(p.name) for p in func.params}
         self.touched = set()  # locals an operation may write: passed to one, addressed, or aliased
+        # Locals passed only as the destination of plain global loads: local -> [(backing, order,
+        # top level, predicated)], and the locals passed to or exposed by anything else.
+        self.loaded = {}
+        self.exposed = set()
+        self.zero = set()  # locals proven to hold 0 (zero_locals), filled once every site is known
         self.local_stores = {}   # local tensor Var -> list of (order, in_scope, indices, value)
         self.local_loads = {}    # local tensor Var -> first load order
+        self.local_reads = {}    # local tensor Var -> [(order, scope)] of every read
         self.order = 0
         self.sites = []          # dict(tensor, indices|offset, write, width, loops)
         self.key_terms = {}      # str -> expr
@@ -461,7 +478,47 @@ class _Analysis:
     # ---- traversal ----------------------------------------------------------------------------
     def run(self):
         self.stmt(self.region.body)
+        self.zero = self.zero_locals()
         return self
+
+    def scope(self):
+        """The ids of the loops and if-branches enclosing the current statement, outermost first."""
+        return tuple(frame for _, _, frame in self.loops)
+
+    def read_local(self, e):
+        self.local_loads.setdefault(_key(e.source), self.order)
+        self.local_reads.setdefault(_key(e.source), []).append((self.order, self.scope()))
+
+    def written(self):
+        """Keys of the global backings some site writes."""
+        return {_key(s['info']['backing']) for s in self.sites if s['write']}
+
+    def zero_locals(self):
+        """Scalar locals that hold 0 wherever they are read.
+
+        The gate checks a kernel on all-zero inputs (representative_check), and a global tensor that
+        no site writes keeps those zeros: nothing else in the allowlist writes global memory. A
+        scalar local whose every write is a plain load from such a tensor, or a store of the literal
+        0, and whose first write runs unconditionally, at top level, before any read, therefore holds
+        0 at every read, in every CTA. Anything else that may write it (an operation it is passed
+        to, an alias, an escaped address) excludes it."""
+        written, zero = self.written(), set()
+        for local, loads in self.loaded.items():
+            info = self.tensors.get(local, {})
+            if local in self.exposed or info.get('kind') != 'local' or int(np.prod(info['shape'])) != 1:
+                continue
+            if any(backing in written for backing, _, _, _ in loads):
+                continue
+            stores = self.local_stores.get(local, [])
+            if any(_cls(v) not in ('IntImm', 'FloatImm') or float(v.value) != 0 for _, _, _, v, _ in stores):
+                continue
+            writes = [(order, top and not predicated) for _, order, top, predicated in loads]
+            writes += [(order, top) for order, top, _, _, _ in stores]
+            first, unconditional = min(writes)
+            read = self.local_loads.get(local)
+            if unconditional and (read is None or first < read):
+                zero.add(local)
+        return zero
 
     def stmt(self, s):
         name = _cls(s)
@@ -478,11 +535,11 @@ class _Analysis:
         elif name == 'If':
             self.collect_key(s.condition)
             self.expr(s.condition)
-            self.loops.append(('if', (s.condition, True)))
+            self.loops.append(('if', (s.condition, True), self.order))
             self.stmt(s.then_case)
             self.loops.pop()
             if s.else_case is not None:
-                self.loops.append(('if', (s.condition, False)))
+                self.loops.append(('if', (s.condition, False), -self.order))
                 self.stmt(s.else_case)
                 self.loops.pop()
         elif name == 'For':
@@ -491,7 +548,7 @@ class _Analysis:
             for e in (s.begin, s.end):
                 self.collect_key(e)
                 self.expr(e)
-            self.loops.append(('for', s))
+            self.loops.append(('for', s, self.order))
             self.stmt(s.body)
             self.loops.pop()
         else:
@@ -533,6 +590,11 @@ class _Analysis:
                     self.collect_key(ptr.args[1])
                 offset = ptr.args[1]
                 ptr = ptr.args[0]
+            if (_cls(ptr) == 'Call' and _op(ptr) == 'tirx.reinterpret' and len(ptr.args) == 1
+                    and self._is_global_ptr(ptr.args[0]) and isinstance(offset, int) and offset == 0):
+                # A typed view of a global tensor's bytes (decl_tensor(reinterpret(X.data))): the
+                # view's own shape and dtype give its addresses, X's allocation its bounds.
+                ptr = ptr.args[0]
             if _cls(ptr) == 'Call' and _op(ptr) == 'tirx.tensor_data_ptr':
                 base = ptr.args[0]
                 if _key(base) not in self.tensors:
@@ -542,6 +604,7 @@ class _Analysis:
                 if parent['kind'] == 'local':
                     # A second name for a local: writes through either are invisible to the other.
                     self.touched.update((_key(base), _key(var)))
+                    self.exposed.update((_key(base), _key(var)))
                 if parent['kind'] == 'global':
                     if getattr(ty, 'layout', None) is not None:
                         raise CtaRefuse('global view with a layout')
@@ -568,7 +631,7 @@ class _Analysis:
                 self.expr(i)
             if info['kind'] == 'local':
                 self.local_stores.setdefault(_key(s.dest), []).append(
-                    (self.order, not any(k == 'for' or k == 'if' for k, _ in self.loops), list(s.indices), s.value))
+                    (self.order, not self.loops, list(s.indices), s.value, self.scope()))
         self.collect_key(s.value)
 
     def expr(self, e):
@@ -584,7 +647,7 @@ class _Analysis:
                 self.site(e.source, list(e.indices), write=False, width=info['esize'])
                 return
             if info['kind'] == 'local':
-                self.local_loads.setdefault(_key(e.source), self.order)
+                self.read_local(e)
             for i in e.indices:
                 self.collect_key(i)
                 self.expr(i)
@@ -603,6 +666,11 @@ class _Analysis:
             raise CtaRefuse(f'operation {op}')
         if any(_cls(a) == 'StringImm' and '%' in str(a.value) for a in e.args):
             raise CtaRefuse(f'register name passed to {op}')
+        if 'mbarrier' in op and op != 'tirx.ptx.fence_mbarrier_init' and any(
+                _cls(a) == 'StringImm' and 'cluster' in str(a.value) for a in e.args):
+            # fence.mbarrier_init.release.cluster is the required fence after init; any other
+            # cluster-scoped mbarrier operation could reach another CTA's barrier.
+            raise CtaRefuse(f'cluster-scoped {op}')
         if op == 'tirx.cuda.block_idx':
             return
         if op in ('tirx.address_of', 'tirx.tensor_data_ptr', 'tirx.ptr_byte_offset'):
@@ -618,7 +686,14 @@ class _Analysis:
             self.collect_key(a)
             self.expr(a)
 
-    def _mark_operand(self, op, a):
+    def _local_target(self, a):
+        """The key of the local tensor an operand names (an element or the Var), else None."""
+        target = a.source if _cls(a) == 'TensorLoad' else a if _cls(a) == 'Var' else None
+        if target is not None and self.tensors.get(_key(target), {}).get('kind') == 'local':
+            return _key(target)
+        return None
+
+    def _mark_operand(self, op, a, expose=True):
         """A local element passed to an operation that is not a pure value function may be written."""
         if op in _PURE or _cls(a) not in ('TensorLoad', 'Var'):
             return
@@ -626,6 +701,8 @@ class _Analysis:
         info = self.tensors.get(_key(target))
         if info is not None and info['kind'] == 'local':
             self.touched.add(_key(target))
+            if expose:
+                self.exposed.add(_key(target))
 
     # ---- addresses ----------------------------------------------------------------------------
     def _global_address(self, a):
@@ -651,6 +728,7 @@ class _Analysis:
             target = a.source if _cls(a) == 'TensorLoad' else a if _cls(a) == 'Var' else None
             if target is not None and self.tensors.get(_key(target), {}).get('kind') == 'local':
                 self.touched.add(_key(target))  # an address of a local escapes
+                self.exposed.add(_key(target))
             if _cls(a) == 'TensorLoad':
                 info = self.tensors.get(_key(a.source))
                 if info is None:
@@ -688,16 +766,35 @@ class _Analysis:
             plan = {0: True}
         else:
             raise CtaRefuse(f'global operand of {op}')
+        load = not short.startswith('cp') and not plan[addr_positions[0]]
+        dests = [a for i, a in enumerate(args) if i not in plan and self._local_target(a) is not None]
+        predicated = any(i not in plan and _cls(a) != 'StringImm' and self._local_target(a) is None
+                         for i, a in enumerate(args))
         for i, a in enumerate(args):
             if i in plan:
                 tensor, indices, offset = self._global_address(a)
                 self.site(tensor, indices, write=plan[i], width=width, offset=offset)
+                backing = _key(self.tensors[_key(tensor)]['backing'])
             elif _cls(a) == 'StringImm':
                 continue
+            elif load and self._local_target(a) is not None:
+                # A load's destination is written, not read: only its element index is evaluated.
+                self._mark_operand(op, a, expose=False)
+                for index in (a.indices if _cls(a) == 'TensorLoad' else []):
+                    self.collect_key(index)
+                    self.expr(index)
             else:
                 self._mark_operand(op, a)
                 self.collect_key(a)
                 self.expr(a)
+        for a in dests:
+            target = self._local_target(a)
+            if load:
+                # The destination of a global load: its value is the loaded one (zero_locals).
+                top = not self.loops
+                self.loaded.setdefault(target, []).append((backing, self.order, top, predicated))
+            else:
+                self.exposed.add(target)
 
     def _ld_st_width(self, args, strings, regs):
         vec = 1
@@ -715,8 +812,8 @@ class _Analysis:
 
     def site(self, tensor, indices, *, write, width, offset=None):
         info = self.tensors[_key(tensor)]
-        loops = [s for k, s in self.loops if k == 'for']
-        guards = [g for k, g in self.loops if k == 'if']
+        loops = [s for k, s, _ in self.loops if k == 'for']
+        guards = [g for k, g, _ in self.loops if k == 'if']
         for i in (indices or []):
             self.expr_address(i)
         if offset is not None:
@@ -736,7 +833,7 @@ class _Analysis:
             info = self.tensors.get(_key(e.source))
             if info is None or info['kind'] != 'local':
                 raise CtaRefuse('address computed from memory')
-            self.local_loads.setdefault(_key(e.source), self.order)
+            self.read_local(e)
         for child in _children(e):
             self.expr_address(child)
 
@@ -917,14 +1014,18 @@ class _Eval:
         return _fit(_exact(r), _dtype(e))
 
     def local_value(self, e):
+        if _key(e.source) in self.a.zero:
+            return np.int64(0)
         if _key(e.source) in self.a.touched:
             raise CtaRefuse('address computed from a local an operation may write')
         stores = self.a.local_stores.get(_key(e.source), [])
-        first_load = self.a.local_loads.get(_key(e.source))
         if len(stores) != 1:
             raise CtaRefuse('address computed from a local assigned more than once')
-        order, top, indices, value = stores[0]
-        if not top or (first_load is not None and first_load < order):
+        order, top, indices, value, scope = stores[0]
+        # Assigned once, and read only after that assignment within the loops and branches that
+        # enclose it: every read sees the value it assigned in the same iterations.
+        reads = self.a.local_reads.get(_key(e.source), [])
+        if any(when <= order or where[:len(scope)] != scope for when, where in reads):
             raise CtaRefuse('address computed from a local not assigned once up front')
         if [str(i) for i in indices] != [str(i) for i in e.indices]:
             raise CtaRefuse('address computed from another element of a local')
@@ -1059,7 +1160,7 @@ def analyze_ctas(func):
     by_backing = {}
     for site in analysis.sites:
         by_backing.setdefault(_key(site['info']['backing']), []).append(site)
-    written = {b for b, sites in by_backing.items() if any(s['write'] for s in sites)}
+    written = analysis.written()
     for backing, sites in by_backing.items():
         name = analysis.names[backing]
         size = analysis.backing_bytes[backing]
@@ -1077,6 +1178,14 @@ def analyze_ctas(func):
                 if np.any(lo[active] < 0) or np.any(hi[active] + site['width'] > size):
                     raise CtaRefuse(f'access outside {name}')
                 delta = address - rep_address
+                if backing not in written:
+                    # No site writes this tensor: every read returns the gate's zero input, and no
+                    # access to it can race, so a CTA need not read the representative's bytes
+                    # moved by one amount. Its accesses must only be in bounds (above) and as
+                    # aligned as the representative's: each moves by a multiple of `align`.
+                    if np.any(valid & (delta % align != 0)):
+                        raise CtaRefuse(f'{name}: read-only access moves off its alignment')
+                    continue
                 d0 = delta[np.arange(len(chunk)), valid.argmax(axis=1)]
                 if np.any(valid & (delta != d0[:, None])):
                     raise CtaRefuse(f'{name}: address is not a translation of the representative')
