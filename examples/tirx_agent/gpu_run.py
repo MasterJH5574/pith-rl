@@ -237,7 +237,98 @@ def selected_files(archive, file, inputs):
     return members
 
 
+def run_cost(argv):
+    """GPU runs a run_kernel request counts for: a profiled run holds the GPU about twice as long."""
+    return PROFILE_COST if '--profile' in argv else 1
+
+
+async def finish(environment, result, writes):
+    """A whole command's result: the returned files written into the workspace, with their lines."""
+    lines = [result['output']] if result.get('output') else []
+    code = result['exit_code']
+    for write in writes:
+        error = await write_back(environment, write['path'], write['data'], write.get('overwrite'))
+        if error:
+            lines.append(write['failed'].replace('{error}', error))
+            code = code or (1 if write.get('required') else 0)
+        elif write.get('saved'):
+            lines.append(write['saved'])
+    return {**result, 'exit_code': code, 'output': '\n'.join(lines)}
+
+
+CHANNEL_INPUT_LIMIT = FILE_LIMIT + 1024**2  # a tar of at most FILE_LIMIT bytes of files, with headers
+
+
+def channel_request(event):
+    """(tool, argv, cwd, inputs archive) of a channel event, checked; ValueError when malformed."""
+    request = event.get('request') if isinstance(event, dict) else None
+    if not isinstance(request, dict):
+        raise ValueError('the request is not a JSON object')
+    tool, argv, cwd = request.get('tool'), request.get('argv'), request.get('cwd')
+    if tool not in ('run_kernel', *TOOLS):
+        raise ValueError(f'unknown tool {tool!r}')
+    if not isinstance(argv, list) or not all(isinstance(arg, str) and '\x00' not in arg for arg in argv):
+        raise ValueError('argv must be a list of strings')
+    if not isinstance(cwd, str) or not cwd.startswith('/') or posixpath.normpath(cwd) != cwd or '\x00' in cwd:
+        raise ValueError('cwd must be a normalized absolute path')
+    try:
+        archive = base64.b64decode(event.get('inputs') or '', validate=True)
+    except (ValueError, TypeError):
+        raise ValueError('the inputs are not base64') from None
+    if len(archive) > CHANNEL_INPUT_LIMIT:
+        raise ValueError(f'the inputs exceed {FILE_LIMIT // 1024**2} MiB')
+    if archive:
+        try:
+            with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as tar:
+                for member in tar:
+                    if not member.isfile() or member.name.startswith('/') or '..' in member.name.split('/'):
+                        raise ValueError(f'input {member.name!r} is not a regular file with a relative path')
+        except tarfile.TarError as error:
+            raise ValueError(f'the inputs are not a tar archive: {error}') from None
+    return tool, argv, cwd, archive
+
+
+def _shim():
+    import importlib
+    import sys
+    for path in (str(BASE / 'kcoral_tools'), str(BASE / 'kcoral_tools/shims')):
+        if path not in sys.path:
+            sys.path.insert(0, path)
+    return importlib.import_module('tool_shim')
+
+
+def harness_request(tool, argv, cwd):
+    """The request of a harness tool's argv run in `cwd`, parsed by the tool's own code (the shim's
+    request_for); or the text of its argument error. `-e NAME` must carry its value here: the
+    controller's own environment is never read."""
+    import contextlib
+    boundary = argv.index('--') if '--' in argv else len(argv)
+    wrapper = argv[:boundary]
+    for index, token in enumerate(wrapper):
+        value = None
+        if token in ('-e', '--env'):
+            value = wrapper[index + 1] if index + 1 < len(wrapper) else ''
+        elif token.startswith('--env='):
+            value = token[len('--env='):]
+        elif token.startswith('-e') and not token.startswith('--') and len(token) > 2:
+            value = token[2:]
+        if value is not None and '=' not in value:
+            return f'{tool}: -e {value}: give the variable as NAME=VALUE'
+    shim, errors = _shim(), io.StringIO()
+    try:
+        with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(errors):
+            request, _, _ = shim.request_for(tool, argv, cwd)
+    except SystemExit as error:
+        text = errors.getvalue().replace(' --remote REMOTE', '') or str(error.code)
+        return text.rstrip() + f'\nExample:\n  python {TOOL_DIR}/{tool}.py {shim.EXAMPLES[tool]}'
+    return request
+
+
 class GpuRunner:
+    """The episode's GPU runs: one at a time (a lock), counted against `limit`, each recorded under
+    `directory`. Reached by a whole command (__call__, tool) or from inside any command through the
+    request channel (serve)."""
+
     def __init__(self, url, directory, *, limit=DEFAULT_LIMIT):
         self.url = url
         self.directory = Path(directory)
@@ -245,11 +336,13 @@ class GpuRunner:
         self.used = 0
         self.trusted = {name: path.read_text() for name, path in TRUSTED.items()}
         self.module = (BASE / 'remote_runner.py').read_text()
+        self.lock = asyncio.Lock()
 
     def refused(self, message, code=2):
         return {'exit_code': code, 'timed_out': False, 'truncated': False, 'output': message}
 
     async def __call__(self, environment, argv):
+        """run_kernel as a whole command: its files from a workspace snapshot."""
         try:
             options, _ = _parser().parse_known_args(argv)
             file = workspace_path(options.file)
@@ -257,12 +350,8 @@ class GpuRunner:
             save = workspace_path(options.save)
         except (argparse.ArgumentError, ValueError, SystemExit) as error:
             return self.refused(f'run_kernel: {error}')
-        # A profiled run holds the GPU about twice as long and counts as two runs.
-        cost = PROFILE_COST if '--profile' in argv else 1
-        if self.used + cost > self.limit:
-            left = self.limit - self.used
-            return self.refused(f'run_kernel: not enough GPU runs left in this episode ({left} of {self.limit}; '
-                                f'this run needs {cost}). --cpu runs still work.')
+        if self.used + run_cost(argv) > self.limit:
+            return self.refused(self.no_runs_left('run_kernel', run_cost(argv)))
         with tempfile.TemporaryDirectory() as scratch:
             tar = Path(scratch) / 'workspace.tar'
             try:
@@ -270,11 +359,25 @@ class GpuRunner:
             except Exception as error:  # a workspace over the snapshot limit
                 return self.refused(f'run_kernel: could not read the workspace to send the files: {error}')
             files = selected_files(tar.read_bytes(), file, inputs)
+        async with self.lock:
+            result, writes = await self._run(argv, files, file, inputs, save)
+        return await finish(environment, result, writes)
+
+    def no_runs_left(self, tool, cost):
+        left = self.limit - self.used
+        return (f'{tool}: not enough GPU runs left in this episode ({left} of {self.limit}; this run needs {cost}).'
+                + (' --cpu runs still work.' if tool == 'run_kernel' else ''))
+
+    async def _run(self, argv, files, file, inputs, save):
+        """A run_kernel request with its files ({workspace path: bytes}): (result, files to write)."""
+        cost = run_cost(argv)
+        if self.used + cost > self.limit:
+            return self.refused(self.no_runs_left('run_kernel', cost)), []
         for path, what in ((file, 'FILE'), (inputs, '--inputs')):
             if path is not None and path not in files:
-                return self.refused(f'run_kernel: {what} {path} is not a regular file in {WORKSPACE}')
+                return self.refused(f'run_kernel: {what} {path} is not a regular file in {WORKSPACE}'), []
         if sum(map(len, files.values())) > FILE_LIMIT:
-            return self.refused(f'run_kernel: the files to send exceed {FILE_LIMIT // 1024**2} MiB')
+            return self.refused(f'run_kernel: the files to send exceed {FILE_LIMIT // 1024**2} MiB'), []
         self.used += cost
         number = self.used
         stem = self.directory / f'gpu-run-{number:03d}'
@@ -292,7 +395,7 @@ class GpuRunner:
             record['infrastructure_error'] = str(error)
             stem.with_suffix('.json').write_text(json.dumps(record, indent=1))
             return self.refused(f'run_kernel: the GPU service was unavailable ({error}); nothing ran and the run '
-                                'was not counted. Try again later.', code=1)
+                                'was not counted. Try again later.', code=1), []
         record.update(service=service, finished=time.time())
         arrays = envelope.pop('arrays', None) if isinstance(envelope, dict) else None
         record['envelope'] = envelope
@@ -303,24 +406,22 @@ class GpuRunner:
             self.used -= cost
             print(f'{self.directory}: GPU runs unavailable: {envelope.get("error")}', flush=True)
             return self.refused('run_kernel: the GPU is not available for runs right now; nothing ran and the run '
-                                'was not counted. Try again later.', code=1)
+                                'was not counted. Try again later.', code=1), []
         text, code = self.describe(envelope, service, number)
         # Paths as the model wrote them: the GPU machine's /work is this workspace.
         text = text.replace(SAVED, save).replace(JUDGE_WORK + '/', WORKSPACE + '/')
+        writes = []
         if arrays is not None:
-            error = await write_back(environment, save, base64.b64decode(arrays), overwrite=True)
-            if error:
-                text += f'\n(the arrays could not be written to {save}: {error})'
-        return {'exit_code': code, 'timed_out': False, 'truncated': False, 'output': text}
+            writes.append({'path': save, 'data': base64.b64decode(arrays), 'overwrite': True,
+                           'failed': f'(the arrays could not be written to {save}: {{error}})'})
+        return {'exit_code': code, 'timed_out': False, 'truncated': False, 'output': text}, writes
 
     async def tool(self, environment, tool, argv, cwd=WORKSPACE):
-        """A harness tool request: the shim parses and packs it in the workspace (relative paths from
-        `cwd`), the GPU runs it."""
+        """A harness tool request as a whole command: the shim parses and packs it in the workspace
+        (relative paths from `cwd`), the GPU runs it."""
         cost = TOOL_COST[tool]
         if self.used + cost > self.limit:
-            left = self.limit - self.used
-            return self.refused(f'{tool}: not enough GPU runs left in this episode ({left} of {self.limit}; this run '
-                                f'needs {cost}).')
+            return self.refused(self.no_runs_left(tool, cost))
         where = '' if cwd == WORKSPACE else f'cd {shlex.quote(cwd)} && '
         prepared = await environment.run(f'{where}python {TOOL_DIR}/{tool}.py --prepare-request ' + shlex.join(argv))
         if prepared.get('exit_code') or prepared.get('timed_out'):
@@ -337,10 +438,18 @@ class GpuRunner:
         if len(found) != 2:
             return self.refused(f'{tool}: the request could not be read from the workspace; nothing ran.')
         request = json.loads(found[f'{REQUEST_DIR}/request.json'])
-        archive = found[f'{REQUEST_DIR}/inputs.tar']
+        async with self.lock:
+            result, writes = await self._tool(tool, argv, request, found[f'{REQUEST_DIR}/inputs.tar'])
+        return await finish(environment, result, writes)
+
+    async def _tool(self, tool, argv, request, archive):
+        """A harness tool request (the shim's parse) and its inputs: (result, files to write)."""
+        cost = TOOL_COST[tool]
+        if self.used + cost > self.limit:
+            return self.refused(self.no_runs_left(tool, cost)), []
         for key in ('export', 'output_dir'):
             if request.get(key) and not (request[key] + '/').startswith(WORKSPACE + '/'):
-                return self.refused(f'{tool}: {request[key]} is outside {WORKSPACE}; save results under {WORKSPACE}.')
+                return self.refused(f'{tool}: {request[key]} is outside {WORKSPACE}; save results under {WORKSPACE}.'), []
         self.used += cost
         number = self.used
         stem = self.directory / f'gpu-run-{number:03d}'
@@ -356,7 +465,7 @@ class GpuRunner:
             record['infrastructure_error'] = str(error)
             stem.with_suffix('.json').write_text(json.dumps(record, indent=1))
             return self.refused(f'{tool}: the GPU service was unavailable ({error}); nothing ran and the run '
-                                'was not counted. Try again later.', code=1)
+                                'was not counted. Try again later.', code=1), []
         files = outcome.pop('files', None) if isinstance(outcome, dict) else None
         report = outcome.pop('report', None) if isinstance(outcome, dict) else None
         record.update(service=service, outcome=outcome, finished=time.time(),
@@ -368,14 +477,14 @@ class GpuRunner:
             self.used -= cost
             print(f'{self.directory}: GPU runs unavailable: {outcome.get("error")}', flush=True)
             return self.refused(f'{tool}: the GPU is not available for runs right now; nothing ran and the run was '
-                                'not counted. Try again later.', code=1)
+                                'not counted. Try again later.', code=1), []
         left = self.limit - number
         lines = [f'[GPU runs used: {number} of {self.limit}; {left} left]', *request.get('notes', [])]
         if service.get('status') != 'COMPLETED':
             error = service.get('error') or {}
             message = str(error.get('message') if isinstance(error, dict) else error)
             lines.append(f'{tool}: the GPU request failed: {message[:500]}')
-            return {'exit_code': 1, 'timed_out': False, 'truncated': False, 'output': '\n'.join(lines)}
+            return {'exit_code': 1, 'timed_out': False, 'truncated': False, 'output': '\n'.join(lines)}, []
         stdout, stderr = outcome.get('stdout', ''), outcome.get('stderr', '')
         if stdout.strip():
             lines.append(_tail(stdout, SHOWN_BYTES // 2))
@@ -385,6 +494,7 @@ class GpuRunner:
         code = 1 if not isinstance(code, int) else (code if code >= 0 else 128 - code)
         if outcome.get('timed_out') or code in (128 + 9, 128 + 24):
             lines.append(f'{tool}: stopped at the time limit of a GPU run; nothing more ran.')
+        writes = []
         if tool in ('kcoral_ncu', 'kcoral_nsys'):
             if outcome.get('log'):
                 lines.append(f'{tool}: the profiler\'s log:\n' + _tail(outcome['log'], SHOWN_BYTES // 4))
@@ -393,21 +503,19 @@ class GpuRunner:
             if outcome.get('summary'):
                 lines.append(f'{tool}: summary of the report:\n' + _tail(outcome['summary'], SHOWN_BYTES // 3))
             if report is not None:
-                error = await write_back(environment, request['export'], report, request.get('force_overwrite'))
-                lines.append(f'{tool}: report saved to {request["export"]}' if not error
-                             else f'{tool}: the report could not be saved: {error}')
-                code = code or (1 if error else 0)
+                writes.append({'path': request['export'], 'data': report, 'overwrite': request.get('force_overwrite'),
+                               'saved': f'{tool}: report saved to {request["export"]}',
+                               'failed': f'{tool}: the report could not be saved: {{error}}', 'required': True})
             else:
                 name = 'NCU' if tool == 'kcoral_ncu' else 'nsys'
                 lines.append(f'{tool}: {name} produced no report' + (f' ({outcome["report_error"]})'
                                                                      if outcome.get('report_error') else ''))
                 code = code or 1
-            details = outcome.get('details')
-            if details:
+            if outcome.get('details'):
                 text = request['export'] + '.txt'
-                error = await write_back(environment, text, details.encode(), True)
-                lines.append(f'{tool}: its text form saved to {text}' if not error
-                             else f'{tool}: the text form could not be saved: {error}')
+                writes.append({'path': text, 'data': outcome['details'].encode(), 'overwrite': True,
+                               'saved': f'{tool}: its text form saved to {text}',
+                               'failed': f'{tool}: the text form could not be saved: {{error}}'})
         elif files is not None:
             base = request.get('output_dir')
             for name, data in sorted(files.items()):
@@ -415,12 +523,42 @@ class GpuRunner:
                 if not path.startswith(base.rstrip('/') + '/'):
                     lines.append(f'kcoral: artifact {name} escapes the output directory; not saved')
                     continue
-                error = await write_back(environment, path, data, request.get('force_overwrite'))
-                lines.append(f'kcoral: saved {path}' if not error else f'kcoral: {path} not saved: {error}')
+                writes.append({'path': path, 'data': data, 'overwrite': request.get('force_overwrite'),
+                               'saved': f'kcoral: saved {path}', 'failed': f'kcoral: {path} not saved: {{error}}'})
             if outcome.get('missing'):
                 lines.append(f'kcoral: missing artifacts: {", ".join(outcome["missing"])}')
                 code = code or 1
-        return {'exit_code': code, 'timed_out': False, 'truncated': False, 'output': '\n'.join(lines)}
+        return {'exit_code': code, 'timed_out': False, 'truncated': False, 'output': '\n'.join(lines)}, writes
+
+    async def serve(self, event):
+        """One request from the channel (a GPU tool inside any command; gpu_channel.py): the reply the
+        tool prints and saves. The request is the model's data: only its tool, argv, directory and
+        inputs are read, and the request itself is rebuilt from the argv as the tool's own parser
+        does, with the same checks as a whole command."""
+        try:
+            tool, argv, cwd, archive = channel_request(event)
+        except ValueError as error:
+            return {'exit_code': 2, 'output': f'GPU request refused: {error}'}
+        if tool == 'run_kernel':
+            try:
+                options, _ = _parser().parse_known_args(argv)
+                file = workspace_path(posixpath.join(cwd, options.file))
+                inputs = workspace_path(posixpath.join(cwd, options.inputs)) if options.inputs else None
+                save = workspace_path(posixpath.join(cwd, options.save))
+                files = selected_files(archive, file, inputs)
+            except (argparse.ArgumentError, ValueError, SystemExit, tarfile.TarError) as error:
+                return {'exit_code': 2, 'output': f'run_kernel: {error}'}
+            argv = absolute_arguments(argv, cwd)
+            async with self.lock:
+                result, writes = await self._run(argv, files, file, inputs, save)
+        else:
+            parsed = harness_request(tool, argv, cwd)
+            if isinstance(parsed, str):
+                return {'exit_code': 2, 'output': parsed}
+            async with self.lock:
+                result, writes = await self._tool(tool, argv, parsed, archive)
+        return {'exit_code': result['exit_code'], 'output': result['output'],
+                'files': [{**write, 'data': base64.b64encode(write['data']).decode()} for write in writes]}
 
     def describe(self, envelope, service, number):
         """(tool output, exit code) of a finished request."""
@@ -531,6 +669,13 @@ class RunnerEnvironment:
         return None if self._intercepted else getattr(self._environment, 'last_run', None)
 
     async def run(self, command):
+        if getattr(self._environment, 'gpu_channel', False):
+            # The sandbox serves the GPU tools' requests from inside any command (gpu_channel.py):
+            # pipes, scripts, loops and background jobs all reach the GPU, one request at a time.
+            self._intercepted = False
+            return await self._environment.run(command, gpu=self.runner.serve)
+        # Without the channel (an older worker): a GPU tool reaches the GPU only as the command's
+        # last command, which the controller takes over.
         found = intercept(command)
         self._intercepted = found is not None
         if found is not None:

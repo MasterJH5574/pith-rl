@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import resource
+import select
 import selectors
 import shutil
 import stat
@@ -721,9 +722,194 @@ def cpu_time_limit(method, wall_seconds, cpus):
     return wall_seconds * cpus if method in ('cpu_gate', 'run') else wall_seconds
 
 
-def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None):
+# ---- GPU tool requests from inside a command (the GPU tools' channel; gpu_run.GpuRunner.serve) -----
+#
+# A GPU tool in the sandbox (gpu_channel.py) writes a request directory under /workspace/.tirx/requests
+# and waits. While a `run` that allows it executes, this worker takes one request at a time: it reads
+# the directory without following links, marks it accepted, passes it to the controller as an event
+# line on stdout and writes the controller's reply (its next stdin line) as response.json. The
+# command's wall-clock limit pauses while a request is out, up to GPU_PAUSE_CAP in all.
+GPU_REQUESTS = ('.tirx', 'requests')
+GPU_REQUEST_LIMIT = 1024**2              # request.json
+GPU_INPUT_LIMIT = 33 * 1024**2           # inputs.tar: at most 32 MiB of files, with the tar headers
+GPU_REPLY_LIMIT = 128 * 1024**2          # one reply line from the controller
+GPU_PAUSE_CAP = 3600                     # seconds a command's limit may pause for GPU requests in all
+
+
+def _directory_fd(name, dir_fd=None):
+    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+
+
+def gpu_requests_fd(workspace):
+    """A descriptor of <workspace>/.tirx/requests reached without following links, or None."""
+    fd = _directory_fd(str(workspace))
+    try:
+        for part in GPU_REQUESTS:
+            following = _directory_fd(part, dir_fd=fd)
+            os.close(fd)
+            fd = following
+        return fd
+    except OSError:
+        os.close(fd)
+        return None
+
+
+def _read_regular(dir_fd, name, limit):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f'{name} is not a regular file')
+        if info.st_size > limit:
+            raise ValueError(f'{name} exceeds {limit // 1024**2} MiB')
+        with os.fdopen(os.dup(fd), 'rb') as handle:
+            data = handle.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError(f'{name} exceeds {limit // 1024**2} MiB')
+        return data
+    finally:
+        os.close(fd)
+
+
+def _write_new(dir_fd, name, data):
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=dir_fd)
+    with os.fdopen(fd, 'wb') as handle:
+        handle.write(data)
+
+
+def gpu_request_names(workspace):
+    """The request directories there now (a command's requests are only the ones made after it starts)."""
+    fd = gpu_requests_fd(workspace)
+    if fd is None:
+        return set()
+    try:
+        return set(os.listdir(fd))
+    finally:
+        os.close(fd)
+
+
+def next_gpu_request(workspace, seen):
+    """(name, request, inputs, error) of the oldest new request directory, marked accepted; or None.
+    A name that is not a plain directory is skipped without being followed."""
+    fd = gpu_requests_fd(workspace)
+    if fd is None:
+        return None
+    try:
+        for name in sorted(os.listdir(fd)):
+            if name.startswith('.') or name in seen:
+                continue
+            seen.add(name)
+            try:
+                sub = _directory_fd(name, dir_fd=fd)
+            except OSError:
+                continue
+            try:
+                try:
+                    _write_new(sub, 'accepted', b'')
+                except OSError:
+                    continue  # not ours to answer (made by the command itself, or gone)
+                try:
+                    request = json.loads(_read_regular(sub, 'request.json', GPU_REQUEST_LIMIT))
+                    inputs = _read_regular(sub, 'inputs.tar', GPU_INPUT_LIMIT)
+                    if not isinstance(request, dict):
+                        raise ValueError('request.json is not a JSON object')
+                except (OSError, ValueError) as error:
+                    return name, None, b'', str(error)
+                return name, request, inputs, None
+            finally:
+                os.close(sub)
+        return None
+    finally:
+        os.close(fd)
+
+
+def write_gpu_response(workspace, name, response):
+    """Answer request `name` (response.json, written whole); False when its directory is gone."""
+    fd = gpu_requests_fd(workspace)
+    if fd is None:
+        return False
+    try:
+        sub = _directory_fd(name, dir_fd=fd)
+    except OSError:
+        os.close(fd)
+        return False
+    try:
+        for leftover in ('response.json.part',):
+            try:
+                os.unlink(leftover, dir_fd=sub)
+            except OSError:
+                pass
+        _write_new(sub, 'response.json.part', json.dumps(response).encode())
+        os.rename('response.json.part', 'response.json', src_dir_fd=sub, dst_dir_fd=sub)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(sub)
+        os.close(fd)
+
+
+class GpuChannel:
+    """One command's GPU-tool requests: forwarded to the controller one at a time (`out` on stdout,
+    replies read from `reply_fd`), with the time they were out, to pause the command's limit."""
+
+    def __init__(self, workspace, out=None, reply_fd=0):
+        self.workspace, self.out, self.reply_fd = workspace, out or sys.stdout, reply_fd
+        self.seen = gpu_request_names(workspace)
+        self.outstanding = self.started = None
+        self.paused, self.count, self.buffer = 0.0, 0, bytearray()
+
+    def pause(self):
+        """Seconds the command's wall-clock limit is paused for: GPU requests out, capped."""
+        current = time.monotonic() - self.started if self.outstanding else 0.0
+        return min(self.paused + current, GPU_PAUSE_CAP)
+
+    def poll(self, wait=0.0):
+        """Forward one new request when none is out; otherwise take the controller's reply if it came."""
+        if self.outstanding is None:
+            found = next_gpu_request(self.workspace, self.seen)
+            if found is None:
+                return
+            name, request, inputs, error = found
+            if error is not None:
+                write_gpu_response(self.workspace, name, {'exit_code': 2, 'output': f'GPU request refused: {error}'})
+                return
+            self.count += 1
+            self.outstanding, self.started = name, time.monotonic()
+            print(json.dumps({'event': 'gpu_request', 'id': name, 'request': request,
+                              'inputs': base64.b64encode(inputs).decode()}), file=self.out, flush=True)
+            return
+        ready, _, _ = select.select([self.reply_fd], [], [], wait)
+        if ready:
+            chunk = os.read(self.reply_fd, 1 << 20)
+            if not chunk:
+                raise RuntimeError('The controller closed the RPC channel')
+            self.buffer.extend(chunk)
+            if len(self.buffer) > GPU_REPLY_LIMIT:
+                raise RuntimeError('GPU reply exceeds limit')
+        while b'\n' in self.buffer and self.outstanding is not None:
+            line, _, rest = bytes(self.buffer).partition(b'\n')
+            self.buffer = bytearray(rest)
+            message = json.loads(line)
+            if message.get('method') != 'gpu_response' or message.get('id') != self.outstanding:
+                raise RuntimeError('Unexpected RPC message during a command')
+            response = message.get('response') if isinstance(message.get('response'), dict) else {
+                'exit_code': 1, 'output': 'GPU request failed: no reply'}
+            write_gpu_response(self.workspace, self.outstanding, response)
+            self.paused += time.monotonic() - self.started
+            self.outstanding = None
+
+    def drain(self, seconds=4 * GPU_PAUSE_CAP):
+        """After the command ended: take the reply still due, so the RPC stays in step."""
+        end = time.monotonic() + seconds
+        while self.outstanding is not None and time.monotonic() < end:
+            self.poll(wait=1.0)
+
+
+def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None, gpu=None):
     """Run argv with a wall-clock timeout and capped output. cpu_limit: the per-process CPU-time
-    limit of argv's processes; the result then counts the processes killed at it (CpuLimitWatch)."""
+    limit of argv's processes; the result then counts the processes killed at it (CpuLimitWatch).
+    gpu: the workspace whose GPU-tool requests the command may send (GpuChannel), or None."""
     # A regular temporary input file avoids deadlocks when source is larger
     # than a pipe buffer. It is never mounted into the candidate filesystem.
     import tempfile
@@ -731,6 +917,7 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None)
         if input_bytes:
             source.write(input_bytes)
             source.seek(0)
+        channel = gpu if isinstance(gpu, GpuChannel) or gpu is None else GpuChannel(gpu)
         proc = subprocess.Popen(argv, stdin=source, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, env=env)
         captured = {'stdout': bytearray(), 'stderr': bytearray()}
@@ -743,12 +930,14 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None)
                 selector.register(proc.stdout, selectors.EVENT_READ, 'stdout')
                 selector.register(proc.stderr, selectors.EVENT_READ, 'stderr')
                 while selector.get_map():
-                    if time.monotonic() >= deadline:
+                    if time.monotonic() >= deadline + (channel.pause() if channel else 0):
                         timed_out = True
                         proc.kill()
                         break
                     if watch:
                         watch.sample()
+                    if channel:
+                        channel.poll()
                     for key, _ in selector.select(.1):
                         chunk = os.read(key.fileobj.fileno(), 8192)
                         if not chunk:
@@ -759,7 +948,7 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None)
                         cap = limit if name == 'stdout' else 16000
                         captured[name].extend(chunk[:max(0, cap - len(captured[name]))])
             if proc.poll() is None:
-                proc.wait(timeout=max(.1, deadline - time.monotonic()))
+                proc.wait(timeout=max(.1, deadline + (channel.pause() if channel else 0) - time.monotonic()))
         except subprocess.TimeoutExpired:
             timed_out = True
         finally:
@@ -768,6 +957,8 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None)
             proc.wait()
             proc.stdout.close()
             proc.stderr.close()
+            if channel:
+                channel.drain()
         cpu_limit_kills = None
         if watch:
             # Processes still running at the wall-clock limit were killed by it, not by RLIMIT_CPU.
@@ -776,6 +967,8 @@ def execute(argv, *, timeout, limit, input_bytes=None, env=None, cpu_limit=None)
             cpu_limit_kills = watch.kills
         return {'exit_code': proc.returncode, 'timed_out': timed_out,
                 **({} if cpu_limit_kills is None else {'cpu_limit_kills': cpu_limit_kills}),
+                **({} if channel is None else {'gpu_requests': channel.count,
+                                               'gpu_paused_seconds': round(channel.paused, 3)}),
                 'truncated': totals['stdout'] > limit or totals['stderr'] > 16000,
                 'stdout_bytes': totals['stdout'], 'stderr_bytes': totals['stderr'],
                 'stdout_limit': limit, 'stderr_limit': 16000,
@@ -1020,6 +1213,8 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
             method = request['method']
             if method == 'close':
                 break
+            if method == 'gpu_response':
+                continue  # a reply that came after its command was stopped: nobody waits for it
             if method == 'judge_prepare':
                 judge_builds += 1
                 result = judge_prepare(request, args=args, rootfs=rootfs, state=state, entry_script=entry,
@@ -1051,7 +1246,8 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
             before = resource.getrusage(resource.RUSAGE_CHILDREN)
             killed_before = oom_kills()
             result = execute(base[:-1] + [str(cpu_seconds)] + argv, timeout=args.timeout, limit=limit,
-                             env=environment, input_bytes=request.get('source', '').encode(), cpu_limit=cpu_seconds)
+                             env=environment, input_bytes=request.get('source', '').encode(), cpu_limit=cpu_seconds,
+                             gpu=workspace if method == 'run' and request.get('gpu_channel') is True else None)
             result['cpu_time_limit'] = cpu_seconds
             after = resource.getrusage(resource.RUSAGE_CHILDREN)
             killed_after = oom_kills()

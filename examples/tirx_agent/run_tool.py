@@ -26,7 +26,8 @@ TOOLS = ('kcoral_python', 'kcoral_ncu', 'kcoral_nsys', 'kcoral_compute_sanitizer
 
 def tool_files():
     """{path under DIRECTORY: source file} of everything seeded."""
-    files = {'run_kernel.py': SOURCE, 'tool_shim.py': BASE / 'kcoral_tools/shims/tool_shim.py'}
+    files = {'run_kernel.py': SOURCE, 'tool_shim.py': BASE / 'kcoral_tools/shims/tool_shim.py',
+             'gpu_channel.py': BASE / 'kcoral_tools/shims/gpu_channel.py'}
     files.update({f'{tool}.py': BASE / f'kcoral_tools/shims/{tool}.py' for tool in TOOLS})
     for path in sorted((BASE / 'kcoral_tools/evolution').rglob('*.py')):
         files[path.relative_to(BASE / 'kcoral_tools').as_posix()] = path
@@ -41,9 +42,8 @@ INSTRUCTIONS = f"""GPU tools
   come back into the workspace.
 - python {PATH} FILE runs one kernel in FILE on inputs you choose and prints
   the values it writes; --expect compares them, --bench times the kernel.
-- Each tool shows its usage with --help. A GPU tool runs on the GPU as the last command of a
-  run_command (only 2>&1 and | head -n N or | tail -n N may follow it). They grade nothing and
-  record no candidate."""
+- Each tool shows its usage with --help. GPU tools work from any command, script or pipeline;
+  GPU runs go one at a time. They grade nothing and record no candidate."""
 
 SCRIPT = r'''
 import base64, gzip, hashlib, io, os, sys, tarfile
