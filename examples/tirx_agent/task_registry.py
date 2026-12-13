@@ -434,13 +434,16 @@ def knowledge_base(options=None):
     return tuple(sorted(options))
 
 
-def knowledge_base_mounts(name, options):
-    """{sandbox path: checkout file} of a registry task's knowledge-base options (canonical)."""
-    docs = get_task(name).sandbox['docs']
+def knowledge_base_mounts(name, options, size=None):
+    """{sandbox path: checkout file} of a registry task's knowledge-base options (canonical) for one
+    shape (`size`, as task_mounts): a guide option mounts the overlay built from that shape's own
+    guide at the task's guide path."""
+    task = get_task(name)
+    docs = task.sandbox['docs']
     mounts = {}
     guide = [option for option in options if option in GUIDE_OPTIONS]
     if guide:
-        mounts[f'{DOCS}/{docs}'] = KNOWLEDGE_BASE_DIR / '+'.join(guide) / docs
+        mounts[f'{DOCS}/{docs}'] = KNOWLEDGE_BASE_DIR / '+'.join(guide) / task.shape(size).docs
     if 'guide_layout' in options:
         mounts[f'{DOCS}/CHECKER_NOTES.md'] = KNOWLEDGE_BASE_DIR / 'CHECKER_NOTES.md'
     if 'api_index_literal' in options:
@@ -492,7 +495,7 @@ def task_mounts(name, size=None, options=None):
     # committed: in every registry task's sandbox, pinned like the guide.
     if (BASE / 'docs' / API_INDEX).is_file():
         mounts[f'/opt/tirx-docs/{API_INDEX}'] = BASE / 'docs' / API_INDEX
-    for destination, source in knowledge_base_mounts(name, options).items():
+    for destination, source in knowledge_base_mounts(name, options, size).items():
         _check(destination.startswith(DOCS + '/') and not _inside(destination, DOCS + '/EXPLORATION.md'),
                f'{name}: knowledge-base path {destination} is not under {DOCS}')
         _check(source.is_file(), f'{name}: knowledge-base file {source} is missing; build it first')

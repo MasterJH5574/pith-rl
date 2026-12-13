@@ -30,6 +30,23 @@ class TaskGuideTests(unittest.TestCase):
     def test_written_variants_are_current(self):
         guides.main(['--check'])
 
+    def test_each_shape_mounts_the_overlay_of_its_own_guide(self):
+        """A size variant's guide options mount the variant built from its own guide (its sizes), at
+        the task's guide path; the default shape's stay the task guide's."""
+        shapes = 0
+        for task in REGISTRY_TASKS:
+            spec = task_registry.get_task(task)
+            path = f"{task_registry.DOCS}/{spec.sandbox['docs']}"
+            for label, shape in spec.shapes.items():
+                parts = guides.parse(task, shape.docs)
+                self.assertEqual(guides.build(parts, ()), (BASE / 'docs' / shape.docs).read_text())
+                for options in guides.VARIANTS:
+                    mounts = task_registry.task_mounts(task, label, options)
+                    self.assertEqual(mounts[path], task_registry.KNOWLEDGE_BASE_DIR / '+'.join(options) / shape.docs)
+                    self.assertEqual(mounts[path].read_text(), guides.build(parts, options))
+                shapes += label != spec.default_shape
+        self.assertGreaterEqual(shapes, 5)
+
     def test_each_v12i_guide_is_rebuilt_exactly_from_its_parts(self):
         for task in REGISTRY_TASKS:
             parts = guides.parse(task)

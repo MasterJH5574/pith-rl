@@ -17,8 +17,9 @@ checked by rebuilding the v12i guide byte for byte, so nothing task-specific is 
   `native_factory(...)` without saying what that is.
 
 usage: build_task_guides.py [--check]
-Writes docs/v12j/<variant>/<TASK>.md for the variants guide_layout, guide_factory and
-guide_factory+guide_layout, and docs/v12j/CHECKER_NOTES.md; --check only verifies that the written
+Writes docs/v12j/<variant>/<GUIDE>.md for the variants guide_layout, guide_factory and
+guide_factory+guide_layout, for every shape's guide of each task (<TASK>.md and, for a size variant,
+its own <TASK>_<SHAPE>.md), and docs/v12j/CHECKER_NOTES.md; --check only verifies that the written
 files are current.
 """
 import argparse
@@ -227,17 +228,29 @@ def substitute(text, entry):
     return text.replace('<ENTRY>', entry)
 
 
-def parse(task):
-    """{part: text} of a registry task's v12i guide; refuses a guide that is not rebuilt exactly."""
+def guides(spec):
+    """The guide files of a task's shapes: the default shape's (sandbox.docs) first, then each other
+    shape's own guide (shapes.<label>.docs), once each."""
+    names = [spec['sandbox']['docs']]
+    for shape in spec.get('shapes', {}).values():
+        if shape.get('docs') and shape['docs'] not in names:
+            names.append(shape['docs'])
+    return names
+
+
+def parse(task, docs=None):
+    """{part: text} of a registry task's v12i guide (`docs`: a shape's guide file; default the task's
+    sandbox.docs); refuses a guide that is not rebuilt exactly."""
     spec = json.loads((BASE / 'tasks' / f'{task}.json').read_text())
     entry, parameters = spec['entry'], spec['parameters']
-    text = (DOCS / spec['sandbox']['docs']).read_text()
+    docs = docs or spec['sandbox']['docs']
+    text = (DOCS / docs).read_text()
     head = text.split('\n## Knowledge base\n', 1)[0]
     match = re.search(r'\n## Submission ABI\n\n(Export a native .*?)\n' + re.escape(ABI_FORMS) + r'\n'
                       + re.escape(CHECKS_PREFIX) + r'(.*?)\n## Diagnostic', text, re.DOTALL)
     if match is None:
         raise ValueError(f'{task}: no v12i Submission ABI section')
-    parts = {'name': spec['sandbox']['docs'], 'entry': entry, 'parameters': parameters, 'head': head,
+    parts = {'name': docs, 'entry': entry, 'parameters': parameters, 'head': head,
              'export': match.group(1) + '\n', 'checks': match.group(2)}
     if rebuild_v12i(parts) != text:
         raise ValueError(f'{task}: {parts["name"]} differs from the v12i template beyond its own parts')
@@ -345,13 +358,14 @@ VARIANTS = (('guide_factory',), ('guide_layout',), ('guide_factory', 'guide_layo
 
 
 def outputs():
-    """{path: text} of every variant of every registry task's guide."""
+    """{path: text} of every variant of every registry task's guide, for each of its shapes' guides
+    (a size variant's guide is overlaid with its own text, not the default shape's)."""
     files = {}
     for task in json.loads((BASE / 'tasks/index.json').read_text())['tasks']:
         if task in LEGACY:
             continue
-        parts = parse(task)
-        for options in VARIANTS:
+        spec = json.loads((BASE / 'tasks' / f'{task}.json').read_text())
+        for parts, options in [(parse(task, docs), options) for docs in guides(spec) for options in VARIANTS]:
             text = build(parts, options)
             if 'guide_layout' in options:
                 lines = len(text.splitlines())

@@ -18,9 +18,15 @@ sys.path.insert(0, str(REPO / 'setup/tirx-b200'))
 from examples.tirx_agent.enroot_environment import EnrootEnvironment
 from examples.tirx_agent.enroot_worker import sandbox_masks, select_shape
 from examples.tirx_agent.kcoral_evaluator import trusted_files
-from examples.tirx_agent.task_registry import (BASE, controls, gate_file_pins, get_task, knowledge_base, shape_controls,
+from examples.tirx_agent.task_registry import (BASE, LEGACY_TASKS, controls, gate_file_pins, get_task, knowledge_base, shape_controls,
                                                shape_file_pins, task_file_pins, task_masks, tasks as registry_tasks)
 from test_rc0 import SOURCE
+
+
+def introduction(guide):
+    """A guide's title and introduction (up to its first section), whitespace-normalized: the text
+    that states the task's sizes, the same in the source guide and every knowledge-base overlay."""
+    return ' '.join(guide.split('\n## ', 1)[0].split())
 
 
 async def main():
@@ -127,6 +133,21 @@ async def main():
                 if seen['exit_code'] or seen['timed_out']:
                     raise RuntimeError(f'{name}: an unmasked path is missing or empty in the sandbox: {seen}')
                 reports['unmasked_paths'] = len(own)
+            if task_pins and task not in LEGACY_TASKS:
+                # The sandbox's guide is this shape's own (its introduction states the shape's sizes),
+                # whatever knowledge-base overlay is mounted, and not another shape's.
+                guide = f"/opt/tirx-docs/{get_task(task).sandbox['docs']}"
+                seen = await env.run(f'cat {shlex.quote(guide)}')
+                if seen['exit_code'] or seen['timed_out']:  # the introduction leads the output; a cut tail does not matter
+                    raise RuntimeError(f'{name}: the guide {guide} is unreadable: {seen}')
+                own_intro = introduction((BASE / 'docs' / get_task(task).shape(shape).docs).read_text())
+                if introduction(seen['output']) != own_intro:
+                    raise RuntimeError(f'{name}: {guide} does not state shape {shape or "default"}\'s sizes')
+                others = {label for label, other in get_task(task).shapes.items()
+                          if introduction((BASE / 'docs' / other.docs).read_text()) == own_intro}
+                if others != {get_task(task).shape(shape).label}:
+                    raise RuntimeError(f'{name}: shapes {sorted(others)} share one guide introduction')
+                reports['shape_guide'] = get_task(task).shape(shape).docs
             if name in control_names:
                 gate = await env.request('cpu_gate', source=source)
                 if gate['exit_code'] or gate['timed_out'] or gate['truncated']:
