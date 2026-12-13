@@ -798,12 +798,12 @@ def _fit(value, dtype):
         raise CtaRefuse(f'non-integer value of type {dtype} in an address or condition')
     bits = int(match[2])
     lo, hi = (0, 2 ** bits - 1) if match[1] else (-2 ** (bits - 1), 2 ** (bits - 1) - 1)
-    if bits == 64 and not match[1]:
-        return value  # int64 arithmetic below would itself overflow first; see _exact
-    array = np.asarray(value)
+    # An integer-typed value is an integer even when it came from a comparison: numpy bool arrays
+    # add and invert logically (True + True is True, ~True is False), the kernel does not.
+    array = np.asarray(value).astype(np.int64)
     if array.size and (array.min() < lo or array.max() > hi):
         raise CtaRefuse(f'{dtype} value outside its range in an address or condition')
-    return value
+    return array
 
 
 def _exact(r):
@@ -819,6 +819,9 @@ def _dtype(e):
     if ty is None:
         raise CtaRefuse(f'untyped {_cls(e)}')
     return str(ty)
+
+
+_ARITHMETIC = ('Add', 'Sub', 'Mul', 'Div', 'Mod', 'FloorDiv', 'FloorMod', 'LShift', 'RShift')
 
 
 class _Eval:
@@ -863,43 +866,52 @@ class _Eval:
             return _fit(self.local_value(e), _dtype(e))
         if name in _BIN:
             x, y = self(e.a), self(e.b)
-            if name == 'Add': r = x + y
-            elif name == 'Sub': r = x - y
-            elif name == 'Mul': r = x * y
-            elif name in ('FloorDiv', 'Div', 'FloorMod', 'Mod'):
-                if np.any(np.asarray(y) == 0):
-                    raise CtaRefuse('division by zero')
-                q = np.floor_divide(x, y)
-                if name in ('Div', 'Mod'):
-                    # Truncating division: round the floor quotient toward zero.
-                    q = q + ((np.mod(x, y) != 0) & ((np.asarray(x) < 0) != (np.asarray(y) < 0)))
-                r = {'FloorDiv': q, 'Div': q, 'FloorMod': x - y * q, 'Mod': x - y * q}[name]
-            elif name == 'Min': r = np.minimum(x, y)
-            elif name == 'Max': r = np.maximum(x, y)
-            elif name == 'EQ': r = x == y
-            elif name == 'NE': r = x != y
-            elif name == 'LT': r = x < y
-            elif name == 'LE': r = x <= y
-            elif name == 'GT': r = x > y
-            elif name == 'GE': r = x >= y
-            elif name == 'And': r = np.logical_and(x, y)
-            elif name == 'Or': r = np.logical_or(x, y)
-            elif name == 'BitwiseAnd': r = np.bitwise_and(x, y)
-            elif name == 'BitwiseOr': r = np.bitwise_or(x, y)
-            elif name == 'BitwiseXor': r = np.bitwise_xor(x, y)
-            elif name in ('LShift', 'RShift'):
-                # The checker shifts modulo the operand's width (Rust wrapping_shl/shr): only amounts
-                # inside the width mean the same thing here.
-                width = _INT.fullmatch(_dtype(e.a))
-                if width is None or np.any(np.asarray(y) < 0) or np.any(np.asarray(y) >= int(width[2])):
-                    raise CtaRefuse('shift amount outside the operand width')
-                r = np.left_shift(x, y) if name == 'LShift' else np.right_shift(x, y)
-            return _fit(_exact(r), _dtype(e))
+            try:
+                r = self._binary(name, x, y, e)
+            except (TypeError, ValueError, OverflowError) as error:
+                raise CtaRefuse(f'cannot evaluate {name}: {error}')
+            return r
         if name == 'Not':
             return np.logical_not(self(e.a))
         if name == 'BitwiseNot':
             return _fit(~np.asarray(self(e.a)), _dtype(e))
         raise CtaRefuse(f'cannot evaluate {name}')
+
+    def _binary(self, name, x, y, e):
+        if name in _ARITHMETIC and 'bool' in (_dtype(e.a), _dtype(e.b)):
+            raise CtaRefuse(f'{name} of a bool')
+        if name == 'Add': r = x + y
+        elif name == 'Sub': r = x - y
+        elif name == 'Mul': r = x * y
+        elif name in ('FloorDiv', 'Div', 'FloorMod', 'Mod'):
+            if np.any(np.asarray(y) == 0):
+                raise CtaRefuse('division by zero')
+            q = np.floor_divide(x, y)
+            if name in ('Div', 'Mod'):
+                # Truncating division: round the floor quotient toward zero.
+                q = q + ((np.mod(x, y) != 0) & ((np.asarray(x) < 0) != (np.asarray(y) < 0)))
+            r = {'FloorDiv': q, 'Div': q, 'FloorMod': x - y * q, 'Mod': x - y * q}[name]
+        elif name == 'Min': r = np.minimum(x, y)
+        elif name == 'Max': r = np.maximum(x, y)
+        elif name == 'EQ': r = x == y
+        elif name == 'NE': r = x != y
+        elif name == 'LT': r = x < y
+        elif name == 'LE': r = x <= y
+        elif name == 'GT': r = x > y
+        elif name == 'GE': r = x >= y
+        elif name == 'And': r = np.logical_and(x, y)
+        elif name == 'Or': r = np.logical_or(x, y)
+        elif name == 'BitwiseAnd': r = np.bitwise_and(x, y)
+        elif name == 'BitwiseOr': r = np.bitwise_or(x, y)
+        elif name == 'BitwiseXor': r = np.bitwise_xor(x, y)
+        elif name in ('LShift', 'RShift'):
+            # The checker shifts modulo the operand's width (Rust wrapping_shl/shr): only amounts
+            # inside the width mean the same thing here.
+            width = _INT.fullmatch(_dtype(e.a))
+            if width is None or np.any(np.asarray(y) < 0) or np.any(np.asarray(y) >= int(width[2])):
+                raise CtaRefuse('shift amount outside the operand width')
+            r = np.left_shift(x, y) if name == 'LShift' else np.right_shift(x, y)
+        return _fit(_exact(r), _dtype(e))
 
     def local_value(self, e):
         if _key(e.source) in self.a.touched:
