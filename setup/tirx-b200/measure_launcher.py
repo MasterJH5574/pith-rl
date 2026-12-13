@@ -19,7 +19,12 @@ traceback and exit code are what a direct ``python <entry> measure`` would give.
 exits 0, and after go_timeout seconds without ``go`` it exits TIMED_OUT, in both cases
 without touching the GPU.
 
-usage: measure_launcher.py <entry> <go_timeout_seconds>
+Staged (a registry entry, given its oracle module): before ``ready`` it also runs
+staged_measure.plan, the CPU part of task_worker.measure (seed, cases, float64 reference, initial
+buffers), and the self-check covers it; on ``go`` it runs staged_measure.measure on that plan and
+prints its report as the entry's ``print(json.dumps(main(oracle)))`` would.
+
+usage: measure_launcher.py <entry> <go_timeout_seconds> [<oracle module>]
 """
 import os
 import sys
@@ -40,8 +45,25 @@ ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'gemm_2048_
 # What the measure steps import, in their order; none of these initializes CUDA on import.
 PRELOAD = ('numpy', 'ml_dtypes', 'torch', 'tvm_ffi', 'tvm_tirx', 'tvm_tirx.tirx', 'tvm_tirx.codegen',
            'harness_benchmark_common', 'gpu_timing', 'factory_contract', 'attention_reference')
+# The judge-only module of the staged measure (remote_executor.STAGED).
+STAGED = 'staged_measure'
 DEFER_BRIDGE = 'TVM_FFI_DISABLE_TORCH_C_DLPACK'
 BAD_USAGE, NOT_READY, TIMED_OUT = 2, 75, 124
+
+
+class _StdoutToStderr:
+    """fd 1 pointed at stderr while entered, so stdout carries only the protocol and the report."""
+
+    def __enter__(self):
+        sys.stdout.flush()
+        self.saved = os.dup(1)
+        os.dup2(2, 1)
+
+    def __exit__(self, *exc):
+        sys.stdout.flush()
+        os.dup2(self.saved, 1)
+        os.close(self.saved)
+        return False
 
 
 def _preload():
@@ -52,21 +74,22 @@ def _preload():
     """
     import importlib
     imported, failed = [], {}
-    sys.stdout.flush()
-    saved = os.dup(1)
-    os.dup2(2, 1)
-    try:
+    with _StdoutToStderr():
         for name in PRELOAD:
             try:
                 importlib.import_module(name)
                 imported.append(name)
             except Exception as error:
                 failed[name] = type(error).__name__
-    finally:
-        sys.stdout.flush()
-        os.dup2(saved, 1)
-        os.close(saved)
     return imported, failed
+
+
+def _plan(oracle):
+    """staged_measure.plan for this oracle (fd 1 at stderr), and its timing for the ready line.
+    An exception propagates: the launcher then exits before ready, as the measure would have."""
+    import importlib
+    with _StdoutToStderr():
+        return importlib.import_module(STAGED).planned(oracle)
 
 
 def gpu_touched():
@@ -107,10 +130,13 @@ def _wait_for_go(timeout):
 
 
 def main(argv):
-    if len(argv) != 3 or argv[1] not in ENTRIES:
-        print('measure_launcher: usage: measure_launcher.py <entry> <go_timeout_seconds>', file=sys.stderr)
+    if (len(argv) not in (3, 4) or argv[1] not in ENTRIES
+            or (len(argv) == 4 and not argv[3].isidentifier())):
+        print('measure_launcher: usage: measure_launcher.py <entry> <go_timeout_seconds> [<oracle module>]',
+              file=sys.stderr)
         return BAD_USAGE
     entry, go_timeout = argv[1], float(argv[2])
+    oracle = argv[3] if len(argv) == 4 else None
     started = time.monotonic()
     deferred = DEFER_BRIDGE not in os.environ
     if deferred:
@@ -118,14 +144,19 @@ def main(argv):
     imported, failed = _preload()
     if deferred:
         del os.environ[DEFER_BRIDGE]
+    staged = None
+    if oracle is not None:
+        plan, staged = _plan(oracle)
     touched = gpu_touched()
     if touched:
         print('measure_launcher: the GPU was touched before go: ' + repr(touched), file=sys.stderr)
         return NOT_READY
     import json
-    print('ready ' + json.dumps({'import_seconds': round(time.monotonic() - started, 3),
-                                 'imported': imported, 'failed': failed,
-                                 'bridge_deferred': deferred}), flush=True)
+    ready = {'import_seconds': round(time.monotonic() - started, 3), 'imported': imported, 'failed': failed,
+             'bridge_deferred': deferred}
+    if staged is not None:
+        ready['staged'] = staged
+    print('ready ' + json.dumps(ready), flush=True)
     command = _wait_for_go(go_timeout)
     if command == 'eof':
         return 0
@@ -137,6 +168,10 @@ def main(argv):
         return BAD_USAGE
     if deferred:
         _restore_bridge()
+    if oracle is not None:
+        report = sys.modules[STAGED].measure(plan)
+        print(json.dumps(report))
+        return 0
     import runpy
     path = os.path.join(TRUSTED, entry)
     sys.argv = [path, 'measure']

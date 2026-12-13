@@ -9,8 +9,14 @@ uploads, starts the sandbox and lets ``measure_launcher.py`` import the runtime;
 ``measure_prepared`` (under the lease) tells it to go and collects the report.
 ``measure_isolated`` is the same measure as a single GPU run, and what
 ``measure_prepared`` runs if the launcher is gone before go.
+
+A staged measure (manifest ``staged``, registry entries only) also moves the measure's own CPU work
+out of the lease: the launcher derives every test case (seed, inputs, float64 reference, initial
+buffers; staged_measure.plan) before ``ready``, so ``measure_prepared`` holds the lease only to load,
+run, check and time.
 """
 
+import re
 import time as _time
 
 # When kcoral imported this module (under the GPU lease); with the measure marks it splits the
@@ -43,9 +49,11 @@ REGISTRY_FILES = {'task_worker.py', 'oracle_common.py', 'quant_formats.py', 'sil
 ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'gemm_2048_worker.py', 'attention_worker.py'} | REGISTRY_ENTRIES
 # Runs an entry's measure step in the split measure; never an entry itself.
 LAUNCHER = 'measure_launcher.py'
+# The staged measure of a registry entry, which the launcher imports (measure_launcher.STAGED).
+STAGED = 'staged_measure.py'
 ALLOWED = {'probe_worker.py', 'b200_worker.py', 'native_reference.py',
            'harness_benchmark_common.py', 'kernel.py', 'gpu_timing.py', 'factory_worker.py', 'gemm_2048_worker.py', 'factory_contract.py', 'zoo_reference.py', 'exploration_contract.py', 'attention_worker.py', 'attention_reference.py',
-           LAUNCHER} | REGISTRY_ENTRIES | REGISTRY_FILES
+           LAUNCHER, STAGED} | REGISTRY_ENTRIES | REGISTRY_FILES
 # What a prepare step may hand to its measure step; anything else stays in its sandbox.
 ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
 # Entries whose prepare step exports no reference library (the reference is computed in the measure).
@@ -60,6 +68,24 @@ ISOLATION = 'fresh bubblewrap: unshared PID/network/user/mount; readonly runtime
 # runs, so this is far above any seen; a launcher gone before go falls back to a single run.
 READY_TIMEOUT = 120
 GO_TIMEOUT = 7200
+# A staged measure's launcher also derives the test cases before ready (staged_measure.plan): CPU work
+# the measure's usual wall budget (_budget, 240 s) covered under the lease, so the wait for ready
+# gets that much on top of the startup's.
+PLAN_TIMEOUT = 240
+# A registry entry is the generated one-line file of its shape (task_registry generated_files); the
+# staged measure runs the oracle it names, as that line would, and nothing else.
+_REGISTRY_ENTRY = re.compile(r"import json\nfrom task_worker import main\nprint\(json\.dumps\(main\('([A-Za-z_][A-Za-z0-9_]*)'\)\)\)\n")
+
+
+def staged_oracle(files, entry):
+    """The oracle module a registry entry's measure runs, for the staged measure; ValueError if the
+    entry or its files are not a registry task's (only those have a staged measure)."""
+    match = _REGISTRY_ENTRY.fullmatch(files.get(entry, '')) if entry in REGISTRY_ENTRIES else None
+    if match is None:
+        raise ValueError('The staged measure needs a registry task entry')
+    if not {STAGED, 'task_worker.py', match.group(1) + '.py'} <= set(files):
+        raise ValueError('The staged measure needs its module, task_worker.py and the oracle')
+    return match.group(1)
 
 
 def _check(files, entry):
@@ -553,6 +579,9 @@ def prepare_measure(files, entry, manifest):
     _check(files, entry)
     if LAUNCHER not in files:
         raise ValueError('The split measure needs the trusted launcher')
+    if manifest.get('staged', False) not in (True, False):
+        raise ValueError('staged must be true or false')
+    oracle = (staged_oracle(files, entry),) if manifest.get('staged') else ()
     seconds = _measure_seconds(manifest, manifest.get('large_compile') is True)
     artifacts, digests, large_compile = _stage_artifacts(entry, manifest)
     prepared = _PreparedMeasure(files, entry, digests)
@@ -560,14 +589,15 @@ def prepare_measure(files, entry, manifest):
     prepared.raised = manifest.get('measure_seconds') is not None
     try:
         prepared.box, cmd, env, prepared.trusted_paths = _sandbox_launch(
-            files, ('/opt/trusted/' + LAUNCHER, entry, str(GO_TIMEOUT)), gpu=True,
+            files, ('/opt/trusted/' + LAUNCHER, entry, str(GO_TIMEOUT), *oracle), gpu=True,
             large_compile=large_compile, artifacts=artifacts, **_raised_cpu(manifest, seconds))
         prepared.cpu_before = resource.getrusage(resource.RUSAGE_CHILDREN)
         prepared.tree = _ReapedSandboxTree().__enter__()
         launched = _time.monotonic()
         prepared.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.PIPE)
-        line, prepared.stdout, prepared.stderr = _until_ready(prepared.proc, launched + READY_TIMEOUT)
+        ready_seconds = READY_TIMEOUT + (PLAN_TIMEOUT if oracle else 0)
+        line, prepared.stdout, prepared.stderr = _until_ready(prepared.proc, launched + ready_seconds)
         prepared.wall = _time.monotonic() - launched
         if line is not None and line.startswith(b'ready '):
             import json
@@ -576,9 +606,16 @@ def prepare_measure(files, entry, manifest):
             raise RuntimeError('Unexpected measure launcher output: ' + _text(line)[:200])
         else:
             try:  # both pipes closed: the launcher is exiting
-                prepared.proc.wait(timeout=max(1.0, launched + READY_TIMEOUT - _time.monotonic()))
+                prepared.proc.wait(timeout=max(1.0, launched + ready_seconds - _time.monotonic()))
             except subprocess.TimeoutExpired:
-                raise RuntimeError(f'The measure launcher was not ready within {READY_TIMEOUT} s: '
+                if oracle and _phases(_text(prepared.stderr))[1] is not None:
+                    # Still deriving the test cases (its trusted_plan phase line): work the unstaged
+                    # measure did under its own budget, so this is that measure's timeout, as the
+                    # client reads it (kcoral_evaluator.judge_timed_out), not an outage.
+                    prepared.reap()
+                    raise subprocess.TimeoutExpired(
+                        _timeout_summary(_phases(_text(prepared.stderr))[1], prepared.cpu()), ready_seconds) from None
+                raise RuntimeError(f'The measure launcher was not ready within {ready_seconds} s: '
                                    + _text(prepared.stderr)[-2000:]) from None
             # It exited before ready: that exit is the measure's result, as in a single run.
             out, err = prepared.proc.communicate()
