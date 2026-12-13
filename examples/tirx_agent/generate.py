@@ -263,8 +263,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # limit ends it ('wall_clock'): the final evaluation grades it; it is never excluded.
     # "episode_clock": "model" counts the episode's time without its waits for shared infrastructure
     # (episode_clock.py: judge slots, kcoral's queue, busy judges, sandbox CPUs), with a hard cap of
-    # episode_wait_cap (default 2) times episode_seconds of real time, past which the episode is
-    # excluded from training; absent or "wall" counts all wall time.
+    # episode_wait_cap (default 2) times episode_seconds of real time, which ends the episode as the
+    # wall clock does (termination 'wait_cap': graded; excluded only without any candidate); absent
+    # or "wall" counts all wall time.
     clock_mode = config.get('episode_clock', 'wall')
     if clock_mode not in ('wall', 'model'):
         raise ValueError('episode_clock must be "wall" or "model"')
@@ -630,6 +631,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
             save(directory / 'first.json', sample.to_dict())
             if sample.status == sample.Status.ABORTED:
                 reason = sample.metadata.get('tirx_performance_score', {}).get('failure_kind', 'unknown')
+                if reason == 'wait_cap_no_candidate':
+                    raise WaitCapExceeded('Shared-infrastructure waits reached the real-time cap before any '
+                                          f'candidate; trace: {directory}')
                 raise UngradedEpisode(f'Acquisition needs evaluator adjudication: {reason}; trace: {directory}')
             if optimization_follows(sample.metadata):
                 await snapshot_workspace(env, directory, sample.metadata)
@@ -667,9 +671,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
                         continuation_observation=initial, **phase_options)
         return export_episode(sample, allow_crossing=crossing, credit_mode=credit[0], credit_options=credit[1])
     except WaitCapExceeded as error:
-        # Our infrastructure held the episode past its real-time cap: excluded, never graded -1.
-        sample.metadata['tirx_termination'] = 'infrastructure_wait_cap'
-        cause = {'candidate_id': None, 'sha256': None, 'failure_kind': 'infrastructure_wait_cap',
+        # Our waits took the episode to its real-time cap before it had any candidate: nothing to
+        # grade, so it is excluded, never graded -1 (with a candidate, the cap grades it instead).
+        cause = {'candidate_id': None, 'sha256': None, 'failure_kind': 'wait_cap_no_candidate',
                  'stage': 'episode', 'exit_code': None, 'error': str(error)}
         placeholder = exclude_ungraded(sample, error, directory, evaluation, causes=[cause])
         if placeholder is None:
