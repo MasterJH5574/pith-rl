@@ -153,6 +153,23 @@ class DiagnosticsTests(unittest.TestCase):
                     with self.assertRaisesRegex(CtaRefuse, 'not boolean'):
                         reduced_function(func, [2, 1, 1], [0, 1])
 
+    def test_shared_memory_past_the_b200_limit_is_an_invalid_launch(self):
+        # The checkers analyze the kernel for sm_100a, the GPU evaluation's target: 227 KiB of shared
+        # memory per block. 300 KiB is a launch CUDA rejects; 200 KiB is checked as before.
+        line = '    s = T.alloc_shared((64,), "bfloat16")'
+        assert line in SOURCE
+        for words, expected in ((76800, 'checker_findings'), (51200, None)):
+            with self.subTest(words=words):
+                self.path.write_text(SOURCE.replace(line, line + f'''
+    big = T.alloc_shared(({words},), "float32")
+    big[t] = T.float32(1)''').replace('    T.cuda.cta_sync()\n', '    T.cuda.cta_sync()\n    s[t] = T.Cast("bfloat16", big[(t + 1) % 32])\n    T.cuda.cta_sync()\n', 1))
+                for tool in ('synccheck', 'racecheck'):
+                    result = check(self.path, tool)
+                    self.assertEqual(result['failure_kind'], expected, result)
+                    if expected:
+                        self.assertEqual([f['kind'] for f in result['report']['findings']], ['invalid_launch'])
+                        self.assertIn('sm_100a', result['report']['findings'][0]['message'])
+
     def test_alignment_requires_source_linked_native_fault(self):
         text='warp 0 failed: kernel:0/warp:0/seq:4/source:op:98/loops:[] kind:load active_mask:0xffffffff: load requires 4-byte alignment on lane 1'
         for op,msg,expected in [('tirx.ptx.ld_vec',text,'checker_findings'),

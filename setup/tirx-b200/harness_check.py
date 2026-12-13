@@ -539,7 +539,7 @@ def check_registry_task(path, mode, spec):
         if mode in ('synccheck', 'racecheck', 'numsim'):
             stage = 'checker_execution'
             analysis_func, refolded = checked_loop_form(path, source, func, entry=entry, parameters=parameters)
-            normalized, normalization = normalize_for_checks(analysis_func)
+            normalized, normalization = normalize_for_checks(with_target_arch(analysis_func))
             normalization['verified_refolded_loops'] = refolded
         if mode in ('synccheck', 'racecheck'):
             report = (representative_check(mode, normalized, inputs, normalization)
@@ -554,6 +554,32 @@ def check_registry_task(path, mode, spec):
         return {**diagnostic(result), **result}
     except Exception as exc:
         return failure(identity, stage, exc, explain(source, entry, parameters, stage, exc, path=path))
+
+
+# The GPU evaluation compiles every candidate for B200 (dump_report's target).
+TARGET_ARCH = 'sm_100a'
+
+
+def with_target_arch(func):
+    """The function the checkers analyze, with the CUDA architecture the GPU evaluation compiles for.
+
+    NumSim reads the architecture from backend_config["cuda"]["arch"] (a device entry's, else the
+    function's): it selects the launch limits a launch CUDA rejects is checked against, and the TCGEN
+    descriptor layout. Without it a kernel is checked against no architecture. An architecture the
+    kernel authors is kept; other backend_config keys are kept."""
+    existing = func.attrs.get('backend_config') if func.attrs is not None else None
+    config = {}
+    if existing is not None:
+        try:
+            config = json.loads(str(existing))
+        except ValueError:
+            return func
+        if not isinstance(config, dict) or not isinstance(config.get('cuda', {}), dict):
+            return func
+    if 'arch' in config.get('cuda', {}):
+        return func
+    config.setdefault('cuda', {})['arch'] = TARGET_ARCH
+    return func.with_attr('backend_config', json.dumps(config))
 
 
 class TVMCompileError(RuntimeError):
@@ -660,7 +686,7 @@ def check(path, mode):
             analysis_func, refolded = checked_loop_form(path, source, func,
                 entry='attention' if attention else 'gemm',
                 parameters=('Q','K','V','O') if attention else ('A','B','C'))
-            normalized, normalization = normalize_for_checks(analysis_func)
+            normalized, normalization = normalize_for_checks(with_target_arch(analysis_func))
             normalization['verified_refolded_loops'] = refolded
         if mode in ('synccheck', 'racecheck'):
             stage = 'checker_execution'
