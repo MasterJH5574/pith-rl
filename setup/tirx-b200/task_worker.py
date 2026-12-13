@@ -162,13 +162,66 @@ def prepare(oracle_name):
 # write through a GPU pointer, say) then names the code that ran. remote_executor._measure_envelope
 # reads and removes them, so the report and stderr are what they were without them.
 PHASE = 'tirx-measure-phase'
+# Seconds between the measure's whole CPU cap (the hard RLIMIT_CPU) and the soft limit of our own
+# phases, so that cap stops a measure with SIGXCPU (gpu_worker_cpu_limit) rather than SIGKILL.
+TRUSTED_CPU_MARGIN = 5
+
+
+class CpuBudget:
+    """The measure's CPU-time limit, split by phase (remote_executor._sandbox_launch sets both ends).
+
+    The sandbox starts the measure with RLIMIT_CPU soft at the kernel's budget (90 s) and hard at the
+    whole measure's cap, below its wall budget. In the candidate_* phases the soft limit allows the
+    kernel's budget less what earlier candidate phases used, so a kernel that never finishes is still
+    stopped by SIGXCPU in its own phase with mostly user time (kcoral_evaluator.hang_phase). In our own
+    phases it is the cap: their CPU time, most of it system time spent in the NVIDIA driver when the
+    judge GPU is slow to set up a context or allocate (v12 kills: ~2 s user and 88-210 s system,
+    starting at the first CUDA allocation), no longer ends the measure at the kernel's budget; the
+    wall budget does. A sandbox whose hard limit leaves no room above the soft one (an older
+    executor, a large compile, a client-raised budget) keeps the single limit, untouched."""
+
+    def __init__(self):
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_CPU)
+        self.hard, self.kernel, self.trusted = hard, soft, hard - TRUSTED_CPU_MARGIN
+        self.enabled = resource.RLIM_INFINITY not in (soft, hard) and self.trusted > soft
+        self.spent, self.entered = 0.0, None  # kernel-phase CPU so far; CPU at the current one's start
+
+    @staticmethod
+    def used():
+        """CPU seconds of every thread of this process: what RLIMIT_CPU counts."""
+        import resource
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        return usage.ru_utime + usage.ru_stime
+
+    def enter(self, name):
+        if not self.enabled:
+            return
+        import resource
+        now = self.used()
+        if self.entered is not None:
+            self.spent += now - self.entered
+            self.entered = None
+        soft = self.trusted
+        if name.startswith('candidate_'):
+            self.entered = now
+            soft = min(soft, math.ceil(now + self.kernel - self.spent))
+        resource.setrlimit(resource.RLIMIT_CPU, (soft, self.hard))
+
+
+_budget = None
 
 
 def phase(name, detail=''):
     """Mark the start of a phase of the measure step: candidate_* while the candidate's code runs,
-    trusted_* while ours does."""
+    trusted_* while ours does. Moves the CPU-time limit to the phase's budget (CpuBudget)."""
+    global _budget
+    if _budget is None:
+        _budget = CpuBudget()
+    # The line first: a limit already reached is then reported in the phase that reached it.
     sys.stderr.write(f'{PHASE} {name} {detail}'.rstrip() + '\n')
     sys.stderr.flush()
+    _budget.enter(name)
 
 
 def measure(oracle_name):

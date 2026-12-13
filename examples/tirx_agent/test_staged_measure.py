@@ -146,7 +146,7 @@ class Box:
 def stub_launch(stub, seed, budget):
     """A remote_executor._sandbox_launch without bubblewrap: the trusted files in a directory, the
     /opt paths pointed at it, the stub modules on the path and the seed forced."""
-    def launch(files, program, *, gpu, large_compile, artifacts=None, seconds=None):
+    def launch(files, program, *, gpu, large_compile, artifacts=None, seconds=None, wall=None):
         root = Path(tempfile.mkdtemp(prefix='stub-sandbox-'))
         trusted = root / 'trusted'
         trusted.mkdir()
