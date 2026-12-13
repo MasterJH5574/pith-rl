@@ -1,5 +1,5 @@
 {
-  "runtime_id": "stable010-enroot-727db1697930",
+  "runtime_id": "stable010-enroot-PENDING",
   "judge_url": "http://127.0.0.1:8901",
   "context_tokens": 131072,
   "episode_turns": 180,
@@ -29,7 +29,20 @@
   "summary_tokens": 4096,
   "evaluate_cpu_time": true,
   "summary_read_facts": true,
+  "turn_cap_note": true,
+  "observation_elision": "v12j",
+  "knowledge_base": [
+    "api_index_literal",
+    "guide_factory",
+    "guide_layout",
+    "instruction_examples",
+    "kernel_catalog",
+    "ptx_layouts",
+    "sandbox_skill_notes"
+  ],
   "run_kernel": true,
+  "episode_clock": "model",
+  "episode_wait_cap": 2,
   "first_correct_compaction": false,
   "trigger_fraction": 0.95,
   "compaction_fit_summary": true,

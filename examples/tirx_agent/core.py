@@ -9,6 +9,7 @@ import shlex
 import time
 from copy import deepcopy
 
+from .episode_clock import WaitCapExceeded
 from .performance_reward import CALIBRATION, VERSION, final_evaluation, no_incumbent_score, recheck_record
 
 
@@ -1068,9 +1069,13 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         if deadline is None:
             return False
         if hasattr(deadline, 'expired'):  # an episode_clock.EpisodeClock: model time, with a real-time cap
-            deadline.check_cap()
-            return deadline.expired()
+            return deadline.capped() or deadline.expired()
         return time.monotonic() >= deadline
+
+    def time_up():
+        """The termination of an expired episode: 'wait_cap' when our waits took it to the real-time
+        cap, else 'wall_clock'. Both end it the same way: the best candidate so far is graded."""
+        return 'wait_cap' if hasattr(deadline, 'capped') and deadline.capped() else 'wall_clock'
 
     def generated_count():
         return sum(sample.loss_mask) + (compaction.prior_generated if compaction else 0)
@@ -1135,6 +1140,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         return {**observation, 'kernel_probe': line}
 
     async def finalize(reason, status):
+        if hasattr(deadline, 'disarm'):
+            deadline.disarm()  # the final evaluation and recheck are not cut short by the wait cap
         if evaluate_final_candidate:
             # A kernel.py the evaluator cannot take ends as a missing one.
             source, problem = await read_kernel(environment)
@@ -1147,6 +1154,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 if not any(candidate['sha256'] == digest for candidate in sample.metadata['tirx_candidates']):
                     sample.metadata['tirx_terminal_evaluation'] = await evaluate_candidate(source)
         if best is None:
+            if reason == 'wait_cap' and not sample.metadata["tirx_candidates"]:
+                # Our waits took the time before the model had a candidate: nothing to grade, so the
+                # episode is excluded from training (generate.py), never graded -1.
+                sample.metadata["tirx_performance_score"] = {'reward': None, 'failure_kind': 'wait_cap_no_candidate'}
+                return finish(reason, sample.Status.ABORTED, None)
             if task_metadata.get("task_id") in CALIBRATION:
                 score = no_incumbent_score(task_metadata["task_id"], sample.metadata["tirx_candidates"])
                 sample.metadata["tirx_performance_score"] = score
@@ -1223,7 +1235,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
 
     for turn in range(max_turns):
         if expired():
-            return await finalize('wall_clock', sample.Status.TRUNCATED)
+            return await finalize(time_up(), sample.Status.TRUNCATED)
         # A generation cap is a transport chunk, not a completed model turn.
         # Continue the exact token prefix without inserting a tool observation,
         # up to max_turn_tokens for the whole turn.
@@ -1437,7 +1449,13 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 call_event = event if index == 0 else {}
                 if index:
                     event.setdefault('parallel_calls', []).append(call_event)
-                result, ending = await run_call(*call, call_event)
+                try:
+                    result, ending = await run_call(*call, call_event)
+                except WaitCapExceeded as error:
+                    # A wait for shared infrastructure reached the real-time cap inside this call:
+                    # the call has no result, and the episode ends as at the wall clock.
+                    call_event['wait_cap'] = str(error)
+                    result, ending = {'error': NOT_RUN_TIME}, ('wait_cap', sample.Status.TRUNCATED)
                 results.append(result)
                 if ending is not None or call[0] in ('evaluate', 'submit'):
                     stop = NOT_RUN_AFTER.format(name=call[0])

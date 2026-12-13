@@ -14,9 +14,12 @@ config's "episode_clock": "model" it does not count:
                  CPU gate's, a judge build's and the tool sandbox's start.
 
 The model's own work stays counted: generation, its commands, the CPU gate's and the judge's run time
-on its kernels, and its GPU runs. A hard cap on real time (default twice episode_seconds) still ends
-an episode whose waits never end: WaitCapExceeded, which generate.py turns into an exclusion from
-training (an infrastructure outcome, never a -1).
+on its kernels, and its GPU runs. A hard cap on real time (episode_wait_cap times episode_seconds)
+still ends an episode whose waits never end, as the wall clock ends one today (termination
+'wait_cap'): the best candidate so far is graded, demonstrated failures only give -1, and only an
+episode with no candidate at all is excluded from training. A wait that reaches the cap raises
+WaitCapExceeded once (core.run_episode ends the episode there); the clock is then disarmed, so the
+final recheck of the best candidate is not cut short.
 
 The clock of the running episode is a context variable (CLOCK), so the evaluator, the GPU runner and
 the sandbox launcher, including their worker threads (asyncio.to_thread copies the context), record
@@ -46,6 +49,7 @@ class EpisodeClock:
         self.started = now()
         self.waits = collections.Counter()
         self.counts = collections.Counter()
+        self.cap_reached = None  # real seconds when the cap was reached
         self._lock = threading.Lock()
 
     def exclude(self, kind, seconds):
@@ -72,15 +76,26 @@ class EpisodeClock:
         return self.model_seconds() >= self.seconds
 
     def capped(self):
-        return self.cap_seconds is not None and self.real_seconds() >= self.cap_seconds
+        """Whether the real-time cap is reached (it stays reached once it was, disarmed or not)."""
+        if self.cap_reached is None and self.cap_seconds is not None and self.real_seconds() >= self.cap_seconds:
+            self.cap_reached = round(self.real_seconds(), 1)
+        return self.cap_reached is not None
 
     def check_cap(self):
-        if self.capped():
+        """Raise WaitCapExceeded at the cap, once: the episode then ends and grades its best candidate."""
+        if self.capped() and not self.disarmed:
+            self.disarmed = True
             raise WaitCapExceeded(f'The episode reached its cap of {self.cap_seconds:.0f} s of real time '
                                   f'({self.excluded_seconds():.0f} s of it waiting for shared infrastructure)')
 
+    disarmed = False
+
+    def disarm(self):
+        """No more WaitCapExceeded: the episode is ending (its final recheck runs to completion)."""
+        self.disarmed = True
+
     def record(self):
-        return {'budget_seconds': self.seconds, 'cap_seconds': self.cap_seconds,
+        return {'budget_seconds': self.seconds, 'cap_seconds': self.cap_seconds, 'cap_reached': self.cap_reached,
                 'real_seconds': round(self.real_seconds(), 1), 'model_seconds': round(self.model_seconds(), 1),
                 'excluded_seconds': {k: round(v, 1) for k, v in sorted(self.waits.items())},
                 'excluded_counts': dict(sorted(self.counts.items()))}

@@ -984,6 +984,71 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                 # The final evaluation grades the saved kernel; without a candidate, the usual -1.
                 self.assertEqual(result.reward, 2. if evaluated else -1)
 
+    def capped_clock(self):
+        """An episode clock (budget 100 s, cap 200 s) on a fake time the test advances."""
+        from .episode_clock import EpisodeClock
+        now = [1000.]
+        return EpisodeClock(100, 200, now=lambda: now[0]), now
+
+    async def test_wait_cap_grades_the_best_candidate_as_the_wall_clock_does(self):
+        clock, now = self.capped_clock()
+
+        class WaitingEnvironment(Environment):
+            async def run(self, command):
+                if command == 'wait':  # a command that waited 250 s for shared infrastructure
+                    now[0] += 250
+                    clock.exclude('judge_slot', 250)
+                return await super().run(command)
+        actions = ['{"name":"run_command","arguments":{"command":"write"}}', '{"name":"evaluate","arguments":{}}',
+                   '{"name":"run_command","arguments":{"command":"wait"}}']
+        result, env, _, requests = await self.episode(actions, environment=WaitingEnvironment(), deadline=clock,
+                                                      evaluate_final_candidate=True)
+        self.assertEqual(len(requests), 3)  # no turn after the cap
+        self.assertTrue(clock.capped() and not clock.expired())  # the model's own time was not used up
+        self.assertEqual((result.metadata['tirx_termination'], result.status), ('wait_cap', 'truncated'))
+        self.assertEqual(result.reward, 2.)  # the correct kernel is graded, not lost to our waits
+        self.assertEqual(clock.record()['cap_reached'], 250)
+
+    async def test_wait_cap_inside_a_call_ends_the_episode_and_grades_it(self):
+        from .episode_clock import WaitCapExceeded
+        clock, now = self.capped_clock()
+        calls = []
+
+        async def evaluate(source, metadata):
+            calls.append(source)
+            if len(calls) == 2:  # the second evaluate waits for a judge slot until the cap
+                now[0] += 250
+                clock.check_cap()
+            return {'correct': True, 'baseline_ms': 2.0, 'latency_ms': 1.0}
+        sample, env, tokenizer = Sample(), Environment(), Tokenizer()
+        actions = ['{"name":"run_command","arguments":{"command":"write"}}', '{"name":"evaluate","arguments":{}}',
+                   '{"name":"evaluate","arguments":{}}', '{"name":"submit","arguments":{}}']
+
+        async def infer(ids, remaining):
+            tokens = tokenizer.encode(actions.pop(0))
+            return {"text": "", "meta_info": {"output_token_logprobs": [[-0.3, t, None] for t in tokens],
+                                              "finish_reason": {"type": "stop"}}}
+        result = await run_episode(None, sample, tokenizer, infer, env, evaluate, deadline=clock,
+                                   evaluate_final_candidate=True)
+        self.assertEqual(actions, ['{"name":"submit","arguments":{}}'])  # no turn after the cap
+        self.assertEqual((result.metadata['tirx_termination'], result.status), ('wait_cap', 'truncated'))
+        self.assertIn('wait_cap', result.metadata['tirx_events'][-1])
+        # The clock is disarmed for the end: the final recheck of the first correct kernel runs and grades it.
+        self.assertGreater(len(calls), 2)
+        self.assertEqual(result.reward, 2.)
+        clock.check_cap()  # raised once only
+        self.assertTrue(issubclass(WaitCapExceeded, Exception))
+
+    async def test_wait_cap_before_any_candidate_is_excluded_not_graded(self):
+        clock, now = self.capped_clock()
+        now[0] += 250  # the episode reached the cap waiting, before the model's first turn
+        result, env, _, requests = await self.episode(['{"name":"submit","arguments":{}}'], deadline=clock,
+                                                      evaluate_final_candidate=True)
+        self.assertEqual(requests, [])
+        self.assertEqual((result.metadata['tirx_termination'], result.status), ('wait_cap', 'aborted'))
+        self.assertIsNone(result.reward)
+        self.assertEqual(result.metadata['tirx_performance_score']['failure_kind'], 'wait_cap_no_candidate')
+
     async def test_wall_clock_deadline_keeps_the_first_correct_kernel_in_optimization(self):
         sample, env, _, _ = await self.episode([
             '{"name":"run_command","arguments":{"command":"write"}}',
@@ -2016,7 +2081,6 @@ class CompactionLimitTests(unittest.IsolatedAsyncioTestCase):
         # v12k-nsight: the same arm on the image with the Nsight CLIs (build_nsight_layer.sh).
         self.assertEqual(configs['v12k-nsight-lc256b-config.json'],
                          {**configs['v12k-lc256b-config.json'], 'runtime_id': 'stable010-enroot-3f050f9a98a1'})
-
 
     def test_long_context_datasets_state_their_budget(self):
         from .task_registry import task_ids, task_prompt

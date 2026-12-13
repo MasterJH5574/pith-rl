@@ -38,7 +38,10 @@ class EpisodeClockTests(unittest.TestCase):
         now.now += 50
         with self.assertRaises(WaitCapExceeded):
             clock.check_cap()
+        clock.check_cap()  # once: the episode is ending and its final recheck must not be cut short
+        self.assertTrue(clock.capped())
         record = clock.record()
+        self.assertEqual(record['cap_reached'], 200)
         self.assertEqual(record['excluded_seconds'], {'judge_queue': 15, 'judge_slot': 30, 'sandbox_queue': 5})
         self.assertEqual((record['real_seconds'], record['model_seconds']), (200, 150))
 
