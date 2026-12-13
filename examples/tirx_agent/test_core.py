@@ -1891,7 +1891,11 @@ class CompactionLimitTests(unittest.IsolatedAsyncioTestCase):
                 continue
             limits = compaction_limits(config)
             with self.subTest(config=name):
-                if name.startswith(('v12-lc', 'v12g-lc', 'v12i-lc', 'v12j-lc', 'v12k-lc', 'v12k-nsight-lc')) and not name.endswith('lc32ctl-config.json'):
+                if name == 'v12oc-lc128-config.json':
+                    self.assertEqual(limits, {'summary_tokens': 4096, 'trigger_fraction': .95, 'tail_tokens': 24576,
+                                              'last_exchange_tokens': 12288, 'tail_exchanges': 16})
+                    continue
+                if name.startswith(('v12-lc', 'v12g-lc', 'v12i-lc', 'v12j-lc', 'v12k-lc', 'v12k-nsight-lc', 'v12o-lc')) and not name.endswith('lc32ctl-config.json'):
                     self.assertEqual(limits, {'summary_tokens': 4096})
                     continue
                 self.assertEqual(limits, {})
@@ -3559,6 +3563,29 @@ class LongContextCompactionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(compaction['state'].startswith(RECORD_HEADER))
 
     # The RL config keys.
+
+    def test_v12o_arm_pair_differs_only_by_the_compaction_changes(self):
+        root = PROMPT.parents[1] / 'rl'
+        load = lambda name: json.loads((root / f'{name}-config.json').read_text())  # noqa: E731
+        baseline, changed = load('v12o-lc128'), load('v12oc-lc128')
+        self.assertEqual(changed, {**baseline, 'trigger_fraction': 0.95, 'compaction_fit_summary': True,
+                                   'compaction_skip': True, 'tail_tokens': 24576, 'last_exchange_tokens': 12288,
+                                   'tail_exchanges': 16, 'reattach': 'kernel', 'reattach_tokens': 12288,
+                                   'state_record': 'v2', 'compaction_reasoning': 'empty'})
+        self.assertEqual(baseline['context_tokens'], 131072)
+        self.assertIs(baseline['first_correct_compaction'], False)
+        for key in ('trigger_fraction', 'compaction_fit_summary', 'compaction_skip', 'tail_tokens',
+                    'last_exchange_tokens', 'tail_exchanges', 'reattach', 'state_record', 'compaction_reasoning',
+                    'cut_turn_keep'):
+            self.assertNotIn(key, baseline)
+        self.assertIs(changed['cut_turn_note'], False)
+        # The oc arm's Checkpoint: the trigger leaves room for the summary, and the summary cap is whole.
+        from .generate import compaction_limits
+        checkpoint = Checkpoint(**compaction_limits(changed), turn_tokens=6144, tail_bound=True, retry=True,
+                                state=True, fit_summary=True, skip=True, state_record='v2', reattach='kernel',
+                                reattach_tokens=12288, reasoning='empty')
+        self.assertEqual(checkpoint.trigger(131072), 131072 - 6144 - 4096 - 1024 - 4096)
+        self.assertLess(24576 + 12288 + 12288 + 600 + 4096 + 16384, checkpoint.trigger(131072))
 
     def test_config_keys(self):
         from .generate import compaction_limits
