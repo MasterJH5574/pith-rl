@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from statistics import median, pstdev, mean
 
-VERSION = 'b200-log1p-median3-v5-cpu-budget'
+VERSION = 'b200-log1p-median3-v6-bottom-lines'
 _SETUP = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 # The judge's physical B200 and the TIRx version it reports. Our sandbox image builds the kernels the
 # judge loads, so its compiler (rl/release.json) must be the judge's exactly.
@@ -71,8 +71,13 @@ RECHECK_RETRY = contextvars.ContextVar('recheck_retry', default=False)
 # gpu_execution_error: a CUDA error the kernel causes while it runs (kcoral_evaluator.execution_kind).
 # runtime_crash: the measure crashed by a signal while the candidate's code ran (remote_executor
 # phase lines), e.g. its host code writing through a GPU pointer.
+# kernel_timeout: the measure reached its CPU-time or wall limit while the candidate's kernel ran or
+# was timed (its phase line), in two attempts (kcoral_evaluator.hang_phase). The same limits reached
+# during our own work (test cases, reference, copies, checks, Torch timing) or in an unknown phase
+# stay gpu_worker_cpu_limit or gpu_timeout: not graded.
 INVALID = {'source_contract', 'trace_error', 'compile_error', 'correctness',
-           'gpu_runtime_error', 'gpu_execution_error', 'checker_findings', 'numerical_mismatch', 'runtime_crash'}
+           'gpu_runtime_error', 'gpu_execution_error', 'checker_findings', 'numerical_mismatch', 'runtime_crash',
+           'kernel_timeout'}
 
 def failure_credit(report):
     """None = unknown; withholding is different from a demonstrated failure."""
@@ -250,6 +255,19 @@ async def final_evaluation(evaluate, source, metadata, earlier=()):
 
 
 def no_incumbent_score(task, candidates):
-    ungraded = any(failure_credit(c['report']) is None for c in candidates)
-    return {'version':VERSION, 'task_id':task, 'reward':None if ungraded else -1.,
-            'failure_kind':'ungraded' if ungraded else 'no_verified_kernel'}
+    """The score of an episode that verified no kernel.
+
+    -1 when at least one candidate failed with a verdict (failure_credit -1), whatever the others
+    reached: one candidate without a verdict does not void the episode. Not graded (reward None,
+    'ungraded') only when there are candidates and none reached a verdict. An episode without any
+    candidate is -1: the model never evaluated a kernel, and excluding it would make not
+    evaluating a way to avoid the -1. (core.py excludes the one case that is ours: our waits took
+    the episode's time before it had a candidate, wait_cap_no_candidate.)
+    """
+    ungraded = sum(failure_credit(c['report']) is None for c in candidates)
+    excluded = bool(candidates) and ungraded == len(candidates)
+    score = {'version':VERSION, 'task_id':task, 'reward':None if excluded else -1.,
+             'failure_kind':'ungraded' if excluded else 'no_verified_kernel'}
+    if ungraded and not excluded:
+        score['ungraded_candidates'] = ungraded
+    return score
