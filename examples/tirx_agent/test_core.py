@@ -1869,7 +1869,8 @@ class CompactionTriggerTests(unittest.TestCase):
 class CompactionLimitTests(unittest.IsolatedAsyncioTestCase):
     """generate.compaction_limits: trigger_fraction, summary_tokens, tail_tokens and last_exchange_tokens
     as optional RL config keys; a config without them builds the Checkpoint it built before."""
-    DEFAULTS = {'trigger_fraction': .8, 'summary_tokens': 2048, 'tail_tokens': 1536, 'last_exchange_tokens': 4096}
+    DEFAULTS = {'trigger_fraction': .8, 'summary_tokens': 2048, 'tail_tokens': 1536, 'last_exchange_tokens': 4096,
+                'tail_exchanges': 4}
     SUMMARY = CompactionTests.SUMMARY
     setUp = CompactionTests.setUp
     infer_from = CompactionTests.infer_from
@@ -3266,6 +3267,305 @@ class QwenCloseTests(ThinkingBudgetTests):
         for key in ('reasoning_effort', 'thinking_budget', 'thinking_budget_close', 'cut_turn_close',
                     'compaction_reasoning'):
             self.assertNotIn(key, nocut)
+
+
+
+class LongContextCompactionTests(unittest.IsolatedAsyncioTestCase):
+    """compaction_fit_summary, compaction_skip, tail_exchanges and state_record v2 (all off by default)."""
+    SUMMARY = ControllerFixTests.SUMMARY
+    setUp = ControllerFixTests.setUp
+    episode = ControllerFixTests.episode
+
+    @staticmethod
+    def long_context(**options):
+        return Checkpoint(**{'trigger_fraction': .95, 'turn_tokens': 6144, 'tail_bound': True, 'retry': True,
+                             'summary_tokens': 4096, **options})
+
+    # A. Compact later: the trigger and the skip.
+
+    def test_fit_summary_trigger_leaves_room_for_a_turn_an_observation_and_the_summary(self):
+        # Off: min(0.95 x context, context - turn - 512); a large observation can then take the summary's room.
+        self.assertEqual(self.long_context().trigger(131072), 131072 - 6144 - 512)
+        fit = self.long_context(fit_summary=True)
+        self.assertEqual(fit.summary_room, 1024 + 4096)
+        self.assertEqual(fit.trigger(131072), 131072 - 6144 - 4096 - 1024 - 4096)
+        self.assertEqual(fit.trigger(262144), 262144 - 6144 - 4096 - 1024 - 4096)
+        self.assertEqual(self.long_context(fit_summary=True, summary_tokens=1024).trigger(262144), .95 * 262144)
+        # The largest exchange from just below the trigger still leaves the whole summary call.
+        self.assertLessEqual(fit.trigger(131072) + 6144 + 4096 + fit.summary_room, 131072)
+        thinking = self.long_context(fit_summary=True, thinking=True)
+        self.assertGreater(thinking.summary_room, fit.summary_room + 1024)
+        # The defaults are unchanged.
+        self.assertEqual(Checkpoint(turn_tokens=6144).trigger(32768), .8 * 32768)
+        self.assertEqual(Checkpoint(turn_tokens=6144, tail_bound=True).trigger(32768), 32768 - 6144 - 512)
+        with self.assertRaisesRegex(ValueError, 'per-turn generation cap'):
+            Checkpoint(fit_summary=True)
+
+    def test_skip_reason(self):
+        checkpoint = self.long_context(skip=True)
+        # Under 2 x summary_tokens generated tokens left: skip, whatever the window.
+        self.assertEqual(checkpoint.skip_reason(125000, 8191, 131072, 50000, 50000)[0], 'budget')
+        # 20000 generated tokens at a ratio of 2 grow the window by 40000; the margin is 4096.
+        self.assertEqual(checkpoint.skip_reason(80000, 20000, 131072, 50000, 50000), ('fits', 120000))
+        self.assertEqual(checkpoint.skip_reason(86976, 20000, 131072, 50000, 50000), ('fits', 126976))
+        self.assertEqual(checkpoint.skip_reason(86977, 20000, 131072, 50000, 50000), (None, 126977))
+        self.assertEqual(checkpoint.skip_reason(120000, 30000, 131072, 0, 0), (None, None))
+
+    @staticmethod
+    def past_trigger(window, generated, observed):
+        sample = Sample()
+        sample.tokens = [1] * window
+        sample.response_length = generated + observed
+        sample.loss_mask = [1] * generated + [0] * observed
+        sample.rollout_log_probs = [0.0] * (generated + observed)
+        sample.metadata = {'tirx_events': [{}] * 30}
+        return sample
+
+    def test_a_skipped_exchange_does_not_compact_and_is_recorded(self):
+        async def infer(ids, budget):
+            raise AssertionError('reached the summary request')
+        checkpoint = self.long_context(fit_summary=True, skip=True)
+        sample = self.past_trigger(120000, 40000, 40000)
+        asyncio.run(checkpoint.after_exchange(sample, 0, infer, Tokenizer(), [], {}, 131072, 5000))
+        self.assertEqual(checkpoint.attempts, 0)
+        self.assertEqual(sample.metadata['tirx_compaction_skips'],
+                         [{'turn': 30, 'window': 120000, 'generated_left': 5000, 'projected_window': 130000,
+                           'reason': 'budget'}])
+
+    def test_skip_decisions_past_the_trigger(self):
+        async def infer(ids, budget):
+            raise RuntimeError('summary')
+        # The trigger is 115712; the margin 4096.
+        for budget, generated, observed, compacts in ((5000, 40000, 40000, False),   # budget
+                                                      (9000, 40000, 0, False),       # fits: 116000 + 9000
+                                                      (9000, 40000, 40000, True),    # 116000 + 18000 does not
+                                                      (30000, 40000, 0, True)):      # 146000 does not
+            with self.subTest(budget=budget, observed=observed):
+                checkpoint = self.long_context(fit_summary=True, skip=True)
+                sample = self.past_trigger(116000, generated, observed)
+                if compacts:
+                    with self.assertRaises(Exception):
+                        asyncio.run(checkpoint.after_exchange(sample, 0, infer, Tokenizer(), [], {}, 131072, budget))
+                    self.assertEqual(checkpoint.attempts, 0)  # It got to the summary request.
+                    self.assertNotIn('tirx_compaction_skips', sample.metadata)
+                else:
+                    asyncio.run(checkpoint.after_exchange(sample, 0, infer, Tokenizer(), [], {}, 131072, budget))
+                    self.assertEqual(len(sample.metadata['tirx_compaction_skips']), 1)
+                # Without compaction_skip every one of them goes to the summary request.
+                quiet = self.long_context(fit_summary=True)
+                sample = self.past_trigger(116000, generated, observed)
+                with self.assertRaises(Exception):
+                    asyncio.run(quiet.after_exchange(sample, 0, infer, Tokenizer(), [], {}, 131072, budget))
+                self.assertNotIn('tirx_compaction_skips', sample.metadata)
+        # Below the trigger nothing is recorded; a forced compaction is never skipped.
+        checkpoint = self.long_context(fit_summary=True, skip=True)
+        sample = self.past_trigger(100000, 40000, 0)
+        asyncio.run(checkpoint.after_exchange(sample, 0, infer, Tokenizer(), [], {}, 131072, 5000))
+        self.assertNotIn('tirx_compaction_skips', sample.metadata)
+        with self.assertRaises(Exception):
+            asyncio.run(checkpoint.after_exchange(sample, 0, infer, Tokenizer(), [], {}, 131072, 5000, force=True))
+        self.assertNotIn('tirx_compaction_skips', sample.metadata)
+
+    def script(self, n, remaining):
+        if n % 2 == 0:
+            return ('<think>' + 'r' * 200 + '</think>'
+                    + tool_call('run_command', command='step %d ' % n + 'x' * 300)), 'stop'
+        return tool_call('run_command', command='cat /opt/big%d.md' % n), 'stop'
+
+    async def run_late(self, checkpoint, **kwargs):
+        def summary(n):
+            return '1. Workspace\n- kernel.py drafted\n2. Next action\n- ' + 'n' * 1200, 'stop'
+        options = dict(output='o' * 3000, max_context=16000, max_observation_tokens=1024, max_turn_tokens=600,
+                       max_turns=40)
+        return await self.episode(self.script, summary, checkpoint, **{**options, **kwargs})
+
+    async def test_fit_summary_gets_every_summary_its_whole_cap(self):
+        options = dict(turn_tokens=600, max_compactions=4, tail_bound=True, retry=True, summary_tokens=400,
+                       observation_tokens=1024)
+        result = await self.run_late(Checkpoint(.95, **options))
+        # Without the reserve, a large observation after a late trigger leaves less than the cap, or no
+        # room for the request at all (the controller's note replaces the summary).
+        self.assertTrue(any(cap < 400 for _, cap in self.summaries)
+                        or any(c['fallback'] for c in result.metadata['tirx_compactions']))
+        self.summaries.clear()
+        self.generated = []
+        fit = Checkpoint(.95, fit_summary=True, **options)
+        result = await self.run_late(fit)
+        self.assertEqual(fit.trigger(16000), 16000 - 600 - 1024 - 1024 - 400)
+        self.assertTrue(self.summaries)
+        self.assertTrue(all(cap == 400 for _, cap in self.summaries))
+        compactions = result.metadata['tirx_compactions']
+        self.assertTrue(all(c['landed'] and not c['fallback'] for c in compactions))
+        self.assertTrue(all(c['resume_tokens'] < fit.trigger(16000) for c in compactions))
+
+    async def test_skip_spares_the_summary_near_the_end_of_the_budget(self):
+        options = dict(turn_tokens=600, max_compactions=4, tail_bound=True, retry=True, summary_tokens=1500,
+                       observation_tokens=1024)
+        for skip in (False, True):
+            with self.subTest(skip=skip):
+                self.summaries.clear()
+                self.generated = []
+                checkpoint = Checkpoint(.5, fit_summary=True, skip=skip, **options)
+                result = await self.run_late(checkpoint, max_generated_tokens=2900)
+                if skip:
+                    self.assertEqual(self.summaries, [])
+                    self.assertNotIn('tirx_compactions', result.metadata)
+                    skips = result.metadata['tirx_compaction_skips']
+                    self.assertTrue(skips)
+                    self.assertEqual({s['reason'] for s in skips}, {'budget'})
+                    self.assertIn(result.metadata['tirx_termination'], ('generated_token_limit', 'context_limit'))
+                else:
+                    self.assertTrue(self.summaries)
+                    self.assertNotIn('tirx_compaction_skips', result.metadata)
+
+    # B. Keep more after a compaction.
+
+    def test_tail_exchanges_bounds_how_many_exchanges_the_tail_keeps(self):
+        async def infer(ids, budget):
+            raise AssertionError('no compaction below the trigger')
+        for count, kept in ((None, 4), (8, 8), (16, 10)):
+            checkpoint = Checkpoint(turn_tokens=600, tail_tokens=100000, tail_bound=True,
+                                    **({} if count is None else {'tail_exchanges': count}))
+            sample = Sample()
+            sample.tokens, sample.metadata = [], {}
+            for _ in range(10):
+                start = len(sample.tokens)
+                sample.tokens += [7] * 100
+                asyncio.run(checkpoint.after_exchange(sample, start, infer, QwenTokenizer(), [], {}, 10 ** 6, 10 ** 6,
+                                                      generated=50))
+            self.assertEqual(len(checkpoint.kept_tail(QwenTokenizer())), kept)
+        for bad in (0, True, 2.0):
+            with self.assertRaisesRegex(ValueError, 'tail_exchanges'):
+                Checkpoint(tail_exchanges=bad)
+
+    # C. The verified record.
+
+    @staticmethod
+    def record_metadata():
+        source = 'import tirx\n' + 'x = 1\n' * 30
+        sha = __import__('hashlib').sha256(source.encode()).hexdigest()
+        best = {'candidate': 1, 'latency_ms': 0.5, 'speedup': 2.0}
+        passed = {'candidate': 1, 'status': 'passed', 'latency_ms': 0.5, 'torch_ms': 1.0, 'speedup': 2.0,
+                  'best': best}
+        failed = {'candidate': 2, 'status': 'failed', 'stage': 'correctness', 'message': 'case big failed',
+                  'details': {'failed_case': {'name': 'big', 'max_abs_error': 3.5}}, 'best': best,
+                  'next_step': 'Fix it.'}
+        events = [{'action': {'name': 'run_command', 'arguments': {'command': "sed -n '1,9p' /opt/tirx-docs/G.md"}},
+                   'observation': {'exit_code': 0, 'output': 'docs'}},
+                  {'action': {'name': 'evaluate', 'arguments': {}},
+                   'observation': {'episode_progress': {}, 'tool_result': passed}},
+                  {'action': {'name': 'evaluate', 'arguments': {}},
+                   'observation': {'episode_progress': {}, 'tool_result': failed}},
+                  {'action': {'name': 'run_command', 'arguments': {'command': 'harness_check dump /workspace/dbg1.py'}},
+                   'observation': {'episode_progress': {}, 'tool_result': {'exit_code': 1, 'output': 'scratch dump'}}}]
+        return {'tirx_events': events, 'tirx_candidates': [{'sha256': 'f' * 64}, {'sha256': sha}]}, source
+
+    @staticmethod
+    def record(metadata, source, **kwargs):
+        from .compaction import verified_record
+        return verified_record(metadata, source, **{
+            'tools': ['run_command', 'edit_file', 'evaluate', 'submit'], 'turns_used': 4, 'turns_total': 180,
+            'generated_left': 50000, 'generated_total': 163840, 'compactions_used': 1, 'compactions_total': 8,
+            'tokenizer': FourCharTokenizer(), **kwargs})
+
+    def test_verified_record_states_the_checked_facts(self):
+        from .compaction import RECORD_HEADER
+        metadata, source = self.record_metadata()
+        sha = __import__('hashlib').sha256(source.encode()).hexdigest()
+        record = self.record(metadata, source)
+        lines = record.split('\n')
+        self.assertEqual(lines[0], RECORD_HEADER)
+        self.assertIn('Where your note disagrees with this record, the record is correct', RECORD_HEADER)
+        self.assertEqual(lines[1], '- Turns used: 4 of 180. Generated tokens left: 50000 of 163840. '
+                                   'Compactions used: 1 of 8.')
+        self.assertEqual(lines[2], '- Tools available in this episode: run_command, edit_file, evaluate, submit.')
+        self.assertEqual(lines[3], f'- /workspace/kernel.py: {len(source)} bytes, 31 lines, sha256 {sha[:16]}.')
+        self.assertEqual(lines[4], '- Last evaluate result (turn 3): {"candidate": 2, "status": "failed", '
+                                   '"stage": "correctness", "message": "case big failed"}')
+        self.assertEqual(lines[5], f'  /workspace/kernel.py is unchanged since then (evaluated bytes: sha256 '
+                                   f'{sha[:16]}).')
+        self.assertEqual(lines[6], '- Best passing candidate so far: candidate 1 (latency_ms 0.5, speedup 2.0).')
+        self.assertEqual(lines[7], '- Candidates evaluated: 2.')
+        self.assertIn('/opt/tirx-docs/G.md: 1', lines[8])
+        # No check output of a scratch file, no excerpt of kernel.py.
+        self.assertNotIn('dbg1', record)
+        self.assertNotIn('import tirx', record)
+        self.assertIn('  /workspace/kernel.py has changed since then', self.record(metadata, source + '# edit\n'))
+        gone = self.record(metadata, None)
+        self.assertIn('- /workspace/kernel.py: does not exist.', gone)
+        self.assertIn('  /workspace/kernel.py does not exist now', gone)
+        # A replay that has the digest but not the bytes.
+        self.assertIn(f'- /workspace/kernel.py: sha256 {sha[:16]}.', self.record(metadata, None, digest=sha))
+        empty = self.record({'tirx_events': [], 'tirx_candidates': []}, None)
+        self.assertIn('- evaluate: not called yet in this episode.', empty)
+        self.assertNotIn('Best passing', empty)
+
+    def test_verified_record_passed_result_and_no_pass_yet(self):
+        metadata, source = self.record_metadata()
+        record = self.record({**metadata, 'tirx_events': metadata['tirx_events'][:2]}, source)
+        self.assertIn('- Last evaluate result (turn 2): {"candidate": 1, "status": "passed", "latency_ms": 0.5, '
+                      '"torch_ms": 1.0, "speedup": 2.0}', record)
+        self.assertIn('has changed since then', record)
+        failed = dict(metadata['tirx_events'][2])
+        failed['observation'] = {'episode_progress': {}, 'tool_result': {
+            **failed['observation']['tool_result'], 'best': None, 'message': 'm' * 2000}}
+        record = self.record({**metadata, 'tirx_events': [failed]}, source)
+        self.assertIn('- Best passing candidate so far: none has passed yet.', record)
+        self.assertIn('chars cut]', record)
+        self.assertLess(len(record), 2000)
+
+    def test_verified_record_stays_within_its_limit(self):
+        metadata, source = self.record_metadata()
+        for n in range(60):
+            metadata['tirx_events'].insert(0, {'action': {'name': 'run_command', 'arguments': {
+                'command': f'cat /opt/very/long/path/to/documentation/file_{n}.md /opt/src/module_{n}.py'}},
+                'observation': {'exit_code': 0, 'output': ''}})
+        record = self.record(metadata, source)
+        self.assertLessEqual(len(FourCharTokenizer().encode(record)), 600)
+        self.assertIn('Best passing candidate so far: candidate 1', record)
+        self.assertIn('Tools available in this episode', record)
+
+    def test_v2_resume_message_has_the_record_instead_of_the_incumbent_line(self):
+        for version, incumbent in (('v1', True), ('v2', False)):
+            checkpoint = Checkpoint(prompt='v3', state=True, state_record=version)
+            checkpoint.verified = {'candidate': 1, 'latency_ms': 0.5}
+            text = checkpoint.resume_message('note', [], 'RECORD')
+            self.assertEqual('Verified incumbent from tool feedback' in text, incumbent)
+            self.assertIn('note\n\nRECORD', text)
+        with self.assertRaisesRegex(ValueError, 'state_record'):
+            Checkpoint(state_record='v2')
+        with self.assertRaisesRegex(ValueError, 'state_record'):
+            Checkpoint(state=True, state_record='v3')
+
+    async def test_v2_episode_resumes_with_the_record_and_the_kernel_alone(self):
+        from .compaction import RECORD_HEADER, REATTACH_KERNEL, REATTACH_KERNEL_ONLY
+        checkpoint = Checkpoint(turn_tokens=1500, max_compactions=1, tail_bound=True, retry=True, reattach='kernel',
+                                state=True, state_record='v2', reasoning='empty')
+        result = await ReattachTests.episode(self, lambda n: ReattachTests.script(self, n), checkpoint,
+                                             ReattachTests.FILES)
+        live = ReattachTests.live_resume(self, result)
+        self.assertIn(RECORD_HEADER, live)
+        self.assertIn('- Tools available in this episode: run_command.', live)
+        self.assertIn('- Last evaluate result (turn 3): {"candidate": 1, "status": "failed"', live)
+        self.assertIn('/workspace/kernel.py is unchanged since then', live)
+        self.assertIn(REATTACH_KERNEL_ONLY, live)
+        self.assertNotIn(REATTACH_KERNEL, live)
+        self.assertNotIn('Latest check result', live)
+        self.assertNotIn('Verified incumbent', live)
+        self.assertIn('--- /workspace/kernel.py (current content, all 40 lines) ---', live)
+        compaction = result.metadata['tirx_compactions'][0]
+        self.assertTrue(compaction['landed'])
+        self.assertFalse(compaction['reattach']['check'])
+        self.assertTrue(compaction['state'].startswith(RECORD_HEADER))
+
+    # The RL config keys.
+
+    def test_config_keys(self):
+        from .generate import compaction_limits
+        self.assertEqual(compaction_limits({'compaction': True, 'tail_exchanges': 16}), {'tail_exchanges': 16})
+        for bad in (0, True, 1.5):
+            with self.assertRaises(ValueError):
+                compaction_limits({'compaction': True, 'tail_exchanges': bad})
 
 
 if __name__ == "__main__":

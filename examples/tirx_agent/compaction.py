@@ -186,6 +186,21 @@ REATTACH_FILE = '--- {path} ({what}) ---'
 REATTACH_GAP = '[... lines {a}-{b} not shown ...]'
 REATTACH_NO_CHECK = 'Latest check result: none in this episode (no kernel_probe, harness_check or evaluate).'
 REATTACH_CHECK = 'Latest check result (turn {turn}, {kind}):\n{text}'
+
+# Long-context timing and retention (generate.py; each off by default, from the 2026-12-13 audit):
+# - "compaction_fit_summary": the trigger also leaves room, after a whole turn and a whole observation
+#   (observation_tokens), for the summary request and its cap (summary_room), so a later trigger
+#   (trigger_fraction 0.95) still gets a whole summary instead of a cut one or the controller's note.
+# - "compaction_skip": an exchange past the trigger does not compact when the episode is expected to
+#   end in this window (skip_reason): the generated tokens left are under 2 x summary_tokens, or,
+#   grown by the episode's context-per-generated-token ratio so far, they fit in the context left
+#   with SKIP_MARGIN to spare. Each skip is recorded in tirx_compaction_skips. A forced compaction
+#   (first correct kernel) is never skipped.
+# - "tail_exchanges": how many recent exchanges the kept tail may hold (TAIL_EXCHANGES by default).
+REQUEST_RESERVE = 1024  # the summary request's user turn (the longest prompt is about 600 tokens)
+OBSERVATION_TOKENS = 4096  # generate.py's max_observation_tokens
+SKIP_MARGIN = 4096
+TAIL_EXCHANGES = 4
 KERNEL = '/workspace/kernel.py'
 # Runs as /usr/bin/python3 -I -c REATTACH_SCRIPT PAYLOAD in the sandbox: prints a JSON header (the
 # file's line count and the numbers of the lines that follow), then those lines, at most max_bytes.
@@ -915,6 +930,123 @@ def state_block(metadata, kernel, *, turns_used, turns_total, generated_left, ge
     return text
 
 
+# "state_record": "v2" (generate.py, with state_block; "v1" by default) replaces the record's body
+# with the facts the 2026-12-13 audit found notes getting wrong (contradictory kernel state, false
+# claims about the tools): kernel.py's hash and whether it changed since the candidate last
+# evaluated, that evaluation's result as the model saw it, the best passing candidate and the
+# tools of this episode, under a header that makes the record authoritative over the note. It no
+# longer shows a clipped harness_check or kernel_probe output (which could be of a scratch file) or
+# kernel.py's first lines. The resume message then leaves out the "Verified incumbent" line, which
+# the best-candidate line replaces.
+STATE_RECORDS = ('v1', 'v2')
+RECORD_HEADER = ('Controller record of this episode (checked by the controller against the sandbox and the '
+                 'evaluation records at this compaction, not written by you). Where your note disagrees with '
+                 'this record, the record is correct:')
+RECORD_RESULT_KEYS = ('candidate', 'status', 'stage', 'message', 'latency_ms', 'torch_ms', 'speedup')
+RECORD_MESSAGE_CHARS = 400
+REATTACH_KERNEL_ONLY = ('Restored by the controller after this compaction (not a tool result, not a turn): the '
+                        'current /workspace/kernel.py, read from the sandbox now.')
+
+
+def last_evaluation(metadata):
+    """(turn, the evaluate result the model saw, sha256 of the bytes it evaluated or None) of the
+    episode's latest evaluate call, or None."""
+    events = metadata.get('tirx_events', [])
+    candidates = metadata.get('tirx_candidates', [])
+    for turn in range(len(events), 0, -1):
+        for event in reversed(list(_turn_calls(events[turn - 1]))):
+            action, body = event.get('action') or {}, _body(event)
+            if action.get('name') != 'evaluate' or not body:
+                continue
+            number = body.get('candidate')
+            sha = (candidates[number - 1].get('sha256') if isinstance(number, int) and 0 < number <= len(candidates)
+                   else None)
+            return turn, body, sha
+    return None
+
+
+def latest_best(metadata):
+    """The best passing candidate ({'candidate', 'latency_ms', 'speedup'}) the latest evaluate result
+    that reports one named, or None."""
+    for event in reversed(list(_calls(metadata.get('tirx_events', [])))):
+        action, body = event.get('action') or {}, _body(event)
+        if action.get('name') == 'evaluate' and 'best' in body:
+            best = body['best']
+            return best if isinstance(best, dict) and best.get('candidate') is not None else None
+    return None
+
+
+def tool_names(tools):
+    """The function names of a chat template's tools list, in order."""
+    names = []
+    for tool in tools or []:
+        function = tool.get('function', tool) if isinstance(tool, dict) else {}
+        if isinstance(function, dict) and function.get('name'):
+            names.append(str(function['name']))
+    return names
+
+
+def verified_record(metadata, kernel, *, tools, turns_used, turns_total, generated_left, generated_total,
+                    compactions_used, compactions_total, tokenizer, limit=STATE_TOKENS, digest=None):
+    """The state_record v2 controller record: what the controller verified, at most `limit` tokens.
+    `kernel` is kernel.py as read from the sandbox now (None: missing); `digest` overrides its
+    sha256 (replays that have the digest but not the bytes). No advice."""
+    if digest is None and kernel is not None:
+        digest = hashlib.sha256(kernel.encode()).hexdigest()
+    documents, sources = _reads(metadata.get('tirx_events', []))
+    evaluation = last_evaluation(metadata)
+    best = latest_best(metadata)
+    candidates = metadata.get('tirx_candidates', [])
+
+    def render(message_chars, document_count, source_count):
+        lines = [RECORD_HEADER,
+                 f'- Turns used: {turns_used} of {turns_total}. Generated tokens left: {generated_left} of '
+                 f'{generated_total}. Compactions used: {compactions_used} of {compactions_total}.',
+                 '- Tools available in this episode: ' + (', '.join(tools) if tools else 'none') + '.']
+        if digest is None:
+            lines.append(f'- {KERNEL}: does not exist.')
+        else:
+            size = (f'{len(kernel.encode())} bytes, {len(kernel.splitlines())} lines, ' if kernel is not None else '')
+            lines.append(f'- {KERNEL}: {size}sha256 {digest[:16]}.')
+        if evaluation is None:
+            lines.append('- evaluate: not called yet in this episode.')
+        else:
+            turn, body, sha = evaluation
+            shown = {k: body[k] for k in RECORD_RESULT_KEYS if k in body}
+            if isinstance(shown.get('message'), str) and len(shown['message']) > message_chars:
+                shown['message'] = _clip_ends(shown['message'], message_chars)
+            if 'error' in body and 'status' not in body:
+                shown['error'] = _clip_ends(str(body['error']), message_chars)
+            lines.append(f'- Last evaluate result (turn {turn}): {json.dumps(shown)}')
+            if sha is not None:
+                state = ('does not exist now' if digest is None else
+                         'is unchanged since then' if sha == digest else 'has changed since then')
+                lines.append(f"  {KERNEL} {state} (evaluated bytes: sha256 {sha[:16]}).")
+        if best is not None:
+            timing = ', '.join(f'{k} {best[k]}' for k in ('latency_ms', 'speedup') if k in best)
+            lines.append(f"- Best passing candidate so far: candidate {best['candidate']}"
+                         + (f' ({timing}).' if timing else '.'))
+        elif evaluation is not None:
+            lines.append('- Best passing candidate so far: none has passed yet.')
+        lines.append(f'- Candidates evaluated: {len(candidates)}.')
+        for label, found, count in (('Documents', documents, document_count), ('Source files', sources, source_count)):
+            if found and count:
+                shown_paths = list(found.items())[-count:]
+                more = len(found) - len(shown_paths)
+                lines.append(f'- {label} your commands already read or searched (path: times): '
+                             + ', '.join(f'{p}: {n}' for p, n in shown_paths) + (f' (+{more} more)' if more else '') + '.')
+        return '\n'.join(lines)
+
+    # Shrink in a fixed order until the record fits: source files, documents, then the message.
+    for shape in ((RECORD_MESSAGE_CHARS, 10, 6), (RECORD_MESSAGE_CHARS, 10, 3), (RECORD_MESSAGE_CHARS, 10, 0),
+                  (RECORD_MESSAGE_CHARS, 6, 0), (RECORD_MESSAGE_CHARS, 3, 0), (RECORD_MESSAGE_CHARS, 0, 0),
+                  (200, 0, 0), (100, 0, 0)):
+        text = render(*shape)
+        if len(tokenizer.encode(text, add_special_tokens=False)) <= limit:
+            return text
+    return text
+
+
 def _fit_lines(numbered, cap, render, tokenizer):
     """render(kept numbered lines) within cap tokens, keeping the head and tail lines; None when not
     even one line fits."""
@@ -958,11 +1090,13 @@ def _file_block(path, total, numbered, whole):
 def reattach_block(mode, material, cap, tokenizer):
     """The restored-files text for the resume message within cap tokens, or None.
     material: {'kernel': (total, numbered) or None, 'check': text or None, 'files': [(path, total,
-    numbered, whole)] most recent first}."""
-    header = REATTACH_KERNEL if mode == 'kernel' else REATTACH_RECENT
+    numbered, whole)] most recent first, 'kernel_only': True to restore kernel.py without the check
+    (state_record v2, whose record has the last evaluate result)}."""
+    kernel_only = mode == 'kernel' and material.get('kernel_only')
+    header = REATTACH_KERNEL_ONLY if kernel_only else REATTACH_KERNEL if mode == 'kernel' else REATTACH_RECENT
     count = lambda text: len(tokenizer.encode(text, add_special_tokens=False))
     parts, used = [header], count(header) + 2
-    if mode == 'kernel':
+    if mode == 'kernel' and not kernel_only:
         check = material.get('check') or REATTACH_NO_CHECK
         if used + count(check) + 2 <= cap:
             parts.append(check)
@@ -1009,7 +1143,8 @@ class Checkpoint:
                  thinking=False, think_tokens=THINK_TOKENS, ledger=False, ledger_tokens=LEDGER_TOKENS,
                  last_exchange_tokens=LAST_EXCHANGE_TOKENS, generated_total=None, reattach=None,
                  reattach_tokens=REATTACH_TOKENS, reasoning='marker', environment_facts=False,
-                 read_facts=False):
+                 read_facts=False, fit_summary=False, skip=False, tail_exchanges=TAIL_EXCHANGES,
+                 state_record='v1', observation_tokens=OBSERVATION_TOKENS):
         if not 0 < trigger_fraction < 1: raise ValueError('Invalid compaction trigger')
         if read_facts and summary_order != 'state_first':
             raise ValueError('summary_read_facts needs summary_order state_first')
@@ -1038,6 +1173,12 @@ class Checkpoint:
             raise ValueError(f'reattach must be one of {list(REATTACH_MODES)} with a positive reattach_tokens')
         if reasoning not in COMPACTION_REASONING:
             raise ValueError(f'compaction_reasoning must be one of {list(COMPACTION_REASONING)}')
+        if fit_summary and turn_tokens is None:
+            raise ValueError('compaction_fit_summary needs the per-turn generation cap')
+        if isinstance(tail_exchanges, bool) or not isinstance(tail_exchanges, int) or tail_exchanges < 1:
+            raise ValueError('tail_exchanges must be a positive integer')
+        if state_record not in STATE_RECORDS or (state_record != 'v1' and not state):
+            raise ValueError(f'state_record must be one of {list(STATE_RECORDS)}; v2 needs state_block')
         if resume_wording not in RESUME_WORDINGS or (resume_wording != 'episode' and report_windows):
             raise ValueError(f'resume_wording must be one of {list(RESUME_WORDINGS)}; window does not combine '
                              'with report_windows')
@@ -1072,6 +1213,12 @@ class Checkpoint:
         self.reattach_tokens = reattach_tokens
         self.reasoning = reasoning
         self.reasoning_dropped = False  # whether kept_tail dropped the last exchange's reasoning (empty)
+        self.fit_summary = fit_summary
+        self.skip = skip
+        self.tail_exchanges = tail_exchanges
+        self.state_record = state_record
+        self.observation_tokens = observation_tokens
+        self.summary_generated = 0  # sampled summary tokens so far (in prior_generated, not in any window)
         self.window_start = 0  # index of the first event of the current context window (reattach)
         self.attempts = 0
         self.tail = []
@@ -1090,7 +1237,30 @@ class Checkpoint:
         # With tail_bound, the window also keeps room for the observation that follows a whole turn;
         # an observation longer than that room is shortened to fit, and compaction follows at once.
         reserve = OBSERVATION_RESERVE if self.tail_bound else 0
+        if self.fit_summary:
+            # A whole turn and a whole observation, then the summary request and its cap.
+            reserve = self.observation_tokens + self.summary_room
         return min(self.fraction * context_limit, context_limit - self.turn_tokens - reserve)
+
+    @property
+    def summary_room(self):
+        """The context a summary call takes after the window: its request and its generation caps."""
+        return (REQUEST_RESERVE + self.summary_tokens
+                + (self.think_tokens + THINK_RESERVE + len(THINK_CLOSE) if self.thinking else 0))
+
+    def skip_reason(self, window, generated_left, context_limit, generated, observed):
+        """(reason, projected) for compaction_skip: 'budget' when fewer than 2 x summary_tokens generated
+        tokens are left, 'fits' when the context they are expected to add (`generated_left` times the
+        episode's ratio of window tokens to generated tokens so far, from `generated` sampled and
+        `observed` observation tokens) fits in what is left of the context with SKIP_MARGIN to
+        spare; else (None, projected). projected is that expected window at the episode's end."""
+        projected = (window + math.ceil(generated_left * (generated + observed) / generated)
+                     if generated > 0 else None)
+        if generated_left < 2 * self.summary_tokens:
+            return 'budget', projected
+        if projected is not None and projected + SKIP_MARGIN <= context_limit:
+            return 'fits', projected
+        return None, projected
 
     @property
     def attempted(self):
@@ -1155,11 +1325,9 @@ class Checkpoint:
                 record=', then the controller record of this episode' if state else '',
                 authority='the controller record and the /workspace files are' if state else
                           'the /workspace files are')
-            text = (header + note + '\n\n' + (state + '\n' if state else '') +
-                    'Verified incumbent from tool feedback: ' + json.dumps(self.verified))
+            text = header + note + '\n\n' + self._record_lines(state)
         elif self.state:
-            text = (STATE_RESUME + note + '\n\n' + (state + '\n' if state else '') +
-                    'Verified incumbent from tool feedback: ' + json.dumps(self.verified))
+            text = STATE_RESUME + note + '\n\n' + self._record_lines(state)
         else:
             text = ('Continuation note from this episode:\n' + note +
                     ('\n\n' + state if state else '') +
@@ -1167,6 +1335,14 @@ class Checkpoint:
         if self.prompt == 'v2':
             return text + '\nCurrent objective: ' + messages[-1]['content']
         return text
+
+    def _record_lines(self, state):
+        """The controller record, then the verified incumbent line (state_record v2: the record's
+        best-candidate line replaces it)."""
+        incumbent = 'Verified incumbent from tool feedback: ' + json.dumps(self.verified)
+        if self.state_record == 'v2' and state:
+            return state
+        return (state + '\n' if state else '') + incumbent
 
     def ledger_text(self, note, tokenizer):
         """The ledger block for a resumed context whose note is `note`, or None. Records the
@@ -1208,6 +1384,9 @@ class Checkpoint:
             if lines and lines[-1] == '':
                 lines.pop()
             material['kernel'] = (len(lines), list(enumerate(lines, 1)))
+        if self.reattach == 'kernel' and self.state_record == 'v2':
+            material['kernel_only'] = True  # The record has the last evaluate result.
+            return material
         if self.reattach == 'kernel':
             check = _last_check(metadata, REATTACH_CHECK_CHARS)
             if check is not None:
@@ -1266,14 +1445,25 @@ class Checkpoint:
         if tail_observation is not None and generated is not None:
             exchange = exchange[:generated] + list(tail_observation)
         sampled = (self.tail_generated + [None] * len(self.tail))[:len(self.tail)]
-        self.tail = (self.tail + [exchange])[-4:]
-        self.tail_generated = (sampled + [generated])[-4:]
+        self.tail = (self.tail + [exchange])[-self.tail_exchanges:]
+        self.tail_generated = (sampled + [generated])[-self.tail_exchanges:]
         if not self.available or budget < 2:
             return
         # Without tail_bound, no compaction for 2 exchanges after one; with it, the bounded tail keeps
         # every resumed window below the trigger, so the window alone decides.
         if not force and ((not self.tail_bound and self.exchanges<=2) or len(sample.tokens)<self.trigger(context_limit)):
             return
+        if not force and self.skip:
+            sampled_now = sum(sample.loss_mask)
+            reason, projected = self.skip_reason(
+                len(sample.tokens), budget, context_limit,
+                self.prior_generated - self.summary_generated + sampled_now,
+                self.prior_observations + sample.response_length - sampled_now)
+            if reason is not None:
+                sample.metadata.setdefault('tirx_compaction_skips', []).append({
+                    'turn': len(sample.metadata.get('tirx_events', [])), 'window': len(sample.tokens),
+                    'generated_left': budget, 'projected_window': projected, 'reason': reason})
+                return
         def render(msgs, generation, **overrides):
             return list(tokenizer.apply_chat_template(msgs, tokenize=True, return_dict=False,
                         add_generation_prompt=generation, **{**template, **overrides}))
@@ -1442,11 +1632,14 @@ class Checkpoint:
         if self.state:
             events = sample.metadata.get('tirx_events', [])
             left = turns_remaining or 0
-            record_text = state_block(sample.metadata, kernel, turns_used=len(events),
-                turns_total=len(events) + left, generated_left=budget - spent,
-                generated_total=self.generated_total or budget,
-                compactions_used=self.attempts, compactions_total=self.max_compactions, tokenizer=tokenizer,
-                environment=self.environment_facts)
+            counts = dict(turns_used=len(events), turns_total=len(events) + left, generated_left=budget - spent,
+                          generated_total=self.generated_total or budget, compactions_used=self.attempts,
+                          compactions_total=self.max_compactions, tokenizer=tokenizer)
+            if self.state_record == 'v2':
+                record_text = verified_record(sample.metadata, kernel, tools=tool_names(template.get('tools')),
+                                              **counts)
+            else:
+                record_text = state_block(sample.metadata, kernel, **counts, environment=self.environment_facts)
         limit = self.trigger(context_limit) if self.tail_bound else context_limit
 
         restored = {}
@@ -1525,6 +1718,7 @@ class Checkpoint:
                 'fallback': fallback is not None, 'problem': problem, 'note': note,
                 'state': record_text, 'resume_tokens': len(resume), 'tail_exchanges': len(tail)})
         self.prior_generated+=sum(sample.loss_mask)+spent
+        self.summary_generated += spent
         self.prior_observations+=sample.response_length-sum(sample.loss_mask)
         sample.tokens=resume if landed else list(sample.tokens)
         if landed:
