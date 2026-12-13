@@ -14,27 +14,39 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from examples.tirx_agent.task_registry import LEGACY_TASKS, knowledge_base, knowledge_base_mounts, task_file_pins  # noqa: E402
+from examples.tirx_agent.task_registry import (LEGACY_TASKS, knowledge_base, knowledge_base_mounts,  # noqa: E402
+                                               shape_file_pins, task_file_pins)
 
 
 def repin(executor, options):
-    """The executor re-pinned for these knowledge-base options."""
+    """The executor re-pinned for these knowledge-base options: its task_files and, for the size
+    variants, its shape_files (each shape mounts the overlay of its own guide)."""
     own = knowledge_base(executor.get('knowledge_base', []))
     options = knowledge_base(options)
     tasks = list(executor['task_files'])
-    if task_file_pins(tasks, own) != executor['task_files']:
+    shaped = list(executor.get('shape_files', {}))
+    if (task_file_pins(tasks, own) != executor['task_files']
+            or shape_file_pins(shaped, own) != executor.get('shape_files', {})):
         raise RuntimeError(f'This checkout no longer gives the executor\'s pins for its options {list(own)}')
     pins = task_file_pins(tasks, options)
-    for task in tasks:
-        if task in LEGACY_TASKS or not executor['task_files'][task]:
+    shape_pins = shape_file_pins(shaped, options)
+    checked = [(task, None, executor['task_files'][task], pins[task]) for task in tasks]
+    checked += [(task, label, before, shape_pins[task][label])
+                for task in shaped for label, before in executor['shape_files'][task].items()]
+    for task, label, old, new in checked:
+        if task in LEGACY_TASKS or not old:
             continue  # GEMM and attention: their guide only, which no option replaces
-        documents = set(knowledge_base_mounts(task, own)) | set(knowledge_base_mounts(task, options))
-        before = {path: pin for path, pin in executor['task_files'][task].items() if path not in documents}
-        after = {path: pin for path, pin in pins[task].items() if path not in documents}
+        documents = set(knowledge_base_mounts(task, own, label)) | set(knowledge_base_mounts(task, options, label))
+        before = {path: pin for path, pin in old.items() if path not in documents}
+        after = {path: pin for path, pin in new.items() if path not in documents}
         if before != after:
-            raise RuntimeError(f'{task}: re-pinning would change files other than knowledge-base documents')
-    return {**executor, 'task_files': pins, 'knowledge_base': list(options),
-            'repinned_from': {'knowledge_base': list(own)}}
+            raise RuntimeError(f'{task} {label or "default"}: re-pinning would change files other than '
+                               'knowledge-base documents')
+    result = {**executor, 'task_files': pins, 'knowledge_base': list(options),
+              'repinned_from': {'knowledge_base': list(own)}}
+    if 'shape_files' in executor:
+        result['shape_files'] = shape_pins
+    return result
 
 
 def main():
