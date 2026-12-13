@@ -1,5 +1,9 @@
 import asyncio
+import base64
+import json
+import os
 import subprocess
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -332,6 +336,38 @@ class RemoteRunnerTest(unittest.TestCase):
             kernel.profile(printer, None)
         self.assertEqual(lines, ['profile: unavailable: ==ERROR== LaunchFailed'])
 
+    def test_the_launch_shim_is_preloaded_under_the_profiler_only(self):
+        import inspect
+        from unittest import mock
+        runner, kernel = _module('remote_runner'), _module('run_kernel')
+        # Plain runs (compile, run, Python requests, the sanitizer, nsys) never load it.
+        for function in (runner.compile_user, runner.run_user, runner.prepare_python, runner.run_python,
+                         runner._command, runner._launch, runner.compute_sanitizer, runner.nsys, kernel.gpu_stage,
+                         kernel.bench, kernel.main):
+            source = inspect.getsource(function)
+            self.assertNotIn('LD_PRELOAD', source, function.__name__)
+            self.assertNotIn('launch_shim', source.replace('launch_shim(', ''), function.__name__)
+        captured = {}
+
+        def tool_run(trusted, archive, program, overrides, **kwargs):
+            captured.update(program=program, overrides=overrides, files=kwargs['files'])
+            return {'returncode': 0, 'report': None}
+
+        with mock.patch.object(runner, '_tool_run', tool_run), \
+                mock.patch.object(runner, '_launch_shim', return_value=b'ELF'), \
+                mock.patch.object(runner, '_archive_files', return_value={'a.py': b''}), \
+                mock.patch.object(runner, '_executable', return_value='/x/ncu'), \
+                mock.patch.object(runner, '_version', return_value='v'):
+            outcome = runner.ncu({}, b'', ['--set', 'full'], ['python', 'a.py'], {'X': '1'})
+        self.assertEqual(captured['program'][:2], ['/usr/bin/env', 'LD_PRELOAD=/work/' + runner.SHIM])
+        self.assertEqual(captured['program'][2:5], ['/x/ncu', '--config-file', '0'])
+        self.assertEqual(captured['files'][runner.SHIM], b'ELF')
+        self.assertEqual(captured['overrides'], {'X': '1'})  # set inside the sandbox, never on bwrap
+        self.assertTrue(outcome['launch_shim'])
+        # The shim changes a launch only when it carries the shared-memory opt-in (mode 2).
+        self.assertIn('sharedMemoryMode == 2', kernel.LAUNCH_SHIM)
+        self.assertIn('CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES', kernel.LAUNCH_SHIM)
+
     def test_suspect_ends_get_a_gpu_check(self):
         runner = _module('remote_runner')
         self.assertFalse(runner._suspect({'exit_code': 0, 'stdout': 'ok', 'stderr': ''}))
@@ -340,6 +376,202 @@ class RemoteRunnerTest(unittest.TestCase):
         self.assertTrue(runner._suspect({'exit_code': None, 'timed_out': True}))
         self.assertTrue(runner._suspect({'exit_code': -11, 'stdout': '', 'stderr': ''}))
         self.assertTrue(runner._suspect({'exit_code': 1, 'stdout': '', 'stderr': 'CUDA_ERROR_ILLEGAL_ADDRESS'}))
+
+
+class ChannelTest(unittest.TestCase):
+    """GPU tools inside arbitrary commands: real bash, the seeded tools, the worker's own GpuChannel
+    and execute, and GpuRunner.serve with the judge replaced by canned outcomes."""
+
+    def setUp(self):
+        try:
+            from examples.tirx_agent import gpu_run
+        except ImportError as error:  # the controller environment (kcoral) is not installed here
+            self.skipTest(str(error))
+        from examples.tirx_agent import enroot_worker
+        self.gpu_run, self.worker = gpu_run, enroot_worker
+        self.scratch = tempfile.TemporaryDirectory()
+        self.root = Path(self.scratch.name) / 'workspace'
+        self.root.mkdir()
+        subprocess.run(run_tool.write_command(root=str(self.root / '.tirx')), shell=True, check=True)
+        self.saved_workspace = gpu_run.WORKSPACE
+        gpu_run.WORKSPACE = str(self.root)  # this test's stand-in for /workspace
+
+    def tearDown(self):
+        self.gpu_run.WORKSPACE = self.saved_workspace
+        self.scratch.cleanup()
+
+    def runner(self, limit=40, delay=0.0):
+        gpu_run = self.gpu_run
+        test = self
+
+        class Runner(gpu_run.GpuRunner):
+            def tool_request(self, request, archive):
+                time.sleep(delay)
+                test.requests.append(request)
+                outcome = {'stdout': f"ran {request.get('arguments') or request.get('application')}\n", 'stderr': '',
+                           'returncode': 0, 'files': {}, 'missing': []}
+                if request['tool'] in ('kcoral_ncu', 'kcoral_nsys'):
+                    outcome.update(report=b'REPORT', details='details text', tool_version='test',
+                                   summary='[0] k_kernel grid (1, 1, 1) block (32, 1, 1): duration 1.00 us')
+                return outcome, {'status': 'COMPLETED'}
+
+            def request(self, files, args, stem):
+                test.requests.append({'tool': 'run_kernel', 'files': sorted(files), 'args': args})
+                return {'stdout': 'ran k once\n', 'stderr': '', 'exit_code': 0, 'step': 'run'}, {'status': 'COMPLETED'}
+
+        self.requests = []
+        return Runner('http://127.0.0.1:1', Path(self.scratch.name) / 'runs', limit=limit)
+
+    def run_command(self, command, runner, timeout=60):
+        """One command as the Enroot worker runs it (execute with a GpuChannel), answered by
+        `runner.serve` as EnrootEnvironment does; the worker's result."""
+        events_r, events_w = os.pipe()
+        replies_r, replies_w = os.pipe()
+        out = os.fdopen(events_w, 'w')
+        channel = self.worker.GpuChannel(self.root, out=out, reply_fd=replies_r)
+        env = {**os.environ, 'TIRX_GPU_REQUESTS': str(self.root / '.tirx/requests')}
+
+        def controller():
+            with os.fdopen(events_r, 'r') as events, os.fdopen(replies_w, 'w') as replies:
+                for line in events:
+                    event = json.loads(line)
+                    response = asyncio.run(runner.serve(event))
+                    replies.write(json.dumps({'method': 'gpu_response', 'id': event['id'], 'response': response}) + '\n')
+                    replies.flush()
+
+        import threading
+        thread = threading.Thread(target=controller)
+        thread.start()
+        try:
+            result = self.worker.execute(['bash', '-c', f'cd {self.root}\n{command}'], timeout=timeout, limit=64000,
+                                         env=env, gpu=channel)
+        finally:
+            out.close()
+            thread.join(30)
+            os.close(replies_r)
+        result['output'] = result['stdout'].decode() + result['stderr'].decode()
+        return result
+
+    def test_pipes_cd_and_chains_from_the_traces(self):
+        runner = self.runner()
+        (self.root / 'sub').mkdir()
+        (self.root / 'sub/a.py').write_text('print(1)')
+        result = self.run_command('cd sub && python3 ../.tirx/kcoral_python.py --send a.py -- a.py 2>&1 | tail -n 1 '
+                                  '&& ls', runner)
+        self.assertEqual(result['exit_code'], 0, result['output'])
+        self.assertEqual(result['output'].split(), ["ran", "['a.py']", 'a.py'])
+        # ncu with 2>&1 | tail, and nsys in cd ... | tail -15 && ls (the traces' shapes)
+        (self.root / 'bench.py').write_text('print(2)')
+        result = self.run_command('python3 /dev/null; python3 .tirx/kcoral_ncu.py --send bench.py -o prof/b.ncu-rep -k k '
+                                  '-- python bench.py 2>&1 | tail -15', runner)
+        self.assertIn('summary of the report:\n[0] k_kernel grid', result['output'])
+        self.assertIn(f'report saved to {self.root}/prof/b.ncu-rep', result['output'])
+        self.assertEqual((self.root / 'prof/b.ncu-rep').read_bytes(), b'REPORT')
+        self.assertEqual((self.root / 'prof/b.ncu-rep.txt').read_text(), 'details text')
+        self.assertEqual(self.requests[-1]['ncu_args'], ['-k', 'regex:^k'])
+        result = self.run_command(f'cd {self.root} && python3 .tirx/kcoral_nsys.py --send bench.py -o b.nsys-rep '
+                                  '-- bench.py | tail -15 && ls', runner)
+        self.assertEqual(result['exit_code'], 0, result['output'])
+        self.assertIn('b.nsys-rep\n', result['output'])
+        self.assertEqual(runner.used, 1 + 2 + 2)
+
+    def test_heredoc_then_tool_and_run_kernel_in_a_script(self):
+        runner = self.runner()
+        result = self.run_command("cat > t.py <<'EOF'\nprint(2)\nEOF\npython3 .tirx/kcoral_python.py --send t.py -- t.py",
+                                  runner)
+        self.assertIn("ran ['t.py']", result['output'])
+        (self.root / 'k').mkdir()
+        (self.root / 'k/kernel.py').write_text('k = 1')
+        (self.root / 'k/helper.py').write_text('h = 1')
+        (self.root / 'run.sh').write_text('cd k\npython3 ../.tirx/run_kernel.py kernel.py --fill 1 --save out.npz | head -n 2\n')
+        result = self.run_command('bash run.sh', runner)
+        self.assertEqual(result['exit_code'], 0, result['output'])
+        self.assertIn('ran k once', result['output'])
+        self.assertEqual(self.requests[-1]['files'], ['k/helper.py', 'k/kernel.py'])
+        self.assertEqual(self.requests[-1]['args'][0], '/work/k/kernel.py')
+
+    def test_a_loop_stops_at_the_episode_cap(self):
+        runner = self.runner(limit=3)
+        result = self.run_command("for i in 1 2 3 4 5; do python3 .tirx/kcoral_python.py -- -c 'print(1)' "
+                                  "|| echo stopped $?; done", runner)
+        self.assertEqual(runner.used, 3)
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(result['output'].count('not enough GPU runs left in this episode (0 of 3'), 2)
+        self.assertEqual(result['output'].count('stopped 2'), 2)
+
+    def test_background_jobs_run_one_at_a_time(self):
+        runner = self.runner(delay=0.3)
+        result = self.run_command("for i in 1 2 3; do python3 .tirx/kcoral_python.py -- -c 'print(1)' & done; wait",
+                                  runner)
+        self.assertEqual(result['output'].count('ran '), 3, result['output'])
+        self.assertEqual(result['gpu_requests'], 3)
+
+    def test_the_wall_clock_pauses_while_a_request_is_out(self):
+        runner = self.runner(delay=3)
+        result = self.run_command("python3 .tirx/kcoral_python.py -- -c 'print(1)'; echo after", runner, timeout=2)
+        self.assertFalse(result['timed_out'], result['output'])
+        self.assertIn('after', result['output'])
+        self.assertGreaterEqual(result['gpu_paused_seconds'], 2.5)
+        saved, self.worker.GPU_PAUSE_CAP = self.worker.GPU_PAUSE_CAP, 1
+        try:  # the pause has a hard cap
+            result = self.run_command("python3 .tirx/kcoral_python.py -- -c 'print(1)'; echo after", runner, timeout=2)
+        finally:
+            self.worker.GPU_PAUSE_CAP = saved
+        self.assertTrue(result['timed_out'])
+
+    def test_requests_are_untrusted(self):
+        runner = self.runner()
+        requests = self.root / '.tirx/requests'
+        requests.mkdir(parents=True)
+        os.symlink('/etc', requests / 'linked')  # never followed, never answered
+        bad = requests / 'bad'
+        bad.mkdir()
+        (bad / 'request.json').write_text('[1]')
+        (bad / 'inputs.tar').write_bytes(b'')
+        forged = requests / 'forged'
+        forged.mkdir()
+        (forged / 'request.json').write_text(json.dumps({'tool': 'kcoral_ncu', 'argv': ['-o', '/etc/x', '--', 'a.py'],
+                                                         'cwd': str(self.root)}))
+        (forged / 'inputs.tar').write_bytes(b'')
+        names = self.worker.gpu_request_names(self.root)
+        result = self.run_command('sleep 0.1', runner)  # requests made before a command are not its own
+        self.assertEqual((result['gpu_requests'], self.requests), (0, []))
+        seen = set()
+        found = self.worker.next_gpu_request(self.root, seen)
+        self.assertEqual((found[0], found[1], found[3]), ('bad', None, 'request.json is not a JSON object'))
+        found = self.worker.next_gpu_request(self.root, seen)
+        self.assertEqual(found[0], 'forged')
+        self.assertIsNone(self.worker.next_gpu_request(self.root, seen))
+        self.assertIn('linked', names)
+        event = {'request': found[1], 'inputs': ''}
+        reply = asyncio.run(runner.serve(event))
+        self.assertIn('outside', reply['output'])
+        for request, expected in ((['nope'], 'not a JSON object'),
+                                  ({'tool': 'other', 'argv': [], 'cwd': '/'}, 'unknown tool'),
+                                  ({'tool': 'kcoral_python', 'argv': 'x', 'cwd': '/'}, 'list of strings'),
+                                  ({'tool': 'kcoral_python', 'argv': [], 'cwd': 'rel'}, 'absolute path'),
+                                  ({'tool': 'kcoral_python', 'argv': ['-e', 'HOME', '--', 'a.py'], 'cwd': '/'},
+                                   'NAME=VALUE'),
+                                  ({'tool': 'kcoral_python', 'argv': ['--', 'a.py'], 'cwd': '/'}, None)):
+            reply = asyncio.run(runner.serve({'request': request, 'inputs': base64.b64encode(b'x' * 10).decode()
+                                              if expected is None else ''}))
+            if expected is None:
+                self.assertIn('not a tar archive', reply['output'])
+            else:
+                self.assertIn(expected, reply['output'])
+        self.assertEqual(runner.used, 0)
+
+    def test_a_tool_waits_a_bounded_time(self):
+        spec_path = self.root / '.tirx/gpu_channel.py'
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('gpu_channel_test', spec_path)
+        channel = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(channel)
+        started = time.monotonic()
+        with self.assertRaises(channel.Unavailable):  # nobody serves: the tool explains, it does not hang
+            channel.call({'tool': 'kcoral_python', 'argv': [], 'cwd': '/'}, root=self.root / 'r', accept_seconds=0.3)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(list((self.root / 'r').iterdir()), [])
 
 
 if __name__ == '__main__':

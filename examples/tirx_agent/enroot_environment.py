@@ -147,14 +147,23 @@ class EnrootEnvironment:
         except (asyncio.TimeoutError, ValueError) as error:
             raise SandboxInfrastructureError('Enroot worker RPC failed') from error
 
-    async def request(self, method, **kwargs):
+    # A `run` may reach the GPU tools' channel (enroot_worker.GpuChannel): the GPU tools in the command
+    # send requests, which come here as events before the result and go to the `gpu` handler
+    # (gpu_run.GpuRunner.serve), one at a time; each reply goes back on the worker's stdin.
+    gpu_channel = True
+
+    async def request(self, method, gpu=None, **kwargs):
         if not self.proc or self.proc.returncode is not None:
             raise SandboxInfrastructureError('Enroot worker is unavailable')
         try:
             self.proc.stdin.write((json.dumps({'method': method, **kwargs}) + '\n').encode())
             await self.proc.stdin.drain()
             self.timing['request_sent'] = time.time()
-            result = await self._read(self.timeout + 30)
+            while True:
+                result = await self._read(self.timeout + 30)
+                if result.get('event') != 'gpu_request':
+                    break
+                await self._answer(result, gpu)
             self.timing['result_received'] = time.time()
         except (BrokenPipeError, ConnectionResetError) as error:
             raise SandboxInfrastructureError('Enroot worker disconnected') from error
@@ -163,10 +172,28 @@ class EnrootEnvironment:
         result['stdout'] = base64.b64decode(result['stdout'], validate=True)
         return result
 
-    async def run(self, command):
+    async def _answer(self, event, gpu):
+        """Reply to one GPU-tool request from the running command; the reply always goes back, so the
+        worker's RPC stays in step even when the handler fails."""
+        try:
+            if gpu is None:
+                raise RuntimeError('GPU tools are not available in this command')
+            response = await gpu(event)
+        except Exception as error:  # the tool prints it; the command goes on
+            response = {'exit_code': 1, 'output': f'GPU request failed: {type(error).__name__}: {error}'}
+        self.proc.stdin.write((json.dumps({'method': 'gpu_response', 'id': event.get('id'),
+                                           'response': response}) + '\n').encode())
+        await self.proc.stdin.drain()
+
+    async def run(self, command, gpu=None):
+        """Run a command; with `gpu` (an async handler of one GPU-tool request), GPU tools inside it
+        reach the GPU through the worker's channel."""
         self.command_count += 1
         self.last_run = None
-        result = await self.request('run', command=command)
+        if gpu is not None:
+            result = await self.request('run', gpu=gpu, command=command, gpu_channel=True)
+        else:
+            result = await self.request('run', command=command)
         cpu = result.get('worker_cpu_seconds')
         if isinstance(cpu, dict):
             self.last_run = {'cpu_seconds': round(cpu.get('user', 0) + cpu.get('system', 0), 3),

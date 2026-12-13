@@ -1,6 +1,6 @@
 """Run a TIRx or TIRx-lite kernel on a B200 GPU, on inputs you choose, and see its outputs and timing.
 
-Run it as the last command of a run_command (only 2>&1 and | head -n N or | tail -n N may follow):
+Run it from any command, script or pipeline (GPU runs go one at a time):
 
   python /workspace/.tirx/run_kernel.py FILE [--entry NAME] [inputs] [what to show] [--bench]
 
@@ -36,7 +36,7 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
                        application (see their --help).
   --cpu                run on the CPU in NumSim instead (the simulator of harness_check.py numsim);
                        --check then also runs synccheck and racecheck, and --ctas 0,1,... simulates
-                       only those CTAs. This mode also works inside pipelines and scripts.
+                       only those CTAs.
 
 Values: inputs are converted by value to each parameter's declared dtype (bfloat16, float8 and
 the other narrow types through ml_dtypes). In the saved .npz and in --show/--expect, narrow float
@@ -375,6 +375,77 @@ GPU_ONLY_HERE = ('run_kernel: a GPU run goes to a B200 only as the last command 
                  'in NumSim.')
 
 
+CHANNEL_FILE_LIMIT = 32 * 1024**2
+VALUED = {'--entry', '--set', '--inputs', '--fill', '--raw', '--show', '--expect', '--atol', '--rtol', '--save',
+          '--reps', '--ctas'}
+
+
+def workspace_arguments(argv, cwd):
+    """argv with FILE, --inputs and --save as absolute paths seen from `cwd`."""
+    import posixpath
+    out, expect, positional = [], None, False
+    for arg in argv:
+        if expect is not None:
+            out.append(posixpath.normpath(posixpath.join(cwd, arg)) if expect in ('--inputs', '--save') else arg)
+            expect = None
+        elif arg in VALUED:
+            out.append(arg)
+            expect = arg
+        elif '=' in arg and arg.split('=', 1)[0] in ('--inputs', '--save'):
+            option, value = arg.split('=', 1)
+            out.append(f'{option}={posixpath.normpath(posixpath.join(cwd, value))}')
+        elif not arg.startswith('-') and not positional:
+            out.append(posixpath.normpath(posixpath.join(cwd, arg)))
+            positional = True
+        else:
+            out.append(arg)
+    return out
+
+
+def channel_run(argv, options):
+    """A GPU run from inside any command, through the GPU tools' request channel (gpu_channel.py
+    beside this file): FILE, the Python files beside it and --inputs go with the request. The exit
+    code, or None when the channel is not there (or nobody serves it)."""
+    import importlib.util
+    import io
+    import tarfile
+    path = Path(__file__).with_name('gpu_channel.py')
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location('gpu_channel', path)
+    channel = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(channel)
+    cwd, root = os.getcwd(), channel.WORKSPACE
+    argv = workspace_arguments(argv, cwd)
+    file = Path(os.path.normpath(os.path.join(cwd, options.file)))
+    wanted = [file] + sorted(p for p in file.parent.glob('*.py') if p != file)
+    if options.inputs:
+        wanted.append(Path(os.path.normpath(os.path.join(cwd, options.inputs))))
+    buffer, total = io.BytesIO(), 0
+    with tarfile.open(fileobj=buffer, mode='w') as tar:
+        for item in wanted:
+            if not str(item).startswith(root + '/'):
+                print(f'run_kernel: {item} is outside {root}')
+                return 2
+            if item.is_symlink() or not item.is_file():
+                if item == file or item == wanted[-1] and options.inputs:
+                    print(f'run_kernel: {item} is not a regular file in {root}')
+                    return 2
+                continue
+            data = item.read_bytes()
+            total += len(data)
+            info = tarfile.TarInfo(str(item.relative_to(root)))
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    if total > CHANNEL_FILE_LIMIT:
+        print(f'run_kernel: the files to send exceed {CHANNEL_FILE_LIMIT // 1024**2} MiB')
+        return 2
+    try:
+        return channel.run({'tool': 'run_kernel', 'argv': argv, 'cwd': cwd}, buffer.getvalue())
+    except channel.Unavailable:
+        return None
+
+
 def compile_stage(options, stdout):
     """Compile FILE's entry for sm_100a into OUT/kernel.so, with OUT/kernel.json describing it."""
     import json
@@ -630,6 +701,9 @@ def main(argv=None, stdout=None):
         if options.stage == 'canary':
             return canary_stage(stdout)
         if options.stage is None and not options.cpu:
+            code = channel_run(sys.argv[1:] if argv is None else argv, options)
+            if code is not None:
+                return code
             import shlex
             where = os.getcwd()
             command = ('' if where == '/workspace' else f'cd {shlex.quote(where)} && ') + \
