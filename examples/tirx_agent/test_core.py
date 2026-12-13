@@ -735,6 +735,41 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             limit_lines(output, 120, 'v13')
 
+    async def test_evaluate_reuse_answers_repeated_bytes_with_their_verdict(self):
+        from .core import REUSED_RESULT
+        source = '# mock kernel, not TIRx'
+        passed = {'correct': True, 'eligible': True, 'numerically_correct': True, 'baseline_ms': 2.,
+                  'latency_ms': 1., 'service_request_id': 'r1'}
+        failed = {'correct': False, 'eligible': False, 'numerically_correct': False, 'failure_kind': 'correctness',
+                  'evaluated_by': 'gpu', 'service_request_id': 'r1', 'correctness_cases': [{'case': 'a', 'ok': False}]}
+        ungraded = {'correct': False, 'eligible': False, 'numerically_correct': None, 'failure_kind': 'gpu_timeout',
+                    'evaluated_by': 'gpu', 'service_request_id': 'r1'}
+        actions = ['{"name":"run_command","arguments":{"command":"write"}}', '{"name":"evaluate","arguments":{}}',
+                   '{"name":"evaluate","arguments":{}}', '{"name":"evaluate","arguments":{}}']
+        for first, reused in ((passed, True), (failed, True), (ungraded, False)):
+            for setting in (False, True):
+                with self.subTest(kind=first.get('failure_kind'), evaluate_reuse=setting):
+                    # Every evaluate that is not reused asks the evaluator again (and checks its source);
+                    # a passing kernel's final evaluation always does.
+                    asked = (1 if setting and reused else 3) + (first is passed)
+                    reports = [(source, dict(first, service_request_id=f'r{n}')) for n in range(asked)]
+                    result, _, _, requests = await self.episode(list(actions), report=reports, max_turns=4,
+                                                                evaluate_reuse=setting)
+                    self.assertEqual(reports, [])
+                    candidates = result.metadata['tirx_candidates']
+                    self.assertEqual([c['sha256'] for c in candidates], [candidates[0]['sha256']] * 3)
+                    shown = bytes(requests[3]).decode()
+                    if setting and reused:
+                        for candidate in candidates[1:]:
+                            self.assertEqual(candidate['report']['evaluation_reused_from'],
+                                             {'candidate': 1, 'service_request_id': 'r0'})
+                            self.assertEqual({k: v for k, v in candidate['report'].items()
+                                              if k != 'evaluation_reused_from'}, candidates[0]['report'])
+                        self.assertIn(json.dumps(REUSED_RESULT.format(candidate=1))[1:-1], shown)
+                    else:
+                        self.assertNotIn('evaluation_reused_from', candidates[-1]['report'])
+                        self.assertNotIn('not evaluated again', shown)
+
     async def test_observations_are_tool_results_and_records_stay_full(self):
         class LongEnvironment(Environment):
             async def run(self, command):
