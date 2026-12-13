@@ -887,7 +887,7 @@ class KcoralQueueTests(unittest.TestCase):
   from kcoral.errors import KCoralError
   from . import kcoral_evaluator as module
   @contextmanager
-  def slow_slot(timing=None):
+  def slow_slot(timing=None, **order):
    time.sleep(0.5)  # queued for a slot
    yield 0
   with tempfile.TemporaryDirectory() as root:

@@ -23,6 +23,7 @@ import threading
 import time
 from dataclasses import asdict
 from pathlib import Path
+from statistics import median
 
 from kcoral.client import Client, Program
 from kcoral.errors import KCoralError, TransportError
@@ -30,7 +31,7 @@ from kcoral.errors import KCoralError, TransportError
 from . import episode_clock
 from .environment import sandbox_runtime
 from .judge_build import build_judge_artifacts, describe
-from .performance_reward import COMPILER, DEVICE
+from .performance_reward import COMPILER, DEVICE, RECHECK_RETRY
 from . import task_registry
 from .task_registry import get_task
 
@@ -242,6 +243,19 @@ STAGED = 'staged_measure.py'
 # context, so the evaluation thread records it in client_timing.
 BUSY_RETRIES = contextvars.ContextVar('kcoral_busy_retries', default=0)
 
+# The expected lease hold (seconds) of a measure request, for the client queue order (queue_key):
+# the bytes' own last hold when they were measured before, else the median of this evaluator's
+# last LEASE_HISTORY holds, else DEFAULT_MEASURE_LEASE_SECONDS (a staged measure's hold is the
+# GPU work and the checks: a few seconds, against ~20 s unstaged; 2026-12-13 judge-wait analysis).
+LEASE_HISTORY = 8
+DEFAULT_MEASURE_LEASE_SECONDS = 8.0
+
+
+def held_seconds(report):
+    """The GPU lease a measure request held (kcoral lease_held_ms), in seconds, or None."""
+    held = (report.get('service_lease_ms') or {}).get('held')
+    return held / 1e3 if isinstance(held, (int, float)) and held >= 0 else None
+
 
 def record_busy(path, error, timing):
     """Best-effort evidence for a 503: no service result exists, so nothing else is written."""
@@ -292,15 +306,45 @@ def _try_slot(directory):
     return None
 
 
-def _enqueue(tickets):
+# Order of our client queue. A waiter's ticket name starts with its key, and the oldest live key takes
+# the next free slot. The key is the enqueue time (wall-clock nanoseconds, shared across hosts up to
+# clock skew) shifted by the request's expected GPU lease hold: QUEUE_AGING seconds of queue per
+# second of lease, at most QUEUE_MAX_SHIFT. Among requests that arrive close together the shortest
+# expected lease goes first; a later request passes an earlier one only if it arrived within the
+# difference of their shifts, so none waits more than QUEUE_MAX_SHIFT behind later arrivals (aging).
+# A retry (repeating an attempt that reached no verdict) is keyed QUEUE_RETRY_FRONT earlier, ahead of
+# every first attempt. Keys keep the name format of the plain arrival-time FIFO (20 digits), so
+# clients without this order (older checkouts sharing the runtime) read the same queue: theirs are
+# keys with no shift.
+# Replay of 2026-12-12/13 (judge-wait analysis model, the client's own lease estimates): against the
+# FIFO, this order with retries at the front cut the mean wait 7% in both the v12n and v12j blocks
+# (retries alone 3% and 7%) with a p90 no worse; larger shifts gained little more and raised the
+# p90. An oracle that knew each lease would gain 26-34%: the estimate, not the order, is the limit.
+QUEUE_AGING = 10
+QUEUE_MAX_SHIFT = 300
+QUEUE_RETRY_FRONT = 3600
+
+
+def queue_key(now_ns, lease_seconds=None, retry=False):
+    """The ticket key (nanoseconds) of a waiter enqueued at now_ns."""
+    if retry:
+        return now_ns - QUEUE_RETRY_FRONT * 10**9
+    if lease_seconds is None:
+        return now_ns
+    shift = min(QUEUE_AGING * max(0.0, float(lease_seconds)), QUEUE_MAX_SHIFT)
+    return now_ns + int(shift * 1e9)
+
+
+def _enqueue(tickets, key=None):
     """Create and flock this waiter's ticket; return (name, handle).
 
-    The name orders the queue: wall-clock nanoseconds (shared across hosts up to clock skew),
+    The name orders the queue: the key (queue_key; default the wall-clock nanoseconds now),
     then host, pid and thread to break ties. The ticket is locked under a hidden name and then
     renamed, so no peer can see it unlocked and mistake it for a dead waiter's.
     """
     os.makedirs(tickets, exist_ok=True)
-    name = f'{time.time_ns():020d}-{socket.gethostname()}-{os.getpid()}-{threading.get_ident()}'
+    key = time.time_ns() if key is None else key
+    name = f'{key:020d}-{socket.gethostname()}-{os.getpid()}-{threading.get_ident()}'
     hidden = os.path.join(tickets, '.' + name)
     handle = open(hidden, 'w')
     try:
@@ -344,27 +388,31 @@ def _older_live_ticket(tickets, name):
 
 
 @contextmanager
-def kcoral_slot(poll_seconds=0.5, timing=None):
+def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=False):
     """Hold one of KCORAL_MAX_IN_FLIGHT cross-process slots around one kcoral request.
 
     The slots are flock'd files $TIRX_RL_RUNTIME/kcoral-slot-{0..5}.lock (required), shared by
-    every process of ours that submits to the judge. Waiters are served first come, first
-    served: each holds a flock'd ticket in $TIRX_RL_RUNTIME/kcoral-tickets/, and only the
-    oldest live ticket may take a free slot, so a follow-on request queues behind older ones.
+    every process of ours that submits to the judge. Each waiter holds a flock'd ticket in
+    $TIRX_RL_RUNTIME/kcoral-tickets/ named by its key (queue_key: arrival time, shifted by the
+    expected lease_seconds, or to the front for a retry), and only the oldest live key may take
+    a free slot. Without lease_seconds and retry the key is the arrival time: first come, first served.
 
     If the ticket cannot be created (for example ENOSPC/EDQUOT on a full quota), the waiter
     falls back to unordered polling for a slot rather than failing the evaluation.
 
     `timing`, when given, receives wall-clock (epoch) slot_wait_start and slot_acquired, the
-    slot index, the number of tickets ahead at enqueue, and the queue mode.
+    slot index, the number of tickets ahead at enqueue, the queue mode and the key's shift.
     """
     timing = {} if timing is None else timing
     directory = os.environ['TIRX_RL_RUNTIME']
     tickets = os.path.join(directory, 'kcoral-tickets')
-    timing['slot_wait_start'] = time.time()
+    now = time.time_ns()
+    timing['slot_wait_start'] = now / 1e9
+    key = queue_key(now, lease_seconds, retry)
+    timing.update(queue_shift_seconds=(key - now) / 1e9, expected_lease_seconds=lease_seconds, retry=retry)
     ticket = None
     try:
-        name, ticket = _enqueue(tickets)
+        name, ticket = _enqueue(tickets, key)
     except OSError as error:
         timing['queue'] = f'unordered ({errno.errorcode.get(error.errno, error.errno)})'
     else:
@@ -468,6 +516,23 @@ class KcoralEvaluator:
         self.proven = {}
         # Measure budget the proven retries of this episode have used (PROVEN_RETRY_SECONDS).
         self.proven_retry_seconds = 0
+        # Lease holds (seconds) of this evaluator's measures: the last of each sha256, and the recent
+        # ones in order (expected_lease).
+        self.lease_by_digest, self.recent_leases = {}, []
+
+    def expected_lease(self, digest):
+        """The expected lease hold of a measure of these bytes (LEASE_HISTORY)."""
+        if digest in self.lease_by_digest:
+            return self.lease_by_digest[digest]
+        if self.recent_leases:
+            return median(self.recent_leases)
+        return DEFAULT_MEASURE_LEASE_SECONDS
+
+    def record_lease(self, digest, report):
+        seconds = held_seconds(report)
+        if seconds is not None:
+            self.lease_by_digest[digest] = seconds
+            self.recent_leases = (self.recent_leases + [seconds])[-LEASE_HISTORY:]
 
     async def __call__(self, source, metadata, *, large_compile=False):
         if metadata.get('task_id') != self.task_id:
@@ -493,7 +558,10 @@ class KcoralEvaluator:
         retried, attempt = {}, 0
         while True:
             attempt_stem = stem if attempt == 0 else stem.with_name(f'{stem.name}-retry{attempt}')
-            report = await self._evaluate_once(source, attempt_stem, large_compile, budget)
+            # A repeat of an attempt without a verdict (or a recheck slot's repeat) is a retry: it
+            # goes to the front of our client queue (queue_key).
+            report = await self._evaluate_once(source, attempt_stem, large_compile, budget,
+                                               retry=attempt > 0 or RECHECK_RETRY.get())
             kind = report.get('failure_kind')
             if kind not in retryable or report.get('numerically_correct') is not None:
                 break
@@ -534,7 +602,7 @@ class KcoralEvaluator:
         that fails only sometimes is graded on one run."""
         kind = execution_kind(report.get('error'))
         if kind is None:
-            again = await self._evaluate_once(source, stem.with_name(f'{stem.name}-rerun'), large_compile)
+            again = await self._evaluate_once(source, stem.with_name(f'{stem.name}-rerun'), large_compile, retry=True)
             same = again.get('failure_kind') == 'execution' and same_error(report.get('error'), again.get('error'))
             kind = 'gpu_execution_error' if same else 'gpu_execution_unconfirmed'
             report['execution_rerun'] = {'failure_kind': again.get('failure_kind'),
@@ -583,7 +651,7 @@ class KcoralEvaluator:
                 'host_pressure_suspected': bool(cpu) and cpu.get('system', 0) > cpu.get('user', 0),
                 'error': 'The isolated evaluation worker exhausted its CPU allowance before reporting a numerical verdict.'}
 
-    async def _evaluate_once(self, source, stem, large_compile=False, measure_seconds=None):
+    async def _evaluate_once(self, source, stem, large_compile=False, measure_seconds=None, retry=False):
         files={**self.files,'kernel.py':source}
         expected_hashes={**self.hashes,'kernel.py':hashlib.sha256(source.encode()).hexdigest()}
         build = await self._build(files, stem, large_compile)
@@ -611,10 +679,12 @@ class KcoralEvaluator:
             report.setdefault('worker_cpu_seconds', build.get('worker_cpu_seconds'))
             stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
             return report
-        return await asyncio.to_thread(self._measure, source, stem, files, build, prepare_step, large_compile,
-                                       measure_seconds)
+        report = await asyncio.to_thread(self._measure, source, stem, files, build, prepare_step, large_compile,
+                                         measure_seconds, retry)
+        self.record_lease(expected_hashes['kernel.py'], report)
+        return report
 
-    def _measure(self, source, stem, files, build, prepare_step, large_compile, measure_seconds=None):
+    def _measure(self, source, stem, files, build, prepare_step, large_compile, measure_seconds=None, retry=False):
         # File uploads release the GPU lease and the module upload takes it. In the split measure
         # the cpu_only prepare run releases it again while the sandbox starts and imports, and the
         # measure run takes it back to load, test and time, so the lease is held for GPU work.
@@ -641,7 +711,9 @@ class KcoralEvaluator:
         (stem.with_suffix('.request.json')).write_text(json.dumps(p.instructions,indent=2))
         # Wall-clock (epoch) client timestamps; the slot wait is otherwise invisible in traces.
         timing = {'request_written': time.time(), 'busy_retries': BUSY_RETRIES.get()}
-        with kcoral_slot(timing=timing), Client(self.url, headers=KCORAL_HEADERS) as client:
+        lease = self.expected_lease(hashlib.sha256(source.encode()).hexdigest())
+        with kcoral_slot(timing=timing, lease_seconds=lease, retry=retry or BUSY_RETRIES.get() > 0), \
+                Client(self.url, headers=KCORAL_HEADERS) as client:
             submitted = time.monotonic()  # left the slot queue: the judge retry window counts from here
             try:
                 try:
