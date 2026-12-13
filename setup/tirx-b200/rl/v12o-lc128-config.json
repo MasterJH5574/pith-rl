@@ -1,5 +1,5 @@
 {
-  "runtime_id": "stable010-enroot-PENDING",
+  "runtime_id": "stable010-enroot-3fd9a9e411c3",
   "judge_url": "http://127.0.0.1:8901",
   "context_tokens": 131072,
   "episode_turns": 180,
@@ -42,6 +42,6 @@
   ],
   "run_kernel": true,
   "episode_clock": "model",
-  "episode_wait_cap": 2,
+  "episode_wait_cap": 3,
   "first_correct_compaction": false
 }
