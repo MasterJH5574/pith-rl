@@ -1328,7 +1328,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
   from . import judge_build
   self.assertEqual(worker.JUDGE_ENTRIES,executor.ENTRIES-{'probe_worker.py'})
   # The launcher runs only on the judge, in the split measure; our build never needs it.
-  self.assertEqual(worker.JUDGE_FILES,executor.ALLOWED-{'probe_worker.py',executor.LAUNCHER})
+  self.assertEqual(worker.JUDGE_FILES,executor.ALLOWED-{'probe_worker.py',executor.LAUNCHER,executor.STAGED})
   self.assertEqual(worker.JUDGE_ARTIFACTS,executor.ARTIFACTS);self.assertEqual(judge_build.ARTIFACTS,executor.ARTIFACTS)
   self.assertEqual(set(JUDGE_LOADER),worker.JUDGE_LOADER_NAMES)
 
