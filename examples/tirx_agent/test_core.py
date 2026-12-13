@@ -1991,7 +1991,7 @@ class CompactionLimitTests(unittest.IsolatedAsyncioTestCase):
                 continue
             limits = compaction_limits(config)
             with self.subTest(config=name):
-                if name == 'v12oc-lc128-config.json':
+                if name in ('v12oc-lc128-config.json', 'v12oc-lc256b-config.json'):
                     self.assertEqual(limits, {'summary_tokens': 4096, 'trigger_fraction': .95, 'tail_tokens': 24576,
                                               'last_exchange_tokens': 12288, 'tail_exchanges': 16})
                     continue
@@ -2116,6 +2116,24 @@ class CompactionLimitTests(unittest.IsolatedAsyncioTestCase):
         # v12k-nsight: the same arm on the image with the Nsight CLIs (build_nsight_layer.sh).
         self.assertEqual(configs['v12k-nsight-lc256b-config.json'],
                          {**configs['v12k-lc256b-config.json'], 'runtime_id': 'stable010-enroot-3f050f9a98a1'})
+
+    def test_v12o_arm_is_the_v12j_arm_at_128k_plus_the_gpu_tools_and_the_model_clock(self):
+        # o-lc128: every v12j option at 128K context, the GPU tools with their skill notes, the episode
+        # clock that leaves shared-infrastructure waits out and no forced compaction at the first correct
+        # kernel, on image v12o (checker-defects harness, Nsight CLIs). oc-lc128 adds only the compaction
+        # changes (test_v12o_arm_pair_differs_only_by_the_compaction_changes).
+        from .task_registry import KNOWLEDGE_BASE_OPTIONS
+        configs = self.configs()
+        v12o = configs['v12o-lc128-config.json']
+        self.assertEqual(v12o, {**configs['v12j-lc256b-config.json'], 'runtime_id': v12o['runtime_id'],
+                                'context_tokens': 131072, 'run_kernel': True,
+                                'knowledge_base': sorted(KNOWLEDGE_BASE_OPTIONS), 'episode_clock': 'model',
+                                'episode_wait_cap': 3, 'first_correct_compaction': False})
+        self.assertNotEqual(v12o['runtime_id'], configs['v12j-lc256b-config.json']['runtime_id'])
+        self.assertEqual(configs['v12oc-lc128-config.json']['runtime_id'], v12o['runtime_id'])
+        # oc-lc256b: the oc arm at 256K, the same absolute compaction token counts (A-D unchanged).
+        self.assertEqual(configs['v12oc-lc256b-config.json'],
+                         {**configs['v12oc-lc128-config.json'], 'context_tokens': 262144})
 
     def test_long_context_datasets_state_their_budget(self):
         from .task_registry import task_ids, task_prompt
