@@ -550,6 +550,12 @@ async def generate(args, sample, sampling_params, evaluation=False):
     evaluate_cpu_time = config.get('evaluate_cpu_time', False)
     if not isinstance(evaluate_cpu_time, bool):
         raise ValueError('evaluate_cpu_time must be true or false')
+    # "evaluate_reuse": true answers an evaluate of bytes this episode already evaluated to a verdict with
+    # that evaluation's report, marked as reused, instead of a new judge request (core.REUSED_RESULT);
+    # off by default.
+    evaluate_reuse = config.get('evaluate_reuse', False)
+    if not isinstance(evaluate_reuse, bool):
+        raise ValueError('evaluate_reuse must be true or false')
     # "observation_elision": "v12j" shows a command output exactly one line over observation_lines whole
     # instead of replacing that line with the cut note (core.limit_lines); absent or "v10" keeps v10's.
     observation_elision = config.get('observation_elision', 'v10')
@@ -590,6 +596,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
         format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,
         evaluate_messages=messages, episode_messages=limits, kernel_probe=kernel_probe,
         evaluate_next_step=evaluate_next_step, evaluate_cpu_time=evaluate_cpu_time, turn_cap_note=turn_cap_note,
+        evaluate_reuse=evaluate_reuse,
         observation_elision=observation_elision,
         enable_thinking=True, include_progress=True, evaluate_final_candidate=True,
         instruction_text=instructions, compaction=checkpoint,

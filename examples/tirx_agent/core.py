@@ -487,6 +487,24 @@ def next_step(shown, kind=None, version=True):
     return NEXT_STEPS.get(shown.get('stage'), 'Fix the reported problem, then evaluate again.')
 
 
+# "evaluate_reuse" (generate.py; off by default): an evaluate of kernel.py bytes this episode has already
+# evaluated to a verdict (passed, or failed with failure_credit -1) answers with that evaluation's report
+# instead of a new one: the same task and inputs give the same verdict, and a repeat of a pass differs
+# only by timing noise. Its result says so (REUSED_RESULT), so the model neither reads an identical
+# latency as a remeasurement nor expects a second draw of a verdict. Like the final recheck reuse
+# (performance_reward.final_evaluation, rechecks_reused_from), the report records where it came from
+# (evaluation_reused_from). An evaluation without a verdict (not_graded) is always run again, and the
+# final rechecks never reuse an evaluate.
+REUSED_RESULT = ('kernel.py is byte-identical to candidate {candidate}, so this is candidate {candidate}\'s '
+                 'result again; it was not evaluated again.')
+
+
+def reusable_evaluation(report):
+    """Whether an evaluate report is a verdict a repeat of the same bytes would reach again."""
+    from .performance_reward import failure_credit
+    return bool(report.get('correct') and report.get('eligible', True)) or failure_credit(report) == -1
+
+
 # "evaluate_cpu_time" (generate.py; off by default): every evaluate result whose CPU gate ran also says
 # how long the CPU checks took against their time limit (checked_evaluator's cpu_gate_time), as the
 # gate measured it; nothing about how the checks work. The verdict is unchanged.
@@ -498,7 +516,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     not_graded), for a failure its stage, message and details, for a pass its latency, and the
     fastest passing candidate so far (best: that candidate's record, or None). messages selects
     the wording version (EVALUATE_MESSAGES); next_steps is the evaluate_next_step setting; cpu_time
-    adds cpu_check_time (CPU_CHECK_TIME) when the report has the gate's time."""
+    adds cpu_check_time (CPU_CHECK_TIME) when the report has the gate's time. A report reused from an
+    earlier candidate (evaluate_reuse) adds reused (REUSED_RESULT)."""
     from .performance_reward import failure_credit
 
     kind = report.get('failure_kind')
@@ -572,6 +591,9 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 details['where'] = frames
         if details:
             shown['details'] = details
+    reused = (report.get('evaluation_reused_from') or {}).get('candidate')
+    if reused is not None:
+        shown['reused'] = REUSED_RESULT.format(candidate=reused)
     gate = report.get('cpu_gate_time') or {}
     if cpu_time and gate.get('seconds') is not None and gate.get('limit_seconds'):
         shown['cpu_check_time'] = CPU_CHECK_TIME.format(seconds=round(gate['seconds']), limit=gate['limit_seconds'])
@@ -890,7 +912,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       cut_turn_note=False, warning_forecast=False, thinking_budget=None,
                       think_close=THINK_CLOSE, seeded_kernel=None, cut_turn_close='bare',
                       parallel_tool_calls=None, format_observations=None, evaluate_next_step=False,
-                      evaluate_cpu_time=False, turn_cap_note=False, observation_elision='v10'):
+                      evaluate_cpu_time=False, turn_cap_note=False, observation_elision='v10',
+                      evaluate_reuse=False):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -1094,10 +1117,19 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             source, problem = await read_kernel(environment)
             if problem:
                 return {"error": KERNEL_ERRORS[problem]}
-        report = deepcopy(await evaluate(source, deepcopy(task_metadata)))
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        earlier = next((c for c in reversed(sample.metadata["tirx_candidates"]) if evaluate_reuse
+                        and c["sha256"] == digest and reusable_evaluation(c["report"])), None)
+        if earlier is not None:
+            # The same bytes reached a verdict in this episode: that report, not a new judge request.
+            report = deepcopy(earlier["report"])
+            report["evaluation_reused_from"] = report.get("evaluation_reused_from") or {
+                "candidate": earlier["id"], "service_request_id": earlier["report"].get("service_request_id")}
+        else:
+            report = deepcopy(await evaluate(source, deepcopy(task_metadata)))
         compute_reward(report)  # Validate the trusted evaluator contract.
         record = {"id": len(sample.metadata["tirx_candidates"]) + 1,
-                  "sha256": hashlib.sha256(source.encode()).hexdigest(),
+                  "sha256": digest,
                   "source": source,
                   "response_end": sample.response_length, "costs": costs(), "report": report}
         sample.metadata["tirx_candidates"].append(record)
