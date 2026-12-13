@@ -88,9 +88,23 @@ DIAGNOSTICS = [
     ('diag-no-cache-clock-control', f'{NCU_MLP} --cache-control none --clock-control none -- '
      f'{RK} /workspace/k/mlp.py --fill 1', None, [], []),
     ('diag-fp8-kernel-replay', f'{NCU_MLP} -- {RK} /workspace/k/fp8.py --fill 1', None, [], []),
+    # The launch shim's effect and cost (measure_launch_shim.py in KERNELS): per kernel, captures with
+    # and without it, plain runs under it or not, and its build time; then whole kcoral_ncu requests.
+    *[(f'diag-measure-{name}', f'python {T}kcoral_python.py --send /workspace/k/measure_launch_shim.py '
+       f'--send /workspace/k/{name}.py -- measure_launch_shim.py {name}.py 3', None, [], [])
+      for name in ('affine', 'reverse', 'fragment', 'mlp', 'fp8')],
+    # The large kernels' duration with ncu's cache flush and clock lock off, to set beside the
+    # runner's own timer (run_kernel --bench) on the same launch.
+    *[(f'diag-free-clock-{name}', f'python {T}kcoral_ncu.py -o /workspace/prof/free-{name}.ncu-rep -f '
+       '--cache-control none --clock-control none --section SpeedOfLight -- '
+       f'{RK} /workspace/k/{name}.py --fill 1', None, [], []) for name in ('mlp', 'fp8')],
+    *[(f'diag-overhead-{index}', f'python {T}kcoral_ncu.py -o /workspace/prof/o{index}.ncu-rep -f --section SpeedOfLight '
+       f'--section Occupancy --section LaunchStats -- {RK} /workspace/k/affine.py --fill 1', None, [], [])
+      for index in range(3)],
 ]
 MAX_WAITING = 2    # judge requests already waiting before this one is sent
 GAP_SECONDS = 30   # between judge requests
+IDLE_WAIT = 120    # seconds to wait for a judge with no request in progress before sending
 
 
 def judge_load():
@@ -131,9 +145,11 @@ async def main():
                 continue
             judged = '.tirx/' in command
             load = await asyncio.to_thread(judge_load) if judged else None
-            while judged and load and load.get('requests_waiting', 0) > MAX_WAITING:
-                print(f'judge busy {load}; pausing', flush=True)
-                await asyncio.sleep(30)
+            idle_wait = time.monotonic() + IDLE_WAIT
+            while judged and load and (load.get('requests_waiting', 0) > MAX_WAITING
+                                       or (load.get('requests_in_progress', 0) > 0 and time.monotonic() < idle_wait)):
+                print(f'judge busy {load}; pausing', flush=True)  # leave a gap for other validation clients
+                await asyncio.sleep(10)
                 load = await asyncio.to_thread(judge_load)
             runs = set((output / 'gpu-runs').glob('*.json')) if (output / 'gpu-runs').is_dir() else set()
             started = time.monotonic()
@@ -149,7 +165,8 @@ async def main():
                 records.append({'file': path.name, 'request_id': service.get('request_id'),
                                 'status': service.get('status'), 'elapsed_ms': service.get('elapsed_ms'),
                                 'lease_held_ms': service.get('lease_held_ms'), 'error': record.get('infrastructure_error'),
-                                'launch_shim': (record.get('outcome') or {}).get('launch_shim')})
+                                'launch_shim': (record.get('outcome') or {}).get('launch_shim'),
+                                'launch_shim_seconds': (record.get('outcome') or {}).get('launch_shim_seconds')})
             results.append({'name': name, 'command': command, 'exit_code': result['exit_code'], 'seconds': seconds,
                             'ok': ok, 'judge_load_before': load, 'requests': records, 'output': text})
             print(f'    requests {records} load before {load}', flush=True)

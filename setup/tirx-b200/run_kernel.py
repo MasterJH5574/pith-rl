@@ -555,9 +555,20 @@ LAUNCH_SHIM = r'''
 #include <cuda.h>
 typedef CUresult (*launch_fn)(const CUlaunchConfig *, CUfunction, void **, void **);
 typedef CUresult (*attribute_fn)(CUfunction, CUfunction_attribute, int);
-static CUresult forward(const char *name, const CUlaunchConfig *config, CUfunction f, void **params,
-                        void **extra) {
-  launch_fn real = (launch_fn)dlsym(RTLD_NEXT, name);
+/* The driver's own entry point: the next definition after this library, or the one in the loaded
+   libcuda (a library dlopen'ed with RTLD_LOCAL is not in the global scope RTLD_NEXT searches). */
+static void *driver(const char *name) {
+  void *found = dlsym(RTLD_NEXT, name);
+  if (!found) {
+    void *library = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_NOLOAD);
+    if (library) found = dlsym(library, name);
+  }
+  return found;
+}
+static CUresult forward(launch_fn *real, const char *name, const CUlaunchConfig *config, CUfunction f,
+                        void **params, void **extra) {
+  if (!*real) *real = (launch_fn)driver(name);  /* resolved once; a racing second lookup finds the same */
+  if (!*real) return CUDA_ERROR_NOT_FOUND;
   CUlaunchAttribute kept[32];
   CUlaunchConfig copy = *config;
   unsigned n = 0, optin = 0;
@@ -570,20 +581,22 @@ static CUresult forward(const char *name, const CUlaunchConfig *config, CUfuncti
     kept[n++] = config->attrs[i];
   }
   if (optin && config->numAttrs <= 32) {
-    attribute_fn set = (attribute_fn)dlsym(RTLD_DEFAULT, "cuFuncSetAttribute");
+    static attribute_fn set;
+    if (!set) set = (attribute_fn)driver("cuFuncSetAttribute");
     if (set && set(f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, (int)config->sharedMemBytes) == CUDA_SUCCESS) {
       copy.attrs = kept;
       copy.numAttrs = n;
       config = &copy;
     }
   }
-  return real(config, f, params, extra);
+  return (*real)(config, f, params, extra);
 }
+static launch_fn launch, launch_ptsz;
 CUresult cuLaunchKernelEx(const CUlaunchConfig *c, CUfunction f, void **p, void **e) {
-  return forward("cuLaunchKernelEx", c, f, p, e);
+  return forward(&launch, "cuLaunchKernelEx", c, f, p, e);
 }
 CUresult cuLaunchKernelEx_ptsz(const CUlaunchConfig *c, CUfunction f, void **p, void **e) {
-  return forward("cuLaunchKernelEx_ptsz", c, f, p, e);
+  return forward(&launch_ptsz, "cuLaunchKernelEx_ptsz", c, f, p, e);
 }
 '''
 
