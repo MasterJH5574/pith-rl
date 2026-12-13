@@ -106,6 +106,7 @@ class HarnessCheckRegistryTests(unittest.TestCase):
         compat.CheckerUnsupportedError = type('CheckerUnsupportedError', (Exception,), {})
         compat.checked_loop_form = lambda path, source, func, entry, parameters: (func, [])
         compat.normalize_for_checks = lambda func: (func, {})
+        compat.representative_check = lambda mode, func, inputs, normalization: None  # check the full launch
         harness = types.ModuleType('tirx_harness')
 
         def checker(mode):
@@ -195,8 +196,11 @@ class TaskMountTests(unittest.TestCase):
         return load(Path(__file__).with_name('enroot_worker.py'), 'enroot_worker_under_test')
 
     def test_mounts_cover_each_task_file_oracle_and_guide(self):
-        self.assertEqual(task_registry.task_mounts('gemm'), {})
-        self.assertEqual(task_registry.task_mounts('attention'), {})
+        # GEMM and attention keep their task files in the image but mount their own guide (the image
+        # no longer carries GEMM.md or ATTENTION.md).
+        for task, guide in (('gemm', 'GEMM.md'), ('attention', 'ATTENTION.md')):
+            self.assertEqual(task_registry.task_mounts(task), {f'/opt/tirx-docs/{guide}': BASE / 'docs' / guide})
+            self.assertTrue((BASE / 'docs' / guide).is_file())
         for task in REGISTRY_TASKS:
             spec = task_registry.get_task(task)
             mounts = task_registry.task_mounts(task)

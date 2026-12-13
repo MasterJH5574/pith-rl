@@ -22,7 +22,7 @@ class SkillNoteTests(unittest.TestCase):
         generated = BASE / 'kb/generated/sandbox_skill_notes'
         if (generated / 'tirx-debug-kernel/SKILL.md').is_file():
             task = next(t for t in task_registry.tasks() if t not in task_registry.LEGACY_TASKS)
-            mounts = task_registry.task_mounts(task, ['sandbox_skill_notes'])
+            mounts = task_registry.task_mounts(task, options=['sandbox_skill_notes'])
             for skill in ('tirx-debug-kernel', 'tirx-profile-kernel'):
                 self.assertEqual(mounts[f'/opt/tirx-docs/{skill}/SKILL.md'], generated / skill / 'SKILL.md')
         for path in (BASE / 'rl').glob('v12j-*config.json'):

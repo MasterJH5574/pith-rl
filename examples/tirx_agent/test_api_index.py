@@ -127,7 +127,7 @@ class ApiIndexTests(unittest.TestCase):
 
     def test_the_literal_option_replaces_the_image_index(self):
         task = next(t for t in task_registry.tasks() if t not in task_registry.LEGACY_TASKS)
-        mounts = task_registry.task_mounts(task, ['api_index_literal'])
+        mounts = task_registry.task_mounts(task, options=['api_index_literal'])
         index = task_registry.KNOWLEDGE_BASE_DIR / task_registry.API_INDEX
         self.assertEqual(mounts['/opt/tirx-docs/TIRX_API_INDEX.md'], index)
         text = index.read_text()

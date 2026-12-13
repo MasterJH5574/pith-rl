@@ -60,10 +60,10 @@ class KernelCatalogTests(unittest.TestCase):
 
     def test_the_option_mounts_the_task_view(self):
         for task in REGISTRY_TASKS:
-            mounts = task_registry.task_mounts(task, ['kernel_catalog'])
+            mounts = task_registry.task_mounts(task, options=['kernel_catalog'])
             self.assertEqual(mounts['/opt/tirx-docs/KERNEL_CATALOG.md'],
                              task_registry.KNOWLEDGE_BASE_DIR / 'kernel_catalog' / f'{task}.md')
-            self.assertNotIn('/opt/tirx-docs/KERNEL_CATALOG.md', task_registry.task_mounts(task, []))
+            self.assertNotIn('/opt/tirx-docs/KERNEL_CATALOG.md', task_registry.task_mounts(task, options=[]))
 
     @unittest.skipUnless(os.environ.get('TIRX_KB_TREE'), 'needs the image tree (TIRX_KB_TREE)')
     def test_committed_views_are_current(self):

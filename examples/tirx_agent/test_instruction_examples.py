@@ -83,10 +83,10 @@ class InstructionExamplesTest(unittest.TestCase):
     def test_the_option_mounts_each_example_beside_the_image_examples(self):
         from . import task_registry
         for task in [t for t in task_registry.tasks() if t not in task_registry.LEGACY_TASKS]:
-            mounts = task_registry.task_mounts(task, ['instruction_examples'])
+            mounts = task_registry.task_mounts(task, options=['instruction_examples'])
             shown = {path: source for path, source in mounts.items() if '/tirx_lite/examples/' in path}
             self.assertEqual(sorted(shown), sorted(f'/opt/tirx-docs/{task_registry.EXAMPLES}/{p.name}' for p in self.files))
-            self.assertFalse(any('/tirx_lite/examples/' in path for path in task_registry.task_mounts(task, [])))
+            self.assertFalse(any('/tirx_lite/examples/' in path for path in task_registry.task_mounts(task, options=[])))
 
 if __name__ == '__main__':
     unittest.main()
