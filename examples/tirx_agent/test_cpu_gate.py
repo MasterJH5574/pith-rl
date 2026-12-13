@@ -262,6 +262,95 @@ class BoundedGateOutputTests(unittest.TestCase):
         self.assertEqual(printed['report']['findings_total'], 200_000)
 
 
+class CheckerCrashDiagnosisTests(unittest.TestCase):
+    """The checks run in a forked child; a native crash there is diagnosed by loading and compiling the
+    kernel as the GPU evaluation's prepare step does (compile_check), never by the dump."""
+
+    def run_forked(self, check, compile_check):
+        """(wait status, stdout bytes) of gate.main in a forked process."""
+        import resource
+        gate = load_gate(check)
+        gate.compile_check = compile_check
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as out:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            pid = os.fork()
+            if pid == 0:
+                resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+                os.dup2(out.fileno(), 1)
+                os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+                code = 0
+                try:
+                    gate.main(Path(directory) / 'kernel.py', io.StringIO('kernel source'))
+                except SystemExit as exit:
+                    code = exit.code or 0
+                os._exit(code)
+            _, status = os.waitpid(pid, 0)
+            out.seek(0)
+            return status, out.read()
+
+    @staticmethod
+    def crashing(signum=None):
+        """A check that dies by `signum` (an abort by default), including the dump: the dump runs
+        dump_module after tvm.compile, which the GPU evaluation never runs."""
+        def check(path, mode):
+            if signum is None:
+                os.abort()
+            os.kill(os.getpid(), signum)
+        return check
+
+    @staticmethod
+    def compiled(error, compiler='tvm'):
+        def compile_check(path):
+            out = {'source_sha256': hashlib.sha256(b'kernel source').hexdigest(), 'tool': 'compile',
+                   'status': 'failed' if error else 'passed', 'stage': 'compile_error' if error else 'compile',
+                   'failure_kind': 'compile_error' if error else None}
+            if error:
+                out['error'] = error
+            return {**out, 'compiler': compiler} if compiler and error else out
+        return compile_check
+
+    def test_a_crash_tvm_rejects_on_compile_is_a_compile_error(self):
+        import signal
+        for error in ('Check failed: (a_ty is bool) is false',
+                      'NVRTC compilation failed:\ntvm_kernels.cu(405): error: identifier "v_8" is undefined'):
+            status, out = self.run_forked(self.crashing(), self.compiled(error))
+            self.assertTrue(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status)
+            checks = json.loads(out)
+            for mode in ('synccheck', 'racecheck'):
+                self.assertEqual((checks[mode]['failure_kind'], checks[mode]['stage'],
+                                  checks[mode]['checker_crash_signal']), ('compile_error', 'compile', signal.SIGABRT))
+                self.assertEqual(checks[mode]['error'], error)
+
+    def test_a_crash_the_compile_shares_is_a_compile_error(self):
+        status, out = self.run_forked(self.crashing(), lambda path: os.abort())
+        self.assertTrue(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status)
+        checks = json.loads(out)
+        self.assertEqual({c['failure_kind'] for c in checks.values()}, {'compile_error'})
+        self.assertIn('as the GPU evaluation does (tvm.compile) crashed', checks['synccheck']['error'])
+
+    def test_a_crash_without_a_compiler_diagnosis_still_ends_the_gate(self):
+        import signal
+        # The kernel compiles (although the dump would crash too), or its compile failure names the
+        # build environment: the checker crash is not the kernel's compile error.
+        for compile_check in (self.compiled(None),
+                              self.compiled('Cannot find CUDA headers in /usr/local/cuda. Searched in: [].'),
+                              self.compiled('NVRTC compilation failed:\ntvm_kernels.cu(3): catastrophic error: '
+                                            'cannot open source file "cuda_fp8.h"'),
+                              self.compiled('some tool failed', compiler=None)):
+            status, out = self.run_forked(self.crashing(), compile_check)
+            self.assertTrue(os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGABRT, status)
+            self.assertEqual(out, b'')
+
+    def test_a_kill_that_is_not_a_crash_is_not_diagnosed(self):
+        import signal
+        def compile_check(path):
+            raise AssertionError('a killed check must not be compiled')
+        status, out = self.run_forked(self.crashing(signal.SIGKILL), compile_check)
+        self.assertTrue(os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL, status)
+        self.assertEqual(out, b'')
+
+
 class EvaluatorKeepsFindingCountTests(unittest.IsolatedAsyncioTestCase):
     async def test_feedback_carries_total_and_truncation(self):
         from .checked_evaluator import CheckedEvaluator
