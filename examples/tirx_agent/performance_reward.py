@@ -1,4 +1,5 @@
 """Versioned final scoring for the calibrated B200 judge. No training dependencies."""
+import contextvars
 import math
 import json
 from pathlib import Path
@@ -55,6 +56,9 @@ INFRA_RETRY_LIMIT = 2
 # hang; one repeat costs at most another measure budget (120 s) of the lease. A second timeout
 # leaves the slot without a verdict, and the reward still needs three measured correct checks.
 RECHECK_TIMEOUT_RETRIES = 1
+# True while final_evaluation repeats a recheck slot: the judge client puts that request at the front
+# of its queue as a retry (kcoral_evaluator.queue_key).
+RECHECK_RETRY = contextvars.ContextVar('recheck_retry', default=False)
 
 # Not here: cpu_check_memory_exceeded, the trusted CPU analysis out of its memory twice on the
 # same bytes. That is the checker's limit, not evidence against the kernel (a kernel that hit it
@@ -219,7 +223,11 @@ async def final_evaluation(evaluate, source, metadata, earlier=()):
     for _ in range(3 if task in CALIBRATION else 1):
         timeouts=0
         for attempt in range(INFRA_RETRY_LIMIT+1):
-            report=await evaluate(source,deepcopy(metadata))
+            token=RECHECK_RETRY.set(attempt>0)
+            try:
+                report=await evaluate(source,deepcopy(metadata))
+            finally:
+                RECHECK_RETRY.reset(token)
             if task not in CALIBRATION:return report
             kind=report.get('failure_kind')
             # Proven bytes were already repeated until a verdict or the episode's proven allowance
