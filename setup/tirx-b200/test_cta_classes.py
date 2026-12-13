@@ -214,10 +214,15 @@ class CtaClassTests(unittest.TestCase):
         from checker_compat import _within_limits
         report = {'native': {'coverage': {'resource_usage': {'total_events': 10, 'wall_time_ms': 100},
                                           'resource_limits': {'max_total_events': 1000, 'max_wall_time_ms': 30000}}}}
-        # Scaled by the largest class and checker_compat.SEARCH_MARGIN (4).
-        self.assertTrue(_within_limits(report, 25))
-        self.assertFalse(_within_limits(report, 26))
+        # Scaled by the largest class, and the search counters (here the wall time) by
+        # checker_compat.SEARCH_MARGIN (4) more; the event counters add up exactly.
+        self.assertTrue(_within_limits(report, 75))
+        self.assertFalse(_within_limits(report, 76))
+        report['native']['coverage']['resource_usage']['wall_time_ms'] = 1
+        self.assertTrue(_within_limits(report, 100))
+        self.assertFalse(_within_limits(report, 101))
         # A clean result's effect journal is summarized, never over its limit; with findings it counts.
+        report['native']['coverage']['resource_usage']['wall_time_ms'] = 100
         report['native']['coverage']['resource_usage']['diagnostic_bytes'] = 10 ** 6
         report['native']['coverage']['resource_limits']['max_diagnostic_bytes'] = 16 * 2 ** 20
         self.assertFalse(_within_limits(report, 25))
