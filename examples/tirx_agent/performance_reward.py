@@ -48,7 +48,7 @@ for task, calibration in HARNESS_CALIBRATION['tasks'].items():
 # A recheck of an already-correct winner killed by the worker CPU-time limit, or discarded by
 # the judge at its worker teardown, carries no numerical verdict. Repeat that slot; never retry
 # on speed or verdict.
-INFRA_RETRY = {'gpu_worker_cpu_limit', 'gpu_worker_killed', 'gpu_worker_teardown'}
+INFRA_RETRY = {'gpu_worker_cpu_limit', 'gpu_worker_killed', 'gpu_worker_teardown', 'gpu_worker_timeout'}
 INFRA_RETRY_LIMIT = 2
 # A recheck slot whose measure ran out of its wall budget (gpu_timeout) is repeated once. Only a
 # winner that already passed on the GPU is rechecked, and the same bytes' measures vary by up to
@@ -205,13 +205,16 @@ def reusable_recheck(record, task, digest):
             and score.get('timing_range_ms') == [lo, hi])
 
 
-async def final_evaluation(evaluate, source, metadata, earlier=()):
+async def final_evaluation(evaluate, source, metadata, earlier=(), deferral=None):
     """Re-evaluate the immutable incumbent; leave uncalibrated tasks on legacy scoring.
 
     ``earlier``: this episode's previous final evaluations (recheck_record). When one of them
     is a complete, valid triple of the same bytes under the same task and calibration, its
     three independent requests are the recheck: no new request is sent, the score is the
     same, and ``rechecks_reused_from`` names where it came from.
+
+    ``deferral`` (deferred_remeasure.Deferral): a slot still without a verdict for one of our reasons
+    after its quick retries is measured again later, with backoff, within the episode's horizon.
     """
     from copy import deepcopy
     from hashlib import sha256
@@ -244,6 +247,20 @@ async def final_evaluation(evaluate, source, metadata, earlier=()):
             timeouts+=kind=='gpu_timeout'
             retried.append({'slot':len(reports),'failure_kind':report['failure_kind'],
                             'exit_code':report.get('exit_code')})
+        if deferral is not None and not (report.get('correct') and report.get('eligible')):
+            from .deferred_remeasure import deferrable
+            if deferrable(report):
+                async def again():
+                    token=RECHECK_RETRY.set(True)  # a repeat of this slot: the front of our client queue
+                    try:
+                        return await evaluate(source,deepcopy(metadata))
+                    finally:
+                        RECHECK_RETRY.reset(token)
+                later=await deferral.repeat(again,f'recheck slot {len(reports)}')
+                if later is not None:
+                    retried.append({'slot':len(reports),'failure_kind':report['failure_kind'],
+                                    'exit_code':report.get('exit_code'),'deferred':True})
+                    report=later
         if not (report.get('correct') and report.get('eligible')):
             report={**report,'performance_score':{'task_id':task,'version':VERSION,
                     'reward':failure_credit(report),'failure_kind':report.get('failure_kind'),

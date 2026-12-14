@@ -556,6 +556,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
     evaluate_reuse = config.get('evaluate_reuse', False)
     if not isinstance(evaluate_reuse, bool):
         raise ValueError('evaluate_reuse must be true or false')
+    # "deferred_remeasure": true, or {"delays_seconds", "horizon_seconds", "max_candidates"}, measures
+    # again at the episode's end, with backoff, candidates the judge left without a verdict for one of
+    # our reasons; only the reward reads the later verdicts (deferred_remeasure.py). Off by default.
+    from .deferred_remeasure import parse as parse_deferred_remeasure
+    deferred_remeasure = parse_deferred_remeasure(config.get('deferred_remeasure'))
     # "observation_elision": "v12j" shows a command output exactly one line over observation_lines whole
     # instead of replacing that line with the cut note (core.limit_lines); absent or "v10" keeps v10's.
     observation_elision = config.get('observation_elision', 'v10')
@@ -596,7 +601,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
         format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,
         evaluate_messages=messages, episode_messages=limits, kernel_probe=kernel_probe,
         evaluate_next_step=evaluate_next_step, evaluate_cpu_time=evaluate_cpu_time, turn_cap_note=turn_cap_note,
-        evaluate_reuse=evaluate_reuse,
+        evaluate_reuse=evaluate_reuse, deferred_remeasure=deferred_remeasure,
         observation_elision=observation_elision,
         enable_thinking=True, include_progress=True, evaluate_final_candidate=True,
         instruction_text=instructions, compaction=checkpoint,
