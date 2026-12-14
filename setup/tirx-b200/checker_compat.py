@@ -1157,6 +1157,21 @@ def reduced_function(func, grid, reps):
                                      value.result_vars, value.loc)
         return value
 
+    # TVM's constraint walk negates the condition of a value select with the boolean-only Not; a
+    # non-boolean condition makes it throw inside a noexcept visitor, and std::terminate aborts the
+    # gate with no output. TVM's CUDA lowering rejects the same select, so refuse the reduction and
+    # let the full checks and the compile diagnosis report it.
+    from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
+    for node in post_order_nodes(func.body):
+        if _cls(node) == 'Call' and _op(node) == 'prim.if_then_else' and len(node.args) == 3:
+            condition = node.args[0]
+        elif _cls(node) == 'Select':
+            condition = node.condition
+        else:
+            continue
+        if str(getattr(condition, 'ty', '')) != 'bool':
+            raise CtaRefuse(f'select condition of type {getattr(condition, "ty", None)} is not boolean')
+
     # The reduced launch is indexed by an x block index; find one to reuse as the new index.
     probe = []
 

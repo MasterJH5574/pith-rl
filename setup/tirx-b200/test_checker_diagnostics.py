@@ -91,6 +91,85 @@ class DiagnosticsTests(unittest.TestCase):
                     self.assertEqual(item['failure_kind'],expected)
                     self.assertEqual(item['report']['verdict'],'incomplete')
 
+    def test_tvm_compile_failure_of_a_blocked_check_is_a_compile_error(self):
+        from cpu_gate import preflight
+        for blocked in ('checker_unsupported', 'checker_execution'):
+            for error, compiler, expected in [
+                    ('Check failed: reinterpret expects source and target to have the same number of bits', 'tvm',
+                     'compile_error'),
+                    # NVRTC runs inside tvm.compile; a source diagnosis is the kernel's, as on the GPU.
+                    ('NVRTC compilation failed:\ntvm_kernels.cu(405): error: identifier "v_8" is undefined', 'tvm',
+                     'compile_error'),
+                    # A failure naming the build environment is never the kernel's.
+                    ('Cannot find CUDA headers in /usr/local/cuda. Searched in: [].', 'tvm', blocked),
+                    ('Failed to compile CUDA with NVRTC because the `cuda-bindings` package is not available.',
+                     'tvm', blocked),
+                    ('NVRTC compilation failed:\ntvm_kernels.cu(3): catastrophic error: cannot open source file '
+                     '"cuda_fp8.h"', 'tvm', blocked),
+                    ('NVRTC compilation failed: nvrtcResult.NVRTC_ERROR_OUT_OF_MEMORY', 'tvm', blocked),
+                    # NVRTC/nvcc (dump_module) or tool failures are not TVM's own diagnosis.
+                    ('nvcc -ptx failed (arch=sm_100a)', None, blocked),
+                    (None, None, blocked)]:
+                def result(path, tool):
+                    if tool == 'dump':
+                        out = dict(source_sha256='same', status='failed' if error else 'passed',
+                                   failure_kind='compile_error' if error else None, error=error, traceback='')
+                        return {**out, 'compiler': compiler} if compiler else out
+                    return dict(tool=tool, source_sha256='same', status='failed', failure_kind=blocked,
+                                report={'verdict': 'incomplete'})
+                with self.subTest(blocked=blocked, error=error), patch('cpu_gate.check', side_effect=result):
+                    for item in preflight('file').values():
+                        self.assertEqual(item['failure_kind'], expected)
+                        self.assertEqual(item['compile_diagnostic'].get('compiler'), compiler)
+
+    def test_compile_check_is_load_and_tvm_compile_only(self):
+        from harness_check import compile_check
+        self.path.write_text(SOURCE)
+        self.assertEqual(compile_check(self.path)['failure_kind'], None)
+        # A trace failure is not a TVM compile diagnosis.
+        self.path.write_text(SOURCE.replace('T.cuda.cta_sync()', 'T.cuda.no_such_sync()'))
+        result = compile_check(self.path)
+        self.assertEqual(result['failure_kind'], 'trace_error')
+        self.assertNotIn('compiler', result)
+
+    def test_integer_select_condition_is_a_compile_error_not_a_crash(self):
+        # TVM's lowering rejects a value select on an int32 condition (its simplifier negates it with
+        # the boolean-only Not); the same select aborted the gate inside the CTA reduction's walk.
+        from cpu_gate import preflight
+        from checker_compat import CtaRefuse, reduced_function
+        line = '        C[(t*2+j)//8,(t*2+j)%8] = s[((t+16)%32)*2+j]'
+        assert line in SOURCE
+        for condition, expected in (('t & 1', 'compile_error'), ('(t & 1) == 1', None)):
+            with self.subTest(condition=condition):
+                self.path.write_text(SOURCE.replace(line, line.replace(
+                    's[((t+16)%32)*2+j]', f'T.if_then_else({condition}, s[((t+16)%32)*2+j], s[((t+17)%32)*2+j])')))
+                checks = preflight(self.path)
+                self.assertEqual({c['failure_kind'] for c in checks.values()}, {expected}, checks)
+                if expected:
+                    # TVM either raises its type check or aborts on it (std::terminate in a noexcept
+                    # visitor); both are the kernel's compile error, never a crashed gate.
+                    self.assertRegex(checks['synccheck']['error'], r'Check failed|\(tvm\.compile\) crashed')
+                    func, _ = normalize_for_checks(load_kernel(self.path))
+                    with self.assertRaisesRegex(CtaRefuse, 'not boolean'):
+                        reduced_function(func, [2, 1, 1], [0, 1])
+
+    def test_shared_memory_past_the_b200_limit_is_an_invalid_launch(self):
+        # The checkers analyze the kernel for sm_100a, the GPU evaluation's target: 227 KiB of shared
+        # memory per block. 300 KiB is a launch CUDA rejects; 200 KiB is checked as before.
+        line = '    s = T.alloc_shared((64,), "bfloat16")'
+        assert line in SOURCE
+        for words, expected in ((76800, 'checker_findings'), (51200, None)):
+            with self.subTest(words=words):
+                self.path.write_text(SOURCE.replace(line, line + f'''
+    big = T.alloc_shared(({words},), "float32")
+    big[t] = T.float32(1)''').replace('    T.cuda.cta_sync()\n', '    T.cuda.cta_sync()\n    s[t] = T.Cast("bfloat16", big[(t + 1) % 32])\n    T.cuda.cta_sync()\n', 1))
+                for tool in ('synccheck', 'racecheck'):
+                    result = check(self.path, tool)
+                    self.assertEqual(result['failure_kind'], expected, result)
+                    if expected:
+                        self.assertEqual([f['kind'] for f in result['report']['findings']], ['invalid_launch'])
+                        self.assertIn('sm_100a', result['report']['findings'][0]['message'])
+
     def test_alignment_requires_source_linked_native_fault(self):
         text='warp 0 failed: kernel:0/warp:0/seq:4/source:op:98/loops:[] kind:load active_mask:0xffffffff: load requires 4-byte alignment on lane 1'
         for op,msg,expected in [('tirx.ptx.ld_vec',text,'checker_findings'),
