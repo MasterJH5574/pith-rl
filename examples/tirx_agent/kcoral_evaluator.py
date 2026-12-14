@@ -29,6 +29,7 @@ from kcoral.client import Client, Program
 from kcoral.errors import KCoralError, TransportError
 
 from . import episode_clock
+from .deferred_remeasure import DEFERRED
 from .environment import sandbox_runtime
 from .judge_build import build_judge_artifacts, describe
 from .performance_reward import COMPILER, DEVICE, RECHECK_RETRY
@@ -243,8 +244,11 @@ WORKER_KILLED = {'gpu_worker_cpu_limit', 'gpu_worker_killed'}
 WORKER_TEARDOWN = 'gpu_worker_teardown'
 # Worker outcomes without a verdict that _evaluate repeats on the identical request, each kind
 # recorded under its own report key.
+# kcoral ended the request at its own time limit (HTTP 504: a worker that did not start, finish or
+# tear down in time; judge_request_timed_out), so no result reached us.
+WORKER_TIMEOUT = 'gpu_worker_timeout'
 WORKER_RETRIED = {**{kind: 'worker_kill_retries' for kind in WORKER_KILLED},
-                  WORKER_TEARDOWN: 'worker_teardown_retries'}
+                  WORKER_TEARDOWN: 'worker_teardown_retries', WORKER_TIMEOUT: 'worker_timeout_retries'}
 WORKER_KILL_RETRIES = 2
 
 # Bytes this evaluator (one episode) has already measured correct are "proven": a later evaluation
@@ -336,6 +340,12 @@ def record_busy(path, error, timing):
             'message': getattr(error, 'message', str(error)), 'client_timing': timing}, indent=2))
     except OSError:
         pass  # a full quota must not replace the busy condition with a crash
+
+
+def judge_request_timed_out(error):
+    """Whether kcoral refused a request with HTTP 504: its own execution limit ended the request (a
+    worker that did not start, finish or tear down in time), so no result was returned."""
+    return getattr(error, 'status_code', None) == 504
 
 
 def execute_or_busy(client, program, timeout_seconds, busy_path=None, timing=None):
@@ -650,6 +660,8 @@ class KcoralEvaluator:
             own = own_phase_timeout(report) and kind not in retryable
             if (kind not in retryable and hang is None and not own) or report.get('numerically_correct') is not None:
                 break
+            if DEFERRED.get() and hang is None:
+                break  # a deferred re-measure (deferred_remeasure.py): its next attempt is the retry
             if proof is None:
                 if attempt == WORKER_KILL_RETRIES:
                     break
@@ -819,8 +831,25 @@ class KcoralEvaluator:
                 except TransportError as error:  # e.g. the server is restarting
                     raise EvaluationInfrastructureError(JUDGE_DISCONNECTED) from error
                 timing['health_checked'] = time.time()
-                result=execute_or_busy(client,p,timeout_seconds=request_timeout(large_compile, measure_seconds),
-                                       busy_path=stem.with_suffix('.busy.json'),timing=timing)
+                try:
+                    result=execute_or_busy(client,p,timeout_seconds=request_timeout(large_compile, measure_seconds),
+                                           busy_path=stem.with_suffix('.busy.json'),timing=timing)
+                except KCoralError as error:
+                    if not judge_request_timed_out(error):
+                        raise
+                    timing['execute_returned'] = time.time()
+                    # kcoral ended the request at its own limit; our measure ends within its own
+                    # budget first, so this is a judge worker that did not start, finish or tear
+                    # down in time: no verdict, repeated as a worker kill (WORKER_RETRIED).
+                    report = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                              'failure_kind': WORKER_TIMEOUT, 'stage': 'gpu_worker',
+                              'sha256': hashlib.sha256(source.encode()).hexdigest(), 'task_id': self.task_id,
+                              'reference_sha256': self.hashes[self.reference_name],
+                              'judge_error': str(error)[:500], 'client_timing': timing,
+                              'error': 'The GPU evaluation service did not finish this request within its time '
+                                       'limit; no verdict was reached.'}
+                    stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
+                    return report
             except EvaluationInfrastructureError as error:
                 error.submitted_at = submitted  # JudgeWindow
                 raise
