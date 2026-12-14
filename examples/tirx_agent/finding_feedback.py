@@ -1,0 +1,476 @@
+"""How CPU-gate findings are shown to the model ("finding_feedback" in TIRX_RL_CONFIG; off by default).
+
+Presentation only: the verdict, the failure_kind, the grade and the credit of a report never depend on
+it, and training and the logs keep the full report. Each part can be switched on alone:
+
+  severity     the check shown is the one with the most severe verdict (error before review), and its
+               findings are listed most severe first;
+  where        each finding leads with the kernel.py lines (and their source text) of its accesses,
+               taken from the whole finding before anything is clipped, instead of internal ids;
+  group        near-duplicate findings are grouped (kind, memory, source lines or buffer) with a count,
+               at most GROUPS_SHOWN groups, under a plain statement that they block the evaluation;
+  next_step    the next_step names what to repair for the shown finding's kind (NEXT_STEPS_BY_KIND);
+  report_file  the full report of each check with findings is written into the sandbox
+               (REPORT_FILE) and the result and its next_step point at it.
+
+Nothing here explains how the checks work; it describes the kernel's defect and where it is.
+"""
+import json
+import re
+
+PARTS = ('severity', 'where', 'group', 'next_step', 'report_file')
+
+
+def finding_feedback_setting(config):
+    """The parts of finding_feedback an RL config turns on: frozenset() when absent or false, every
+    part for true, else the listed parts."""
+    value = config.get('finding_feedback', False)
+    if value is False or value is None:
+        return frozenset()
+    if value is True:
+        return frozenset(PARTS)
+    if isinstance(value, (list, tuple)) and value and all(isinstance(part, str) for part in value):
+        unknown = sorted(set(value) - set(PARTS))
+        if not unknown:
+            return frozenset(value)
+    raise ValueError(f'finding_feedback must be false, true or a list of {list(PARTS)}, not {value!r}')
+
+
+# Severity of a check's verdict and of a finding's status: lower is more severe.
+SEVERITY = {'error': 0, 'review': 1}
+
+
+def _severity(value):
+    return SEVERITY.get(value, 2)
+
+
+def blocking_check(report, severity=False):
+    """(tool, item) of the CPU check that ended this evaluation, else (None, {}): the first check that
+    is not clean and has the report's failure_kind. With severity, the one among those whose verdict
+    is the most severe (error before review); ties keep the report's order."""
+    blocked = [(tool, item) for tool, item in (report.get('cpu_checks') or {}).items()
+               if isinstance(item, dict) and (item.get('report') or {}).get('verdict') != 'clean']
+    matching = [(tool, item) for tool, item in blocked if item.get('failure_kind') == report.get('failure_kind')]
+    if severity and matching:
+        return min(matching, key=lambda pair: _severity((pair[1].get('report') or {}).get('verdict')))
+    return matching[0] if matching else (blocked[0] if blocked else (None, {}))
+
+
+def ordered_findings(findings, severity=False):
+    """The findings, most severe status first with severity (stable), else as reported."""
+    findings = [f for f in findings or [] if isinstance(f, dict)]
+    return sorted(findings, key=lambda f: _severity(f.get('status'))) if severity else findings
+
+
+# ---------------------------------------------------------------------------------------------
+# Where: the kernel.py sites of a finding.
+#
+# An operation records its source as {op_name, source_text, source_span}; the span is one 'span'
+# {source_name, line, ...} or a 'sequential' list of them, the call chain from the outer call down to
+# the statement itself. An access names its kind (prior/current access_kind); an alias read names its
+# reader_operation and writer_operation; a deadlock lists blocked_operations; a finding the checker
+# could only attribute to the kernel or its launch has a source_anchor with that scope.
+
+KERNEL_NAME = re.compile(r'(?:^|/)kernel\.py$')
+# A key whose operation has this role in the finding.
+KEY_ROLES = {'reader_operation': 'read', 'writer_operation': 'write', 'blocked_operations': 'wait'}
+ANCHOR_ROLES = {'kernel': 'in the kernel at', 'launch': 'launch at'}
+# The access kind a failed warp's message names (kind:load / kind:store).
+MESSAGE_ROLE = re.compile(r'\bkind:(load|store)\b')
+
+
+def _span_lines(span):
+    """The kernel.py lines of a source span, outermost call first."""
+    if not isinstance(span, dict):
+        return []
+    if span.get('kind') == 'sequential':
+        return [line for part in span.get('spans') or [] for line in _span_lines(part)]
+    line = span.get('line')
+    if KERNEL_NAME.search(str(span.get('source_name', ''))) and isinstance(line, int) and line > 0:
+        return [line]
+    return []
+
+
+def kernel_sites(details, role=None):
+    """[(role, line, callers, anchored)] of every kernel.py site in a finding's details, in order: the
+    statement's line, the lines it is called from (outermost first), and whether it is only an anchor
+    (the kernel or its launch) rather than the operation itself. The role is the nearest enclosing
+    record's access kind (read, write, wait, ...), else None."""
+    sites = []
+    if isinstance(details, dict):
+        if isinstance(details.get('access_kind'), str):
+            role = details['access_kind']
+        lines = _span_lines(details.get('source_span'))
+        if lines:
+            scope = details.get('scope')
+            anchored = scope in ANCHOR_ROLES
+            sites.append((ANCHOR_ROLES[scope] if anchored else role, lines[-1], tuple(lines[:-1]), anchored))
+        for key, value in details.items():
+            if key != 'source_span':
+                sites.extend(kernel_sites(value, KEY_ROLES.get(key, role)))
+    elif isinstance(details, list):
+        for value in details:
+            sites.extend(kernel_sites(value, role))
+    return sites
+
+
+def finding_sites(finding):
+    """kernel_sites of a finding, one per line (the first with a role wins), the default role taken
+    from the finding's message (a failed load or store) or its effect."""
+    details = finding.get('details') or {}
+    named = MESSAGE_ROLE.search(str(finding.get('message', '')))
+    default = ({'load': 'read', 'store': 'write'}[named[1]] if named
+               else details.get('effect') if isinstance(details.get('effect'), str) else None)
+    merged = {}
+    for role, line, callers, anchored in kernel_sites(details):
+        role = role or default
+        if line not in merged or (merged[line][0] is None and role):
+            merged[line] = (role, line, callers, anchored)
+    return list(merged.values())
+
+
+def source_text(source, line):
+    """Line `line` of the kernel source, stripped, or None."""
+    if not source:
+        return None
+    lines = source.splitlines()
+    return lines[line - 1].strip() if 0 < line <= len(lines) and lines[line - 1].strip() else None
+
+
+def _site(role, line, callers, source):
+    text = source_text(source, line)
+    part = (f'{role} at ' if role and not role.endswith(' at') else f'{role} ' if role else '') + f'kernel.py:{line}'
+    if text:
+        part += f' `{_clip(text, 120)}`'
+    if callers:
+        part += ' (called from ' + ', '.join(f'kernel.py:{c}' for c in callers) + ')'
+    return part
+
+
+def where(finding, source=None, limit=3):
+    """The kernel.py sites of a finding as one line, e.g. 'write at kernel.py:104 `A[i] = x` / read at
+    kernel.py:192 `y = A[j]`'; None when the finding names no kernel.py line."""
+    sites = finding_sites(finding)
+    parts = [_site(role, line, callers, source) for role, line, callers, _ in sites[:limit]]
+    if len(sites) > limit:
+        parts.append(f'{len(sites) - limit} more lines')
+    return ' / '.join(parts) or None
+
+
+# ---------------------------------------------------------------------------------------------
+# Plain messages: the checker's message without its internal ids.
+
+OPERATION_ID = r'kernel:\d+/warp:(\d+)/seq:\d+/source:op:\d+/loops:\[[^\]]*\]'
+INTERNAL_IDS = [
+    (re.compile(r'warp (\d+) failed: ' + OPERATION_ID + r' kind:(\w+) active_mask:0x[0-9a-fA-F]+: '),
+     lambda m: f'warp {m[1]} {m[3]} failed: '),
+    (re.compile(OPERATION_ID + r'(?:/lane:(\d+))?'), lambda m: f'warp {m[1]}' + (f' lane {m[2]}' if m[2] else '')),
+    (re.compile(r'allocation#\d+:\[(\d+), (\d+)\)'), lambda m: f'bytes [{m[1]}, {m[2]})'),
+    (re.compile(r'PhysicalBarrierId \{ allocation_id: \d+, byte_offset: (\d+), target_global_cta_id: (\d+) \}'),
+     lambda m: f'at byte {m[1]} of CTA {m[2]}'),
+    (re.compile(r'allocation#(\d+)'), lambda m: f'allocation {m[1]}'),
+    (re.compile(r'executor deadlock after \d+ polls'), lambda m: 'deadlock'),
+    (re.compile(r'; structured details are retained as a bounded summary'), lambda m: ''),
+    (re.compile(r'\s*\[op=\d+\]'), lambda m: ''),
+    (re.compile(r'source:op:\d+'), lambda m: 'an operation'),
+    (re.compile(r'op#\d+:'), lambda m: ''),
+]
+
+
+def plain(message):
+    """A finding's message with the checker's internal operation, allocation and barrier ids replaced."""
+    text = str(message or '')
+    for pattern, replace in INTERNAL_IDS:
+        text = pattern.sub(replace, text)
+    return text
+
+
+def _clip(text, limit):
+    text = str(text).strip()
+    return text if len(text) <= limit else text[:limit - 30].rstrip() + f' [... {len(text) - limit + 30} chars cut]'
+
+
+# ---------------------------------------------------------------------------------------------
+# Groups.
+
+GROUPS_SHOWN = 3
+
+
+def _find(node, key):
+    """The first string value of key anywhere in node."""
+    if isinstance(node, dict):
+        if isinstance(node.get(key), str):
+            return node[key]
+        node = list(node.values())
+    if isinstance(node, list):
+        for value in node:
+            found = _find(value, key)
+            if found:
+                return found
+    return None
+
+
+def buffer_of(finding):
+    """The memory a finding is about (its allocation), or None."""
+    details = finding.get('details') or {}
+    for key in ('allocation', 'allocation_id'):
+        if isinstance(details.get(key), int):
+            return f'allocation {details[key]}'
+    found = re.search(r'allocation#(\d+)', str(finding.get('message', '')))
+    return f'allocation {found[1]}' if found else None
+
+
+def memory_of(finding):
+    return _find(finding.get('details'), 'space')
+
+
+def group_key(finding):
+    """(kind, memory space, the kernel.py lines of its operations, else its buffer)."""
+    lines = tuple(sorted(line for _, line, _, anchored in finding_sites(finding) if not anchored))
+    return (finding.get('kind'), memory_of(finding), lines or buffer_of(finding))
+
+
+def groups(findings):
+    """[(representative, count)] of findings grouped by group_key: the most severe status first, then
+    the largest group, then first seen."""
+    order, counts = {}, {}
+    for finding in findings:
+        key = group_key(finding)
+        if key not in order:
+            order[key] = finding
+            counts[key] = 0
+        counts[key] += 1
+    grouped = [(order[key], counts[key]) for key in order]
+    return sorted(grouped, key=lambda pair: (_severity(pair[0].get('status')), -pair[1]))
+
+
+# ---------------------------------------------------------------------------------------------
+# Next steps by kind of defect: what is wrong in the kernel, never how the checker works.
+
+KIND_CLASSES = {
+    'data_race': 'race', 'alias_stale_read': 'race',
+    'oob': 'oob',
+    'uninitialized_read': 'uninitialized',
+    'deadlock': 'deadlock',
+    'invalid_launch': 'launch',
+    'engine_error': 'alignment',
+    'warp_collective_divergence': 'divergence', 'setmaxnreg_divergence': 'divergence',
+    'tcgen_partial_warp_participation': 'divergence',
+}
+KIND_PREFIXES = (('mbarrier', 'barrier'), ('completion', 'barrier'), ('synchronization_collective', 'barrier'),
+                 ('fixed_sync', 'barrier'))
+
+
+def kind_class(kind):
+    kind = str(kind or '')
+    if kind in KIND_CLASSES:
+        return KIND_CLASSES[kind]
+    return next((cls for prefix, cls in KIND_PREFIXES if kind.startswith(prefix)), 'other')
+
+
+NEXT_STEPS_BY_KIND = {
+    'race': 'Two accesses to the same memory, at least one a write, are not ordered by any synchronization. '
+            'Order them at the reported lines (a barrier or wait between the write and the other access, or '
+            'separate buffers for the two).',
+    'oob': 'An access at the reported line reaches outside its buffer. Check its index and the loop or '
+           'thread range that produces it against the buffer\'s shape.',
+    'uninitialized': 'The kernel reads memory (the reported byte range) that nothing has written before the '
+                     'read. Make sure the write that fills it happens, and is ordered, before the read, or do '
+                     'not read it.',
+    'deadlock': 'The kernel stops making progress: threads wait at a barrier or wait operation that is never '
+                'completed. Check that every thread expected at that wait reaches it and that every arrival '
+                'or transfer it waits for is issued.',
+    'barrier': 'A barrier is used out of protocol (arrival counts, phases or initialization do not match how '
+               'it is waited on). Check its initialization count, the arrivals per phase and the phase each '
+               'wait expects at the reported lines.',
+    'divergence': 'An operation that every thread of a warp must execute together is reached by only part '
+                  'of the warp. Make all threads of the warp reach it under the same condition.',
+    'launch': 'The launch configuration is invalid for this kernel (grid, block or shared-memory size). '
+              'Check the launch parameters against the kernel\'s requirements.',
+    'alignment': 'An access at the reported line is not aligned to its width. Check the address computation '
+                 'and the alignment of the buffer offset for that access.',
+    'other': 'Repair the reported defect at its source lines.',
+}
+DEADLOCK_SITE = ' The warps are blocked waiting at {site}.'
+REPORT_POINTER = ' The full report is in {path}.'
+RECHECK = {'synccheck': ' Then rerun python /opt/harness_check.py synccheck /workspace/kernel.py before '
+                        'evaluating again.',
+           'racecheck': ' Then rerun python /opt/harness_check.py racecheck /workspace/kernel.py before '
+                        'evaluating again.'}
+THEN_EVALUATE = ' Then evaluate again.'
+
+
+def blocked_wait_sites(finding, source=None, limit=2):
+    """The kernel.py sites where a deadlock's warps are blocked (its blocked_operations, else its
+    operation), each once, as one text; None when the finding records none."""
+    details = finding.get('details') or {}
+    blocked = details.get('blocked_operations') or [{'operation': details.get('operation')}]
+    seen = []
+    for item in blocked if isinstance(blocked, list) else []:
+        for _, line, callers, anchored in kernel_sites(item):
+            if not anchored and line not in [s[0] for s in seen]:
+                seen.append((line, callers))
+    if not seen:
+        return None
+    text = ' and '.join(_site(None, line, callers, source) for line, callers in seen[:limit])
+    return text + (f' (and {len(seen) - limit} more)' if len(seen) > limit else '')
+
+
+def finding_next_step(tool, finding, source=None, report_file=None):
+    """The next_step of a failed CPU check whose first shown finding is `finding`."""
+    text = NEXT_STEPS_BY_KIND[kind_class(finding.get('kind') if finding else None)]
+    if finding and kind_class(finding.get('kind')) == 'deadlock':
+        site = blocked_wait_sites(finding, source)
+        if site:
+            text += DEADLOCK_SITE.format(site=site)
+    if report_file:
+        return text + REPORT_POINTER.format(path=report_file) + THEN_EVALUATE
+    return text + RECHECK.get(tool, THEN_EVALUATE)
+
+
+# Without the next_step part, the stage's generic text, pointing at the report file instead of a rerun.
+GENERIC_STEPS = {'synccheck': 'Inspect the finding and its source sites; repair the reported synchronization hazard.',
+                 'racecheck': 'Inspect the finding and its source sites; repair the reported memory hazard.'}
+
+
+def checker_next_step(tool, check, parts, source=None, report_file=None):
+    """The next_step of a failed CPU check under the finding_feedback parts (next_step, report_file)."""
+    findings = ordered_findings((check.get('report') or {}).get('findings'), 'severity' in parts)
+    first = findings[0] if findings else None
+    if 'next_step' in parts:
+        return finding_next_step(tool, first, source, report_file)
+    text = GENERIC_STEPS.get(tool, NEXT_STEPS_BY_KIND['other'])
+    if report_file:
+        return text + REPORT_POINTER.format(path=report_file) + THEN_EVALUATE
+    return text + RECHECK.get(tool, THEN_EVALUATE)
+
+
+# ---------------------------------------------------------------------------------------------
+# The shown message and details of a checker_findings result.
+
+BLOCKS = ('{tool} found {total} in the kernel. These findings block the evaluation: the kernel fails '
+          'until {tool} reports none.')
+# With severity: another check that also has findings (its own count); it blocks as well.
+ALSO = '{tool}: {total}'
+
+
+
+def _count(n, word):
+    return f'{n:,} {word}' + ('' if n == 1 else 's')
+
+
+def present(tool, check, parts, source=None, report_file=None, finding_chars=400, findings_shown=10,
+            others=None):
+    """(message, details) of a checker_findings result under the finding_feedback parts; others are
+    the {tool: item} of the other CPU checks."""
+    checked = check.get('report') or {}
+    findings = ordered_findings(checked.get('findings'), 'severity' in parts)
+    total = checked.get('findings_total', len(findings))
+    details = {}
+    if 'group' in parts:
+        grouped = groups(findings)
+        shown = []
+        for finding, count in grouped[:GROUPS_SHOWN]:
+            item = {'kind': finding.get('kind'), 'count': count}
+            item.update(_shown(finding, parts, source, finding_chars))
+            shown.append(item)
+        details['findings'] = shown
+        more = len(grouped) - GROUPS_SHOWN
+        if more > 0:
+            details['more_groups'] = more
+        if total and total > len(findings):
+            details['findings_listed'] = len(findings)
+        details['findings_total'] = total
+        message = BLOCKS.format(tool=tool, total=_count(total or len(findings), 'finding'))
+    else:
+        details['findings'] = [{'kind': f.get('kind'), **_shown(f, parts, source, finding_chars)}
+                               for f in findings[:findings_shown]]
+        details['findings_total'] = total
+        message = None
+    if 'severity' in parts:
+        also = [ALSO.format(tool=name, total=_count((item.get('report') or {}).get('findings_total') or
+                                                     len((item.get('report') or {}).get('findings') or []), 'finding'))
+                for name, item in (others or {}).items()
+                if name != tool and isinstance(item, dict) and item.get('failure_kind') == 'checker_findings'
+                and (item.get('report') or {}).get('verdict') not in (None, 'clean')]
+        if also:
+            details['also_found'] = '; '.join(also)
+    if report_file:
+        details['full_report'] = report_file
+    return message, details
+
+
+def _shown(finding, parts, source, finding_chars):
+    shown = {}
+    if 'where' in parts:
+        site = where(finding, source)
+        if site:
+            shown['where'] = site
+        shown['message'] = _clip(plain(finding.get('message', '')), finding_chars)
+        return shown
+    shown['message'] = _clip(finding.get('message', ''), finding_chars)
+    if finding.get('details'):
+        text = json.dumps(finding['details'], default=str)
+        shown['details'] = json.loads(text) if len(text) <= finding_chars else _clip(text, finding_chars)
+    return shown
+
+
+# ---------------------------------------------------------------------------------------------
+# The full report as a sandbox file.
+
+REPORT_DIRECTORY = '/workspace/harness-reports'
+REPORT_FILE = REPORT_DIRECTORY + '/candidate-{candidate}-{tool}.json'
+# Each sandbox command carries one base64 chunk well under the kernel's single-argument limit.
+CHUNK_BYTES = 48_000
+REPORT_FILE_BYTES = 256_000
+WRITE_SCRIPT = ('import base64,os,sys\n'
+                'path, mode, data = sys.argv[1], sys.argv[2], base64.b64decode(sys.argv[3])\n'
+                'os.makedirs(os.path.dirname(path), exist_ok=True)\n'
+                'open(path, mode).write(data)\n')
+
+
+def report_text(tool, check):
+    """The JSON a check's report file holds: the check as the gate returned it, its findings cut from
+    the end to fit REPORT_FILE_BYTES (findings_in_file says how many remain)."""
+    body = {'tool': tool, **{k: v for k, v in check.items() if k != 'next_step'}}
+    text = json.dumps(body, indent=1, default=str)
+    findings = list((check.get('report') or {}).get('findings') or [])
+    while len(text.encode()) > REPORT_FILE_BYTES and findings:
+        findings = findings[:len(findings) // 2]
+        body['report'] = {**body['report'], 'findings': findings, 'findings_in_file': len(findings)}
+        text = json.dumps(body, indent=1, default=str)
+    return text
+
+
+def write_commands(path, text):
+    """Sandbox commands that write text to path, one base64 chunk each (the first truncates)."""
+    import base64
+    import shlex
+    data = text.encode()
+    commands = []
+    for start in range(0, max(len(data), 1), CHUNK_BYTES):
+        chunk = base64.b64encode(data[start:start + CHUNK_BYTES]).decode()
+        commands.append(f'/usr/bin/python3 -I -c {shlex.quote(WRITE_SCRIPT)} {shlex.quote(path)} '
+                        f'{"wb" if start == 0 else "ab"} {chunk}')
+    return commands
+
+
+async def write_reports(environment, candidate, report):
+    """Write the report of each CPU check with findings to REPORT_FILE in the sandbox; {tool: path}
+    of the files written. A write that fails leaves that check without a file."""
+    if report.get('failure_kind') != 'checker_findings':
+        return {}
+    written = {}
+    for tool, check in (report.get('cpu_checks') or {}).items():
+        if not isinstance(check, dict) or (check.get('report') or {}).get('verdict') in (None, 'clean'):
+            continue
+        if not re.fullmatch(r'[a-z]+', str(tool)):
+            continue
+        path = REPORT_FILE.format(candidate=candidate, tool=tool)
+        for command in write_commands(path, report_text(tool, check)):
+            result = await environment.run(command)
+            if result.get('exit_code') or result.get('timed_out'):
+                break
+        else:
+            written[tool] = path
+    return written

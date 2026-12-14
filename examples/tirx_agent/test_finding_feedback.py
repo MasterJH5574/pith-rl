@@ -1,0 +1,332 @@
+"""finding_feedback: how a failed CPU check's findings are shown. Presentation only."""
+import asyncio
+import base64
+import copy
+import json
+import shlex
+import unittest
+
+from . import finding_feedback as ff
+from .core import compute_reward, tool_result
+from .performance_reward import failure_credit
+
+SOURCE = '\n'.join(f'statement_{n} = {n}' for n in range(1, 301))
+KERNEL = '/workspace/kernel.py'
+
+
+def span(line):
+    return {'source_name': KERNEL, 'line': line, 'column': 8}
+
+
+def operation(op_id, line, op_name='tirx.ptx.st'):
+    return {'kernel_index': 0, 'global_warp_id': 6, 'per_warp_sequence': 1366, 'source_op_id': op_id,
+            'loop_frames': [{'loop_site_id': 5641, 'iteration_ordinal': 1}],
+            'source': {'source_op_id': op_id, 'kind': 'Call', 'op_name': op_name, 'source_span': span(line)}}
+
+
+def race(write_line, read_line, offset=35840, space='shared'):
+    message = (f'unordered write/read on allocation#0:[{offset}, {offset + 4}) between '
+               f'kernel:0/warp:6/seq:1366/source:op:983/loops:[op:5641@1]/lane:0 write {space} '
+               f'allocation#0:[{offset}, {offset + 16}) and kernel:0/warp:0/seq:328/source:op:1621/'
+               f'loops:[op:5641@0]/lane:0 read {space} allocation#0:[{offset}, {offset + 4}); execution '
+               'ordering failure: no synchronization edge orders the actors')
+    # The kernel.py line sits far past FINDING_CHARS in the serialized details, as in the recorded runs.
+    padding = {'trace': ['step'] * 200}
+    return {'status': 'error', 'kind': 'data_race', 'message': message,
+            'details': {'status': 'error', 'kind': 'data_race', 'access_pair': 'write_read', **padding,
+                        'prior': {'access_kind': 'write', 'operation': operation(983, write_line)},
+                        'current': {'access_kind': 'read', 'operation': operation(1621, read_line, 'tirx.ptx.ld')}}}
+
+
+def uninitialized(line, allocation=3):
+    """As the checker reports it: anchored only to the kernel's definition."""
+    return {'status': 'review', 'kind': 'uninitialized_read',
+            'message': f'shared memory read [2856, 2856+4) from allocation#{allocation} includes uninitialized byte '
+                       '2856 was materialized with zero',
+            'details': {'status': 'review', 'kind': 'uninitialized_read', 'space': 'shared',
+                        'allocation': allocation, 'byte_offset': 2856, 'byte_len': 4,
+                        'source_anchor': {'scope': 'kernel', 'kernel_index': 0, 'source_text': 'kernel k',
+                                          'source_span': span(line)}}}
+
+
+def checks(sync_verdict, sync_findings, race_verdict, race_findings, sync_total=None, race_total=None):
+    def item(tool, verdict, findings, total):
+        return {'tool': tool, 'failure_kind': 'checker_findings' if verdict != 'clean' else None,
+                'status': 'failed' if verdict != 'clean' else 'passed', 'stage': tool,
+                'report': {'verdict': verdict, 'findings': findings,
+                           'findings_total': len(findings) if total is None else total,
+                           'summary': f'{tool} {verdict.upper()} ({total or len(findings)} findings, native execution)'}}
+    return {'correct': False, 'eligible': False, 'failure_kind': 'checker_findings', 'evaluated_by': 'cpu_gate',
+            'cpu_checks': {'synccheck': item('synccheck', sync_verdict, sync_findings, sync_total),
+                           'racecheck': item('racecheck', race_verdict, race_findings, race_total)}}
+
+
+REVIEW_AND_RACE = checks('review', [uninitialized(40)] * 10, 'error', [race(104, 192)] * 6 + [race(50, 60)] * 3,
+                         sync_total=65536, race_total=4098)
+ALL = frozenset(ff.PARTS)
+
+
+class SettingTests(unittest.TestCase):
+    def test_off_by_default_and_parts_selectable(self):
+        self.assertEqual(ff.finding_feedback_setting({}), frozenset())
+        self.assertEqual(ff.finding_feedback_setting({'finding_feedback': False}), frozenset())
+        self.assertEqual(ff.finding_feedback_setting({'finding_feedback': True}), ALL)
+        self.assertEqual(ff.finding_feedback_setting({'finding_feedback': ['where', 'group']}),
+                         frozenset({'where', 'group'}))
+        for bad in ('v1', ['where', 'nope'], [], 1):
+            with self.assertRaises(ValueError):
+                ff.finding_feedback_setting({'finding_feedback': bad})
+
+    def test_off_is_the_old_result(self):
+        old = tool_result(REVIEW_AND_RACE, 3, None, next_steps='v2')
+        self.assertEqual(old, tool_result(REVIEW_AND_RACE, 3, None, next_steps='v2', findings=frozenset(),
+                                          source=SOURCE, report_files={'racecheck': 'x'}))
+        self.assertEqual((old['stage'], old['message']), ('sync_check', 'synccheck REVIEW (65536 findings, native execution)'))
+        self.assertEqual(len(old['details']['findings']), 10)
+
+
+class SeverityTests(unittest.TestCase):
+    def test_error_check_is_shown_before_review(self):
+        shown = tool_result(REVIEW_AND_RACE, 3, None, findings=frozenset({'severity'}))
+        self.assertEqual(shown['stage'], 'race_check')
+        self.assertEqual(shown['details']['findings'][0]['kind'], 'data_race')
+        self.assertEqual(shown['details']['also_found'], 'synccheck: 65,536 findings')
+        # Without severity the first matching check is shown, as before.
+        self.assertEqual(tool_result(REVIEW_AND_RACE, 3, None)['stage'], 'sync_check')
+
+    def test_review_only_report_keeps_its_check(self):
+        report = checks('review', [uninitialized(40)], 'clean', [])
+        self.assertEqual(tool_result(report, 1, None, findings=ALL)['stage'], 'sync_check')
+
+    def test_equal_verdicts_keep_report_order(self):
+        report = checks('error', [race(1, 2)], 'error', [race(3, 4)])
+        self.assertEqual(ff.blocking_check(report, True)[0], 'synccheck')
+
+    def test_findings_are_ordered_errors_first(self):
+        mixed = [uninitialized(40), race(104, 192), uninitialized(41)]
+        self.assertEqual([f['status'] for f in ff.ordered_findings(mixed, True)], ['error', 'review', 'review'])
+        self.assertEqual(ff.ordered_findings(mixed, False), mixed)
+
+
+class WhereTests(unittest.TestCase):
+    def test_lines_are_found_past_the_clip_with_their_text(self):
+        finding = race(104, 192)
+        self.assertGreater(json.dumps(finding['details']).find('"line": 104'), 400)
+        self.assertEqual(ff.where(finding, SOURCE),
+                         'write at kernel.py:104 `statement_104 = 104` / read at kernel.py:192 `statement_192 = 192`')
+        self.assertEqual(ff.where(finding), 'write at kernel.py:104 / read at kernel.py:192')
+
+    def test_a_call_chain_names_the_statement_and_its_callers(self):
+        finding = race(81, 192)
+        finding['details']['prior']['operation']['source']['source_span'] = {
+            'kind': 'sequential', 'spans': [span(95), span(81)]}
+        self.assertEqual(ff.where(finding, SOURCE), 'write at kernel.py:81 `statement_81 = 81` (called from '
+                                                    'kernel.py:95) / read at kernel.py:192 `statement_192 = 192`')
+
+    def test_anchor_and_failed_warp_roles(self):
+        self.assertEqual(ff.where(uninitialized(83), SOURCE), 'in the kernel at kernel.py:83 `statement_83 = 83`')
+        oob = {'kind': 'oob', 'message': 'warp 960 failed: kernel:0/warp:960/seq:43872/source:op:4087/'
+                                         'loops:[op:5646@63] kind:load active_mask:0xffffffff: out-of-bounds access: '
+                                         'pointer byte range [2097152, 2097156) exceeds 2097152 bytes on lane 28',
+               'details': {'kind': 'oob', 'operation': operation(4087, 84, 'tirx.ptx.ld_vec')}}
+        self.assertEqual(ff.where(oob), 'read at kernel.py:84')
+        self.assertEqual(ff.plain(oob['message']), 'warp 960 load failed: out-of-bounds access: pointer byte range '
+                                                   '[2097152, 2097156) exceeds 2097152 bytes on lane 28')
+
+    def test_internal_ids_are_replaced(self):
+        text = ff.plain(race(1, 2)['message'])
+        for internal in ('allocation#', 'source:op', 'seq:', 'loops:['):
+            self.assertNotIn(internal, text)
+        self.assertIn('warp 6 lane 0 write shared bytes [35840, 35856)', text)
+
+    def test_a_finding_without_kernel_lines_has_no_where(self):
+        finding = {'kind': 'mbarrier_arrival_overflow', 'message': 'generation 0 received 2 arrivals, expected 1',
+                   'details': {'operation': {'source_op_id': 739}}}
+        self.assertIsNone(ff.where(finding, SOURCE))
+
+    def test_where_part_shows_where_and_no_raw_details(self):
+        shown = tool_result(REVIEW_AND_RACE, 3, None, findings=frozenset({'severity', 'where'}), source=SOURCE)
+        first = shown['details']['findings'][0]
+        self.assertEqual(first['where'], 'write at kernel.py:104 `statement_104 = 104` / read at kernel.py:192 '
+                                         '`statement_192 = 192`')
+        self.assertNotIn('details', first)
+        self.assertEqual(len(shown['details']['findings']), 9)  # not grouped: every listed finding, up to 10
+
+
+class GroupTests(unittest.TestCase):
+    def test_duplicates_are_grouped_with_counts(self):
+        shown = tool_result(REVIEW_AND_RACE, 3, None, findings=ALL, source=SOURCE)
+        self.assertEqual([(f['kind'], f['count']) for f in shown['details']['findings']], [('data_race', 6), ('data_race', 3)])
+        self.assertEqual((shown['details']['findings_total'], shown['details']['findings_listed']), (4098, 9))
+        self.assertEqual(shown['message'], ff.BLOCKS.format(tool='racecheck', total='4,098 findings'))
+        self.assertNotIn('REVIEW', json.dumps(shown))
+
+    def test_at_most_three_groups(self):
+        report = checks('error', [race(n, n + 1) for n in range(1, 30, 2)], 'clean', [])
+        shown = tool_result(report, 1, None, findings=frozenset({'group'}))
+        self.assertEqual(len(shown['details']['findings']), ff.GROUPS_SHOWN)
+        self.assertEqual(shown['details']['more_groups'], 15 - ff.GROUPS_SHOWN)
+
+    def test_review_only_says_it_blocks(self):
+        report = checks('review', [uninitialized(40)] * 4, 'clean', [], sync_total=65536)
+        shown = tool_result(report, 1, None, findings=frozenset({'group'}))
+        self.assertEqual(shown['message'], 'synccheck found 65,536 findings in the kernel. These findings block the '
+                                           'evaluation: the kernel fails until synccheck reports none.')
+        self.assertEqual(shown['details']['findings'][0]['count'], 4)
+
+    def test_grouping_without_lines_uses_the_buffer(self):
+        self.assertEqual([count for _, count in ff.groups([uninitialized(83)] * 2 + [uninitialized(83, 5)])], [2, 1])
+
+
+class NextStepTests(unittest.TestCase):
+    def test_each_kind_has_its_own_text(self):
+        for kind, cls in (('data_race', 'race'), ('oob', 'oob'), ('uninitialized_read', 'uninitialized'),
+                          ('deadlock', 'deadlock'), ('mbarrier_arrival_overflow', 'barrier'),
+                          ('warp_collective_divergence', 'divergence'), ('invalid_launch', 'launch'),
+                          ('engine_error', 'alignment'), ('something_new', 'other')):
+            self.assertEqual(ff.kind_class(kind), cls)
+            self.assertTrue(ff.finding_next_step('synccheck', {'kind': kind}).startswith(ff.NEXT_STEPS_BY_KIND[cls]))
+
+    def test_race_next_step_without_and_with_report_file(self):
+        shown = tool_result(REVIEW_AND_RACE, 3, None, next_steps='v2', findings=frozenset({'severity', 'next_step'}))
+        self.assertEqual(shown['next_step'], ff.NEXT_STEPS_BY_KIND['race'] + ff.RECHECK['racecheck'])
+        path = ff.REPORT_FILE.format(candidate=3, tool='racecheck')
+        shown = tool_result(REVIEW_AND_RACE, 3, None, next_steps='v2', findings=ALL, report_files={'racecheck': path})
+        self.assertEqual(shown['next_step'], ff.NEXT_STEPS_BY_KIND['race'] + f' The full report is in {path}. Then evaluate again.')
+        self.assertNotIn('harness_check', shown['next_step'])
+        self.assertEqual(shown['details']['full_report'], path)
+
+    def test_no_next_step_unless_evaluate_next_step(self):
+        self.assertNotIn('next_step', tool_result(REVIEW_AND_RACE, 3, None, findings=ALL))
+
+    def test_deadlock_names_the_blocked_wait(self):
+        deadlock = {'status': 'error', 'kind': 'deadlock',
+                    'message': 'executor deadlock after 42823 polls; 2048 blocked warps and 2048 synchronization waits',
+                    'details': {'kind': 'deadlock', 'operation': operation(2681, 130, 'tirx.cuda.mbarrier_wait'),
+                                'blocked_operations': [{'warp_id': w, 'awaited_operation': 'mbarrier.try_wait',
+                                                        'operation': operation(2681, 130, 'tirx.cuda.mbarrier_wait')}
+                                                       for w in range(4)]}}
+        report = checks('error', [deadlock], 'clean', [])
+        shown = tool_result(report, 2, None, next_steps='v2', findings=frozenset({'next_step'}), source=SOURCE)
+        self.assertEqual(shown['next_step'], ff.NEXT_STEPS_BY_KIND['deadlock'] + ' The warps are blocked waiting at kernel.py:130 '
+                         '`statement_130 = 130`.' + ff.RECHECK['synccheck'])
+        self.assertEqual(ff.plain(deadlock['message']), 'deadlock; 2048 blocked warps and 2048 synchronization waits')
+
+    def test_report_file_alone_points_at_the_file(self):
+        path = ff.REPORT_FILE.format(candidate=3, tool='synccheck')
+        shown = tool_result(REVIEW_AND_RACE, 3, None, next_steps='v2', findings=frozenset({'report_file'}),
+                            report_files={'synccheck': path})
+        self.assertEqual(shown['next_step'], ff.GENERIC_STEPS['synccheck'] + f' The full report is in {path}. Then evaluate again.')
+
+
+class VerdictTests(unittest.TestCase):
+    def test_verdict_and_credit_are_unchanged(self):
+        reports = [REVIEW_AND_RACE, checks('review', [uninitialized(1)], 'clean', []),
+                   checks('error', [race(1, 2)], 'error', [race(3, 4)])]
+        for report in reports:
+            before = copy.deepcopy(report)
+            old = tool_result(report, 1, None, next_steps='v2')
+            for parts in [ALL] + [frozenset({p}) for p in ff.PARTS]:
+                new = tool_result(report, 1, None, next_steps='v2', findings=parts, source=SOURCE,
+                                  report_files={'racecheck': 'f', 'synccheck': 'g'})
+                self.assertEqual(new['status'], old['status'])
+            self.assertEqual(report, before)
+            self.assertEqual(failure_credit(report), -1)
+            self.assertEqual(compute_reward(copy.deepcopy(report)), compute_reward(copy.deepcopy(before)))
+
+    def test_other_failures_are_untouched(self):
+        report = {'correct': False, 'failure_kind': 'correctness', 'evaluated_by': 'gpu', 'case': 'random',
+                  'correctness_cases': [{'case': 'random', 'ok': False, 'failed_elements': 3}]}
+        self.assertEqual(tool_result(report, 1, None, next_steps='v2'),
+                         tool_result(report, 1, None, next_steps='v2', findings=ALL, source=SOURCE))
+
+
+class Sandbox:
+    def __init__(self, fail_at=None):
+        self.files, self.commands, self.fail_at = {}, [], fail_at
+
+    async def run(self, command):
+        self.commands.append(command)
+        if self.fail_at is not None and len(self.commands) == self.fail_at:
+            return {'exit_code': 1, 'timed_out': False, 'output': 'No space left on device'}
+        argv = shlex.split(command)
+        self.assertion = argv[:3] == ['/usr/bin/python3', '-I', '-c']
+        path, mode, data = argv[4], argv[5], base64.b64decode(argv[6])
+        self.files[path] = (b'' if mode == 'wb' else self.files.get(path, b'')) + data
+        return {'exit_code': 0, 'timed_out': False, 'output': ''}
+
+
+class ReportFileTests(unittest.TestCase):
+    def test_reports_are_written_in_chunks_and_read_back_whole(self):
+        big = checks('error', [race(n % 200 + 1, 7) for n in range(50)], 'review', [uninitialized(3)])
+        sandbox = Sandbox()
+        written = asyncio.run(ff.write_reports(sandbox, 4, big))
+        self.assertEqual(written, {'synccheck': '/workspace/harness-reports/candidate-4-synccheck.json',
+                                   'racecheck': '/workspace/harness-reports/candidate-4-racecheck.json'})
+        self.assertGreater(len(sandbox.commands), 2)  # the synccheck report needs several chunks
+        self.assertTrue(all(len(c) < 100_000 for c in sandbox.commands))
+        saved = json.loads(sandbox.files[written['synccheck']])
+        self.assertEqual(saved['report']['findings'], big['cpu_checks']['synccheck']['report']['findings'])
+        self.assertEqual(saved['tool'], 'synccheck')
+
+    def test_oversized_report_keeps_a_prefix_of_findings(self):
+        huge = checks('error', [race(1, 2)] * 2000, 'clean', [], sync_total=65536)
+        saved = json.loads(ff.report_text('synccheck', huge['cpu_checks']['synccheck']))
+        self.assertLessEqual(len(json.dumps(saved, indent=1)), ff.REPORT_FILE_BYTES)
+        self.assertEqual(saved['report']['findings_in_file'], len(saved['report']['findings']))
+        self.assertEqual(saved['report']['findings_total'], 65536)
+
+    def test_a_failed_write_leaves_no_path(self):
+        sandbox = Sandbox(fail_at=1)
+        written = asyncio.run(ff.write_reports(sandbox, 1, checks('error', [race(1, 2)], 'error', [race(3, 4)])))
+        self.assertEqual(list(written), ['racecheck'])
+
+    def test_only_checker_findings_write(self):
+        sandbox = Sandbox()
+        report = {**checks('error', [race(1, 2)], 'clean', []), 'failure_kind': 'cpu_check_budget_exceeded'}
+        self.assertEqual(asyncio.run(ff.write_reports(sandbox, 1, report)), {})
+        self.assertEqual(sandbox.commands, [])
+
+
+class EpisodeTests(unittest.IsolatedAsyncioTestCase):
+    async def run_evaluate(self, **kwargs):
+        from .core import run_episode
+        from .test_core import Environment, Sample, Tokenizer
+        sample, env, tokenizer, requests = Sample(), Environment(), Tokenizer(), []
+        actions = ['{"name":"run_command","arguments":{"command":"write"}}', '{"name":"evaluate","arguments":{}}']
+
+        async def infer(ids, remaining):
+            requests.append(ids)
+            tokens = tokenizer.encode(actions.pop(0))
+            return {'meta_info': {'output_token_logprobs': [[-0.3, t, None] for t in tokens],
+                                  'finish_reason': {'type': 'stop'}}}
+
+        async def evaluate(source, metadata):
+            return copy.deepcopy(REVIEW_AND_RACE)
+        await run_episode(None, sample, tokenizer, infer, env, evaluate, max_turns=2, evaluate_next_step='v2', **kwargs)
+        return sample, env
+
+    async def test_report_files_are_written_before_the_result(self):
+        sample, env = await self.run_evaluate(finding_feedback=ALL)
+        writes = [c for c in env.commands if c.startswith('/usr/bin/python3 -I -c')]
+        self.assertTrue(any('candidate-1-racecheck.json' in c for c in writes))
+        self.assertTrue(any('candidate-1-synccheck.json' in c for c in writes))
+        shown = sample.metadata['tirx_events'][-1]['observation']
+        self.assertEqual(shown['details']['full_report'], '/workspace/harness-reports/candidate-1-racecheck.json')
+        self.assertEqual(shown['stage'], 'race_check')
+        # The candidate's report, which training and credit read, is the evaluator's, unchanged.
+        self.assertEqual(sample.metadata['tirx_candidates'][0]['report'], REVIEW_AND_RACE)
+
+    async def test_off_writes_nothing(self):
+        sample, env = await self.run_evaluate()
+        self.assertEqual(env.commands, ['write'])
+        shown = sample.metadata['tirx_events'][-1]['observation']
+        self.assertEqual(shown, tool_result(REVIEW_AND_RACE, 1, None, next_steps='v2'))
+
+    async def test_unknown_parts_are_refused(self):
+        with self.assertRaises(ValueError):
+            await self.run_evaluate(finding_feedback={'nope'})
+
+
+if __name__ == '__main__':
+    unittest.main()
