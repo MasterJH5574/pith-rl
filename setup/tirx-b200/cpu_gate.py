@@ -3,11 +3,13 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import hashlib
 import re
+import signal
 import sys
 import tempfile
 import traceback
-from harness_check import bound_result, check
+from harness_check import bound_result, check, compile_check
 
 # Output is bounded by construction (harness_check.bound_result): the worker captures at most
 # 1,000,000 bytes of the gate's stdout and 16,000 of its stderr, and more is an infrastructure error.
@@ -44,9 +46,55 @@ def bounded(checks):
     return out
 
 
-def preflight(path):
+# Signals of a native crash (an abort, e.g. std::terminate in TVM, or a fault). Any other signal (an
+# out-of-memory or CPU-time kill) ends the gate as before.
+CRASH_SIGNALS = (signal.SIGABRT, signal.SIGSEGV, signal.SIGBUS, signal.SIGFPE, signal.SIGILL)
+
+
+class ChildKilled(Exception):
+    """A forked step of the gate ended by a signal that is not diagnosed here."""
+    def __init__(self, signum):
+        super().__init__(f'CPU gate step killed by signal {signum}')
+        self.signum = signum
+
+
+def in_child(fn, *args):
+    """(fn(*args), None) computed in a forked child (its result sent back as JSON), or (None, signal)
+    when a signal ended the child. An exception in fn is raised here. Native code that aborts the
+    process (TVM throwing inside a noexcept visitor ends in std::terminate) then ends only the child."""
+    read, write = os.pipe()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    pid = os.fork()
+    if pid == 0:
+        os.close(read)
+        code = 0
+        try:
+            payload = {'value': fn(*args)}
+        except BaseException:
+            payload, code = {'exception': traceback.format_exc()}, 1
+        try:
+            with os.fdopen(write, 'wb') as sink:
+                sink.write(json.dumps(payload, separators=(',', ':'), default=str).encode())
+        finally:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(code)
+    os.close(write)
+    with os.fdopen(read, 'rb') as source:
+        data = source.read()
+    _, status = os.waitpid(pid, 0)
+    if os.WIFSIGNALED(status):
+        return None, os.WTERMSIG(status)
+    payload = json.loads(data)
+    if 'exception' in payload:
+        raise RuntimeError('CPU gate step failed:\n' + payload['exception'].rstrip())
+    return payload['value'], None
+
+
+def checks_and_diagnosis(path):
     checks = {name: check(path, name) for name in ('synccheck', 'racecheck')}
-    blocked = [c for c in checks.values() if c.get('failure_kind') == 'checker_unsupported']
+    blocked = [c for c in checks.values() if c.get('failure_kind') in ('checker_unsupported', 'checker_execution')]
     if blocked and not any(c.get('failure_kind') in ('compile_error','checker_findings','trace_error','source_contract')
                            for c in checks.values()):
         # A coverage gap does not make a kernel invalid. Look for an
@@ -56,16 +104,66 @@ def preflight(path):
             if c['source_sha256'] != compiled['source_sha256']:
                 raise RuntimeError('Compiler/checker identity mismatch')
             c['compile_diagnostic'] = {k: compiled[k] for k in
-                ('source_sha256','status','stage','failure_kind','error') if k in compiled}
-            # Only this verified CUDA codegen diagnostic is promoted. An unknown
-            # compiler/tool crash, missing binary, or successful compilation
-            # establishes nothing about a non-clean synchronization/race check.
-            if (compiled['failure_kind'] == 'compile_error'
-                    and re.fullmatch(r'Unknown threadscope [\w.]+', compiled.get('error',''))
-                    and 'thread_storage_scope.h' in compiled.get('traceback','')):
+                ('source_sha256','status','stage','failure_kind','error','compiler') if k in compiled}
+            if compiler_diagnosis(compiled):
                 c.update(status='failed', stage='compile', failure_kind='compile_error',
                          error=compiled['error'])
-    return checks
+    return bounded(checks)
+
+
+# A compile failure that names the build environment, not the kernel: CUDA headers, the CUDA
+# toolkit, a missing tool or package, or NVRTC itself failing without a source diagnostic. The GPU
+# evaluation's own prepare step may well succeed, so such a failure is never the kernel's error.
+ENVIRONMENT_ERRORS = re.compile(
+    r'Cannot find CUDA (?:headers|path)|cuda-bindings. package is not available'
+    r'|Failed to (?:create NVRTC program|get (?:CUBIN|PTX)(?: size)?)'
+    r'|NVRTC compilation failed(?: \(couldn.t get log\))?: (?:\S*NVRTC_ERROR|-?\d)'
+    r'|NVRTC_ERROR_(?:OUT_OF_MEMORY|PROGRAM_CREATION_FAILURE|BUILTIN_OPERATION_FAILURE|INTERNAL_ERROR)'
+    r'|cannot open source file|catastrophic error|nvcc: (?:not found|command not found)'
+    r'|No such file or directory|Permission denied|out of memory|Cannot allocate memory'
+    r'|empty result is generated',
+    re.IGNORECASE)
+
+
+def compiler_diagnosis(compiled):
+    """Only a verified compiler diagnosis is promoted: tvm.compile rejecting the kernel
+    (harness_check.TVMCompileError: TVM lowering, CUDA code generation, or NVRTC, TVM's default CUDA
+    compiler, which tvm.compile runs; the GPU evaluation's prepare step runs the same tvm.compile and
+    fails the same way), or the CUDA codegen diagnostic below. A failure naming the build
+    environment (ENVIRONMENT_ERRORS), an unknown tool crash, a failure after tvm.compile returned
+    (dump_module), or a successful compilation establishes nothing about a non-clean
+    synchronization/race check."""
+    error = compiled.get('error') or ''
+    return (compiled.get('failure_kind') == 'compile_error' and not ENVIRONMENT_ERRORS.search(error) and (
+        compiled.get('compiler') == 'tvm'
+        or bool(re.fullmatch(r'Unknown threadscope [\w.]+', error)
+                and 'thread_storage_scope.h' in compiled.get('traceback', ''))))
+
+
+def preflight(path):
+    """synccheck and racecheck (with the compile diagnosis of a blocked check) in a forked child. When
+    a native crash ends that child, the kernel is loaded and compiled in another child exactly as the
+    GPU evaluation's prepare step does (harness_check.compile_check: load_kernel and tvm.compile,
+    nothing else): a compiler diagnosis, or that load and compile crashing on these bytes, is the
+    kernel's compile error. Otherwise the crash ends the gate as before."""
+    checks, signum = in_child(checks_and_diagnosis, path)
+    if signum is None:
+        return checks
+    if signum not in CRASH_SIGNALS:
+        raise ChildKilled(signum)
+    compiled, compile_signum = in_child(compile_check, path)
+    if compile_signum is None and compiler_diagnosis(compiled):
+        error = compiled['error']
+    elif compile_signum in CRASH_SIGNALS:
+        error = (f'Loading and compiling the kernel for sm_100a as the GPU evaluation does (tvm.compile) '
+                 f'crashed (signal {compile_signum}), as the CPU checks did (signal {signum}): no kernel '
+                 'binary can be built from these bytes.')
+    else:
+        raise ChildKilled(signum)
+    sha = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    return {name: {'source_sha256': sha, 'tool': name, 'status': 'failed', 'stage': 'compile',
+                   'failure_kind': 'compile_error', 'error': error, 'checker_crash_signal': signum}
+            for name in ('synccheck', 'racecheck')}
 
 
 def main(path=Path('/workspace/kernel.py'), stdin=sys.stdin, stdout=None):
@@ -84,6 +182,9 @@ def main(path=Path('/workspace/kernel.py'), stdin=sys.stdin, stdout=None):
             os.dup2(2, 1)
             try:
                 text = json.dumps(bounded(preflight(path)), separators=(',', ':'), default=str)
+            except ChildKilled as killed:
+                failed = killed.signum
+                print(f'cpu_gate: {killed}', file=sys.stderr)
             except BaseException:
                 failed = True
                 traceback.print_exc()
@@ -91,6 +192,11 @@ def main(path=Path('/workspace/kernel.py'), stdin=sys.stdin, stdout=None):
                 sys.stdout.flush()
                 sys.stderr.flush()
                 os.dup2(result, 1)
+        if failed is not False and failed is not True:
+            # The checks' process ended by a signal it would also have ended the gate with.
+            if failed not in (signal.SIGKILL, signal.SIGSTOP):
+                signal.signal(failed, signal.SIG_DFL)
+            os.kill(os.getpid(), failed)
         if failed:
             raise SystemExit(1)
         if stdout is None:

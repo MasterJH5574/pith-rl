@@ -539,7 +539,7 @@ def check_registry_task(path, mode, spec):
         if mode in ('synccheck', 'racecheck', 'numsim'):
             stage = 'checker_execution'
             analysis_func, refolded = checked_loop_form(path, source, func, entry=entry, parameters=parameters)
-            normalized, normalization = normalize_for_checks(analysis_func)
+            normalized, normalization = normalize_for_checks(with_target_arch(analysis_func))
             normalization['verified_refolded_loops'] = refolded
         if mode in ('synccheck', 'racecheck'):
             report = (representative_check(mode, normalized, inputs, normalization)
@@ -556,12 +556,76 @@ def check_registry_task(path, mode, spec):
         return failure(identity, stage, exc, explain(source, entry, parameters, stage, exc, path=path))
 
 
-def dump_report(func):
+# The GPU evaluation compiles every candidate for B200 (dump_report's target).
+TARGET_ARCH = 'sm_100a'
+
+
+def with_target_arch(func):
+    """The function the checkers analyze, with the CUDA architecture the GPU evaluation compiles for.
+
+    NumSim reads the architecture from backend_config["cuda"]["arch"] (a device entry's, else the
+    function's): it selects the launch limits a launch CUDA rejects is checked against, and the TCGEN
+    descriptor layout. Without it a kernel is checked against no architecture. An architecture the
+    kernel authors is kept; other backend_config keys are kept."""
+    existing = func.attrs.get('backend_config') if func.attrs is not None else None
+    config = {}
+    if existing is not None:
+        try:
+            config = json.loads(str(existing))
+        except ValueError:
+            return func
+        if not isinstance(config, dict) or not isinstance(config.get('cuda', {}), dict):
+            return func
+    if 'arch' in config.get('cuda', {}):
+        return func
+    config.setdefault('cuda', {})['arch'] = TARGET_ARCH
+    return func.with_attr('backend_config', json.dumps(config))
+
+
+class TVMCompileError(RuntimeError):
+    """tvm.compile rejected the kernel: TVM lowering, CUDA code generation, or NVRTC (TVM's default
+    CUDA compiler, which tvm.compile runs to build the module). The GPU evaluation's prepare step
+    (task_worker.prepare) runs the same tvm.compile for the same target, so it fails the same way."""
+
+
+def compile_kernel(func):
+    """tvm.compile for sm_100a exactly as task_worker.prepare does; a failure is a TVMCompileError."""
     import tvm_tirx as tvm
     import tvm_tirx.tirx
-    from tirx_harness.dump_kernel import dump_module
     target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_100a'})
-    executable = tvm.compile(tvm.IRModule({'main': func}), target=target)
+    try:
+        return tvm.compile(tvm.IRModule({'main': func}), target=target)
+    except (MemoryError, OSError, RecursionError):
+        raise
+    except Exception as exc:
+        raise TVMCompileError(str(exc)) from exc
+
+
+def compile_check(path):
+    """The kernel loaded and compiled as the GPU evaluation's prepare step does (load_kernel, then
+    tvm.compile for sm_100a), and nothing else: no PTX/CUDA dump, no checker."""
+    source = Path(path).read_text()
+    identity = {'source_sha256': hashlib.sha256(source.encode()).hexdigest(), 'tool': 'compile'}
+    spec = registry_task()
+    if spec is not None:
+        entry, parameters = spec['entry'], tuple(spec['parameters'])
+    elif os.environ.get('TIRX_TASK') == 'attention':
+        entry, parameters = 'attention', ('Q', 'K', 'V', 'O')
+    else:
+        entry, parameters = 'gemm', ('A', 'B', 'C')
+    stage = 'trace_error'
+    try:
+        func = load_kernel(path, entry=entry, parameters=parameters)
+        stage = 'compile_error'
+        compile_kernel(func)
+    except Exception as exc:
+        return failure(identity, stage, exc)
+    return {**identity, 'status': 'passed', 'stage': 'compile', 'failure_kind': None}
+
+
+def dump_report(func):
+    from tirx_harness.dump_kernel import dump_module
+    executable = compile_kernel(func)
     dump = dump_module(executable, ptx=True, sass=False, arch='sm_100a')
     for name in ('cuda', 'ptx'):
         Path('/workspace/kernel.' + name).write_text(str(getattr(dump, name)))
@@ -583,6 +647,10 @@ def failure(identity, stage, exc, message=None):
     from tirx_harness.numsim import UnsupportedTIRxError
     if isinstance(exc, UnsupportedTIRxError):
         result['failure_kind'] = 'checker_unsupported'
+    if isinstance(exc, TVMCompileError):
+        # TVM states the diagnostic first and then prints the offending IR.
+        result['compiler'] = 'tvm'
+        result['error'] = str(exc)[:4000]
     return {**result, **diagnostic(result)}
 
 
@@ -618,7 +686,7 @@ def check(path, mode):
             analysis_func, refolded = checked_loop_form(path, source, func,
                 entry='attention' if attention else 'gemm',
                 parameters=('Q','K','V','O') if attention else ('A','B','C'))
-            normalized, normalization = normalize_for_checks(analysis_func)
+            normalized, normalization = normalize_for_checks(with_target_arch(analysis_func))
             normalization['verified_refolded_loops'] = refolded
         if mode in ('synccheck', 'racecheck'):
             stage = 'checker_execution'
