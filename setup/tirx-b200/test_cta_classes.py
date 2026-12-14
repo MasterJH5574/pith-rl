@@ -61,6 +61,31 @@ def kernel(**changes):
     return source
 
 
+# A local array stored in one loop and read in a nested one: tirx-lite names both loop variables
+# alike, so loc[j] prints as loc[i]. CTA c writes rows c and c + 1.
+SHADOW = '''import tirx_kernels.tirx_lite as txl
+
+
+@txl.kernel()
+def gemm(
+    A: txl.Tensor((128, 128), "bfloat16"),
+    B: txl.Tensor((128, 128), "bfloat16"),
+    C: txl.Tensor((128, 128), "bfloat16"),
+):
+    txl.device_entry(launch=txl.cuda.LaunchConfig(grid=16, block=64))
+    tid = txl.cast(txl.thread_id(), "int64")
+    cta = txl.cast(txl.cta_id(), "int64")
+    word = txl.local_scalar("uint16")
+    loc = txl.alloc_local([2], "int64")
+    txl.ptx.ld.global_.nc.b16(word, A.ptr_to([cta, tid]))
+    with txl.serial(2) as i:
+        o = i
+        txl.assign(loc[i], txl.cast(i, "int64") * 64)
+        with txl.serial(o + 1) as j:
+            txl.ptx.st.global_.b16(C.ptr_to([cta + 1 + loc[j] // 64 - txl.cast(o, "int64"), tid]), word)
+'''
+
+
 # Kernels whose reduced launch would have been clean although the full launch is not, had the
 # analysis missed what they do (the 2026-12-12 review): each must be refused, and keep its verdict.
 _C = 'txl.cast((txl.cast(txl.thread_id(), "int32") ^ txl.int32(5)) >= txl.int32(0), "int32")'
@@ -97,6 +122,9 @@ UNSEEN = {
         PRELUDE='idx = txl.alloc_local([1], "int32")\n    txl.assign(idx[0], txl.int32(0))\n'
                 '    txl.ptx.st.b32(idx.ptr_to([0]), txl.int32(64))',
         ROW='cta * 8 + txl.cast(idx[0], "int64") // 8'), 'may write'),
+    # a local element read through an inner loop's variable, which prints like the outer one that
+    # stored it: CTA c also writes row c, CTA c - 1's row (a race between CTAs)
+    'other_loop_variable_index': (SHADOW, 'another element'),
 }
 
 
@@ -190,6 +218,26 @@ class CtaClassTests(unittest.TestCase):
                 self.assertEqual({m: v for m, (v, _) in gate.items()}, full)
                 self.assertNotEqual(full['racecheck'], 'clean')
                 self.assertEqual(gate['racecheck'][1], None)
+
+    def test_class_terms_that_print_alike_stay_apart(self):
+        # Two CTA-index terms over variables that print alike ("v - v"): v1 - v2 and v2 - v1 differ,
+        # so each must be its own class term. A key by printed form and the sorted variables merged
+        # them, so CTAs differing only in the second term would have shared a class.
+        import tvm_tirx as tvm
+        analysis = checker_compat._Analysis(self.normalized(kernel()))
+        analysis.run()
+        cta = next(v for v in analysis.lets.values()
+                   if checker_compat._cls(v) == 'Call' and checker_compat._op(v) == 'tirx.cuda.block_idx')
+        v1, v2 = tvm.ir.Var('v', 'int32'), tvm.ir.Var('v', 'int32')
+        analysis.lets[checker_compat._key(v1)] = cta
+        analysis.lets[checker_compat._key(v2)] = cta // 2
+        analysis.key_terms.clear()
+        analysis.collect_key(v1 - v2)
+        analysis.collect_key(v2 - v1)
+        self.assertEqual(len(analysis.key_terms), 2)
+        # and the same term met twice is one
+        analysis.collect_key(v1 - v2)
+        self.assertEqual(len(analysis.key_terms), 2)
 
     def test_a_global_layout_is_refused(self):
         source = LAYOUT
