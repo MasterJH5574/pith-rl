@@ -169,14 +169,22 @@ class DeviceCompileTests(unittest.TestCase):
         self.assertIn('error: identifier "no_such_identifier"', report['error'][:200])
         self.assertFalse((self.temp / 'artifacts').exists())
 
-    def test_nvrtc_failing_for_the_environment_in_tvm_compile_is_not_graded(self):
+    def test_nvrtc_failing_for_the_environment_in_tvm_compile_is_an_ungraded_candidate(self):
         for text in ('NVRTC compilation failed: NVRTC_ERROR_OUT_OF_MEMORY',
                      'Failed to compile CUDA with NVRTC because the `cuda-bindings` package is not available.',
                      'NVRTC compilation failed:\ntvm_kernels.cu(1): catastrophic error: cannot open source file "cuda_fp8.h"'):
             with self.subTest(text=text):
                 self.tvm_compile_error = RuntimeError(text)
-                with self.assertRaises(RuntimeError):
-                    self.worker.prepare('stub_oracle')  # exit 1: a failed build, never a verdict
+                report = self.worker.prepare('stub_oracle')  # a report, not an exit: the episode goes on
+                self.assertEqual(report['failure_kind'], 'compile_environment_error')
+                self.assertIsNone(failure_credit(report))
+                self.assertFalse((self.temp / 'artifacts').exists())
+                shown = tool_result({**report, 'evaluated_by': 'gpu'}, 2, None, messages='v10', next_steps='v2')
+                self.assertEqual(shown['status'], 'not_graded')
+                # No new wording: the generic not-graded text of an evaluation-system failure.
+                self.assertEqual(shown['message'], 'The evaluation reached no verdict. This is a limit of the evaluation '
+                                 'system, not a defect found in the kernel. The kernel was not graded.')
+                self.assertNotIn('details', shown)
 
     def test_other_tvm_and_kernel_load_errors_keep_their_compile_error(self):
         self.tvm_compile_error = RuntimeError('Check failed: reinterpret expects the same number of bits')
@@ -192,8 +200,10 @@ class DeviceCompileTests(unittest.TestCase):
         self.assertEqual((failed['failure_kind'], failed['compiled']), ('compile_error', False))
         self.assertEqual(failed['error'], self.worker.nvrtc_errors_first(REAL_LOG)[:4000])
         self.assertEqual(failure_credit(failed), -1.)
-        for error in (RuntimeError('NVRTC compilation failed: NVRTC_ERROR_OUT_OF_MEMORY'),
-                      RuntimeError('CUDA_ERROR_NO_DEVICE'), OSError('candidate.so: cannot open shared object file')):
+        environment = self.worker.load_failure(report, RuntimeError('NVRTC compilation failed: NVRTC_ERROR_OUT_OF_MEMORY'))
+        self.assertEqual(environment['failure_kind'], 'compile_environment_error')
+        self.assertIsNone(failure_credit(environment))
+        for error in (RuntimeError('CUDA_ERROR_NO_DEVICE'), OSError('candidate.so: cannot open shared object file')):
             self.assertIsNone(self.worker.load_failure(report, error))
 
     def test_both_measure_steps_grade_a_load_failure_through_load_failure(self):
