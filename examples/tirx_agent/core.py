@@ -12,6 +12,7 @@ from copy import deepcopy
 from .episode_clock import WaitCapExceeded
 from .performance_reward import CALIBRATION, VERSION, final_evaluation, no_incumbent_score, recheck_record
 from .deferred_remeasure import Deferral
+from . import finding_feedback as feedback
 
 
 INSTRUCTIONS = """Develop a TIRx kernel for the task below.
@@ -358,12 +359,10 @@ def _timing(report):
     return timing
 
 
-def _blocking_check(report):
-    """(tool, item) of the CPU check that ended this evaluation, else (None, {})."""
-    blocked = [(tool, item) for tool, item in (report.get('cpu_checks') or {}).items()
-               if isinstance(item, dict) and (item.get('report') or {}).get('verdict') != 'clean']
-    return next(((tool, item) for tool, item in blocked if item.get('failure_kind') == report.get('failure_kind')),
-                blocked[0] if blocked else (None, {}))
+def _blocking_check(report, severity=False):
+    """(tool, item) of the CPU check that ended this evaluation, else (None, {}); with severity, the
+    one with the most severe verdict (finding_feedback.blocking_check)."""
+    return feedback.blocking_check(report, severity)
 
 
 def _finding(finding):
@@ -524,13 +523,16 @@ def reusable_evaluation(report):
 CPU_CHECK_TIME = '{seconds} s of {limit} s limit'
 
 
-def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu_time=False):
+def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu_time=False,
+                findings=frozenset(), source=None, report_files=None):
     """What the model sees for one evaluation: the candidate's id, its status (passed, failed or
     not_graded), for a failure its stage, message and details, for a pass its latency, and the
     fastest passing candidate so far (best: that candidate's record, or None). messages selects
     the wording version (EVALUATE_MESSAGES); next_steps is the evaluate_next_step setting; cpu_time
     adds cpu_check_time (CPU_CHECK_TIME) when the report has the gate's time. A report reused from an
-    earlier candidate (evaluate_reuse) adds reused (REUSED_RESULT)."""
+    earlier candidate (evaluate_reuse) adds reused (REUSED_RESULT). findings is the finding_feedback
+    setting (finding_feedback.PARTS), source the candidate's kernel.py (for the text of the lines a
+    finding names) and report_files {tool: sandbox path} of the full reports written for it."""
     from .performance_reward import failure_credit
 
     kind = report.get('failure_kind')
@@ -538,7 +540,7 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     if report.get('correct') and report.get('eligible', True):
         shown.update(status='passed', **_timing(report))
     else:
-        tool, check = _blocking_check(report)
+        tool, check = _blocking_check(report, 'severity' in findings)
         shown['status'] = 'failed' if failure_credit(report) == -1 else 'not_graded'
         if kind in KERNEL_FAILURES or report.get('evaluated_by') != 'cpu_gate':
             shown['stage'] = STAGES.get(kind, 'evaluation')
@@ -581,12 +583,19 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 details['error'] = _clip(error)
         else:
             cases = report.get('correctness_cases')
-            if kind == 'checker_findings':
+            if kind == 'checker_findings' and findings:
                 checked = check.get('report') or {}
-                findings = checked.get('findings') or []
+                report_file = (report_files or {}).get(tool) if 'report_file' in findings else None
+                message, shown_details = feedback.present(tool, check, findings, source, report_file,
+                                                          FINDING_CHARS, FINDINGS_SHOWN, report.get('cpu_checks'))
+                shown['message'] = message or _clip(checked.get('summary') or f'{tool} reported findings')
+                details.update(shown_details)
+            elif kind == 'checker_findings':
+                checked = check.get('report') or {}
+                listed = checked.get('findings') or []
                 shown['message'] = _clip(checked.get('summary') or f'{tool} reported findings')
-                details['findings'] = [_finding(f) for f in findings[:FINDINGS_SHOWN]]
-                details['findings_total'] = checked.get('findings_total', len(findings))
+                details['findings'] = [_finding(f) for f in listed[:FINDINGS_SHOWN]]
+                details['findings_total'] = checked.get('findings_total', len(listed))
             elif kind == 'correctness' and isinstance(cases, list) and cases:
                 failed = next((case for case in cases if not case.get('ok')), cases[-1])
                 name = failed.get('case', report.get('case'))
@@ -616,6 +625,9 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
         shown['best'] = {'candidate': best['id'], **{k: timing[k] for k in ('latency_ms', 'speedup') if k in timing}}
     if next_steps:
         shown['next_step'] = next_step(shown, kind, next_steps)
+        if kind == 'checker_findings' and shown.get('status') == 'failed' and findings & {'next_step', 'report_file'}:
+            shown['next_step'] = feedback.checker_next_step(tool, check, findings, source,
+                                                            (shown.get('details') or {}).get('full_report'))
     return shown
 
 
@@ -974,6 +986,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       think_close=THINK_CLOSE, seeded_kernel=None, cut_turn_close='bare',
                       parallel_tool_calls=None, format_observations=None, evaluate_next_step=False,
                       evaluate_cpu_time=False, turn_cap_note=False, observation_elision='v10',
+                      finding_feedback=frozenset(),
                       evaluate_reuse=False, deferred_remeasure=None, export_check=False):
     """infer(input_ids, max_new_tokens) -> raw SGLang response; it raises ContextOverflow for a request
     that does not fit the server's input limit, which ends the episode at the context limit.
@@ -1037,7 +1050,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     FORECAST_STUB, and the finalizer does not evaluate them.
     turn_cap_note reports max_turn_tokens as tokens_per_turn in every episode_progress (the caller
     states it in the instructions, turn_cap_instructions). observation_elision (OBSERVATION_ELISIONS)
-    is how limit_lines cuts a command output over max_output_lines.
+    is how limit_lines cuts a command output over max_output_lines. finding_feedback
+    (finding_feedback.PARTS) changes how a failed CPU check's findings are shown; with report_file it
+    writes each check's full report into the sandbox (finding_feedback.REPORT_FILE) before answering.
     """
     prompt = sample.prompt if isinstance(sample.prompt, str) else json.dumps(sample.prompt)
     instructions = INSTRUCTIONS if instruction_text is None else instruction_text
@@ -1047,6 +1062,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         raise ValueError(f'episode_messages must be one of {list(EPISODE_MESSAGES)}')
     if observation_elision not in OBSERVATION_ELISIONS:
         raise ValueError(f'observation_elision must be one of {list(OBSERVATION_ELISIONS)}')
+    finding_feedback = frozenset(finding_feedback or ())
+    if not finding_feedback <= set(feedback.PARTS):
+        raise ValueError(f'finding_feedback parts must be among {list(feedback.PARTS)}')
     v11 = episode_messages == 'v11'
     if cut_turn_note:
         if compaction is None:
@@ -1209,8 +1227,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         # must use the same task and benchmark settings.
         if report["correct"] and report.get("eligible", True) and (best is None or float(report["latency_ms"]) < float(best["report"]["latency_ms"])):
             best = {**deepcopy(record), "source": source}
+        report_files = (await feedback.write_reports(environment, record["id"], report)
+                        if 'report_file' in finding_feedback else None)
         return tool_result(report, record["id"], best, messages=evaluate_messages, next_steps=evaluate_next_step,
-                           cpu_time=evaluate_cpu_time)
+                           cpu_time=evaluate_cpu_time, findings=finding_feedback, source=source,
+                           report_files=report_files)
 
     async def record_draft(event):
         """Keep the workspace kernel after a tool that may have changed it; its digest, or None."""

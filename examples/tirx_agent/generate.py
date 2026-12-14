@@ -22,6 +22,7 @@ import time
 
 from .compaction import (COMPACTION_REASONING, OBSERVATION_TOKENS, REATTACH_MODES, REATTACH_TOKENS, STATE_RECORDS,
                          SUMMARY_REFERENCES, Checkpoint, prompt_version)
+from .finding_feedback import finding_feedback_setting
 from .core import (CUT_TURN_CLOSES, OBSERVATION_ELISIONS, THINK_CLOSES, ContextOverflow, budget_instructions,
                    budget_prompt, episode_messages, evaluate_messages, next_step_setting, run_episode, tool_result,
                    turn_cap_instructions)
@@ -647,6 +648,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
     evaluate_cpu_time = config.get('evaluate_cpu_time', False)
     if not isinstance(evaluate_cpu_time, bool):
         raise ValueError('evaluate_cpu_time must be true or false')
+    # "finding_feedback": true, or a list of its parts (finding_feedback.PARTS), changes how a failed CPU
+    # check's findings are shown: the most severe check, kernel.py locations first, grouped duplicates,
+    # next steps by kind of defect and the full report as a sandbox file; off by default. Verdicts and
+    # credit are unchanged.
+    finding_feedback = finding_feedback_setting(config)
     # "evaluate_reuse": true answers an evaluate of bytes this episode already evaluated to a verdict with
     # that evaluation's report, marked as reused, instead of a new judge request (core.REUSED_RESULT);
     # off by default.
@@ -704,6 +710,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
         evaluate_messages=messages, episode_messages=limits, kernel_probe=kernel_probe,
         evaluate_next_step=evaluate_next_step, evaluate_cpu_time=evaluate_cpu_time, turn_cap_note=turn_cap_note,
         evaluate_reuse=evaluate_reuse, deferred_remeasure=deferred_remeasure, export_check=export_check,
+        finding_feedback=finding_feedback,
         observation_elision=observation_elision,
         enable_thinking=True, include_progress=True, evaluate_final_candidate=True,
         instruction_text=instructions, compaction=checkpoint,
