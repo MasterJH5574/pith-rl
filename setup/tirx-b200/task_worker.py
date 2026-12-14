@@ -143,41 +143,66 @@ ENVIRONMENT_ERRORS = re.compile(
     re.IGNORECASE)
 
 
+# A line of an NVRTC log that states an error (not a warning or a remark).
+NVRTC_ERROR_LINE = re.compile(r': (?:catastrophic )?error\b|errors? detected')
+
+
+def nvrtc_errors_first(text):
+    """An NVRTC failure's text with its error lines first: its "NVRTC compilation failed" line, the
+    error lines, a blank line, then the whole text (a copy of harness_check.nvrtc_errors_first, which
+    the CPU gate's compile_error carries). Any other text is returned unchanged."""
+    lines = text.splitlines()
+    head = next((line for line in lines if line.startswith('NVRTC compilation failed')), None)
+    errors = [line for line in lines if NVRTC_ERROR_LINE.search(line)]
+    return '\n'.join([head, *errors, '', text]) if head and errors else text
+
+
+def nvrtc_failure(exc):
+    """'kernel' when this exception is NVRTC rejecting the kernel's generated source, 'environment' when
+    it is NVRTC failing for the build environment (ENVIRONMENT_ERRORS), else None."""
+    text = str(exc)
+    if ENVIRONMENT_ERRORS.search(text) and re.search(r'NVRTC|CUDA|nvcc', text):
+        return 'environment'
+    return 'kernel' if 'NVRTC compilation failed' in text else None
+
+
 def compile_device_source(executable):
     """Compile each CUDA module tvm.compile left as raw source, as the measure step's load does
     (harness_check.compile_device_source, which the CPU gate runs, does the same).
 
-    Without a CUDA runtime (this prepare sandbox) tvm.compile does not run NVRTC: its fallback module
-    keeps the generated source and the resolved backend_config, and the GPU worker compiles them when
-    it loads the library (CUDAModuleCreateImpl -> tvm_callback_cuda_compile). This runs that same
-    callback on the same source and configuration; the result is discarded. A failure leads with
-    NVRTC's error lines, ahead of its warnings."""
+    A tvm.compile whose CUDA code generation runs NVRTC (image v12p's, in this sandbox too) leaves
+    compiled modules, and this has nothing to do. One that does not returns a fallback module that keeps
+    the generated source and the resolved backend_config, and the GPU worker compiles them when it loads
+    the library (CUDAModuleCreateImpl -> tvm_callback_cuda_compile). This runs that same callback on the
+    same source and configuration; the result is discarded."""
     import tvm_ffi
     for module in executable.mod.imports:
         if module.kind != 'cuda':
             continue
         code, fmt, _ = module.get_function('__tvm_cuda_binary')()
         if str(fmt) != 'cuda':
-            continue  # already compiled (a CUDA runtime build)
-        compile_callback = tvm_ffi.get_global_func('tvm_callback_cuda_compile')
-        try:
-            compile_callback(bytes(code).decode(), module.inspect_source('backend_config'))
-        except Exception as exc:
-            text = str(exc)
-            errors = [line for line in text.splitlines() if re.search(r': (?:catastrophic )?error\b|errors? detected', line)]
-            if errors:
-                raise RuntimeError('\n'.join([text.splitlines()[0], *errors, '', text])) from exc
-            raise
+            continue  # already compiled
+        tvm_ffi.get_global_func('tvm_callback_cuda_compile')(bytes(code).decode(), module.inspect_source('backend_config'))
+
+
+def load_failure(report, exc):
+    """The measure step's report when loading the prepared library failed because NVRTC rejected the
+    kernel's source there (a library exported with uncompiled CUDA source): the kernel's compile_error,
+    as prepare would have reported it. None for any other failure, which the caller raises."""
+    if nvrtc_failure(exc) != 'kernel':
+        return None
+    return {**report, 'compiled': False, 'failure_kind': 'compile_error', 'error': nvrtc_errors_first(str(exc))[:4000]}
 
 
 def prepare(oracle_name):
     """CPU sandbox without a GPU: source contract, compile for sm_100a (tvm.compile, then the NVRTC
     compile of the measure step's load), export the library.
 
-    NVRTC rejecting the generated source is the kernel's compile_error, with the CPU gate's wording
-    (harness_check.compile_kernel), found here before the GPU load would fail on it. A failure naming
-    the build environment (ENVIRONMENT_ERRORS) or the sandbox's resources is not the kernel's: the
-    library is exported as before and the GPU load decides; the report records the failure."""
+    NVRTC rejecting the generated source, in tvm.compile or in compile_device_source, is the kernel's
+    compile_error with the CPU gate's wording (harness_check.compile_kernel: errors first). NVRTC
+    failing for the build environment (ENVIRONMENT_ERRORS) is not the kernel's: inside tvm.compile it
+    ends this step with an error (no library), as any failed build does; in compile_device_source the
+    library is exported as before and the GPU load decides, the report recording the failure."""
     import tvm_tirx as tvm
     import tvm_tirx.tirx
     from factory_contract import load_kernel, validate
@@ -193,19 +218,26 @@ def prepare(oracle_name):
     try:
         fn = load_kernel(str(TRUSTED / 'kernel.py'), entry=oracle.ENTRY, parameters=parameter_names(oracle))
         ranks = check_parameters(oracle, fn.params)
-        target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_100a'})
+    except Exception as exc:
+        return {**report, 'failure_kind': 'compile_error', 'error': str(exc)[-2500:]}
+    target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_100a'})
+    try:
         executable = tvm.compile(tvm.IRModule({'main': fn}), target=target)
     except Exception as exc:
+        kind = nvrtc_failure(exc)
+        if kind == 'environment':
+            raise  # NVRTC failed for the build environment: not the kernel's error (exit 1, ungraded)
+        if kind == 'kernel':
+            return {**report, 'failure_kind': 'compile_error', 'error': nvrtc_errors_first(str(exc))[:4000]}
         return {**report, 'failure_kind': 'compile_error', 'error': str(exc)[-2500:]}
     try:
         compile_device_source(executable)
     except (MemoryError, OSError, RecursionError) as exc:
         report['device_compile_unchecked'] = f'{type(exc).__name__}: {exc}'[-2500:]
     except Exception as exc:
-        if ENVIRONMENT_ERRORS.search(str(exc)):
-            report['device_compile_unchecked'] = str(exc)[-2500:]
-        else:
-            return {**report, 'failure_kind': 'compile_error', 'error': str(exc)[:4000]}
+        if nvrtc_failure(exc) == 'kernel':
+            return {**report, 'failure_kind': 'compile_error', 'error': nvrtc_errors_first(str(exc))[:4000]}
+        report['device_compile_unchecked'] = str(exc)[-2500:]
     cuda = '\n'.join(m.inspect_source() for m in executable.mod.imports if m.kind == 'cuda')
     report.update(compiled=True, generated_code={'candidate_cuda': cuda})
     ARTIFACTS.mkdir()
@@ -301,7 +333,13 @@ def measure(oracle_name):
         raise RuntimeError('Compile target differs between the prepare and measure sandboxes')
     dev = tvm.cuda(0)
     phase('candidate_load')
-    executable = Executable(tvm_ffi.load_module(str(PREPARED / 'candidate.so')))
+    try:
+        executable = Executable(tvm_ffi.load_module(str(PREPARED / 'candidate.so')))
+    except Exception as exc:
+        failed = load_failure(report, exc)
+        if failed is None:
+            raise
+        return failed
     phase('trusted_setup')
     arrays = [tvm.runtime.empty(shape, dtype, dev) for _, shape, dtype, _ in oracle.BUFFERS]
     args = [a._create_view((math.prod(spec[1]),)) if rank == 1 and len(spec[1]) != 1 else a
