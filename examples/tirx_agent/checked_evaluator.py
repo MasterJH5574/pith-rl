@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import time
+from . import episode_clock
 from .core import cpu_limit_kill, memory_kill
 from .kcoral_evaluator import KcoralEvaluator
 from .performance_reward import INVALID
@@ -67,6 +68,17 @@ BUDGET_KILL_FRACTION = .9
 
 # The shell's 128 + SIGABRT / SIGSEGV: the checker process crashed (not a budget kill).
 CHECKER_CRASH_EXITS = frozenset({134, 139})
+
+# A gate that overran the task's budget is run once more, on the same bytes, with the resources the
+# full check needs; only a second overrun leaves the candidate ungraded. The budget suits the common
+# case (v12p: most gates under 4 min), but the overruns are a separate population: unlimited full
+# checks of every v12p overrun took 7-32 min at 4 CPUs and finished at 8 (2026-12-14,
+# gate-budget/out). The NumSim engine runs 8 worker threads (its default max_workers), so at 4 CPUs
+# it is oversubscribed and 8 CPUs run the same checks 1.6-1.9x faster. The checks, their limits and
+# their verdicts are unchanged; only the sandbox's CPUs and wall clock grow. The model's clock is
+# charged at most the budget for the two runs, as for an overrun before (episode_clock 'cpu_gate_overrun').
+ESCALATION_CPUS = 8
+ESCALATION_SECONDS = 3600
 
 
 def budget_kill(exit_code, timing, seconds):
@@ -223,18 +235,32 @@ class CheckedEvaluator:
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
         result = await self._run_cpu_gate(source, stem)
+        run, escalation = stem, None  # run: the files of the gate run whose result is used
         if result.returncode == 124:
-            # The bytes exceed the published CPU analysis budget. That is the checker's cost on
-            # this program, not a verdict on the kernel, so the candidate is not graded
-            # (performance_reward.INVALID leaves cpu_check_budget_exceeded out). The first timeout is
-            # final: contention no longer explains one, and a second run at the full budget would
-            # hold the episode for that budget again.
+            # The bytes exceed the task's budget: run the same checks again with the resources an
+            # overrun needs (ESCALATION_CPUS, ESCALATION_SECONDS). The model's clock is charged what an
+            # overrun cost it before, the budget at most: the first attempt leaves it, and so does
+            # the escalated run's time beyond the budget.
+            first = {'attempt': stem.name, 'exit_code': 124, **_killed(result), **self._gate_time(result)}
+            episode_clock.exclude('cpu_gate_overrun', getattr(result, 'gate_seconds', None) or 0)
+            run = stem.with_name(stem.name + '-escalated')
+            escalation = {'first_attempt': first, 'cpus': ESCALATION_CPUS, 'limit_seconds': ESCALATION_SECONDS,
+                          'attempt': run.name}
+            result = await self._run_cpu_gate(source, run, escalated=True)
+            episode_clock.exclude('cpu_gate_overrun',
+                                  (getattr(result, 'gate_seconds', None) or 0) - self.cpu_gate_seconds)
+        if result.returncode == 124:
+            # The checks did not finish even with the escalated resources. That is the checker's
+            # cost on this program, not a verdict on the kernel, so the candidate is not graded
+            # (performance_reward.INVALID leaves cpu_check_budget_exceeded out). The second timeout
+            # is final: a third run would hold the episode for that limit again.
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'cpu_check_budget_exceeded', 'stage': 'cpu_analysis',
-                      'exit_code': 124, 'sha256': source_hash, 'budget_seconds': self.cpu_gate_seconds,
-                      'cpu_check_timeouts': [{'attempt': stem.name, 'exit_code': 124, **_killed(result)}],
-                      **self._gate_time(result),
-                      'error': f'CPU safety analysis exceeded its {self.cpu_gate_seconds} s budget '
+                      'exit_code': 124, 'sha256': source_hash, 'budget_seconds': ESCALATION_SECONDS,
+                      'cpu_check_timeouts': [escalation['first_attempt'],
+                                             {'attempt': run.name, 'exit_code': 124, **_killed(result)}],
+                      'cpu_gate_escalated': escalation, **self._gate_time(result),
+                      'error': f'CPU safety analysis exceeded its {ESCALATION_SECONDS} s limit '
                                'on these exact bytes; GPU numerical evaluation was not run.'}
             self.cpu_overruns[source_hash] = copy.deepcopy(report), stem.name
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
@@ -243,8 +269,8 @@ class CheckedEvaluator:
             # The gate ran out of its sandbox memory, e.g. serializing a huge findings list. Repeat
             # once in a fresh sandbox; a second failure on these exact bytes is a
             # property of the candidate, not of the infrastructure.
-            retry = stem.with_name(stem.name + '-retry1')
-            result = await self._run_cpu_gate(source, retry)
+            retry = run.with_name(run.name + '-retry1')
+            result = await self._run_cpu_gate(source, retry, escalated=escalation is not None)
             if result.returncode and _out_of_memory(result):
                 report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                           'failure_kind': 'cpu_check_memory_exceeded', 'stage': 'cpu_analysis',
@@ -261,8 +287,8 @@ class CheckedEvaluator:
             # failing, not a verdict on the kernel: repeat once in a fresh sandbox; a second crash
             # on these exact bytes leaves the candidate ungraded (excludable), as a reproduced
             # budget overrun does.
-            retry = stem.with_name(stem.name + '-retry1')
-            result = await self._run_cpu_gate(source, retry)
+            retry = run.with_name(run.name + '-retry1')
+            result = await self._run_cpu_gate(source, retry, escalated=escalation is not None)
             if second := _checker_crash(result):
                 report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                           'failure_kind': 'cpu_check_crashed', 'stage': 'cpu_analysis',
@@ -305,6 +331,8 @@ class CheckedEvaluator:
                           'failure_kind': failed.get('failure_kind') or 'cpu_checks',
                           'stage': failed.get('stage', failed['tool']), 'cpu_checks': checks}
         report['sha256'] = source_hash
+        if escalation:
+            report['cpu_gate_escalated'] = escalation
         report.update(self._gate_time(result))
         stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         return report
@@ -315,24 +343,30 @@ class CheckedEvaluator:
         seconds = getattr(run, 'gate_seconds', None)
         if seconds is None:
             return {}
-        return {'cpu_gate_time': {'seconds': round(seconds, 1), 'limit_seconds': self.cpu_gate_seconds}}
+        limit = getattr(run, 'limit_seconds', None) or self.cpu_gate_seconds
+        return {'cpu_gate_time': {'seconds': round(seconds, 1), 'limit_seconds': limit}}
 
-    async def _run_cpu_gate(self, source, stem):
-        """One trusted CPU preflight in a fresh sandbox; a timeout is returned as exit 124."""
+    async def _run_cpu_gate(self, source, stem, escalated=False):
+        """One trusted CPU preflight in a fresh sandbox; a timeout is returned as exit 124. An escalated
+        run has ESCALATION_CPUS and ESCALATION_SECONDS instead of the sandbox's CPUs and the budget."""
+        seconds = ESCALATION_SECONDS if escalated else self.cpu_gate_seconds
+        cpus = ESCALATION_CPUS if escalated else 4
+        runtime = ({**self.execution_runtime, 'sandbox_cpus': ESCALATION_CPUS} if escalated
+                   else self.execution_runtime)
         timing, env, checked, overflow = {'call_start': time.time()}, None, None, None
         argv = ['docker', 'run', '--rm', '-i', '--runtime=runc', '--network=none',
                 '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges',
-                '--user=65534:65534', f'--memory={CPU_GATE_MEMORY}', '--cpus=4', '--pids-limit=256',
+                '--user=65534:65534', f'--memory={CPU_GATE_MEMORY}', f'--cpus={cpus}', '--pids-limit=256',
                 '-e', 'NVIDIA_VISIBLE_DEVICES=void', '-e', 'CUDA_VISIBLE_DEVICES=',
                 '--tmpfs', '/workspace:rw,exec,size=2g,mode=1777',
                 '--tmpfs', '/tmp:rw,exec,size=2g,mode=1777', '--entrypoint', '/bin/sh',
-                self.image, '-c', f'mkdir /workspace/cargo; cp -r /opt/cargo/registry /workspace/cargo/; timeout -k 2 {self.cpu_gate_seconds} python /opt/cpu_gate.py']
+                self.image, '-c', f'mkdir /workspace/cargo; cp -r /opt/cargo/registry /workspace/cargo/; timeout -k 2 {seconds} python /opt/cpu_gate.py']
         try:
             try:
-                if self.execution_runtime['backend'] == 'enroot':
-                    env = make_environment(self.image, task=self.task, runtime=self.execution_runtime,
+                if runtime['backend'] == 'enroot':
+                    env = make_environment(self.image, task=self.task, runtime=runtime,
                             log_dir=stem.with_suffix('.sandbox'), memory=CPU_GATE_MEMORY, workspace_size='2g',
-                            command_timeout=self.cpu_gate_seconds, shape=self.shape)
+                            command_timeout=seconds, shape=self.shape)
                     async with env:
                         checked = await env.request('cpu_gate', source=source)
                     timing['exit_done'] = time.time()
@@ -346,7 +380,7 @@ class CheckedEvaluator:
                     code = 124 if checked['timed_out'] else checked['exit_code']
                     marks = getattr(env, 'timing', None)
                     killed = budget_kill(code, {**(marks if isinstance(marks, dict) else {}), **timing},
-                                         self.cpu_gate_seconds)
+                                         seconds)
                     # The CPU-time limit ending the checks at the budget is a timeout, like the
                     # wall-clock one: exit 124, which is cpu_check_budget_exceeded.
                     result = subprocess.CompletedProcess([], 124 if killed else code,
@@ -362,7 +396,7 @@ class CheckedEvaluator:
                         cpu = checked.get('worker_cpu_seconds')
                         cpu = (round(cpu.get('user', 0) + cpu.get('system', 0), 3)
                                if isinstance(cpu, dict) else None)
-                        cpu_limit = checked.get('cpu_time_limit', self.cpu_gate_seconds)
+                        cpu_limit = checked.get('cpu_time_limit', seconds)
                         if cpu_limit_kill(code, checked['timed_out'], cpu, cpu_limit):
                             result.cpu_limit_kill = {'exit_code': code, 'cpu_seconds': cpu,
                                                      'limit_seconds': cpu_limit}
@@ -377,7 +411,7 @@ class CheckedEvaluator:
                     raw_stderr = checked['stderr']
                 else:
                     result = await asyncio.to_thread(subprocess.run, argv, input=source, text=True,
-                                                     capture_output=True, timeout=self.cpu_gate_seconds + 20)
+                                                     capture_output=True, timeout=seconds + 20)
                     raw_stderr = result.stderr
             except subprocess.TimeoutExpired:
                 result = subprocess.CompletedProcess(argv, 124, '', 'CPU analysis timed out')
@@ -385,11 +419,11 @@ class CheckedEvaluator:
             except CheckerOutputOverflow as error:
                 overflow = error
         finally:
-            seconds = gate_seconds(self._write_gate_timing(stem, timing, env, checked))
+            elapsed = gate_seconds(self._write_gate_timing(stem, timing, env, checked))
         if overflow is not None:
-            overflow.gate_seconds = seconds
+            overflow.gate_seconds, overflow.limit_seconds = elapsed, seconds
             raise overflow
-        result.gate_seconds = seconds
+        result.gate_seconds, result.limit_seconds = elapsed, seconds
         stem.with_suffix('.stdout').write_text(result.stdout)
         stem.with_suffix('.stderr').write_text(raw_stderr)
         return result
