@@ -12,11 +12,15 @@ config's "episode_clock": "model" it does not count:
                  pause before it is resubmitted;
 - sandbox_queue  a sandbox step waiting for free CPUs of the allocation (srun --exact pending): the
                  CPU gate's, a judge build's and the tool sandbox's start.
+- cpu_gate_overrun  a CPU gate that overran the task's budget and was run again with more resources
+                 (checked_evaluator.ESCALATION_CPUS): the overrun attempt and the escalated run's
+                 time beyond the budget, so the two cost the model the budget at most, as an
+                 overrun did before.
 
-The model's own work stays counted: generation, its commands, the CPU gate's and the judge's run time
-on its kernels, and its GPU runs. A hard cap on real time (episode_wait_cap times episode_seconds)
-still ends an episode whose waits never end, as the wall clock ends one today (termination
-'wait_cap'): the best candidate so far is graded, demonstrated failures only give -1, and only an
+The model's own work stays counted: generation, its commands, the CPU gate's (for an overrun, up to
+the budget) and the judge's run time on its kernels, and its GPU runs. A hard cap on real time
+(episode_wait_cap times episode_seconds) still ends an episode whose waits never end, as the wall
+clock ends one today (termination 'wait_cap'): the best candidate so far is graded, demonstrated failures only give -1, and only an
 episode with no candidate at all is excluded from training. A wait that reaches the cap raises
 WaitCapExceeded once (core.run_episode ends the episode there); the clock is then disarmed, so the
 final recheck of the best candidate is not cut short.
@@ -30,7 +34,7 @@ import contextvars
 import threading
 import time
 
-WAIT_KINDS = ('judge_slot', 'judge_queue', 'judge_busy', 'sandbox_queue')
+WAIT_KINDS = ('judge_slot', 'judge_queue', 'judge_busy', 'sandbox_queue', 'cpu_gate_overrun')
 # Real time an episode may take, as a multiple of episode_seconds, however long it waited.
 DEFAULT_CAP_FACTOR = 2.0
 
