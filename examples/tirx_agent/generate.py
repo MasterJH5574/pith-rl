@@ -467,11 +467,13 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # paths, apart from facts verified by running (compaction.READ_FACTS);
     # "compaction_fit_summary" (with the per-turn cap) moves the trigger early enough that a whole turn,
     # a whole observation and the summary call all fit; "compaction_skip" does not compact an exchange
-    # past the trigger when the episode is expected to end in this window (compaction.skip_reason).
+    # past the trigger when the episode is expected to end in this window (compaction.skip_reason);
+    # "compaction_current_progress" (state_record v2) removes the pre-compaction episode_progress from
+    # the kept tail's tool results and states the context in use in the record (compaction.strip_progress).
     switches = {key: config.get(key, False) for key in
                 ('compaction_tail_bound', 'summary_retry', 'state_block', 'cut_turn_note', 'warning_forecast',
                  'summary_thinking', 'fact_ledger', 'environment_facts', 'summary_read_facts',
-                 'compaction_fit_summary', 'compaction_skip')}
+                 'compaction_fit_summary', 'compaction_skip', 'compaction_current_progress')}
     for key, value in switches.items():
         if not isinstance(value, bool):
             raise ValueError(f'{key} must be true or false')
@@ -516,6 +518,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         raise ValueError(f'state_record must be one of {list(STATE_RECORDS)}')
     if state_record != 'v1' and not switches['state_block']:
         raise ValueError('state_record v2 requires state_block')
+    if switches['compaction_current_progress'] and state_record != 'v2':
+        raise ValueError('compaction_current_progress requires state_record v2')
     summary_prompt = prompt_version(config)
     # "trigger_fraction", "summary_tokens", "tail_tokens", "last_exchange_tokens": compaction_limits.
     limit_options = compaction_limits(config)
@@ -536,7 +540,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                              reasoning=compaction_reasoning, environment_facts=switches['environment_facts'],
                              read_facts=switches['summary_read_facts'],
                              fit_summary=switches['compaction_fit_summary'], skip=switches['compaction_skip'],
-                             state_record=state_record, observation_tokens=OBSERVATION_TOKENS)
+                             state_record=state_record, observation_tokens=OBSERVATION_TOKENS,
+                             current_progress=switches['compaction_current_progress'])
                   if config['compaction'] else None)
     # "evaluate_messages": "v10" names the operation a CPU checker could not analyze and its line in
     # evaluate results (core.tool_result); absent or "v9" keeps the v9 wording.

@@ -3712,5 +3712,104 @@ class LongContextCompactionTests(unittest.IsolatedAsyncioTestCase):
                 compaction_limits({'compaction': True, 'tail_exchanges': bad})
 
 
+class CurrentProgressTests(unittest.IsolatedAsyncioTestCase):
+    """compaction_current_progress: no pre-compaction episode_progress in the resumed window, and the
+    record states the context in use (off by default)."""
+    SUMMARY = ControllerFixTests.SUMMARY
+    setUp = ReattachTests.setUp
+    episode = ReattachTests.episode
+    REMAINING = __import__('re').compile(r'"context_tokens_remaining": (\d+)')
+
+    def exchange(self, observation, text='<think>\nLast "context_tokens_remaining": 9 said so.\n</think>\n\n'):
+        sampled = self.tokenizer.encode(text + tool_call('run_command', command='ls'))
+        return sampled, sampled + self.tokenizer.encode(observation)
+
+    def test_strip_progress_removes_only_the_tool_results_progress(self):
+        from .compaction import strip_progress
+        progress = {'turns_remaining': 3, 'context_tokens_remaining': 1200, 'budget_warning': 'Context is low: act.'}
+        result = {'exit_code': 0, 'output': 'a {"episode_progress": {}, "tool_result": 1} b'}
+        sampled, ids = self.exchange(qwen_observation({'episode_progress': progress, 'tool_result': result}))
+        stripped, removed = strip_progress(ids, self.tokenizer, len(sampled))
+        self.assertEqual(removed, 1)
+        # The sampled turn (which quotes a count) is untouched; the result is the same without the progress.
+        self.assertEqual(stripped[:len(sampled)], sampled)
+        self.assertEqual(self.tokenizer.decode(stripped[len(sampled):]), qwen_observation({'tool_result': result}))
+        self.assertEqual(strip_progress(stripped, self.tokenizer, len(sampled)), (stripped, 0))
+        # Several results: the progress rides on the first one.
+        several = ('\n<|im_start|>user\n<tool_response>' + json.dumps({'episode_progress': progress, 'tool_result': 1})
+                   + '</tool_response>\n<tool_response>' + json.dumps({'tool_result': 2})
+                   + '</tool_response><|im_end|>\n<|im_start|>assistant\n')
+        sampled, ids = self.exchange(several)
+        stripped, removed = strip_progress(ids, self.tokenizer)
+        self.assertEqual(removed, 1)
+        self.assertNotIn('episode_progress', self.tokenizer.decode(stripped[len(sampled):]))
+        self.assertIn('{"tool_result": 1}</tool_response>\n<tool_response>{"tool_result": 2}',
+                      self.tokenizer.decode(stripped))
+        # An excerpt of a result cut at the observation cap holds the progress escaped.
+        excerpt = {'warning': 'cut', 'excerpt': json.dumps({'episode_progress': progress, 'tool_result': result})[:160]}
+        sampled, ids = self.exchange(qwen_observation(excerpt))
+        stripped, removed = strip_progress(ids, self.tokenizer, len(sampled))
+        self.assertEqual(removed, 1)
+        self.assertIn('"excerpt": "{\\"tool_result\\": {', self.tokenizer.decode(stripped))
+        self.assertNotIn('context_tokens_remaining', self.tokenizer.decode(stripped[len(sampled):]))
+        # No tool result, or none with progress: unchanged.
+        sampled, ids = self.exchange(qwen_observation({'tool_result': result}))
+        self.assertEqual(strip_progress(ids, self.tokenizer, len(sampled)), (ids, 0))
+        self.assertEqual(strip_progress(sampled, self.tokenizer), (sampled, 0))
+
+    def test_needs_record_v2(self):
+        with self.assertRaisesRegex(ValueError, 'compaction_current_progress'):
+            Checkpoint(state=True, current_progress=True)
+        self.assertFalse(Checkpoint().current_progress)
+
+    def test_record_states_the_context_in_use(self):
+        metadata, source = LongContextCompactionTests.record_metadata()
+        record = LongContextCompactionTests.record(metadata, source, context=(30512, 131072))
+        self.assertEqual(record.split('\n')[1], '- Turns used: 4 of 180. Generated tokens left: 50000 of 163840. '
+                                                 'Compactions used: 1 of 8. Context in use after this compaction: '
+                                                 '30512 of 131072 tokens.')
+        self.assertNotIn('Context in use', LongContextCompactionTests.record(metadata, source))
+
+    async def resumed_window(self, context, current):
+        self.setUp()
+        checkpoint = Checkpoint(trigger_fraction=5242 / context, turn_tokens=1500, max_compactions=1, tail_bound=True,
+                                retry=True, state=True, state_record='v2', tail_tokens=2800, tail_exchanges=4,
+                                current_progress=current)
+        result = await self.episode(lambda n: ReattachTests.script(self, n), checkpoint, ReattachTests.FILES,
+                                    max_context=context, include_progress=True)
+        compaction = result.metadata['tirx_compactions'][0]
+        self.assertTrue(compaction['landed'])
+        self.assertGreaterEqual(compaction['tail_exchanges'], 2)
+        text = self.tokenizer.decode(result.tokens)  # one character per token
+        stale = []
+        for match in self.REMAINING.finditer(text):
+            # The context left after the observation that reports it, as core.run_episode counts it.
+            end = text.index('<|im_start|>assistant\n', match.end()) + len('<|im_start|>assistant\n')
+            if int(match.group(1)) != context - end:
+                stale.append((int(match.group(1)), context - end))
+        return result, compaction, text, stale
+
+    async def test_resumed_window_shows_only_current_progress_at_128k_and_256k(self):
+        for context in (131072, 262144):
+            with self.subTest(context=context):
+                result, compaction, text, stale = await self.resumed_window(context, current=True)
+                self.assertEqual(stale, [])
+                resume = text[:compaction['resume_tokens']]
+                self.assertNotIn('episode_progress', resume[resume.index('Checkpoint: kernel.py drafted'):])
+                self.assertGreaterEqual(compaction['progress_stripped'], 2)
+                line = (f"Context in use after this compaction: {compaction['resume_tokens']} of {context} "
+                        f"tokens.")
+                self.assertIn(line, compaction['state'])
+                self.assertIn(line, resume)
+                # Fresh progress follows in the first tool result after the compaction.
+                self.assertIn('episode_progress', text[compaction['resume_tokens']:])
+
+    async def test_off_by_default_the_tail_keeps_its_old_progress(self):
+        result, compaction, text, stale = await self.resumed_window(131072, current=False)
+        self.assertGreaterEqual(len(stale), 2)
+        self.assertTrue(all(shown < real for shown, real in stale))
+        self.assertNotIn('Context in use', compaction['state'])
+        self.assertNotIn('progress_stripped', compaction)
+
 if __name__ == "__main__":
     unittest.main()
