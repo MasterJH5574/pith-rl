@@ -977,6 +977,60 @@ RECORD_MESSAGE_CHARS = 400
 REATTACH_KERNEL_ONLY = ('Restored by the controller after this compaction (not a tool result, not a turn): the '
                         'current /workspace/kernel.py, read from the sandbox now.')
 
+# "compaction_current_progress" (generate.py, with state_record v2; off by default): the kept tail's
+# tool results still showed the episode_progress of before the compaction (2026-12-14 audit: a median
+# 15K context_tokens_remaining where about 101K at 128K and 232K at 256K was left), and some episodes
+# cut their turns short or submitted on it. The kept tail's tool results lose their episode_progress
+# (strip_progress), the next tool result reports current values, and the controller record states
+# the context in use after the compaction (CONTEXT_LINE) next to the turns and generated tokens.
+# The progress is the first key of a tool response, or of the excerpt of one cut at the observation cap
+# (escaped there); the same text inside a command's output is escaped once more and never matches.
+PROGRESS = re.compile(r'(<tool_response>\s*\{|"excerpt": "\{)(\\?)"episode_progress\2": \{[^{}]*\}, '
+                      r'(?=\2"tool_result\2": )')
+CONTEXT_LINE = ' Context in use after this compaction: {used} of {total} tokens.'
+SETTLE_ROUNDS = 8
+
+
+def _find_last(ids, needle, start=0):
+    """The index of the last occurrence of `needle` in ids at or after start, or None."""
+    for i in range(len(ids) - len(needle), start - 1, -1):
+        if ids[i:i + len(needle)] == needle:
+            return i
+    return None
+
+
+def strip_progress(ids, tokenizer, start=0):
+    """(ids, removed) of an exchange whose tool results (its last user turn at or after `start`, the
+    sampled tokens) lose their episode_progress objects, also inside an excerpt of a cut result.
+    Only the observation's head up to the last removed object is encoded again; an exchange whose
+    head does not decode and encode back to the same IDs is returned unchanged."""
+    ids = list(ids)
+    at = _find_last(ids, tokenizer.encode('<|im_start|>user', add_special_tokens=False), start)
+    if at is None:
+        return ids, 0
+    region = ids[at:]
+    text = tokenizer.decode(region, skip_special_tokens=False)
+    spans = [(m.end(1), m.end()) for m in PROGRESS.finditer(text)]
+    if not spans:
+        return ids, 0
+    # The shortest head of the region whose text covers the last object.
+    lo, hi = 1, len(region)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if len(tokenizer.decode(region[:mid], skip_special_tokens=False)) >= spans[-1][1]:
+            hi = mid
+        else:
+            lo = mid + 1
+    head = tokenizer.decode(region[:lo], skip_special_tokens=False)
+    if not text.startswith(head) or tokenizer.encode(head, add_special_tokens=False) != region[:lo]:
+        return ids, 0
+    kept, last = [], 0
+    for a, b in spans:
+        kept.append(head[last:a])
+        last = b
+    kept.append(head[last:])
+    return ids[:at] + tokenizer.encode(''.join(kept), add_special_tokens=False) + region[lo:], len(spans)
+
 
 def last_evaluation(metadata):
     """(turn, the evaluate result the model saw, sha256 of the bytes it evaluated or None) of the
@@ -1017,10 +1071,11 @@ def tool_names(tools):
 
 
 def verified_record(metadata, kernel, *, tools, turns_used, turns_total, generated_left, generated_total,
-                    compactions_used, compactions_total, tokenizer, limit=STATE_TOKENS, digest=None):
+                    compactions_used, compactions_total, tokenizer, limit=STATE_TOKENS, digest=None, context=None):
     """The state_record v2 controller record: what the controller verified, at most `limit` tokens.
     `kernel` is kernel.py as read from the sandbox now (None: missing); `digest` overrides its
-    sha256 (replays that have the digest but not the bytes). No advice."""
+    sha256 (replays that have the digest but not the bytes); `context` (used, total) adds
+    CONTEXT_LINE (compaction_current_progress). No advice."""
     if digest is None and kernel is not None:
         digest = hashlib.sha256(kernel.encode()).hexdigest()
     documents, sources = _reads(metadata.get('tirx_events', []))
@@ -1031,7 +1086,8 @@ def verified_record(metadata, kernel, *, tools, turns_used, turns_total, generat
     def render(message_chars, document_count, source_count):
         lines = [RECORD_HEADER,
                  f'- Turns used: {turns_used} of {turns_total}. Generated tokens left: {generated_left} of '
-                 f'{generated_total}. Compactions used: {compactions_used} of {compactions_total}.',
+                 f'{generated_total}. Compactions used: {compactions_used} of {compactions_total}.'
+                 + (CONTEXT_LINE.format(used=context[0], total=context[1]) if context else ''),
                  '- Tools available in this episode: ' + (', '.join(tools) if tools else 'none') + '.']
         if digest is None:
             lines.append(f'- {KERNEL}: does not exist.')
@@ -1175,7 +1231,8 @@ class Checkpoint:
                  reattach_tokens=REATTACH_TOKENS, reasoning='marker', environment_facts=False,
                  read_facts=False, fit_summary=False, skip=False, tail_exchanges=TAIL_EXCHANGES,
                  state_record='v1', observation_tokens=OBSERVATION_TOKENS, budget_scale=False,
-                 budget_skip_tokens=None, resume_next_action=False, keep_cut_notice=False, references='v1'):
+                 budget_skip_tokens=None, resume_next_action=False, keep_cut_notice=False, references='v1',
+                 current_progress=False):
         if not 0 < trigger_fraction < 1: raise ValueError('Invalid compaction trigger')
         if references not in SUMMARY_REFERENCES or (references != 'v1' and not read_facts):
             raise ValueError(f'summary_references must be one of {list(SUMMARY_REFERENCES)}; ranges needs '
@@ -1218,6 +1275,8 @@ class Checkpoint:
             raise ValueError('tail_exchanges must be a positive integer')
         if state_record not in STATE_RECORDS or (state_record != 'v1' and not state):
             raise ValueError(f'state_record must be one of {list(STATE_RECORDS)}; v2 needs state_block')
+        if current_progress and state_record != 'v2':
+            raise ValueError('compaction_current_progress needs state_record v2')
         if resume_wording not in RESUME_WORDINGS or (resume_wording != 'episode' and report_windows):
             raise ValueError(f'resume_wording must be one of {list(RESUME_WORDINGS)}; window does not combine '
                              'with report_windows')
@@ -1263,6 +1322,8 @@ class Checkpoint:
         self.keep_cut_notice = keep_cut_notice
         self.references = references
         self.last_cut = None  # the per-turn cap when the latest exchange's turn was cut there (keep_cut_notice)
+        self.current_progress = current_progress
+        self.progress_stripped = 0  # episode_progress objects kept_tail removed (current_progress)
         self.summary_generated = 0  # sampled summary tokens so far (in prior_generated, not in any window)
         self.window_start = 0  # index of the first event of the current context window (reattach)
         self.attempts = 0
@@ -1477,11 +1538,17 @@ class Checkpoint:
     def kept_tail(self, tokenizer=None):
         """The exchanges the resumed context keeps verbatim: the last one, and earlier ones while
         the kept tail stays within tail_tokens. With tail_bound the last one is bounded by
-        last_exchange_tokens (bound_exchange)."""
+        last_exchange_tokens (bound_exchange). With current_progress its tool results lose their
+        episode_progress (strip_progress)."""
         kept = []
         self.reasoning_dropped = False
+        self.progress_stripped = 0
         generated = (self.tail_generated + [None] * len(self.tail))[:len(self.tail)]
         for exchange, sampled in zip(reversed(self.tail), reversed(generated)):
+            removed = 0
+            if self.current_progress:
+                # The progress these results showed is from before the compaction (strip_progress).
+                exchange, removed = strip_progress(exchange, tokenizer, sampled or 0)
             if kept and sum(map(len, kept)) + len(exchange) > self.tail_tokens:
                 break
             if not kept and self.tail_bound:
@@ -1492,6 +1559,7 @@ class Checkpoint:
                                                                              skip_special_tokens=False))
                 exchange = bounded
             kept.insert(0, exchange)
+            self.progress_stripped += removed
         return kept
 
     async def after_exchange(self, sample, start, infer, tokenizer, messages, template, context_limit, budget,
@@ -1704,7 +1772,7 @@ class Checkpoint:
                         problem = 'it reached the length limit twice'
         kernel = await state() if ((self.state or self.reattach) and state is not None) else None
         material = await self.reattach_material(sample.metadata, kernel, read_file) if self.reattach else None
-        record_text = None
+        record_text = record_at = None
         if self.state:
             events = sample.metadata.get('tirx_events', [])
             left = turns_remaining or 0
@@ -1712,8 +1780,12 @@ class Checkpoint:
                           generated_total=self.generated_total or budget, compactions_used=self.attempts,
                           compactions_total=self.max_compactions, tokenizer=tokenizer)
             if self.state_record == 'v2':
-                record_text = verified_record(sample.metadata, kernel, tools=tool_names(template.get('tools')),
-                                              **counts)
+                def record_at(used=None):
+                    return verified_record(sample.metadata, kernel, tools=tool_names(template.get('tools')),
+                                           context=None if used is None else (used, context_limit), **counts)
+                record_text = record_at()
+                if not self.current_progress:
+                    record_at = None
             else:
                 record_text = state_block(sample.metadata, kernel, **counts, environment=self.environment_facts)
         limit = self.trigger(context_limit) if self.tail_bound else context_limit
@@ -1721,6 +1793,21 @@ class Checkpoint:
         restored = {}
 
         def resumed(note, tail):
+            """The resumed context. With current_progress the record states its own length: settled by
+            rendering again until the stated length is the rendered one (the digits change it)."""
+            nonlocal record_text
+            if record_at is None:
+                return compose(note, tail)
+            used = len(sample.tokens)
+            for _ in range(SETTLE_ROUNDS):
+                record_text = record_at(used)
+                ids = compose(note, tail)
+                if len(ids) == used:
+                    break
+                used = len(ids)
+            return ids
+
+        def compose(note, tail):
             extra = record_text
             if self.ledger:
                 ledger = self.ledger_text(note, tokenizer)
@@ -1795,7 +1882,8 @@ class Checkpoint:
                    if self.reattach else {}),
                 'attempt': self.attempts, 'landed': landed, 'summaries': len(records),
                 'fallback': fallback is not None, 'problem': problem, 'note': note,
-                'state': record_text, 'resume_tokens': len(resume), 'tail_exchanges': len(tail)})
+                'state': record_text, 'resume_tokens': len(resume), 'tail_exchanges': len(tail),
+                **({'progress_stripped': self.progress_stripped} if self.current_progress else {})})
         self.prior_generated+=sum(sample.loss_mask)+spent
         self.summary_generated += spent
         self.prior_observations+=sample.response_length-sum(sample.loss_mask)
