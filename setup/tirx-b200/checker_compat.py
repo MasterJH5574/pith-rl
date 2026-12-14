@@ -4,6 +4,8 @@ The checker still does not model vectorized For nodes. Only independent stores
 into ordinary contiguous tensors are scalarized; GPU compilation uses the
 original function. Unknown aliasing, effects and layouts remain unsupported.
 """
+import hashlib
+import json
 import re
 import time
 
@@ -249,6 +251,11 @@ def representative_check(mode, func, inputs, normalization):
 # (source op and loop-site ids, register allocation numbers, the rewritten source text) are
 # replaced by the kernel.py line they come from. Other finding kinds, an engine error, an incomplete
 # analysis or a truncated findings list keep the full launch.
+# This relies on each CTA's execution being deterministic after a race: the checker runs a CTA's
+# warps under one schedule, and what a representative reads after a racing access (hence its later
+# addresses and findings) is what the same CTA reads in the full launch. Kernels whose per-CTA
+# schedule is data- or timing-dependent (mbarriers, which the review found nondeterministic) are
+# refused by the analysis, so they never reach this.
 CARRIED_KINDS = ('data_race', 'uninitialized_read')
 
 
@@ -324,9 +331,13 @@ def _carry_finding(finding, reps, wpc):
             for v in obj:
                 scrub(v)
 
+    def scrub_ids(text):
+        # source op and loop-site ids of the reduced function: 'source:op:N', 'loops:[op:N@k]', 'op=N'
+        text = re.sub(r'\bop([:=])\d+', r'op\1?', text)
+        return re.sub(r'(loop_site_id\W{1,3})\d+', r'\1?', text)
+
     def message(text, shared=None):
-        text = re.sub(r'warp:(\d+)', lambda m: f'warp:{warp(m.group(1))}', text)
-        text = re.sub(r'op:\d+', 'op:?', text)
+        text = scrub_ids(re.sub(r'warp:(\d+)', lambda m: f'warp:{warp(m.group(1))}', text))
         if shared is not None:
             # the shared allocation of the CTA: numbered by its CTA index
             text = text.replace(f'allocation#{shared[0]}:', f'allocation#{shared[1]}:')
@@ -377,7 +388,28 @@ def _carry_finding(finding, reps, wpc):
                 obj['message'] = message(obj['message']).replace(old, new)
     else:
         raise _NoCarry()
-    f['id'] = str(f.get('id', '')).rsplit(':', 1)[0] + ':carried'
+    def nested(obj, top):
+        # message strings below the finding's and its details' own (translated above): map their
+        # warps and scrub reduced-function ids; one naming an allocation is not translated, refuse
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k == 'message' and isinstance(v, str) and not top:
+                    if 'allocation#' in v:
+                        raise _NoCarry()
+                    obj[k] = message(v)
+                else:
+                    nested(v, False)
+        elif isinstance(obj, list):
+            for v in obj:
+                nested(v, False)
+
+    for k, v in d.items():
+        if k != 'message':
+            nested(v, False)
+    # A fresh digest of the translated finding, in the checker's own id form.
+    body = json.dumps({k: v for k, v in f.items() if k != 'id'}, sort_keys=True, default=str)
+    f['id'] = (str(f.get('id', '')).rsplit(':', 1)[0] + ':'
+               + hashlib.sha256(body.encode()).hexdigest()[:16])
     return f
 
 
@@ -920,8 +952,14 @@ class _Analysis:
         else:
             raise CtaRefuse(f'global operand of {op}')
         load = not short.startswith('cp') and not plan[addr_positions[0]]
-        dests = [a for i, a in enumerate(args) if i not in plan and self._local_target(a) is not None]
-        predicated = any(i not in plan and _cls(a) != 'StringImm' and self._local_target(a) is None
+        # Operands by role: a load's destinations are the local registers before its address;
+        # anything else that is not a string (a predicate, a preserve flag, a source register) is
+        # read. A load with any such operand may not write its destinations (pred=p skips it), so
+        # they are exposed and never proven zero.
+        address = addr_positions[0]
+        dest_positions = {i for i, a in enumerate(args)
+                          if load and i < address and self._local_target(a) is not None}
+        predicated = any(i not in plan and i not in dest_positions and _cls(a) != 'StringImm'
                          for i, a in enumerate(args))
         for i, a in enumerate(args):
             if i in plan:
@@ -930,9 +968,9 @@ class _Analysis:
                 backing = _key(self.tensors[_key(tensor)]['backing'])
             elif _cls(a) == 'StringImm':
                 continue
-            elif load and self._local_target(a) is not None:
+            elif i in dest_positions:
                 # A load's destination is written, not read: only its element index is evaluated.
-                self._mark_operand(op, a, expose=False)
+                self._mark_operand(op, a, expose=predicated)
                 for index in (a.indices if _cls(a) == 'TensorLoad' else []):
                     self.collect_key(index)
                     self.expr(index)
@@ -940,14 +978,13 @@ class _Analysis:
                 self._mark_operand(op, a)
                 self.collect_key(a)
                 self.expr(a)
-        for a in dests:
-            target = self._local_target(a)
-            if load:
-                # The destination of a global load: its value is the loaded one (zero_locals).
-                top = not self.loops
-                self.loaded.setdefault(target, []).append((backing, self.order, top, predicated))
-            else:
+        for i in sorted(dest_positions):
+            target = self._local_target(args[i])
+            if predicated:
                 self.exposed.add(target)
+            else:
+                # The destination of an unconditional global load: its value is the loaded one.
+                self.loaded.setdefault(target, []).append((backing, self.order, not self.loops, False))
 
     def _ld_st_width(self, args, strings, regs):
         vec = 1
