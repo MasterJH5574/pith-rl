@@ -46,6 +46,18 @@ BUILD_CACHE_SIZE = 8
 KILLED_EXIT_CODES = {-24: 'gpu_worker_cpu_limit', 152: 'gpu_worker_cpu_limit',
                      -9: 'gpu_worker_killed', 137: 'gpu_worker_killed'}
 
+
+def build_cpu_limit_reached(build, large_compile):
+    """Whether our build of the candidate was killed at its CPU-time limit (judge_build.PREPARE_CPU).
+    It runs on our CPUs without a GPU, and CPU time does not stretch with host load as wall time
+    does, so the same bytes reach it again: _build keeps the outcome rather than spend the budget
+    on each retry. A kill below the limit (the memory cgroup's) is not kept."""
+    from .judge_build import PREPARE_CPU
+    cpu = build.get('worker_cpu_seconds') or {}
+    used = cpu.get('user', 0) + cpu.get('system', 0)
+    return build.get('exit_code') in KILLED_EXIT_CODES and used >= PREPARE_CPU[large_compile][1] - 1
+
+
 def judge_timed_out(error):
     """Whether the judge's sandboxed measurement ran past the request's time limit. kcoral reports it
     as an engine error, but it is what a kernel that never finishes on the GPU (e.g. a deadlock)
@@ -741,7 +753,7 @@ class KcoralEvaluator:
                 raise EvaluationInfrastructureError('Trusted build returned no report') from None
             if build['ready'] and set(build['artifacts']) != expected:
                 raise EvaluationInfrastructureError('Trusted build exported an unexpected artifact set')
-        if build['exit_code'] == 0:
+        if build['exit_code'] == 0 or build_cpu_limit_reached(build, large_compile):
             self.builds[key] = build, stem.name
             while len(self.builds) > BUILD_CACHE_SIZE:
                 self.builds.pop(next(iter(self.builds)))

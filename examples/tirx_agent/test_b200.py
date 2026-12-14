@@ -1224,6 +1224,68 @@ class LocalBuildJudgeTests(unittest.TestCase):
   self.assertIsNone(failure_credit(report));self.assertEqual(len(report['worker_kill_retries']),2)
   self.assertFalse(report['host_pressure_suspected'])
 
+ def test_build_killed_at_its_cpu_limit_is_kept_not_built_again(self):
+  # 1bb7c31d (v12p gqa_window_attention): its build reached the CPU limit on each of three attempts.
+  # CPU time is the same on each, so the retries and later evaluations of those bytes reuse the first.
+  import tempfile
+  from . import kcoral_evaluator as module
+  from .performance_reward import failure_credit
+  from .judge_build import PREPARE_CPU
+  hard=PREPARE_CPU[False][1]
+  with tempfile.TemporaryDirectory() as directory:
+   evaluator=make_evaluator(directory)
+   killed=lambda files:{**ready_build(files,{}),'exit_code':-9,'stdout':'',
+                        'worker_cpu_seconds':{'user':hard-0.6,'system':0.6}}
+   with patch.object(module,'Client') as cls:
+    report=evaluate(evaluator,'source',Path(directory)/'evaluation',build=killed)
+    self.assertEqual(evaluate.builds,1)
+    again=evaluate(evaluator,'source',Path(directory)/'evaluation-2',build=killed)
+   cls.assert_not_called()
+  self.assertEqual(evaluate.builds,0)
+  for item in (report,again):
+   self.assertEqual((item['failure_kind'],item['worker_step']),('gpu_worker_killed','prepare'))
+   self.assertIsNone(failure_credit(item))
+  self.assertEqual([r['attempt'] for r in report['worker_kill_retries']],['evaluation','evaluation-retry1'])
+  self.assertEqual(report['worker_steps']['prepare']['reused_from'],'evaluation')
+  self.assertEqual(again['worker_steps']['prepare']['reused_from'],'evaluation')
+
+ def test_build_has_its_own_cpu_budget_apart_from_the_kernels_measure(self):
+  # The 2026-12-14 1bb7c31d build was killed at the measure's 95 s; v12 builds reach 81 s
+  # (258 s for a large compile). The judge measure keeps the kernel's 90 s budget.
+  import importlib.util,tempfile,types
+  from . import judge_build
+  from .enroot_environment import JUDGE_LOADER
+  spec=importlib.util.spec_from_file_location('remote_executor',BASE/'remote_executor.py')
+  executor=importlib.util.module_from_spec(spec);spec.loader.exec_module(executor)
+  self.assertEqual(executor._cpu_limits(False),(90,95))
+  self.assertEqual(judge_build.PREPARE_CPU,{False:(600,605),True:(850,855)})
+  for large in (False,True):
+   soft,hard=judge_build.PREPARE_CPU[large]
+   self.assertLess(soft,hard);self.assertLess(hard,judge_build.BUILD_TIMEOUT[large])
+   self.assertIn(f'--cpu={soft}:{hard}',judge_build.docker_command('image',Path('/t'),Path('/l'),'b200_worker.py',large)[-1])
+  spec=importlib.util.spec_from_file_location('enroot_worker',Path(__file__).with_name('enroot_worker.py'))
+  worker=importlib.util.module_from_spec(spec);spec.loader.exec_module(worker)
+  self.assertEqual(worker.JUDGE_PREPARE_CPU,judge_build.PREPARE_CPU)
+  self.assertEqual(worker.JUDGE_PREPARE_SECONDS,judge_build.BUILD_TIMEOUT)
+  with tempfile.TemporaryDirectory() as rootfs:
+   for target in JUDGE_LOADER.values():
+    path=Path(rootfs)/target.lstrip('/');path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'')
+   request={'files':{'kernel.py':'k','b200_worker.py':'w'},'entry':'b200_worker.py','loader':JUDGE_LOADER}
+   for large in (False,True):
+    with self.subTest(large_compile=large), patch.object(worker.subprocess,'run'), \
+         patch.object(type(Path()),'rmdir'), patch.object(worker,'execute') as execute:
+     execute.return_value={'exit_code':-9,'timed_out':False,'truncated':False,'stdout':b'','stderr':b''}
+     result=worker.judge_prepare({**request,'large_compile':large},
+                                 args=types.SimpleNamespace(workspace_size=1,enroot='/usr/bin/enroot'),
+                                 rootfs=Path(rootfs),state=Path(rootfs),entry_script=Path('e'),environment={},
+                                 count=int(large))
+     soft,hard=judge_build.PREPARE_CPU[large]
+     command=execute.call_args.args[0]
+     self.assertIn(f'--cpu={soft}:{hard}',command)
+     self.assertEqual(command[command.index('/opt/tirx-exec.py')+3],str(hard))  # enroot_entry's RLIMIT_CPU
+     self.assertEqual(execute.call_args.kwargs['timeout'],judge_build.BUILD_TIMEOUT[large])
+     self.assertEqual(result['exit_code'],-9)
+
  def test_build_failure_timeout_or_identity_drift_is_infrastructure(self):
   import tempfile
   from . import kcoral_evaluator as module

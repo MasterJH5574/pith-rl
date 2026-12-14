@@ -55,6 +55,11 @@ JUDGE_FILES = {'b200_worker.py', 'native_reference.py', 'harness_benchmark_commo
 # What a prepare step exports for the judge's measure step (remote_executor.ARTIFACTS).
 JUDGE_ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
 JUDGE_ARTIFACT_LIMIT = 64 * 1024**2
+# The prepare step's RLIMIT_CPU (soft, hard) and wall seconds, by large_compile: our build of the
+# candidate, not the judge measure's 90 s kernel budget. Copies of judge_build.PREPARE_CPU and
+# BUILD_TIMEOUT (this file imports nothing of ours), which says why.
+JUDGE_PREPARE_CPU = {False: (600, 605), True: (850, 855)}
+JUDGE_PREPARE_SECONDS = {False: 660, True: 875}
 # CUDA libraries a sandbox may load from a private read-only loader directory on LD_LIBRARY_PATH.
 # libcuda.so.1 is always NVIDIA's stub, never cuda/compat's real driver; no GPU device is present.
 # The judge build exposes only the two the compiler must load (never call), so NVRTC and its
@@ -1049,9 +1054,10 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
 {trusted} /opt/trusted none x-create=dir,bind,ro,nosuid,nodev 0 -1
 {work} /work none x-create=dir,bind,rw,nosuid,nodev 0 -1
 """.lstrip())
-        # The judge's own limits for this worker (remote_executor._sandboxed); the entry
-        # installs them as hard limits and prlimit then sets the same soft CPU limit.
-        cpu = (850, 855) if large_compile else (90, 95)
+        # The judge's own limits for this worker (remote_executor._sandboxed) but for CPU time, the
+        # build's own (JUDGE_PREPARE_CPU); the entry installs them as hard limits and prlimit then
+        # sets the soft CPU limit.
+        cpu = JUDGE_PREPARE_CPU[large_compile]
         memory, size = 34359738368, 1073741824
         private = {name: f'{JUDGE_PRIVATE}/{name}' for name in JUDGE_PRIVATE_DIRECTORIES}
         command = [
@@ -1072,7 +1078,8 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
         build_environment = environment | {'ENROOT_SYSCONF_PATH': str(system)}
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         started = time.monotonic()
-        result = execute(command, timeout=875 if large_compile else 120, limit=1_000_000, env=build_environment)
+        result = execute(command, timeout=JUDGE_PREPARE_SECONDS[large_compile], limit=1_000_000,
+                         env=build_environment)
         elapsed = time.monotonic() - started
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         exported = {}
