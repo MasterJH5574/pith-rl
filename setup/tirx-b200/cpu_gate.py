@@ -126,13 +126,13 @@ ENVIRONMENT_ERRORS = re.compile(
 
 
 def compiler_diagnosis(compiled):
-    """Only a verified compiler diagnosis is promoted: tvm.compile rejecting the kernel
-    (harness_check.TVMCompileError: TVM lowering, CUDA code generation, or NVRTC, TVM's default CUDA
-    compiler, which tvm.compile runs; the GPU evaluation's prepare step runs the same tvm.compile and
-    fails the same way), or the CUDA codegen diagnostic below. A failure naming the build
-    environment (ENVIRONMENT_ERRORS), an unknown tool crash, a failure after tvm.compile returned
-    (dump_module), or a successful compilation establishes nothing about a non-clean
-    synchronization/race check."""
+    """Only a verified compiler diagnosis is promoted: the kernel failing to build for the GPU
+    (harness_check.TVMCompileError: tvm.compile, or NVRTC on the CUDA source tvm.compile left
+    uncompiled in this CPU sandbox; the GPU evaluation runs the same tvm.compile in its prepare step
+    and the same NVRTC compile when its measure step loads the library), or the CUDA codegen
+    diagnostic below. A failure naming the build environment (ENVIRONMENT_ERRORS), an unknown tool
+    crash, a failure after the build (the dump's dump_module and its nvcc), or a successful build
+    establishes nothing about a non-clean synchronization/race check."""
     error = compiled.get('error') or ''
     return (compiled.get('failure_kind') == 'compile_error' and not ENVIRONMENT_ERRORS.search(error) and (
         compiled.get('compiler') == 'tvm'

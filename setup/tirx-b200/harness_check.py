@@ -583,18 +583,54 @@ def with_target_arch(func):
 
 
 class TVMCompileError(RuntimeError):
-    """tvm.compile rejected the kernel: TVM lowering, CUDA code generation, or NVRTC (TVM's default
-    CUDA compiler, which tvm.compile runs to build the module). The GPU evaluation's prepare step
-    (task_worker.prepare) runs the same tvm.compile for the same target, so it fails the same way."""
+    """The kernel cannot be built for the GPU: tvm.compile rejected it (TVM lowering or CUDA code
+    generation), or NVRTC rejected the CUDA source tvm.compile generated (compile_device_source).
+    The GPU evaluation runs the same tvm.compile for the same target in its prepare step
+    (task_worker.prepare) and the same NVRTC compile when its measure step loads the library, so it
+    fails the same way."""
+
+
+def compile_device_source(executable):
+    """Compile each CUDA module tvm.compile left as raw source, as the GPU load does.
+
+    Without a CUDA runtime (the CPU sandboxes of this gate and of the GPU evaluation's prepare step)
+    tvm.compile does not run NVRTC: its fallback module (cuda_fallback_module.cc) keeps the generated
+    source and the resolved backend_config, and a CUDA-equipped receiver compiles them when it loads
+    the library (CUDAModuleCreateImpl -> tvm_callback_cuda_compile, NVRTC by default). This runs that
+    same callback on the same source and configuration. Returns the seconds it took."""
+    import time
+    import tvm_ffi
+    started = time.monotonic()
+    for module in executable.mod.imports:
+        if module.kind != 'cuda':
+            continue
+        code, fmt, _ = module.get_function('__tvm_cuda_binary')()
+        if str(fmt) != 'cuda':
+            continue  # already compiled (a CUDA runtime build)
+        compile_callback = tvm_ffi.get_global_func('tvm_callback_cuda_compile')
+        try:
+            compile_callback(bytes(code).decode(), module.inspect_source('backend_config'))
+        except Exception as exc:
+            # NVRTC's log lists warnings before errors; lead with the error lines so a bounded
+            # message keeps them.
+            text = str(exc)
+            errors = [line for line in text.splitlines() if re.search(r': (?:catastrophic )?error\b|errors? detected', line)]
+            if errors:
+                raise RuntimeError('\n'.join([text.splitlines()[0], *errors, '', text])) from exc
+            raise
+    return time.monotonic() - started
 
 
 def compile_kernel(func):
-    """tvm.compile for sm_100a exactly as task_worker.prepare does; a failure is a TVMCompileError."""
+    """tvm.compile for sm_100a exactly as task_worker.prepare does, then the NVRTC compile its measure
+    step's load runs (compile_device_source); a failure of either is a TVMCompileError."""
     import tvm_tirx as tvm
     import tvm_tirx.tirx
     target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_100a'})
     try:
-        return tvm.compile(tvm.IRModule({'main': func}), target=target)
+        executable = tvm.compile(tvm.IRModule({'main': func}), target=target)
+        compile_device_source(executable)
+        return executable
     except (MemoryError, OSError, RecursionError):
         raise
     except Exception as exc:

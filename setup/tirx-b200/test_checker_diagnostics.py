@@ -97,9 +97,15 @@ class DiagnosticsTests(unittest.TestCase):
             for error, compiler, expected in [
                     ('Check failed: reinterpret expects source and target to have the same number of bits', 'tvm',
                      'compile_error'),
-                    # NVRTC runs inside tvm.compile; a source diagnosis is the kernel's, as on the GPU.
+                    # NVRTC on the generated source, as the GPU load compiles it: a source diagnosis is the
+                    # kernel's. The three rollout kernels the dump's nvcc rejected (attention 0bec82b9,
+                    # gemm_mlp 56887e1d, silu_and_mul b9b0e74b) fail NVRTC with these.
+                    ('NVRTC compilation failed:\ntvm_kernels.cu(766): error: identifier "v_ptr_2" is undefined\n'
+                     '100 errors detected in the compilation of "tvm_kernels.cu".', 'tvm', 'compile_error'),
                     ('NVRTC compilation failed:\ntvm_kernels.cu(405): error: identifier "v_8" is undefined', 'tvm',
                      'compile_error'),
+                    ('NVRTC compilation failed:\ntvm_kernels.cu(823): error: expression must have integral or '
+                     'unscoped enum type', 'tvm', 'compile_error'),
                     # A failure naming the build environment is never the kernel's.
                     ('Cannot find CUDA headers in /usr/local/cuda. Searched in: [].', 'tvm', blocked),
                     ('Failed to compile CUDA with NVRTC because the `cuda-bindings` package is not available.',
@@ -121,6 +127,29 @@ class DiagnosticsTests(unittest.TestCase):
                     for item in preflight('file').values():
                         self.assertEqual(item['failure_kind'], expected)
                         self.assertEqual(item['compile_diagnostic'].get('compiler'), compiler)
+
+    def test_nvrtc_failure_at_gpu_load_is_a_compile_error(self):
+        # tvm.compile in this CPU sandbox keeps the CUDA source uncompiled; the GPU load compiles it
+        # with NVRTC. A codegen post-processing hook appends a device function NVRTC rejects (as the
+        # three rollout kernels' sources were), which tvm.compile itself accepts.
+        import tvm_ffi
+        from cpu_gate import preflight
+        from harness_check import compile_check
+        broken = '\n__device__ int numsim_gate_probe() { return no_such_identifier; }\n'
+        tvm_ffi.register_global_func('tvm_callback_cuda_postproc', lambda code, target: code + broken, override=True)
+        try:
+            self.path.write_text(SOURCE)
+            result = compile_check(self.path)
+            self.assertEqual((result['failure_kind'], result.get('compiler')), ('compile_error', 'tvm'), result)
+            head = result['error'].split('\n\n')[0]
+            self.assertIn('NVRTC compilation failed', head)
+            self.assertIn('identifier "no_such_identifier" is undefined', head)
+            # The checks of this kernel are clean: no compile diagnosis is run, as before.
+            self.assertEqual({c['failure_kind'] for c in preflight(self.path).values()}, {None})
+        finally:
+            tvm_ffi.register_global_func('tvm_callback_cuda_postproc', lambda code, target: code, override=True)
+        # The same kernel without the appended function builds.
+        self.assertIsNone(compile_check(self.path)['failure_kind'])
 
     def test_compile_check_is_load_and_tvm_compile_only(self):
         from harness_check import compile_check
