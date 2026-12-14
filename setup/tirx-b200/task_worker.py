@@ -28,6 +28,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import secrets
 import sys
 
@@ -128,8 +129,55 @@ def identity(oracle, oracle_name, source):
             'arch': 'sm_100a', 'baseline': 'Torch reference; correctness independently checked on CPU'}
 
 
+# A failure that names the build environment, not the kernel (a copy of cpu_gate.ENVIRONMENT_ERRORS,
+# which test_device_compile keeps equal): CUDA headers, the CUDA toolkit, a missing tool or package,
+# or NVRTC itself failing without a source diagnostic.
+ENVIRONMENT_ERRORS = re.compile(
+    r'Cannot find CUDA (?:headers|path)|cuda-bindings. package is not available'
+    r'|Failed to (?:create NVRTC program|get (?:CUBIN|PTX)(?: size)?)'
+    r'|NVRTC compilation failed(?: \(couldn.t get log\))?: (?:\S*NVRTC_ERROR|-?\d)'
+    r'|NVRTC_ERROR_(?:OUT_OF_MEMORY|PROGRAM_CREATION_FAILURE|BUILTIN_OPERATION_FAILURE|INTERNAL_ERROR)'
+    r'|cannot open source file|catastrophic error|nvcc: (?:not found|command not found)'
+    r'|No such file or directory|Permission denied|out of memory|Cannot allocate memory'
+    r'|empty result is generated',
+    re.IGNORECASE)
+
+
+def compile_device_source(executable):
+    """Compile each CUDA module tvm.compile left as raw source, as the measure step's load does
+    (harness_check.compile_device_source, which the CPU gate runs, does the same).
+
+    Without a CUDA runtime (this prepare sandbox) tvm.compile does not run NVRTC: its fallback module
+    keeps the generated source and the resolved backend_config, and the GPU worker compiles them when
+    it loads the library (CUDAModuleCreateImpl -> tvm_callback_cuda_compile). This runs that same
+    callback on the same source and configuration; the result is discarded. A failure leads with
+    NVRTC's error lines, ahead of its warnings."""
+    import tvm_ffi
+    for module in executable.mod.imports:
+        if module.kind != 'cuda':
+            continue
+        code, fmt, _ = module.get_function('__tvm_cuda_binary')()
+        if str(fmt) != 'cuda':
+            continue  # already compiled (a CUDA runtime build)
+        compile_callback = tvm_ffi.get_global_func('tvm_callback_cuda_compile')
+        try:
+            compile_callback(bytes(code).decode(), module.inspect_source('backend_config'))
+        except Exception as exc:
+            text = str(exc)
+            errors = [line for line in text.splitlines() if re.search(r': (?:catastrophic )?error\b|errors? detected', line)]
+            if errors:
+                raise RuntimeError('\n'.join([text.splitlines()[0], *errors, '', text])) from exc
+            raise
+
+
 def prepare(oracle_name):
-    """CPU sandbox without a GPU: source contract, compile for sm_100a, export the library."""
+    """CPU sandbox without a GPU: source contract, compile for sm_100a (tvm.compile, then the NVRTC
+    compile of the measure step's load), export the library.
+
+    NVRTC rejecting the generated source is the kernel's compile_error, with the CPU gate's wording
+    (harness_check.compile_kernel), found here before the GPU load would fail on it. A failure naming
+    the build environment (ENVIRONMENT_ERRORS) or the sandbox's resources is not the kernel's: the
+    library is exported as before and the GPU load decides; the report records the failure."""
     import tvm_tirx as tvm
     import tvm_tirx.tirx
     from factory_contract import load_kernel, validate
@@ -149,6 +197,15 @@ def prepare(oracle_name):
         executable = tvm.compile(tvm.IRModule({'main': fn}), target=target)
     except Exception as exc:
         return {**report, 'failure_kind': 'compile_error', 'error': str(exc)[-2500:]}
+    try:
+        compile_device_source(executable)
+    except (MemoryError, OSError, RecursionError) as exc:
+        report['device_compile_unchecked'] = f'{type(exc).__name__}: {exc}'[-2500:]
+    except Exception as exc:
+        if ENVIRONMENT_ERRORS.search(str(exc)):
+            report['device_compile_unchecked'] = str(exc)[-2500:]
+        else:
+            return {**report, 'failure_kind': 'compile_error', 'error': str(exc)[:4000]}
     cuda = '\n'.join(m.inspect_source() for m in executable.mod.imports if m.kind == 'cuda')
     report.update(compiled=True, generated_code={'candidate_cuda': cuda})
     ARTIFACTS.mkdir()
