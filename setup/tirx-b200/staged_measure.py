@@ -23,8 +23,8 @@ import time
 
 import numpy as np
 
-from task_worker import (PREPARED, TRUSTED, KernelExecutionError, from_torch, initial_state, parameter_names,
-                         phase, to_torch)
+from task_worker import (PREPARED, TRUSTED, KernelExecutionError, from_torch, initial_state, load_failure,
+                         parameter_names, phase, to_torch)
 
 
 class Plan:
@@ -93,7 +93,13 @@ def measure(plan):
         raise RuntimeError('Compile target differs between the prepare and measure sandboxes')
     dev = tvm.cuda(0)
     phase('candidate_load')
-    executable = Executable(tvm_ffi.load_module(str(PREPARED / 'candidate.so')))
+    try:
+        executable = Executable(tvm_ffi.load_module(str(PREPARED / 'candidate.so')))
+    except Exception as exc:
+        failed = load_failure(report, exc)  # NVRTC rejecting the source at the load: compile_error
+        if failed is None:
+            raise
+        return failed
     phase('trusted_setup')
     arrays = [tvm.runtime.empty(shape, dtype, dev) for _, shape, dtype, _ in oracle.BUFFERS]
     args = [a._create_view((math.prod(spec[1]),)) if rank == 1 and len(spec[1]) != 1 else a

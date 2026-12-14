@@ -593,11 +593,12 @@ class TVMCompileError(RuntimeError):
 def compile_device_source(executable):
     """Compile each CUDA module tvm.compile left as raw source, as the GPU load does.
 
-    Without a CUDA runtime (the CPU sandboxes of this gate and of the GPU evaluation's prepare step)
-    tvm.compile does not run NVRTC: its fallback module (cuda_fallback_module.cc) keeps the generated
-    source and the resolved backend_config, and a CUDA-equipped receiver compiles them when it loads
-    the library (CUDAModuleCreateImpl -> tvm_callback_cuda_compile, NVRTC by default). This runs that
-    same callback on the same source and configuration. Returns the seconds it took."""
+    A tvm.compile whose CUDA code generation runs NVRTC (tvm_callback_cuda_compile; image v12p's does,
+    in these CPU sandboxes too) leaves compiled modules, and this has nothing to do. One that does not
+    returns a fallback module (cuda_fallback_module.cc) that keeps the generated source and the
+    resolved backend_config, and a CUDA-equipped receiver compiles them when it loads the library
+    (CUDAModuleCreateImpl -> tvm_callback_cuda_compile, NVRTC by default). This runs that same callback
+    on the same source and configuration. Returns the seconds it took."""
     import time
     import tvm_ffi
     started = time.monotonic()
@@ -608,17 +609,22 @@ def compile_device_source(executable):
         if str(fmt) != 'cuda':
             continue  # already compiled (a CUDA runtime build)
         compile_callback = tvm_ffi.get_global_func('tvm_callback_cuda_compile')
-        try:
-            compile_callback(bytes(code).decode(), module.inspect_source('backend_config'))
-        except Exception as exc:
-            # NVRTC's log lists warnings before errors; lead with the error lines so a bounded
-            # message keeps them.
-            text = str(exc)
-            errors = [line for line in text.splitlines() if re.search(r': (?:catastrophic )?error\b|errors? detected', line)]
-            if errors:
-                raise RuntimeError('\n'.join([text.splitlines()[0], *errors, '', text])) from exc
-            raise
+        compile_callback(bytes(code).decode(), module.inspect_source('backend_config'))
     return time.monotonic() - started
+
+
+# A line of an NVRTC log that states an error (not a warning or a remark).
+NVRTC_ERROR_LINE = re.compile(r': (?:catastrophic )?error\b|errors? detected')
+
+
+def nvrtc_errors_first(text):
+    """An NVRTC failure's text with its error lines first: its "NVRTC compilation failed" line, the
+    error lines, a blank line, then the whole text. NVRTC's log lists warnings before errors, so a
+    bounded message keeps the errors. Any other text is returned unchanged (task_worker has a copy)."""
+    lines = text.splitlines()
+    head = next((line for line in lines if line.startswith('NVRTC compilation failed')), None)
+    errors = [line for line in lines if NVRTC_ERROR_LINE.search(line)]
+    return '\n'.join([head, *errors, '', text]) if head and errors else text
 
 
 def compile_kernel(func):
@@ -634,7 +640,9 @@ def compile_kernel(func):
     except (MemoryError, OSError, RecursionError):
         raise
     except Exception as exc:
-        raise TVMCompileError(str(exc)) from exc
+        # NVRTC runs inside tvm.compile when CUDA code generation compiles the source (this image), or
+        # in compile_device_source; either way its log leads with the errors.
+        raise TVMCompileError(nvrtc_errors_first(str(exc))) from exc
 
 
 def compile_check(path):

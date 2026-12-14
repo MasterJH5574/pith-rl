@@ -27,10 +27,34 @@ NVRTC_LOG = ('NVRTC compilation failed:\n'
              'tvm_kernels.cu(12): warning #177-D: variable "unused" was declared but never referenced\n'
              'tvm_kernels.cu(434): error: identifier "v_8" is undefined\n'
              '1 error detected in the compilation of "tvm_kernels.cu".\n')
+# NVRTC's log as tvm.compile raised it on image v12p (verbatim, from a gate sandbox probe: the
+# undefined-identifier device function test_checker_diagnostics appends): warnings before the error.
+REAL_LOG = (
+    'NVRTC compilation failed:\n'
+    'tvm_kernels.cu(150): warning #177-D: variable "t" was declared but never referenced\n'
+    '    int t = ((int)threadIdx.x);\n'
+    '        ^\n\n'
+    'Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"\n\n'
+    'tvm_kernels.cu(162): error: identifier "no_such_identifier" is undefined\n'
+    '  __device__ int numsim_gate_probe() { return no_such_identifier; }\n'
+    '                                              ^\n\n'
+    'tvm_kernels.cu(75): warning #177-D: function "__pack_nv_bfloat162" was declared but never referenced\n'
+    '  __pack_nv_bfloat162(const nv_bfloat16 x, const nv_bfloat16 y) {\n'
+    '  ^\n\n'
+    '1 error detected in the compilation of "tvm_kernels.cu".\n')
 # What the CPU gate reports for the same NVRTC failure (harness_check.compile_device_source's message,
 # taken whole by harness_check.failure for a TVMCompileError).
 GATE_ERROR = ('NVRTC compilation failed:\ntvm_kernels.cu(434): error: identifier "v_8" is undefined\n'
               '1 error detected in the compilation of "tvm_kernels.cu".\n\n' + NVRTC_LOG)
+
+
+def function_body(path, name):
+    """ast.dump of a module-level function's body without its docstring, read without importing."""
+    for node in ast.parse(Path(path).read_text()).body:
+        if isinstance(node, ast.FunctionDef) and node.name == name:
+            body = node.body[1:] if isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant) else node.body
+            return [ast.dump(statement) for statement in body]
+    raise AssertionError(f'{name} not found in {path}')
 
 
 def assigned_regex(path, name):
@@ -66,6 +90,8 @@ class DeviceCompileTests(unittest.TestCase):
         self.temp = Path(tempfile.mkdtemp())
         self.calls = []
         self.nvrtc = None  # the exception the fake NVRTC raises, or None
+        self.tvm_compile_error = None  # the exception tvm.compile raises (NVRTC inside code generation), or None
+        self.load_error = None  # the exception load_kernel raises, or None
         self.modules = [FakeModule(kind='llvm'), FakeModule()]
 
         def compile_callback(code, config):
@@ -80,12 +106,22 @@ class DeviceCompileTests(unittest.TestCase):
         tvm.tirx = types.ModuleType('tvm_tirx.tirx')
         tvm.target = types.SimpleNamespace(Target=lambda spec: target)
         tvm.IRModule = dict
-        tvm.compile = lambda module, target: FakeExecutable(self.modules)
+        def compile_(module, target):
+            if self.tvm_compile_error is not None:
+                raise self.tvm_compile_error
+            return FakeExecutable(self.modules)
+
+        def load_kernel(*args, **kwargs):
+            if self.load_error is not None:
+                raise self.load_error
+            return types.SimpleNamespace(params=[])
+
+        tvm.compile = compile_
         ffi = types.ModuleType('tvm_ffi')
         ffi.get_global_func = lambda name: {'tvm_callback_cuda_compile': compile_callback}[name]
         contract = types.ModuleType('factory_contract')
         contract.validate = lambda *args, **kwargs: None
-        contract.load_kernel = lambda *args, **kwargs: types.SimpleNamespace(params=[])
+        contract.load_kernel = load_kernel
         timing = types.ModuleType('gpu_timing')
         timing.TIMER_ID = 'stub-timer'
         oracle = types.ModuleType('stub_oracle')
@@ -110,8 +146,63 @@ class DeviceCompileTests(unittest.TestCase):
         import shutil
         shutil.rmtree(self.temp, ignore_errors=True)
 
-    def test_environment_errors_equal_the_gates(self):
+    def test_environment_errors_and_error_ordering_equal_the_gates(self):
         self.assertEqual(self.worker.ENVIRONMENT_ERRORS.pattern, assigned_regex(BASE / 'cpu_gate.py', 'ENVIRONMENT_ERRORS'))
+        self.assertEqual(self.worker.NVRTC_ERROR_LINE.pattern, assigned_regex(BASE / 'harness_check.py', 'NVRTC_ERROR_LINE'))
+        self.assertEqual(function_body(BASE / 'task_worker.py', 'nvrtc_errors_first'),
+                         function_body(BASE / 'harness_check.py', 'nvrtc_errors_first'))
+
+    def test_the_real_nvrtc_log_leads_with_its_error(self):
+        text = self.worker.nvrtc_errors_first(REAL_LOG)
+        self.assertEqual(text.split('\n\n')[0], 'NVRTC compilation failed:\n'
+                         'tvm_kernels.cu(162): error: identifier "no_such_identifier" is undefined\n'
+                         '1 error detected in the compilation of "tvm_kernels.cu".')
+        self.assertTrue(text.endswith(REAL_LOG))
+        self.assertEqual(self.worker.nvrtc_errors_first('Check failed: x'), 'Check failed: x')
+
+    def test_nvrtc_in_tvm_compile_is_the_kernels_compile_error_errors_first(self):
+        # Image v12p: CUDA code generation runs NVRTC inside tvm.compile, here too.
+        self.tvm_compile_error = RuntimeError(REAL_LOG)
+        report = self.worker.prepare('stub_oracle')
+        self.assertEqual(report['failure_kind'], 'compile_error')
+        self.assertEqual(report['error'], self.worker.nvrtc_errors_first(REAL_LOG)[:4000])
+        self.assertIn('error: identifier "no_such_identifier"', report['error'][:200])
+        self.assertFalse((self.temp / 'artifacts').exists())
+
+    def test_nvrtc_failing_for_the_environment_in_tvm_compile_is_not_graded(self):
+        for text in ('NVRTC compilation failed: NVRTC_ERROR_OUT_OF_MEMORY',
+                     'Failed to compile CUDA with NVRTC because the `cuda-bindings` package is not available.',
+                     'NVRTC compilation failed:\ntvm_kernels.cu(1): catastrophic error: cannot open source file "cuda_fp8.h"'):
+            with self.subTest(text=text):
+                self.tvm_compile_error = RuntimeError(text)
+                with self.assertRaises(RuntimeError):
+                    self.worker.prepare('stub_oracle')  # exit 1: a failed build, never a verdict
+
+    def test_other_tvm_and_kernel_load_errors_keep_their_compile_error(self):
+        self.tvm_compile_error = RuntimeError('Check failed: reinterpret expects the same number of bits')
+        self.assertEqual(self.worker.prepare('stub_oracle')['failure_kind'], 'compile_error')
+        self.tvm_compile_error = None
+        # A kernel's own exception naming a file is its error, not the environment's.
+        self.load_error = FileNotFoundError('[Errno 2] No such file or directory: CUDA.txt')
+        self.assertEqual(self.worker.prepare('stub_oracle')['failure_kind'], 'compile_error')
+
+    def test_an_nvrtc_rejection_at_the_gpu_load_is_the_kernels_compile_error(self):
+        report = {'sha256': 'x', 'compiled': True, 'numerically_correct': None, 'correct': False}
+        failed = self.worker.load_failure(report, RuntimeError(REAL_LOG))
+        self.assertEqual((failed['failure_kind'], failed['compiled']), ('compile_error', False))
+        self.assertEqual(failed['error'], self.worker.nvrtc_errors_first(REAL_LOG)[:4000])
+        self.assertEqual(failure_credit(failed), -1.)
+        for error in (RuntimeError('NVRTC compilation failed: NVRTC_ERROR_OUT_OF_MEMORY'),
+                      RuntimeError('CUDA_ERROR_NO_DEVICE'), OSError('candidate.so: cannot open shared object file')):
+            self.assertIsNone(self.worker.load_failure(report, error))
+
+    def test_both_measure_steps_grade_a_load_failure_through_load_failure(self):
+        for path in (BASE / 'task_worker.py', BASE / 'staged_measure.py'):
+            measure = next(n for n in ast.parse(path.read_text()).body if isinstance(n, ast.FunctionDef) and n.name == 'measure')
+            tries = [n for n in ast.walk(measure) if isinstance(n, ast.Try)
+                     and any('load_module' in ast.dump(s) for s in n.body)]
+            self.assertEqual(len(tries), 1, path)
+            self.assertIn("id='load_failure'", ast.dump(tries[0].handlers[0]), path)
 
     def test_a_clean_build_compiles_the_cuda_source_and_exports(self):
         self.assertEqual(self.worker.prepare('stub_oracle'), {'prepared': True})
