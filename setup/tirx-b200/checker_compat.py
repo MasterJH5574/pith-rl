@@ -649,8 +649,9 @@ class _Analysis:
         if 'b' not in d:
             return
         if d == {'b'}:
-            # Printed forms can coincide for different variables; the variables' identities cannot.
-            self.key_terms.setdefault((str(expr), tuple(sorted(_vars(expr)))), expr)
+            # Printed forms can coincide for different variables (tirx-lite names variables alike);
+            # the variables' identities, in order, cannot.
+            self.key_terms.setdefault((str(expr), tuple(_vars(expr))), expr)
             return
         name = _cls(expr)
         if name == 'Var':
@@ -1217,7 +1218,11 @@ class _Eval:
         reads = self.a.local_reads.get(_key(e.source), [])
         if any(when <= order or where[:len(scope)] != scope for when, where in reads):
             raise CtaRefuse('address computed from a local not assigned once up front')
-        if [str(i) for i in indices] != [str(i) for i in e.indices]:
+        # The same element: the same index expressions over the same variables. Printed forms do
+        # not identify them: tirx-lite names every loop variable alike, so loc[j] in a nested loop
+        # prints as the loc[i] the outer loop stored.
+        if ([str(i) for i in indices] != [str(i) for i in e.indices]
+                or [_vars(i) for i in indices] != [_vars(i) for i in e.indices]):
             raise CtaRefuse('address computed from another element of a local')
         return self(value)
 
