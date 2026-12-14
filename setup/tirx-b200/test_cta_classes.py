@@ -132,20 +132,35 @@ class CtaClassTests(unittest.TestCase):
         self.assertEqual(self.gate(kernel()), {'synccheck': ('clean', 1), 'racecheck': ('clean', 1)})
         self.assertEqual(self.full(self.normalized(kernel())), {'synccheck': 'clean', 'racecheck': 'clean'})
 
+    def full_kinds(self, func):
+        """The full launch's failure kind per checker, as harness_check.diagnostic gives it."""
+        import tirx_harness
+        from harness_check import diagnostic
+        inputs = {str(p.name): np.zeros((128, 128), dtype='uint16') for p in func.params}
+        return {mode: diagnostic({'tool': mode, 'report': getattr(tirx_harness, mode)(func, inputs).to_dict()})['failure_kind']
+                for mode in ('synccheck', 'racecheck')}
+
+    def gate_kinds(self, source):
+        self.path.write_text(source)
+        return {mode: check(self.path, mode)['failure_kind'] for mode in ('synccheck', 'racecheck')}
+
     def test_seeded_bugs_keep_their_full_launch_verdict(self):
-        # Only a clean reduced launch is used: every non-clean verdict comes from the full launch.
+        # A race inside the representatives' own execution is reported from the reduced launch
+        # (checked_ctas set); one the analysis cannot prove per-CTA comes from the full launch.
         cases = {
-            'intra_cta_race': kernel(BARRIER='pass'),  # a shared-memory race in every CTA
-            'last_cta_race': kernel(BARRIER='with txl.if_(cta != 15), txl.then_():\n            txl.cuda.cta_sync()'),
-            'cross_cta_race': kernel(ROW='cta // 2 * 8'),  # two CTAs write the same row
-            'last_cta_out_of_bounds': kernel(ROW='cta * 8 + 8'),
+            'intra_cta_race': (kernel(BARRIER='pass'), 1),  # a shared-memory race in every CTA
+            # CTA 15 skips the barrier: its own class, so the reduced launch holds it
+            'last_cta_race': (kernel(BARRIER='with txl.if_(cta != 15), txl.then_():\n            txl.cuda.cta_sync()'), 2),
+            'cross_cta_race': (kernel(ROW='cta // 2 * 8'), None),  # two CTAs write the same row
+            'last_cta_out_of_bounds': (kernel(ROW='cta * 8 + 8'), None),
         }
-        for name, source in cases.items():
+        for name, (source, checked) in cases.items():
             with self.subTest(name):
                 gate, full = self.gate(source), self.full(self.normalized(source))
                 self.assertEqual({m: v for m, (v, _) in gate.items()}, full)
+                self.assertEqual(self.gate_kinds(source), self.full_kinds(self.normalized(source)))
                 self.assertNotEqual(full['racecheck'], 'clean')
-                self.assertEqual(gate['racecheck'][1], None)
+                self.assertEqual(gate['racecheck'][1], checked)
 
     def test_refusals(self):
         refused = {

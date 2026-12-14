@@ -192,14 +192,15 @@ def _plan_key(func):
 
 
 def representative_check(mode, func, inputs, normalization):
-    """The clean report of `mode` on one CTA per equivalence class (analyze_ctas); None to check
-    the full launch instead.
+    """The report of `mode` on one CTA per equivalence class (analyze_ctas); None to check the full
+    launch instead.
 
     When the analysis proves every CTA equivalent to its class's representative and no two CTAs
-    share written memory, the full launch is clean exactly when the reduced launch is. Only a clean
-    reduced result is used: a refusal, any other result (its findings would name the reduced
-    launch's CTAs), non-zero inputs, and search usage that could reach a limit on the full launch
-    all return None, and the caller checks every CTA as before."""
+    share written memory, the full launch is clean exactly when the reduced launch is. A clean
+    reduced result is used as is; one with findings only through carried_report, which keeps the
+    data races and uninitialized reads of the representatives, each a defect of that CTA of the
+    launch, in the launch's own ids. A refusal, any other result, non-zero inputs, and search usage
+    that could reach a limit on the full launch all return None, and the caller checks every CTA."""
     import tirx_harness
     from tvm_ffi import structural_equal
     if any(np.asarray(value).any() for value in inputs.values()):
@@ -223,11 +224,161 @@ def representative_check(mode, func, inputs, normalization):
         report = getattr(tirx_harness, mode)(plan['reduced'], dict(inputs)).to_dict()
     except Exception:  # an analysis or reduced-launch fault is never a verdict
         return None
-    if report.get('verdict') != 'clean' or not _within_limits(report, plan['max_class']):
+    if not _within_limits(report, plan['max_class']):
         return None
+    if report.get('verdict') != 'clean':
+        try:
+            report = carried_report(report, plan)
+        except _NoCarry:
+            return None
+        if report is None:
+            return None
     normalization['checked_ctas'] = len(plan['reps'])
     normalization['launched_ctas'] = int(np.prod(plan['grid']))
     return report
+
+
+# ---- Findings of the reduced launch, in the launch's own terms ------------------------------------
+# A reduced launch runs CTA i as the launch's CTA reps[i], and (analyze_ctas) every representative
+# executes there exactly as in the full launch: the same instructions, addresses and values, with no
+# other CTA able to affect it. A data race or an uninitialized read inside a representative is
+# therefore a defect of that CTA of the full launch, and the full launch's verdict and failure kind
+# are those of the reduced one (no engine error anywhere: every CTA runs as its representative).
+# The report is kept only after translating each finding to the launch: warps and CTA-owned shared
+# allocations to the representative's, and identifiers that exist only in the reduced function
+# (source op and loop-site ids, register allocation numbers, the rewritten source text) are
+# replaced by the kernel.py line they come from. Other finding kinds, an engine error, an incomplete
+# analysis or a truncated findings list keep the full launch.
+CARRIED_KINDS = ('data_race', 'uninitialized_read')
+
+
+class _NoCarry(Exception):
+    pass
+
+
+def carried_report(report, plan):
+    """The reduced launch's error/review report with every finding in the launch's own ids; None
+    when a finding is not one this translates exactly (the caller then checks the full launch)."""
+    import copy
+    findings = report.get('findings')
+    if report.get('verdict') not in ('error', 'review') or not isinstance(findings, list) or not findings:
+        return None
+    if report.get('findings_truncated') or report.get('findings_total') not in (None, len(findings)):
+        return None
+    if any(not isinstance(f, dict) or f.get('kind') not in CARRIED_KINDS for f in findings):
+        return None
+    reps, wpc = [int(r) for r in plan['reps']], int(plan['warps_per_cta'])
+    try:
+        return {**{k: v for k, v in report.items() if k not in ('findings', 'native')},
+                'findings': [_carry_finding(f, reps, wpc) for f in findings],
+                'carried_from_representatives': True}
+    except _NoCarry:
+        return None
+
+
+def _source_line(span):
+    """The text of a kernel.py line a finding's source span names, else None."""
+    if not isinstance(span, dict) or span.get('kind') != 'span' or not isinstance(span.get('line'), int):
+        return None
+    name = str(span.get('source_name') or '')
+    if not name.endswith('kernel.py'):
+        return None
+    try:
+        lines = open(name).read().splitlines()
+    except OSError:
+        return None
+    return lines[span['line'] - 1].strip() if 0 < span['line'] <= len(lines) else None
+
+
+def _carry_finding(finding, reps, wpc):
+    import copy
+    f = copy.deepcopy(finding)
+    d = f.get('details')
+    if not isinstance(d, dict):
+        raise _NoCarry()
+
+    def cta_of(g):
+        i = int(g) // wpc
+        if not 0 <= i < len(reps):
+            raise _NoCarry()
+        return i
+
+    def warp(g):
+        return reps[cta_of(g)] * wpc + int(g) % wpc
+
+    def scrub(obj):
+        """Warps to the launch's; reduced-function ids out; source text from kernel.py."""
+        if isinstance(obj, dict):
+            if 'global_warp_id' in obj:
+                obj['global_warp_id'] = warp(obj['global_warp_id'])
+            for k in ('source_op_id', 'loop_site_id'):
+                if k in obj:
+                    obj[k] = None
+            src = obj.get('source')
+            if isinstance(src, dict):
+                src['source_text'] = _source_line(src.get('source_span'))
+                src['source_op_id'] = None
+            for v in obj.values():
+                scrub(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                scrub(v)
+
+    def message(text, shared=None):
+        text = re.sub(r'warp:(\d+)', lambda m: f'warp:{warp(m.group(1))}', text)
+        text = re.sub(r'op:\d+', 'op:?', text)
+        if shared is not None:
+            # the shared allocation of the CTA: numbered by its CTA index
+            text = text.replace(f'allocation#{shared[0]}:', f'allocation#{shared[1]}:')
+        return text
+
+    if f['kind'] == 'data_race':
+        sides = [d.get('prior'), d.get('current')]
+        if not all(isinstance(x, dict) and isinstance(x.get('operation'), dict) for x in sides):
+            raise _NoCarry()
+        spaces = {x.get('space') for x in sides}
+        ctas = {cta_of(x['operation']['global_warp_id']) for x in sides}
+        if len(ctas) != 1 or len(spaces) != 1 or not spaces <= {'shared', 'global'}:
+            raise _NoCarry()  # a race between CTAs cannot occur under the proof; refuse it anyway
+        (i,), (space,) = ctas, spaces
+        shared = None
+        if space == 'shared':
+            ids = {x['span'].get('allocation_id') for x in sides} | {(d.get('overlap') or {}).get('allocation_id')}
+            if ids != {i}:
+                raise _NoCarry()
+            shared = (i, reps[i])
+            for x in sides:
+                x['span']['allocation_id'] = reps[i]
+            d['overlap']['allocation_id'] = reps[i]
+        scrub(d)
+        for obj in (f, d):
+            if isinstance(obj.get('message'), str):
+                obj['message'] = message(obj['message'], shared)
+    elif f['kind'] == 'uninitialized_read':
+        if d.get('space') == 'shared':
+            # A CTA's shared memory is the allocation numbered by its CTA index; the finding may name
+            # no warp.
+            i = d.get('allocation')
+            if not isinstance(i, int) or not 0 <= i < len(reps):
+                raise _NoCarry()
+            if 'global_warp_id' in d and cta_of(d['global_warp_id']) != i:
+                raise _NoCarry()
+            d['allocation'] = reps[i]
+            old, new = f'allocation#{i} ', f'allocation#{reps[i]} '
+        elif d.get('space') == 'register' and 'global_warp_id' in d:
+            cta_of(d['global_warp_id'])
+            old, new = f"allocation#{d.get('allocation')} ", 'allocation#? '  # a register allocation number of the reduced run
+            d['allocation'] = None
+        else:
+            raise _NoCarry()
+        scrub(d)
+        for obj in (f, d):
+            if isinstance(obj.get('message'), str):
+                obj['message'] = message(obj['message']).replace(old, new)
+    else:
+        raise _NoCarry()
+    f['id'] = str(f.get('id', '')).rsplit(':', 1)[0] + ':carried'
+    return f
 
 
 # ---- Representative CTAs ----------------------------------------------------------------------
@@ -1212,6 +1363,7 @@ def analyze_ctas(func):
             _disjoint_across_ctas(starts, owners, width, name)
     classes = np.bincount(np.searchsorted(reps, rep_of), minlength=len(reps))
     return {'grid': analysis.grid, 'reps': [int(r) for r in reps], 'rep_of': rep_of,
+            'warps_per_cta': -(-analysis.nthreads // 32),
             'classes': len(reps), 'max_class': int(classes.max()),
             'key_terms': sorted({text for text, _ in analysis.key_terms})}
 
