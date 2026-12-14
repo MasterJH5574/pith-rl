@@ -526,9 +526,10 @@ class ProvenBytesTests(unittest.TestCase):
           'reference_sha256':evaluator.hashes[evaluator.reference_name],'compiler_version':COMPILER,
           'numerically_correct':True,'correct':True,'eligible':True,'latency_ms':0.1,'baseline_ms':1.0}
   def response(i,item):
-   if item=='timeout':
+   if item in ('timeout','timeout-no-phase'):
+    phase='trusted_timing' if item=='timeout' else 'none'
     return Failed('FAILED',{},f'r{i}',{'kind':'engine','message':"TimeoutExpired: Command 'measure: last phase "
-                  "trusted_timing; sandbox cpu user 20.0 s system 70.0 s' timed out after 150 seconds"})
+                  f"{phase}; sandbox cpu user 20.0 s system 70.0 s' timed out after 150 seconds"})
    envelope={'exit_code':0,'stdout':json.dumps(report),'stderr':'','source_hashes':judge_hashes(evaluator,source),
              'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS,
              'marks':{'go':100.0,'measure':[100.0,100.0+item]}}
@@ -593,7 +594,8 @@ class ProvenBytesTests(unittest.TestCase):
   import tempfile
   with tempfile.TemporaryDirectory() as root:
    evaluator=make_evaluator(root)
-   client=self.client(evaluator,'candidate',['timeout'])
+   # A timeout in no known phase is not repeated (own_phase_timeout repeats one in our own phases).
+   client=self.client(evaluator,'candidate',['timeout-no-phase'])
    with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
     report=evaluate(evaluator,'candidate',Path(root)/'evaluation-001')
    self.assertEqual((report['failure_kind'],client.execute.call_count),('gpu_timeout',1))
@@ -1255,7 +1257,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
   calls=[]
   class Box:
    def close(self):pass
-  def sandboxed(files,entry,args,*,gpu,large_compile,timeout,artifacts=None):
+  def sandboxed(files,entry,args,*,gpu,large_compile,timeout,artifacts=None,wall=None):
    calls.append({'args':args,'gpu':gpu,'timeout':timeout,
                  'mounted':{p.name:p.read_bytes() for p in Path(artifacts).iterdir()} if artifacts else None})
    return {'exit_code':0,'stdout':'{"correct": true}','stderr':'','worker_cpu_seconds':{'user':1.0,'system':0.5},
@@ -1313,7 +1315,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
     for name,data in ARTIFACTS.items():(self.workspace/'artifacts'/name).write_bytes(data)
    def close(self):
     import shutil;shutil.rmtree(self.root)
-  def sandboxed(files,entry,args,*,gpu,large_compile,timeout,artifacts=None):
+  def sandboxed(files,entry,args,*,gpu,large_compile,timeout,artifacts=None,wall=None):
    calls.append((args,gpu));return {'exit_code':0,'stdout':'{"prepared": true}','stderr':''},Box()
   executor._sandboxed=sandboxed
   result=executor.prepare_isolated({'kernel.py':'k','b200_worker.py':'w'},'b200_worker.py')
@@ -1542,7 +1544,7 @@ mode, action, digests = sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
 class Box:
     closed = 0
     def close(self): Box.closed += 1
-def launch(files, program, *, gpu, large_compile, artifacts=None):
+def launch(files, program, *, gpu, large_compile, artifacts=None, wall=None):
     assert gpu and os.path.isdir(artifacts)
     launch.program, launch.artifacts = program, artifacts
     if program == ('/opt/trusted/b200_worker.py', 'measure'):  # the single-run fallback
