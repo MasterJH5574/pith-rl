@@ -203,10 +203,19 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    evaluator.gpu = AsyncMock()
    with patch('examples.tirx_agent.checked_evaluator.subprocess.run',side_effect=subprocess.TimeoutExpired('docker',620)) as cpu:
     report = await evaluator('source',{})
-   # One timeout is a budget overrun; the gate does not run the same bytes again.
-   self.assertEqual(cpu.call_count,1)
+   # A timeout at the budget runs the same bytes once more with the escalated resources; a second
+   # timeout there is the overrun, and nothing runs them again.
+   self.assertEqual(cpu.call_count,2)
+   argv=[c.args[0] for c in cpu.call_args_list]
+   self.assertIn('--cpus=4',argv[0]); self.assertIn('timeout -k 2 600 python',argv[0][-1])
+   self.assertIn('--cpus=8',argv[1]); self.assertIn('timeout -k 2 3600 python',argv[1][-1])
+   self.assertEqual(cpu.call_args_list[1].kwargs['timeout'],3620)
    self.assertEqual(report['failure_kind'],'cpu_check_budget_exceeded')
-   self.assertEqual([t['attempt'] for t in report['cpu_check_timeouts']],['preflight-001'])
+   self.assertEqual(report['budget_seconds'],3600)
+   self.assertEqual([t['attempt'] for t in report['cpu_check_timeouts']],['preflight-001','preflight-001-escalated'])
+   self.assertEqual(report['cpu_gate_escalated']['first_attempt']['cpu_gate_time']['limit_seconds'],600)
+   self.assertTrue((Path(root)/'preflight-001.json').exists())
+   self.assertTrue((Path(root)/'preflight-001-escalated.stderr').exists())
    self.assertIsNone(report['numerically_correct'])
    self.assertFalse((Path(root)/'preflight-001-retry1.stderr').exists())
    evaluator.gpu.assert_not_called()
@@ -215,7 +224,7 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    self.assertIsNone(failure_credit(report))
    self.assertEqual(failure_credit({'failure_kind':'cpu_check_timeout'}),None)
    self.assertNotIn('next_step', report)
-   # The same bytes again: the recorded overrun, without another full budget.
+   # The same bytes again: the recorded overrun, without another run.
    with patch('examples.tirx_agent.checked_evaluator.subprocess.run') as cpu:
     again = await evaluator('source',{})
    cpu.assert_not_called()
@@ -256,7 +265,7 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    self.assertTrue(report['correct'])
    e.gpu.assert_awaited_once()
 
- async def test_single_cpu_timeout_is_final(self):
+ async def test_single_cpu_timeout_escalates_and_grades(self):
   import hashlib, json, subprocess, tempfile
   from unittest.mock import AsyncMock
   from .checked_evaluator import CheckedEvaluator
@@ -269,10 +278,16 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
               side_effect=[subprocess.TimeoutExpired('docker',620),
                            subprocess.CompletedProcess([],0,json.dumps(checks),'')]) as cpu:
     report = await e(src,{})
-   self.assertEqual(cpu.call_count,1)
-   self.assertEqual(report['failure_kind'],'cpu_check_budget_exceeded')
-   self.assertEqual([t['attempt'] for t in report['cpu_check_timeouts']],['preflight-001'])
-   e.gpu.assert_not_called()
+   # The escalated run's clean verdict is the candidate's: it reaches the GPU as any clean gate does.
+   self.assertEqual(cpu.call_count,2)
+   self.assertTrue(report['correct'])
+   e.gpu.assert_awaited_once()
+   self.assertNotIn('cpu_check_timeouts',report)
+   escalated=report['cpu_gate_escalated']
+   self.assertEqual((escalated['cpus'],escalated['limit_seconds'],escalated['attempt'],escalated['first_attempt']['attempt']),
+                    (8,3600,'preflight-001-escalated','preflight-001'))
+   self.assertEqual(report['cpu_gate_time']['limit_seconds'],3600)
+   self.assertEqual(json.loads((Path(root)/'preflight-001.json').read_text())['cpu_gate_escalated'],escalated)
 
 class GpuFaultFeedbackTests(unittest.TestCase):
  def test_worker_version_drift_is_rejected_even_if_health_is_current(self):
