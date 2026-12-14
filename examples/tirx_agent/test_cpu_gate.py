@@ -606,6 +606,38 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                          ('cpu_check_crashed', ['checker_out_of_memory'] * 2, 2))
         gpu.assert_not_called()
 
+    async def test_rustc_killed_by_the_memory_limit_twice_is_ungraded(self):
+        # The v12p gqa_causal_prefill candidate 22cff218: rustc building the 84 MB generated checker
+        # peaked above the 32 GB sandbox and the OOM killer's SIGKILL left it no output. The
+        # harness names the signal; an older harness reports an empty log.
+        key = 'ab' * 32
+        for error in (f'Generated Rust build failed for {key} (rustc was killed by SIGKILL):\n',
+                      f'Generated Rust build failed for {key}:\n'):
+            with self.subTest(error=error):
+                def oom_gate():
+                    gate = killed_gate(clean=True)
+                    clean_request = gate.request
+
+                    async def request(method, **kwargs):
+                        checked = await clean_request(method, **kwargs)
+                        checks = json.loads(checked['stdout'])
+                        checks['racecheck'] = {**checks['racecheck'], 'report': {},
+                                               'failure_kind': 'checker_execution', 'error': error}
+                        return {**checked, 'stdout': json.dumps(checks).encode()}
+                    gate.request = request
+                    return gate
+                report, gates, gpu, _ = await self.evaluate(oom_gate(), oom_gate())
+                self.assertEqual((report['failure_kind'], report['exit_codes'], gates),
+                                 ('cpu_check_crashed', ['checker_out_of_memory'] * 2, 2))
+                gpu.assert_not_called()
+
+    async def test_rustc_compile_error_is_not_out_of_memory(self):
+        from .checked_evaluator import CHECKER_OOM
+        key = 'ab' * 32
+        self.assertIsNone(CHECKER_OOM.search(
+            f'Generated Rust build failed for {key} (rustc exited with status 1):\nerror[E0308]: mismatched types'))
+        self.assertIsNone(CHECKER_OOM.search(f'Generated Rust build failed for {key}:\nerror[E0308]: mismatched types'))
+
     async def test_killed_by_the_memory_limit_is_out_of_memory(self):
         # The 2026-12-09 add_rmsnorm candidate (5231244.1568, episode 8): the gate's shell printed
         # "Killed" and exited 137 after 81 s of a 600 s budget, with little CPU time. That is the

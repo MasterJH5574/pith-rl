@@ -130,8 +130,12 @@ def _out_of_memory(result):
 
 
 # How the checker reports running out of the sandbox's memory inside a check: Rust's allocator
-# abort (e.g. rustc building the generated program) or Python's MemoryError.
-CHECKER_OOM = re.compile(r'memory allocation of \d+ bytes failed|MemoryError|Cannot allocate memory')
+# abort (e.g. rustc building the generated program), Python's MemoryError, or rustc building the
+# generated program killed by the memory cgroup's OOM killer. That SIGKILL leaves rustc no output:
+# the harness names the signal, and an older one reports the failure with an empty log.
+CHECKER_OOM = re.compile(r'memory allocation of \d+ bytes failed|MemoryError|Cannot allocate memory'
+                         r'|Generated Rust build failed for [0-9a-f]{64} \(rustc was killed by SIGKILL\)'
+                         r'|Generated Rust build failed for [0-9a-f]{64}:\s*\Z')
 
 
 class CheckerOutputOverflow(Exception):
