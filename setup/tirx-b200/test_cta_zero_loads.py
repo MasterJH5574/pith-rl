@@ -174,6 +174,19 @@ class ZeroLoadTests(unittest.TestCase):
                 self.assertEqual(full['racecheck'], 'error')
                 self.assertEqual(gate['racecheck'][1], None)
 
+    def test_predicated_index_load_is_refused(self):
+        # (review probe pred-0/pred-1) a preserve_dst load under a local predicate may not write the
+        # index, so the index is not known to be zero; with p == 0 it is never loaded.
+        for pval in ('0', '1'):
+            with self.subTest(pred=pval):
+                source = gather(LOADIDX=f'p = txl.local_scalar("int32", {pval})\n'
+                                        '    txl.ptx.ld.global_.b16(idx, B.ptr_to([cta, 0]), pred=p, preserve_dst=True)')
+                with self.assertRaises(CtaRefuse) as refused:
+                    analyze_ctas(self.normalized(source))
+                self.assertIn('may write', str(refused.exception))
+                gate, _ = self.assert_parity(source)
+                self.assertEqual(gate['racecheck'][1], None)
+
     def test_mbarrier_kernels_are_refused(self):
         source = gather(PRELUDE='bar = pool.alloc((1,), "uint64")\n'
                                 '    with txl.if_(tid == 0), txl.then_():\n'
