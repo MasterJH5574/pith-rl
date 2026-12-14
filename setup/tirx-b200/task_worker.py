@@ -185,13 +185,24 @@ def compile_device_source(executable):
         tvm_ffi.get_global_func('tvm_callback_cuda_compile')(bytes(code).decode(), module.inspect_source('backend_config'))
 
 
-def load_failure(report, exc):
-    """The measure step's report when loading the prepared library failed because NVRTC rejected the
-    kernel's source there (a library exported with uncompiled CUDA source): the kernel's compile_error,
-    as prepare would have reported it. None for any other failure, which the caller raises."""
-    if nvrtc_failure(exc) != 'kernel':
-        return None
+# NVRTC failed for the build environment, not the kernel: an ungraded candidate (performance_reward.INVALID
+# leaves it out), so the episode goes on. The model reads core.tool_result's generic not-graded text.
+ENVIRONMENT_FAILURE = 'compile_environment_error'
+
+
+def nvrtc_report(report, exc):
+    """The report of a build that NVRTC failed: the kernel's compile_error (its errors first) when NVRTC
+    rejected the source, ENVIRONMENT_FAILURE (ungraded) when it failed for the environment."""
+    if nvrtc_failure(exc) == 'environment':
+        return {**report, 'compiled': False, 'failure_kind': ENVIRONMENT_FAILURE, 'error': str(exc)[-2500:]}
     return {**report, 'compiled': False, 'failure_kind': 'compile_error', 'error': nvrtc_errors_first(str(exc))[:4000]}
+
+
+def load_failure(report, exc):
+    """The measure step's report when NVRTC failed while loading the prepared library (one exported with
+    uncompiled CUDA source): as prepare would have reported it (nvrtc_report). None for any other
+    failure, which the caller raises."""
+    return nvrtc_report(report, exc) if nvrtc_failure(exc) else None
 
 
 def prepare(oracle_name):
@@ -200,9 +211,10 @@ def prepare(oracle_name):
 
     NVRTC rejecting the generated source, in tvm.compile or in compile_device_source, is the kernel's
     compile_error with the CPU gate's wording (harness_check.compile_kernel: errors first). NVRTC
-    failing for the build environment (ENVIRONMENT_ERRORS) is not the kernel's: inside tvm.compile it
-    ends this step with an error (no library), as any failed build does; in compile_device_source the
-    library is exported as before and the GPU load decides, the report recording the failure."""
+    failing for the build environment (ENVIRONMENT_ERRORS) is not the kernel's: inside tvm.compile there
+    is no library, and the candidate is ungraded (ENVIRONMENT_FAILURE; the episode goes on); in
+    compile_device_source the library is exported as before and the GPU load decides, the report
+    recording the failure."""
     import tvm_tirx as tvm
     import tvm_tirx.tirx
     from factory_contract import load_kernel, validate
@@ -224,11 +236,8 @@ def prepare(oracle_name):
     try:
         executable = tvm.compile(tvm.IRModule({'main': fn}), target=target)
     except Exception as exc:
-        kind = nvrtc_failure(exc)
-        if kind == 'environment':
-            raise  # NVRTC failed for the build environment: not the kernel's error (exit 1, ungraded)
-        if kind == 'kernel':
-            return {**report, 'failure_kind': 'compile_error', 'error': nvrtc_errors_first(str(exc))[:4000]}
+        if nvrtc_failure(exc):
+            return nvrtc_report(report, exc)
         return {**report, 'failure_kind': 'compile_error', 'error': str(exc)[-2500:]}
     try:
         compile_device_source(executable)
@@ -236,7 +245,7 @@ def prepare(oracle_name):
         report['device_compile_unchecked'] = f'{type(exc).__name__}: {exc}'[-2500:]
     except Exception as exc:
         if nvrtc_failure(exc) == 'kernel':
-            return {**report, 'failure_kind': 'compile_error', 'error': nvrtc_errors_first(str(exc))[:4000]}
+            return nvrtc_report(report, exc)
         report['device_compile_unchecked'] = str(exc)[-2500:]
     cuda = '\n'.join(m.inspect_source() for m in executable.mod.imports if m.kind == 'cuda')
     report.update(compiled=True, generated_code={'candidate_cuda': cuda})
