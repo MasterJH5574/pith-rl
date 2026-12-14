@@ -4,7 +4,7 @@ The trusted worker (``b200_worker.py``/``attention_worker.py``) compiles referen
 candidate for sm_100a, applies the source contract and CPU-side checks, and exports the
 libraries its GPU ``measure`` step loads. Here it runs unchanged, in a fresh sandbox laid out
 as the judge's (read-only /opt/trusted, writable /work, UID 65534, no GPU device) with the
-judge's resource limits. The result has the worker's exit code and output, CPU and wall
+judge's resource limits, but for CPU time (PREPARE_CPU). The result has the worker's exit code and output, CPU and wall
 seconds, the exported artifacts as bytes and their sha256 digests.
 """
 import asyncio
@@ -18,7 +18,17 @@ import tempfile
 from .environment import SandboxInfrastructureError, make_environment
 
 ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
-BUILD_TIMEOUT = {False: 120, True: 875}  # the judge's wall budget for one worker run
+# The prepare step's RLIMIT_CPU (soft, hard) and wall seconds, by large_compile. It is our build of
+# the candidate (tvm.compile and export, no GPU), so it has its own budget, not the judge measure's
+# kernel budget (90 s; remote_executor._cpu_limits, which still holds the candidate's GPU phases).
+# The worker runs as its sandbox's PID 1, so the soft limit's SIGXCPU is dropped and the hard limit's
+# SIGKILL ends it (gpu_worker_killed). v12 builds (3422 kernels): p50 5.4 s, p99 24.5 s, max 80.9 s
+# (258 s with large_compile); the two the old 95 s ended took 94-99 s and 177-204 s on a cpuonly
+# node, and a gdn_decode tvm.compile alone 131 s. 600 s still ends a runaway build, whose outcome kcoral_evaluator._build
+# keeps for its retries rather than building it again.
+# enroot_worker.py holds a copy (JUDGE_PREPARE_CPU, JUDGE_PREPARE_SECONDS), test_b200 the match.
+PREPARE_CPU = {False: (600, 605), True: (850, 855)}
+BUILD_TIMEOUT = {False: 660, True: 875}
 
 
 async def build_judge_artifacts(runtime, image, task, files, entry, *, large_compile=False, log_dir=None):
@@ -34,7 +44,7 @@ async def build_judge_artifacts(runtime, image, task, files, entry, *, large_com
 
 def docker_command(image, trusted, loader, entry, large_compile):
     """A fresh read-only container as 65534: the judge's paths, environment and limits."""
-    cpu = '850:855' if large_compile else '90:95'
+    cpu = '%d:%d' % PREPARE_CPU[large_compile]
     private = '/work/.kcoral'
     environment = {
         'PATH': '/opt/venv/bin:/usr/local/cuda/bin:/usr/local/bin:/usr/bin:/bin',
