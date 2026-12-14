@@ -1,0 +1,116 @@
+"""Deferred re-measure: a candidate left without a verdict by the judge, measured again later.
+
+The judge host stalls in bursts of minutes to about 2.5 hours (2026-12-13/14: memory compaction on
+the GPU's NUMA node during other tenants' memory surges, which no setting of ours fixes). A measure
+in such a burst ends without a verdict for a reason that is ours, not the kernel's (deferrable), and
+its quick retries (kcoral_evaluator, performance_reward.final_evaluation) come too soon to leave the
+burst. Today that candidate stays ungraded; when it is the episode's only evidence, the episode is
+excluded from training.
+
+With the RL config's "deferred_remeasure", the episode's end (core.run_episode finalize, never the
+first-correct boundary) measures such candidates again after the model's last turn, with backoff
+(delays_seconds), until a verdict or the episode's horizon_seconds of deferral are spent. The model
+sees nothing different: its turns already ended, and each candidate's tool result stays what it was
+(not_graded). Only the reward reads the later verdict: a candidate that passes can become the
+incumbent the final rechecks score, one that fails with a verdict counts as that failure, and a
+recheck slot left without a verdict is measured again the same way. A limit the measure reaches while
+the candidate's kernel runs (a candidate_* phase) is never deferred: that is the kernel's own time
+(kernel_timeout, -1 after two attempts) or already its verdict.
+
+The waits are not the model's time (its turns are over) and hold no judge slot or lease.
+"""
+import asyncio
+import contextvars
+import time
+
+# Ungraded outcomes of the measure whose cause is ours: the worker's CPU limit or a kill, the judge
+# discarding a result at teardown, kcoral's own request timeout, or a wall timeout in one of our own
+# phases (kcoral_evaluator.own_phase_timeout).
+DEFERRABLE_KINDS = {'gpu_worker_cpu_limit', 'gpu_worker_killed', 'gpu_worker_teardown', 'gpu_worker_timeout'}
+DEFAULT_DELAYS = (120, 300, 600, 1200)
+DEFAULT_HORIZON = 2400
+DEFAULT_MAX_CANDIDATES = 2
+# True while a deferred attempt runs: the judge client then sends it once, without its quick retries
+# (kcoral_evaluator._evaluate), since the next deferred attempt is the retry.
+DEFERRED = contextvars.ContextVar('deferred_remeasure', default=False)
+
+
+def deferrable(report):
+    """Whether this report is a measure without a verdict for one of our reasons (module docstring)."""
+    from .performance_reward import failure_credit
+    if report.get('numerically_correct') is not None or report.get('correct') or failure_credit(report) is not None:
+        return False
+    kind, phase = report.get('failure_kind'), str(report.get('phase') or '')
+    if phase.startswith('candidate_'):
+        return False
+    if kind == 'gpu_timeout':
+        return phase.startswith('trusted_')
+    return kind in DEFERRABLE_KINDS
+
+
+def parse(config):
+    """The RL config's "deferred_remeasure" ({"delays_seconds", "horizon_seconds", "max_candidates"},
+    each optional), or None when it is absent or false."""
+    if config in (None, False):
+        return None
+    if config is True:
+        config = {}
+    if not isinstance(config, dict) or set(config) - {'delays_seconds', 'horizon_seconds', 'max_candidates'}:
+        raise ValueError('deferred_remeasure must be true or an object of delays_seconds, horizon_seconds, '
+                         'max_candidates')
+    delays = config.get('delays_seconds', list(DEFAULT_DELAYS))
+    horizon = config.get('horizon_seconds', DEFAULT_HORIZON)
+    count = config.get('max_candidates', DEFAULT_MAX_CANDIDATES)
+    if (not isinstance(delays, list) or not delays or not all(isinstance(d, (int, float)) and d > 0 for d in delays)
+            or not isinstance(horizon, (int, float)) or horizon <= 0
+            or type(count) is not int or count < 0):
+        raise ValueError('deferred_remeasure: positive delays_seconds, a positive horizon_seconds and a '
+                         'non-negative integer max_candidates')
+    return {'delays_seconds': list(delays), 'horizon_seconds': horizon, 'max_candidates': count}
+
+
+class Deferral:
+    """One episode's deferred re-measures, sharing its horizon from the first one (start)."""
+
+    def __init__(self, delays_seconds, horizon_seconds, max_candidates, now=None, sleep=None):
+        self.delays, self.horizon, self.max_candidates = list(delays_seconds), horizon_seconds, max_candidates
+        self._now = now or (lambda: time.monotonic())
+        self._sleep = sleep or (lambda seconds: asyncio.sleep(seconds))
+        self.deadline = None
+        self.log = []
+
+    def start(self):
+        if self.deadline is None:
+            self.deadline = self._now() + self.horizon
+
+    async def repeat_all(self, attempts):
+        """attempts: {label: attempt}, each attempt() a coroutine giving a report. After each delay in
+        turn, while the next try starts within the horizon, every item still without a verdict is tried
+        once (in order). Returns {label: its last report}, without the items no try reached."""
+        self.start()
+        reports, pending = {}, list(attempts)
+        for delay in self.delays:
+            if not pending or self._now() + delay > self.deadline:
+                break
+            await self._sleep(delay)
+            for label in list(pending):
+                token = DEFERRED.set(True)
+                try:
+                    report = await attempts[label]()
+                finally:
+                    DEFERRED.reset(token)
+                reports[label] = report
+                self.log.append({'item': label, 'delay_seconds': delay, 'failure_kind': report.get('failure_kind'),
+                                 'phase': report.get('phase'), 'correct': bool(report.get('correct')),
+                                 'service_request_id': report.get('service_request_id')})
+                if not deferrable(report):
+                    pending.remove(label)
+        return reports
+
+    async def repeat(self, attempt, label):
+        """repeat_all of one item: its last report, or None when no try fit in the horizon."""
+        return (await self.repeat_all({label: attempt})).get(label)
+
+    def summary(self):
+        return {'delays_seconds': self.delays, 'horizon_seconds': self.horizon,
+                'max_candidates': self.max_candidates, 'attempts': self.log}

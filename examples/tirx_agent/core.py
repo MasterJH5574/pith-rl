@@ -11,6 +11,7 @@ from copy import deepcopy
 
 from .episode_clock import WaitCapExceeded
 from .performance_reward import CALIBRATION, VERSION, final_evaluation, no_incumbent_score, recheck_record
+from .deferred_remeasure import Deferral
 
 
 INSTRUCTIONS = """Develop a TIRx kernel for the task below.
@@ -300,6 +301,7 @@ STAGES = {'source_contract': 'source_rules', 'trace_error': 'trace', 'compile_er
           'gpu_runtime_error': 'gpu_run', 'gpu_execution_error': 'gpu_run', 'gpu_environment_error': 'gpu_run',
           'gpu_execution_unconfirmed': 'gpu_run', 'gpu_evaluator_error': 'gpu_run', 'gpu_timeout': 'gpu_run',
           'gpu_worker_cpu_limit': 'gpu_run', 'gpu_worker_killed': 'gpu_run', 'gpu_worker_teardown': 'gpu_run',
+          'gpu_worker_timeout': 'gpu_run',
           'runtime_crash': 'gpu_run', 'kernel_timeout': 'gpu_run'}
 CHECK_STAGES = {'synccheck': 'sync_check', 'racecheck': 'race_check'}
 NOT_GRADED = ' This is a limit of the evaluation system, not a defect found in the kernel. The kernel was not graded.'
@@ -316,6 +318,7 @@ UNGRADED = {
     'gpu_worker_cpu_limit': 'The GPU evaluation worker ran out of its CPU time.',
     'gpu_worker_killed': 'The GPU evaluation worker was killed.',
     'gpu_worker_teardown': 'The GPU evaluation worker failed at its shutdown, so its result was discarded.',
+    'gpu_worker_timeout': 'The GPU evaluation service did not finish this request within its time limit.',
     'gpu_environment_error': 'The GPU or its driver failed during the run.',
     'gpu_execution_unconfirmed': 'The GPU run raised an error that a second run did not reproduce.',
     'gpu_evaluator_error': "The GPU evaluator's own code raised an error while running the kernel.",
@@ -917,7 +920,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       think_close=THINK_CLOSE, seeded_kernel=None, cut_turn_close='bare',
                       parallel_tool_calls=None, format_observations=None, evaluate_next_step=False,
                       evaluate_cpu_time=False, turn_cap_note=False, observation_elision='v10',
-                      evaluate_reuse=False):
+                      evaluate_reuse=False, deferred_remeasure=None):
     """infer(input_ids, max_new_tokens) -> raw SGLang response.
 
     environment.run(command) -> serializable observation
@@ -938,6 +941,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     'wall_clock': checked before each turn, so the turn in flight (bounded by the sandbox command
     timeout and the evaluator) completes, and the final evaluation grades the best candidate. An
     EpisodeClock past its real-time cap raises episode_clock.WaitCapExceeded at that check instead.
+    deferred_remeasure (deferred_remeasure.parse of the RL config; off when None): at the episode's
+    end, never at the first-correct boundary, candidates the judge left without a verdict for one of
+    our reasons are measured again with backoff, and only the reward reads the later verdicts; the
+    model's turns and tool results are unchanged (deferred_remeasure.py).
     first_correct_compaction (default True): the optimization phase (continuation_observation) starts
     from a summary unless acquisition already compacted and the window is below the trigger. False:
     it keeps the full history and compacts only at the normal trigger; the archived first-correct
@@ -1189,6 +1196,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 digest = hashlib.sha256(source.encode()).hexdigest()
                 if not any(candidate['sha256'] == digest for candidate in sample.metadata['tirx_candidates']):
                     sample.metadata['tirx_terminal_evaluation'] = await evaluate_candidate(source)
+        deferral = None
+        if deferred_remeasure is not None and reason != 'first_correct':
+            deferral = Deferral(**deferred_remeasure)
+            await remeasure_candidates(deferral)
+            sample.metadata["tirx_deferred_remeasure"] = deferral.summary()
         if best is None:
             if reason == 'wait_cap' and not sample.metadata["tirx_candidates"]:
                 # Our waits took the time before the model had a candidate: nothing to grade, so the
@@ -1196,7 +1208,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 sample.metadata["tirx_performance_score"] = {'reward': None, 'failure_kind': 'wait_cap_no_candidate'}
                 return finish(reason, sample.Status.ABORTED, None)
             if task_metadata.get("task_id") in CALIBRATION:
-                score = no_incumbent_score(task_metadata["task_id"], sample.metadata["tirx_candidates"])
+                # A deferred re-measure's verdict stands for the candidate's (remeasure_candidates).
+                score = no_incumbent_score(task_metadata["task_id"],
+                                           [{**c, "report": c.get("deferred_report", c["report"])}
+                                            for c in sample.metadata["tirx_candidates"]])
                 sample.metadata["tirx_performance_score"] = score
                 return finish(reason, status if score["reward"] is not None else sample.Status.ABORTED, score["reward"])
             return finish(reason, status, -1.0)
@@ -1205,7 +1220,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         # The same bytes already rechecked earlier in this episode (the acquisition incumbent
         # kept through optimization) reuse that complete triple instead of three new requests.
         earlier = sample.metadata.setdefault("tirx_rechecks", [])
-        report = deepcopy(await final_evaluation(evaluate, best["source"], task_metadata, earlier))
+        report = deepcopy(await final_evaluation(evaluate, best["source"], task_metadata, earlier, deferral=deferral))
+        if deferral is not None:
+            sample.metadata["tirx_deferred_remeasure"] = deferral.summary()
         reward = compute_reward(report)
         if "performance_score" in report and "rechecks_reused_from" not in report["performance_score"]:
             phase = "acquisition" if continuation_observation is None else "optimization"
@@ -1216,6 +1233,44 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         if "performance_score" in report:
             sample.metadata["tirx_performance_score"] = report["performance_score"]
         return finish(reason, status if reward is not None else sample.Status.ABORTED, reward)
+
+    async def remeasure_candidates(deferral):
+        """Measure again, with the deferral's backoff, the most recent candidates (up to its
+        max_candidates distinct bytes, all after the incumbent) whose evaluation ended without a
+        verdict for one of our reasons (deferred_remeasure.deferrable), unless the same bytes reached
+        a verdict in another evaluation. A later verdict is kept as the candidate's deferred_report;
+        the shown report stays. A pass faster than the incumbent becomes the incumbent the final
+        rechecks score."""
+        nonlocal best
+        from .deferred_remeasure import deferrable
+        candidates = sample.metadata["tirx_candidates"]
+        settled = {c["sha256"] for c in candidates if not deferrable(c["report"])}
+        chosen, seen = [], set()
+        for c in reversed(candidates):
+            if best is not None and c["id"] <= best["id"]:
+                break
+            if (deferrable(c["report"]) and c["sha256"] not in settled and c["sha256"] not in seen
+                    and len(chosen) < deferral.max_candidates):
+                chosen.append(c)
+                seen.add(c["sha256"])
+        if not chosen:
+            return
+
+        def attempt(c):
+            async def run():
+                return deepcopy(await evaluate(c["source"], deepcopy(task_metadata)))
+            return run
+
+        reports = await deferral.repeat_all({f"candidate {c['id']}": attempt(c) for c in chosen})
+        for c in chosen:
+            report = reports.get(f"candidate {c['id']}")
+            if report is None:
+                continue
+            compute_reward(report)  # Validate the trusted evaluator contract.
+            c["deferred_report"] = report
+            if (report["correct"] and report.get("eligible", True)
+                    and (best is None or float(report["latency_ms"]) < float(best["report"]["latency_ms"]))):
+                best = {**deepcopy(c), "report": report, "deferred": True}
 
     def finish(reason, status, reward):
         sample.metadata["tirx_token_costs"] = costs()
