@@ -131,10 +131,11 @@ def cases(seed):
     # Lengths at and next to the bounds and to page boundaries.
     yield 'length_extremes', _case(rng, _lengths(rng, 'extremes'), normal(B, HQ, D), unit)
 
-    # Scores rise by 4 per position inside each 1024 positions: the newest key dominates, so a
-    # kernel that drops the last position or reads one past it fails.
+    # Scores rise by 4 per position over the last 1024 positions (earlier ones share the lowest
+    # score): the newest key dominates at every length, so a kernel that drops the last position or
+    # reads one past it fails.
     def ramp(n):
-        j = np.arange(n) % 1024
+        j = np.maximum(np.arange(n) - max(0, n - 1024), 0)
         k = np.zeros((n, HKV, D), dtype='float32')
         k[:, :, 0], k[:, :, 1] = (j // 32)[:, None], (j % 32)[:, None]
         return k, normal(n, HKV, D)

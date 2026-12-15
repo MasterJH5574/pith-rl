@@ -234,12 +234,14 @@ class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
     REJECTED = {**{k: v for k, v in AttentionContract.REJECTED.items() if k != 'bf16_scaled_q'},
                 'last_key_dropped': ({'end_offset': -1}, ['newest_key_dominates']),
                 'first_key_dropped': ({'start_offset': 1}, ['page_edge_peaks']),
+                # Drops the newest key only on sequences longer than 1024 positions.
+                'last_key_dropped_past_1024': ({'end_offset': -1, 'offset_above': 1024}, ['newest_key_dominates']),
                 'whole_last_page': ({'whole_pages': True}, ['random', 'length_extremes']),
                 'pages_assumed_contiguous': ({'contiguous_pages': True}, ['random']),
                 'kv_head_modulo': ({'head_map': 'modulo'}, ['random', 'head_scales'])}
 
-    def kernel(self, *, start_offset=0, end_offset=0, whole_pages=False, contiguous_pages=False, head_map='group',
-               scale=None, **options):
+    def kernel(self, *, start_offset=0, end_offset=0, offset_above=0, whole_pages=False, contiguous_pages=False,
+               head_map='group', scale=None, **options):
         o = self.oracle
 
         def run(state):
@@ -253,7 +255,7 @@ class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
                     pages = (pages[0] + np.arange(count)) % o.P
                 k = state['K_CACHE'][pages].reshape(-1, o.HKV, o.D).astype(F32)
                 v = state['V_CACHE'][pages].reshape(-1, o.HKV, o.D).astype(F32)
-                end = count * o.PAGE if whole_pages else n + end_offset
+                end = count * o.PAGE if whole_pages else n + (end_offset if n > offset_above else 0)
                 for h in range(o.HQ):
                     g = h // o.GROUP if head_map == 'group' else h % o.HKV
                     out[b, h] = flash_numpy(q[b, h:h + 1], k[:, g], v[:, g], [start_offset], [end],
@@ -281,6 +283,25 @@ class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
                     tail.append(inputs['K_CACHE'][last, n % o.PAGE:].astype('float64') if n % o.PAGE else np.zeros(0))
                 self.assertTrue(all((np.abs(t) == o.GARBAGE).all() for t in tail))
                 self.assertEqual(int(used.sum()), sum(-(-int(n) // o.PAGE) for n in inputs['KV_LEN']))
+
+    def test_newest_key_dominates_every_length(self):
+        """The ramp ends at the newest position of every sequence; up to 1024 positions it is the plain
+        4-per-position ramp from position 0."""
+        o = self.oracle
+        inputs = dict(o.cases(0))['newest_key_dominates']
+        expected = o.reference(inputs)['O']
+        lengths = [int(n) for n in inputs['KV_LEN']]
+        self.assertTrue(any(n > 1024 for n in lengths))
+        for b, n in enumerate(lengths):
+            k = o.gather(inputs['K_CACHE'], inputs['PAGE_TABLE'][b], n).astype('float64')
+            v = o.gather(inputs['V_CACHE'], inputs['PAGE_TABLE'][b], n).astype('float64')
+            j = 32 * k[:, 0, 0] + k[:, 0, 1]
+            self.assertEqual(j[-1], min(n - 1, 1023))
+            if n <= 1024:
+                self.assertTrue((j == np.arange(n)).all())
+            for h in range(o.HQ):
+                with self.subTest(sequence=b, length=n, head=h):
+                    self.assertLess(np.abs(expected[b, h] - v[-1, h // o.GROUP]).max(), 0.25)
 
     def test_layout_contract_is_enforced(self):
         o = self.oracle
