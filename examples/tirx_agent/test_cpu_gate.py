@@ -632,6 +632,70 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                                  'The CPU safety checks ran out of memory twice. This is a limit of the evaluation '
                                  'system, not a defect found in the kernel. The kernel was not graded.')
 
+    async def test_memory_kill_then_a_timed_out_repeat_keeps_the_memory_cause(self):
+        # The 2026-12-15 grouped_fp8_gemm candidate ab5e9f01 (5420118.486, episode 12, preflight-005):
+        # the first run was OOM-killed after 535 s; its repeat reached the 600 s limit. That was
+        # cpu_check_execution with an empty error; it is the first run's cause, the memory limit.
+        from .core import tool_result
+        from .performance_reward import failure_credit
+        report, gates, gpu, _ = await self.evaluate(killed_gate(checks_seconds=534.9, oom_kills=1), killed_gate())
+        self.assertEqual((report['failure_kind'], report['retry_outcome'], report['exit_code'], gates),
+                         ('cpu_check_memory_exceeded', 'timed_out', 137, 2))
+        self.assertEqual(report['first_attempt']['memory_kill'], {'exit_code': 137, 'oom_kills': 1, 'memory_limit': '32g'})
+        self.assertEqual(report['first_attempt']['cpu_gate_time'], {'seconds': 534.9, 'limit_seconds': 600})
+        self.assertEqual(report['retry']['budget_kill']['elapsed_seconds'], 599.76)
+        self.assertEqual(report['memory_kill'], report['first_attempt']['memory_kill'])
+        self.assertIn('reached its time limit', report['error'])
+        self.assertIsNone(failure_credit(report))
+        gpu.assert_not_called()
+        for messages in ('v9', 'v10', 'v11'):
+            shown = tool_result(report, 1, None, messages=messages)
+            self.assertEqual(shown['status'], 'not_graded')
+            self.assertTrue(shown['message'].startswith(
+                'The CPU safety checks ran out of memory, and their repeat on the same kernel did not finish '
+                'within its 600 s limit.'), shown['message'])
+            self.assertEqual('launch size' in shown['message'], messages != 'v9')
+
+    async def test_memory_kill_without_time_for_a_repeat_is_not_repeated(self):
+        # A repeat runs the same checks: with less model time left than the first run took, it would
+        # end at the episode's end, not at a verdict. The candidate keeps the memory cause at once.
+        from . import episode_clock
+        from .core import tool_result
+        now = [0.]
+        clock = episode_clock.EpisodeClock(5400, cap_seconds=16200, now=lambda: now[0])
+        now[0] = 5400 - 100.  # 100 s of model time left; the first run took 535 s
+        token = episode_clock.CLOCK.set(clock)
+        try:
+            report, gates, gpu, _ = await self.evaluate(killed_gate(checks_seconds=534.9, oom_kills=1), killed_gate())
+        finally:
+            episode_clock.CLOCK.reset(token)
+        self.assertEqual((report['failure_kind'], report['retry_outcome'], gates),
+                         ('cpu_check_memory_exceeded', 'skipped', 1))
+        self.assertNotIn('retry', report)
+        self.assertEqual(report['cpu_gate_time'], {'seconds': 534.9, 'limit_seconds': 600})
+        self.assertEqual(tool_result(report, 1, None, messages='v9')['message'],
+                         'The CPU safety checks ran out of memory. This is a limit of the evaluation system, '
+                         'not a defect found in the kernel. The kernel was not graded.')
+        # Enough time left, or the final recheck (a disarmed clock), repeats as before.
+        for left, disarm in ((600., False), (100., True)):
+            clock = episode_clock.EpisodeClock(5400, cap_seconds=16200, now=lambda: now[0])
+            now[0] = 5400 - left
+            if disarm:
+                clock.disarm()
+            token = episode_clock.CLOCK.set(clock)
+            try:
+                report, gates, _, _ = await self.evaluate(killed_gate(checks_seconds=534.9, oom_kills=1),
+                                                          killed_gate(clean=True))
+            finally:
+                episode_clock.CLOCK.reset(token)
+            self.assertTrue(report['correct'] and gates == 2)
+
+    async def test_a_crash_then_a_timed_out_repeat_keeps_the_crash(self):
+        report, gates, _, _ = await self.evaluate(killed_gate(exit_code=134, checks_seconds=244.), killed_gate())
+        self.assertEqual((report['failure_kind'], report['retry_outcome'], report['exit_code'], gates),
+                         ('cpu_check_crashed', 'timed_out', 134, 2))
+        self.assertEqual(report['first_attempt']['crash'], 134)
+
     async def test_memory_kill_then_passing_reaches_the_gpu(self):
         report, gates, gpu, _ = await self.evaluate(killed_gate(checks_seconds=81., oom_kills=1),
                                                     killed_gate(clean=True))

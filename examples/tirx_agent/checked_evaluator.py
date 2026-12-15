@@ -161,6 +161,22 @@ def _checker_crash(result):
     return None
 
 
+def _memory_of(attempt):
+    return {'memory_kill': attempt['memory_kill']} if attempt.get('memory_kill') else {}
+
+
+def retry_fits(first_seconds):
+    """Whether a repeat of a gate run that ended without a verdict after first_seconds can still reach
+    that point: the running episode's clock (episode_clock) has at least first_seconds of model time
+    left. A repeat runs the same checks on the same bytes, so one with less time than that would
+    end at the episode's end, not at a verdict. Without a clock or a measured first run, at the final
+    recheck (a disarmed clock, which is never cut short) or with the time left, it fits."""
+    clock = episode_clock.CLOCK.get()
+    if clock is None or first_seconds is None or clock.disarmed:
+        return True
+    return clock.seconds - clock.model_seconds() >= first_seconds
+
+
 class CheckedEvaluator:
     """Recheck immutable bytes in a separate CPU sandbox before the GPU worker."""
     def __init__(self, directory, image, url, *, size=None, task='gemm', execution_runtime=None):
@@ -268,7 +284,13 @@ class CheckedEvaluator:
         if result.returncode and _out_of_memory(result):
             # The gate ran out of its sandbox memory, e.g. serializing a huge findings list. Repeat
             # once in a fresh sandbox; a second failure on these exact bytes is a
-            # property of the candidate, not of the infrastructure.
+            # property of the candidate, not of the infrastructure. The repeat runs the same checks
+            # again, so it is started only when the episode has the time for it (retry_fits). A
+            # repeat that is not started or ends without a verdict (out of memory again, or at its
+            # time limit) leaves the first run's cause: the candidate ran out of memory.
+            first = {'attempt': run.name, 'exit_code': result.returncode, **_memory(result), **self._gate_time(result)}
+            if not retry_fits(getattr(result, 'gate_seconds', None)):
+                return self._ungraded_retry(stem, source_hash, result, 'cpu_check_memory_exceeded', first, 'skipped')
             retry = run.with_name(run.name + '-retry1')
             result = await self._run_cpu_gate(source, retry, escalated=escalation is not None)
             if result.returncode and _out_of_memory(result):
@@ -280,13 +302,19 @@ class CheckedEvaluator:
                                    'GPU numerical evaluation was not run.'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
                 return report
+            if result.returncode == 124:
+                return self._ungraded_retry(stem, source_hash, result, 'cpu_check_memory_exceeded', first, 'timed_out')
         if first := _checker_crash(result):
             # The checker process itself died (SIGABRT or SIGSEGV), e.g. NumSim exhausting the
             # sandbox's memory on a huge grid, or a check ran out of that memory (e.g. rustc
             # building the generated program of a long unrolled kernel). That is the checker
             # failing, not a verdict on the kernel: repeat once in a fresh sandbox; a second crash
             # on these exact bytes leaves the candidate ungraded (excludable), as a reproduced
-            # budget overrun does.
+            # budget overrun does. A repeat that is not started (retry_fits), runs out of the
+            # sandbox's memory or ends at its time limit leaves the first run's cause too.
+            crash = {'attempt': run.name, 'exit_code': result.returncode, 'crash': first, **self._gate_time(result)}
+            if not retry_fits(getattr(result, 'gate_seconds', None)):
+                return self._ungraded_retry(stem, source_hash, result, 'cpu_check_crashed', crash, 'skipped')
             retry = run.with_name(run.name + '-retry1')
             result = await self._run_cpu_gate(source, retry, escalated=escalation is not None)
             if second := _checker_crash(result):
@@ -297,6 +325,9 @@ class CheckedEvaluator:
                                    f'({first}, then {second}); GPU numerical evaluation was not run.'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
                 return report
+            if result.returncode == 124 or (result.returncode and _out_of_memory(result)):
+                outcome = 'timed_out' if result.returncode == 124 else 'out_of_memory'
+                return self._ungraded_retry(stem, source_hash, result, 'cpu_check_crashed', crash, outcome)
         if result.returncode in (125, 126, 127):
             raise SandboxInfrastructureError(
                 f'CPU evaluation sandbox could not start (exit {result.returncode}): {result.stderr[-2500:]}')
@@ -334,6 +365,31 @@ class CheckedEvaluator:
         if escalation:
             report['cpu_gate_escalated'] = escalation
         report.update(self._gate_time(result))
+        stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
+        return report
+
+    def _ungraded_retry(self, stem, source_hash, result, kind, first, outcome):
+        """The ungraded report of a gate whose first run ran out of memory or crashed (first) and whose
+        repeat gave no verdict either: retry_outcome 'skipped' (not started: retry_fits), 'timed_out'
+        (it reached its time limit) or 'out_of_memory'. The candidate keeps the first run's cause,
+        kind (cpu_check_memory_exceeded or cpu_check_crashed), never an execution error."""
+        retry = None if outcome == 'skipped' else {
+            'attempt': stem.name + '-retry1', 'exit_code': result.returncode, 'outcome': outcome,
+            **_killed(result), **_memory(result), **self._gate_time(result)}
+        what = 'ran out of its memory' if kind == 'cpu_check_memory_exceeded' else 'crashed'
+        then = {'skipped': 'the episode had no time left to repeat it',
+                'timed_out': 'its repeat reached its time limit',
+                'out_of_memory': 'its repeat ran out of its memory'}[outcome]
+        report = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                  'failure_kind': kind, 'stage': 'cpu_analysis', 'exit_code': first['exit_code'],
+                  'sha256': source_hash, 'first_attempt': first, 'retry_outcome': outcome,
+                  **({'retry': retry} if retry else {}),
+                  **({'memory_limit': CPU_GATE_MEMORY, **_memory_of(first)} if kind == 'cpu_check_memory_exceeded' else {}),
+                  **({'budget_seconds': getattr(result, 'limit_seconds', None) or self.cpu_gate_seconds}
+                     if outcome == 'timed_out' else {}),
+                  **(self._gate_time(result) if retry else {k: first[k] for k in ('cpu_gate_time',) if k in first}),
+                  'error': f'CPU safety analysis {what} on these exact bytes and {then}; '
+                           'GPU numerical evaluation was not run.'}
         stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         return report
 

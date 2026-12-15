@@ -397,6 +397,20 @@ CPU_GATE_KILLED = 'The CPU safety checks reached their per-process CPU-time limi
 MEMORY_EXCEEDED_V10 = ('The CPU safety checks ran out of memory twice while analyzing this kernel; their memory use '
                    'grows with the launch size and the size of the generated program.')
 UNSUPPORTED = 'The CPU safety checker cannot analyze {operation}{where}{reason}.'
+# A gate run that ran out of memory or crashed, whose repeat was not started or gave no verdict either
+# (checked_evaluator._ungraded_retry, report['retry_outcome']): what happened to each run, under every
+# message version. The failure_kind and grade are those of the first run.
+RETRY_OUTCOMES = {
+    ('cpu_check_memory_exceeded', 'skipped'): 'The CPU safety checks ran out of memory.',
+    ('cpu_check_memory_exceeded', 'timed_out'): 'The CPU safety checks ran out of memory, and their repeat on '
+                                                'the same kernel did not finish within its {budget} limit.',
+    ('cpu_check_crashed', 'skipped'): 'The CPU safety checker crashed.',
+    ('cpu_check_crashed', 'timed_out'): 'The CPU safety checker crashed, and its repeat on the same kernel did '
+                                        'not finish within its {budget} limit.',
+    ('cpu_check_crashed', 'out_of_memory'): 'The CPU safety checker crashed, and its repeat on the same kernel '
+                                            'ran out of memory.',
+}
+MEMORY_GROWTH = ' Their memory use grows with the launch size and the size of the generated program.'
 COMPILE_FAILED = ' Compiling the kernel also failed (see details.compile_error). The kernel was not graded.'
 
 
@@ -548,6 +562,10 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + NOT_GRADED
             if messages in ('v10', 'v11') and kind == 'cpu_check_memory_exceeded':
                 shown["message"] = MEMORY_EXCEEDED_V10 + NOT_GRADED
+            retried = RETRY_OUTCOMES.get((kind, report.get('retry_outcome')))
+            if retried:
+                growth = MEMORY_GROWTH if messages in ('v10', 'v11') and kind == 'cpu_check_memory_exceeded' else ''
+                shown['message'] = retried.format(budget=budget) + growth + NOT_GRADED
             # A CPU gate the per-process CPU-time limit killed (checked_evaluator's cpu_limit_kill) is
             # named under every message version, as a command's kill is (CPU_LIMIT_NOTE): v9 and v10
             # said only that the checker stopped before finishing until 2026-12-10.
