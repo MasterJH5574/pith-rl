@@ -37,7 +37,7 @@ Cases contain finite inputs without subnormals; state values are finite.
 """
 import numpy as np
 
-from oracle_common import BF16, MIN_NORMAL, finite, same_bits
+from oracle_common import BF16, MIN_NORMAL, finite, same_bits, token_spikes
 
 N, T, H, D = 16, 4, 16, 128
 ROW = D + 4
@@ -198,6 +198,13 @@ def cases(seed):
     # State rows of very different magnitude: v - u cancels against a large u in some rows.
     rows = np.logspace(-6, 4, D)[None, None, :, None]
     yield 'state_row_scales', _case(rng, state=rng.normal(size=(N, H, D, D)) * rows, state_scale=1.0)
+    # Tokens 1-3 of every sequence each carry a dominant value (one dimension, +-1024) and, in odd
+    # heads, decay (A = 30): any part of them in an earlier token's state or output fails.
+    v, a = rng.normal(size=(N * T, H, D)), rng.normal(size=(N * T, H))
+    for t, h, c in token_spikes(range(0, N * T, T), [T] * N, H, D, offsets=(1, 2, 3), chunk=T, per_chunk=3):
+        v[t, h, c] = 1024.0 * rng.choice((-1.0, 1.0))
+        a[t, h] = 30.0 if h % 2 else a[t, h]
+    yield 'future_token_spikes', _case(rng, v=v.reshape(N, T, H, D), a=a.reshape(N, T, H))
 
 
 def numsim_case():

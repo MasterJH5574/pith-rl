@@ -24,7 +24,7 @@
   },
   "oracle": {
     "module": "gdn_prefill_reference.py",
-    "cases": ["random", "random_scaled", "unit_keys_no_decay", "decay_extremes", "beta_extremes", "repeated_keys", "state_row_scales"],
+    "cases": ["random", "random_scaled", "unit_keys_no_decay", "decay_extremes", "beta_extremes", "repeated_keys", "state_row_scales", "future_token_spikes"],
     "tolerance": "output and final-state abs error <= 2^-6 x a forward error bound of the recurrence (row 2-norms of the terms carried through the tokens; contraction for beta |k|^2 <= 2) + half a BF16 ULP (outputs) + 2^-126 against float64; inputs bit-identical"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "gdn_prefill_reference.py"],
