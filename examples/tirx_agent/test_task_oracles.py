@@ -939,6 +939,29 @@ class GdnVerifyTests(OracleContract, unittest.TestCase):
         # eps matters only where sum(k*k) is near it: the small_qk case alone catches it.
         self.assert_rejected(self.kernel(eps_inside=False), cases=['small_qk'])
 
+    def test_future_token_leaks_are_rejected(self):
+        """A later token's value write reaching an earlier token's output (distance 1 or 3)."""
+        o = self.oracle
+
+        def leaky(distance):
+            correct = self.kernel()
+
+            def run(state):
+                after = correct(state)
+                q, k = (state[n].astype('float64') for n in ('Q', 'K'))
+                q, k = (x / np.sqrt(np.sum(x * x, -1, keepdims=True) + o.EPS) for x in (q, k))
+                beta = 1 / (1 + np.exp(-state['B'].astype('float64')))
+                s = after['S'].copy()
+                for t in range(o.T):
+                    for f in range(t + 1, min(o.T, t + 1 + distance)):
+                        weight = o.SCALE * beta[:, f] * np.sum(q[:, t] * k[:, f], -1)
+                        s[:, t, ..., o.OUT] += (weight[..., None] * state['V'][:, f].astype('float64')).astype('float32')
+                return {**after, 'S': s}
+            return run
+        for distance in (1, 3):
+            with self.subTest(distance=distance):
+                self.assert_rejected(leaky(distance), cases=['future_token_spikes'])
+
     def test_untouched_memory_must_be_preserved(self):
         o = self.oracle
 
@@ -1006,6 +1029,36 @@ def gdn_prefill_numpy(o, state, *, dtype='float32', reset=True, initial=True, u_
     return {**state, 'OUT': o.join(out.astype(BF16), final)}
 
 
+def leak_future_tokens(o, state, after, *, distance=0, across=False, gate=False, normalize=False):
+    """A prefill stand-in's OUT with a causal-mask leak added: each token's output also takes the
+    value writes of the next `distance` tokens of its 64-token chunk (counted from the sequence
+    start), with across=True the last output of a sequence the next sequence's first token, and
+    with gate=True the next token's decay (one GDN gate per head)."""
+    out, final = (np.array(x, dtype='float64') for x in o.split(after['OUT']))
+    q, k, v = (state[n].astype('float64') for n in ('Q', 'K', 'V'))
+    if normalize:
+        q, k = (x / np.sqrt(np.sum(x * x, -1, keepdims=True) + o.EPS) for x in (q, k))
+    beta = 1 / (1 + np.exp(-state['B'].astype('float64')))
+    if gate:
+        x = state['A'].astype('float64') + state['DT_BIAS']
+        g = np.exp(-np.exp(state['A_LOG'].astype('float64')) * np.where(x > 20, x, np.log1p(np.exp(np.minimum(x, 20)))))
+
+    def write(t, f):
+        out[t] += o.SCALE * (beta[f] * np.sum(q[t] * k[f], -1))[:, None] * v[f]
+    for n in range(o.NS):
+        start, end = o.CU[n], o.CU[n + 1]
+        for t in range(start, end):
+            ahead = [f for f in range(t + 1, min(end, t + 1 + max(distance, int(gate))))
+                     if (f - start) // 64 == (t - start) // 64]
+            for f in ahead[:distance]:
+                write(t, f)
+            if gate and ahead:
+                out[t] *= g[ahead[0]][:, None]
+        if across and n + 1 < o.NS:
+            write(end - 1, end)
+    return {**after, 'OUT': o.join(out.astype(BF16), final.astype('float32'))}
+
+
 class GdnPrefillTests(OracleContract, unittest.TestCase):
     TASK = 'gdn_prefill'
     ACTIVE = True
@@ -1047,6 +1100,15 @@ class GdnPrefillTests(OracleContract, unittest.TestCase):
         for name, options in wrong.items():
             with self.subTest(kernel=name):
                 self.assert_rejected(lambda s, options=options: gdn_prefill_numpy(self.oracle, s, **options))
+
+    def test_future_token_leaks_are_rejected(self):
+        o = self.oracle
+        leaks = {'values_6_ahead': dict(distance=6), 'value_1_ahead': dict(distance=1),
+                 'next_sequence_first_token': dict(across=True), 'decay_1_ahead': dict(gate=True)}
+        for name, leak in leaks.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(lambda s, leak=leak: leak_future_tokens(o, s, gdn_prefill_numpy(o, s), **leak),
+                                     cases=['future_token_spikes'])
 
     def test_layout_and_contract_are_enforced(self):
         o = self.oracle
@@ -1323,6 +1385,15 @@ class KdaPrefillTests(OracleContract, unittest.TestCase):
         for name, options in wrong.items():
             with self.subTest(kernel=name):
                 self.assert_rejected(lambda s, options=options: kda_prefill_numpy(self.oracle, s, **options))
+
+    def test_future_token_leaks_are_rejected(self):
+        o = self.oracle
+        leaks = {'values_6_ahead': dict(distance=6), 'value_1_ahead': dict(distance=1),
+                 'next_sequence_first_token': dict(across=True)}
+        for name, leak in leaks.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(lambda s, leak=leak: leak_future_tokens(o, s, kda_prefill_numpy(o, s), normalize=True,
+                                                                            **leak), cases=['future_token_spikes'])
 
     def test_layout_and_contract_are_enforced(self):
         o = self.oracle

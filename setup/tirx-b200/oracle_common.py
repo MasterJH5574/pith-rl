@@ -56,3 +56,27 @@ def same_bits(a, b):
 def bf16_nan(shape):
     """A bfloat16 output prefill that no correct finite result can leave in place."""
     return np.full(shape, np.nan, dtype=BF16)
+
+
+# Positions in a chunk of 64 tokens given future-token spikes: the chunk's first tokens and last
+# token, its middle, and the first tokens of a 64-token chunk counted from 0 for sequences that start
+# 40 tokens into one (24, 25).
+SPIKE_OFFSETS = (0, 1, 2, 5, 24, 25, 32, 63)
+
+
+def token_spikes(starts, lengths, heads, dims, offsets=SPIKE_OFFSETS, chunk=64, per_chunk=2):
+    """[(token, head, dim)] of tokens whose value (and, by the caller, gate) is made to dominate: in
+    every chunk of each sequence (counted from its start) and head, `per_chunk` of the `offsets`,
+    rotating with the chunk and the head; each spike of a (sequence, head) gets its own value
+    dimension, so a spike written into the state never hides the next one's leak."""
+    spikes = []
+    for n, (start, length) in enumerate(zip(starts, lengths)):
+        for h in range(heads):
+            first, count = (37 * n + 11 * h) % dims, 0
+            for m in range(-(-length // chunk)):
+                for j in range(per_chunk):
+                    p = m * chunk + offsets[(m + h + j * (len(offsets) // per_chunk)) % len(offsets)]
+                    if p < length and count < dims:
+                        spikes.append((start + p, h, (first + count) % dims))
+                        count += 1
+    return spikes
