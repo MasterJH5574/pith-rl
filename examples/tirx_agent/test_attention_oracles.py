@@ -233,12 +233,13 @@ class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
     TASK = 'paged_gqa_decode'
     REJECTED = {**{k: v for k, v in AttentionContract.REJECTED.items() if k != 'bf16_scaled_q'},
                 'last_key_dropped': ({'end_offset': -1}, ['newest_key_dominates']),
+                'first_key_dropped': ({'start_offset': 1}, ['page_edge_peaks']),
                 'whole_last_page': ({'whole_pages': True}, ['random', 'length_extremes']),
                 'pages_assumed_contiguous': ({'contiguous_pages': True}, ['random']),
                 'kv_head_modulo': ({'head_map': 'modulo'}, ['random', 'head_scales'])}
 
-    def kernel(self, *, end_offset=0, whole_pages=False, contiguous_pages=False, head_map='group', scale=None,
-               **options):
+    def kernel(self, *, start_offset=0, end_offset=0, whole_pages=False, contiguous_pages=False, head_map='group',
+               scale=None, **options):
         o = self.oracle
 
         def run(state):
@@ -255,7 +256,7 @@ class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
                 end = count * o.PAGE if whole_pages else n + end_offset
                 for h in range(o.HQ):
                     g = h // o.GROUP if head_map == 'group' else h % o.HKV
-                    out[b, h] = flash_numpy(q[b, h:h + 1], k[:, g], v[:, g], [0], [end],
+                    out[b, h] = flash_numpy(q[b, h:h + 1], k[:, g], v[:, g], [start_offset], [end],
                                             o.SCALE if scale is None else scale, **options)[0]
             return {**state, 'O': out.astype(BF16)}
         return run
