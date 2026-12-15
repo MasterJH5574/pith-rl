@@ -1352,7 +1352,8 @@ def grouped_gemm_numpy(o, state, *, groups='per_block', flush_fp8_subnormals=Fal
     Default: per 128-K block, an FP32 partial product of the decoded codes, scaled by SFA * SFB and
     summed in FP32 (the SM90 DeepGEMM promotion); k_block_partials=False scales the operands first
     and runs one FP32 matmul. groups='per_block' reads each block's first row; 'group_zero' uses
-    group 0 everywhere; 'sorted_spans' assumes groups 0..G-1 in order, each padded to 128 rows."""
+    group 0 everywhere; 'sorted_spans' assumes groups 0..G-1 in order, each padded to 128 rows;
+    'stop_at_padding' treats every block from the first all-padding block on as padding."""
     a = qf.e4m3_decode(state['A']).astype('float32')
     b = qf.e4m3_decode(state['B']).astype('float32')
     if flush_fp8_subnormals:
@@ -1362,6 +1363,8 @@ def grouped_gemm_numpy(o, state, *, groups='per_block', flush_fp8_subnormals=Fal
     first = state['M_INDICES'].reshape(o.MB, o.BLOCK)[:, 0]
     if groups == 'group_zero':
         first = np.where(first >= 0, 0, first)
+    elif groups == 'stop_at_padding' and (first < 0).any():
+        first = np.where(np.arange(o.MB) >= np.argmax(first < 0), -1, first)
     elif groups == 'sorted_spans':
         counts = [int((state['M_INDICES'] == g).sum()) for g in range(o.G)]
         first = np.full(o.MB, -1)
@@ -1442,6 +1445,7 @@ class GroupedFp8GemmTests(OracleContract, unittest.TestCase):
         wrong = {
             'group_zero_weights': ({'groups': 'group_zero'}, None),
             'sorted_spans_assumed': ({'groups': 'sorted_spans'}, ['unsorted_split_groups']),
+            'stops_at_first_padding_block': ({'groups': 'stop_at_padding'}, ['interior_padding_blocks']),
             'flushed_e4m3_subnormals': ({'flush_fp8_subnormals': True}, ['e4m3_subnormal_codes']),
             'first_k_block_scale_of_a': ({'sfa_first_k_block': True}, ['independent_scales', 'k_block_scales']),
             'first_n_block_scale_of_b': ({'sfb_first_n_block': True}, ['independent_scales']),
@@ -1553,6 +1557,7 @@ class GemmMlpTests(OracleContract, unittest.TestCase):
             'bf16_accumulator': ({'acc_dtype': BF16}, ['cancellation']),
             'fp16_accumulator': ({'acc_dtype': 'float16'}, ['cancellation']),
             'last_k_block_dropped': ({'drop_last_k': 64}, None),
+            'truncated_output': ({'truncate_output': True}, ['integer_sums']),
         }
         for name, (options, cases) in wrong.items():
             with self.subTest(kernel=name):
