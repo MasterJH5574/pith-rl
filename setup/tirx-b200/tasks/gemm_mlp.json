@@ -20,7 +20,7 @@
   },
   "oracle": {
     "module": "gemm_mlp_reference.py",
-    "cases": ["random_0", "random_1", "random_2", "scaled_rows", "permutation", "zeros", "ones", "cancellation"],
+    "cases": ["random_0", "random_1", "random_2", "scaled_rows", "permutation", "zeros", "ones", "cancellation", "integer_sums"],
     "tolerance": "abs(C - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_K sum|products| (u = 2^-24, K = 4096); bit-exact bf16(ref) where every FP32 partial sum is exact"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "gemm_mlp_reference.py", "gemm_mlp_m128_n14336_k4096_reference.py"],
@@ -59,7 +59,8 @@
           "permutation",
           "zeros",
           "ones",
-          "cancellation"
+          "cancellation",
+          "integer_sums"
         ],
         "tolerance": "abs(C - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_K sum|products| (u = 2^-24, K = 4096); bit-exact bf16(ref) where every FP32 partial sum is exact"
       },

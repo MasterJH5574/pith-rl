@@ -158,7 +158,7 @@ def _quantize(x, block_shape):
 
 
 def _layout(spans):
-    """M_INDICES from [(group, rows)] spans, each padded to 128 rows, then -1 to M."""
+    """M_INDICES from [(group, rows)] spans, each padded to 128 rows, then -1 to M (group -1: padding)."""
     m_indices = np.full(M, -1, dtype='int32')
     start = 0
     for group, rows in spans:
@@ -236,6 +236,9 @@ def cases(seed):
     x = np.abs(rng.normal(size=(M, K // 2)))
     a, sfa = _quantize(np.concatenate([x, x], axis=-1), (1, BLOCK))
     yield 'cancellation', _case(rng, [(1, 8000), (0, 8000)], a, b, sfa, sfb)
+    # All-padding blocks between groups, not only at the tail (group -1 spans).
+    yield 'interior_padding_blocks', _case(rng, [(1, 700), (-1, 256), (3, 129), (-1, 128), (0, 3000),
+                                                 (-1, 1024), (2, 1), (1, 2000)])
 
 
 

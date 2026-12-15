@@ -21,7 +21,7 @@
   },
   "oracle": {
     "module": "grouped_fp8_gemm_reference.py",
-    "cases": ["random_groups", "empty_and_tiny_groups", "unsorted_split_groups", "single_last_group", "independent_scales", "k_block_scales", "saturated_operands", "e4m3_subnormal_codes", "cancellation"],
+    "cases": ["random_groups", "empty_and_tiny_groups", "unsorted_split_groups", "single_last_group", "independent_scales", "k_block_scales", "saturated_operands", "e4m3_subnormal_codes", "cancellation", "interior_padding_blocks"],
     "tolerance": "abs(D - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_K sum|products| (u = 2^-24, K = 1024), on rows whose M_INDICES is not -1"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "grouped_fp8_gemm_reference.py"],

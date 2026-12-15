@@ -17,7 +17,7 @@ GEMM and grouped FP8 GEMM tasks). Measured FP32 accumulations stay far below gam
 (test_task_oracles.GemmMlpTests); an accumulator narrower than FP32 fails the cancellation case.
 Where every FP32 partial sum is exact in any order (all products are multiples of 2^q, q the
 lowest set bit in the row of A plus that in the row of B, and sum|products| < 2^(24+q): the
-permutation, zeros and ones cases), C must equal bf16(ref) bit for bit.
+permutation, zeros, ones and integer_sums cases), C must equal bf16(ref) bit for bit.
 """
 import numpy as np
 
@@ -124,6 +124,9 @@ def bf16_gemm_cases(seed, M, N, K):
     b = rng.normal(size=(N, K)) * 2.0**-4
     b[:, 0], b[:, K - 1] = 256, -256
     yield 'cancellation', _case(np.ones((M, K)), b)
+    # Small integers: every FP32 partial sum is exact in any order, so C must equal bf16(ref) bit for
+    # bit (the exact rule) on sums that need more than 8 significant bits.
+    yield 'integer_sums', _case(rng.integers(-4, 5, size=(M, K)), rng.integers(-4, 5, size=(N, K)))
 
 
 def numsim_case():
