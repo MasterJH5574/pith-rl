@@ -342,6 +342,23 @@ def gemm(
                         self.assertEqual(any(x['kind'] == 'data_race' for x in report['racecheck']['findings']),
                                          race)
 
+    def test_loop_variable_conditionals_are_refolded_with_unchanged_verdicts(self):
+        # A Python `if` on the loop variable (the last step skips its prefetch) becomes a traced
+        # conditional; the proof folds it back, and verdicts match the unrolled original.
+        with patch('checker_compat.ROLL_MIN_ITERATIONS', 1):
+            for race in (False, True):
+                with self.subTest(race=race):
+                    source = self.helper_gemm(2, 2, 4, race=race).replace(
+                        '            _store_bf16(C.ptr_to([r, c]), acc)',
+                        '            if t + 1 < 2:\n                _store_bf16(C.ptr_to([r, c]), acc)\n'
+                        '            else:\n                _store_bf16(C.ptr_to([r, c]), acc + txl.float32(1.0))')
+                    original, compact, count = self.rolled(source)
+                    self.assertEqual(count, 3)
+                    unrolled, refolded = self.verdicts(original), self.verdicts(compact)
+                    self.assertEqual({m: r['verdict'] for m, r in refolded.items()},
+                                     {m: r['verdict'] for m, r in unrolled.items()})
+                    self.assertEqual(refolded['racecheck']['verdict'], 'error' if race else 'clean')
+
     def test_unproven_refolding_falls_back_to_the_original(self):
         with patch('checker_compat.ROLL_MIN_ITERATIONS', 1):
             source = self.helper_gemm(2, 2, 4)

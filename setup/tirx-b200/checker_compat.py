@@ -66,6 +66,8 @@ def normalize_for_checks(func):
 # never beyond the upper bound (tests lower the threshold to check parity on small kernels).
 ROLL_MIN_ITERATIONS = 4096
 ROLL_MAX_ITERATIONS = 16384
+# ...or when the unrolled function has at least this many TIR nodes.
+ROLL_MIN_NODES = 200_000
 
 
 def checked_loop_form(path, source, original, *, entry, parameters):
@@ -110,12 +112,23 @@ def checked_loop_form(path, source, original, *, entry, parameters):
             loops += 1
             product *= it.args[0].value
             largest = max(largest, product)
-        if product > ROLL_MAX_ITERATIONS or isinstance(node, (ast.If, ast.IfExp, ast.With, ast.Break, ast.Continue, ast.While)):
+        # An `if` statement inside a literal loop (its test usually reads the loop variable) is
+        # proposed as a traced conditional; full unrolling folds it back (the proof below).
+        if isinstance(node, ast.If) and product == 1:
+            return False
+        if product > ROLL_MAX_ITERATIONS or isinstance(node, (ast.IfExp, ast.With, ast.Break, ast.Continue, ast.While)):
             return False
         return all(inspect(child, product) for child in ast.iter_child_nodes(node))
 
-    if not inspect(fn, 1) or largest < ROLL_MIN_ITERATIONS:
+    if not inspect(fn, 1) or loops == 0:
         return original, 0
+    if largest < ROLL_MIN_ITERATIONS:
+        # Fewer iterations, but each one large (helpers, inner unrolled loops): the unrolled TIR
+        # size decides. The 2026-12-14 gemm_mlp 9249a84b (256 steps x 8 MMAs, 285k TIR nodes)
+        # generated 31 MB of Rust whose build ran out of memory.
+        from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
+        if sum(1 for _ in post_order_nodes(original.body)) < ROLL_MIN_NODES:
+            return original, 0
 
     class Roll(ast.NodeTransformer):
         def visit_For(self, node):
@@ -123,6 +136,16 @@ def checked_loop_form(path, source, original, *, entry, parameters):
             frame = ast.Call(ast.Attribute(ast.Name('txl', ast.Load()), 'unroll', ast.Load()),
                              node.iter.args, [])
             return ast.copy_location(ast.With([ast.withitem(frame, node.target)], node.body), node)
+
+        def visit_If(self, node):
+            self.generic_visit(node)
+            txl = ast.Name('txl', ast.Load())
+            branch = lambda name: ast.Call(ast.Attribute(txl, name, ast.Load()), [], [])
+            body = [ast.With([ast.withitem(branch('then_'))], node.body)]
+            if node.orelse:
+                body.append(ast.With([ast.withitem(branch('else_'))], node.orelse))
+            test = ast.Call(ast.Attribute(txl, 'if_', ast.Load()), [node.test], [])
+            return ast.copy_location(ast.With([ast.withitem(test)], body), node)
 
     with tempfile.TemporaryDirectory() as directory:
         candidate = Path(directory) / 'checker_loop_proposal.py'
