@@ -22,8 +22,8 @@ import time
 
 from .compaction import (COMPACTION_REASONING, OBSERVATION_TOKENS, REATTACH_MODES, REATTACH_TOKENS, STATE_RECORDS,
                          Checkpoint, prompt_version)
-from .core import (CUT_TURN_CLOSES, OBSERVATION_ELISIONS, THINK_CLOSES, budget_instructions, budget_prompt,
-                   episode_messages, evaluate_messages, next_step_setting, run_episode, tool_result,
+from .core import (CUT_TURN_CLOSES, OBSERVATION_ELISIONS, THINK_CLOSES, ContextOverflow, budget_instructions,
+                   budget_prompt, episode_messages, evaluate_messages, next_step_setting, run_episode, tool_result,
                    turn_cap_instructions)
 from .credit import resolve as resolve_credit
 from . import episode_clock, inference_records, kernel_stub
@@ -152,6 +152,68 @@ async def snapshot_workspace(env, directory, metadata):
             raise
         metadata['tirx_snapshot_skipped'] = str(error)
         print(f'{directory.name}: workspace snapshot skipped: {error}', flush=True)
+
+
+# SGLang's own input limit sits below its context length: the scheduler accepts an input shorter than
+# max_req_input_len = context_len - 1 - 5 tokens and clamps max_new_tokens to context_len - 2 - input
+# without saying so (sglang 0.5.20: tp_worker.get_worker_info, managers/utils.validate_input_length,
+# scheduler max_new_tokens clamp). An episode window of context_tokens - 6 keeps every request's input
+# and max_new_tokens inside both. Speculative decoding (MTP) reserves more and is not supported here.
+SGLANG_RESERVED_TOKENS = 6
+# The texts of SGLang's 400 for an input over its limit (validate_input_length and
+# TokenizerManager._validate_one_request).
+CONTEXT_REJECTIONS = ('exceeds the maximum allowed length', "longer than the model's context length",
+                      "exceeds the model's maximum context length")
+
+
+class InferenceRejected(Exception):
+    """The inference server rejected a /generate request (a 4xx other than a too-long input): our
+    request, not the model's doing, so the episode is excluded, never graded."""
+
+
+def server_context(args):
+    """SGLang's context length: --sglang-context-length, else the checkpoint's max_position_embeddings
+    (top level or text_config, as SGLang derives it); None when neither is known."""
+    if getattr(args, 'sglang_context_length', None):
+        return args.sglang_context_length
+    try:
+        config = json.loads((Path(args.hf_checkpoint) / 'config.json').read_text())
+    except (AttributeError, TypeError, OSError, ValueError):
+        return None
+    for section in (config, config.get('text_config') or {}):
+        if isinstance(section.get('max_position_embeddings'), int):
+            return section['max_position_embeddings']
+    return None
+
+
+def request_window(args, context):
+    """The episode window every inference request fits: the configured context, cut to SGLang's
+    context less SGLANG_RESERVED_TOKENS where that binds (a context below the server's is unchanged);
+    with the server's context unknown, context less SGLANG_RESERVED_TOKENS."""
+    server = server_context(args) or context
+    return min(context, server - SGLANG_RESERVED_TOKENS)
+
+
+async def send_generate(post, url, request, window, headers=None):
+    """POST one /generate request whose input and max_new_tokens fit window, without retrying a
+    rejection. ContextOverflow: the request does not fit (refused unsent) or SGLang rejected its input as
+    too long; InferenceRejected: SGLang rejected it otherwise. Other failures propagate as before."""
+    import httpx
+
+    needed = len(request['input_ids']) + request['sampling_params']['max_new_tokens']
+    if request['sampling_params']['max_new_tokens'] < 1 or needed > window:
+        raise ContextOverflow(f"Request of {len(request['input_ids'])} input and "
+                              f"{request['sampling_params']['max_new_tokens']} new tokens does not fit "
+                              f"the {window}-token window")
+    try:
+        return await post(url, request, headers=headers, retry_rejections=False)
+    except httpx.HTTPStatusError as error:
+        text = error.response.text[:1000]
+        if error.response.status_code == 400 and any(phrase in text for phrase in CONTEXT_REJECTIONS):
+            raise ContextOverflow(f'SGLang rejected the input as too long: {text}') from error
+        if 400 <= error.response.status_code < 500 and error.response.status_code not in (408, 429):
+            raise InferenceRejected(f'SGLang rejected the request ({error.response.status_code}): {text}') from error
+        raise
 
 
 def mark_interrupted(sample, error):
@@ -286,6 +348,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
     context = args.rollout_max_context_len
     if not context or context != config['context_tokens']:
         raise ValueError('Trainer/rollout context must match the pinned configuration')
+    # The window the loop counts against: every request, its input and max_new_tokens, fits SGLang.
+    # The prompt still states context_tokens.
+    window = request_window(args, context)
     task = sample.metadata['task']
     # A row of a non-default shape (GEMM 1024) names it; the default shape's rows do not.
     shape = row_shape(sample.metadata)
@@ -385,8 +450,12 @@ async def generate(args, sample, sampling_params, evaluation=False):
         path = directory / 'inference' / f'generation-{generation:04d}.json'
         stored = records.stored(generation, request)
         save(path, {'request':stored})
-        output = await post(f'http://{args.sglang_router_ip}:{args.sglang_router_port}/generate',
-                            request, headers=headers)
+        try:
+            output = await send_generate(post, f'http://{args.sglang_router_ip}:{args.sglang_router_port}/generate',
+                                         request, window, headers=headers)
+        except (ContextOverflow, InferenceRejected) as error:
+            save(path, {'request':stored, 'rejected':f'{type(error).__name__}: {error}'})
+            raise
         save(path, {'request':stored, 'output':output})
         versions.update(policy_versions(output['meta_info'], allow_crossing=crossing))
         sample.metadata['tirx_policy_versions'] = sorted(versions, key=lambda v: (len(str(v)), str(v)))
@@ -597,7 +666,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     reasoning_effort = config.get('reasoning_effort')
     if reasoning_effort is not None and reasoning_effort not in ('xhigh', 'medium', 'low'):
         raise ValueError('reasoning_effort must be one of xhigh, medium, low')
-    phase_options = dict(max_context=context, max_observation_tokens=OBSERVATION_TOKENS,
+    phase_options = dict(max_context=window, max_observation_tokens=OBSERVATION_TOKENS,
         format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,
         evaluate_messages=messages, episode_messages=limits, kernel_probe=kernel_probe,
         evaluate_next_step=evaluate_next_step, evaluate_cpu_time=evaluate_cpu_time, turn_cap_note=turn_cap_note,
@@ -661,7 +730,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 results = sample.metadata.get('tirx_first_correct_results')
                 ids = continuation_ids(phase_options, tokenizer)
                 initial = continuation_observation(results or passed,
-                    turns_left, context - len(sample.tokens), lambda observation: len(ids(observation)),
+                    turns_left, window - len(sample.tokens), lambda observation: len(ids(observation)),
                     generated_left=generated_left if limits == 'v11' else None,
                     turn_tokens=config['turn_generation_tokens'] if turn_cap_note else None)
                 observation_ids = ids(initial)
@@ -671,7 +740,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                     # The first passing evaluate used the episode's last turn or tokens.
                     sample.metadata['tirx_termination'] = 'turn_limit' if turns_left <= 0 else 'generated_token_limit'
                     sample.status = sample.Status.TRUNCATED
-                elif len(sample.tokens) + len(observation_ids) >= context:
+                elif len(sample.tokens) + len(observation_ids) >= window:
                     # Context exhaustion is a policy budget outcome, not a lost grade.
                     # The acquisition finalizer already rechecked the incumbent.
                     sample.metadata['tirx_termination'] = 'optimization_context_limit'
@@ -687,6 +756,15 @@ async def generate(args, sample, sampling_params, evaluation=False):
         # grade, so it is excluded, never graded -1 (with a candidate, the cap grades it instead).
         cause = {'candidate_id': None, 'sha256': None, 'failure_kind': 'wait_cap_no_candidate',
                  'stage': 'episode', 'exit_code': None, 'error': str(error)}
+        placeholder = exclude_ungraded(sample, error, directory, evaluation, causes=[cause])
+        if placeholder is None:
+            raise
+        return [placeholder]
+    except InferenceRejected as error:
+        # SGLang rejected our request: not the model's doing, so the episode is excluded, never graded
+        # (an evaluation rollout still stops the run).
+        cause = {'candidate_id': None, 'sha256': None, 'failure_kind': 'inference_rejected',
+                 'stage': 'inference', 'exit_code': None, 'error': str(error)[:500]}
         placeholder = exclude_ungraded(sample, error, directory, evaluation, causes=[cause])
         if placeholder is None:
             raise
