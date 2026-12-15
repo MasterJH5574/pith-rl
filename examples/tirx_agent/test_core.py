@@ -3712,5 +3712,186 @@ class LongContextCompactionTests(unittest.IsolatedAsyncioTestCase):
                 compaction_limits({'compaction': True, 'tail_exchanges': bad})
 
 
+
+class LateCompactionTests(unittest.IsolatedAsyncioTestCase):
+    """summary_budget_scale, budget_skip_tokens, resume_next_action, summary_references and
+    keep_cut_notice (all off by default)."""
+    SUMMARY = ControllerFixTests.SUMMARY
+    setUp = ControllerFixTests.setUp
+    episode = ControllerFixTests.episode
+    past_trigger = staticmethod(LongContextCompactionTests.past_trigger)
+    long_context = staticmethod(LongContextCompactionTests.long_context)
+    NOTE = '1. Workspace\n- kernel.py drafted\n4. Next action\n- evaluate kernel.py'
+
+    @staticmethod
+    def read_facts(**options):
+        return Checkpoint(prompt='v3', summary_order='state_first', read_facts=True, **options)
+
+    # summary_budget_scale
+
+    def test_summary_cap_scales_with_the_generated_tokens_left(self):
+        checkpoint = self.read_facts(summary_tokens=4096, budget_scale=True)
+        self.assertEqual(checkpoint.summary_cap(100000), 4096)
+        self.assertEqual(checkpoint.summary_cap(16000), 2000)
+        self.assertEqual(checkpoint.summary_cap(4000), 512)
+        self.assertEqual(self.read_facts(summary_tokens=400, budget_scale=True).summary_cap(1000), 400)
+        self.assertEqual(self.read_facts(summary_tokens=4096).summary_cap(4000), 4096)  # off by default
+        # The request names the cap only when it is below the length it asks for.
+        self.assertIn('at most about 1,000 tokens', checkpoint.request())
+        self.assertEqual(checkpoint.request(2000), checkpoint.request())
+        scaled = checkpoint.request(640)
+        self.assertIn('at most about 640 tokens', scaled)
+        self.assertNotIn('1,000', scaled)
+        self.assertEqual(scaled.replace('640', '1,000'), checkpoint.request())
+
+    async def test_a_late_summary_is_capped_and_asks_for_its_cap(self):
+        def action(n, remaining):
+            return tool_call('run_command', command='step %d ' % n + 'x' * 400), 'stop'
+
+        def summary(n):
+            return self.NOTE, 'stop'
+        caps = []
+        for scale in (False, True):
+            with self.subTest(scale=scale):
+                self.summaries.clear()
+                self.generated = []
+                checkpoint = self.read_facts(trigger_fraction=.5, turn_tokens=600, tail_bound=True, retry=True,
+                                             summary_tokens=1500, max_compactions=1, budget_scale=scale)
+                result = await self.episode(action, summary, checkpoint, max_context=12000,
+                                            max_generated_tokens=8000, max_turns=20, max_turn_tokens=600)
+                compaction = result.metadata['tirx_compactions'][0]
+                self.assertTrue(compaction['landed'])
+                (request, cap), = self.summaries
+                caps.append(cap)
+                if scale:
+                    self.assertEqual(compaction['summary_cap'], cap)
+                    self.assertTrue(512 <= cap < 1000)
+                    self.assertIn(f'at most about {cap} tokens', request)
+                    self.assertNotIn('at most about 1,000 tokens', request)
+                else:
+                    self.assertNotIn('summary_cap', compaction)
+                    self.assertIn('at most about 1,000 tokens', request)
+        self.assertEqual(caps[0], 1500)
+
+    # budget_skip_tokens
+
+    def test_late_skip_needs_the_projection_and_the_next_exchange_to_fit(self):
+        checkpoint = self.long_context(fit_summary=True, budget_skip_tokens=16000)
+        self.assertTrue(checkpoint.late_skip(116000, 12000, 131072, 128000))
+        self.assertFalse(checkpoint.late_skip(116000, 16000, 131072, 128000))   # not late
+        self.assertFalse(checkpoint.late_skip(116000, 12000, 131072, 131073))   # the projection does not fit
+        self.assertFalse(checkpoint.late_skip(116000, 12000, 131072, None))
+        self.assertFalse(checkpoint.late_skip(121000, 12000, 131072, 128000))   # no room for the next exchange
+        self.assertTrue(checkpoint.late_skip(121000, 2000, 131072, 128000))     # a turn of at most 2000 fits
+        self.assertFalse(self.long_context(fit_summary=True).late_skip(116000, 12000, 131072, 128000))
+        for bad in (0, True, 1.5):
+            with self.assertRaisesRegex(ValueError, 'budget_skip_tokens'):
+                Checkpoint(budget_skip_tokens=bad)
+
+    def test_late_skip_past_the_trigger(self):
+        async def infer(ids, budget):
+            raise RuntimeError('summary')
+        # The trigger is 115712.
+        for skip, window, budget, observed, reason in ((False, 116000, 12000, 0, 'late'),
+                                                       (False, 116000, 12000, 40000, None),  # 128000 + 12000
+                                                       (False, 116000, 20000, 0, None),      # not late
+                                                       (False, 122000, 8000, 0, None),       # 122000 + 6144 + 4096
+                                                       (True, 116000, 5000, 0, 'budget'),
+                                                       (True, 118000, 12000, 0, 'late')):   # 130000: no margin
+            with self.subTest(skip=skip, window=window, budget=budget, observed=observed):
+                checkpoint = self.long_context(fit_summary=True, skip=skip, budget_skip_tokens=16000)
+                sample = self.past_trigger(window, 40000, observed)
+                if reason is None:
+                    with self.assertRaises(Exception):
+                        asyncio.run(checkpoint.after_exchange(sample, 0, infer, Tokenizer(), [], {}, 131072, budget))
+                    self.assertNotIn('tirx_compaction_skips', sample.metadata)
+                else:
+                    asyncio.run(checkpoint.after_exchange(sample, 0, infer, Tokenizer(), [], {}, 131072, budget))
+                    self.assertEqual([s['reason'] for s in sample.metadata['tirx_compaction_skips']], [reason])
+        # A forced compaction is never skipped.
+        checkpoint = self.long_context(fit_summary=True, budget_skip_tokens=16000)
+        sample = self.past_trigger(116000, 40000, 0)
+        with self.assertRaises(Exception):
+            asyncio.run(checkpoint.after_exchange(sample, 0, infer, Tokenizer(), [], {}, 131072, 12000, force=True))
+        self.assertNotIn('tirx_compaction_skips', sample.metadata)
+
+    # resume_next_action
+
+    def test_resume_next_action(self):
+        from .compaction import RESUME_NEXT_ACTION, STATE_RESUME_NEXT_ACTION
+        sentence = ('Continue from the next action in your note unless the controller record or the files '
+                    'contradict it.')
+        self.assertEqual(RESUME_NEXT_ACTION, sentence)
+        messages = [{'role': 'user', 'content': 'task'}]
+        checkpoint = Checkpoint(prompt='v3', state=True, resume_next_action=True)
+        message = checkpoint.resume_message('note', messages, 'record')
+        self.assertTrue(message.startswith(STATE_RESUME_NEXT_ACTION + 'note\n\nrecord\n'))
+        self.assertEqual(message.count(sentence), 1)
+        self.assertEqual(STATE_RESUME_NEXT_ACTION.replace(' ' + sentence, ''), STATE_RESUME)
+        self.assertNotIn(sentence, Checkpoint(prompt='v3', state=True).resume_message('note', messages, 'record'))
+        for options in ({}, {'state': True, 'resume_wording': 'window'}):
+            with self.subTest(**options), self.assertRaisesRegex(ValueError, 'resume_next_action'):
+                Checkpoint(prompt='v3', resume_next_action=True, **options)
+
+    # summary_references
+
+    def test_summary_references_ranges(self):
+        from .compaction import READ_FACTS, READ_FACTS_RANGES
+        old = '8. References: at most 5 paths worth rereading, each with what it holds.'
+        new = ('8. References: at most 5 paths that hold detail this checkpoint leaves out, each with what it '
+               'holds and the line range; the sandbox is unchanged, so reread one only when the next action '
+               'needs that detail.')
+        self.assertEqual(READ_FACTS_RANGES.read_text(), READ_FACTS.read_text().replace(old, new))
+        self.assertIn(old, self.read_facts().request())
+        ranges = self.read_facts(references='ranges').request()
+        self.assertIn(new, ranges)
+        self.assertNotIn(old, ranges)
+        with self.assertRaisesRegex(ValueError, 'summary_references'):
+            Checkpoint(prompt='v3', summary_order='state_first', references='ranges')
+        with self.assertRaisesRegex(ValueError, 'summary_references'):
+            self.read_facts(references='v2')
+
+    # keep_cut_notice
+
+    async def test_keep_cut_notice_after_a_cut_turn(self):
+        from .compaction import KEPT_CUT_NOTICE
+        notice = ('Your last turn before this compaction reached the 600-token turn limit before a complete tool '
+                  'call; nothing from it ran or was saved.')
+        self.assertEqual(KEPT_CUT_NOTICE.format(cap=600), notice)
+
+        turns, at = [], []
+
+        def summary(n):
+            at.append(len(turns))
+            return self.NOTE, 'stop'
+        for keep, cut in ((False, True), (True, True), (True, False)):
+            with self.subTest(keep=keep, cut=cut):
+                self.generated = []
+                turns.clear()
+                at.clear()
+
+                def action(n, remaining):
+                    turns.append(n)
+                    if n < 3:
+                        return tool_call('run_command', command='step %d ' % n + 'x' * 450), 'stop'
+                    if n == 3:
+                        return (('w' * remaining, 'length') if cut else
+                                (tool_call('run_command', command='step 3 ' + 'x' * 450), 'stop'))
+                    return tool_call('submit'), 'stop'
+                checkpoint = Checkpoint(.5, turn_tokens=600, tail_bound=True, retry=True, max_compactions=1,
+                                        keep_cut_notice=keep)
+                result = await self.episode(action, summary, checkpoint, max_turn_tokens=600, max_turns=8)
+                events = result.metadata['tirx_events']
+                compaction, = result.metadata['tirx_compactions']
+                self.assertTrue(compaction['landed'])
+                self.assertEqual(bool(events[3].get('turn_cut')), cut)
+                self.assertEqual(at, [4])  # The compaction follows turn 4 (the cut one when cut).
+                live = self.tokenizer.decode(result.tokens)
+                self.assertEqual(notice in live, keep and cut)
+                if keep:
+                    self.assertEqual(compaction['cut_notice'], cut)
+                else:
+                    self.assertNotIn('cut_notice', compaction)
+
 if __name__ == "__main__":
     unittest.main()

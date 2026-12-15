@@ -21,7 +21,7 @@ import sys
 import time
 
 from .compaction import (COMPACTION_REASONING, OBSERVATION_TOKENS, REATTACH_MODES, REATTACH_TOKENS, STATE_RECORDS,
-                         Checkpoint, prompt_version)
+                         SUMMARY_REFERENCES, Checkpoint, prompt_version)
 from .core import (CUT_TURN_CLOSES, OBSERVATION_ELISIONS, THINK_CLOSES, ContextOverflow, budget_instructions,
                    budget_prompt, episode_messages, evaluate_messages, next_step_setting, run_episode, tool_result,
                    turn_cap_instructions)
@@ -537,10 +537,15 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # "compaction_fit_summary" (with the per-turn cap) moves the trigger early enough that a whole turn,
     # a whole observation and the summary call all fit; "compaction_skip" does not compact an exchange
     # past the trigger when the episode is expected to end in this window (compaction.skip_reason).
+    # Late compactions (compaction.SCALED_SUMMARY_FLOOR): "summary_budget_scale" caps the summary at an
+    # eighth of the generated tokens left (at least 512); "resume_next_action" (state_block) tells the
+    # resumed turn to continue from the note's next action; "keep_cut_notice" says in the resume
+    # message that the last turn was cut at the per-turn cap with nothing run.
     switches = {key: config.get(key, False) for key in
                 ('compaction_tail_bound', 'summary_retry', 'state_block', 'cut_turn_note', 'warning_forecast',
                  'summary_thinking', 'fact_ledger', 'environment_facts', 'summary_read_facts',
-                 'compaction_fit_summary', 'compaction_skip')}
+                 'compaction_fit_summary', 'compaction_skip', 'summary_budget_scale', 'resume_next_action',
+                 'keep_cut_notice')}
     for key, value in switches.items():
         if not isinstance(value, bool):
             raise ValueError(f'{key} must be true or false')
@@ -585,6 +590,21 @@ async def generate(args, sample, sampling_params, evaluation=False):
         raise ValueError(f'state_record must be one of {list(STATE_RECORDS)}')
     if state_record != 'v1' and not switches['state_block']:
         raise ValueError('state_record v2 requires state_block')
+    # "budget_skip_tokens" (an integer; off when absent) skips a compaction with fewer generated tokens
+    # left than it when the episode is expected to end in this window (compaction.late_skip).
+    budget_skip_tokens = config.get('budget_skip_tokens')
+    if budget_skip_tokens is not None:
+        if isinstance(budget_skip_tokens, bool) or not isinstance(budget_skip_tokens, int) or budget_skip_tokens < 1:
+            raise ValueError('budget_skip_tokens must be a positive integer')
+        if not config['compaction']:
+            raise ValueError('budget_skip_tokens requires compaction')
+    # "summary_references": "ranges" (summary_read_facts; "v1" by default) asks section 8 of the note
+    # for the line ranges of what it leaves out, to reread only when needed (compaction.READ_FACTS_RANGES).
+    summary_references = config.get('summary_references', 'v1')
+    if summary_references not in SUMMARY_REFERENCES:
+        raise ValueError(f'summary_references must be one of {list(SUMMARY_REFERENCES)}')
+    if summary_references != 'v1' and not switches['summary_read_facts']:
+        raise ValueError('summary_references ranges requires summary_read_facts')
     summary_prompt = prompt_version(config)
     # "trigger_fraction", "summary_tokens", "tail_tokens", "last_exchange_tokens": compaction_limits.
     limit_options = compaction_limits(config)
@@ -605,7 +625,10 @@ async def generate(args, sample, sampling_params, evaluation=False):
                              reasoning=compaction_reasoning, environment_facts=switches['environment_facts'],
                              read_facts=switches['summary_read_facts'],
                              fit_summary=switches['compaction_fit_summary'], skip=switches['compaction_skip'],
-                             state_record=state_record, observation_tokens=OBSERVATION_TOKENS)
+                             state_record=state_record, observation_tokens=OBSERVATION_TOKENS,
+                             budget_scale=switches['summary_budget_scale'], budget_skip_tokens=budget_skip_tokens,
+                             resume_next_action=switches['resume_next_action'],
+                             keep_cut_notice=switches['keep_cut_notice'], references=summary_references)
                   if config['compaction'] else None)
     # "evaluate_messages": "v10" names the operation a CPU checker could not analyze and its line in
     # evaluate results (core.tool_result); absent or "v9" keeps the v9 wording.

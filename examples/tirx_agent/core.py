@@ -1754,7 +1754,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     [{'role':'system','content':instructions},{'role':'user','content':prompt}],
                     template_args, max_context, max_generated_tokens-(generated_count()-generated_before), delivered,
                     generated=len(ids) if 'action' in event else 0, tail_observation=full_observation,
-                    state=workspace_kernel, turns_remaining=max_turns - turn - 1, read_file=read_file)
+                    state=workspace_kernel, turns_remaining=max_turns - turn - 1, read_file=read_file,
+                    cut=max_turn_tokens if event.get('turn_cut') else None)
             except ContextOverflow as error:
                 return await overflow(error)
     return await finalize("turn_limit", sample.Status.TRUNCATED)

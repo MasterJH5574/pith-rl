@@ -23,6 +23,11 @@ SUMMARY_ORDERS = ('v3', 'state_first')
 # facts before anything had compiled. This request splits section 5 into facts verified by running
 # and facts read in docs or source, each with its path, and allows about 1,000 tokens instead of 800.
 READ_FACTS = PROMPTS/'compaction-v3-state-first-read-facts.txt'
+# "summary_references": "ranges" (summary_read_facts only; "v1" by default): the same request, with
+# section 8 asking for at most 5 paths that hold detail the checkpoint leaves out, each with its line
+# range, to be reread only when the next action needs that detail (post-compaction rereads in v12o/p).
+READ_FACTS_RANGES = PROMPTS/'compaction-v3-state-first-read-facts-ranges.txt'
+SUMMARY_REFERENCES = ('v1', 'ranges')
 # "summary_template": "facts" (v3 only) replaces the request with a fact-only template of about 500
 # tokens (kernel.py state, the last result verbatim, errors fixed, dead ends, facts tagged [ran] or
 # [read <path>], one next action) and caps the summary at FACTS_SUMMARY_TOKENS. It sets its own
@@ -149,6 +154,12 @@ STATE_RESUME = ('This is the same episode, continuing after a compaction. The co
                 'reset: the sandbox, its files and the evaluation records are the ones from those turns.\n\n'
                 'Your note on the earlier turns of this episode (written by you; it may be incomplete or wrong, '
                 'and the controller record and the files take precedence):\n')
+# "resume_next_action" (generate.py; with state_block): the first paragraph ends with RESUME_NEXT_ACTION.
+RESUME_NEXT_ACTION = ('Continue from the next action in your note unless the controller record or the files '
+                      'contradict it.')
+STATE_RESUME_NEXT_ACTION = STATE_RESUME.replace('from those turns.\n\n',
+                                                'from those turns. ' + RESUME_NEXT_ACTION + '\n\n', 1)
+assert STATE_RESUME_NEXT_ACTION != STATE_RESUME
 # "truncation_note": "v12": the cut marker without an instruction to reread; with state_block it
 # points to the controller record that follows the note.
 NOTE_TRUNCATED = '[Note cut at the summary length limit.]'
@@ -201,6 +212,25 @@ REQUEST_RESERVE = 1024  # the summary request's user turn (the longest prompt is
 OBSERVATION_TOKENS = 4096  # generate.py's max_observation_tokens
 SKIP_MARGIN = 4096
 TAIL_EXCHANGES = 4
+# Late compactions (generate.py; each off by default, from the 2026-12-15 audit of v12o/v12p, where a
+# compaction with under 20K generated tokens left cost 40-60% of them):
+# - "summary_budget_scale": the summary cap is min(summary_tokens, max(SCALED_SUMMARY_FLOOR,
+#   generated_left // SCALED_SUMMARY_SHARE)) (summary_cap), and a request that names a length
+#   ("at most about N tokens") names that cap when it is lower.
+# - "budget_skip_tokens": an exchange past the trigger with fewer generated tokens left than this
+#   does not compact (skip reason 'late') when the projected window at the episode's end fits the
+#   context and the next whole turn and observation fit after this window, so the decision is made
+#   again after the next exchange and the skip cannot end the episode at the context limit.
+# - "resume_next_action" (with state_block): STATE_RESUME also says to continue from the note's
+#   next action (RESUME_NEXT_ACTION).
+# - "keep_cut_notice": when the last turn before a compaction was cut at the per-turn cap with no
+#   complete tool call, its kept tail is an empty exchange and the controller's cut notice is
+#   gone; the resume message says so instead (KEPT_CUT_NOTICE).
+SCALED_SUMMARY_FLOOR = 512
+SCALED_SUMMARY_SHARE = 8
+REQUEST_LENGTH = re.compile(r'at most about ([\d,]+) tokens')
+KEPT_CUT_NOTICE = ('Your last turn before this compaction reached the {cap}-token turn limit before a complete '
+                   'tool call; nothing from it ran or was saved.')
 KERNEL = '/workspace/kernel.py'
 # Runs as /usr/bin/python3 -I -c REATTACH_SCRIPT PAYLOAD in the sandbox: prints a JSON header (the
 # file's line count and the numbers of the lines that follow), then those lines, at most max_bytes.
@@ -1144,8 +1174,17 @@ class Checkpoint:
                  last_exchange_tokens=LAST_EXCHANGE_TOKENS, generated_total=None, reattach=None,
                  reattach_tokens=REATTACH_TOKENS, reasoning='marker', environment_facts=False,
                  read_facts=False, fit_summary=False, skip=False, tail_exchanges=TAIL_EXCHANGES,
-                 state_record='v1', observation_tokens=OBSERVATION_TOKENS):
+                 state_record='v1', observation_tokens=OBSERVATION_TOKENS, budget_scale=False,
+                 budget_skip_tokens=None, resume_next_action=False, keep_cut_notice=False, references='v1'):
         if not 0 < trigger_fraction < 1: raise ValueError('Invalid compaction trigger')
+        if references not in SUMMARY_REFERENCES or (references != 'v1' and not read_facts):
+            raise ValueError(f'summary_references must be one of {list(SUMMARY_REFERENCES)}; ranges needs '
+                             'summary_read_facts')
+        if budget_skip_tokens is not None and (isinstance(budget_skip_tokens, bool)
+                                               or not isinstance(budget_skip_tokens, int) or budget_skip_tokens < 1):
+            raise ValueError('budget_skip_tokens must be a positive integer')
+        if resume_next_action and (not state or resume_wording != 'episode'):
+            raise ValueError('resume_next_action needs state_block and the episode resume wording')
         if read_facts and summary_order != 'state_first':
             raise ValueError('summary_read_facts needs summary_order state_first')
         if environment_facts and prompt == 'v2':
@@ -1218,6 +1257,12 @@ class Checkpoint:
         self.tail_exchanges = tail_exchanges
         self.state_record = state_record
         self.observation_tokens = observation_tokens
+        self.budget_scale = budget_scale
+        self.budget_skip_tokens = budget_skip_tokens
+        self.resume_next_action = resume_next_action
+        self.keep_cut_notice = keep_cut_notice
+        self.references = references
+        self.last_cut = None  # the per-turn cap when the latest exchange's turn was cut there (keep_cut_notice)
         self.summary_generated = 0  # sampled summary tokens so far (in prior_generated, not in any window)
         self.window_start = 0  # index of the first event of the current context window (reattach)
         self.attempts = 0
@@ -1262,6 +1307,22 @@ class Checkpoint:
             return 'fits', projected
         return None, projected
 
+    def late_skip(self, window, generated_left, context_limit, projected):
+        """Whether budget_skip_tokens skips this exchange ('late'): fewer generated tokens left than
+        the threshold, the projected window at the episode's end within the context, and room after
+        this window for the next whole turn (at most the generated tokens left) and observation."""
+        if self.budget_skip_tokens is None or generated_left >= self.budget_skip_tokens or projected is None:
+            return False
+        turn = min(self.turn_tokens or generated_left, generated_left)
+        return projected <= context_limit and window + turn + self.observation_tokens <= context_limit
+
+    def summary_cap(self, generated_left):
+        """The summary generation cap: summary_tokens, or under summary_budget_scale at most an
+        eighth of the generated tokens left (and at least SCALED_SUMMARY_FLOOR)."""
+        if not self.budget_scale:
+            return self.summary_tokens
+        return min(self.summary_tokens, max(SCALED_SUMMARY_FLOOR, generated_left // SCALED_SUMMARY_SHARE))
+
     @property
     def attempted(self):
         return self.attempts > 0
@@ -1290,13 +1351,18 @@ class Checkpoint:
             return WINDOW_NOTICE.format(record=WINDOW_NOTICE_RECORD if self.state else '')
         return STATE_NOTICE if self.state else NOTICE
 
-    def request(self):
-        """The summary request's user message."""
+    def request(self, cap=None):
+        """The summary request's user message. A length it names above `cap` (summary_budget_scale)
+        becomes that cap."""
         if self.summary_template == 'facts':
             text = FACTS.read_text()
         else:
-            text = (READ_FACTS if self.read_facts else STATE_FIRST if self.summary_order == 'state_first'
+            read_facts = READ_FACTS_RANGES if self.references == 'ranges' else READ_FACTS
+            text = (read_facts if self.read_facts else STATE_FIRST if self.summary_order == 'state_first'
                     else VERSIONS[self.prompt]).read_text()
+        if cap is not None:
+            text = REQUEST_LENGTH.sub(lambda m: m.group(0) if int(m.group(1).replace(',', '')) <= cap
+                                      else f'at most about {cap:,} tokens', text)
         if self.prompt != 'v2' and self.edit_tool:
             text = text.rstrip('\n') + '\n\n' + EDIT_TOOL_NOTE + '\n'
         if self.environment_facts:
@@ -1312,6 +1378,8 @@ class Checkpoint:
         is the restored-files block (reattach_block), last. dropped (compaction_reasoning 'empty':
         the kept last exchange lost its reasoning) adds REASONING_DROPPED_NOTE before that block."""
         text = self._resume_text(note, messages, state)
+        if self.keep_cut_notice and self.last_cut:
+            text += '\n\n' + KEPT_CUT_NOTICE.format(cap=self.last_cut)
         if dropped:
             text += '\n\n' + REASONING_DROPPED_NOTE
         return text + '\n\n' + restored if restored else text
@@ -1327,7 +1395,8 @@ class Checkpoint:
                           'the /workspace files are')
             text = header + note + '\n\n' + self._record_lines(state)
         elif self.state:
-            text = STATE_RESUME + note + '\n\n' + self._record_lines(state)
+            header = STATE_RESUME_NEXT_ACTION if self.resume_next_action else STATE_RESUME
+            text = header + note + '\n\n' + self._record_lines(state)
         else:
             text = ('Continuation note from this episode:\n' + note +
                     ('\n\n' + state if state else '') +
@@ -1427,15 +1496,17 @@ class Checkpoint:
 
     async def after_exchange(self, sample, start, infer, tokenizer, messages, template, context_limit, budget,
                              delivered=None, force=False, *, generated=None, tail_observation=None, state=None,
-                             turns_remaining=None, read_file=None):
+                             turns_remaining=None, read_file=None, cut=None):
         """A compaction point after a complete exchange (sample.tokens[start:]: `generated` sampled
         tokens, then the observation). With tail_bound, tail_observation is the observation's full
         token IDs when the window held a shortened copy; state() returns the workspace kernel.py
         source (or None) for compaction_state; turns_remaining is the turn budget left; read_file(path,
-        ranges, drop) returns reattach_lines of a sandbox file for reattach."""
+        ranges, drop) returns reattach_lines of a sandbox file for reattach; cut is the per-turn cap
+        when this exchange's turn was cut there with no tool call (keep_cut_notice)."""
         # All IDs are from the model-visible (already capped) exchange. Never
         # reconstruct a tool result from the more verbose internal event log.
         self.exchanges += 1
+        self.last_cut = cut
         from .core import verified_incumbent
         body=(delivered or {}).get('tool_result',delivered or {})
         verified=verified_incumbent(body)
@@ -1453,12 +1524,16 @@ class Checkpoint:
         # every resumed window below the trigger, so the window alone decides.
         if not force and ((not self.tail_bound and self.exchanges<=2) or len(sample.tokens)<self.trigger(context_limit)):
             return
-        if not force and self.skip:
+        if not force and (self.skip or self.budget_skip_tokens is not None):
             sampled_now = sum(sample.loss_mask)
             reason, projected = self.skip_reason(
                 len(sample.tokens), budget, context_limit,
                 self.prior_generated - self.summary_generated + sampled_now,
                 self.prior_observations + sample.response_length - sampled_now)
+            if not self.skip:
+                reason = None
+            if reason is None and self.late_skip(len(sample.tokens), budget, context_limit, projected):
+                reason = 'late'
             if reason is not None:
                 sample.metadata.setdefault('tirx_compaction_skips', []).append({
                     'turn': len(sample.metadata.get('tirx_events', [])), 'window': len(sample.tokens),
@@ -1476,7 +1551,8 @@ class Checkpoint:
             user_start=text.rfind('<|im_start|>user\n')
             if user_start<0: raise ValueError('Expected native Qwen user header')
             return tokenizer.encode(text[user_start:],add_special_tokens=False)
-        ask=ask_ids(self.request())
+        summary_cap = self.summary_cap(budget)
+        ask=ask_ids(self.request(summary_cap if summary_cap < self.summary_tokens else None))
         header=orig[len(base):]
         if (not header or orig[:len(base)]!=base or
                 sample.tokens[-len(header):]!=header):
@@ -1498,10 +1574,10 @@ class Checkpoint:
             """(thinking cap, note cap) for a request with this prefix."""
             room = min(budget - 1 - spent, context_limit - len(prefix))
             if not self.thinking:
-                return 0, min(self.summary_tokens, room)
+                return 0, min(summary_cap, room)
             room -= THINK_RESERVE
             think = min(self.think_tokens, max(0, room - MIN_SUMMARY_TOKENS))
-            return think, min(self.summary_tokens, room - think)
+            return think, min(summary_cap, room - think)
         prefix=summary_prefix(SUMMARY_SYSTEM)
         think_cap, cap = caps(prefix)
         if cap<(MIN_SUMMARY_TOKENS if self.retry else 1):
@@ -1707,8 +1783,11 @@ class Checkpoint:
                          'rollout_log_probs':list(sample.rollout_log_probs),
                          'weight_versions':list(getattr(sample,'weight_versions',[]))})
         segments.extend(records)
-        if self.tail_bound or self.retry or self.state or shorten or self.thinking or self.ledger or self.reattach:
+        if (self.tail_bound or self.retry or self.state or shorten or self.thinking or self.ledger or self.reattach
+                or self.budget_scale or self.keep_cut_notice):
             sample.metadata.setdefault('tirx_compactions', []).append({
+                **({'summary_cap': summary_cap} if self.budget_scale else {}),
+                **({'cut_notice': bool(self.last_cut)} if self.keep_cut_notice else {}),
                 **({'tags': tags, 'ledger': [list(e) for e in self.ledger_lines]} if self.ledger else {}),
                 **({'reattach': {'tokens': restored.get('tokens', 0),
                                  'files': re.findall(r'^--- (\S+) \(', restored.get('text', ''), re.M),
