@@ -260,23 +260,30 @@ class CtaClassTests(unittest.TestCase):
 
     def test_scaled_search_usage_must_fit_the_limits(self):
         from checker_compat import _within_limits
-        report = {'native': {'coverage': {'resource_usage': {'total_events': 10, 'wall_time_ms': 100},
-                                          'resource_limits': {'max_total_events': 1000, 'max_wall_time_ms': 30000}}}}
-        # Scaled by the largest class, and the search counters (here the wall time) by
-        # checker_compat.SEARCH_MARGIN (4) more; the event counters add up exactly.
-        self.assertTrue(_within_limits(report, 75))
-        self.assertFalse(_within_limits(report, 76))
-        report['native']['coverage']['resource_usage']['wall_time_ms'] = 1
-        self.assertTrue(_within_limits(report, 100))
-        self.assertFalse(_within_limits(report, 101))
+        limits = {'max_total_events': 1000, 'max_wall_time_ms': 30000, 'max_backtrack_nodes': 100_000,
+                  'max_schedules': 10_000, 'max_diagnostic_bytes': 16 * 2 ** 20}
+
+        def report(verdict=None, **usage):
+            return {'verdict': verdict, 'native': {'coverage': {'resource_usage': usage, 'resource_limits': limits}}}
+        # The event counts add up over the CTAs of a class exactly.
+        self.assertTrue(_within_limits(report(total_events=10), 100))
+        self.assertFalse(_within_limits(report(total_events=10), 101))
+        # The run's own wall time never decides: the same counts decide alike however long it took.
+        self.assertTrue(_within_limits(report(total_events=10, wall_time_ms=10 ** 6), 100))
+        # The full launch's search time is estimated from its counts: 4 ms per visited state, which
+        # must stay within half the 30 s limit (3,750 visited states).
+        self.assertTrue(_within_limits(report(backtrack_nodes=1, schedules=1), 3750))
+        self.assertFalse(_within_limits(report(backtrack_nodes=1, schedules=1), 3751))
+        # One concrete execution counts one schedule however many CTAs it runs.
+        limits['max_schedules'] = 1
+        self.assertTrue(_within_limits(report(schedules=1), 3000))
         # A clean result's effect journal is summarized, never over its limit; with findings it counts.
-        report['native']['coverage']['resource_usage']['wall_time_ms'] = 100
-        report['native']['coverage']['resource_usage']['diagnostic_bytes'] = 10 ** 6
-        report['native']['coverage']['resource_limits']['max_diagnostic_bytes'] = 16 * 2 ** 20
-        self.assertFalse(_within_limits(report, 25))
-        self.assertTrue(_within_limits({**report, 'verdict': 'clean'}, 25))
-        report['native']['coverage']['resource_usage']['new_counter'] = 1
-        self.assertFalse(_within_limits(report, 1))
+        self.assertTrue(_within_limits(report('clean', diagnostic_bytes=10 ** 6), 25))
+        self.assertFalse(_within_limits(report('error', diagnostic_bytes=10 ** 6), 25))
+        # A count this does not know, or a missing wall-time limit, refuses.
+        self.assertFalse(_within_limits(report(new_counter=1), 1))
+        del limits['max_wall_time_ms']
+        self.assertFalse(_within_limits(report(total_events=1), 1))
         self.assertTrue(_within_limits({'native': {}}, 1000))
 
 

@@ -150,33 +150,66 @@ _SYNC_LIMITS = {'schedules': 'max_schedules', 'backtrack_nodes': 'max_backtrack_
 
 
 def _within_limits(report, scale):
-    """The reduced launch's synccheck search usage, scaled to the full launch, is inside every limit.
+    """The reduced launch's synccheck search usage, bounded for the full launch, is inside every limit.
 
-    A class of n CTAs adds n times its representative's work to the full launch, so each counter is
-    scaled by the largest class. The execution counters (_ADDITIVE) are sums over the launch's warps,
-    and every CTA executes its representative's instructions, so that bound is exact; the search
-    counters get SEARCH_MARGIN more in case they grow faster than the work; an unknown counter
-    refuses. A clean result's diagnostic bytes are the effect journal, which the engine summarizes
-    instead of exceeding its limit (sync_check_python SyncCheckEffectPayloadPlan); a result with
-    findings is bounded like the other counters."""
+    Deterministic: it reads only counts, never the run's elapsed time, so the same kernel always
+    gets the same decision. Each count is bounded by what synccheck charges to it (engine
+    sync_check_python native_sync_check_search_resource_usage), with `scale` the largest class:
+    - schedules: always 1, one concrete execution per check whatever the launch (_CONSTANT).
+    - events and loop_steps: sums over the warps of the one execution; backtrack_nodes: the visited
+      states of the fixed synchronization search, summed over its independent components
+      (sync_fixed_verifier merge_verification_result). Under the analysis's allowlist no component
+      spans two CTAs (no cluster, mbarrier, tcgen05 or setmaxnreg operation), and every CTA runs its
+      representative's program, so the full launch's sum is at most `scale` times the reduced
+      one's (_ADDITIVE; measured exact on 24 v12o/v12p kernels, 2026-12-15 cta-audit cov1).
+    - wall_time_ms: the search's elapsed time, which no run bounds for another. In its place the
+      full launch's search time is estimated from its bounded counts (_SEARCH_MS_PER_COUNT, an upper
+      fit of cov1's full launches) and must stay within 1 / WALL_SAFETY of the limit.
+    - diagnostic_bytes: a clean result's are the effect journal, which the engine summarizes instead
+      of exceeding its limit (sync_check_python SyncCheckEffectPayloadPlan); a result with findings
+      is bounded by `scale` and SEARCH_MARGIN more, its growth not being measured.
+    A count this does not know refuses."""
     coverage = (report.get('native') or {}).get('coverage')
     if coverage is None:
         return True
     usage, limits = coverage.get('resource_usage') or {}, coverage.get('resource_limits') or {}
+    estimate_ms = 0.0
     for name, used in usage.items():
         if name == 'diagnostic_bytes' and report.get('verdict') == 'clean':
             continue
         limit = limits.get(_SYNC_LIMITS.get(name, ''))
         if not isinstance(used, (int, float)) or not isinstance(limit, (int, float)):
             return False
-        if used * scale * (1 if name in _ADDITIVE else SEARCH_MARGIN) > limit:
+        if name in _CONSTANT:
+            bound = used
+        elif name in _ADDITIVE:
+            bound = used * scale
+            estimate_ms += bound * _SEARCH_MS_PER_COUNT.get(name, 0.0)
+        elif name == 'diagnostic_bytes':
+            bound = used * scale * SEARCH_MARGIN
+        elif name == 'wall_time_ms':
+            continue  # estimated from the counts below
+        else:
             return False
-    return True
+        if bound > limit:
+            return False
+    wall = limits.get('max_wall_time_ms')
+    if not isinstance(wall, (int, float)):
+        return False
+    return estimate_ms * WALL_SAFETY <= wall
 
 
-# Synccheck counters that add up over the warps of one run (the 2026-12-13 j-lc256b gqa_prefill_d256
-# kernel 0bb704: 40,320 events on 32 representatives, 322,560 = 8 x 40,320 on 256 CTAs).
-_ADDITIVE = ('events_in_current_run', 'total_events', 'loop_steps')
+# Synccheck counters by how the full launch's usage follows from the reduced launch's (_within_limits).
+# Additive: the 2026-12-13 j-lc256b gqa_prefill_d256 kernel 0bb704 had 40,320 events on 32
+# representatives and 322,560 = 8 x 40,320 on 256 CTAs; backtrack_nodes is one per CTA on cov1.
+_CONSTANT = ('schedules',)
+_ADDITIVE = ('events_in_current_run', 'total_events', 'loop_steps', 'backtrack_nodes')
+# Search milliseconds per count of the full launch: on cov1 (24 full launches, 0.02-3.0 s of search)
+# every launch's wall time is below backtrack_nodes x 4 ms + (total_events + loop_steps) x 0.5 us,
+# the per-CTA term covering the slowest projection seen (3.7 ms) and the per-step term the slowest
+# step-heavy launch (gqa_prefill_d256 6c60ed: 4.7 M counts, 0.56 s).
+_SEARCH_MS_PER_COUNT = {'backtrack_nodes': 4.0, 'total_events': 0.0005, 'loop_steps': 0.0005}
+WALL_SAFETY = 2
 
 
 # Plans of the kernels this process analyzed, by task and the normalized function's structural
