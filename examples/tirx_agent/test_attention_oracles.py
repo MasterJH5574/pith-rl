@@ -27,8 +27,12 @@ def round_weights(p, mode):
 
 
 def flash_numpy(q, k, v, lo, hi, scale, *, tile=128, rows_per_block=128, weights='bf16', sum_rounded=False,
-                bf16_scores=False, bf16_scaled_q=False, max_init_zero=False, exp_error=0.0, rng=None):
-    """Float32 online-softmax attention of rows q [R, D] over k, v [T, D]; row r attends [lo[r], hi[r])."""
+                bf16_scores=False, bf16_scaled_q=False, max_init_zero=False, exp_error=0.0, rng=None,
+                max_leak=None):
+    """Float32 online-softmax attention of rows q [R, D] over k, v [T, D]; row r attends [lo[r], hi[r]).
+
+    max_leak(rows [n, 1], keys [1, t]) -> bool: keys outside the range that still enter the running
+    maximum (never the sum or the output)."""
     q, k, v = (np.asarray(x, dtype=F32) for x in (q, k, v))
     lo, hi = np.asarray(lo), np.asarray(hi)
     factor = F32(scale * LOG2E)
@@ -49,8 +53,10 @@ def flash_numpy(q, k, v, lo, hi, scale, *, tile=128, rows_per_block=128, weights
             if bf16_scores:
                 s = s.astype(BF16).astype(F32)
             allowed = (keys[None, :] >= lo[rows, None]) & (keys[None, :] < hi[rows, None])
+            leaked = allowed | (max_leak(np.arange(rows.start, rows.stop)[:, None], keys[None, :])
+                                if max_leak else False)
+            m_new = np.maximum(m, np.where(leaked, s, -np.inf).max(axis=1).astype(F32))
             s = np.where(allowed, s, -np.inf).astype(F32)
-            m_new = np.maximum(m, s.max(axis=1))
             safe = np.where(np.isfinite(m_new), m_new, 0).astype(F32)
             with np.errstate(invalid='ignore', over='ignore'):
                 alpha = np.where(np.isfinite(m_new), np.exp2(m - safe), 1).astype(F32)
@@ -117,7 +123,13 @@ class PrefillContract(AttentionContract):
     REJECTED = {**AttentionContract.REJECTED,
                 'first_key_skipped': ({'start_offset': 1}, ['oldest_key_dominates']),
                 'next_key_visible': ({'lookahead': 1}, ['newest_key_dominates']),
-                'kv_head_modulo': ({'head_map': 'modulo'}, ['random', 'head_scales'])}
+                'kv_head_modulo': ({'head_map': 'modulo'}, ['random', 'head_scales']),
+                # Keys up to 6 ahead enter the running maximum only (not the sum).
+                'future_keys_in_max': ({'max_leak': lambda r, j: (j > r) & (j <= r + 6)}, ['future_key_spikes']),
+                # Kernel b9a2ec79fea0: in the diagonal 64-key tile, keys at tile offsets 0, 2, 4, 6 enter
+                # the running maximum whatever the row.
+                'tile_offsets_in_max': ({'max_leak': lambda r, j: (j > r) & (j // 64 == r // 64) & (j % 64 < 8)
+                                         & (j % 2 == 0)}, ['future_key_spikes'])}
 
     def kernel(self, *, window=None, start_offset=0, lookahead=0, head_map='group', scale=None, **options):
         o = self.oracle
@@ -161,6 +173,34 @@ class PrefillContract(AttentionContract):
                 with self.subTest(case=name, head=h):
                     self.assertLess(np.abs(expected[inside, h] - v[keys[inside], h // o.GROUP]).max(), 0.05)
 
+    def test_key_spikes_lead_every_attended_key(self):
+        """Each probe row scores a key it must not attend (1-6 ahead, or 1-6 left of the window) more
+        than 200 log2 units above every key it attends; every row edge mod 64 is probed."""
+        o = self.oracle
+        cases = dict(o.cases(0))
+        base = o.D // 4
+        for name in ('future_key_spikes', 'outside_window_key_spikes'):
+            if name not in cases:
+                self.assertEqual(o.W, o.S)
+                continue
+            q, k = (cases[name][n].astype('float64') for n in ('Q', 'K'))
+            self.assertLessEqual(np.abs(k).max() / 64, 4 if o.W == o.S else 1)
+            future = name == 'future_key_spikes'
+            leads, probed = [], set()
+            for h in range(o.HQ):
+                g = h // o.GROUP
+                for i in np.nonzero(np.abs(q[:, h, base:]).max(axis=1) > 0)[0]:
+                    lo = max(0, i - o.W + 1)
+                    near = np.arange(i + 1, min(o.S, i + 7)) if future else np.arange(max(0, lo - 6), lo)
+                    s = np.concatenate([k[lo:i + 1, g], k[near, g]]) @ q[i, h] * o.SCALE * LOG2E
+                    leads.append(s[i + 1 - lo:].max() - s[:i + 1 - lo].max())
+                    probed.add(int(i))
+            with self.subTest(case=name):
+                self.assertGreater(min(leads), 200)
+                reach = (lambda i: i + 6 < o.S) if future else (lambda i: i >= o.W + 5)
+                edges = {i for i in range(o.S) if (i % 64 < 6 or i % 64 >= 58) and reach(i)}
+                self.assertEqual(edges - probed, set())
+
 
 class GqaWindowAttentionTests(PrefillContract, unittest.TestCase):
     TASK = 'gqa_window_attention'
@@ -168,6 +208,9 @@ class GqaWindowAttentionTests(PrefillContract, unittest.TestCase):
     REJECTED = {**PrefillContract.REJECTED,
                 'window_one_longer': ({'window': 257}, ['oldest_key_dominates']),
                 'window_one_shorter': ({'window': 255}, ['oldest_key_dominates']),
+                # Keys up to 6 left of the window enter the running maximum only.
+                'left_keys_in_max': ({'max_leak': lambda r, j: (j < r - 255) & (j >= r - 261)},
+                                     ['outside_window_key_spikes']),
                 'full_causal': ({'window': 8192}, ['oldest_key_dominates', 'random_peaked'])}
 
 
