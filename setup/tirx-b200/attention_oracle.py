@@ -151,6 +151,74 @@ def ramp_scores(shape, period, oldest):
     return q, k
 
 
+LOG2E = 1.4426950408889634
+# The least score lead, in log2 units (score * log2 e), of a probed key over every attended key of its
+# row: past 126 every attended weight exp2(s - m) is below the float32 normal range.
+SPIKE_LEAD = 216.0
+SPIKE_KEY = 64.0
+
+
+def key_spikes(rng, shape, kind):
+    """Q, K, V in which probe rows score one key they do not attend far above every key they do.
+
+    Q and K are standard normal on their first D / 4 dimensions (V on all); the other dimensions
+    are zero except for probes. A probe is a row i of one query head h (group g) and a key f outside
+    the row's range: kind 'future' f = i + 1 .. i + 6, kind 'outside_window' f = i - W .. i - W - 5
+    (just left of the window). Rows i with i mod 64 in 0..5 or 58..63, and with i mod 16 in 0..5 in
+    the first half of each 128 rows, are probed, each in one head per group, at offsets that vary
+    with i and g. A probe owns one spare dimension c of its row: Q[i, h, c] = step / 64 and
+    K[f, g, c] = 64 m, m one more than the largest m of any key the row attends on c (only probe
+    rows read those dimensions; spare dimensions are reused least recently first, so m stays at
+    most 4 for S = 1024 and 1 with W = 256). The probed key thus leads every attended key by
+    step * D^-1/2 * log2 e (>= SPIKE_LEAD, step a power of two) less the spread of the background
+    scores; every row's softmax stays a well-defined mix of its attended keys. Values are exact
+    in BF16."""
+    S, HQ, HKV, D, W = shape
+    group = HQ // HKV
+    base = D // 4
+    spare = D - base
+    step = 2.0 ** np.ceil(np.log2(SPIKE_LEAD / (D ** -0.5 * LOG2E)))
+    q = np.zeros((S, HQ, D))
+    k = np.zeros((S, HKV, D))
+    q[:, :, :base] = rng.normal(size=(S, HQ, base))
+    k[:, :, :base] = rng.normal(size=(S, HKV, base))
+    v = rng.normal(size=(S, HKV, D))
+    rows = np.arange(S)
+    rows = rows[(rows % 64 < 6) | (rows % 64 >= 58) | ((rows % 16 < 6) & (rows % 128 < 64))]
+    future = kind == 'future'
+    for g in range(HKV):
+        probes = []
+        for i in (rows if future else rows[::-1]):
+            shift = (i % 16 + i // 16 + g) % 6
+            f = i + 1 + shift if future else i - W - shift
+            if 0 <= f < S:
+                probes.append((int(i), g * group + (i // 16 + i // 64) % group, int(f)))
+        # Spikes placed on each spare dimension, in order: (key, m). Rows are visited so that a later
+        # probe never puts a spike where an earlier probe row attends (future: ascending rows; left
+        # of the window: descending), so each probe needs only the spikes placed before it.
+        placed = [[] for _ in range(spare)]
+        used = np.zeros(spare, dtype='int64')
+        for n, (i, h, f) in enumerate(probes):
+            lo = max(0, i - W + 1)
+            best = None
+            for c in range(spare):
+                need, clash = 1, False
+                for key, m in reversed(placed[c]):
+                    if (key < lo - 6) if future else (key > i + 6):
+                        break
+                    clash |= key == f
+                    if lo <= key <= i:
+                        need = max(need, m + 1)
+                if not clash and (best is None or (need, used[c]) < best[:2]):
+                    best = (need, used[c], c)
+            need, _, c = best
+            placed[c].append((f, need))
+            used[c] = n + 1
+            q[i, h, base + c] = step / SPIKE_KEY
+            k[f, g, base + c] = SPIKE_KEY * need
+    return q, k, v
+
+
 def prefill_cases(seed, shape, period):
     """(name, {Q, K, V}) of a prefill task in a fixed order; random values come from `seed`."""
     S, HQ, HKV, D, W = shape
@@ -177,6 +245,11 @@ def prefill_cases(seed, shape, period):
                               normal(S, HKV, D) * kv_scales * 4)
     # Every score near -16 sqrt(D): a running maximum that starts at 0 instead of -inf underflows.
     yield 'negative_scores', case(4 + normal(S, HQ, D) / 2, -4 - normal(S, HKV, D) / 2, normal(S, HKV, D))
+    # Probe rows score a key 1-6 positions ahead (and, with a window, 1-6 positions left of it) far
+    # above every key they attend (key_spikes).
+    yield 'future_key_spikes', case(*key_spikes(rng, shape, 'future'))
+    if W < S:
+        yield 'outside_window_key_spikes', case(*key_spikes(rng, shape, 'outside_window'))
 
 
 def prefill_assess(before, after, expected):

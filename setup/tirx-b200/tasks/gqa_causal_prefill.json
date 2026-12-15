@@ -21,7 +21,7 @@
   },
   "oracle": {
     "module": "gqa_causal_prefill_reference.py",
-    "cases": ["random", "random_peaked", "random_large", "oldest_key_dominates", "newest_key_dominates", "uniform_window_mean", "head_scales", "negative_scores"],
+    "cases": ["random", "random_peaked", "random_large", "oldest_key_dominates", "newest_key_dominates", "uniform_window_mean", "head_scales", "negative_scores", "future_key_spikes"],
     "tolerance": "abs(O - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 [sum p_j eta_j (|v_j| + |o|) + 2 gamma_n sum p_j |v_j|] / l + 2^-126 n max|v|, eta_j = (1 + 2^-8) expm1(e_j) + 2^-8, e_j = 2 gamma_D c sum|q k_j| + 4u (|s_j| + |m|) + 2^-11 (u = 2^-24); inputs bit-identical"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "attention_oracle.py", "gqa_causal_prefill_reference.py"],
