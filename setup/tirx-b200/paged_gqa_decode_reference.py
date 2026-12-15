@@ -155,6 +155,22 @@ def cases(seed):
     yield 'negative_scores', _case(rng, _lengths(rng, 'random'), 4 + normal(B, HQ, D, scale=0.5),
                                    lambda n: (-4 - normal(n, HKV, D, scale=0.5), normal(n, HKV, D)))
 
+    # One key per sequence scores 12 above the rest (weight >= 0.97): position 0, the first or last row
+    # of a page, or the newest position, cycling over the sequences; dropping or misplacing it fails.
+    order = iter(range(B))
+
+    def peak(n):
+        b = next(order)
+        pages = -(-n // PAGE)
+        p = (0, PAGE * (pages // 2), PAGE * (pages // 2) - 1, n - 1, PAGE * (pages - 1), PAGE - 1)[b % 6]
+        k = normal(n, HKV, D, scale=0.25)
+        k[:, :, 0] = 0.0
+        k[p, :, 0] = 1.0
+        return k, normal(n, HKV, D)
+    q = normal(B, HQ, D, scale=0.25)
+    q[:, :, 0] = 192.0
+    yield 'page_edge_peaks', _case(rng, _lengths(rng, 'extremes'), q, peak)
+
 
 def numsim_case():
     """The CPU NumSim probe: the first (random) case of seed 0."""
