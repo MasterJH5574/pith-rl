@@ -67,6 +67,12 @@ LOW_GENERATED = ('The generated-token budget is nearly exhausted and no candidat
 # (compaction_tail_bound with summary_retry guarantees one while any is left); generated tokens always count, since
 # compaction does not restore them. It is held below WARNING_FLOOR tokens, where no tool call fits.
 WARNING_FLOOR = 256
+
+
+class ContextOverflow(Exception):
+    """An inference request that does not fit the inference server's input limit: refused before it is
+    sent, or rejected by the server as too long. run_episode ends the episode at the context limit
+    (context_limit), exactly as when its own count reaches max_context."""
 FORECAST_GENERATED = ('{left} generated tokens remain in this episode; compaction does not restore them, and the '
                       'episode ends when they run out. No candidate has been evaluated yet: {action}')
 FORECAST_CONTEXT = ('{left} context tokens remain and no compaction is left, so the episode ends when the '
@@ -921,7 +927,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       parallel_tool_calls=None, format_observations=None, evaluate_next_step=False,
                       evaluate_cpu_time=False, turn_cap_note=False, observation_elision='v10',
                       evaluate_reuse=False, deferred_remeasure=None):
-    """infer(input_ids, max_new_tokens) -> raw SGLang response.
+    """infer(input_ids, max_new_tokens) -> raw SGLang response; it raises ContextOverflow for a request
+    that does not fit the server's input limit, which ends the episode at the context limit.
+    max_context is the window the server accepts: every request keeps its input and max_new_tokens
+    within it.
 
     environment.run(command) -> serializable observation
     environment.artifact() -> final source string
@@ -1279,6 +1288,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         sample.response = tokenizer.decode(sample.tokens[-sample.response_length:]) if sample.response_length else ""
         return sample
 
+    async def overflow(error):
+        """End the episode at the context limit for an infer request that did not fit the server."""
+        sample.metadata['tirx_context_overflow'] = {'window': len(sample.tokens), 'error': str(error)[:500]}
+        return await finalize('context_limit', sample.Status.TRUNCATED)
+
     async def read_file(path, ranges, drop):
         """Lines of a sandbox file as the controller reads them now (compaction reattach)."""
         from .compaction import reattach_command, reattach_lines
@@ -1319,10 +1333,13 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         shown = (continuation_observation[calls.index('evaluate') if 'evaluate' in calls else 0]
                  if isinstance(continuation_observation, list) else continuation_observation)
         compaction.verified = verified_incumbent(shown.get('tool_result') or {})
-        await compaction.after_exchange(sample, starts[-1], infer, tokenizer,
-            [{'role':'system','content':instructions},{'role':'user','content':prompt}],
-            template_args,max_context,max_generated_tokens,force=first_correct_compaction,
-            state=workspace_kernel, turns_remaining=max_turns, read_file=read_file)
+        try:
+            await compaction.after_exchange(sample, starts[-1], infer, tokenizer,
+                [{'role':'system','content':instructions},{'role':'user','content':prompt}],
+                template_args,max_context,max_generated_tokens,force=first_correct_compaction,
+                state=workspace_kernel, turns_remaining=max_turns, read_file=read_file)
+        except ContextOverflow as error:
+            return await overflow(error)
 
     for turn in range(max_turns):
         if expired():
@@ -1360,7 +1377,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 budget = min(budget, max_turn_tokens - len(turn_ids))
             if thinking:
                 budget = min(budget, thinking_budget - len(turn_ids))
-            output = await infer(list(sample.tokens), budget)
+            try:
+                output = await infer(list(sample.tokens), budget)
+            except ContextOverflow as error:
+                return await overflow(error)
             meta = output["meta_info"]
             pairs = meta.get("output_token_logprobs")
             if not pairs:
@@ -1729,11 +1749,14 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             # action stays in this segment (trained as sampled) and in the summary request, but
             # enters the resumed tail as an empty exchange: the note covers it.
             exchange_start = turn_start if 'action' in event else len(sample.tokens)
-            await compaction.after_exchange(sample, exchange_start, infer, tokenizer,
-                [{'role':'system','content':instructions},{'role':'user','content':prompt}],
-                template_args, max_context, max_generated_tokens-(generated_count()-generated_before), delivered,
-                generated=len(ids) if 'action' in event else 0, tail_observation=full_observation,
-                state=workspace_kernel, turns_remaining=max_turns - turn - 1, read_file=read_file)
+            try:
+                await compaction.after_exchange(sample, exchange_start, infer, tokenizer,
+                    [{'role':'system','content':instructions},{'role':'user','content':prompt}],
+                    template_args, max_context, max_generated_tokens-(generated_count()-generated_before), delivered,
+                    generated=len(ids) if 'action' in event else 0, tail_observation=full_observation,
+                    state=workspace_kernel, turns_remaining=max_turns - turn - 1, read_file=read_file)
+            except ContextOverflow as error:
+                return await overflow(error)
     return await finalize("turn_limit", sample.Status.TRUNCATED)
 
 

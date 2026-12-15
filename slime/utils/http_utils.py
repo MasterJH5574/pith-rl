@@ -187,7 +187,27 @@ class _ShardedHTTPTransport(httpx.AsyncBaseTransport):
         await asyncio.gather(*(transport.aclose() for transport in self._transports))
 
 
-async def _post(client, url, payload, max_retries=60, headers=None, timeout=None, score_centering_top_k=None):
+def is_rejection(error) -> bool:
+    """Whether a failed POST is the server rejecting the request itself: a 4xx answer other than 408
+    (timeout) and 429 (too many requests). Sending the same payload again cannot succeed."""
+    if not isinstance(error, httpx.HTTPStatusError):
+        return False
+    code = error.response.status_code
+    return 400 <= code < 500 and code not in (408, 429)
+
+
+async def _post(
+    client,
+    url,
+    payload,
+    max_retries=60,
+    headers=None,
+    timeout=None,
+    score_centering_top_k=None,
+    retry_rejections=True,
+):
+    """POST with up to max_retries attempts. With retry_rejections=False, a rejection (is_rejection) is
+    raised at once instead of being sent again."""
     retry_count = 0
     while retry_count < max_retries:
         response = None
@@ -215,6 +235,12 @@ async def _post(client, url, payload, max_retries=60, headers=None, timeout=None
             else:
                 response_text = None
 
+            if not retry_rejections and is_rejection(e):
+                logger.info(
+                    f"Error: {e!r}, not retried: the server rejected the request "
+                    f"(url={url}, response={response_text})"
+                )
+                raise
             logger.info(
                 f"Error: {e!r}, retrying... (attempt {retry_count}/{max_retries}, url={url}, response={response_text})"
             )
@@ -317,7 +343,16 @@ def _init_ray_distributed_post(args):
                 trust_env=False,  # internal SGLang comm only — never route through system proxy
             )
 
-        async def do_post(self, url, payload, max_retries=60, headers=None, timeout=None, score_centering_top_k=None):
+        async def do_post(
+            self,
+            url,
+            payload,
+            max_retries=60,
+            headers=None,
+            timeout=None,
+            score_centering_top_k=None,
+            retry_rejections=True,
+        ):
             return await _post(
                 self._client,
                 url,
@@ -326,6 +361,7 @@ def _init_ray_distributed_post(args):
                 headers=headers,
                 timeout=timeout,
                 score_centering_top_k=score_centering_top_k,
+                retry_rejections=retry_rejections,
             )
 
     # Create actors per node
@@ -351,7 +387,11 @@ def _init_ray_distributed_post(args):
     _post_actors = created
 
 
-async def post(url, payload, max_retries=60, headers=None, timeout=None, score_centering_top_k=None):
+async def post(
+    url, payload, max_retries=60, headers=None, timeout=None, score_centering_top_k=None, retry_rejections=True
+):
+    """POST payload as JSON and return the decoded answer, retrying failures up to max_retries times.
+    retry_rejections=False raises a rejection (is_rejection: a 4xx other than 408 and 429) at once."""
     # If distributed mode is enabled and actors exist, dispatch via Ray.
     if _distributed_post_enabled and _post_actors:
         try:
@@ -370,9 +410,12 @@ async def post(url, payload, max_retries=60, headers=None, timeout=None, score_c
                     headers=headers,
                     timeout=timeout,
                     score_centering_top_k=score_centering_top_k,
+                    retry_rejections=retry_rejections,
                 )
                 return await obj_ref
         except Exception as e:
+            if not retry_rejections and is_rejection(e):
+                raise
             logger.info(f"[http_utils] Distributed POST failed, falling back to local: {e} (url={url})")
             # fall through to local
 
@@ -384,6 +427,7 @@ async def post(url, payload, max_retries=60, headers=None, timeout=None, score_c
         headers=headers,
         timeout=timeout,
         score_centering_top_k=score_centering_top_k,
+        retry_rejections=retry_rejections,
     )
 
 
