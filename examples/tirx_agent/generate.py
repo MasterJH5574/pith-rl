@@ -27,6 +27,7 @@ from .core import (CUT_TURN_CLOSES, OBSERVATION_ELISIONS, THINK_CLOSES, ContextO
                    budget_prompt, episode_messages, evaluate_messages, next_step_setting, run_episode, tool_result,
                    turn_cap_instructions)
 from .credit import resolve as resolve_credit
+from .performance_reward import apply_reward_formula, resolve_reward, reward_terms
 from . import episode_clock, inference_records, kernel_stub, start_kernel
 from .episode_clock import EpisodeClock, WaitCapExceeded
 from . import gpu_run, run_tool
@@ -346,6 +347,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
         raise ValueError('Task runtime changed since the RL configuration was pinned')
     # Credit assignment inside the episode (credit.py); 'episode' unless the config says otherwise.
     credit = resolve_credit(config.get('credit_mode', 'episode'), config.get('credit_options'))
+    # The terminal reward formula (performance_reward.resolve_reward); log1p unless the config says
+    # gate_log. Credit modes read a correct kernel as a positive reward, which gate_log does not keep.
+    reward_options = resolve_reward(config.get('reward_formula', 'log1p'), config.get('reward_options'))
+    if reward_options is not None and credit[0] != 'episode':
+        raise ValueError('reward_formula gate_log requires credit_mode episode')
     context = args.rollout_max_context_len
     if not context or context != config['context_tokens']:
         raise ValueError('Trainer/rollout context must match the pinned configuration')
@@ -805,6 +811,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
                         max_turns=turns_left, stop_on_correct=False,
                         max_generated_tokens=generated_left,
                         continuation_observation=initial, **phase_options)
+        score = sample.metadata.get('tirx_performance_score')
+        if reward_options is not None and score is not None:
+            # After both phases: the rechecks (tirx_rechecks) keep the log1p score they are reused by.
+            score = apply_reward_formula(score, reward_terms(reward_options, sample.metadata))
+            sample.metadata['tirx_performance_score'], sample.reward = score, score['reward']
         return export_episode(sample, allow_crossing=crossing, credit_mode=credit[0], credit_options=credit[1])
     except WaitCapExceeded as error:
         # Our waits took the episode to its real-time cap before it had any candidate: nothing to
