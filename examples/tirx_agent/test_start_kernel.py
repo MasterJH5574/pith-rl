@@ -230,5 +230,66 @@ class SeedingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(FORECAST_WRITE, requests[-1])
 
 
+def report_module():
+    spec = importlib.util.spec_from_file_location('start_kernel_report', ROOT / 'setup/tirx-b200/rl/start_kernel_report.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class ReportTests(unittest.TestCase):
+    def test_features_come_from_code_not_comments(self):
+        report = report_module()
+        expected = {'fp8_blockwise_gemm__start_slow_8fa4fa28': [], 'fp8_blockwise_gemm__start_median_38f952c5': ['mma_sync'],
+                    'fp8_blockwise_gemm__start_best_0c8edfaa': ['tcgen05', 'tma'],
+                    'gemm_swiglu__start_slow_b1c2389f': ['tcgen05'],
+                    'gemm_swiglu__start_best_41439b88': ['cta2', 'tcgen05', 'tma']}
+        for variant_id, features in expected.items():
+            self.assertEqual(report.features(start_kernel.get_variant(variant_id).source), features)
+        self.assertEqual(report.features('# tcgen05.mma\n"""cp.async.bulk.tensor"""\nX = "mma.sync"\n'), ['mma_sync'])
+
+    def test_bins_use_the_five_percent_band(self):
+        report = report_module()
+        self.assertEqual([report.speed_bin(s) for s in (None, 1.06, 1.05, 1.04, 0.97, 0.95)],
+                         ['fail', 'faster', 'faster', 'same', 'same', 'slower'])
+
+    def test_episode_and_group_rows(self):
+        report = report_module()
+        variant = start_kernel.get_variant('gemm_swiglu__start_median_959dfd97')
+        start = variant.source
+        faster = start.replace('\n', '\n\n', 3)
+
+        def episode(final_ms, source, correct=True):
+            candidate = {'sha256': hashlib.sha256(source.encode()).hexdigest(), 'source': source,
+                         'report': {'correct': correct, 'latency_ms': final_ms, 'failure_kind': None if correct else 'correctness'}}
+            score = ({'reward': 0.5, 'failure_kind': None, 'median_latency_ms': final_ms} if correct
+                     else {'reward': -1.0, 'failure_kind': 'no_correct_candidate'})
+            return {'group_index': 0, 'metadata': {
+                'task': variant.task, 'start_kernel': variant.id, 'tirx_start_kernel': variant.record(),
+                'tirx_candidates': [candidate], 'tirx_performance_score': score,
+                'tirx_best': candidate if correct else None, 'tirx_termination': 'turn_limit'}}
+
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory) / 'run'
+            cases = [episode(variant.latency_ms, start), episode(variant.latency_ms / 1.2, faster),
+                     episode(None, faster, correct=False)]
+            for index, case in enumerate(cases):
+                path = run / 'train' / f'group-0-episode-{index}'
+                path.mkdir(parents=True)
+                (path / 'episode.json').write_text(json.dumps(case))
+            rows = [report.episode_row(path) for path in sorted(run.glob('train/*/episode.json'))]
+        self.assertEqual([r['bin'] for r in rows], ['same', 'faster', 'fail'])
+        self.assertEqual([r['identical_to_start'] for r in rows], [True, False, False])
+        self.assertEqual(rows[0]['similarity'], 1.0)
+        self.assertEqual(rows[0]['start_measured_ms'], variant.latency_ms)
+        self.assertEqual(rows[1]['features_added'], [])
+        self.assertEqual(rows[2]['final_source'], 'last_candidate')
+        groups = report.group_rows(rows)
+        self.assertEqual(len(groups), 1)
+        self.assertEqual((groups[0]['faster'], groups[0]['same'], groups[0]['fail']), (1, 1, 1))
+        self.assertTrue(groups[0]['bins_vary'])
+        self.assertTrue(report.group_rows(rows[:1] * 3)[0]['bins_vary'] is False)
+
+
 if __name__ == '__main__':
     unittest.main()
