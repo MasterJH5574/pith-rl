@@ -224,5 +224,18 @@ class QcThinkingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(retried['note'], self.NOTE)
 
 
+    async def test_a_note_written_in_the_thinking_call_is_cut_at_the_note_cap(self):
+        # A note cap below the thinking budget (summary_budget_scale can make it 512): the note
+        # written after an early </think> in the first call stops at the cap, not at the budget.
+        body = 'short </think>\n' + self.NOTE + '\n' + 'more detail\n' * 60
+        result, (summary,), compaction = await self.run_qc(lambda n: (body, 'length'), summary_tokens=280,
+                                                           think_tokens=600, retry=False)
+        self.assertEqual(self.summaries[0][1], 600)
+        self.assertEqual(summary['finish_reason'], 'length')
+        self.assertLessEqual(len(summary['raw_note']), 280)
+        self.assertTrue(summary['note'].startswith(self.NOTE))
+        self.assertTrue(compaction['landed'])
+
+
 if __name__ == '__main__':
     unittest.main()
