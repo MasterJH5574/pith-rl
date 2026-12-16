@@ -427,13 +427,15 @@ class TaskMountTests(unittest.TestCase):
     def test_the_pinned_contracts_are_the_reviewed_copies(self):
         # The v10 image's /opt/factory_contract.py and /opt/exploration_contract.py (77cff555...,
         # a0e2a3f6...) plus one reviewed change, exploration_contract.dsl_name: a method of a txl/T
-        # call's result (txl.smem_pool().offset_of) is no longer accepted as a DSL call. A contract
-        # change must update these digests deliberately.
+        # call's result (txl.smem_pool().offset_of) is no longer accepted as a DSL call; and the
+        # friction-study change: every violation reported, constant arithmetic and txl.SwizzleMode
+        # members as module-level constants, one method list for both forms. A contract change must
+        # update these digests deliberately.
         pins = task_registry.gate_file_pins()
         self.assertEqual(pins['/opt/factory_contract.py']['sha256'],
-                         '4518d439bd97a10f59cf5b5d7cb0574af15a522881924fc53eab2b842ce0b6c1')
+                         'a0aed7e072f726f77735cc89780e88a72c4324829ca749c3fe222fa0c3ca1a42')
         self.assertEqual(pins['/opt/exploration_contract.py']['sha256'],
-                         '002191a7f173f941f7e4d40df208beaaf2aeadd69d5bca4080dd7821bbaaf26b')
+                         '13d3d0fd484ab46a92f297c634dae03a7bddafdcdc8d677fdebbcde3f321bc1b')
 
     def test_worker_refuses_tampered_or_incomplete_gate_pins(self):
         worker = self.worker()

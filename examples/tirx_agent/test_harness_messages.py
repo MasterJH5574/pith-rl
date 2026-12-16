@@ -47,8 +47,9 @@ ENTRY = '@txl.kernel()\ndef mxfp8_quantize('
 
 # (name, edit of GOOD, the text of the line the message must name, substrings it must contain)
 CASES = [
-    ('expression constant', lambda s: s.replace('ROWS = 2048\n', 'ROWS = 2048\nINV448 = 1.0 / 448.0\n'),
-     'INV448 = 1.0 / 448.0', ['must be a literal', 'not an expression']),
+    ('call in a constant', lambda s: s.replace('ROWS = 2048\n', 'ROWS = 2048\nINV448 = float(448)\n'),
+     'INV448 = float(448)', ['a module-level constant must be a literal', 'arithmetic on literals and earlier',
+                             'calls and other expressions are allowed inside mxfp8_quantize']),
     ('port helper import', lambda s: s.replace('ROWS = 2048\n', 'ROWS = 2048\nfrom tirx_kernels.ported.flashinfer.'
                                                'utils.fp_quant_tirx_lite import absmax_8\n'),
      'from tirx_kernels.ported', ['this import is not allowed', 'import tirx_kernels.tirx_lite as txl']),
@@ -60,8 +61,8 @@ CASES = [
      'xs.append(v)', ['call xs.append(...) is not allowed', 'Allowed: T.* and txl.* calls']),
     ('astype', lambda s: s.replace(BODY, '    w = X[0, 1].astype("float32")\n' + BODY),
      'w = X[0, 1].astype("float32")', ['call X[0, 1].astype(...) is not allowed']),
-    ('method of a txl call result', lambda s: s.replace(BODY, '    w = txl.smem_pool().offset_of(v)\n' + BODY),
-     'w = txl.smem_pool().offset_of(v)', ['call txl.smem_pool().offset_of(...) is not allowed']),
+    ('method of a txl call result', lambda s: s.replace(BODY, '    w = txl.smem_pool().append(v)\n' + BODY),
+     'w = txl.smem_pool().append(v)', ['call txl.smem_pool().append(...) is not allowed']),
     ('astype on a txl call result', lambda s: s.replace(BODY, '    w = txl.thread_id().astype("int32")\n' + BODY),
      'w = txl.thread_id().astype("int32")', ['call txl.thread_id().astype(...) is not allowed']),
     ('private attribute', lambda s: s.replace(BODY, '    w = txl._secret\n' + BODY),
@@ -104,7 +105,9 @@ class Var:
         return 'n'
 
 
-class MessageTests(unittest.TestCase):
+class HarnessTool(unittest.TestCase):
+    """harness_check under test, with the real contract and stand-in compiler and checkers."""
+
     def setUp(self):
         sys.path.insert(0, str(BASE))
         self.addCleanup(sys.path.remove, str(BASE))
@@ -150,6 +153,21 @@ class MessageTests(unittest.TestCase):
         for key in ('status', 'stage', 'failure_kind', 'source_sha256'):
             self.assertEqual(result.get(key), plain.get(key), key)
 
+    def trace_failure(self, body, raised='TypeError', message=None):
+        """explain() of an exception raised by kernel.py's own code (a stand-in for tracing)."""
+        with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
+            kernel = Path(directory) / 'kernel.py'
+            source = 'class Var:\n    pass\n\n\nt = Var()\n' + body
+            kernel.write_text(source)
+            try:
+                exec(compile(source, str(kernel), 'exec'), {})
+            except Exception as exc:
+                return source, tool.explain(source, 'mxfp8_quantize', ('X', 'Q'), 'trace_error', exc, path=kernel)
+        raise AssertionError('no exception')
+
+
+
+class MessageTests(HarnessTool):
     def test_kernel_probe_returns_the_whole_keyword_attribute_message(self):
         """kernel_probe (core.KERNEL_PROBE_SCRIPT, run here against this harness_check) reports the
         keyword-attribute parse error with its rule uncut, also for a long line."""
@@ -211,9 +229,10 @@ class MessageTests(unittest.TestCase):
         result, plain = self.run_check(source)
         self.assert_same_verdict(result, plain)
         self.assertEqual(result['failure_kind'], 'source_contract')
-        self.assertIn('No module-level `def mxfp8_quantize(...)` was found (functions: helper, quantize)',
-                      result['error'])
-        self.assertIn(plain['error'], result['error'])
+        self.assertEqual(result['error'], 'The file has no export: no module-level `def mxfp8_quantize(...)` (the '
+                         'inline form) and no module-level `mxfp8_quantize = make(...)` assignment (the factory form); '
+                         'functions defined: helper, quantize. The file ends at line 14, inside `def quantize(...)`.')
+        self.assertEqual(plain['error'], 'Export mxfp8_quantize = native_factory(...)')
 
     def test_unrecognized_or_unlocatable_messages_are_unchanged(self):
         for source in (GOOD + '\ndef broken(:\n', 'x' * 100001):
@@ -247,24 +266,12 @@ class MessageTests(unittest.TestCase):
                 self.assertNotIn('traceback', result)
 
     def test_a_reworded_contract_failure_drops_the_contract_traceback(self):
-        source = GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nNW = ROWS // 32\n')
+        source = GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nNW = int(ROWS)\n')
         result, plain = self.run_check(source)
         self.assert_same_verdict(result, plain)
         self.assertNotIn('traceback', result)
-        self.assertIn('malformed node or string', plain['traceback'])
+        self.assertIn('Unsupported module-level constant: NW', plain['traceback'])
         self.assertNotIn('next_step', result)
-
-    def trace_failure(self, body, raised='TypeError', message=None):
-        """explain() of an exception raised by kernel.py's own code (a stand-in for tracing)."""
-        with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
-            kernel = Path(directory) / 'kernel.py'
-            source = 'class Var:\n    pass\n\n\nt = Var()\n' + body
-            kernel.write_text(source)
-            try:
-                exec(compile(source, str(kernel), 'exec'), {})
-            except Exception as exc:
-                return source, tool.explain(source, 'mxfp8_quantize', ('X', 'Q'), 'trace_error', exc, path=kernel)
-        raise AssertionError('no exception')
 
     def test_trace_errors_name_the_kernel_line_and_the_dsl_rule(self):
         source, message = self.trace_failure('t[0] = 1\n')
@@ -301,7 +308,8 @@ class MessageTests(unittest.TestCase):
                            {'tool': 'synccheck', 'report': {'verdict': 'incomplete'}},
                            {'tool': 'synccheck', 'error': 'x', 'failure_kind': 'source_contract'}):
                 self.assertEqual(set(tool.diagnostic(result)), {'status', 'stage', 'failure_kind'})
-        result, _ = self.run_check(GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nNW = ROWS // 32\n'))
+        result, _ = self.run_check(GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nNW = int(ROWS)\n'))
+        self.assertEqual(result['failure_kind'], 'source_contract')
         self.assertNotIn('next_step', result)
 
     def test_the_printed_result_says_what_to_do_next_and_the_gate_result_does_not(self):
@@ -354,6 +362,157 @@ class MessageTests(unittest.TestCase):
                       'the task spec gives it the static shape (2048, 4096)', result['error'])
         self.assertNotIn("not 'Var'", result['error'])
 
+
+
+class ContractTests(unittest.TestCase):
+    """The source contract itself (pure ast): what it accepts, and every violation of a file at once."""
+
+    def setUp(self):
+        sys.path.insert(0, str(BASE))
+        self.addCleanup(sys.path.remove, str(BASE))
+        self.inline = load(BASE / 'exploration_contract.py', 'exploration_contract')
+        patcher = mock.patch.dict(sys.modules, {'exploration_contract': self.inline})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.factory = load(BASE / 'factory_contract.py', 'factory_contract')
+
+    def validate(self, source):
+        return self.factory.validate(source, entry='mxfp8_quantize', parameters=('X', 'Q'))
+
+    def refused(self, source):
+        with self.assertRaises(ValueError) as caught:
+            self.validate(source)
+        return caught.exception
+
+    def test_constants_may_be_literal_arithmetic_and_documented_enum_members(self):
+        for constants in ('MB = 128\nGRID_M = 16384 // MB\n', 'IDESC = (1 << 7) | (1 << 10) | (16 << 17)\n',
+                          'SW = txl.SwizzleMode.SWIZZLE_128B_ATOM\n', 'INV = 1.0 / 448.0\nNEG = -INV\n',
+                          'SHAPE = (ROWS, ROWS * 2)\nNAMES = ["a", "b"]\nON = not False\n'):
+            with self.subTest(constants=constants):
+                self.validate(GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\n' + constants))
+        for constants, message in (('X = float(1)\n', 'Unsupported module-level constant: X'),
+                                   ('X = LATER * 2\nLATER = 1\n', 'Unsupported module-level constant: X'),
+                                   ('X = txl.thread_id\n', 'Unsupported module-level constant: X'),
+                                   ('X = txl.SwizzleMode._x\n', 'Unsupported module-level constant: X'),
+                                   ('X = [i for i in range(2)]\n', 'Unsupported module-level constant: X')):
+            with self.subTest(constants=constants):
+                self.assertEqual(str(self.refused(GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\n' + constants))),
+                                 message)
+
+    def test_one_method_list_for_both_forms(self):
+        body = ('    pool = txl.smem_pool()\n    o = pool.offset_of(v)\n    w = Q.permute(0)\n'
+                '    w = Q.rearrange("a -> a")\n    s = Q.scope()\n    st = txl.RingState(2)\n    st.advance()\n'
+                '    roles = txl.specialize()\n    r = roles.role("producer", warps=[0])\n'
+                '    o = txl.smem_pool().offset_of(v)\n')
+        inline = GOOD.replace(BODY, body + BODY)
+        self.validate(inline)
+        factory = ('import tirx_kernels.tirx_lite as txl\n\n\ndef make():\n    @txl.kernel()\n'
+                   '    def kernel(X, Q):\n' + body.replace('    ', '        ') + '        Q[0] = v\n'
+                   '    return kernel\n\n\nmxfp8_quantize = make()\n')
+        self.validate(factory)
+        for method in ('append', 'warpgroup', 'astype'):
+            with self.subTest(method=method):
+                self.refused(inline.replace('pool.offset_of(v)', f'pool.{method}(v)'))
+                self.refused(factory.replace('pool.offset_of(v)', f'pool.{method}(v)'))
+        self.assertLessEqual({'role', 'advance', 'consume', 'offset_of', 'permute', 'rearrange'}, self.inline.METHODS)
+
+    def test_every_violation_is_reported_with_its_line(self):
+        source = GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nX2 = float(2)\n').replace(
+            BODY, '    xs = [v]\n    xs.append(v)\n    f = lambda y: y\n' + BODY)
+        caught = self.refused(source)
+        self.assertEqual(caught.violations, [('Unsupported module-level constant: X2', 4),
+                                             ('Unsupported authoring call: xs.append', 16),
+                                             ('Unsupported Python syntax: Lambda', 17)])
+        self.assertEqual(str(caught), 'Unsupported module-level constant: X2')
+        # A single violation is raised as before: its message alone.
+        self.assertEqual(self.refused(source.replace('X2 = float(2)\n', '').replace(
+            '    f = lambda y: y\n', '')).violations, [('Unsupported authoring call: xs.append', 15)])
+
+    def test_lines_are_those_of_the_original_file_with_all(self):
+        source = '__all__ = ["mxfp8_quantize"]\n' + GOOD.replace(BODY, '    xs = [v]\n    xs.append(v)\n' + BODY)
+        self.assertEqual(self.refused(source).violations, [('Unsupported authoring call: xs.append', 16)])
+
+
+class ExplainedContractTests(HarnessTool):
+    """explain() of several violations, a missing export, an undefined name, and the trace-time
+    rewording of txl.ptx rejections and missing DSL names."""
+
+    def explain(self, source):
+        with self.tool() as tool:
+            try:
+                tool.validate(source, entry='mxfp8_quantize', parameters=('X', 'Q'))
+            except Exception as exc:
+                return tool.explain(source, 'mxfp8_quantize', ('X', 'Q'), 'source_contract', exc)
+        raise AssertionError('accepted')
+
+    def test_several_violations_are_listed_once_each_in_line_order(self):
+        source = GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nX2 = float(2)\n').replace(
+            BODY, '    xs = [v]\n    xs.append(v)\n    xs.append(v)\n    f = lambda y: y\n' + BODY)
+        lines = self.explain(source).split('\n')
+        self.assertEqual(len(lines), 4)
+        self.assertTrue(lines[0].startswith('line 4: `X2 = float(2)`: a module-level constant must be'), lines[0])
+        self.assertTrue(lines[0].endswith(' (4 source-rule violations in the file; each is listed on its own line)'))
+        self.assertTrue(lines[1].startswith('line 16: `xs.append(v)`: call xs.append(...) is not allowed. Allowed: '))
+        self.assertEqual(lines[2], 'line 17: `xs.append(v)`: call xs.append(...) is not allowed.')
+        self.assertEqual(lines[3], 'line 18: `f = lambda y: y`: Lambda is not supported in kernel source.')
+
+    def test_an_undefined_name_is_named(self):
+        factory = ('import tirx_kernels.tirx_lite as txl\n\n\ndef make():\n    @txl.kernel()\n'
+                   '    def kernel(X, Q):\n        _waitb(X)\n    return kernel\n\n\nmxfp8_quantize = make()\n')
+        self.assertEqual(self.explain(factory),
+                         'line 7: `_waitb(X)`: `_waitb` is not defined in this file, so it cannot be called. There is '
+                         'no module-level `def mxfp8_quantize(...)` (functions defined: make), so the file '
+                         'was checked as a factory-form export (mxfp8_quantize = make(...)).')
+        self.assertIn('`helper2` is not defined in this file',
+                      self.explain(GOOD.replace(BODY, '    helper2(v)\n' + BODY)))
+        self.assertIn('call getattr(...) is not allowed', self.explain(GOOD.replace(BODY, '    getattr(v, "x")\n' + BODY)))
+
+    def test_a_factory_only_construct_names_its_form(self):
+        self.assertIn('call list(...) is not allowed. Allowed: ', self.explain(GOOD.replace(BODY, '    w = list(v)\n' + BODY)))
+        self.assertIn('list(...) is accepted only in the factory form.',
+                      self.explain(GOOD.replace(BODY, '    w = list(v)\n' + BODY)))
+        self.assertIn('is accepted only in the factory form.', self.explain(GOOD.replace(
+            BODY, '    T.call_packed("runtime.cuTensorMapEncodeTiled", v)\n' + BODY)))
+
+    REJECTIONS = ('no ptx instruction matches these operands; candidates rejected it as:\n'
+                  '  tcgen05_mma_lut_b_ss: tcgen05_mma_lut_b_ss: missing required modifier(s): decompress\n'
+                  '  tcgen05_mma_sp_collector_ab_ss: tcgen05_mma_sp_collector_ab_ss: missing required modifier(s): sp, '
+                  'collector_a, collector_b\n'
+                  '  tcgen05_mma_ws_ss: tcgen05_mma_ws_ss: missing required modifier(s): ws\n'
+                  '  tcgen05_mma_ss: tcgen05_mma_ss expects 9 operand(s) (d_tmem, a_desc, b_desc, idesc, '
+                  'disable_output_lane[4], enable_input_d), got 7\n'
+                  '  tcgen05_mma_ts: tcgen05_mma_ts: operand \'a_tmem\' is a tmem address and must be a uint32')
+
+    def test_ptx_rejections_are_closest_first(self):
+        with self.tool() as tool:
+            self.assertEqual(tool.closest_rejections(self.REJECTIONS).split('\n')[1:], [
+                "  tcgen05_mma_ts: tcgen05_mma_ts: operand 'a_tmem' is a tmem address and must be a uint32",
+                '  tcgen05_mma_ss: tcgen05_mma_ss expects 9 operand(s) (d_tmem, a_desc, b_desc, idesc, '
+                'disable_output_lane[4], enable_input_d), got 7',
+                '  tcgen05_mma_lut_b_ss: tcgen05_mma_lut_b_ss: missing required modifier(s): decompress',
+                '  ... 2 more candidate forms not shown, each missing required modifiers'])
+            self.assertEqual(tool.closest_rejections('no ptx instruction matches'), 'no ptx instruction matches')
+        source, message = self.trace_failure(f'raise ValueError({self.REJECTIONS!r})\n')
+        self.assertTrue(message.startswith('line 6: '), message)
+        self.assertIn("candidates rejected it as:\n  tcgen05_mma_ts: tcgen05_mma_ts: operand", message)
+
+    def test_a_missing_dsl_name_gets_the_closest_documented_names(self):
+        index = ('- `txl.thread_id()` (function): x\n- `txl.entry.thread_id()` (function): x\n'
+                 '- `txl.warp_id()` (function): x\n- `T.cuda.thread_idx(*args)` (function): x\n'
+                 '- `T.cuda.cta_sync(*args)` (function): x\n- `txl.ptx.bar.{sync}(a)`\n- `txl.ptx.bar.{arrive}(a)`\n')
+        with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
+            tool.API_INDEX = Path(directory) / 'TIRX_API_INDEX.md'
+            tool.API_INDEX.write_text(index)
+            names = tool.closest_names
+            self.assertEqual(names("module 'tirx_kernels.tirx_lite' has no attribute 'threadIdx'"),
+                             'Closest documented names: `txl.thread_id`, `T.cuda.thread_idx`.')
+            self.assertEqual(names("module 'tvm_tirx.tirx.script.ir_builder' has no attribute 'cta_sync'"),
+                             'Closest documented names: `T.cuda.cta_sync`.')
+            self.assertEqual(names("module 'tirx_kernels.tirx_lite' has no attribute 'bar'"),
+                             'Closest documented names: `txl.ptx.bar`.')
+            self.assertIsNone(names("module 'tirx_kernels.tirx_lite' has no attribute 'zzzzqq'"))
+            self.assertIsNone(names("module 'numpy' has no attribute 'thread_id'"))
+            self.assertIsNone(names("'KTile' object has no attribute 'ptr_to'"))
 
 if __name__ == '__main__':
     unittest.main()

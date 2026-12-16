@@ -170,19 +170,63 @@ FACTORY_MESSAGES = ('Export ', 'Factory ', 'Unsupported factory', 'Cannot shadow
 
 def explain(source, entry, parameters, stage, exc, path=None):
     """The error text of a failed check: for a source_contract failure, the contract's rule with the
-    offending line and this task's entry; for a trace failure raised from the kernel file, its line
-    and, for the DSL errors below, the rule; otherwise (or when unrecognized) the original message."""
+    offending line and this task's entry (every violation, when the contract found several); for a
+    trace failure raised from the kernel file, its line and, for the DSL errors below, the rule;
+    otherwise (or when unrecognized) the original message."""
     message = str(exc)
     try:
         if stage == 'source_contract':
             if isinstance(exc, SyntaxError):
                 return explain_syntax(source, exc) or message
-            return explain_contract(source, entry, tuple(parameters), message) or message
+            violations = getattr(exc, 'violations', None) or [(message, None)]
+            if len(violations) > 1:
+                return explain_violations(source, entry, tuple(parameters), violations)
+            return explain_contract(source, entry, tuple(parameters), message, violations[0][1]) or message
         if stage == 'trace_error' and path is not None:
             return explain_trace(source, exc, path) or message
     except Exception:
         pass
     return message
+
+
+# Several violations of one file (exploration_contract.ContractViolations): the first explained in
+# full on the first line, with the count, then one line for each other one, in line order. A sentence
+# an earlier line already said (such as the list of allowed calls) is not repeated.
+FIRST_OF = ' ({count} source-rule violations in the file; each is listed on its own line)'
+VIOLATIONS_SHOWN = 8
+MORE_VIOLATIONS = '... and {count} more.'
+SENTENCE = re.compile(r'(?<=[.)]) (?=[A-Z`])')
+
+
+def explain_violations(source, entry, parameters, violations):
+    lines = source.splitlines()
+    # A call on a line whose statement is refused as a whole (a raise, a module-level value) is not
+    # listed again on its own.
+    whole = {line for message, line in violations
+             if message.startswith(('Unsupported module-level constant', 'Unsupported Python syntax',
+                                    'Unsupported factory syntax'))}
+    shown = []
+    for message, line in violations:
+        if line in whole and message.startswith(('Unsupported authoring call', 'Unsupported factory call')):
+            continue
+        text = explain_contract(source, entry, parameters, message, line)
+        if text is None:
+            code = lines[line - 1].strip()[:160] if line and 0 < line <= len(lines) else ''
+            text = f'line {line}: `{code}`: {message}' if line else message
+        if (line, text) not in shown:
+            shown.append((line, text))
+    shown.sort(key=lambda pair: (pair[0] is None, pair[0] or 0))
+    said, out = set(), []
+    for _, text in shown[:VIOLATIONS_SHOWN]:
+        sentences = SENTENCE.split(text)
+        kept = [s for i, s in enumerate(sentences) if i == 0 or s not in said]
+        said.update(sentences)
+        out.append(' '.join(kept))
+    if len(shown) > 1:
+        out[0] += FIRST_OF.format(count=len(shown))
+    if len(shown) > VIOLATIONS_SHOWN:
+        out.append(MORE_VIOLATIONS.format(count=len(shown) - VIOLATIONS_SHOWN))
+    return '\n'.join(out)
 
 
 def explain_syntax(source, exc):
@@ -248,10 +292,112 @@ def kernel_frames(exc, path):
             if f.filename and os.path.realpath(f.filename) == target and f.lineno]
 
 
+# txl.ptx's "no ptx instruction matches these operands" lists every candidate form with its rejection,
+# in registry order, so the form whose modifiers match can come after a dozen forms that need other
+# modifiers. They are shown closest first: an operand type mismatch, then a wrong operand count (the
+# nearest count first), then missing modifiers (the fewest first), then anything else.
+REJECTED = 'candidates rejected it as:\n'
+REJECTIONS_SHOWN = 3
+MORE_REJECTIONS = '  ... {count} more candidate form{s} not shown{why}'
+MORE_MISSING = ', each missing required modifiers'
+OPERAND_COUNT = re.compile(r'expects (\d+) operand\(s\).*, got (\d+)')
+MISSING_MODIFIERS = re.compile(r'missing required modifier\(s\): (.*)')
+
+
+def rejection_rank(reason):
+    count = OPERAND_COUNT.search(reason)
+    if count:
+        return (1, abs(int(count[1]) - int(count[2])))
+    missing = MISSING_MODIFIERS.search(reason)
+    if missing:
+        return (2, len(missing[1].split(',')))
+    if re.search(r"\b(?:operand|destination) '\w+'", reason):
+        return (0, 0)
+    return (3, 0)
+
+
+def closest_rejections(message):
+    """message with a txl.ptx rejection list ordered closest first and cut to REJECTIONS_SHOWN."""
+    head, found, tail = message.partition(REJECTED)
+    if not found:
+        return message
+    rows = tail.split('\n')
+    count = next((i for i, row in enumerate(rows) if not row.startswith('  ')), len(rows))
+    listed, rest = rows[:count], rows[count:]
+    if len(listed) < 2:
+        return message
+    ranked = sorted(listed, key=lambda row: rejection_rank(row))
+    shown, hidden = ranked[:REJECTIONS_SHOWN], ranked[REJECTIONS_SHOWN:]
+    if hidden:
+        why = MORE_MISSING if all(rejection_rank(row)[0] == 2 for row in hidden) else ''
+        shown.append(MORE_REJECTIONS.format(count=len(hidden), s='' if len(hidden) == 1 else 's', why=why))
+    return head + found + '\n'.join(shown + rest)
+
+
+# A DSL module attribute that does not exist (txl.threadIdx): the closest public names of the API index,
+# which lists every module-level txl and T name and every txl.ptx family.
+API_INDEX = Path('/opt/tirx-docs/TIRX_API_INDEX.md')
+MISSING_ATTRIBUTE = re.compile(r"module '([\w.]+)' has no attribute '(\w+)'")
+INDEXED_NAME = re.compile(r'^- `((?:txl|T)(?:\.\w+)+)', re.MULTILINE)
+CLOSEST_NAMES = 'Closest documented names: {names}.'
+NAMES_SHOWN = 3
+NAME_RATIO = 0.8          # difflib ratio of the lowercased names without underscores
+NAME_RATIO_SPREAD = 0.1   # names this close to the best match are shown with it
+
+
+def module_alias(module):
+    if module == 'tirx_kernels.tirx_lite' or module.startswith('tirx_kernels.tirx_lite.'):
+        return 'txl'
+    return 'T' if module.startswith('tvm_tirx') else None
+
+
+def documented_names(module, alias):
+    """The public txl/T names: the API index's (a txl.ptx family once, by its family name), else the
+    module's own public attributes."""
+    try:
+        names = set()
+        for name in INDEXED_NAME.findall(API_INDEX.read_text()):
+            parts = name.split('.')
+            names.add('.'.join(parts[:3]) if parts[1:2] == ['ptx'] else name)
+        return names
+    except OSError:
+        import sys
+        loaded = sys.modules.get(module)
+        return {f'{alias}.{name}' for name in dir(loaded) if not name.startswith('_')} if loaded else set()
+
+
+def closest_names(message):
+    """CLOSEST_NAMES for a missing txl/T module attribute, or None."""
+    import difflib
+    found = MISSING_ATTRIBUTE.search(message)
+    alias = found and module_alias(found[1])
+    if not alias:
+        return None
+    wanted = found[2].lower().replace('_', '')
+    best = {}
+    for name in documented_names(found[1], alias):
+        last = name.rsplit('.', 1)[-1].lower().replace('_', '')
+        ratio = difflib.SequenceMatcher(None, wanted, last).ratio()
+        key = (name.split('.')[0], last)  # one name per root and spelling, the shallowest
+        if ratio >= NAME_RATIO and (key not in best or name.count('.') < best[key][1].count('.')):
+            best[key] = (ratio, name)
+    if not best:
+        return None
+    top = max(ratio for ratio, _ in best.values())
+    kept = sorted((not name.startswith(alias + '.'), -ratio, name.count('.'), name)
+                  for ratio, name in best.values() if ratio >= top - NAME_RATIO_SPREAD)
+    return CLOSEST_NAMES.format(names=', '.join(f'`{name}`' for *_, name in kept[:NAMES_SHOWN]))
+
+
 def explain_trace(source, exc, path):
     """A trace failure with the kernel line that raised it and, for the DSL errors in TRACE_RULES, the
-    rule; a low-level IR contract failure with the kernel lines of its violations. None otherwise."""
-    message = str(exc)
+    rule; a txl.ptx rejection list closest form first; a missing txl/T name with the closest
+    documented names; a low-level IR contract failure with the kernel lines of its violations. None
+    otherwise."""
+    message = closest_rejections(str(exc))
+    names = closest_names(message)
+    if names:
+        message += '\n' + names
     lines = source.splitlines()
 
     def code(line):
@@ -269,7 +415,7 @@ def explain_trace(source, exc, path):
         return f'{message}\n{where}{LOW_LEVEL_IR_RULE}'
     frames = kernel_frames(exc, path)
     if not frames or re.search(r'\bline \d+|kernel\.py:\d+', message):
-        return None
+        return message if message != str(exc) else None
     line = frames[-1][0]
     rule = next((text for key, text in TRACE_RULES if key in message), None)
     return f'line {line}: `{code(line)}`: {message}' + (f'\nRule: {rule}' if rule else '')
@@ -344,7 +490,58 @@ def low_level_ir_lines(exc, path):
     return found
 
 
-def explain_contract(source, entry, parameters, message):
+# A file with neither form of export (often a file written in parts whose last part is missing).
+NO_EXPORT = ('The file has no export: no module-level `def {entry}(...)` (the inline form) and no module-level '
+             '`{entry} = make(...)` assignment (the factory form); functions defined: {functions}. {end}')
+FILE_ENDS = 'The file ends at line {line}{inside}.'
+FILE_ENDS_INSIDE = ', inside `{kind} {name}`'
+BAD_EXPORT = ('the module-level assignment to {entry} must be `{entry} = make(...)`, a call of a function defined '
+              'in this file (functions defined: {functions}).')
+# The preamble of a factory-form violation, said once.
+FACTORY_FORM = ('There is no module-level `def {entry}(...)` (functions defined: {functions}), so the file was '
+                'checked as a factory-form export ({entry} = make(...)).')
+NOT_DEFINED = '`{name}` is not defined in this file, so it cannot be called.'
+FACTORY_CALLS = ' The factory form also accepts tuple/list/str/bool and the one host call T.call_packed("runtime.cuTensorMapEncodeTiled", ...).'
+FACTORY_ONLY_CALL = ' {name}(...) is accepted only in the factory form.'
+FACTORY_ONLY_PACKED = (' The tensor-map host encode T.call_packed("runtime.cuTensorMapEncodeTiled", ...) is accepted '
+                       'only in the factory form.')
+FUNCTIONS_SHOWN = 8
+MODULE_CONSTANT = ('a module-level constant must be a literal, a tuple/list of constants, arithmetic on literals and '
+                   'earlier module-level constants (such as 16384 // MB), or a txl.SwizzleMode member; calls and '
+                   'other expressions are allowed inside {entry} and helpers.')
+
+
+def defined_names(tree):
+    """Every name a file binds anywhere: functions, classes, assignment and loop targets, arguments
+    and imports."""
+    names = set()
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(n.name)
+        elif isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            names.add(n.id)
+        elif isinstance(n, ast.arg):
+            names.add(n.arg)
+        elif isinstance(n, ast.alias):
+            names.add((n.asname or n.name).split('.')[0])
+    return names
+
+
+def file_end(tree, lines):
+    """FILE_ENDS for a source: its last non-blank line and the top-level def it ends inside."""
+    last = max((i for i, text in enumerate(lines, 1) if text.strip()), default=0)
+    inside = ''
+    if tree.body and isinstance(tree.body[-1], (ast.FunctionDef, ast.ClassDef)) and (
+            getattr(tree.body[-1], 'end_lineno', 0) or 0) >= last:
+        node = tree.body[-1]
+        inside = FILE_ENDS_INSIDE.format(kind='class' if isinstance(node, ast.ClassDef) else 'def',
+                                         name=node.name + ('' if isinstance(node, ast.ClassDef) else '(...)'))
+    return FILE_ENDS.format(line=last, inside=inside)
+
+
+def explain_contract(source, entry, parameters, message, line=None):
+    """The rule behind one contract message, at its line (`line`, the line the contract recorded,
+    else the first node it can apply to); None when it is not recognized or cannot be located."""
     import re
     from exploration_contract import FORBIDDEN, IMPORTS, METHODS
     tree = ast.parse(source)
@@ -358,40 +555,75 @@ def explain_contract(source, entry, parameters, message):
         code = lines[node.lineno - 1].strip() if 0 < node.lineno <= len(lines) else ''
         return f'line {node.lineno}: `{code[:160]}`: {text}'
 
+    def on_line(n):
+        return line is not None and (getattr(n, 'lineno', None) == line or any(
+            d.lineno == line for d in getattr(n, 'decorator_list', [])))
+
+    def located(nodes):
+        """The nodes, those on the recorded line first."""
+        nodes = sorted(nodes, key=lambda n: (n.lineno, n.col_offset))
+        return [n for n in nodes if on_line(n)] + [n for n in nodes if not on_line(n)]
+
     def first(predicate):
-        found = [n for n in ast.walk(tree) if hasattr(n, 'lineno') and predicate(n)]
-        return min(found, key=lambda n: (n.lineno, n.col_offset), default=None)
+        found = located(n for n in ast.walk(tree) if hasattr(n, 'lineno') and predicate(n))
+        return found[0] if found else None
 
     entries = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == entry]
     fn = entries[0] if len(entries) == 1 else None
     helpers = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n is not fn}
     reserved = {'T', 'txl', entry, 'mma_shared_layout', 'SMEMPool', *parameters}
+    defined = defined_names(tree)
+    names = sorted({n.name for n in tree.body if isinstance(n, ast.FunctionDef)})
+    functions = (', '.join(names[:FUNCTIONS_SHOWN]) + (f' and {len(names) - FUNCTIONS_SHOWN} more'
+                 if len(names) > FUNCTIONS_SHOWN else '')) or 'none'
+
+    def undefined(name):
+        import builtins
+        return re.fullmatch(r'[A-Za-z_]\w*', name) and name not in defined and not hasattr(builtins, name)
+
+    if not entries and message.startswith('Export ') and message.endswith(' = native_factory(...)'):
+        assigned = [n for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign)) and any(
+            isinstance(t, ast.Name) and t.id == entry for t in (n.targets if isinstance(n, ast.Assign) else [n.target]))]
+        if not assigned:
+            return NO_EXPORT.format(entry=entry, functions=functions, end=file_end(tree, lines))
+        return at(assigned[0], BAD_EXPORT.format(entry=entry, functions=functions))
     if not entries and message.startswith(FACTORY_MESSAGES):
         # Without a def of the entry, the file was checked as a pinned native-factory export.
-        detail = message
+        preamble = FACTORY_FORM.format(entry=entry, functions=functions)
         match = re.match(r'Unsupported factory (call|attribute|syntax): (.+)$', message)
         if match:
             kind, name = match.groups()
             node = first(lambda n: (kind == 'call' and isinstance(n, ast.Call) and ast.unparse(n.func) == name)
                          or (kind == 'attribute' and isinstance(n, ast.Attribute) and n.attr == name)
                          or (kind == 'syntax' and type(n).__name__ == name))
-            detail = at(node, message) if node else message
-        functions = sorted(n.name for n in tree.body if isinstance(n, ast.FunctionDef))
-        return (f'No module-level `def {entry}(...)` was found (functions: {", ".join(functions) or "none"}), '
-                f'so the file was checked as a native factory export ({entry} = factory(...)) and failed: '
-                f'{detail}.')
-    if message.startswith('malformed node or string'):
-        for n in tree.body:
-            if isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) for t in n.targets):
-                try:
-                    ast.literal_eval(n.value)
-                except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
-                    return at(n, 'a module-level constant must be a literal (a number, string, or tuple/list '
-                                 f'of literals), not an expression. Expressions are allowed inside {entry} and '
-                                 'helpers.')
-        return None
+            if node is None:
+                return f'{preamble} It failed: {message}.'
+            if kind == 'call':
+                rule = (NOT_DEFINED.format(name=name) if undefined(name)
+                        else f'call {name}(...) is not allowed. Allowed: {calls}.' + FACTORY_CALLS)
+            elif kind == 'attribute':
+                rule = (f'attribute .{name} is not allowed: attributes starting with _ and '
+                        f'{", ".join(sorted(FORBIDDEN - {"call_packed"}))} are refused.')
+            else:
+                rule = f'{name} is not supported in kernel source.'
+            return at(node, rule) + ' ' + preamble
+        node = first(lambda n: True) if line is not None else None
+        if node is not None and on_line(node):
+            if message.startswith('Factory permits') and isinstance(node, (ast.Import, ast.ImportFrom)):
+                return at(node, f'this import is not allowed. The only allowed imports are: {imports}.') + ' ' + preamble
+            if message.startswith('Factory permits'):
+                return at(node, 'not allowed at module level. Module level may hold only the allowed imports, '
+                                'docstrings, assignments and functions.') + ' ' + preamble
+            return at(node, message + '.') + ' ' + preamble
+        return f'{preamble} It failed: {message}.'
+    match = re.match(r'Unsupported module-level constant: (.+)$', message)
+    if match:
+        names = match.group(1).split(', ')
+        node = first(lambda n: n in tree.body and isinstance(n, ast.Assign) and [
+            t.id for t in n.targets if isinstance(t, ast.Name)] == names)
+        return node and at(node, MODULE_CONSTANT.format(entry=entry))
     if message.startswith('Only documented imports, literal constants'):
-        for n in tree.body:
+        for n in located(tree.body):
             if (isinstance(n, ast.FunctionDef)
                     or isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)
                     or isinstance(n, (ast.Import, ast.ImportFrom)) and ast.unparse(n) in IMPORTS
@@ -401,7 +633,7 @@ def explain_contract(source, entry, parameters, message):
                 return at(n, f'this import is not allowed. The only allowed imports are: {imports}. Helper '
                              'functions must be defined in this file.')
             return at(n, f'not allowed at module level. Module level may hold only the allowed imports, '
-                         f'docstrings, NAME = literal constants, the decorated {entry} and undecorated helper '
+                         f'docstrings, NAME = constant assignments, the decorated {entry} and undecorated helper '
                          'functions; host code (dispatch, checks, globals) is not supported.')
         return None
     if message.startswith('Only the gemm entry may be decorated'):
@@ -412,12 +644,18 @@ def explain_contract(source, entry, parameters, message):
     if match:
         name = match.group(1)
         node = first(lambda n: isinstance(n, ast.Call) and ast.unparse(n.func) == name)
-        return node and at(node, f'call {name}(...) is not allowed. Allowed: {calls}.')
+        if node is None:
+            return None
+        if undefined(name):
+            return at(node, NOT_DEFINED.format(name=name))
+        only = FACTORY_ONLY_CALL.format(name=name) if name in ('tuple', 'list', 'str', 'bool') else ''
+        return at(node, f'call {name}(...) is not allowed. Allowed: {calls}.' + only)
     match = re.match(r'Unsupported attribute: (.+)$', message)
     if match:
         node = first(lambda n: isinstance(n, ast.Attribute) and n.attr == match.group(1))
+        only = FACTORY_ONLY_PACKED if match.group(1) == 'call_packed' else ''
         return node and at(node, f'attribute .{match.group(1)} is not allowed: attributes starting with _ and '
-                           f'{", ".join(sorted(FORBIDDEN))} are refused.')
+                           f'{", ".join(sorted(FORBIDDEN))} are refused.' + only)
     if message.startswith('Private names are unsupported'):
         node = first(lambda n: isinstance(n, ast.Name) and n.id.startswith('__'))
         return node and at(node, f'names starting with __ (here {node.id}) are not allowed.')
@@ -442,8 +680,7 @@ def explain_contract(source, entry, parameters, message):
     if message.startswith('Cannot rebind imports, mutate inputs or assign attributes'):
         protected = reserved | helpers
         inputs = set(parameters[:-1])
-        for n in sorted((n for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign))),
-                        key=lambda n: (n.lineno, n.col_offset)):
+        for n in located(n for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign))):
             for target in n.targets if isinstance(n, ast.Assign) else [n.target]:
                 if isinstance(target, (ast.Tuple, ast.List)) and all(
                         isinstance(t, ast.Name) and t.id not in protected for t in target.elts):
@@ -471,7 +708,7 @@ def explain_contract(source, entry, parameters, message):
         seen = set()
         for n in sorted((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n is not fn),
                         key=lambda n: n.lineno):
-            if n.name in reserved or n.name in seen:
+            if (n.name in reserved or n.name in seen) and (line is None or on_line(n)):
                 return at(n, f'helper name {n.name} is ' + ('defined twice' if n.name in seen else
                              f'reserved (T, txl, mma_shared_layout, SMEMPool, {entry} and the parameters are)') + '.')
             seen.add(n.name)
