@@ -1005,7 +1005,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       parallel_tool_calls=None, format_observations=None, evaluate_next_step=False,
                       evaluate_cpu_time=False, turn_cap_note=False, observation_elision='v10',
                       finding_feedback=frozenset(),
-                      evaluate_reuse=False, deferred_remeasure=None, export_check=False):
+                      evaluate_reuse=False, deferred_remeasure=None, export_check=False, start_kernel=None):
     """infer(input_ids, max_new_tokens) -> raw SGLang response; it raises ContextOverflow for a request
     that does not fit the server's input limit, which ends the episode at the context limit.
     max_context is the window the server accepts: every request keeps its input and max_new_tokens
@@ -1066,6 +1066,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     seeded_kernel is the stub source the caller wrote to /workspace/kernel.py before the episode
     (kernel_stub.py): those bytes count as unchanged for kernel_probe, the forecast words them as
     FORECAST_STUB, and the finalizer does not evaluate them.
+    start_kernel is the correct kernel a start-kernel variant (start_kernel.py) wrote to
+    /workspace/kernel.py before the episode: those bytes count as unchanged for kernel_probe and the
+    forecast words them as FORECAST_EVALUATE. They are no incumbent; the finalizer evaluates them as
+    any saved kernel.py when the episode never did.
     turn_cap_note reports max_turn_tokens as tokens_per_turn in every episode_progress (the caller
     states it in the instructions, turn_cap_instructions). observation_elision (OBSERVATION_ELISIONS)
     is how limit_lines cuts a command output over max_output_lines. finding_feedback
@@ -1269,6 +1273,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     seeded_digest = hashlib.sha256(seeded_kernel.encode()).hexdigest() if seeded_kernel is not None else None
     if kernel_digest is None:
         kernel_digest = seeded_digest
+    if kernel_digest is None and start_kernel is not None:
+        kernel_digest = hashlib.sha256(start_kernel.encode()).hexdigest()
 
     async def probe_if_changed(event, observation):
         """With kernel_probe, the observation plus the probe line when this call changed kernel.py."""

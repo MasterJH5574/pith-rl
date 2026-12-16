@@ -27,7 +27,7 @@ from .core import (CUT_TURN_CLOSES, OBSERVATION_ELISIONS, THINK_CLOSES, ContextO
                    budget_prompt, episode_messages, evaluate_messages, next_step_setting, run_episode, tool_result,
                    turn_cap_instructions)
 from .credit import resolve as resolve_credit
-from . import episode_clock, inference_records, kernel_stub
+from . import episode_clock, inference_records, kernel_stub, start_kernel
 from .episode_clock import EpisodeClock, WaitCapExceeded
 from . import gpu_run, run_tool
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
@@ -357,7 +357,15 @@ async def generate(args, sample, sampling_params, evaluation=False):
     shape = row_shape(sample.metadata)
     if sample.metadata['task_id'] != require_runnable(task, shape).task_id:
         raise ValueError('Dataset task and evaluator identity disagree')
-    expected_prompt = task_prompt(task, shape, config['episode_turns'], context)
+    # A start-kernel variant's row (start_kernel.py) names the variant: the base task's episode with the
+    # variant's prompt and its correct kernel written to /workspace/kernel.py before the first turn.
+    start = start_kernel.for_row(sample.metadata)
+    if start is not None:
+        expected_prompt = start_kernel.prompt(start.id, config['episode_turns'], context)
+        if kernel_stub.enabled(config) is not None:
+            raise ValueError('A start-kernel variant cannot also seed the kernel stub')
+    else:
+        expected_prompt = task_prompt(task, shape, config['episode_turns'], context)
     # "episode_messages": "v11" also states the generated-token budget in the instructions and the
     # prompt's budget line (core.budget_instructions, core.budget_prompt), reports it in every
     # episode_progress and names the limit that stopped a command; absent or "v10" keeps v10's.
@@ -385,6 +393,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
     directory.mkdir(parents=True, exist_ok=False)
     sample.metadata['tirx_trace_directory'] = str(directory.resolve())
     sample.metadata['tirx_policy_versions'] = []
+    if start is not None:
+        sample.metadata['tirx_start_kernel'] = start.record()
+        (directory / 'start-kernel.py').write_text(start.source)
     state = GenerateState(args)
     tokenizer = state.tokenizer
     instructions = json.loads((BASE / 'profiles/provider-neutral-coding.json').read_text())['content']
@@ -730,6 +741,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                              format_observations=observations_formatter(tokenizer, True))
     if stub is not None:
         phase_options['seeded_kernel'] = stub
+    if start is not None:
+        phase_options['start_kernel'] = start.source
     try:
         async with open_sandbox(lambda: make_environment(image, task=task, runtime=execution_runtime,
                                     log_dir=directory / 'commands', memory='16g', workspace_size='4g',
@@ -746,6 +759,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
             if stub is not None:
                 await kernel_stub.seed(env, stub)
                 (directory / 'kernel-stub.py').write_text(stub)
+            if start is not None:
+                await start_kernel.seed(env, start)
             await run_episode(args, sample, tokenizer, infer, env, evaluate,
                 max_turns=config['episode_turns'], stop_on_correct=True,
                 max_generated_tokens=config['episode_generated_tokens'], **phase_options)

@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "variants": {
+    "fp8_blockwise_gemm__start_slow_8fa4fa28": {
+      "task": "fp8_blockwise_gemm",
+      "rung": "slow",
+      "sha256": "8fa4fa28826b5e5bce7694383e097d7a5e81f3ba4d350aae3bd8d0bfdba3f6d2",
+      "latency_ms": 1.4034035,
+      "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
+    },
+    "fp8_blockwise_gemm__start_median_38f952c5": {
+      "task": "fp8_blockwise_gemm",
+      "rung": "median",
+      "sha256": "38f952c5d09068e767c009bb43ef095317decb668ef76dccbb7544c1a5f612e2",
+      "latency_ms": 0.24950375000000002,
+      "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
+    },
+    "fp8_blockwise_gemm__start_best_0c8edfaa": {
+      "task": "fp8_blockwise_gemm",
+      "rung": "best",
+      "sha256": "0c8edfaa6ec0f64e8f0053249bdadf312cee2838e7f1b28bd88e4bc1c76d8a12",
+      "latency_ms": 0.04176,
+      "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
+    },
+    "grouped_fp8_gemm__start_slow_0685e7a5": {
+      "task": "grouped_fp8_gemm",
+      "rung": "slow",
+      "sha256": "0685e7a5f9136c4dbe1ef31234894bef563cfbae04ecbe43dde1c13a19a7ed80",
+      "latency_ms": 0.24529600000000001,
+      "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
+    },
+    "grouped_fp8_gemm__start_median_307d2aa0": {
+      "task": "grouped_fp8_gemm",
+      "rung": "median",
+      "sha256": "307d2aa0631206f1a6b091b88f648856f5df838c3bc59a6eaf1ccb8c04bf3780",
+      "latency_ms": 0.103168,
+      "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
+    },
+    "grouped_fp8_gemm__start_best_63a132fa": {
+      "task": "grouped_fp8_gemm",
+      "rung": "best",
+      "sha256": "63a132faa3f230009e4efb7d94a0feb86e2c6243d9d0fd3574e2ac85dd7a61b2",
+      "latency_ms": 0.048631999999999995,
+      "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
+    },
+    "gqa_causal_prefill__start_slow_153470fd": {
+      "task": "gqa_causal_prefill",
+      "rung": "slow",
+      "sha256": "153470fd88fb96cf9525eda0819622bb6c51b3f4e4a2d5612ae79d6f2d75e04b",
+      "latency_ms": 0.051072,
+      "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
+    },
+    "gqa_causal_prefill__start_median_42896ac2": {
+      "task": "gqa_causal_prefill",
+      "rung": "median",
+      "sha256": "42896ac246237b237addf2a9130c51ddc9b9f35560dc6cf0d65c37f0fd057b77",
+      "latency_ms": 0.036448,
+      "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
+    },
+    "gqa_causal_prefill__start_best_6ed84abc": {
+      "task": "gqa_causal_prefill",
+      "rung": "best",
+      "sha256": "6ed84abc39b43fe5ce1c9991952530e2ee0f308303ecabf40310f118a7eaf0dc",
+      "latency_ms": 0.032488,
+      "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
+    },
+    "gemm_swiglu__start_slow_b1c2389f": {
+      "task": "gemm_swiglu",
+      "rung": "slow",
+      "sha256": "b1c2389f89616b33f90f290880971fb965375690be7ebbab5125fd573487d9e3",
+      "latency_ms": 0.20847225000000003,
+      "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
+    },
+    "gemm_swiglu__start_median_959dfd97": {
+      "task": "gemm_swiglu",
+      "rung": "median",
+      "sha256": "959dfd977982a98f55aa730f84f1b030f5f74c4e0935a66f7b495adeee2140e8",
+      "latency_ms": 0.04364,
+      "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
+    },
+    "gemm_swiglu__start_best_41439b88": {
+      "task": "gemm_swiglu",
+      "rung": "best",
+      "sha256": "41439b88cb52d3d2cb89a3691ba734b12c4ab53a3c397e590fb5e6d52522dbc3",
+      "latency_ms": 0.029248,
+      "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
+    },
+    "gqa_causal_prefill__start_control_ca79d124": {
+      "task": "gqa_causal_prefill",
+      "rung": "control",
+      "sha256": "ca79d124f84c5e8b56f8c479480fe4866920eb5d02c00e453050895ddf751de9",
+      "latency_ms": 0.044832,
+      "latency_source": "harness-calibration.json reference_ms: the task control kernel (rl/controls), its header docstring removed"
+    }
+  }
+}
