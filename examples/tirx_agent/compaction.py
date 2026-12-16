@@ -1695,7 +1695,9 @@ class Checkpoint:
                     if reason == 'stop':
                         return None
                     raise ValueError('Invalid summary generation')
-                note = (tokenizer.decode(ids[thought:], skip_special_tokens=True).strip()
+                # A note written in the thinking call (closed early) can run past the note cap when
+                # that cap is below the thinking budget: it is cut there like any note at its cap.
+                note = (tokenizer.decode(ids[thought:thought + cap], skip_special_tokens=True).strip()
                         if thought is not None else '')
             raw = note
             if reason=='length' and note and not shorten:
