@@ -72,8 +72,14 @@ def splits_for(rows, S, W):
     """[(kind, point, protected_lo, protected_hi)] for one lane's computed rows. 'future' p: perturb
     rows >= p, protect computed rows < p. 'past' q: perturb rows < q, protect computed rows >= q+W-1."""
     out = []
+    trim = os.environ.get('DEP_SCHEDULE') == 'trim'
     for a, b in blocks(rows):
         n = b - a + 1
+        if trim:  # the block's most exposed row and the whole block, each direction
+            out += [('future', p) for p in sorted({a + 1, b + 1}) if p < S]
+            if W < S:
+                out += [('past', r - W + 1) for r in sorted({b, a}, reverse=True) if r - W + 1 >= 1]
+            continue
         fut = sorted({a + o for o in offsets(n)} | {b + 1})
         out += [('future', p) for p in fut if p < S][:MAX_SPLITS_PER_BLOCK]
         if W < S:
