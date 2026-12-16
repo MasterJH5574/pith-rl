@@ -71,6 +71,32 @@ def case_tcgen05(rng):
         {'D': bf16_value(a) @ bf16_value(b).T}
 
 
+def e4m3_bits(values):
+    """E4M3 bytes of float32 values that E4M3 represents exactly as normal numbers (or zero)."""
+    values = np.asarray(values, np.float32)
+    mantissa, exponent = np.frexp(np.abs(values))      # |x| = (2 m) * 2^(e - 1), 2 m in [1, 2)
+    fraction = (2 * mantissa - 1) * 8
+    assert (fraction == np.round(fraction)).all(), 'value not exact in E4M3'
+    field = np.where(values == 0, 0, ((exponent - 1 + 7) << 3) | fraction.astype(np.int64))
+    assert ((values == 0) | ((field >> 3) >= 1)).all(), 'value is subnormal in E4M3'
+    return (field | np.where(values < 0, 0x80, 0)).astype(np.uint8)
+
+
+def case_block_scale(rng):
+    """Elements k / 2 with |k| <= 4 and scale exponents in [-3, 3]: every product and sum is exact."""
+    a, b = rng.integers(-4, 5, size=(128, 32)) / 2, rng.integers(-4, 5, size=(64, 32)) / 2
+    ea, eb = rng.integers(-3, 4, size=128), rng.integers(-3, 4, size=64)
+    expected = ((a * 2.0 ** ea[:, None]) @ (b * 2.0 ** eb[:, None]).T).astype(np.float32)
+    return {'A': e4m3_bits(a), 'B': e4m3_bits(b), 'SFA': (ea + 127).astype(np.uint8),
+            'SFB': (eb + 127).astype(np.uint8), 'D': np.full((128, 64), np.nan, np.float32)}, {'D': expected}
+
+
+def case_tmem_round_trip(rng):
+    a, b = bf16_bits(small(rng, (128, 16))), bf16_bits(small(rng, (32, 16)))
+    return {'A': a, 'B': b, 'D': np.full((128, 32), np.nan, np.float32)}, \
+        {'D': bf16_value(a) @ bf16_value(b).T}
+
+
 # file: (entry, parameters, case)
 EXAMPLES = {
     'mma_sync_tile.py': ('mma_tile', ('A', 'B', 'C'), case_mma),
@@ -78,6 +104,9 @@ EXAMPLES = {
     'cp_async_mbarrier.py': ('cp_async_chunks', ('X', 'Y'), case_cp_async),
     'tma_load_box.py': ('tma_box', ('X', 'Y'), case_tma),
     'tcgen05_mma_tile.py': ('tcgen05_tile', ('A', 'B', 'D'), case_tcgen05),
+    'tcgen05_block_scale_tile.py': ('example_block_scaled_mma_tile', ('A', 'B', 'SFA', 'SFB', 'D'),
+                                    case_block_scale),
+    'tcgen05_tmem_round_trip.py': ('example_tmem_round_trip', ('A', 'B', 'D'), case_tmem_round_trip),
 }
 
 

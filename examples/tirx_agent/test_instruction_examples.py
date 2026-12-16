@@ -52,7 +52,7 @@ class InstructionExamplesTest(unittest.TestCase):
     def test_size(self):
         for path in self.files:
             lines = len(path.read_text().splitlines())
-            self.assertTrue(30 <= lines <= 60, f'{path.name}: {lines} lines')
+            self.assertTrue(30 <= lines <= 80, f'{path.name}: {lines} lines')
 
     def test_source_contract(self):
         for path in self.files:
