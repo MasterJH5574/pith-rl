@@ -888,6 +888,54 @@ KERNEL_ERRORS = {
 }
 
 
+# "export_check" (generate.py; off by default): an evaluate of a kernel.py that parses but exports
+# neither form (no module-level def of the entry and no module-level assignment to it, often a file
+# written in parts whose last part is missing) is answered with NO_EXPORT instead of an evaluation.
+# Like a missing kernel.py (KERNEL_ERRORS), it records no candidate and sends nothing to the judge, so
+# it takes no CPU-gate time. A file that does not parse, or has an export of either form, is evaluated
+# as before; the source contract still decides everything else.
+NO_EXPORT = ('/workspace/kernel.py has no export: no module-level `def {entry}(...)` (the inline form) and no '
+             'module-level `{entry} = make(...)` assignment (the factory form). The file ends at line {line}{inside}. '
+             'It was not evaluated; finish the file, then evaluate again.')
+NO_EXPORT_INSIDE = ', inside `def {name}(...)`'
+
+
+def kernel_entry(metadata):
+    """The export name of a dataset row's task (its registry entry; gemm and attention by name), or
+    None for a task this cannot name."""
+    from . import task_registry
+    task = metadata.get('task')
+    if task in task_registry.LEGACY_TASKS:
+        return task
+    try:
+        return task_registry.get_task(task).entry
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def missing_export(source, entry):
+    """NO_EXPORT for a kernel source that parses and has no module-level def of `entry` and no
+    module-level assignment to it; None otherwise (including a source that does not parse)."""
+    import ast
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return None
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == entry:
+            return None
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(
+            node, (ast.AnnAssign, ast.AugAssign)) else []
+        if any(isinstance(t, ast.Name) and t.id == entry for t in targets):
+            return None
+    lines = source.splitlines()
+    last = max((i for i, text in enumerate(lines, 1) if text.strip()), default=0)
+    inside = ''
+    if tree.body and isinstance(tree.body[-1], ast.FunctionDef) and (tree.body[-1].end_lineno or 0) >= last:
+        inside = NO_EXPORT_INSIDE.format(name=tree.body[-1].name)
+    return NO_EXPORT.format(entry=entry, line=last, inside=inside)
+
+
 async def read_kernel(environment):
     """(source, None) of the workspace kernel.py, or (None, its KERNEL_ERRORS kind).
 
@@ -926,7 +974,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       think_close=THINK_CLOSE, seeded_kernel=None, cut_turn_close='bare',
                       parallel_tool_calls=None, format_observations=None, evaluate_next_step=False,
                       evaluate_cpu_time=False, turn_cap_note=False, observation_elision='v10',
-                      evaluate_reuse=False, deferred_remeasure=None):
+                      evaluate_reuse=False, deferred_remeasure=None, export_check=False):
     """infer(input_ids, max_new_tokens) -> raw SGLang response; it raises ContextOverflow for a request
     that does not fit the server's input limit, which ends the episode at the context limit.
     max_context is the window the server accepts: every request keeps its input and max_new_tokens
@@ -1105,6 +1153,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     sample.reward = None
     sample.status = sample.Status.PENDING
     task_metadata = deepcopy(sample.metadata)
+    entry = kernel_entry(task_metadata) if export_check else None
     started = time.monotonic()
     generated_before = sum(sample.loss_mask) + (compaction.prior_generated if compaction else 0)
 
@@ -1137,6 +1186,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             source, problem = await read_kernel(environment)
             if problem:
                 return {"error": KERNEL_ERRORS[problem]}
+            no_export = missing_export(source, entry) if export_check and entry else None
+            if no_export:
+                return {"error": no_export}
         digest = hashlib.sha256(source.encode()).hexdigest()
         earlier = next((c for c in reversed(sample.metadata["tirx_candidates"]) if evaluate_reuse
                         and c["sha256"] == digest and reusable_evaluation(c["report"])), None)
