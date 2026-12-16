@@ -347,9 +347,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
         raise ValueError('Task runtime changed since the RL configuration was pinned')
     # Credit assignment inside the episode (credit.py); 'episode' unless the config says otherwise.
     credit = resolve_credit(config.get('credit_mode', 'episode'), config.get('credit_options'))
-    # The terminal reward formula (performance_reward.resolve_reward); log1p unless the config says
-    # gate_log. Credit modes read a correct kernel as a positive reward, which gate_log does not keep.
-    reward_options = resolve_reward(config.get('reward_formula', 'log1p'), config.get('reward_options'))
+    # The terminal reward formula (performance_reward.resolve_reward); gate_log unless the config names
+    # the legacy log1p. Credit modes read a correct kernel as a positive reward, which gate_log does not keep.
+    reward_options = resolve_reward(config.get('reward_formula', 'gate_log'), config.get('reward_options'))
     if reward_options is not None and credit[0] != 'episode':
         raise ValueError('reward_formula gate_log requires credit_mode episode')
     context = args.rollout_max_context_len

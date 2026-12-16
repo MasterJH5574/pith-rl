@@ -320,19 +320,22 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
 
 
 class GateLogRewardTests(unittest.TestCase):
-    """reward_formula gate_log: -1 incorrect, max(f, c + ln(ref/t)) correct, 5% buckets as log1p."""
+    """reward_formula gate_log (the default): -1 incorrect, max(f, c + ln(ref/t)) correct, 5% buckets as
+    log1p. The legacy log1p reward is kept only when named."""
     REF=CALIBRATION[TASK][0]
 
     def score(self,t,source=SOURCE):
         return score_rechecks(TASK,sha256(source.encode()).hexdigest(),reports([t,t,t],source))
 
     def scratch(self,**options):
-        return reward_terms(resolve_reward('gate_log',options or None),{'task_id':TASK})
+        return reward_terms(resolve_reward(options=options or None),{'task_id':TASK})
 
-    def test_off_by_default_and_options_validated(self):
-        self.assertIsNone(resolve_reward())
+    def test_gate_log_by_default_and_options_validated(self):
+        approved={'scratch_c':2.,'scratch_f':-.5,'start_c':0.,'start_f':0.}
+        self.assertEqual(resolve_reward(),approved)
+        self.assertEqual(resolve_reward('gate_log'),approved)
+        self.assertIsNone(resolve_reward('log1p'))
         self.assertIsNone(resolve_reward('log1p',{}))
-        self.assertEqual(resolve_reward('gate_log'),{'scratch_c':2.,'scratch_f':-.5,'start_c':0.,'start_f':0.})
         self.assertEqual(resolve_reward('gate_log',{'scratch_c':3})['scratch_c'],3.)
         for formula,options in [('log',None),('log1p',{'scratch_c':2}),('gate_log',{'c':2}),
                                 ('gate_log',{'scratch_f':-1}),('gate_log',{'start_c':float('inf')}),
@@ -365,7 +368,7 @@ class GateLogRewardTests(unittest.TestCase):
         self.assertIs(apply_reward_formula(ungraded,terms),ungraded)
 
     def test_start_kernel_reference_is_the_recorded_start_latency(self):
-        options=resolve_reward('gate_log')
+        options=resolve_reward()
         variant='gemm__start_median_0123abcd'
         meta={'task_id':TASK,'start_kernel':variant,'tirx_start_kernel':{'variant':variant,'latency_ms':.05}}
         terms=reward_terms(options,meta)
@@ -380,7 +383,7 @@ class GateLogRewardTests(unittest.TestCase):
     def test_start_kernel_record_carries_what_the_reward_reads(self):
         from .start_kernel import variants
         variant=next(iter(variants().values()))
-        terms=reward_terms(resolve_reward('gate_log'),{'task_id':TASK,'start_kernel':variant.id,
+        terms=reward_terms(resolve_reward(),{'task_id':TASK,'start_kernel':variant.id,
                                                        'tirx_start_kernel':variant.record()})
         self.assertEqual(terms['reference_ms'],variant.latency_ms)
 
@@ -407,7 +410,9 @@ class GateLogRewardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             group_advantages(rows[:-1]+[apply_reward_formula(failed,self.scratch(scratch_c=3))])
 
-    def test_default_scores_keep_the_log1p_reward(self):
+    def test_legacy_log1p_scores_keep_the_log1p_reward(self):
+        # reward_formula log1p, named explicitly: no terms, and the recorded log1p scores as before.
+        self.assertIsNone(resolve_reward('log1p'))
         rows=[self.score(x,source=f'k{x}') for x in (1,1.04,1.06,2)]*4+[{**self.score(1),'reward':-1.}]*4
         self.assertTrue(all('reward_formula' not in r for r in rows))
         reference=CALIBRATION[TASK][0]

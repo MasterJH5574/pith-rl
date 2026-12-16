@@ -121,18 +121,18 @@ def score_rechecks(task, digest, reports):
             'requests':[list(x) for x in sorted(requests)]}
 
 # The terminal reward of a correct kernel (TIRX_RL_CONFIG 'reward_formula', 'reward_options').
-# 'log1p' (default): log1p(reference_ms / t), the score score_rechecks records.
-# 'gate_log': max(f, c + ln(ref / t)). From scratch, ref is the task's reference_ms (scratch_c, scratch_f).
+# 'gate_log' (default): max(f, c + ln(ref / t)). From scratch, ref is the task's reference_ms (scratch_c, scratch_f).
 # On a start-kernel variant (start_kernel.py), ref is the variant's recorded start latency (start_c, start_f):
 # one constant for all twenty siblings, as reference_ms is, so timing noise of one measure cannot reorder
-# them. An incorrect kernel is -1 and an ungraded one is excluded under both; f > -1 keeps a correct
-# kernel above an incorrect one.
-REWARD_FORMULAS = ('log1p', 'gate_log')
+# them. 'log1p' (legacy, named explicitly): log1p(reference_ms / t), the score score_rechecks records.
+# An incorrect kernel is -1 and an ungraded one is excluded under both; f > -1 keeps a correct kernel
+# above an incorrect one.
+REWARD_FORMULAS = ('gate_log', 'log1p')
 REWARD_DEFAULTS = {'scratch_c': 2., 'scratch_f': -.5, 'start_c': 0., 'start_f': 0.}
 
 
-def resolve_reward(formula='log1p', options=None):
-    """The validated gate_log options, or None for the default log1p reward."""
+def resolve_reward(formula='gate_log', options=None):
+    """The validated gate_log options (the default), or None for the legacy log1p reward."""
     if formula not in REWARD_FORMULAS:
         raise ValueError(f'Unknown reward_formula {formula!r}; expected one of {REWARD_FORMULAS}')
     if formula == 'log1p':
