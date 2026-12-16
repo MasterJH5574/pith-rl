@@ -1,10 +1,13 @@
 """CPU-only checks of the start-kernel variants: python3 -m unittest examples.tirx_agent.test_start_kernel."""
+import ast
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import re
 import tempfile
+import tokenize
 import unittest
 
 from . import kernel_stub, start_kernel, task_registry
@@ -48,12 +51,11 @@ class VariantRegistrationTests(unittest.TestCase):
             rungs = ['slow', 'median', 'best'] + (['control'] if task == 'gqa_causal_prefill' else [])
             self.assertEqual(sorted(v.rung for v in variants.values() if v.task == task), sorted(rungs))
 
-    def test_control_variant_is_the_control_without_its_docstring(self):
+    def test_control_variant_is_the_control_without_comments(self):
         [variant] = [v for v in start_kernel.variants().values() if v.rung == 'control']
         control = (ROOT / 'setup/tirx-b200/rl/controls/gqa_causal_prefill.py').read_text()
         self.assertTrue(control.startswith('"""'))
-        self.assertEqual(control[control.index('"""\n', 3) + 4:], variant.source)
-        self.assertNotIn('"""', variant.source.split('\n', 1)[0])
+        self.assertEqual(start_kernel.strip_comments(control), variant.source)
         for word in ('reference', 'control', 'operator', 'never exposed', 'ported', 'FlashAttention'):
             self.assertNotIn(word.lower(), variant.source.lower())
         task_id = task_registry.get_task('gqa_causal_prefill').shape().task_id
@@ -72,6 +74,26 @@ class VariantRegistrationTests(unittest.TestCase):
                 self.assertEqual(task_registry.require_runnable(variant.task).task_id,
                                  task_registry.get_task(variant.task).shape().task_id)
                 self.assertNotIn(variant_id, task_registry.tasks())
+
+    def test_kernels_have_no_comments_or_docstrings(self):
+        # Stored stripped, so no comment of an earlier episode points the model at a reference file.
+        for variant_id, variant in start_kernel.variants().items():
+            with self.subTest(variant=variant_id):
+                source = variant.source
+                tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
+                self.assertEqual([t.string for t in tokens if t.type == tokenize.COMMENT], [])
+                self.assertEqual(start_kernel.docstrings(ast.parse(source)), [])
+                self.assertEqual(start_kernel.strip_comments(source), source)
+                self.assertEqual(variant_id, f'{variant.task}__start_{variant.rung}_{variant.sha256[:8]}')
+
+    def test_strip_comments_keeps_the_code(self):
+        source = ('"""Module."""\n\n# header\n\nimport x  # why\n\n\n# a\n\n# b\ndef f(a):\n'
+                  '    """Doc,\n    two lines."""\n    s = "# not a comment"\n    return s  # done\n\n\n'
+                  'class C:\n    \'\'\'Doc.\'\'\'\n    y = 1\n# tail\n')
+        self.assertEqual(start_kernel.strip_comments(source),
+                         'import x\n\n\ndef f(a):\n    s = "# not a comment"\n    return s\n\n\nclass C:\n    y = 1\n')
+        with self.assertRaisesRegex(ValueError, 'shares a line'):
+            start_kernel.strip_comments('def f(): """Doc."""; return 1\n')
 
     def test_rungs_are_ordered_by_start_latency(self):
         for task in PROBE:
@@ -116,7 +138,7 @@ class VariantRegistrationTests(unittest.TestCase):
 
 class PromptTests(unittest.TestCase):
     def test_exact_prompt_of_one_variant(self):
-        self.assertEqual(start_kernel.prompt('fp8_blockwise_gemm__start_median_38f952c5', 180, 131072),
+        self.assertEqual(start_kernel.prompt('fp8_blockwise_gemm__start_median_9d5ba6fb', 180, 131072),
                          FP8_MEDIAN_PROMPT)
 
     def test_prompt_is_the_base_prompt_with_the_start_paragraph(self):
@@ -152,19 +174,19 @@ class PromptTests(unittest.TestCase):
 
     def test_budget_line_takes_the_v11_rewrite(self):
         from .core import budget_prompt
-        prompt = start_kernel.prompt('gemm_swiglu__start_best_41439b88', 180, 131072)
+        prompt = start_kernel.prompt('gemm_swiglu__start_best_2948674e', 180, 131072)
         self.assertTrue(budget_prompt(prompt, 180, 131072, 163840).endswith(
             'Budget: 180 turns, 131072 context tokens, 163840 generated tokens.\n'))
 
     def test_stub_cannot_apply_to_a_variant(self):
-        prompt = start_kernel.prompt('gemm_swiglu__start_best_41439b88', 180, 131072)
+        prompt = start_kernel.prompt('gemm_swiglu__start_best_2948674e', 180, 131072)
         with self.assertRaisesRegex(ValueError, 'workspace starts empty'):
             kernel_stub.stub_prompt(prompt)
 
 
 class SeedingTests(unittest.IsolatedAsyncioTestCase):
     async def test_seed_writes_the_start_kernel_once(self):
-        variant = start_kernel.get_variant('grouped_fp8_gemm__start_slow_0685e7a5')
+        variant = start_kernel.get_variant('grouped_fp8_gemm__start_slow_68d5007b')
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / 'kernel.py')
             sandbox = Sandbox()
@@ -175,7 +197,7 @@ class SeedingTests(unittest.IsolatedAsyncioTestCase):
                 await start_kernel.seed(sandbox, variant, path)
 
     def test_record_names_the_start(self):
-        variant = start_kernel.get_variant('gqa_causal_prefill__start_best_6ed84abc')
+        variant = start_kernel.get_variant('gqa_causal_prefill__start_best_91449370')
         self.assertEqual(variant.record(), {'variant': variant.id, 'task': 'gqa_causal_prefill', 'rung': 'best',
                                             'sha256': variant.sha256, 'latency_ms': variant.latency_ms,
                                             'latency_source': variant.latency_source})
@@ -214,14 +236,14 @@ class SeedingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unchanged_start_is_evaluated_at_the_end(self):
         # The start kernel is no incumbent: an episode that never evaluates it is finalized on it.
-        start = start_kernel.get_variant('gemm_swiglu__start_slow_b1c2389f').source
+        start = start_kernel.get_variant('gemm_swiglu__start_slow_3f3f04f6').source
         look = '{"name":"run_command","arguments":{"command":"look"}}'
         sample, evaluated, _ = await self.episode([look], start, max_turns=1)
         self.assertEqual(evaluated, [start])
         self.assertIn('tirx_terminal_evaluation', sample.metadata)
 
     async def test_forecast_says_evaluate_not_write(self):
-        start = start_kernel.get_variant('gemm_swiglu__start_slow_b1c2389f').source
+        start = start_kernel.get_variant('gemm_swiglu__start_slow_3f3f04f6').source
         look = '{"name":"run_command","arguments":{"command":"look"}}'
         _, _, requests = await self.episode([look, look], start, max_turns=2, include_progress=True,
                                             low_context_tokens=16384, max_generated_tokens=1000,
@@ -240,10 +262,10 @@ def report_module():
 class ReportTests(unittest.TestCase):
     def test_features_come_from_code_not_comments(self):
         report = report_module()
-        expected = {'fp8_blockwise_gemm__start_slow_8fa4fa28': [], 'fp8_blockwise_gemm__start_median_38f952c5': ['mma_sync'],
-                    'fp8_blockwise_gemm__start_best_0c8edfaa': ['tcgen05', 'tma'],
-                    'gemm_swiglu__start_slow_b1c2389f': ['tcgen05'],
-                    'gemm_swiglu__start_best_41439b88': ['cta2', 'tcgen05', 'tma']}
+        expected = {'fp8_blockwise_gemm__start_slow_bd4f3861': [], 'fp8_blockwise_gemm__start_median_9d5ba6fb': ['mma_sync'],
+                    'fp8_blockwise_gemm__start_best_2962eca7': ['tcgen05', 'tma'],
+                    'gemm_swiglu__start_slow_3f3f04f6': ['tcgen05'],
+                    'gemm_swiglu__start_best_2948674e': ['cta2', 'tcgen05', 'tma']}
         for variant_id, features in expected.items():
             self.assertEqual(report.features(start_kernel.get_variant(variant_id).source), features)
         self.assertEqual(report.features('# tcgen05.mma\n"""cp.async.bulk.tensor"""\nX = "mma.sync"\n'), ['mma_sync'])
@@ -255,7 +277,7 @@ class ReportTests(unittest.TestCase):
 
     def test_episode_and_group_rows(self):
         report = report_module()
-        variant = start_kernel.get_variant('gemm_swiglu__start_median_959dfd97')
+        variant = start_kernel.get_variant('gemm_swiglu__start_median_53c7b310')
         start = variant.source
         faster = start.replace('\n', '\n\n', 3)
 

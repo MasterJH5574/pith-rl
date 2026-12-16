@@ -17,14 +17,20 @@ Variants live in setup/tirx-b200/start-kernels/variants.json, keyed by id
 ``<task>__start_<rung>_<sha256[:8]>``; each kernel's source is start-kernels/kernels/<sha256>.py. The
 recorded start latency (``latency_ms``) is the kernel's median rollout latency on the judge it was
 measured on (``latency_source``); analysis only, never shown to the model.
+
+The kernels are stored without comments or docstrings (strip_comments) to keep the start neutral: a
+comment written in an earlier episode must not point the model at a reference file or a pattern.
 """
+import ast
 from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
+import io
 import json
 import math
 from pathlib import Path
 import re
+import tokenize
 
 from . import kernel_stub
 from .task_registry import BASE, get_task, task_prompt
@@ -33,7 +39,7 @@ DIRECTORY = BASE / 'start-kernels'
 VARIANTS = DIRECTORY / 'variants.json'
 TEMPLATE = 'start-kernel.txt'
 # slow, median, best: rungs of verified rollout kernels by latency; control: the task's control kernel
-# (rl/controls/<task>.py) with its header docstring removed, at the task's calibrated reference time.
+# (rl/controls/<task>.py) without comments or docstrings, at the task's calibrated reference time.
 RUNGS = ('slow', 'median', 'best', 'control')
 FIELD = 'start_kernel'  # the dataset row's metadata key naming the variant
 ID = re.compile(r'(?P<task>[a-z0-9_]+?)__start_(?P<rung>[a-z]+)_(?P<sha8>[0-9a-f]{8})')
@@ -60,6 +66,55 @@ class Variant:
         """The episode metadata of this variant (tirx_start_kernel)."""
         return {'variant': self.id, 'task': self.task, 'rung': self.rung, 'sha256': self.sha256,
                 'latency_ms': self.latency_ms, 'latency_source': self.latency_source}
+
+
+def docstrings(tree):
+    """The module, class and function docstring statements of an ast tree."""
+    nodes = [tree] + [n for n in ast.walk(tree) if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))]
+    return [n.body[0] for n in nodes if n.body and isinstance(n.body[0], ast.Expr)
+            and isinstance(n.body[0].value, ast.Constant) and isinstance(n.body[0].value.value, str)]
+
+
+def strip_comments(source):
+    """source without its # comments and docstrings, its code bytes otherwise unchanged. A line left
+    empty is dropped; the blank-line runs around dropped lines merge into the longest of them, and
+    into none at the start or end of the file. Refuses a docstring that shares a line with code."""
+    lines = source.splitlines(keepends=True)
+    dropped = set()
+    for statement in docstrings(ast.parse(source)):
+        first, last = statement.lineno - 1, statement.end_lineno - 1
+        after = lines[last][statement.end_col_offset:].strip()
+        if lines[first][:statement.col_offset].strip() or (after and not after.startswith('#')):
+            raise ValueError(f'The docstring at line {first + 1} shares a line with code')
+        dropped.update(range(first, last + 1))
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        row, column = token.start[0] - 1, token.start[1]
+        if token.type == tokenize.COMMENT and row not in dropped:
+            code = lines[row][:column].rstrip()
+            if code:
+                lines[row] = code + lines[row][len(lines[row].rstrip('\r\n')):]
+            else:
+                dropped.add(row)
+    out, blanks, runs = [], [], [0]  # the blank lines since the last code line, and their runs between dropped lines
+    for index, line in enumerate(lines):
+        if index in dropped:
+            runs.append(0)
+        elif not line.strip():
+            blanks.append(line)
+            runs[-1] += 1
+        else:
+            if len(runs) == 1:
+                out.extend(blanks)
+            elif out:
+                out.extend(['\n'] * max(runs))
+            out.append(line)
+            blanks, runs = [], [0]
+    if len(runs) == 1:
+        out.extend(blanks)
+    stripped = ''.join(out)
+    if docstrings(ast.parse(stripped)):
+        raise ValueError('A string statement became a docstring')
+    return stripped
 
 
 def _check(condition, message):

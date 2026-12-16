@@ -1,94 +1,94 @@
 {
   "schema": 1,
   "variants": {
-    "fp8_blockwise_gemm__start_slow_8fa4fa28": {
+    "fp8_blockwise_gemm__start_slow_bd4f3861": {
       "task": "fp8_blockwise_gemm",
       "rung": "slow",
-      "sha256": "8fa4fa28826b5e5bce7694383e097d7a5e81f3ba4d350aae3bd8d0bfdba3f6d2",
+      "sha256": "bd4f38612a0e7f679229a7e77d76ff253bbc1e5c1593fdba98df73ea4b9f7fbc",
       "latency_ms": 1.4034035,
       "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
     },
-    "fp8_blockwise_gemm__start_median_38f952c5": {
+    "fp8_blockwise_gemm__start_median_9d5ba6fb": {
       "task": "fp8_blockwise_gemm",
       "rung": "median",
-      "sha256": "38f952c5d09068e767c009bb43ef095317decb668ef76dccbb7544c1a5f612e2",
+      "sha256": "9d5ba6fbc54fae8607f48241e8dc39cc47b31d773be0b26818d9beba1f3c2021",
       "latency_ms": 0.24950375000000002,
       "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
     },
-    "fp8_blockwise_gemm__start_best_0c8edfaa": {
+    "fp8_blockwise_gemm__start_best_2962eca7": {
       "task": "fp8_blockwise_gemm",
       "rung": "best",
-      "sha256": "0c8edfaa6ec0f64e8f0053249bdadf312cee2838e7f1b28bd88e4bc1c76d8a12",
+      "sha256": "2962eca7f80edb4e4c78ce07bd41bb7686d5a2b3d6d0117c91373f3eee678815",
       "latency_ms": 0.04176,
       "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
     },
-    "grouped_fp8_gemm__start_slow_0685e7a5": {
+    "grouped_fp8_gemm__start_slow_68d5007b": {
       "task": "grouped_fp8_gemm",
       "rung": "slow",
-      "sha256": "0685e7a5f9136c4dbe1ef31234894bef563cfbae04ecbe43dde1c13a19a7ed80",
+      "sha256": "68d5007b401b7b2e7bd4d7aec604061951c5fbee1b441912fa57c9e8d531bb72",
       "latency_ms": 0.24529600000000001,
       "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
     },
-    "grouped_fp8_gemm__start_median_307d2aa0": {
+    "grouped_fp8_gemm__start_median_cbc77fea": {
       "task": "grouped_fp8_gemm",
       "rung": "median",
-      "sha256": "307d2aa0631206f1a6b091b88f648856f5df838c3bc59a6eaf1ccb8c04bf3780",
+      "sha256": "cbc77fea63019e24954456e52265bc64dc2046d41030da61ed40890203cb1ac8",
       "latency_ms": 0.103168,
       "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
     },
-    "grouped_fp8_gemm__start_best_63a132fa": {
+    "grouped_fp8_gemm__start_best_44816c83": {
       "task": "grouped_fp8_gemm",
       "rung": "best",
-      "sha256": "63a132faa3f230009e4efb7d94a0feb86e2c6243d9d0fd3574e2ac85dd7a61b2",
+      "sha256": "44816c83300949983fc7c936b70bd631f1654a8fc8247d88c938263639beec15",
       "latency_ms": 0.048631999999999995,
       "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
     },
-    "gqa_causal_prefill__start_slow_153470fd": {
+    "gqa_causal_prefill__start_slow_cd0c4258": {
       "task": "gqa_causal_prefill",
       "rung": "slow",
-      "sha256": "153470fd88fb96cf9525eda0819622bb6c51b3f4e4a2d5612ae79d6f2d75e04b",
+      "sha256": "cd0c425893a14d3a58b69cf8daf51e129b112981eb17c04264801366539e40fe",
       "latency_ms": 0.051072,
       "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
     },
-    "gqa_causal_prefill__start_median_42896ac2": {
+    "gqa_causal_prefill__start_median_cc5f94ae": {
       "task": "gqa_causal_prefill",
       "rung": "median",
-      "sha256": "42896ac246237b237addf2a9130c51ddc9b9f35560dc6cf0d65c37f0fd057b77",
+      "sha256": "cc5f94aef8566987ba9a90abbab7550f2b10eed9ed29334fd74929003117de80",
       "latency_ms": 0.036448,
       "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
     },
-    "gqa_causal_prefill__start_best_6ed84abc": {
+    "gqa_causal_prefill__start_best_91449370": {
       "task": "gqa_causal_prefill",
       "rung": "best",
-      "sha256": "6ed84abc39b43fe5ce1c9991952530e2ee0f308303ecabf40310f118a7eaf0dc",
+      "sha256": "914493701e1e6d0311488b0f3a1e7812b89d909639d1c9ece217f6e7bc645405",
       "latency_ms": 0.032488,
       "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
     },
-    "gemm_swiglu__start_slow_b1c2389f": {
+    "gemm_swiglu__start_slow_3f3f04f6": {
       "task": "gemm_swiglu",
       "rung": "slow",
-      "sha256": "b1c2389f89616b33f90f290880971fb965375690be7ebbab5125fd573487d9e3",
+      "sha256": "3f3f04f64f62336525d609e378b0710699728a9a61b195b8b07959dfd554d721",
       "latency_ms": 0.20847225000000003,
       "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
     },
-    "gemm_swiglu__start_median_959dfd97": {
+    "gemm_swiglu__start_median_53c7b310": {
       "task": "gemm_swiglu",
       "rung": "median",
-      "sha256": "959dfd977982a98f55aa730f84f1b030f5f74c4e0935a66f7b495adeee2140e8",
+      "sha256": "53c7b310e1cb58acc17d133dd67d239bcf7883bf56c99bb4213734faff125638",
       "latency_ms": 0.04364,
       "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
     },
-    "gemm_swiglu__start_best_41439b88": {
+    "gemm_swiglu__start_best_2948674e": {
       "task": "gemm_swiglu",
       "rung": "best",
-      "sha256": "41439b88cb52d3d2cb89a3691ba734b12c4ab53a3c397e590fb5e6d52522dbc3",
+      "sha256": "2948674ea4c82c7c80f800351abc84025130e97ae36cc77d8fe9a75de23caaba",
       "latency_ms": 0.029248,
       "latency_source": "reward-offline/out/ladders.txt: median rollout latency (v12q oracle)"
     },
-    "gqa_causal_prefill__start_control_ca79d124": {
+    "gqa_causal_prefill__start_control_957081aa": {
       "task": "gqa_causal_prefill",
       "rung": "control",
-      "sha256": "ca79d124f84c5e8b56f8c479480fe4866920eb5d02c00e453050895ddf751de9",
+      "sha256": "957081aaf29465125c5a5dc95832a7dac58b01438763bbe74aee825b56c68d20",
       "latency_ms": 0.044832,
       "latency_source": "harness-calibration.json reference_ms: the task control kernel (rl/controls), its header docstring removed"
     }

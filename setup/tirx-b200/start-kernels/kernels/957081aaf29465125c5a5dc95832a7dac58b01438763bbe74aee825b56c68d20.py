@@ -21,8 +21,6 @@ MMA = "tcgen05.mma.cta_group::1.kind::f16"
 COMMIT = "tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64"
 LD32 = "tcgen05.ld.sync.aligned.32x32b.x32.b32"
 ST16 = "tcgen05.st.sync.aligned.32x32b.x16.b32"
-# kind::f16 instruction descriptors (PTX ISA): F32 accumulator (bit 4), BF16 A and B (bits 7, 10),
-# N >> 3 at bits 17-22, M >> 4 at bits 24-28; PV also transposes B (bit 16: V is MN-major).
 IDESC_QK = 0x8200490
 IDESC_PV = 0x8210490
 
@@ -32,7 +30,6 @@ def wait(bar, phase):
 
 
 def issue_qk(it, tmem, q_desc, k_desc, k_tile, bars):
-    """S = Q K^T for key tile `it` (8 MMAs of K = 16), then release its K stage."""
     k_full, k_empty, _, _, s_full, _, _ = bars
     stage = it % STAGES
     wait(k_full.ptr_to([stage]), (it // STAGES) & 1)
@@ -47,14 +44,11 @@ def issue_qk(it, tmem, q_desc, k_desc, k_tile, bars):
 
 
 def issue_pv(it, tmem, v_desc, v_tile, bars):
-    """O += P V for key tile `it` once its P is in tensor memory, then release its V stage."""
     _, _, v_full, v_empty, _, p_full, o_done = bars
     stage = it % STAGES
     wait(p_full.ptr_to([0]), it & 1)
     txl.ptx.tcgen05.fence__after_thread_sync()
     wait(v_full.ptr_to([stage]), (it // STAGES) & 1)
-    # MN-major V: 64-wide N halves 16 KiB apart (LBO), 8-key groups 1 KiB (SBO); a K step of 16
-    # keys is 16 rows of 128 B (+128 in 16-byte units).
     v_desc.init(v_tile[stage].ptr_to(0, 0), ldo=1024, sdo=64, swizzle=3)
     for ki in range(BLOCK // 16):
         txl.ptx[MMA](tmem + txl.uint32(O_COL), tmem + txl.uint32(P_COL + ki * 8),
@@ -70,7 +64,6 @@ def gqa_causal_prefill(Q: txl.Tensor((S, HQ, D), "bfloat16"), K: txl.Tensor((S, 
     q_map = txl.stack_alloca("tensormap", 1)
     k_map = txl.stack_alloca("tensormap", 1)
     v_map = txl.stack_alloca("tensormap", 1)
-    # (64 dims, positions, heads x 2 halves): strides H*D*2 bytes per position, 128 bytes per half.
     txl.cu_tensor_map_encode_tiled(q_map, "bfloat16", 3, Q.data, 64, S, HQ * 2, HQ * D * 2, 128,
                                    64, BLOCK, 2, 1, 1, 1, 0, 3, 2, 0)
     txl.cu_tensor_map_encode_tiled(k_map, "bfloat16", 3, K.data, 64, S, HKV * 2, HKV * D * 2, 128,
@@ -86,7 +79,6 @@ def gqa_causal_prefill(Q: txl.Tensor((S, HQ, D), "bfloat16"), K: txl.Tensor((S, 
     head = cta % HQ
     group = head // GROUP
     q0 = qtile * BLOCK
-    # Key tiles 0 .. t cover positions 0 .. q0+127.
     ntiles = qtile + 1
     first = 0
 
@@ -127,7 +119,6 @@ def gqa_causal_prefill(Q: txl.Tensor((S, HQ, D), "bfloat16"), K: txl.Tensor((S, 
     txl.ptx.ld.shared.u32(tmem, tmem_slot.ptr_to([0]))
 
     with txl.if_(warp == 0), txl.then_():
-        # Producer: Q once, then K and V of each key tile through two-stage rings.
         with txl.if_(lane == 0), txl.then_():
             txl.ptx.mbarrier.arrive.expect_tx.shared.b64(q_full.ptr_to([0]), txl.uint32(TILE_BYTES))
             txl.ptx[TMA_LOAD](q_tile.ptr_to(0, 0), txl.address_of(q_map), txl.int32(0), txl.cast(q0, "int32"),
@@ -146,14 +137,10 @@ def gqa_causal_prefill(Q: txl.Tensor((S, HQ, D), "bfloat16"), K: txl.Tensor((S, 
                                   txl.cast(group * 2, "int32"), v_full.ptr_to([stage]))
 
     with txl.if_(warp == 1), txl.then_():
-        # MMA issuer: S = Q K^T for a tile once the previous tile's P is in tensor memory, and
-        # O += P V for that previous tile first.
         with txl.if_(lane == 0), txl.then_():
             q_desc = txl.SmemDescriptor()
             k_desc = txl.SmemDescriptor()
             v_desc = txl.SmemDescriptor()
-            # K-major 128B-swizzled [128, 128] tiles: two 64-column halves 16 KiB apart (16-byte
-            # units: K step of 16 = +2 inside a half, +1024 to the next half); 8-row groups 1 KiB.
             q_desc.init(q_tile.ptr_to(0, 0), ldo=1024, sdo=64, swizzle=3)
 
             wait(q_full.ptr_to([0]), 0)
@@ -166,7 +153,6 @@ def gqa_causal_prefill(Q: txl.Tensor((S, HQ, D), "bfloat16"), K: txl.Tensor((S, 
             issue_pv(ntiles - 1, tmem, v_desc, v_tile, bars)
 
     with txl.if_(warp >= 2), txl.then_():
-        # Softmax: thread = one query row = one tensor-memory lane of its warp's quadrant.
         quadrant = warp % 4
         row = q0 + quadrant * 32 + lane
         lanes = txl.shift_left(txl.cast(quadrant * 32, "uint32"), txl.uint32(16))
@@ -195,7 +181,6 @@ def gqa_causal_prefill(Q: txl.Tensor((S, HQ, D), "bfloat16"), K: txl.Tensor((S, 
                 txl.assign(x[j], txl.Select(key <= row, x[j] * txl.float32(SCALE_LOG2),
                                             txl.float32(NEG_INF)))
                 txl.assign(m_new, txl.max(m_new, x[j]))
-            # A tile with no allowed key for this row leaves the maximum at NEG_INF: its weights are 0.
             txl.assign(m_use, txl.Select(m_new > txl.float32(-1.0e38), m_new, txl.float32(0)))
             txl.ptx.ex2.approx.ftz.f32(alpha, m - m_use)
             txl.assign(m, m_new)
@@ -205,7 +190,6 @@ def gqa_causal_prefill(Q: txl.Tensor((S, HQ, D), "bfloat16"), K: txl.Tensor((S, 
                 txl.assign(total, total + x[j])
             with txl.unroll(0, BLOCK // 2) as j:
                 txl.ptx.cvt.rn.bf16x2.f32(packed[j], x[2 * j + 1], x[2 * j])
-            # The previous P.V must be done before P is overwritten and O rescaled.
             with txl.if_(it > 0), txl.then_():
                 wait(o_done.ptr_to([0]), (it - 1) & 1)
                 txl.ptx.tcgen05.fence__after_thread_sync()
@@ -222,7 +206,6 @@ def gqa_causal_prefill(Q: txl.Tensor((S, HQ, D), "bfloat16"), K: txl.Tensor((S, 
             txl.ptx.tcgen05.wait__st.sync.aligned()
             txl.ptx.tcgen05.fence__before_thread_sync()
             txl.ptx.mbarrier.arrive.shared.b64(p_full.ptr_to([0]), txl.uint32(1))
-        # Epilogue: O / total, BF16, straight to global memory (256 contiguous bytes per row).
         wait(o_done.ptr_to([0]), (ntiles - 1) & 1)
         txl.ptx.tcgen05.fence__after_thread_sync()
         inverse = txl.local_scalar("float32")

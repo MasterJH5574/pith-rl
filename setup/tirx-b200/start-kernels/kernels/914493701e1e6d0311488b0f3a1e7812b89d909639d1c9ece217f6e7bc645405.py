@@ -1,14 +1,8 @@
-# Causal grouped-query attention prefill for B200 (sm_100a).
-# Pattern adapted from tirx_kernels/attention/flash_attention2.py (TIRx authors, Apache-2.0):
-# swizzled shared memory, cp.async commit/wait groups, ldmatrix, mma.sync m16n8k16,
-# online softmax, bf16 weights x bf16 V PV. Specialized to fixed shapes:
-# S=1024, 32 Q / 8 KV heads (G=4), D=128, bf16, causal j <= i. One CTA = (kv head, 16
-# positions); 4 sibling Q heads packed into m16 rows (row r = 4*(pos-posb) + h).
 from tvm_tirx.script import tirx as T
 import tirx_kernels.tirx_lite as txl
 
 FULL = 0xFFFFFFFF
-SCALE = 0.12751743082459868  # log2(e) / sqrt(128)
+SCALE = 0.12751743082459868
 NEG = -1.0e30
 
 

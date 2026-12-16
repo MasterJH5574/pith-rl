@@ -1,16 +1,3 @@
-# Dense FP8 e4m3 blockwise-scaled GEMM (DeepGEMM-style) for B200/sm_100a.
-# D[m,n] = sum_k e4m3(A[m,k])*SFA[m,k//128] * e4m3(B[n,k])*SFB[n//128,k//128];
-# powers of two => promoting each 128-k mma partial by the exact power-of-two
-# scale loses nothing beyond fp32 accumulation.
-# One CTA per 128x128 tile. TMA stages A/B k-slices (128B swizzle); a single mma
-# warp issues tcgen05.mma cta_group::1 kind::f8f6f4 (K=32 x4) into tmem; the four
-# math warps promote every k-block: tcgen05.ld/st 32 columns, multiply by
-# SFA[m,kb]*SFB[nb,kb], store scaled accumulator back; final k-block goes straight
-# to bf16 global stores.
-# Modeled on TIRx reference kernels: tirx_kernels/ported/deepgemm/mqa_logits_fp8.py
-# (TMA+tcgen05 pipeline structure) and tirx_kernels/ported/cudnn/amax/dense_
-# blockscaled_gemm_persistent_amax.py (descriptor/mbar helpers); dense 1-CTA
-# 128x128 tiles, per-k-block promotion and direct bf16 epilogue are this task's.
 from tvm_tirx.script import tirx as T
 import tirx_kernels.tirx_lite as txl
 

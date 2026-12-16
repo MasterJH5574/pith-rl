@@ -1,16 +1,8 @@
-# Dense FP8 GEMM with blockwise scales (DeepGEMM style), B200 sm_100a.
-# D = A @ B.T : A uint8 e4m3 [4096,2048], SFA f32 [4096,16] (per row, 128-K block),
-# B uint8 e4m3 [2048,2048] (K contiguous), SFB f32 [16,16] (per 128x128 block),
-# D bf16 [4096,2048]. All scales are powers of two.
-# SIMT kernel: 128x128 CTA tile, 256 threads, each thread 8 M rows x 8 N cols of output.
-# e4m3 -> f32 decode via f16; per-K-block scales folded as exact pow2 multiplies;
-# fp32 FMA accumulation (one rounding per k, so error <= gamma_K * sum|terms|).
 import tirx_kernels.tirx_lite as txl
 
 def unpack4(u, o0, o1, o2, o3):
     _lo16 = txl.uint32(0xFFFF)
     _sh16 = txl.uint32(16)
-    # one uint32 holding 4 e4m3 bytes (little endian) -> 4 float32
     lo = txl.local_scalar("uint32")
     hi = txl.local_scalar("uint32")
     d1 = txl.local_scalar("uint32")

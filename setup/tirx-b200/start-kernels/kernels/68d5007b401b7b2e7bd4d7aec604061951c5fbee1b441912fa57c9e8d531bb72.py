@@ -1,4 +1,3 @@
-"""M-grouped FP8 (e4m3) GEMM, DeepGEMM contiguous layout, sm_100a, mma.sync path."""
 import tirx_kernels.tirx_lite as txl
 
 _MMA = "mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32"

@@ -1,11 +1,3 @@
-# BF16 GEMM with fused SwiGLU epilogue on B200 (sm_100a).
-# Y = silu(X @ W[:1024].T) * (X @ W[1024:].T); M=4096 N=1024 K=2048.
-# 2-CTA pairs, 256m x 256n-out tile; g acc tmem[0:256), u acc tmem[256:512).
-# TMA 2-SM loads (own A rows/CTA, gate+up B halves via 2 maps), 4-stage
-# pipeline, BLK_K=64, tcgen05 2-SM MMA, epilogue: tcgen05.ld chunks +
-# FP32 silu + bf16x2 + direct v4 global stores.
-# Patterns from tirx_kernels/gemm/fp16_bf16_gemm.py (TMA cta_group::2, desc stepping).
-
 from tvm_tirx.script import tirx as T
 import tirx_kernels.tirx_lite as txl
 from tvm_tirx.backend.cuda.layout import mma_shared_layout
@@ -79,7 +71,6 @@ def _make_gemm():
         txl.ptx.fence.mbarrier_init.release.cluster()
         txl.cuda.cluster_sync()
 
-        # -------- consumer warps 0..3: epilogue --------
         with txl.if_(warp_in_cta < 4), txl.then_():
             tmem_full.wait(0, 0)
             row = m0 + cbx * 128 + warp_in_cta * 32 + lane
@@ -113,7 +104,6 @@ def _make_gemm():
                         pack[v * 4 + 3],
                     )
 
-        # -------- mma warp 4 (leader CTA) --------
         with txl.if_(warp_in_cta == 4), txl.then_():
             with txl.if_(cbx == 0), txl.then_():
                 with txl.if_(elected()), txl.then_():
@@ -163,7 +153,6 @@ def _make_gemm():
                         sm.advance()
                     tmem_full.arrive(0, cta_group=2, cta_mask=3)
 
-        # -------- loader warp 7 (both CTAs) --------
         with txl.if_(warp_in_cta == 7), txl.then_():
             with txl.if_(elected()), txl.then_():
                 cur = txl.PipelineState(_D, 1)
@@ -187,7 +176,6 @@ def _make_gemm():
                         full0.arrive(st, 3 * 16384 * 2)
                     cur.advance()
 
-        # -------- teardown --------
         txl.cuda.cluster_sync()
         with txl.if_(warp_in_cta == 0), txl.then_():
             txl.ptx.tcgen05.relinquish_alloc_permit.cta_group__2.sync.aligned()

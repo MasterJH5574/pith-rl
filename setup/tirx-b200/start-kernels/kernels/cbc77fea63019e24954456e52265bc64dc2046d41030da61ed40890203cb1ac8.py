@@ -1,9 +1,3 @@
-# M-grouped FP8 GEMM, DeepGEMM contiguous layout, B200 (sm_100a).
-# CTA = 512 threads computes a 128(M) x 128(N) D tile for one A 128-row block.
-# K is partitioned at the 128-K granularity of SFA/SFB: per chunk, mma.sync
-# m16n8k32 e4m3 accumulates in FP32 regs, the chunk is scaled by
-# SFA[row,kc]*SFB[g,nb,kc] (powers of two) and added to the tile accumulator.
-# 3-stage cp.async pipeline; 144-byte padded smem rows (ldmatrix-friendly).
 import tirx_kernels.tirx_lite as txl
 
 _CP16 = "cp.async.ca.shared.global"

@@ -1,4 +1,3 @@
-# FP8 e4m3 GEMM (DeepGEMM-style blockwise scales) on B200, warp-level mma.sync path.
 import tirx_kernels.tirx_lite as txl
 
 __all__ = ["fp8_blockwise_gemm"]
@@ -9,8 +8,8 @@ K = 2048
 BM = 128
 BN = 128
 BK = 32
-NR = 48  # smem row stride (elements = bytes), 16B aligned, ~2-way conflicts max
-KS = 64  # 64 mma k steps; scales change every 4 (K//128)
+NR = 48
+KS = 64
 
 
 @txl.kernel()
@@ -31,8 +30,8 @@ def fp8_blockwise_gemm(
     cid = txl.cta_id()
     m0 = (txl.cast(cid >> 4, "int32")) * BM
     n0 = (txl.cast(cid & 15, "int32")) * BN
-    wm = txl.cast(warp % 4, "int32")  # warp-tile 32 m
-    wn = txl.cast(warp // 4, "int32")  # warp-tile 64 n
+    wm = txl.cast(warp % 4, "int32")
+    wn = txl.cast(warp // 4, "int32")
 
     pool = txl.smem_pool()
     sa = pool.alloc((2, BM, NR), "uint8", align=1024)

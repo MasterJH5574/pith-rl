@@ -1,11 +1,3 @@
-"""Causal GQA prefill B200 (sm_100a), mma.sync FA2-style.
-
-Adapted from tirx_kernels/attention/flash_attention2.py (Apache-2.0, TIRx
-authors): FlashAttention-2-style GQA prefill restructured for the fixed
-single-request shape Q/O [1024,32,128], K/V [1024,8,128] (pos,head,dim),
-BF16, constant scale, no indptr/lse/window, natural CTA order.
-"""
-
 import tirx_kernels.tirx_lite as txl
 from tvm_tirx.script import tirx as T
 
@@ -80,7 +72,7 @@ def gqa_causal_prefill(
     sk = pool.alloc((2 * _BN, _DD), "bfloat16", align=128)
     sv = pool.alloc((2 * _BN, _DD), "bfloat16", align=128)
 
-    p0 = ((_LL // _PP) - 1 - tile) * _PP  # heavy (widest) blocks first
+    p0 = ((_LL // _PP) - 1 - tile) * _PP
     ntile = (p0 + _PP + _BN - 1) // _BN
     nfull = (p0 + 1) // _BN
 
