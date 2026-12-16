@@ -1,0 +1,7 @@
+{task_statement}
+
+The workspace starts with a correct kernel in /workspace/kernel.py exporting {entry}({parameters}) in one of the accepted forms described in
+{guide}. That guide also describes the knowledge base and the checking
+tools (Synccheck, Racecheck, NumSim, PTX dump). Make /workspace/kernel.py faster while keeping it correct.
+
+Budget: {max_turns} turns, {max_context} context tokens.

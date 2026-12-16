@@ -1,0 +1,234 @@
+"""CPU-only checks of the start-kernel variants: python3 -m unittest examples.tirx_agent.test_start_kernel."""
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import re
+import tempfile
+import unittest
+
+from . import kernel_stub, start_kernel, task_registry
+from .core import FORECAST_EVALUATE, FORECAST_WRITE, run_episode
+from .test_core import Sample, Tokenizer
+from .test_kernel_stub import Sandbox
+
+ROOT = Path(__file__).resolve().parents[2]
+DATA = ROOT / 'setup/tirx-b200/rl/data/t180-c131072-start'
+PROBE = {'fp8_blockwise_gemm', 'grouped_fp8_gemm', 'gqa_causal_prefill', 'gemm_swiglu'}
+# The exact model-facing prompt of one variant at the v12q long-context budget.
+FP8_MEDIAN_PROMPT = """\
+Implement a dense FP8 GEMM with blockwise scales (DeepGEMM style) on B200 (sm_100a),
+D = A @ B.T with M=4096, N=2048, K=2048. Inputs (contiguous, row-major): A uint8
+[4096,2048], the FP8 E4M3 (e4m3fn) codes of A; SFA float32 [4096,16], the scale of
+A[m,128j:128j+128]; B uint8 [2048,2048], the E4M3 codes of B (K contiguous); SFB
+float32 [16,16], the scale of B[128i:128i+128,128j:128j+128]. Write BF16 D [4096,2048]:
+  D[m,n] = bf16( sum_k e4m3(A[m,k])*SFA[m,k/128] * e4m3(B[n,k])*SFB[n/128,k/128] )
+Every scale is a power of two 2^e, |e| <= 40 (its float32 exponent field is the
+UE8M0 code e+127), and SFA*SFB lies in [2^-60,2^60]. E4M3 codes are never NaN.
+Accumulate in FP32 (any order).
+The independent evaluator accepts |D - ref| <= 0.5 BF16 ULP(|ref|+E) + E, with
+E = 2 gamma_K sum_k|products| (gamma_K = K u/(1-K u), u = 2^-24, K = 2048),
+against a float64 reference. Preserve the inputs and write every element of D.
+Choose instructions freely.
+
+The workspace starts with a correct kernel in /workspace/kernel.py exporting fp8_blockwise_gemm(A,SFA,B,SFB,D) in one of the accepted forms described in
+/opt/tirx-docs/FP8_BLOCKWISE_GEMM.md. That guide also describes the knowledge base and the checking
+tools (Synccheck, Racecheck, NumSim, PTX dump). Make /workspace/kernel.py faster while keeping it correct.
+
+Budget: 180 turns, 131072 context tokens.
+"""
+
+
+class VariantRegistrationTests(unittest.TestCase):
+    def test_probe_set_is_three_rungs_of_four_tasks_and_one_control(self):
+        variants = start_kernel.variants()
+        self.assertEqual(len(variants), 13)
+        self.assertEqual({v.task for v in variants.values()}, PROBE)
+        for task in PROBE:
+            rungs = ['slow', 'median', 'best'] + (['control'] if task == 'gqa_causal_prefill' else [])
+            self.assertEqual(sorted(v.rung for v in variants.values() if v.task == task), sorted(rungs))
+
+    def test_control_variant_is_the_control_without_its_docstring(self):
+        [variant] = [v for v in start_kernel.variants().values() if v.rung == 'control']
+        control = (ROOT / 'setup/tirx-b200/rl/controls/gqa_causal_prefill.py').read_text()
+        self.assertTrue(control.startswith('"""'))
+        self.assertEqual(control[control.index('"""\n', 3) + 4:], variant.source)
+        self.assertNotIn('"""', variant.source.split('\n', 1)[0])
+        for word in ('reference', 'control', 'operator', 'never exposed', 'ported', 'FlashAttention'):
+            self.assertNotIn(word.lower(), variant.source.lower())
+        task_id = task_registry.get_task('gqa_causal_prefill').shape().task_id
+        self.assertEqual(variant.latency_ms, task_registry.calibration(task_id)['reference_ms'])
+
+    def test_variant_ids_name_task_rung_and_kernel(self):
+        for variant_id, variant in start_kernel.variants().items():
+            with self.subTest(variant=variant_id):
+                match = start_kernel.ID.fullmatch(variant_id)
+                self.assertEqual((match['task'], match['rung'], match['sha8']),
+                                 (variant.task, variant.rung, variant.sha256[:8]))
+                self.assertEqual(hashlib.sha256(variant.path.read_bytes()).hexdigest(), variant.sha256)
+                self.assertGreater(variant.latency_ms, 0)
+                # The base task's identity: the same timed shape, so the same oracle, reference,
+                # calibration and timing.
+                self.assertEqual(task_registry.require_runnable(variant.task).task_id,
+                                 task_registry.get_task(variant.task).shape().task_id)
+                self.assertNotIn(variant_id, task_registry.tasks())
+
+    def test_rungs_are_ordered_by_start_latency(self):
+        for task in PROBE:
+            latency = {v.rung: v.latency_ms for v in start_kernel.variants().values()
+                       if v.task == task and v.rung != 'control'}
+            self.assertGreater(latency['slow'], latency['median'])
+            self.assertGreater(latency['median'], latency['best'])
+
+    def test_committed_rows_are_the_variant_rows(self):
+        stems = sorted(path.stem for path in DATA.glob('*.jsonl'))
+        self.assertEqual(stems, sorted(start_kernel.variants()))
+        for variant_id, variant in start_kernel.variants().items():
+            with self.subTest(variant=variant_id):
+                row = json.loads((DATA / f'{variant_id}.jsonl').read_text())
+                self.assertEqual(row, start_kernel.row(variant_id, 180, 131072))
+                self.assertEqual(row['metadata'], {'task': variant.task, 'start_kernel': variant_id,
+                                                   'task_id': task_registry.get_task(variant.task).shape().task_id})
+                # The cohort check of one_step admits the row as its base task's.
+                self.assertEqual(task_registry.row_task_id(row['metadata']), row['metadata']['task_id'])
+                self.assertIs(start_kernel.for_row(row['metadata']), variant)
+
+    def test_prepare_data_writes_the_rows(self):
+        spec = importlib.util.spec_from_file_location('prepare_data', ROOT / 'setup/tirx-b200/rl/prepare_data.py')
+        prepare_data = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(prepare_data)
+        rows = prepare_data.start_rows({'episode_turns': 180, 'context_tokens': 131072})
+        self.assertEqual(rows, {stem: (DATA / f'{stem}.jsonl').read_text() for stem in start_kernel.variants()})
+        # The base tasks' rows are unchanged: no row names a variant.
+        base = prepare_data.rows({'episode_turns': 180, 'context_tokens': 131072})
+        self.assertFalse([row for row in base.values() if start_kernel.FIELD in row])
+
+    def test_rows_outside_the_variants_are_refused(self):
+        self.assertIsNone(start_kernel.for_row({'task': 'gemm_swiglu', 'task_id': 'x'}))
+        with self.assertRaisesRegex(ValueError, 'Unknown start-kernel variant'):
+            start_kernel.for_row({'task': 'gemm_swiglu', 'start_kernel': 'gemm_swiglu__start_best_00000000'})
+        variant = next(iter(start_kernel.variants().values()))
+        with self.assertRaisesRegex(ValueError, 'default shape'):
+            start_kernel.for_row({'task': 'gemm', 'start_kernel': variant.id})
+        with self.assertRaisesRegex(ValueError, 'default shape'):
+            start_kernel.for_row({'task': variant.task, 'shape': '1024', 'start_kernel': variant.id})
+
+
+class PromptTests(unittest.TestCase):
+    def test_exact_prompt_of_one_variant(self):
+        self.assertEqual(start_kernel.prompt('fp8_blockwise_gemm__start_median_38f952c5', 180, 131072),
+                         FP8_MEDIAN_PROMPT)
+
+    def test_prompt_is_the_base_prompt_with_the_start_paragraph(self):
+        for variant_id, variant in start_kernel.variants().items():
+            with self.subTest(variant=variant_id):
+                task = task_registry.get_task(variant.task)
+                base = task_registry.task_prompt(variant.task, None, 180, 131072)
+                prompt = start_kernel.prompt(variant_id, 180, 131072)
+                statement = base[:base.index('\n\nWrite /workspace/kernel.py')]
+                self.assertTrue(prompt.startswith(statement + '\n\n'))
+                paragraph = prompt[len(statement) + 2:prompt.index('\n\nBudget: ')]
+                self.assertEqual(base.replace(start_kernel.write_paragraph(task), paragraph), prompt)
+                self.assertIn(f'a correct kernel in /workspace/kernel.py exporting {task.entry}(', paragraph)
+                self.assertIn('Make /workspace/kernel.py faster while keeping it correct.', paragraph)
+                self.assertNotIn(kernel_stub.EMPTY_SENTENCE, prompt)
+                self.assertTrue(prompt.endswith('\n\nBudget: 180 turns, 131072 context tokens.\n'))
+
+    def test_prompt_states_nothing_about_the_kernel_or_the_reward(self):
+        # The start paragraph is the same for every variant but the entry and guide: no latency, no
+        # reference timing, no reward or threshold, no provenance, no optimization hint.
+        banned = ('ms', 'latency', 'reference', 'reward', 'bonus', 'speedup', 'threshold', '%', 'percent',
+                  'rollout', 'episode', 'model', 'slow', 'median', 'best', 'control', 'ladder', 'tcgen05', 'TMA', 'mma',
+                  'tile', 'pipeline', 'cluster', 'warp', 'shared memory')
+        template = (task_registry.BASE / 'prompts' / start_kernel.TEMPLATE).read_text()
+        paragraph = template.split('\n\n')[1]
+        for word in banned:
+            with self.subTest(word=word):
+                self.assertIsNone(re.search(rf'(?<!\w){re.escape(word)}(?!\w)', paragraph, re.IGNORECASE))
+        for variant_id, variant in start_kernel.variants().items():
+            prompt = start_kernel.prompt(variant_id, 180, 131072)
+            self.assertNotIn(variant.sha256[:8], prompt)
+            self.assertNotIn(f'{variant.latency_ms:.3f}', prompt)
+
+    def test_budget_line_takes_the_v11_rewrite(self):
+        from .core import budget_prompt
+        prompt = start_kernel.prompt('gemm_swiglu__start_best_41439b88', 180, 131072)
+        self.assertTrue(budget_prompt(prompt, 180, 131072, 163840).endswith(
+            'Budget: 180 turns, 131072 context tokens, 163840 generated tokens.\n'))
+
+    def test_stub_cannot_apply_to_a_variant(self):
+        prompt = start_kernel.prompt('gemm_swiglu__start_best_41439b88', 180, 131072)
+        with self.assertRaisesRegex(ValueError, 'workspace starts empty'):
+            kernel_stub.stub_prompt(prompt)
+
+
+class SeedingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_seed_writes_the_start_kernel_once(self):
+        variant = start_kernel.get_variant('grouped_fp8_gemm__start_slow_0685e7a5')
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / 'kernel.py')
+            sandbox = Sandbox()
+            await start_kernel.seed(sandbox, variant, path)
+            self.assertEqual(hashlib.sha256(Path(path).read_bytes()).hexdigest(), variant.sha256)
+            self.assertEqual(len(sandbox.commands), 1)
+            with self.assertRaisesRegex(RuntimeError, 'already exists'):
+                await start_kernel.seed(sandbox, variant, path)
+
+    def test_record_names_the_start(self):
+        variant = start_kernel.get_variant('gqa_causal_prefill__start_best_6ed84abc')
+        self.assertEqual(variant.record(), {'variant': variant.id, 'task': 'gqa_causal_prefill', 'rung': 'best',
+                                            'sha256': variant.sha256, 'latency_ms': variant.latency_ms,
+                                            'latency_source': variant.latency_source})
+
+    async def episode(self, actions, start, **kwargs):
+        """run_episode over a workspace that starts with `start`; each action's command, when not
+        'look', replaces the kernel with it."""
+        sample, tokenizer, evaluated, requests = Sample(), Tokenizer(), [], []
+
+        class Workspace:
+            source = start
+
+            async def run(self, command):
+                if command != 'look':
+                    self.source = command
+                return {'exit_code': 0, 'output': 'ok'}
+
+            async def artifact(self):
+                if self.source is None:
+                    raise FileNotFoundError()
+                return self.source
+
+        async def infer(ids, remaining):
+            requests.append(tokenizer.decode(ids))
+            tokens = tokenizer.encode(actions.pop(0))
+            return {'meta_info': {'output_token_logprobs': [[-.3, t, None] for t in tokens],
+                                  'finish_reason': {'type': 'stop'}}}
+
+        async def evaluate(source, metadata):
+            evaluated.append(source)
+            return {'correct': False}
+
+        await run_episode(None, sample, tokenizer, infer, Workspace(), evaluate, evaluate_final_candidate=True,
+                          max_context=16384, start_kernel=start, **kwargs)
+        return sample, evaluated, requests
+
+    async def test_unchanged_start_is_evaluated_at_the_end(self):
+        # The start kernel is no incumbent: an episode that never evaluates it is finalized on it.
+        start = start_kernel.get_variant('gemm_swiglu__start_slow_b1c2389f').source
+        look = '{"name":"run_command","arguments":{"command":"look"}}'
+        sample, evaluated, _ = await self.episode([look], start, max_turns=1)
+        self.assertEqual(evaluated, [start])
+        self.assertIn('tirx_terminal_evaluation', sample.metadata)
+
+    async def test_forecast_says_evaluate_not_write(self):
+        start = start_kernel.get_variant('gemm_swiglu__start_slow_b1c2389f').source
+        look = '{"name":"run_command","arguments":{"command":"look"}}'
+        _, _, requests = await self.episode([look, look], start, max_turns=2, include_progress=True,
+                                            low_context_tokens=16384, max_generated_tokens=1000,
+                                            warning_forecast=True, episode_messages='v11')
+        self.assertIn(FORECAST_EVALUATE, requests[-1])
+        self.assertNotIn(FORECAST_WRITE, requests[-1])
+
+
+if __name__ == '__main__':
+    unittest.main()

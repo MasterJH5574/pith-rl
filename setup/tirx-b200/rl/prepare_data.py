@@ -3,13 +3,16 @@
 Writes one file per active registry task, and tasks.jsonl with all of their rows in registry order
 (GEMM, then attention) for a run of several groups: slime's data source takes one row per group in
 order, a new epoch after the last. CPU-only tasks and non-default shapes get files of their own
-(shape_rows) but no tasks.jsonl rows: a run refuses them until they are active and calibrated."""
+(shape_rows) but no tasks.jsonl rows: a run refuses them until they are active and calibrated.
+With --start-kernels, it writes instead one file per start-kernel variant (examples/tirx_agent/start_kernel.py,
+<variant>.jsonl) into data/t<turns>-c<context>-start/, and no tasks.jsonl."""
 import json
 from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
+from examples.tirx_agent import start_kernel
 from examples.tirx_agent.task_registry import task_ids, task_prompt, tasks
 
 
@@ -37,6 +40,12 @@ def shape_rows(config):
     return out
 
 
+def start_rows(config):
+    """{variant id: JSONL row} for every start-kernel variant."""
+    return {variant: json.dumps(start_kernel.row(variant, config['episode_turns'], config['context_tokens'])) + '\n'
+            for variant in start_kernel.variants()}
+
+
 def write(config, directory):
     output = rows(config)
     for stem, row in {**output, **shape_rows(config)}.items():
@@ -49,7 +58,14 @@ if __name__ == '__main__':
     # its prompts state (episode_turns, context_tokens) go to data/t<turns>-c<context>/, as an arm
     # whose budget differs from config.json's needs them (generate() checks each row's prompt).
     here = Path(__file__).parent
-    if len(sys.argv) > 1:
+    if sys.argv[1:2] == ['--start-kernels']:
+        config = json.loads(Path(sys.argv[2]).read_text())
+        directory = here / 'data' / f"t{config['episode_turns']}-c{config['context_tokens']}-start"
+        directory.mkdir(parents=True, exist_ok=True)
+        for stem, row in start_rows(config).items():
+            (directory / (stem + '.jsonl')).write_text(row)
+        print(directory)
+    elif len(sys.argv) > 1:
         config = json.loads(Path(sys.argv[1]).read_text())
         directory = here / 'data' / f"t{config['episode_turns']}-c{config['context_tokens']}"
         directory.mkdir(parents=True, exist_ok=True)
