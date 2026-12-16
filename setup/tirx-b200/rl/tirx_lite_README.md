@@ -449,6 +449,19 @@ The test, benchmark, and remote benchmark CLIs accept, for example,
 Remote requests serialize the same nested mapping; their architecture must agree
 with the assigned server. Configuration boundaries copy mutable input lists.
 
+## Asynchronous instructions: tcgen05, mbarrier, proxies, TMA
+
+The `docs/` folder next to this file describes the asynchronous instruction families and the PTX
+rules that govern them, as they are written through `txl.ptx`:
+
+| Page | Contents |
+| --- | --- |
+| [docs/tcgen05.md](docs/tcgen05.md) | tensor memory: allocation, addresses, lane quadrants, `tcgen05.ld`/`st`/`wait`, `tcgen05.mma` operand forms (`disable_output_lane`, A in tensor memory), the instruction descriptor helper, `tcgen05.commit`, `tcgen05.fence` and ordering |
+| [docs/memory_proxies.md](docs/memory_proxies.md) | which instructions access shared memory through the generic or the async proxy, and the fence or wait each producer/consumer pair needs |
+| [docs/mbarrier.md](docs/mbarrier.md) | init counts and who arrives, `arrive` vs `arrive.expect_tx`, `cp.async.mbarrier.arrive.noinc`, tx-counts, phase parity, multi-stage rings |
+| [docs/block_scaled_mma.md](docs/block_scaled_mma.md) | block-scaled `tcgen05.mma` kinds, the block-scaled instruction descriptor helper, the scale-factor layout in tensor memory, `tcgen05.cp` |
+| [docs/tma.md](docs/tma.md) | tensor-map encoding operands and limits: box size, swizzle span, alignment |
+
 ## API index
 
 Signatures of the common names. Other names of TIRx's script namespace resolve
@@ -533,3 +546,16 @@ Instructions:
 | `txl.ptx["<family>.<modifiers>"]` | the same call, with PTX's own spelling after the family |
 | `txl.ptx.addr` | `addr(ptr, byte_offset)` |
 | `txl.cuda.cta_sync()`, `txl.cuda.warp_sync()` | CTA and warp barriers |
+
+Asynchronous-instruction helpers (see [the pages above](#asynchronous-instructions-tcgen05-mbarrier-proxies-tma)):
+
+| Name | Signature |
+| --- | --- |
+| `txl.address_of` | `address_of(t[i])`: the address of one element, e.g. of a shared word or a local descriptor |
+| `txl.cuda.mbarrier_wait` | `mbarrier_wait(bar_ptr, parity)`: loop on `mbarrier.try_wait.parity.acquire.cta` until the phase of that parity completes |
+| `txl.SmemDescriptor` | `d = txl.SmemDescriptor()`, `d.init(smem_ptr, ldo, sdo, swizzle)` (offsets in 16-byte units), then `d.desc` (`uint64`) |
+| `txl.cuda.tcgen05.encode_instr_descriptor` | `(ptr, *, d_dtype, a_dtype, b_dtype, M, N, K, trans_a, trans_b, n_cta_groups=1, neg_a=False, neg_b=False, sat_d=False, is_sparse=False)`: writes a dense `tcgen05.mma` instruction descriptor to `*ptr` |
+| `txl.cuda.tcgen05.encode_instr_descriptor_block_scaled` | `(ptr, *, d_dtype, a_dtype, b_dtype, sfa_dtype, sfb_dtype, M, N, K, trans_a, trans_b, n_cta_groups=1, neg_a=False, neg_b=False, is_sparse=False)`: the block-scaled descriptor, scale-factor IDs 0 |
+| `txl.idioms.decode_instr_descriptor` | `decode_instr_descriptor(value, *, block_scaled=False)`: the fields of a trace-time descriptor value |
+| `txl.stack_alloca` | `stack_alloca("tensormap", 1)`: host storage for one tensor map, before `device_entry` |
+| `txl.cu_tensor_map_encode_tiled` | `(descriptor, dtype, rank, data, *operands)`: `cuTensorMapEncodeTiled`'s operands, innermost first |

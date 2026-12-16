@@ -123,7 +123,8 @@ python /input/rl/patch_tirx_lite.py /opt/venv/lib/python3.12/site-packages/tirx_
   /opt/tirx-lite-patch.json
 # The TIRx-lite README the guides cite as the txl API reference, with the spelling, operand, ptr_to,
 # scalar-math and signature sections (install_tirx_lite_readme.py), and the task-neutral examples
-# folder beside it (tirx_lite_examples/), also before the copy below.
+# folder beside it (tirx_lite_examples/) and the asynchronous-instruction API pages (tirx_lite_docs/ as
+# tirx_lite/docs/), also before the copy below.
 python /input/rl/install_tirx_lite_readme.py /opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite/README.md \
   /opt/tirx-lite-readme.json
 /opt/venv/bin/python -c "
