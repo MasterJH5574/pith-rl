@@ -9,7 +9,7 @@ import shutil
 from check_idle import check
 from run_optimization_study import (DEFAULT_IMAGE, DockerEnvironment, OBJECTIVE, Sample,
     StudyEvaluator, TransformersInference, bootstrap, concise, local_phase, outcome, restore, save)
-from examples.tirx_agent.compaction import Checkpoint, NOTICE, PROMPT
+from examples.tirx_agent.compaction import Checkpoint, NOTICE, PROMPT, prompt_text
 
 async def run(origin, out, budget):
     device=os.environ['CUDA_VISIBLE_DEVICES']
@@ -41,7 +41,7 @@ async def run(origin, out, budget):
     specs=['history','checkpoint'] if cfg['seed']%2 else ['checkpoint','history']
     save(out/'config.json',{'origin':str(origin.resolve()),'budget':budget,'image':DEFAULT_IMAGE,
          'runtime_migration':cfg.get('runtime_migration'),'arms':specs,'checkpoint_boundary':'completed first-correct evaluation','training_compatible':False,
-         'notice':NOTICE,'summary_prompt':PROMPT.read_text(),'workspace_sha256':hashlib.sha256((origin/'workspace.tar').read_bytes()).hexdigest()})
+         'notice':NOTICE,'summary_prompt':prompt_text(PROMPT),'workspace_sha256':hashlib.sha256((origin/'workspace.tar').read_bytes()).hexdigest()})
     inference=TransformersInference(out/'model',device='cuda:0',seed=cfg['seed'],
            model='/raid/catalyst/models/Qwen3.8-27B',max_new_tokens=8192,temperature=.6,top_p=.95,top_k=20)
     results={}

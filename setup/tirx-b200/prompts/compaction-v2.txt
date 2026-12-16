@@ -20,5 +20,5 @@ If an earlier checkpoint exists, update it: retain relevant facts,
 incorporate new evidence, and remove superseded claims.
 Refer to saved files instead of reproducing large code or logs.
 
-Output only the checkpoint. Keep it under about 1,200 tokens: short bullets,
+Output only the checkpoint. Keep it under about {summary_target_tokens} tokens: short bullets,
 no code beyond exact identifiers, no repeated tool output.

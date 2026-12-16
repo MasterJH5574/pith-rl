@@ -7,7 +7,7 @@ import time
 import unittest
 from types import SimpleNamespace
 
-from .compaction import (EDIT_TOOL_NOTE, FACTS, LEDGER_HEADER, REWRITE, THINK_CLOSE, ledger_entries, tool_history, verify_tags, NOTE_TRUNCATED, NOTICE, PROMPT, STATE_FIRST, REASONING_DROPPED, RETRY_SYSTEM, STATE_NOTICE,
+from .compaction import (EDIT_TOOL_NOTE, FACTS, prompt_text, LEDGER_HEADER, REWRITE, THINK_CLOSE, ledger_entries, tool_history, verify_tags, NOTE_TRUNCATED, NOTICE, PROMPT, STATE_FIRST, REASONING_DROPPED, RETRY_SYSTEM, STATE_NOTICE,
                          STATE_RESUME, STATE_TRUNCATED, TRUNCATED, VERSIONS, Checkpoint, bound_exchange,
                          fallback_note, prompt_version, state_block)
 from .core import (CUT_TURN_ELIDED, CUT_TURN_NOTE, FORECAST_CONTEXT, FORECAST_GENERATED, FORECAST_WRITE, LOW_CONTEXT,
@@ -1787,16 +1787,16 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_v2_request_and_resume_are_unchanged(self):
         request, resumed = await self.compacted_once(Checkpoint(.5, max_compactions=1, edit_tool=True))
-        self.assertTrue(request.endswith('<|im_start|>user\n' + PROMPT.read_text() + '<|im_end|>\n<|im_start|>assistant\n'))
+        self.assertTrue(request.endswith('<|im_start|>user\n' + prompt_text(PROMPT) + '<|im_end|>\n<|im_start|>assistant\n'))
         # v2 repeats the task prompt as the objective of the resume message.
         self.assertIn('\nVerified incumbent from tool feedback: null\nCurrent objective: Write a kernel.<|im_end|>', resumed)
         self.assertEqual(resumed.count('Write a kernel.'), 2)
 
     async def test_v3_request_and_resume_keep_the_task_prompt_once(self):
         request, resumed = await self.compacted_once(Checkpoint(.5, max_compactions=1, prompt='v3'))
-        v3 = VERSIONS['v3'].read_text()
+        v3 = prompt_text(VERSIONS['v3'])
         self.assertTrue(request.endswith('<|im_start|>user\n' + v3 + '<|im_end|>\n<|im_start|>assistant\n'))
-        self.assertNotIn(PROMPT.read_text(), request)
+        self.assertNotIn(prompt_text(PROMPT), request)
         self.assertNotIn(EDIT_TOOL_NOTE, request)
         self.assertIn('Continuation note from this episode:\n1. Next action\n- evaluate kernel.py\n'
                       'Verified incumbent from tool feedback: null<|im_end|>', resumed)
@@ -1806,7 +1806,7 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_v3_with_edit_tool_offers_edit_file_for_the_next_action(self):
         request, _ = await self.compacted_once(Checkpoint(.5, max_compactions=1, prompt='v3', edit_tool=True))
-        self.assertIn(VERSIONS['v3'].read_text().rstrip('\n') + '\n\n' + EDIT_TOOL_NOTE + '\n<|im_end|>', request)
+        self.assertIn(prompt_text(VERSIONS['v3']).rstrip('\n') + '\n\n' + EDIT_TOOL_NOTE + '\n<|im_end|>', request)
 
     async def test_v3_second_segment_resume_has_the_verified_incumbent_and_no_objective(self):
         result, checkpoint, _, notice = await self.optimization_after_acquisition_compaction(('x' * 100, 'length'), 'v3')
@@ -2162,8 +2162,8 @@ class CompactionPromptTests(unittest.TestCase):
             Checkpoint(prompt='v4')
 
     def test_v2_request_is_the_v2_file(self):
-        self.assertEqual(Checkpoint().request(), PROMPT.read_text())
-        self.assertEqual(Checkpoint(edit_tool=True).request(), PROMPT.read_text())
+        self.assertEqual(Checkpoint().request(), prompt_text(PROMPT))
+        self.assertEqual(Checkpoint(edit_tool=True).request(), prompt_text(PROMPT))
         self.assertTrue(PROMPT.name.endswith('compaction-v2.txt'))
 
     def test_v3_orders_the_note_and_bans_restatement_and_budgets(self):
@@ -2449,11 +2449,11 @@ class ControllerFixTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Continuation note from this episode:\n1. Workspace\n- kernel.py not written\n'
                       + NOTE_TRUNCATED + '\nVerified incumbent', text)
         self.assertNotIn('reread', text)
-        self.assertTrue(self.summaries[0][0].endswith('<|im_start|>user\n' + STATE_FIRST.read_text()
+        self.assertTrue(self.summaries[0][0].endswith('<|im_start|>user\n' + prompt_text(STATE_FIRST)
                                                       + '<|im_end|>\n<|im_start|>assistant\n'))
 
     def test_state_first_reorders_only_the_sections(self):
-        v3, first = VERSIONS['v3'].read_text(), STATE_FIRST.read_text()
+        v3, first = prompt_text(VERSIONS['v3']), prompt_text(STATE_FIRST)
         sections = ['1. Workspace', '2. Best verified result', '3. Attempts', '4. Next action',
                     '5. Verified API facts', '6. Constraints', '7. References']
         positions = [first.index(section) for section in sections]
@@ -2489,10 +2489,10 @@ class ControllerFixTests(unittest.IsolatedAsyncioTestCase):
         await self.episode(lambda n, r: (self.command(n, 3000), 'stop'), lambda n: notes[n], checkpoint,
                            max_turns=6, max_context=20000)
         request, cap = self.summaries[0]
-        self.assertTrue(request.endswith('<|im_start|>user\n' + FACTS.read_text().rstrip('\n') + '\n\n'
+        self.assertTrue(request.endswith('<|im_start|>user\n' + prompt_text(FACTS).rstrip('\n') + '\n\n'
                                          + EDIT_TOOL_NOTE + '\n<|im_end|>\n<|im_start|>assistant\n'))
         self.assertEqual(cap, 1024)
-        text = FACTS.read_text()
+        text = prompt_text(FACTS)
         sections = ['1. kernel.py', '2. Last result', '3. Errors already fixed', '4. Dead ends', '5. Facts',
                     '6. Next action']
         self.assertEqual([text.index(x) for x in sections], sorted(text.index(x) for x in sections))
@@ -3836,12 +3836,12 @@ class LateCompactionTests(unittest.IsolatedAsyncioTestCase):
     # summary_references
 
     def test_summary_references_ranges(self):
-        from .compaction import READ_FACTS, READ_FACTS_RANGES
+        from .compaction import READ_FACTS, READ_FACTS_RANGES, prompt_text
         old = '8. References: at most 5 paths worth rereading, each with what it holds.'
         new = ('8. References: at most 5 paths that hold detail this checkpoint leaves out, each with what it '
                'holds and the line range; the sandbox is unchanged, so reread one only when the next action '
                'needs that detail.')
-        self.assertEqual(READ_FACTS_RANGES.read_text(), READ_FACTS.read_text().replace(old, new))
+        self.assertEqual(prompt_text(READ_FACTS_RANGES), prompt_text(READ_FACTS).replace(old, new))
         self.assertIn(old, self.read_facts().request())
         ranges = self.read_facts(references='ranges').request()
         self.assertIn(new, ranges)

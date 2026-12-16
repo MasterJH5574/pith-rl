@@ -12,7 +12,7 @@ Use these sections in this order, with short bullets:
    (the error line, or the status and stage), with the call that produced it.
 3. Errors already fixed, one line each: <error, verbatim> -> <fix, file>.
 4. Dead ends, one line each: <what was tried> -> <why it failed>.
-5. Facts, at most 8 lines, each tagged:
+5. Facts, at most {summary_fact_lines} lines, each tagged:
    [ran] a name, signature or behaviour seen in tool output in this episode;
    [read <path>] something only read in a document or source file.
    Do not write untagged API facts.
@@ -20,4 +20,4 @@ Use these sections in this order, with short bullets:
    changed after its last check, the action checks it.
 
 If an earlier checkpoint exists, update it: keep what still holds and drop superseded
-lines. Copy errors verbatim. Output only the checkpoint, at most about 500 tokens.
+lines. Copy errors verbatim. Output only the checkpoint, at most about {summary_target_tokens} tokens.
