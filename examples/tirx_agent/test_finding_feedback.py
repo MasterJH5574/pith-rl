@@ -219,6 +219,97 @@ class NextStepTests(unittest.TestCase):
         self.assertEqual(shown['next_step'], ff.GENERIC_STEPS['synccheck'] + f' The full report is in {path}. Then evaluate again.')
 
 
+def blocked(warp, line, offset, phase, arrived, expected, cta=0, tx=(0, 0), library=False):
+    """A deadlock's blocked mbarrier wait as the checker records it."""
+    op = operation(2681, line, 'tirx.cuda.mbarrier_wait')
+    if library:
+        op['source']['source_span'] = {'kind': 'sequential', 'spans': [
+            span(line), {'source_name': '/opt/venv/lib/python3.12/site-packages/tvm_tirx/lang/pipeline.py', 'line': 194}]}
+    return {'warp_id': warp, 'awaited_operation': 'mbarrier.try_wait', 'phase': phase,
+            'description': f'warp {warp} awaits mbarrier.try_wait key mbarrier[allocation#0+{offset}][op=0]@cta[{cta}]'
+                           f'#path=[{offset}] phase {phase}; arrived=[], missing=[], expected=[], '
+                           f'arrival_count={arrived}/{expected}, transactions={tx[0]}/{tx[1]}',
+            'operation': op}
+
+
+class DeadlockStateTests(unittest.TestCase):
+    def deadlock(self, items):
+        return {'status': 'error', 'kind': 'deadlock',
+                'message': 'executor deadlock after 11264 polls; 4096 blocked warps and 4096 synchronization waits; '
+                           'structured details are retained as a bounded summary',
+                'details': {'kind': 'deadlock', 'blocked_operations': items}}
+
+    def test_blocked_waits_name_barrier_phase_and_arrivals(self):
+        items = ([blocked(w, 102, 49168, 1, 1, 1, cta=w // 4, library=True) for w in range(8)]
+                 + [blocked(8, 182, 49184, 0, 0, 1, tx=(16384, 65536))]
+                 + [{'warp_id': 9, 'awaited_operation': 'bar.sync',
+                     'description': 'warp 9 awaits bar.sync key named_barrier[0][op=0]@cta[2]#path=[1]; arrived=[9, 10], '
+                                    'missing=[], expected=[], arrival_count=64/256'},
+                    {'warp_id': 10, 'awaited_operation': 'engine.semantic_progress',
+                     'description': 'warp 10 awaits engine.semantic_progress key engine.park[op=1]@warp[10]#path=[]; '
+                                    'arrived=[], missing=[], expected=[]'}])
+        self.assertEqual(ff.blocked_waits(self.deadlock(items), SOURCE), [
+            'kernel.py:102 `statement_102 = 102` [cuda.mbarrier_wait]: mbarrier at byte 49168 waits for phase 1: '
+            '1/1 arrivals, 0/0 transaction bytes; 8 of the 10 blocked warps listed wait here, in CTA 0 and 1 more',
+            'kernel.py:182 `statement_182 = 182`: mbarrier at byte 49184 waits for phase 0: 0/1 arrivals, '
+            '16384/65536 transaction bytes; 1 of the 10 blocked warps listed wait here, in CTA 0',
+            'named barrier 0: 64/256 threads arrived; 1 of the 10 blocked warps listed wait here, in CTA 2'])
+        shown = tool_result(checks('error', [self.deadlock(items)], 'clean', []), 1, None, findings=ALL, source=SOURCE)
+        finding = shown['details']['findings'][0]
+        self.assertEqual(len(finding['blocked_waits']), 3)
+        self.assertEqual(finding['message'], 'deadlock; 4096 blocked warps and 4096 synchronization waits')
+
+    def test_without_described_waits_nothing_is_added(self):
+        self.assertEqual(ff.blocked_waits(self.deadlock([{'warp_id': 0, 'description': 'warp 0 awaits something'}])), [])
+        shown = tool_result(checks('error', [self.deadlock([])], 'clean', []), 1, None, findings=ALL, source=SOURCE)
+        self.assertNotIn('blocked_waits', shown['details']['findings'][0])
+        shown = tool_result(checks('error', [race(1, 2)], 'clean', []), 1, None, findings=ALL, source=SOURCE)
+        self.assertNotIn('blocked_waits', shown['details']['findings'][0])
+
+
+class UnlocatedTests(unittest.TestCase):
+    def oob(self, element, op_id=44261):
+        message = (f'warp 93 failed: kernel:0/warp:93/seq:14358/source:op:{op_id}/loops:[] kind:load '
+                   f'active_mask:0xffffffff: out-of-bounds access: buffer element {element} (4 bytes) is outside 512 bytes on lane 0')
+        return {'status': 'error', 'kind': 'oob', 'message': message,
+                'details': {'kind': 'oob', 'message': message, 'operation': {
+                    'source_op_id': op_id, 'source': {'source_op_id': op_id, 'kind': 'TensorLoad',
+                                                      'source_text': f'v[{element}]', 'source_span': None}}}}
+
+    def test_an_operation_without_a_line_is_named_by_its_tir_text(self):
+        shown = tool_result(checks('error', [self.oob(129)], 'clean', []), 2, None, findings=ALL, source=SOURCE)
+        finding = shown['details']['findings'][0]
+        self.assertNotIn('where', finding)
+        self.assertEqual(finding['operation'], '`v[129]` (an element read in TIR form; the checker recorded no '
+                                               'kernel.py line for it)')
+        self.assertIsNone(ff.unlocated_operation(race(1, 2)))
+        self.assertIsNone(ff.unlocated_operation(uninitialized(40)))
+
+    def test_findings_without_lines_group_by_operation(self):
+        found = ff.groups([self.oob(129), self.oob(129), self.oob(130)])
+        self.assertEqual([count for _, count in found], [2, 1])
+
+
+class LibraryOpTests(unittest.TestCase):
+    def test_an_operation_inside_a_dsl_call_names_its_op(self):
+        finding = race(81, 192)
+        finding['details']['prior']['operation']['source']['source_span'] = {'kind': 'sequential', 'spans': [
+            span(81), {'source_name': '/opt/venv/lib/python3.12/site-packages/tvm_tirx/lang/pipeline.py', 'line': 7}]}
+        self.assertEqual(ff.where(finding, SOURCE), 'write at kernel.py:81 `statement_81 = 81` [ptx.st] / read at '
+                                                    'kernel.py:192 `statement_192 = 192`')
+
+
+class ClipTests(unittest.TestCase):
+    def test_a_long_message_keeps_its_cause(self):
+        cause = 'memory ordering failure: no generic->async proxy bridge from shared::cta to shared::cta orders the accesses'
+        text = 'unordered write/read on bytes [0, 16) between ' + 'x' * 600 + '; ' + cause
+        clipped = ff.clip_message(text, 400)
+        self.assertLessEqual(len(clipped), 400)
+        self.assertTrue(clipped.endswith('; ' + cause))
+        self.assertIn('chars cut]', clipped)
+        self.assertEqual(ff.clip_message('short; ' + cause, 400), 'short; ' + cause)
+
+
 class VerdictTests(unittest.TestCase):
     def test_verdict_and_credit_are_unchanged(self):
         reports = [REVIEW_AND_RACE, checks('review', [uninitialized(1)], 'clean', []),
