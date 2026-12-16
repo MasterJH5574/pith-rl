@@ -648,6 +648,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
     evaluate_reuse = config.get('evaluate_reuse', False)
     if not isinstance(evaluate_reuse, bool):
         raise ValueError('evaluate_reuse must be true or false')
+    # "export_check": true answers an evaluate of a kernel.py that parses but has no export of either
+    # form with core.NO_EXPORT, without evaluating it or recording a candidate; off by default.
+    export_check = config.get('export_check', False)
+    if not isinstance(export_check, bool):
+        raise ValueError('export_check must be true or false')
     # "deferred_remeasure": true, or {"delays_seconds", "horizon_seconds", "max_candidates"}, measures
     # again at the episode's end, with backoff, candidates the judge left without a verdict for one of
     # our reasons; only the reward reads the later verdicts (deferred_remeasure.py). Off by default.
@@ -693,7 +698,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
         format_observation=observation_formatter(tokenizer, True), tools=tools, edit_tool=edit_tool,
         evaluate_messages=messages, episode_messages=limits, kernel_probe=kernel_probe,
         evaluate_next_step=evaluate_next_step, evaluate_cpu_time=evaluate_cpu_time, turn_cap_note=turn_cap_note,
-        evaluate_reuse=evaluate_reuse, deferred_remeasure=deferred_remeasure,
+        evaluate_reuse=evaluate_reuse, deferred_remeasure=deferred_remeasure, export_check=export_check,
         observation_elision=observation_elision,
         enable_thinking=True, include_progress=True, evaluate_final_candidate=True,
         instruction_text=instructions, compaction=checkpoint,

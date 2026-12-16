@@ -3225,6 +3225,69 @@ class KernelProbeMessageTests(unittest.TestCase):
 
 
 
+class ExportCheckTests(unittest.IsolatedAsyncioTestCase):
+    """export_check: an evaluate of a kernel.py with no export is answered without an evaluation."""
+    PARTIAL = ('import tirx_kernels.tirx_lite as txl\n\n\ndef make():\n    @txl.kernel()\n'
+               '    def k(A, B, C):\n        pass\n    return k\n')
+
+    def test_missing_export_names_the_entry_and_where_the_file_ends(self):
+        from .core import missing_export
+        self.assertEqual(missing_export(self.PARTIAL, 'gemm'),
+                         '/workspace/kernel.py has no export: no module-level `def gemm(...)` (the inline form) and '
+                         'no module-level `gemm = make(...)` assignment (the factory form). The file ends at line 8, '
+                         'inside `def make(...)`. It was not evaluated; finish the file, then evaluate again.')
+        for exported in (self.PARTIAL + 'gemm = make()\n', self.PARTIAL + 'gemm = 3\n',
+                         'def gemm(A, B, C):\n    pass\n', self.PARTIAL + 'gemm: int = make()\n'):
+            self.assertIsNone(missing_export(exported, 'gemm'))
+        self.assertIsNone(missing_export(self.PARTIAL + 'def broken(:\n', 'gemm'))  # does not parse: evaluated
+        self.assertIn('ends at line 1.', missing_export('X = 1\n\n', 'gemm'))
+
+    def test_entry_of_a_task(self):
+        from .core import kernel_entry
+        from . import task_registry
+        self.assertEqual(kernel_entry({'task': 'gemm'}), 'gemm')
+        self.assertEqual(kernel_entry({'task': 'attention'}), 'attention')
+        name, task = next(iter(task_registry.tasks().items()))
+        self.assertEqual(kernel_entry({'task': name}), task.entry)
+        self.assertIsNone(kernel_entry({'task': 'no_such_task'}))
+        self.assertIsNone(kernel_entry({}))
+
+    async def run_one(self, source, **options):
+        sample, tokenizer, requests, judged = Sample(), Tokenizer(), [], []
+        sample.metadata['task'] = 'gemm'
+        env = Environment()
+        env.source = source
+        actions = ['{"name":"evaluate","arguments":{}}']
+
+        async def infer(ids, remaining):
+            requests.append(ids)
+            tokens = tokenizer.encode(actions.pop(0) if actions else '{"name":"submit","arguments":{}}')
+            return {"meta_info": {"output_token_logprobs": [[-0.3, t, None] for t in tokens],
+                                  "finish_reason": {"type": "stop"}}}
+
+        async def evaluate(text, metadata):
+            judged.append(text)
+            return {'correct': False, 'eligible': False, 'failure_kind': 'source_contract', 'error': 'Export gemm',
+                    'evaluated_by': 'cpu_gate'}
+        result = await run_episode(None, sample, tokenizer, infer, env, evaluate, max_turns=2, **options)
+        return result, judged, bytes(requests[1]).decode()
+
+    async def test_no_export_is_answered_without_an_evaluation(self):
+        from .core import missing_export
+        result, judged, shown = await self.run_one(self.PARTIAL, export_check=True)
+        self.assertEqual(judged, [])
+        self.assertEqual(result.metadata['tirx_candidates'], [])
+        self.assertIn(json.dumps({'error': missing_export(self.PARTIAL, 'gemm')}), shown)
+
+    async def test_off_by_default_and_exported_files_are_evaluated(self):
+        result, judged, _ = await self.run_one(self.PARTIAL)
+        self.assertEqual(judged, [self.PARTIAL])
+        self.assertEqual(len(result.metadata['tirx_candidates']), 1)
+        exported = self.PARTIAL + 'gemm = make()\n'
+        result, judged, _ = await self.run_one(exported, export_check=True)
+        self.assertEqual(judged, [exported])
+
+
 class QwenCloseTests(ThinkingBudgetTests):
     """thinking_budget_close 'qwen', cut_turn_close 'template', compaction_reasoning 'empty' and
     reasoning_effort (all off by default)."""
