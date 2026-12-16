@@ -16,14 +16,15 @@ REGISTRY_TASKS = [task for task in task_registry.tasks() if task not in task_reg
 
 
 def contract_names():
-    """(inline METHODS, FORBIDDEN, IMPORTS, the factory form's extra methods) read from the contract sources."""
+    """(METHODS, FORBIDDEN, IMPORTS, the factory form's extra methods, if it has any) read from the contract
+    sources."""
     inline = ast.parse((BASE / 'exploration_contract.py').read_text())
     values = {node.targets[0].id: ast.literal_eval(node.value) for node in inline.body
               if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
               and node.targets[0].id in ('METHODS', 'FORBIDDEN', 'IMPORTS')}
     factory = (BASE / 'factory_contract.py').read_text()
     extra = re.search(r"node\.func\.attr in METHODS \| (\{[^}]*\})", factory)
-    return values['METHODS'], values['FORBIDDEN'], values['IMPORTS'], ast.literal_eval(extra.group(1))
+    return values['METHODS'], values['FORBIDDEN'], values['IMPORTS'], ast.literal_eval(extra.group(1)) if extra else set()
 
 
 class TaskGuideTests(unittest.TestCase):

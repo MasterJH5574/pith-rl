@@ -113,8 +113,14 @@ BODY = '    Q[0] = v\n'
 validate(GOOD, entry='e', parameters=('X', 'Q'))
 report('subset: the allowed forms pass (literal constants, helpers, tuples, list comprehension, '
        'range/min/len, mma_shared_layout, .ptr_to, Q[0] = ...)', True)
+WIDER = GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nNW = ROWS // 32\nSW = txl.SwizzleMode.SWIZZLE_128B_ATOM\n').replace(
+    BODY, '    smem = txl.smem_pool()\n    o = smem.offset_of(v)\n    w = Q.permute(0)\n    w = Q.rearrange("a -> a")\n'
+          '    st = txl.RingState(2)\n    st.advance()\n' + BODY)
+validate(WIDER, entry='e', parameters=('X', 'Q'))
+report('subset: constant arithmetic, txl.SwizzleMode members, .offset_of, .permute, .rearrange and the '
+       'pipeline-state methods pass', True)
 VIOLATIONS = [
-    ('module-level expression constant', GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nNW = ROWS // 32\n')),
+    ('module-level call in a constant', GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nNW = int(ROWS)\n')),
     ('while statement', GOOD.replace(BODY, '    while v:\n        v = v\n' + BODY)),
     ('lambda', GOOD.replace(BODY, '    f = lambda y: y\n' + BODY)),
     ('class', GOOD.replace('def helper(x):\n    return x', 'def helper(x):\n    class C:\n        pass\n    return x')),
@@ -129,9 +135,7 @@ VIOLATIONS = [
     ('name starting with __', GOOD.replace(BODY, '    __w = v\n' + BODY)),
     ('attribute starting with _', GOOD.replace(BODY, '    w = txl._x\n' + BODY)),
     ('list .append', GOOD.replace(BODY, '    xs.append(v)\n' + BODY)),
-    ('pool .offset_of', GOOD.replace(BODY, '    smem = txl.smem_pool()\n    o = smem.offset_of(v)\n' + BODY)),
-    ('tensor .permute', GOOD.replace(BODY, '    w = Q.permute(0)\n' + BODY)),
-    ('tensor .rearrange', GOOD.replace(BODY, '    w = Q.rearrange("a -> a")\n' + BODY)),
+    ('an undocumented method (.astype)', GOOD.replace(BODY, '    w = v.astype("int32")\n' + BODY)),
     ('other call (print)', GOOD.replace(BODY, '    print(v)\n' + BODY)),
     ('rebind an import', GOOD.replace(BODY, '    txl = v\n' + BODY)),
     ('rebind a parameter', GOOD.replace(BODY, '    Q = v\n' + BODY)),

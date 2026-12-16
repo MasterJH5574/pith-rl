@@ -25,13 +25,14 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     tree.body = [n for n in tree.body if n not in metadata]
     if any(isinstance(n, ast.FunctionDef) and n.name == entry for n in tree.body):
         from exploration_contract import validate as validate_inline
-        validate_inline(ast.unparse(tree), entry=entry, parameters=parameters)
+        # The original text, so that each violation keeps its line; __all__ was checked above.
+        validate_inline(source, entry=entry, parameters=parameters, metadata_names=('__all__',) if metadata else ())
         return
     # Native factories may create helpers, trace decorated kernels, attach
     # pointer annotations and encode tensor maps. They return IR, not a Python
     # callback invoked with the judge's arrays. No compilation or allocation
     # through host libraries is allowed in candidate Python.
-    from exploration_contract import IMPORTS, FORBIDDEN, METHODS, dsl_name
+    from exploration_contract import IMPORTS, FORBIDDEN, METHODS, dsl_name, raise_violations
     functions = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
     if not functions or functions & {'T', 'txl', 'mma_shared_layout', 'SMEMPool'}:
         raise ValueError('Factory requires native DSL functions')
@@ -39,6 +40,12 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
                len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) and n.targets[0].id == entry]
     if len(exports) != 1 or not isinstance(exports[0].value, ast.Call) or not isinstance(exports[0].value.func, ast.Name) or exports[0].value.func.id not in functions:
         raise ValueError(f'Export {entry} = native_factory(...)')
+    # Every violation below is collected and raised together (exploration_contract.ContractViolations).
+    violations = []
+
+    def refuse(message, node):
+        violations.append((message, getattr(node, 'lineno', None)))
+
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.Assign, ast.AnnAssign)):
             continue
@@ -46,7 +53,7 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
             continue
         if isinstance(node, (ast.Import, ast.ImportFrom)) and ast.unparse(node) in IMPORTS:
             continue
-        raise ValueError('Factory permits documented DSL imports, functions and constants only')
+        refuse('Factory permits documented DSL imports, functions and constants only', node)
     safe_names = functions | {'SMEMPool', 'mma_shared_layout', 'range', 'min', 'max', 'int', 'float', 'len', 'tuple', 'list', 'str', 'bool'}
     offsets = set()
     for node in ast.walk(tree):
@@ -61,37 +68,38 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
         if isinstance(node, (ast.ClassDef, ast.Lambda, ast.Try, ast.Raise, ast.Delete,
                              ast.Global, ast.Nonlocal, ast.While, ast.AsyncFunctionDef,
                              ast.GeneratorExp, ast.SetComp, ast.DictComp)):
-            raise ValueError('Unsupported factory syntax: ' + type(node).__name__)
+            refuse('Unsupported factory syntax: ' + type(node).__name__, node)
         if isinstance(node, (ast.Import, ast.ImportFrom)) and node not in tree.body:
-            raise ValueError('Factory imports must be module-level')
+            refuse('Factory imports must be module-level', node)
         if isinstance(node, ast.Name) and node.id.startswith('__'):
-            raise ValueError('Private names are unsupported')
+            refuse('Private names are unsupported', node)
         if isinstance(node, ast.arg) and node.arg in {'T', 'txl', 'mma_shared_layout', 'SMEMPool'}:
-            raise ValueError('Cannot shadow DSL imports')
+            refuse('Cannot shadow DSL imports', node)
         if isinstance(node, ast.Attribute):
             if node.attr == 'call_packed' and id(node) not in packed_calls:
-                raise ValueError('Tensor-map host encoding must be a direct, literal call')
+                refuse('Tensor-map host encoding must be a direct, literal call', node)
             annotation = node.attr == '__annotations__' and isinstance(node.value, ast.Name) and node.value.id in functions
             if not annotation and (node.attr.startswith('_') or node.attr in FORBIDDEN - {'call_packed'}):
-                raise ValueError('Unsupported factory attribute: ' + node.attr)
+                refuse('Unsupported factory attribute: ' + node.attr, node)
         if isinstance(node, ast.Call):
             name = ast.unparse(node.func)
             if name in {'T.call_packed', 'txl.call_packed'}:
                 if not node.args or not isinstance(node.args[0], ast.Constant) or node.args[0].value != 'runtime.cuTensorMapEncodeTiled':
-                    raise ValueError('Only native tensor-map host encoding is allowed')
+                    refuse('Only native tensor-map host encoding is allowed', node)
             elif not (name in safe_names | offsets or dsl_name(node.func) or
-                      isinstance(node.func, ast.Attribute) and node.func.attr in METHODS | {'role', 'register_scope', 'worker', 'remote_view', 'emit', 'advance', 'run_scheduler', 'advance_coords', 'consume', 'consume_wg', 'init', 'mark_done_if_drained', 'valid', 'reset'}):
-                raise ValueError('Unsupported factory call: ' + name)
+                      isinstance(node.func, ast.Attribute) and node.func.attr in METHODS):
+                refuse('Unsupported factory call: ' + name, node)
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.For, ast.comprehension)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
                 if isinstance(target, ast.Attribute):
                     if not (target.attr == '__annotations__' and isinstance(target.value, ast.Name) and target.value.id in functions):
-                        raise ValueError('Only function pointer annotations may be assigned')
+                        refuse('Only function pointer annotations may be assigned', target)
                 else:
                     for part in ast.walk(target):
                         if isinstance(part, ast.Name) and part.id in {'T', 'txl', 'mma_shared_layout', 'SMEMPool'}:
-                            raise ValueError('Cannot mutate or rebind DSL imports')
+                            refuse('Cannot mutate or rebind DSL imports', target)
+    raise_violations(violations)
     return tree
 
 
