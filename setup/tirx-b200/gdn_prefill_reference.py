@@ -232,7 +232,9 @@ def cases(seed):
     yield 'repeated_keys', _case(rng, q=q, k=k, b=np.full((TT, H), 4.0))
     # State rows of very different magnitude: v - u cancels against a large u in some rows.
     rows = np.logspace(-4, 3, D)[None, None, :, None]
-    yield 'state_row_scales', _case(rng, k=_unit_rows(rng, (TT, H, D)), state=rng.normal(size=(NS, H, D, D)) * rows)
+    # The workers time the candidate on the last case, so this one (drawn here to keep the random
+    # stream) is yielded last: the calibrated reference_ms were measured on it.
+    state_row_scales = _case(rng, k=_unit_rows(rng, (TT, H, D)), state=rng.normal(size=(NS, H, D, D)) * rows)
     # At chunk edges and inside chunks, single tokens whose value (one dimension, +-1024) and, in odd
     # heads, decay (A = 30) dominate: any part of them that reaches an earlier token's output fails.
     v, a = rng.normal(size=(TT, H, D)) * 0.15, rng.normal(size=(TT, H)) * 1.5
@@ -240,6 +242,7 @@ def cases(seed):
         v[t, h, c] = 1024.0 * rng.choice((-1.0, 1.0))
         a[t, h] = 30.0 if h % 2 else a[t, h]
     yield 'future_token_spikes', _case(rng, v=v, a=a)
+    yield 'state_row_scales', state_row_scales
 
 
 def numsim_case():

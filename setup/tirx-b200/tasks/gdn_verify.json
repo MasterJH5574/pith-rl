@@ -22,7 +22,7 @@
   },
   "oracle": {
     "module": "gdn_verify_reference.py",
-    "cases": ["random", "random_scaled", "decay_extremes", "beta_extremes", "repeated_key_full_write", "small_qk", "qk_scales", "state_row_scales", "future_token_spikes"],
+    "cases": ["random", "random_scaled", "decay_extremes", "beta_extremes", "repeated_key_full_write", "small_qk", "qk_scales", "future_token_spikes", "state_row_scales"],
     "tolerance": "every intermediate state and output abs error <= 2^-14 x the forward error bound of the T-token update (term magnitudes carried through the tokens; decay term x (1 + |ln g|), flushable below 2^-126) + 2^-126 against float64; padding and inputs bit-identical"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "gdn_verify_reference.py"],

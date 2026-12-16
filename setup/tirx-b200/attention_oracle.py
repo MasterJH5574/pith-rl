@@ -244,12 +244,15 @@ def prefill_cases(seed, shape, period):
     yield 'head_scales', case(normal(S, HQ, D) * q_scales, normal(S, HKV, D) * kv_scales,
                               normal(S, HKV, D) * kv_scales * 4)
     # Every score near -16 sqrt(D): a running maximum that starts at 0 instead of -inf underflows.
-    yield 'negative_scores', case(4 + normal(S, HQ, D) / 2, -4 - normal(S, HKV, D) / 2, normal(S, HKV, D))
+    # The workers time the candidate on the last case, so this one (drawn here to keep the random
+    # stream) is yielded last: the calibrated reference_ms were measured on it.
+    negative_scores = case(4 + normal(S, HQ, D) / 2, -4 - normal(S, HKV, D) / 2, normal(S, HKV, D))
     # Probe rows score a key 1-6 positions ahead (and, with a window, 1-6 positions left of it) far
     # above every key they attend (key_spikes).
     yield 'future_key_spikes', case(*key_spikes(rng, shape, 'future'))
     if W < S:
         yield 'outside_window_key_spikes', case(*key_spikes(rng, shape, 'outside_window'))
+    yield 'negative_scores', negative_scores
 
 
 def prefill_assess(before, after, expected):

@@ -22,7 +22,7 @@
   },
   "oracle": {
     "module": "kda_prefill_reference.py",
-    "cases": ["random", "random_scaled", "no_decay_full_write", "decay_extremes", "split_channel_decay", "beta_extremes", "repeated_keys", "state_row_scales", "future_token_spikes"],
+    "cases": ["random", "random_scaled", "no_decay_full_write", "decay_extremes", "split_channel_decay", "beta_extremes", "repeated_keys", "future_token_spikes", "state_row_scales"],
     "tolerance": "output and final-state abs error <= 2^-8 x a forward error bound of the recurrence (row 2-norms of the terms, restarted from the exact state every 16 tokens; contraction by the largest channel decay, beta |k|^2 < 1 after L2 normalization; errors of different tokens added in quadrature) + half a BF16 ULP (outputs) + 2^-126 against float64; inputs bit-identical"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "kda_prefill_reference.py"],

@@ -197,7 +197,9 @@ def cases(seed):
                              k=rng.normal(size=(N, T, H, D)) * rng_scales)
     # State rows of very different magnitude: v - u cancels against a large u in some rows.
     rows = np.logspace(-6, 4, D)[None, None, :, None]
-    yield 'state_row_scales', _case(rng, state=rng.normal(size=(N, H, D, D)) * rows, state_scale=1.0)
+    # The workers time the candidate on the last case, so this one (drawn here to keep the random
+    # stream) is yielded last: the calibrated reference_ms were measured on it.
+    state_row_scales = _case(rng, state=rng.normal(size=(N, H, D, D)) * rows, state_scale=1.0)
     # Tokens 1-3 of every sequence each carry a dominant value (one dimension, +-1024) and, in odd
     # heads, decay (A = 30): any part of them in an earlier token's state or output fails.
     v, a = rng.normal(size=(N * T, H, D)), rng.normal(size=(N * T, H))
@@ -205,6 +207,7 @@ def cases(seed):
         v[t, h, c] = 1024.0 * rng.choice((-1.0, 1.0))
         a[t, h] = 30.0 if h % 2 else a[t, h]
     yield 'future_token_spikes', _case(rng, v=v.reshape(N, T, H, D), a=a.reshape(N, T, H))
+    yield 'state_row_scales', state_row_scales
 
 
 def numsim_case():
