@@ -6,7 +6,10 @@ it, and training and the logs keep the full report. Each part can be switched on
   severity     the check shown is the one with the most severe verdict (error before review), and its
                findings are listed most severe first;
   where        each finding leads with the kernel.py lines (and their source text) of its accesses,
-               taken from the whole finding before anything is clipped, instead of internal ids;
+               taken from the whole finding before anything is clipped, instead of internal ids, and
+               the op when it runs inside a DSL library call made at that line; an operation with no
+               kernel.py line is named by its TIR text; a deadlock lists its blocked waits with the
+               barrier's state (blocked_waits); a long message is cut before its cause clause;
   group        near-duplicate findings are grouped (kind, memory, source lines or buffer) with a count,
                at most GROUPS_SHOWN groups, under a plain statement that they block the evaluation;
   next_step    the next_step names what to repair for the shown finding's kind (NEXT_STEPS_BY_KIND);
@@ -91,11 +94,20 @@ def _span_lines(span):
     return []
 
 
+def _ends_outside_kernel(span):
+    """Whether the innermost part of a source span is outside kernel.py (a DSL library frame)."""
+    if isinstance(span, dict) and span.get('kind') == 'sequential':
+        parts = [part for part in span.get('spans') or [] if isinstance(part, dict)]
+        return bool(parts) and _ends_outside_kernel(parts[-1])
+    return isinstance(span, dict) and bool(span.get('source_name')) and not KERNEL_NAME.search(str(span['source_name']))
+
+
 def kernel_sites(details, role=None):
-    """[(role, line, callers, anchored)] of every kernel.py site in a finding's details, in order: the
-    statement's line, the lines it is called from (outermost first), and whether it is only an anchor
-    (the kernel or its launch) rather than the operation itself. The role is the nearest enclosing
-    record's access kind (read, write, wait, ...), else None."""
+    """[(role, line, callers, anchored, op)] of every kernel.py site in a finding's details, in order:
+    the statement's line, the lines it is called from (outermost first), whether it is only an anchor
+    (the kernel or its launch) rather than the operation itself, and the operation's name when the
+    operation itself runs inside a DSL library call made at that line (else None). The role is the
+    nearest enclosing record's access kind (read, write, wait, ...), else None."""
     sites = []
     if isinstance(details, dict):
         if isinstance(details.get('access_kind'), str):
@@ -104,7 +116,9 @@ def kernel_sites(details, role=None):
         if lines:
             scope = details.get('scope')
             anchored = scope in ANCHOR_ROLES
-            sites.append((ANCHOR_ROLES[scope] if anchored else role, lines[-1], tuple(lines[:-1]), anchored))
+            op = (details['op_name'] if isinstance(details.get('op_name'), str)
+                  and _ends_outside_kernel(details.get('source_span')) else None)
+            sites.append((ANCHOR_ROLES[scope] if anchored else role, lines[-1], tuple(lines[:-1]), anchored, op))
         for key, value in details.items():
             if key != 'source_span':
                 sites.extend(kernel_sites(value, KEY_ROLES.get(key, role)))
@@ -122,10 +136,10 @@ def finding_sites(finding):
     default = ({'load': 'read', 'store': 'write'}[named[1]] if named
                else details.get('effect') if isinstance(details.get('effect'), str) else None)
     merged = {}
-    for role, line, callers, anchored in kernel_sites(details):
+    for role, line, callers, anchored, op in kernel_sites(details):
         role = role or default
         if line not in merged or (merged[line][0] is None and role):
-            merged[line] = (role, line, callers, anchored)
+            merged[line] = (role, line, callers, anchored, op)
     return list(merged.values())
 
 
@@ -137,11 +151,18 @@ def source_text(source, line):
     return lines[line - 1].strip() if 0 < line <= len(lines) and lines[line - 1].strip() else None
 
 
-def _site(role, line, callers, source):
+def _op_name(op):
+    """A TIRx op name as the kernel author knows it (tirx.cuda.mbarrier_wait -> cuda.mbarrier_wait)."""
+    return str(op).removeprefix('tirx.')
+
+
+def _site(role, line, callers, source, op=None):
     text = source_text(source, line)
     part = (f'{role} at ' if role and not role.endswith(' at') else f'{role} ' if role else '') + f'kernel.py:{line}'
     if text:
         part += f' `{_clip(text, 120)}`'
+    if op:
+        part += f' [{_op_name(op)}]'
     if callers:
         part += ' (called from ' + ', '.join(f'kernel.py:{c}' for c in callers) + ')'
     return part
@@ -151,10 +172,99 @@ def where(finding, source=None, limit=3):
     """The kernel.py sites of a finding as one line, e.g. 'write at kernel.py:104 `A[i] = x` / read at
     kernel.py:192 `y = A[j]`'; None when the finding names no kernel.py line."""
     sites = finding_sites(finding)
-    parts = [_site(role, line, callers, source) for role, line, callers, _ in sites[:limit]]
+    parts = [_site(role, line, callers, source, op) for role, line, callers, _, op in sites[:limit]]
     if len(sites) > limit:
         parts.append(f'{len(sites) - limit} more lines')
     return ' / '.join(parts) or None
+
+
+# An operation the checker recorded without any kernel.py line (an element access of a tensor the
+# trace unrolled, say) still has its TIR text; this names it instead of saying nothing.
+UNLOCATED = '`{text}` ({what} in TIR form; the checker recorded no kernel.py line for it)'
+UNLOCATED_KINDS = {'TensorLoad': 'an element read', 'TensorStore': 'an element write'}
+
+
+def unlocated_operation(finding):
+    """{'text', 'what'} of the first operation in a finding that has TIR source text and no kernel.py
+    line, when the finding names no kernel.py line of an operation at all; else None."""
+    if any(not site[3] for site in finding_sites(finding)):
+        return None
+
+    def first(node):
+        if isinstance(node, dict):
+            if (isinstance(node.get('source_text'), str) and node['source_text'].strip()
+                    and 'scope' not in node and not _span_lines(node.get('source_span'))):
+                op = node.get('op_name')
+                what = UNLOCATED_KINDS.get(node.get('kind')) or (
+                    f'a call of {_op_name(op)}' if isinstance(op, str) else 'an operation')
+                return {'text': _clip(' '.join(node['source_text'].split()), 160), 'what': what}
+            node = list(node.values())
+        if isinstance(node, list):
+            for value in node:
+                found = first(value)
+                if found:
+                    return found
+        return None
+    return first(finding.get('details') or {})
+
+
+# A deadlock's blocked waits as the checker describes them: an mbarrier wait names the barrier, the
+# phase it waits for, its arrivals and transaction bytes so far; a named-barrier sync the threads that
+# arrived. The CTA is left out of the text so that the same wait in many CTAs is listed once.
+BLOCKED_MBARRIER = re.compile(r'awaits mbarrier\.try_wait key mbarrier\[allocation#\d+\+(\d+)\]\[op=\d+\]@cta\[(\d+)\]'
+                              r'\S* phase (\d+);.*?arrival_count=(\d+)/(\d+), transactions=(\d+)/(\d+)')
+BLOCKED_NAMED = re.compile(r'awaits bar\.sync key named_barrier\[(\d+)\]\[op=\d+\]@cta\[(\d+)\]\S*; '
+                           r'.*?arrival_count=(\d+)/(\d+)')
+MBARRIER_WAIT = ('mbarrier at byte {offset} waits for phase {phase}: {arrived}/{expected} arrivals, '
+                 '{tx}/{tx_expected} transaction bytes')
+NAMED_WAIT = 'named barrier {barrier}: {arrived}/{expected} threads arrived'
+BLOCKED_HERE = '; {warps} of the {listed} blocked warps listed wait here, in CTA {cta}{more}'
+MORE_CTAS = ' and {count} more'
+BLOCKED_SHOWN = 4
+
+
+def blocked_state(description):
+    """(the barrier state a deadlock's blocked operation records, in plain words, and its CTA); None
+    when it is not an mbarrier wait or a named-barrier sync."""
+    text = str(description or '')
+    found = BLOCKED_MBARRIER.search(text)
+    if found:
+        offset, cta, phase, arrived, expected, tx, tx_expected = found.groups()
+        return MBARRIER_WAIT.format(offset=offset, phase=phase, arrived=arrived, expected=expected,
+                                    tx=tx, tx_expected=tx_expected), cta
+    found = BLOCKED_NAMED.search(text)
+    if found:
+        barrier, cta, arrived, expected = found.groups()
+        return NAMED_WAIT.format(barrier=barrier, arrived=arrived, expected=expected), cta
+    return None
+
+
+def blocked_waits(finding, source=None, limit=BLOCKED_SHOWN):
+    """A deadlock's blocked waits, one text per distinct (kernel.py site, barrier state) among the
+    blocked operations the report retained: the wait's site, the barrier state, how many of those warps
+    wait there and in which CTAs. [] when the finding records none the checker described."""
+    blocked = (finding.get('details') or {}).get('blocked_operations')
+    order, warps, ctas = [], {}, {}
+    for item in blocked if isinstance(blocked, list) else []:
+        described = blocked_state(item.get('description')) if isinstance(item, dict) else None
+        if described is None:
+            continue
+        state, cta = described
+        sites = [(line, callers, op) for _, line, callers, anchored, op in kernel_sites(item) if not anchored]
+        key = (_site(None, sites[0][0], sites[0][1], source, sites[0][2]) if sites else None, state)
+        if key not in warps:
+            order.append(key)
+            warps[key], ctas[key] = 0, []
+        warps[key] += 1
+        if cta not in ctas[key]:
+            ctas[key].append(cta)
+    shown, listed = [], sum(warps.values())
+    for key in order[:limit]:
+        site, state = key
+        more = MORE_CTAS.format(count=len(ctas[key]) - 1) if len(ctas[key]) > 1 else ''
+        shown.append((f'{site}: ' if site else '') + state + BLOCKED_HERE.format(
+            warps=warps[key], listed=listed, cta=ctas[key][0], more=more))
+    return shown
 
 
 # ---------------------------------------------------------------------------------------------
@@ -188,6 +298,22 @@ def plain(message):
 def _clip(text, limit):
     text = str(text).strip()
     return text if len(text) <= limit else text[:limit - 30].rstrip() + f' [... {len(text) - limit + 30} chars cut]'
+
+
+# A finding message ends with its cause ("...; memory ordering failure: no generic->async proxy bridge
+# ..."); a message too long to show whole is cut in the middle so that clause stays.
+CAUSE = re.compile(r'; ([a-z ]*(?:ordering|synchronization) failure: .*)$')
+
+
+def clip_message(text, limit):
+    """A finding's message within limit characters, keeping its trailing cause clause whole."""
+    text = str(text).strip()
+    cause = CAUSE.search(text)
+    if len(text) <= limit or not cause or len(cause[1]) > limit // 2:
+        return _clip(text, limit)
+    head = text[:cause.start()]
+    cut = len(head) - (limit - len(cause[1]) - 40)
+    return head[:len(head) - cut].rstrip() + f' [... {cut} chars cut]; ' + cause[1]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -226,8 +352,9 @@ def memory_of(finding):
 
 def group_key(finding):
     """(kind, memory space, the kernel.py lines of its operations, else its buffer)."""
-    lines = tuple(sorted(line for _, line, _, anchored in finding_sites(finding) if not anchored))
-    return (finding.get('kind'), memory_of(finding), lines or buffer_of(finding))
+    lines = tuple(sorted(line for _, line, _, anchored, _ in finding_sites(finding) if not anchored))
+    unlocated = None if lines else unlocated_operation(finding)
+    return (finding.get('kind'), memory_of(finding), lines or (unlocated or {}).get('text') or buffer_of(finding))
 
 
 def groups(findings):
@@ -307,7 +434,7 @@ def blocked_wait_sites(finding, source=None, limit=2):
     blocked = details.get('blocked_operations') or [{'operation': details.get('operation')}]
     seen = []
     for item in blocked if isinstance(blocked, list) else []:
-        for _, line, callers, anchored in kernel_sites(item):
+        for _, line, callers, anchored, _ in kernel_sites(item):
             if not anchored and line not in [s[0] for s in seen]:
                 seen.append((line, callers))
     if not seen:
@@ -406,7 +533,15 @@ def _shown(finding, parts, source, finding_chars):
         site = where(finding, source)
         if site:
             shown['where'] = site
-        shown['message'] = _clip(plain(finding.get('message', '')), finding_chars)
+        else:
+            unlocated = unlocated_operation(finding)
+            if unlocated:
+                shown['operation'] = UNLOCATED.format(**unlocated)
+        shown['message'] = clip_message(plain(finding.get('message', '')), finding_chars)
+        if kind_class(finding.get('kind')) == 'deadlock':
+            waits = blocked_waits(finding, source)
+            if waits:
+                shown['blocked_waits'] = waits
         return shown
     shown['message'] = _clip(finding.get('message', ''), finding_chars)
     if finding.get('details'):
