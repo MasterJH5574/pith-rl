@@ -35,6 +35,38 @@ SUMMARY_REFERENCES = ('v1', 'ranges')
 FACTS = PROMPTS/'compaction-facts.txt'
 FACTS_SUMMARY_TOKENS = 1024
 SUMMARY_TEMPLATES = ('v3', 'facts')
+# Numbers the summary requests name (generate.py, each off by default). A template holds each as a
+# {name} placeholder; absent, it names its default here, the number that was part of its text before
+# (so a config without them renders byte-identical requests), and a set one must be a positive
+# integer that the selected request names:
+# - "summary_target_tokens": the length asked for ("at most about N tokens"; v2: "under about N
+#   tokens"), by default the template's own (SUMMARY_TARGETS). These numbers date from 32K-context
+#   runs (read facts: 800 plus room for its added section). summary_tokens caps the generation and
+#   must be at least the target. The model writes well past a named length: v12q read-facts notes
+#   (asked for about 1,000 tokens, capped at 4,096) ran a median 2,421 tokens, p90 3,180, and 3% hit
+#   the cap. So set the cap at about twice the target, high enough that a complete note is not cut.
+# - "summary_verified_names": the names verified by running (v3 section 5, 10).
+# - "summary_read_facts_limit": the facts read in docs or source (summary_read_facts section 6, 10).
+# - "summary_reference_paths": the paths worth rereading (v3 references, 5).
+# - "summary_fact_lines": the tagged fact lines (facts template section 5, 8).
+SUMMARY_TARGETS = {PROMPT: 1200, VERSIONS['v3']: 800, STATE_FIRST: 800, READ_FACTS: 1000,
+                   READ_FACTS_RANGES: 1000, FACTS: 500}
+PROMPT_NUMBERS = {'summary_target_tokens': None, 'summary_verified_names': 10, 'summary_read_facts_limit': 10,
+                  'summary_reference_paths': 5, 'summary_fact_lines': 8}
+
+
+def prompt_text(path, numbers=None):
+    """A summary request's text with each {name} of PROMPT_NUMBERS replaced by its number in
+    `numbers`, or by default its PROMPT_NUMBERS value (summary_target_tokens: SUMMARY_TARGETS[path])."""
+    text = path.read_text()
+    for name, default in PROMPT_NUMBERS.items():
+        if '{' + name + '}' in text:
+            value = (numbers or {}).get(name) or (SUMMARY_TARGETS[path] if name == 'summary_target_tokens'
+                                                  else default)
+            text = text.replace('{' + name + '}', f'{value:,}')
+    return text
+
+
 # "resume_wording": "window" numbers the context windows of the one episode in the compaction
 # notice, the resume header and the summary request, and never calls a window an episode. It
 # replaces state_block's wording (the controller record is kept) and does not combine with
@@ -1221,7 +1253,9 @@ def reattach_block(mode, material, cap, tokenizer):
 class Checkpoint:
     """Summarize the context when it fills, at most `max_compactions` times per episode.
 
-    The summary request asks for about 1,200 tokens (v3: 800) and caps the generation at `summary_tokens`.
+    The summary request asks for about summary_target_tokens tokens (`prompt_numbers`; by default
+    SUMMARY_TARGETS: 1,200, v3 800, summary_read_facts 1,000, the facts template 500) and caps the
+    generation at `summary_tokens`.
     A summary cut at that cap is kept up to its last complete line. The resumed context keeps the
     last exchange verbatim, and earlier ones only while the kept tail stays within `tail_tokens`.
 
@@ -1240,7 +1274,7 @@ class Checkpoint:
                  read_facts=False, fit_summary=False, skip=False, tail_exchanges=TAIL_EXCHANGES,
                  state_record='v1', observation_tokens=OBSERVATION_TOKENS, budget_scale=False,
                  budget_skip_tokens=None, resume_next_action=False, keep_cut_notice=False, references='v1',
-                 current_progress=False):
+                 current_progress=False, prompt_numbers=None):
         if not 0 < trigger_fraction < 1: raise ValueError('Invalid compaction trigger')
         if references not in SUMMARY_REFERENCES or (references != 'v1' and not read_facts):
             raise ValueError(f'summary_references must be one of {list(SUMMARY_REFERENCES)}; ranges needs '
@@ -1329,6 +1363,18 @@ class Checkpoint:
         self.resume_next_action = resume_next_action
         self.keep_cut_notice = keep_cut_notice
         self.references = references
+        self.prompt_numbers = dict(prompt_numbers or {})
+        for name, value in self.prompt_numbers.items():
+            if name not in PROMPT_NUMBERS:
+                raise ValueError(f'Unknown summary request number {name!r}')
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f'{name} must be a positive integer')
+            if '{' + name + '}' not in self.request_path.read_text():
+                raise ValueError(f'{name} is not named by the selected summary request ({self.request_path.name})')
+        target = self.prompt_numbers.get('summary_target_tokens')
+        if target is not None and target > self.summary_tokens:
+            raise ValueError(f'summary_target_tokens ({target}) must be at most the summary cap '
+                             f'summary_tokens ({self.summary_tokens})')
         self.last_cut = None  # the per-turn cap when the latest exchange's turn was cut there (keep_cut_notice)
         self.current_progress = current_progress
         self.progress_stripped = 0  # episode_progress objects kept_tail removed (current_progress)
@@ -1420,15 +1466,19 @@ class Checkpoint:
             return WINDOW_NOTICE.format(record=WINDOW_NOTICE_RECORD if self.state else '')
         return STATE_NOTICE if self.state else NOTICE
 
+    @property
+    def request_path(self):
+        """The template of the summary request."""
+        if self.summary_template == 'facts':
+            return FACTS
+        read_facts = READ_FACTS_RANGES if self.references == 'ranges' else READ_FACTS
+        return (read_facts if self.read_facts else STATE_FIRST if self.summary_order == 'state_first'
+                else VERSIONS[self.prompt])
+
     def request(self, cap=None):
         """The summary request's user message. A length it names above `cap` (summary_budget_scale)
         becomes that cap."""
-        if self.summary_template == 'facts':
-            text = FACTS.read_text()
-        else:
-            read_facts = READ_FACTS_RANGES if self.references == 'ranges' else READ_FACTS
-            text = (read_facts if self.read_facts else STATE_FIRST if self.summary_order == 'state_first'
-                    else VERSIONS[self.prompt]).read_text()
+        text = prompt_text(self.request_path, self.prompt_numbers)
         if cap is not None:
             text = REQUEST_LENGTH.sub(lambda m: m.group(0) if int(m.group(1).replace(',', '')) <= cap
                                       else f'at most about {cap:,} tokens', text)
