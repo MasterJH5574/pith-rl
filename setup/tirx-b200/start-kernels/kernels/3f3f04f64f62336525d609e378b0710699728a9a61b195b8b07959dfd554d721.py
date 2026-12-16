@@ -1,14 +1,3 @@
-# BF16 GEMM + fused SwiGLU on sm_100a (B200), M=4096, N=1024, K=2048.
-#
-# Layout/protocol derived from tirx-kernels tirx-lite examples
-# (tcgen05_mma_tile.py) and the tirx-lite authoring guide.
-#
-# Each CTA computes a 128 (M) x 128 (Y cols) tile. One tcgen05.mma with N=256
-# covers gate (W rows 128*gn..+127) in smem B rows 0..127 and up (W rows
-# 1024+128*gn..+127) in smem B rows 128..255, so tmem cols 0..127 hold g and
-# 128..255 hold u, and the epilogue fuses silu(g)*u.
-# smem packing: no-swizzle 8x16B core matrices, elem (r, k) at byte
-# (r//8)*1024 + (k//8)*128 + (r%8)*16 + (k%8)*2  (rows of 64 bf16 / 128 B).
 from tvm_tirx.script import tirx as T
 import tirx_kernels.tirx_lite as txl
 
@@ -17,7 +6,7 @@ COMMIT = "tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64"
 ALLOC_T = "tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32"
 DEALLOC_T = "tcgen05.dealloc.cta_group::1.sync.aligned.b32"
 TMEM_LD = "tcgen05.ld.sync.aligned.32x32b.x32.b32"
-K_ITER = 32  # K=2048, chunk 64
+K_ITER = 32
 STAGES = 3
 
 
@@ -64,7 +53,6 @@ def gemm_swiglu(
     with txl.serial(K_ITER) as it:
         s = it % STAGES
         parity = (it // STAGES) % 2
-        # ---- stage load: 3072 units of 16 B, 24 per thread ----
         for u in range(24):
             uni = t + 128 * u
             r = uni >> 3

@@ -1,8 +1,3 @@
-# BF16 GEMM + fused SwiGLU epilogue for B200 (sm_100a).
-# Y[m,n] = bf16( silu(g) * u ); g = X[m,:] @ W[n,:]; u = X[m,:] @ W[1024+n,:]
-# tcgen05 m128n128k16 BF16->FP32, TMA 4-stage pipeline, single driver thread.
-# Patterns from tirx-lite examples (tcgen05_mma_tile, tma_load_box,
-# cp_async_mbarrier) and tirx_kernels/gemm/fp16_bf16_gemm.py.
 import tirx_kernels.tirx_lite as txl
 
 MMA = "tcgen05.mma.cta_group::1.kind::f16"
@@ -16,9 +11,9 @@ M_TILE = 128
 N_TILE = 128
 K_STAGE = 64
 PIPE = 4
-N_STAGES = 32                       # 2048 / K_STAGE
-STAGE_BYTES = 49152                 # 3 x 128 x 64 x 2 bytes
-STAGE_UNITS = 1024                  # one ring slot, in 16 B descriptor units
+N_STAGES = 32
+STAGE_BYTES = 49152
+STAGE_UNITS = 1024
 LOG2E = 1.4426950408889634
 
 
@@ -29,7 +24,6 @@ def make_kernel():
         W: txl.Tensor((2048, 2048), "bfloat16"),
         Y: txl.Tensor((4096, 1024), "bfloat16"),
     ):
-        # host preamble: tensor maps (box 64 k x 128 rows, 128 B swizzle)
         xmap = txl.stack_alloca("tensormap", 1)
         wmap = txl.stack_alloca("tensormap", 1)
         txl.cu_tensor_map_encode_tiled(xmap, "bfloat16", 2, X.data, 2048, 4096, 4096,
@@ -62,7 +56,6 @@ def make_kernel():
             txl.ptx.fence.mbarrier_init.release.cluster()
         txl.cuda.cta_sync()
 
-        # tensor memory: 256 columns (g acc 0..127, u acc 128..255)
         with txl.if_(warp == 0), txl.then_():
             txl.ptx[ALLOC](txl.address_of(tmem_slot[0]), txl.uint32(256))
         txl.cuda.cta_sync()
@@ -83,7 +76,6 @@ def make_kernel():
                 return tile[slot].ptr_to(0, 0)
 
             def load_stage(slot, k_off):
-                # slot: constant python int for precharge, traced otherwise
                 pipe.full.arrive(slot, tx_count=STAGE_BYTES)
                 bar = pipe.full.ptr_to([slot])
                 txl.ptx[TMA2D](tma_of(A, slot), txl.address_of(xmap),
@@ -97,10 +89,6 @@ def make_kernel():
             for slot in range(PIPE):
                 load_stage(slot, slot * K_STAGE)
 
-            # per-iteration constants: consuming stage `it` from slot `it%PIPE`;
-            # full[slot] wait is the (it//4+1)-th arrival, empty[slot] wait is
-            # the (it//4+1)-th commit completion; the reload of that slot for
-            # stage it+4 goes after the commit frees it.
             for it in range(N_STAGES):
                 slot = it % PIPE
                 fp = it // PIPE
@@ -121,7 +109,6 @@ def make_kernel():
         done.wait(0, 0)
         txl.ptx.tcgen05.fence__after_thread_sync()
 
-        # epilogue: warp w owns tmem lanes 32 w .. 32 w + 31, all 128 columns
         row = m0 + warp * 32 + lane
         base = txl.shift_left(txl.cast(warp * 32, "uint32"), txl.uint32(16))
         for c in range(4):

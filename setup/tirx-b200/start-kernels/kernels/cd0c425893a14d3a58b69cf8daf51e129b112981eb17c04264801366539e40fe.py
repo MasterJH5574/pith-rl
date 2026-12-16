@@ -1,8 +1,3 @@
-# GQA causal prefill on B200 (sm_100a). FA2-style flash attention:
-# mma.sync m16n8k16 (bf16 in, fp32 acc), ldmatrix, 16B cp.async, manually
-# swizzled shared memory (chunk ^ row%8). Pattern modeled on
-# /opt/venv/.../tirx_kernels/attention/flash_attention2.py (sm120 FA2 kernel).
-# One CTA per (query head, 64 query positions); 4 warps; double-buffered K/V.
 from tvm_tirx.script import tirx as T
 import tirx_kernels.tirx_lite as txl
 
@@ -73,7 +68,6 @@ def gqa_causal_prefill(
     nfull = tile
     ntile = tile + 1
 
-    # ---- stage Q: 64 rows * 16 chunks of 8 bf16 (16B) each
     for off in range(0, 1024, 128):
         vec = tid + off
         r = vec // 16
@@ -206,7 +200,6 @@ def gqa_causal_prefill(
         body(it, False)
     body(nfull, True)
 
-    # ---- epilogue: normalize by row sum and store bf16 pairs
     for hr in range(2):
         den = txl.local_scalar("float32", l_i[hr])
         for delta in (1, 2):

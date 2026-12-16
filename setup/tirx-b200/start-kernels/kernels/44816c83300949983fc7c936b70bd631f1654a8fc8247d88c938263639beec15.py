@@ -1,13 +1,3 @@
-# M-grouped FP8 GEMM, contiguous (DeepGEMM-style) layout, B200 (sm_100a).
-# Per CTA: 128 M-rows (one aligned group) x 128 N tile. 128 threads; thread
-# tid owns row m0+tid. Per 128-K chunk c (8 total): TMA loads A/B 128x128
-# e4m3 tiles (128B-swizzled smem); 4x tcgen05.mma f8f6f4 m128n128k32 writes
-# the UNSCALED chunk product into a single 128-col TMEM region; all threads
-# tcgen05.ld 32x32b.x32 x4 it and fold into a resident fp32 accumulator with
-# the power-of-two scale SFA[row][c]*SFB[g][nb][c]; final bf16 epilogue.
-# Barriers: full_mma(1/cnt1) expect_tx+commit; tmem_empty(1/cnt128) consumer
-# arrives post tcgen05.ld; smem_empty(2/cnt1) commits; exact parities below.
-
 import tirx_kernels.tirx_lite as txl
 
 _MMA = "tcgen05.mma.cta_group::1.kind::f8f6f4"
@@ -92,7 +82,6 @@ def grouped_fp8_gemm(
             s = c & 1
             fslot = c & 3
             fpar = (c >> 2) & 1
-            # ---- loader: thread 0 ----
             with txl.if_(tid == 0), txl.then_():
                 with txl.if_(c >= 2), txl.then_():
                     txl.cuda.mbarrier_wait(smem_empty.ptr_to([s]), ((c - 2) >> 1) & 1)
@@ -107,7 +96,6 @@ def grouped_fp8_gemm(
                     txl.cast(c * 128, ty="int32"), txl.cast(nb * 128, ty="int32"),
                     txl.cast(gid, ty="int32"), mbar_a,
                 )
-            # ---- MMA: lane 0 only (tcgen05.mma is single-lane issued) ----
             with txl.if_(tid == 0), txl.then_():
                 with txl.if_(c >= 1), txl.then_():
                     tmem_empty.wait(0, (c - 1) & 1)
@@ -123,7 +111,6 @@ def grouped_fp8_gemm(
                     )
                 mma_done.arrive(fslot)
                 smem_empty.arrive(s)
-            # ---- consumer: all threads ----
             smem_full.wait(fslot, fpar)
             mma_done.wait(fslot, fpar)
             txl.ptx.ld.global_.f32(sca, SFA.ptr_to([row, c]))
@@ -137,7 +124,6 @@ def grouped_fp8_gemm(
                     txl.ptx.fma.rn.f32(acc[j * 32 + k], scal, r32[k], acc[j * 32 + k])
             tmem_empty.arrive(0)
 
-        # ---- epilogue ----
         ok = txl.local_scalar("int32")
         txl.ptx.ld.global_.s32(ok, M_INDICES.ptr_to([row]))
         with txl.if_(ok != txl.int32(-1)), txl.then_():
