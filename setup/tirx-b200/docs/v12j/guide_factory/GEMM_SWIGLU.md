@@ -91,22 +91,24 @@ Both forms accept only these imports, at module level: `from tvm_tirx.script imp
 and `from tvm_tirx.backend.cuda.lang import SMEMPool`. Calls are limited to `T.*` and `txl.*`
 (including `txl.ptx[...]`), functions defined in the file, `mma_shared_layout`, `SMEMPool`, `range`,
 `min`, `max`, `int`, `float`, `len`, the offset function returned by `.encode`, and the methods
-`.alloc`, `.arrive`, `.commit`, `.encode`, `.init`, `.mma_desc`, `.move_base_to`, `.ptr_to`,
-`.reinterpret`, `.reshape`, `.slice`, `.view` and `.wait`. The factory form also accepts `tuple`,
-`list`, `str`, `bool`, the methods `.role`, `.register_scope`, `.worker`, `.remote_view`, `.emit`,
-`.advance`, `.run_scheduler`, `.advance_coords`, `.consume`, `.consume_wg`, `.mark_done_if_drained`,
-`.valid` and `.reset`, assignments to a defined function's `__annotations__`, and one host call,
+`.alloc`, `.arrive`, `.commit`, `.encode`, `.init`, `.mma_desc`, `.move_base_to`, `.offset_of`,
+`.permute`, `.ptr_to`, `.rearrange`, `.reinterpret`, `.reshape`, `.scope`, `.slice`, `.view`,
+`.wait`, `.role`, `.register_scope`, `.worker`, `.remote_view`, `.emit`, `.advance`,
+`.run_scheduler`, `.advance_coords`, `.consume`, `.consume_wg`, `.mark_done_if_drained`, `.valid`
+and `.reset`. The factory form also accepts `tuple`, `list`, `str`, `bool`, assignments to a
+defined function's `__annotations__`, and one host call,
 `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (or `txl.call_packed`) with that literal
-first argument, to encode a tensor map. Refused: other methods (a list's `.append`, `.offset_of`,
-`.permute`, `.rearrange`, ...), `while`, `lambda`, `class`, `try`/`raise`, `del`,
+first argument (a tensor-map encode). Refused: other methods (`.append`, ...), `while`, `lambda`,
+`class`, `try`/`raise`, `del`,
 `global`/`nonlocal`, `async`, set or dict comprehensions, generator expressions, names starting with
 `__`, attributes starting with `_`, other attribute assignments, rebinding an import, and the
 attributes `evaluate`, `macro`, `compile`, `jit`, `extern`, `call_extern`, `call_intrin`,
 `llvm_intrin`, `call_cpacked` and `call_packed` otherwise. In the inline form, module-level
-assignments are literal constants, other assignments target new local names, tuples of them, or
+assignments are constant expressions without calls (`txl.SwizzleMode` members too), other assignments target new
+local names, tuples of them, or
 subscripts of `Y` or of local buffers; parameters,
 imports, the entry and helpers cannot be rebound, and helper names are distinct from each other and
-from those names. The source is at most 100 KB; a literal `__all__` naming the entry is accepted.
+from those names. The source is at most 100 KB; a literal `__all__` is accepted.
 
 Use `python /opt/harness_check.py synccheck`, `racecheck`, `dump`, or `numsim`
 with `/workspace/kernel.py`. NumSim checks one random case;
