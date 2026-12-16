@@ -120,6 +120,66 @@ def score_rechecks(task, digest, reports):
             'timing_range_ms':[lo,hi], 'timing_spread_relative':(hi-lo)/t,
             'requests':[list(x) for x in sorted(requests)]}
 
+# The terminal reward of a correct kernel (TIRX_RL_CONFIG 'reward_formula', 'reward_options').
+# 'log1p' (default): log1p(reference_ms / t), the score score_rechecks records.
+# 'gate_log': max(f, c + ln(ref / t)). From scratch, ref is the task's reference_ms (scratch_c, scratch_f).
+# On a start-kernel variant (start_kernel.py), ref is the variant's recorded start latency (start_c, start_f):
+# one constant for all twenty siblings, as reference_ms is, so timing noise of one measure cannot reorder
+# them. An incorrect kernel is -1 and an ungraded one is excluded under both; f > -1 keeps a correct
+# kernel above an incorrect one.
+REWARD_FORMULAS = ('log1p', 'gate_log')
+REWARD_DEFAULTS = {'scratch_c': 2., 'scratch_f': -.5, 'start_c': 0., 'start_f': 0.}
+
+
+def resolve_reward(formula='log1p', options=None):
+    """The validated gate_log options, or None for the default log1p reward."""
+    if formula not in REWARD_FORMULAS:
+        raise ValueError(f'Unknown reward_formula {formula!r}; expected one of {REWARD_FORMULAS}')
+    if formula == 'log1p':
+        if options:
+            raise ValueError('reward_options apply only to reward_formula gate_log')
+        return None
+    unknown = set(options or {}) - set(REWARD_DEFAULTS)
+    if unknown:
+        raise ValueError(f'Unknown reward options {sorted(unknown)}')
+    resolved = {**REWARD_DEFAULTS, **(options or {})}
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+               for v in resolved.values()) or min(resolved['scratch_f'], resolved['start_f']) <= -1:
+        raise ValueError(f'Invalid reward options {resolved}: finite numbers, f > -1')
+    return {k: float(v) for k, v in resolved.items()}
+
+
+def reward_terms(options, metadata):
+    """The gate_log terms of one episode: its c, f and ref. metadata is the sample's."""
+    task = metadata['task_id']
+    start = metadata.get('tirx_start_kernel')
+    if start is None:
+        return {'formula': 'gate_log', 'c': options['scratch_c'], 'f': options['scratch_f'],
+                'reference_ms': CALIBRATION[task][0], 'reference': 'task'}
+    reference = start['latency_ms']
+    if (start.get('variant') != metadata.get('start_kernel') or not isinstance(reference, (int, float))
+            or not math.isfinite(reference) or reference <= 0):
+        raise ValueError('A start-kernel episode needs its variant and recorded start latency')
+    return {'formula': 'gate_log', 'c': options['start_c'], 'f': options['start_f'],
+            'reference_ms': float(reference), 'reference': start['variant']}
+
+
+def gate_log(terms, latency):
+    return max(terms['f'], terms['c'] + math.log(terms['reference_ms'] / latency))
+
+
+def apply_reward_formula(score, terms):
+    """The terminal score under gate_log terms: a correct kernel's reward recomputed from its median
+    latency (the log1p one kept as log1p_reward), -1 kept; every graded score carries the terms
+    (reward_formula), so a group can check its siblings share them. An ungraded score is unchanged."""
+    if score.get('reward') is None:
+        return score
+    out = {**score, 'reward_formula': dict(terms)}
+    if score['reward'] != -1.:
+        out['log1p_reward'], out['reward'] = score['reward'], gate_log(terms, score['median_latency_ms'])
+    return out
+
+
 def group_advantages(outcomes, excluded=0):
     """One matched task/policy/budget group, supplied by caller; None withholds group.
 
@@ -130,17 +190,24 @@ def group_advantages(outcomes, excluded=0):
     nearby speeds using total bin width (no transitive chain of near-neighbors).
     This can separate borderline pairs in mixed groups, but never produces a
     reward gradient in an all-equivalent group. Raw latency remains available.
+
+    Scores of the gate_log formula (reward_formula) value a bucket with gate_log on its terms,
+    which all siblings must share.
     """
     if excluded<0 or len(outcomes)+excluded!=20 or len(outcomes)<2:
         raise ValueError('Expected 20 siblings, graded or excluded')
     if len({(r['task_id'],r['version']) for r in outcomes})!=1 or outcomes[0]['version']!=VERSION:
         raise ValueError('Mixed task or reward version')
     if any(r['reward'] is None for r in outcomes):return None
+    terms=outcomes[0].get('reward_formula')
+    if any(r.get('reward_formula')!=terms for r in outcomes):
+        raise ValueError('Mixed reward formula')
     sources={}
     for row in outcomes:
         if row['reward'] == -1.:continue
         t=row['median_latency_ms']
-        if not math.isfinite(t) or t<=0 or not math.isfinite(row['reward']) or row['reward']<=0:
+        if (not math.isfinite(t) or t<=0 or not math.isfinite(row['reward'])
+                or (row['reward']<=0 if terms is None else row['reward']<terms['f'])):
             raise ValueError('Invalid verified score or latency')
         sources.setdefault(row['sha256'],[]).append(t)
     times=sorted((median(x),h) for h,x in sources.items())
@@ -150,7 +217,8 @@ def group_advantages(outcomes, excluded=0):
         first=times[0][0]
         end=next((i for i,(t,_) in enumerate(times) if t>first*1.05),len(times))
         bucket,times=times[:end],times[end:]
-        value=math.log1p(reference/median(t for t,_ in bucket))
+        value=(math.log1p(reference/median(t for t,_ in bucket)) if terms is None
+               else gate_log(terms,median(t for t,_ in bucket)))
         credits.update({h:value for _,h in bucket})
     rewards=[-1. if r['reward']==-1. else credits[r['sha256']] for r in outcomes]
     mu,sigma=mean(rewards),pstdev(rewards)

@@ -3,8 +3,8 @@ from hashlib import sha256
 import math
 import unittest
 from unittest.mock import AsyncMock
-from .performance_reward import (CALIBRATION,COMPILER,DEVICE,VERSION,final_evaluation,
-                                  group_advantages,recheck_record,score_rechecks)
+from .performance_reward import (CALIBRATION,COMPILER,DEVICE,VERSION,apply_reward_formula,final_evaluation,
+                                  group_advantages,recheck_record,resolve_reward,reward_terms,score_rechecks)
 TASK=next(iter(CALIBRATION))
 SOURCE='example'
 SHA=sha256(SOURCE.encode()).hexdigest()
@@ -317,3 +317,101 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):group_advantages(rows[:-1])
         rows[-1]=dict(rows[-1],task_id='other')
         with self.assertRaises(ValueError):group_advantages(rows)
+
+
+class GateLogRewardTests(unittest.TestCase):
+    """reward_formula gate_log: -1 incorrect, max(f, c + ln(ref/t)) correct, 5% buckets as log1p."""
+    REF=CALIBRATION[TASK][0]
+
+    def score(self,t,source=SOURCE):
+        return score_rechecks(TASK,sha256(source.encode()).hexdigest(),reports([t,t,t],source))
+
+    def scratch(self,**options):
+        return reward_terms(resolve_reward('gate_log',options or None),{'task_id':TASK})
+
+    def test_off_by_default_and_options_validated(self):
+        self.assertIsNone(resolve_reward())
+        self.assertIsNone(resolve_reward('log1p',{}))
+        self.assertEqual(resolve_reward('gate_log'),{'scratch_c':2.,'scratch_f':-.5,'start_c':0.,'start_f':0.})
+        self.assertEqual(resolve_reward('gate_log',{'scratch_c':3})['scratch_c'],3.)
+        for formula,options in [('log',None),('log1p',{'scratch_c':2}),('gate_log',{'c':2}),
+                                ('gate_log',{'scratch_f':-1}),('gate_log',{'start_c':float('inf')}),
+                                ('gate_log',{'start_f':True})]:
+            with self.subTest(formula=formula,options=options),self.assertRaises(ValueError):
+                resolve_reward(formula,options)
+
+    def test_correct_kernel_scores_c_plus_log_ratio(self):
+        terms=self.scratch()
+        self.assertEqual((terms['c'],terms['f'],terms['reference_ms']),(2.,-.5,self.REF))
+        for t in (self.REF/2,self.REF,self.REF*3):
+            score=apply_reward_formula(self.score(t),terms)
+            self.assertAlmostEqual(score['reward'],2+math.log(self.REF/t))
+            self.assertEqual(score['log1p_reward'],math.log1p(self.REF/t))
+            self.assertEqual(score['reward_formula'],terms)
+        self.assertAlmostEqual(apply_reward_formula(self.score(self.REF),self.scratch(scratch_c=3))['reward'],3.)
+
+    def test_floor(self):
+        terms=self.scratch()
+        # t > ref * e^(c - f) = ref * e^2.5 sits on the floor
+        self.assertEqual(apply_reward_formula(self.score(self.REF*13),terms)['reward'],-.5)
+        self.assertGreater(apply_reward_formula(self.score(self.REF*12),terms)['reward'],-.5)
+        self.assertEqual(apply_reward_formula(self.score(self.REF*13),self.scratch(scratch_f=0))['reward'],0.)
+
+    def test_incorrect_is_minus_one_and_ungraded_unchanged(self):
+        terms=self.scratch()
+        failed={'task_id':TASK,'version':VERSION,'reward':-1.,'failure_kind':'correctness'}
+        self.assertEqual(apply_reward_formula(failed,terms),{**failed,'reward_formula':terms})
+        ungraded={'task_id':TASK,'version':VERSION,'reward':None,'failure_kind':'ungraded'}
+        self.assertIs(apply_reward_formula(ungraded,terms),ungraded)
+
+    def test_start_kernel_reference_is_the_recorded_start_latency(self):
+        options=resolve_reward('gate_log')
+        variant='gemm__start_median_0123abcd'
+        meta={'task_id':TASK,'start_kernel':variant,'tirx_start_kernel':{'variant':variant,'latency_ms':.05}}
+        terms=reward_terms(options,meta)
+        self.assertEqual(terms,{'formula':'gate_log','c':0.,'f':0.,'reference_ms':.05,'reference':variant})
+        self.assertAlmostEqual(apply_reward_formula(self.score(.025),terms)['reward'],math.log(2))
+        self.assertEqual(apply_reward_formula(self.score(.05),terms)['reward'],0.)
+        self.assertEqual(apply_reward_formula(self.score(.1),terms)['reward'],0.)  # slower than the start: floor 0
+        for bad in ({**meta,'start_kernel':'other'},
+                    {**meta,'tirx_start_kernel':{'variant':variant,'latency_ms':0}}):
+            with self.assertRaises(ValueError):reward_terms(options,bad)
+
+    def test_start_kernel_record_carries_what_the_reward_reads(self):
+        from .start_kernel import variants
+        variant=next(iter(variants().values()))
+        terms=reward_terms(resolve_reward('gate_log'),{'task_id':TASK,'start_kernel':variant.id,
+                                                       'tirx_start_kernel':variant.record()})
+        self.assertEqual(terms['reference_ms'],variant.latency_ms)
+
+    def test_group_buckets_within_five_percent_and_values_them_by_gate_log(self):
+        terms=self.scratch()
+        t=self.REF
+        # 1.00/1.04 share a bucket valued at its median latency; 1.06 and 2.0 do not; 4 incorrect.
+        times=[t]*4+[t*1.04]*4+[t*1.06]*4+[t*2]*4
+        rows=[apply_reward_formula(self.score(x,source=f'k{x}'),terms) for x in times]
+        failed=apply_reward_formula({'task_id':TASK,'version':VERSION,'reward':-1.},terms)
+        rows+=[failed]*4
+        advantages=group_advantages(rows)
+        values=[2+math.log(self.REF/(t*1.02))]*8+[2+math.log(1/1.06)]*4+[2-math.log(2)]*4+[-1.]*4
+        mu,sigma=sum(values)/20,math.sqrt(sum((v-sum(values)/20)**2 for v in values)/20)
+        for a,v in zip(advantages,values):
+            self.assertAlmostEqual(a,(v-mu)/(sigma+1e-6))
+        self.assertEqual(advantages[0],advantages[7])
+        self.assertGreater(advantages[7],advantages[8])
+        # floored correct kernels (reward -0.5 <= 0) are valid under gate_log
+        slow=[apply_reward_formula(self.score(t*20,source=f's{i}'),terms) for i in range(2)]
+        self.assertEqual(len(group_advantages(slow+[failed]*18)),20)
+        with self.assertRaises(ValueError):  # siblings must share the formula
+            group_advantages(rows[:-1]+[{'task_id':TASK,'version':VERSION,'reward':-1.}])
+        with self.assertRaises(ValueError):
+            group_advantages(rows[:-1]+[apply_reward_formula(failed,self.scratch(scratch_c=3))])
+
+    def test_default_scores_keep_the_log1p_reward(self):
+        rows=[self.score(x,source=f'k{x}') for x in (1,1.04,1.06,2)]*4+[{**self.score(1),'reward':-1.}]*4
+        self.assertTrue(all('reward_formula' not in r for r in rows))
+        reference=CALIBRATION[TASK][0]
+        values=[math.log1p(reference/t) for t in (1.02,1.02,1.06,2)]*4+[-1.]*4
+        mu,sigma=sum(values)/20,math.sqrt(sum((v-sum(values)/20)**2 for v in values)/20)
+        for a,v in zip(group_advantages(rows),values):
+            self.assertAlmostEqual(a,(v-mu)/(sigma+1e-6))
