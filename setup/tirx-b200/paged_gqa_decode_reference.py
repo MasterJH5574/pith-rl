@@ -153,8 +153,10 @@ def cases(seed):
     yield 'head_scales', _case(rng, _lengths(rng, 'random'), normal(B, HQ, D) * q_scales,
                                lambda n: (normal(n, HKV, D) * kv_scales, normal(n, HKV, D) * kv_scales * 4))
     # Every score near -16 sqrt(D): a running maximum that starts at 0 instead of -inf underflows.
-    yield 'negative_scores', _case(rng, _lengths(rng, 'random'), 4 + normal(B, HQ, D, scale=0.5),
-                                   lambda n: (-4 - normal(n, HKV, D, scale=0.5), normal(n, HKV, D)))
+    # The workers time the candidate on the last case, so this one (drawn here to keep the random
+    # stream) is yielded last: the calibrated reference_ms were measured on it.
+    negative_scores = _case(rng, _lengths(rng, 'random'), 4 + normal(B, HQ, D, scale=0.5),
+                            lambda n: (-4 - normal(n, HKV, D, scale=0.5), normal(n, HKV, D)))
 
     # One key per sequence scores 12 above the rest (weight >= 0.97): position 0, the first or last row
     # of a page, or the newest position, cycling over the sequences; dropping or misplacing it fails.
@@ -171,6 +173,7 @@ def cases(seed):
     q = normal(B, HQ, D, scale=0.25)
     q[:, :, 0] = 192.0
     yield 'page_edge_peaks', _case(rng, _lengths(rng, 'extremes'), q, peak)
+    yield 'negative_scores', negative_scores
 
 
 def numsim_case():

@@ -235,10 +235,13 @@ def cases(seed):
     b, sfb = _quantize(np.concatenate([half, -half], axis=-1), (BLOCK, BLOCK))
     x = np.abs(rng.normal(size=(M, K // 2)))
     a, sfa = _quantize(np.concatenate([x, x], axis=-1), (1, BLOCK))
-    yield 'cancellation', _case(rng, [(1, 8000), (0, 8000)], a, b, sfa, sfb)
+    # The workers time the candidate on the last case, so this one (drawn here to keep the random
+    # stream) is yielded last: the calibrated reference_ms were measured on it.
+    cancellation = _case(rng, [(1, 8000), (0, 8000)], a, b, sfa, sfb)
     # All-padding blocks between groups, not only at the tail (group -1 spans).
     yield 'interior_padding_blocks', _case(rng, [(1, 700), (-1, 256), (3, 129), (-1, 128), (0, 3000),
                                                  (-1, 1024), (2, 1), (1, 2000)])
+    yield 'cancellation', cancellation
 
 
 

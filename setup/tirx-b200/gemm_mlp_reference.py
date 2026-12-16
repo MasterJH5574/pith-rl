@@ -123,10 +123,13 @@ def bf16_gemm_cases(seed, M, N, K):
     # magnitudes, so the result is the small (inexact) sum; a BF16 or FP16 accumulator loses it.
     b = rng.normal(size=(N, K)) * 2.0**-4
     b[:, 0], b[:, K - 1] = 256, -256
-    yield 'cancellation', _case(np.ones((M, K)), b)
+    # The workers time the candidate on the last case, so this one (drawn here to keep the random
+    # stream) is yielded last: the calibrated reference_ms were measured on it.
+    cancellation = _case(np.ones((M, K)), b)
     # Small integers: every FP32 partial sum is exact in any order, so C must equal bf16(ref) bit for
     # bit (the exact rule) on sums that need more than 8 significant bits.
     yield 'integer_sums', _case(rng.integers(-4, 5, size=(M, K)), rng.integers(-4, 5, size=(N, K)))
+    yield 'cancellation', cancellation
 
 
 def numsim_case():
