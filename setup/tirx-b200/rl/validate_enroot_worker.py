@@ -85,6 +85,7 @@ def main():
                      "'loader':sorted(os.listdir('/run/judge-loader')),"
                      "'limits':[l.split()[-3:-1] for l in open('/proc/self/limits') if l.startswith(('Max cpu','Max address','Max file size'))]}))\n")
             from examples.tirx_agent.enroot_environment import JUDGE_LOADER
+            from examples.tirx_agent.enroot_worker import JUDGE_PREPARE_CPU
             build = rpc('judge_prepare', files={'kernel.py': 'unused', 'factory_worker.py': probe},
                         entry='factory_worker.py', loader=JUDGE_LOADER)
             results['judge_build_sandbox'] = build
@@ -92,7 +93,7 @@ def main():
             expected = {'uid': 65534, 'gid': 65534, 'cwd': '/work', 'caps': [0] * 5, 'no_new_privs': '1',
                         'networks': [[1, 'lo']], 'gpu': False, 'trusted_writable': False, 'root_writable': False,
                         'workspace': [], 'sentinel': False, 'loader': sorted(JUDGE_LOADER),
-                        'limits': [['90', '95'], ['1073741824', '1073741824'], ['34359738368', '34359738368']]}
+                        'limits': [[str(n) for n in JUDGE_PREPARE_CPU[False]], ['1073741824', '1073741824'], ['34359738368', '34359738368']]}
             if build['exit_code'] or seen != expected:
                 raise RuntimeError(f'judge build sandbox differs: {seen} {build["stderr"][-2000:]}')
             results['artifact'] = rpc('artifact')
