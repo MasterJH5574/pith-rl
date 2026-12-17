@@ -395,6 +395,20 @@ def kind_class(kind):
     return next((cls for prefix, cls in KIND_PREFIXES if kind.startswith(prefix)), 'other')
 
 
+# The engine_error findings a CPU check grades (harness_check.diagnostic) are misaligned accesses and the
+# invalid instruction encodings of harness_check.KERNEL_ENGINE_ERRORS; only the first are about alignment.
+ALIGNMENT_ERROR = re.compile(r'requires [1-9]\d*-byte alignment on lane \d+$')
+
+
+def finding_class(finding):
+    """The NEXT_STEPS_BY_KIND class of a finding (None: other): its kind's, except that an engine_error
+    whose message is not a misaligned access is other."""
+    kind = finding.get('kind') if finding else None
+    if kind == 'engine_error' and not ALIGNMENT_ERROR.search(str(finding.get('message') or '')):
+        return 'other'
+    return kind_class(kind)
+
+
 NEXT_STEPS_BY_KIND = {
     'race': 'Two accesses to the same memory, at least one a write, are not ordered by any synchronization. '
             'Order them at the reported lines (a barrier or wait between the write and the other access, or '
@@ -445,8 +459,8 @@ def blocked_wait_sites(finding, source=None, limit=2):
 
 def finding_next_step(tool, finding, source=None, report_file=None):
     """The next_step of a failed CPU check whose first shown finding is `finding`."""
-    text = NEXT_STEPS_BY_KIND[kind_class(finding.get('kind') if finding else None)]
-    if finding and kind_class(finding.get('kind')) == 'deadlock':
+    text = NEXT_STEPS_BY_KIND[finding_class(finding)]
+    if finding_class(finding) == 'deadlock':
         site = blocked_wait_sites(finding, source)
         if site:
             text += DEADLOCK_SITE.format(site=site)
