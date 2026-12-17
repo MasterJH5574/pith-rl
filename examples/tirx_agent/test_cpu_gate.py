@@ -49,11 +49,12 @@ class CpuGateFindingsCapTests(unittest.TestCase):
         self.assertEqual(output.count('\n'), 1)
         self.assertLess(len(output), 50_000)
         checks = json.loads(output)
-        race, sync = checks['racecheck']['report'], checks['synccheck']['report']
+        # racecheck's error-level findings decide the verdict: synccheck is not run (GateOrderTests).
+        self.assertEqual(list(checks), ['racecheck'])
+        race = checks['racecheck']['report']
         self.assertEqual(len(race['findings']), KEPT)
         self.assertEqual([f['details']['index'] for f in race['findings']], list(range(KEPT)))
         self.assertEqual((race['findings_total'], race['findings_truncated']), (10_000, True))
-        self.assertEqual((len(sync['findings']), sync['findings_total'], sync['findings_truncated']), (3, 3, False))
         # Nothing but the findings list changes.
         reference = flood(Path(__file__), 'racecheck')
         for key in ('tool', 'status', 'stage', 'failure_kind', 'next_step'):
@@ -66,6 +67,51 @@ class CpuGateFindingsCapTests(unittest.TestCase):
             return {'source_sha256': 'x', 'tool': mode, 'status': 'passed', 'report': {'verdict': 'clean'}}
         _, output = self.run_gate(clean)
         self.assertEqual(json.loads(output), {m: clean(None, m) for m in ('synccheck', 'racecheck')})
+
+
+class GateOrderTests(unittest.TestCase):
+    """racecheck runs first; a definite fault there is the verdict and synccheck is not run."""
+
+    def gate(self, race, sync=None):
+        calls = []
+
+        def check(path, mode):
+            calls.append(mode)
+            result = {'source_sha256': 'x', 'tool': mode, 'status': 'passed', 'stage': mode, 'failure_kind': None,
+                      'report': {'verdict': 'clean'}}
+            return {**result, **((race if mode == 'racecheck' else sync) or {})}
+        gate = load_gate(check)
+        return gate.checks_and_diagnosis('kernel.py'), calls
+
+    def test_a_definite_racecheck_fault_skips_synccheck(self):
+        for race in ({'status': 'failed', 'failure_kind': 'checker_findings', 'report': {'verdict': 'error'}},
+                     {'status': 'failed', 'failure_kind': 'trace_error', 'error': 'x'},
+                     {'status': 'failed', 'failure_kind': 'source_contract', 'error': 'x'}):
+            checks, calls = self.gate(race)
+            self.assertEqual((calls, list(checks)), (['racecheck'], ['racecheck']))
+            self.assertEqual(checks['racecheck']['failure_kind'], race['failure_kind'])
+
+    def test_other_racecheck_results_run_synccheck_too(self):
+        sync_fault = {'status': 'failed', 'failure_kind': 'checker_findings', 'report': {'verdict': 'error'}}
+        for race in (None, {'status': 'failed', 'failure_kind': 'checker_findings', 'report': {'verdict': 'review'}},
+                     {'status': 'failed', 'failure_kind': 'checker_execution', 'report': {'verdict': 'error'}}):
+            checks, calls = self.gate(race, sync_fault)
+            self.assertEqual((calls, list(checks)), (['racecheck', 'synccheck'], ['synccheck', 'racecheck']))
+            self.assertEqual(checks['synccheck']['failure_kind'], 'checker_findings')
+
+    def test_a_blocked_racecheck_still_gets_the_compile_diagnosis(self):
+        blocked = {'status': 'unsupported', 'failure_kind': 'checker_unsupported', 'report': {'verdict': 'incomplete'}}
+        calls = []
+
+        def check(path, mode):
+            calls.append(mode)
+            if mode == 'dump':
+                return {'source_sha256': 'x', 'tool': 'dump', 'status': 'failed', 'stage': 'compile_error',
+                        'failure_kind': 'compile_error', 'compiler': 'tvm', 'error': 'Check failed: x'}
+            return {'source_sha256': 'x', 'tool': mode, 'stage': mode, **blocked}
+        checks = load_gate(check).checks_and_diagnosis('kernel.py')
+        self.assertEqual(calls, ['racecheck', 'synccheck', 'dump'])
+        self.assertEqual({c['failure_kind'] for c in checks.values()}, {'compile_error'})
 
 
 def load_tool(check):
@@ -165,13 +211,13 @@ class BoundedGateOutputTests(unittest.TestCase):
         self.assertIn(b'earlier stderr bytes dropped', stderr)
         self.assertTrue(stderr.endswith(b'native engine log line\n'))
         checks = json.loads(output)
-        for mode in ('synccheck', 'racecheck'):
-            item = checks[mode]
-            self.assertLessEqual(len(json.dumps(item, separators=(',', ':'))), gate.CHECK_BUDGET)
-            self.assertEqual((item['report']['verdict'], item['failure_kind'], item['status'], item['stage'], item['tool']),
-                             ('error', 'checker_findings', 'failed', mode, mode))
-            self.assertEqual(item['source_sha256'], hashlib.sha256(b'kernel source').hexdigest())
-            self.assertEqual(item['report']['findings_total'], 200_000 if mode == 'racecheck' else 3)
+        self.assertEqual(list(checks), ['racecheck'])  # its error-level findings skip synccheck
+        item = checks['racecheck']
+        self.assertLessEqual(len(json.dumps(item, separators=(',', ':'))), gate.CHECK_BUDGET)
+        self.assertEqual((item['report']['verdict'], item['failure_kind'], item['status'], item['stage'], item['tool']),
+                         ('error', 'checker_findings', 'failed', 'racecheck', 'racecheck'))
+        self.assertEqual(item['source_sha256'], hashlib.sha256(b'kernel source').hexdigest())
+        self.assertEqual(item['report']['findings_total'], 200_000)
         race = checks['racecheck']['report']
         self.assertTrue(race['findings_truncated'])
         self.assertGreaterEqual(len(race['findings']), 1)
@@ -488,6 +534,29 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((second['command_timeout'], second['runtime']),
                          (ESCALATION_SECONDS, {'backend': 'enroot', 'sandbox_cpus': ESCALATION_CPUS}))
         self.assertTrue(str(second['log_dir']).endswith('preflight-001-escalated.sandbox'))
+
+    async def test_a_racecheck_only_gate_result_is_that_fault(self):
+        # A definite racecheck fault leaves synccheck out of the gate's output (cpu_gate.definite_fault).
+        def race_only(drop):
+            gate = killed_gate(clean=True)
+            clean_request = gate.request
+
+            async def request(method, **kwargs):
+                checked = await clean_request(method, **kwargs)
+                checks = json.loads(checked['stdout'])
+                checks['racecheck'] = {**checks['racecheck'], 'status': 'failed', 'stage': 'racecheck',
+                                       'failure_kind': 'checker_findings',
+                                       'report': {'verdict': 'error', 'findings': [{'kind': 'data_race'}]}}
+                del checks[drop]
+                return {**checked, 'stdout': json.dumps(checks).encode()}
+            gate.request = request
+            return gate
+        report, gates, gpu, _ = await self.evaluate(race_only('synccheck'))
+        self.assertEqual((report['failure_kind'], report['stage'], list(report['cpu_checks']), gates),
+                         ('checker_findings', 'racecheck', ['racecheck'], 1))
+        gpu.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, 'identity mismatch'):
+            await self.evaluate(race_only('racecheck'))
 
     async def test_gate_cpus_size_the_gate_apart_from_the_tool_sandboxes(self):
         # gate_cpus sizes the gate's sandbox; the tool sandboxes keep sandbox_cpus. Without gate_cpus

@@ -61,7 +61,9 @@ def check_run(result, timing, digest):
     if result.returncode:
         return f'gate exit {result.returncode}: {result.stderr[-500:]}'
     checks = json.loads(result.stdout)
-    for mode in ('synccheck', 'racecheck'):
+    for mode in ('racecheck', 'synccheck'):  # the gate leaves synccheck out after a definite racecheck fault
+        if mode not in checks:
+            return f'{mode} not run'
         if checks[mode].get('source_sha256') != digest:
             return f'{mode} checked other bytes'
         if checks[mode].get('report', {}).get('verdict') != 'clean':

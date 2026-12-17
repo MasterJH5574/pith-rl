@@ -92,8 +92,23 @@ def in_child(fn, *args):
     return payload['value'], None
 
 
+def definite_fault(result):
+    """A check result that already decides the candidate's verdict: the source contract or the trace
+    failing (the same for both checks, which load the kernel alike), or error-level checker findings.
+    A review-level finding, an unsupported or failed analysis and a clean result do not."""
+    kind = result.get('failure_kind')
+    return kind in ('source_contract', 'trace_error') or (
+        kind == 'checker_findings' and (result.get('report') or {}).get('verdict') == 'error')
+
+
 def checks_and_diagnosis(path):
-    checks = {name: check(path, name) for name in ('synccheck', 'racecheck')}
+    # racecheck first: most rejected candidates fail it, and its definite fault (definite_fault) is the
+    # verdict whatever synccheck would report, so synccheck is not run and its result is absent. Any
+    # other racecheck result is followed by synccheck, as before; a clean kernel always gets both.
+    race = check(path, 'racecheck')
+    if definite_fault(race):
+        return bounded({'racecheck': race})
+    checks = {'synccheck': check(path, 'synccheck'), 'racecheck': race}
     blocked = [c for c in checks.values() if c.get('failure_kind') in ('checker_unsupported', 'checker_execution')]
     if blocked and not any(c.get('failure_kind') in ('compile_error','checker_findings','trace_error','source_contract')
                            for c in checks.values()):

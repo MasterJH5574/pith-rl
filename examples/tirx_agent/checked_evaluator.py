@@ -354,13 +354,16 @@ class CheckedEvaluator:
                       'error': result.stderr[-2500:], **_cpu_limit(result)}
         else:
             checks = json.loads(result.stdout)
-            if any(checks[name].get('source_sha256') != source_hash or checks[name].get('tool') != name
-                   for name in ('synccheck', 'racecheck')):
+            # The gate runs racecheck first and leaves synccheck out after a definite racecheck fault
+            # (cpu_gate.definite_fault); otherwise it reports both.
+            if 'racecheck' not in checks or set(checks) - {'synccheck', 'racecheck'} or any(
+                    checks[name].get('source_sha256') != source_hash or checks[name].get('tool') != name
+                    for name in checks):
                 raise RuntimeError('CPU checker/source identity mismatch')
             for item in checks.values():
                 if 'report' in item:
                     item['report'] = {k: item['report'][k] for k in ('verdict', 'findings', 'findings_total', 'findings_truncated', 'bounded', 'summary', 'analysis_normalization') if k in item['report']}
-            clean = all(checks[name].get('report', {}).get('verdict') == 'clean'
+            clean = all(checks.get(name, {}).get('report', {}).get('verdict') == 'clean'
                         for name in ('synccheck', 'racecheck'))
             if clean:
                 self.cpu_cache[source_hash] = checks, stem.name
