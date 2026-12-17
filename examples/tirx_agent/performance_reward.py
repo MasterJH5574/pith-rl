@@ -126,9 +126,11 @@ def score_rechecks(task, digest, reports):
 # one constant for all twenty siblings, as reference_ms is, so timing noise of one measure cannot reorder
 # them. 'log1p' (legacy, named explicitly): log1p(reference_ms / t), the score score_rechecks records.
 # An incorrect kernel is -1 and an ungraded one is excluded under both; f > -1 keeps a correct kernel
-# above an incorrect one.
+# above an incorrect one. On a start-kernel variant, a correct kernel at most start_min_speedup faster
+# than the start (ref / t <= 1 + start_min_speedup: unchanged, slower, or within timing noise) scores
+# start_f (user decision 2026-12-15: more than 5% faster earns ln(t_start / t)); 0 turns it off.
 REWARD_FORMULAS = ('gate_log', 'log1p')
-REWARD_DEFAULTS = {'scratch_c': 2., 'scratch_f': -.5, 'start_c': 0., 'start_f': 0.}
+REWARD_DEFAULTS = {'scratch_c': 2., 'scratch_f': -.5, 'start_c': 0., 'start_f': 0., 'start_min_speedup': .05}
 
 
 def resolve_reward(formula='gate_log', options=None):
@@ -146,6 +148,8 @@ def resolve_reward(formula='gate_log', options=None):
     if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
                for v in resolved.values()) or min(resolved['scratch_f'], resolved['start_f']) <= -1:
         raise ValueError(f'Invalid reward options {resolved}: finite numbers, f > -1')
+    if resolved['start_min_speedup'] < 0:
+        raise ValueError(f'Invalid reward options {resolved}: start_min_speedup >= 0')
     return {k: float(v) for k, v in resolved.items()}
 
 
@@ -161,11 +165,17 @@ def reward_terms(options, metadata):
             or not math.isfinite(reference) or reference <= 0):
         raise ValueError('A start-kernel episode needs its variant and recorded start latency')
     return {'formula': 'gate_log', 'c': options['start_c'], 'f': options['start_f'],
-            'reference_ms': float(reference), 'reference': start['variant']}
+            'reference_ms': float(reference), 'reference': start['variant'],
+            'min_speedup': options['start_min_speedup']}
 
 
 def gate_log(terms, latency):
-    return max(terms['f'], terms['c'] + math.log(terms['reference_ms'] / latency))
+    """max(f, c + ln(ref / t)); f when the terms set a min_speedup (start-kernel episodes) that ref / t
+    does not exceed."""
+    ratio = terms['reference_ms'] / latency
+    if terms.get('min_speedup') and ratio <= 1 + terms['min_speedup']:
+        return terms['f']
+    return max(terms['f'], terms['c'] + math.log(ratio))
 
 
 def apply_reward_formula(score, terms):

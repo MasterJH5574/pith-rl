@@ -331,7 +331,7 @@ class GateLogRewardTests(unittest.TestCase):
         return reward_terms(resolve_reward(options=options or None),{'task_id':TASK})
 
     def test_gate_log_by_default_and_options_validated(self):
-        approved={'scratch_c':2.,'scratch_f':-.5,'start_c':0.,'start_f':0.}
+        approved={'scratch_c':2.,'scratch_f':-.5,'start_c':0.,'start_f':0.,'start_min_speedup':.05}
         self.assertEqual(resolve_reward(),approved)
         self.assertEqual(resolve_reward('gate_log'),approved)
         self.assertIsNone(resolve_reward('log1p'))
@@ -339,7 +339,9 @@ class GateLogRewardTests(unittest.TestCase):
         self.assertEqual(resolve_reward('gate_log',{'scratch_c':3})['scratch_c'],3.)
         for formula,options in [('log',None),('log1p',{'scratch_c':2}),('gate_log',{'c':2}),
                                 ('gate_log',{'scratch_f':-1}),('gate_log',{'start_c':float('inf')}),
-                                ('gate_log',{'start_f':True})]:
+                                ('gate_log',{'start_f':True}),('gate_log',{'start_min_speedup':-.01}),
+                                ('gate_log',{'start_min_speedup':float('nan')}),
+                                ('gate_log',{'start_min_speedup':'5%'})]:
             with self.subTest(formula=formula,options=options),self.assertRaises(ValueError):
                 resolve_reward(formula,options)
 
@@ -372,13 +374,36 @@ class GateLogRewardTests(unittest.TestCase):
         variant='gemm__start_median_0123abcd'
         meta={'task_id':TASK,'start_kernel':variant,'tirx_start_kernel':{'variant':variant,'latency_ms':.05}}
         terms=reward_terms(options,meta)
-        self.assertEqual(terms,{'formula':'gate_log','c':0.,'f':0.,'reference_ms':.05,'reference':variant})
+        self.assertEqual(terms,{'formula':'gate_log','c':0.,'f':0.,'reference_ms':.05,'reference':variant,
+                                'min_speedup':.05})
         self.assertAlmostEqual(apply_reward_formula(self.score(.025),terms)['reward'],math.log(2))
         self.assertEqual(apply_reward_formula(self.score(.05),terms)['reward'],0.)
         self.assertEqual(apply_reward_formula(self.score(.1),terms)['reward'],0.)  # slower than the start: floor 0
         for bad in ({**meta,'start_kernel':'other'},
                     {**meta,'tirx_start_kernel':{'variant':variant,'latency_ms':0}}):
             with self.assertRaises(ValueError):reward_terms(options,bad)
+
+    def test_start_kernel_needs_more_than_the_minimum_speedup(self):
+        variant='gemm__start_median_0123abcd'
+        meta={'task_id':TASK,'start_kernel':variant,'tirx_start_kernel':{'variant':variant,'latency_ms':.05}}
+        terms=reward_terms(resolve_reward(),meta)
+        reward=lambda t,terms=terms:apply_reward_formula(self.score(t),terms)['reward']
+        self.assertEqual(reward(.05/1.05),0.)  # exactly 5% faster: the floor
+        self.assertEqual(reward(.05/1.04),0.)  # timing-noise gain
+        self.assertAlmostEqual(reward(.05/1.0501),math.log(1.0501))  # just above: ln(t_start / t)
+        self.assertEqual((reward(.05),reward(.06)),(0.,0.))  # unchanged, slower
+        failed={'task_id':TASK,'version':VERSION,'reward':-1.,'failure_kind':'correctness'}
+        self.assertEqual(apply_reward_formula(failed,terms)['reward'],-1.)
+        self.assertEqual(apply_reward_formula(self.score(.05/1.04),terms)['reward_formula']['min_speedup'],.05)
+        # 0: today's behaviour, any speedup pays; also with a non-zero start_c the floor is max(f, c + ln).
+        for options in ({'start_min_speedup':0},{'start_min_speedup':0,'start_c':.5,'start_f':.1}):
+            off=reward_terms(resolve_reward(options=options),meta)
+            for t in (.05/1.04,.05/1.05,.05,.06,.025):
+                self.assertAlmostEqual(reward(t,off),max(off['f'],off['c']+math.log(.05/t)))
+        # From scratch the terms carry no minimum and the reward is unchanged.
+        scratch=self.scratch()
+        self.assertNotIn('min_speedup',scratch)
+        self.assertAlmostEqual(apply_reward_formula(self.score(self.REF/1.02),scratch)['reward'],2+math.log(1.02))
 
     def test_start_kernel_record_carries_what_the_reward_reads(self):
         from .start_kernel import variants
