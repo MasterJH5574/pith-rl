@@ -19,6 +19,8 @@ validated=${TIRX_VALIDATED_EXECUTOR:-workspace/runtime/tirx-enroot/validated/exe
 export TIRX_VALIDATED_EXECUTOR=$validated
 cpus=$("$python" -c "import json; print(json.load(open('$validated')).get('sandbox_cpus', 2))")
 export TIRX_VALIDATION_SANDBOX_CPUS=$cpus
+gate_cpus=$("$python" -c "import json; print(json.load(open('$validated')).get('gate_cpus') or '')")
+if [[ -n $gate_cpus ]]; then export TIRX_VALIDATION_GATE_CPUS=$gate_cpus; else unset TIRX_VALIDATION_GATE_CPUS; fi
 rootfs=$("$python" - "$validated" <<'PY'
 import json, socket, sys
 sys.path.insert(0, 'setup/tirx-b200/rl')

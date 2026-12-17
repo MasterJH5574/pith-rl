@@ -28,17 +28,24 @@ echo "candidate sha256:$digest rootfs $rootfs on $(hostname)"
 if [[ ,$phases, == *,1,* ]]; then
   cpus=$("$python" -c "import json; print(json.load(open('$live')).get('sandbox_cpus', 4))")
   export TIRX_VALIDATION_SANDBOX_CPUS=$cpus
+  # The gate's own CPUs: TIRX_VALIDATION_GATE_CPUS if set, else the live executor's gate_cpus (none: sandbox_cpus).
+  gate_cpus=${TIRX_VALIDATION_GATE_CPUS:-$("$python" -c "import json; print(json.load(open('$live')).get('gate_cpus') or '')")}
+  if [[ -n $gate_cpus ]]; then export TIRX_VALIDATION_GATE_CPUS=$gate_cpus; else unset TIRX_VALIDATION_GATE_CPUS; fi
   "$python" setup/tirx-b200/rl/validate_tirx_runtime.py --rootfs "$rootfs" --output "$candidate/controls"
   "$python" setup/tirx-b200/rl/promote_enroot_runtime.py --rootfs "$rootfs" \
     --results "$candidate/controls/results.json" --image "$image" --output "$candidate/executor"
-  # Same node pinning and sandbox width as the live executor; the rootfs is this node's extraction.
-  "$python" - "$executor" "$cpus" <<'PY'
+  # Same node pinning and sandbox widths as the live executor; the rootfs is this node's extraction.
+  "$python" - "$executor" "$cpus" "$gate_cpus" <<'PY'
 import json, socket, sys
 from pathlib import Path
 path = Path(sys.argv[1]); executor = json.loads(path.read_text())
 for task in executor['tasks'].values():
     task['node'] = socket.gethostname()
 executor['sandbox_cpus'] = int(sys.argv[2])
+if sys.argv[3]:
+    executor['gate_cpus'] = int(sys.argv[3])
+else:
+    executor.pop('gate_cpus', None)
 temporary = path.with_suffix('.tmp'); temporary.write_text(json.dumps(executor, indent=2) + '\n'); temporary.replace(path)
 PY
 fi

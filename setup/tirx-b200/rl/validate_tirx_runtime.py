@@ -50,8 +50,10 @@ async def main():
         'tasks': {task: {'rootfs': str(rootfs), 'source_image': 'validation-only',
                          'node': socket.gethostname()} for task in registry_tasks()},
         'task_files': pins, 'shape_files': shape_pins, 'gate_files': gate_pins, 'task_masks': masks}
+    if os.environ.get('TIRX_VALIDATION_GATE_CPUS'):
+        runtime['gate_cpus'] = int(os.environ['TIRX_VALIDATION_GATE_CPUS'])
     results = {'host': socket.gethostname(), 'allocation': os.environ['SLURM_JOB_ID'], 'rootfs': str(rootfs),
-               'sandbox_cpus': runtime['sandbox_cpus'],
+               'sandbox_cpus': runtime['sandbox_cpus'], 'gate_cpus': runtime.get('gate_cpus'),
                'execution_sha256': {name: hashlib.sha256((REPO / 'examples/tirx_agent' / name).read_bytes()).hexdigest()
                     for name in ('enroot_entry.py', 'enroot_worker.py', 'enroot_environment.py')},
                'task_files': pins, 'shape_files': shape_pins, 'gate_files': gate_pins, 'task_masks': masks,

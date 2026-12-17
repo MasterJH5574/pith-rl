@@ -181,8 +181,9 @@ def make_environment(image, *, task, runtime=None, shape=None, **kwargs):
 
 # Sandbox placement over several nodes of the allocation. The run's executor.json may carry
 # placement.nodes, written by cluster_one_step_pithtrain.sh: one entry per node with its Slurm node
-# name, its slots (how many 4-CPU, 16 GB sandbox steps its share of the allocation holds next to
-# the GPU step) and the state directory its workers use. Each node runs sandboxes from its own
+# name, its slots (how many sandbox steps its share of the allocation holds next to the GPU step;
+# a slot is one sandbox of any size: a tool sandbox or judge build at sandbox_cpus and 16 GB, a CPU
+# gate at gate_cpus and 32 GB) and the state directory its workers use. Each node runs sandboxes from its own
 # verified node-local extraction of the same image, at the same path (localize_rootfs.py). The
 # validated executor itself is unchanged: a placed sandbox is an EnrootEnvironment whose task entry
 # names the chosen node (srun --nodelist) and whose state directory that node can see.

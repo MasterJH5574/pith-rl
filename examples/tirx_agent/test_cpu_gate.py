@@ -454,10 +454,11 @@ def killed_gate(exit_code=137, checks_seconds=599.76, clean=False, cpu_seconds=N
 class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
     """The CPU-time limit ending the checks at the budget is a timeout, not an execution error."""
 
-    async def evaluate(self, *gates):
+    async def evaluate(self, *gates, runtime=None):
         from .checked_evaluator import CheckedEvaluator
         with tempfile.TemporaryDirectory() as directory:
-            evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused', execution_runtime={'backend': 'enroot'})
+            evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused',
+                                         execution_runtime=runtime or {'backend': 'enroot'})
             self.assertEqual(evaluator.cpu_gate_seconds, 600)
             evaluator.gpu = AsyncMock(return_value={'correct': True, 'eligible': True})
             with patch('examples.tirx_agent.checked_evaluator.make_environment', side_effect=list(gates)) as made:
@@ -487,6 +488,26 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((second['command_timeout'], second['runtime']),
                          (ESCALATION_SECONDS, {'backend': 'enroot', 'sandbox_cpus': ESCALATION_CPUS}))
         self.assertTrue(str(second['log_dir']).endswith('preflight-001-escalated.sandbox'))
+
+    async def test_gate_cpus_size_the_gate_apart_from_the_tool_sandboxes(self):
+        # gate_cpus sizes the gate's sandbox; the tool sandboxes keep sandbox_cpus. Without gate_cpus
+        # the gate has sandbox_cpus, as before.
+        from .checked_evaluator import ESCALATION_SECONDS
+        runtime = {'backend': 'enroot', 'sandbox_cpus': 2, 'gate_cpus': 8}
+        report, gates, _, _ = await self.evaluate(killed_gate(clean=True), runtime=runtime)
+        self.assertTrue(report['correct'] and gates == 1)
+        self.assertEqual(self.made.call_args.kwargs['runtime'], {**runtime, 'sandbox_cpus': 8})
+        await self.evaluate(killed_gate(clean=True), runtime={'backend': 'enroot', 'sandbox_cpus': 4})
+        self.assertEqual(self.made.call_args.kwargs['runtime'], {'backend': 'enroot', 'sandbox_cpus': 4})
+        # An overrun at 8 CPUs is escalated in time only; an overrun at 4 still gets 8 CPUs.
+        for cpus in (8, 4):
+            runtime = {'backend': 'enroot', 'sandbox_cpus': 2, 'gate_cpus': cpus}
+            report, gates, _, _ = await self.evaluate(killed_gate(), killed_gate(clean=True), runtime=runtime)
+            self.assertTrue(report['correct'] and gates == 2)
+            first, second = (call.kwargs for call in self.made.call_args_list)
+            self.assertEqual(first['runtime']['sandbox_cpus'], cpus)
+            self.assertEqual((second['command_timeout'], second['runtime']['sandbox_cpus']), (ESCALATION_SECONDS, 8))
+            self.assertEqual(report['cpu_gate_escalated']['cpus'], 8)
 
     async def test_killed_at_the_budget_then_clean_when_escalated_reaches_the_gpu(self):
         report, gates, gpu, _ = await self.evaluate(killed_gate(exit_code=152), killed_gate(clean=True))

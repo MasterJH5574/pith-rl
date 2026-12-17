@@ -9,9 +9,12 @@
 #           it stops answering. No marker file: Ray's readiness is the only handshake.
 # The actor placement group (eight bundles, created first, PACK) can only fit on node 0, and the
 # rollout group then takes node 1's eight GPUs.
-# Sandbox steps (4 CPUs, 16 GB each) run beside the GPU step: TIRX_SANDBOX_SLOTS="<node 0>,<node 1>"
-# is how many each node takes (default 24,0: node 0 only). Per node the allocation leaves 96 CPUs
-# and 412 GB next to the GPU step's 32 CPUs and 1,200 GB, so 24 sandboxes; on node 1 SGLang's host
+# Sandbox steps run beside the GPU step (tool sandboxes and judge builds at sandbox_cpus with 16 GB,
+# CPU gates at gate_cpus with 32 GB; TIRX_SANDBOX_CPUS and TIRX_GATE_CPUS override the executor's,
+# sandbox_widths.py): TIRX_SANDBOX_SLOTS="<node 0>,<node 1>" is how many each node takes (default
+# 24,0: node 0 only). Per node the allocation leaves 96 CPUs and 412 GB next to the GPU step's 32
+# CPUs and 1,200 GB: 24 sandboxes of 4 CPUs and 16 GB; with 8-CPU 32-GB gates, twenty tool
+# sandboxes and two gates (memory bound at 2 CPUs per tool sandbox too). On node 1 SGLang's host
 # memory and CPUs are inside the GPU step's share. With node 1 slots, node 1 localizes the task
 # rootfs too before it joins Ray (so the head starts the driver only once it is ready), and node 0
 # lists both nodes in the run's executor.json (environment.make_environment then puts each sandbox
@@ -135,7 +138,9 @@ runtime['state_directory'] = str(Path(os.environ['TIRX_RL_OUTPUT']) / 'workers')
 import sys
 sys.path.insert(0, 'setup/tirx-b200/rl')
 from localize_rootfs import cpu_model, localize
+import sandbox_widths
 print('Node-local task rootfs:', localize(runtime), cpu_model(), flush=True)
+print('Sandbox CPUs:', sandbox_widths.apply(runtime, os.environ), flush=True)
 # Where sandbox steps go (environment.make_environment): node 0, and node 1 when it has slots.
 slots = [int(n) for n in os.environ['TIRX_SANDBOX_SLOTS'].split(',')]
 nodes = [{'node': socket.gethostname(), 'slots': slots[0], 'state_directory': runtime['state_directory']}]

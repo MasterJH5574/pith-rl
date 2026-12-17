@@ -72,7 +72,7 @@ def check(candidate, validated, repo, allow_config_change=False):
         print('WARNING:', message, flush=True)
     return {'runtime_id': runtime_id, 'image': identity, 'live_image_path': executor['image_path'],
             'live_rootfs': sorted({task['rootfs'] for task in executor['tasks'].values()}),
-            'sandbox_cpus': executor.get('sandbox_cpus')}
+            'sandbox_cpus': executor.get('sandbox_cpus'), 'gate_cpus': executor.get('gate_cpus')}
 
 
 def make_input(candidate, validated, image, shared_rootfs, output, host=None):
@@ -105,7 +105,7 @@ def verify(backup, validated, image, shared_rootfs):
     image, shared_rootfs = str(Path(image).resolve(strict=True)), str(Path(shared_rootfs).resolve(strict=True))
     old, new = load(backup / 'executor.json'), load(validated / 'executor.json')
     problems = []
-    for key in ('runtime_id', 'validated', 'execution_sha256', 'sandbox_cpus', 'enroot', 'python'):
+    for key in ('runtime_id', 'validated', 'execution_sha256', 'sandbox_cpus', 'gate_cpus', 'enroot', 'python'):
         if old.get(key) != new.get(key):
             problems.append(f'executor {key}: {old.get(key)!r} -> {new.get(key)!r}')
     if new['image_path'] != image:

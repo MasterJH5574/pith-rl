@@ -5,7 +5,7 @@
 # episode sandbox's own synccheck/racecheck, and the timings (validate_numsim_prebuilt.py). Nothing
 # is activated. Evidence: <candidate>/numsim-prebuilt-<job>.<step>/ (summary.json, reports.json,
 # episode.json, per-gate timing). Run on the node holding the candidate's local extraction, with
-# >= 2 + 4 x sandbox_cpus free CPUs and 64 GB.
+# >= 2 + 4 x gate_cpus free CPUs (sandbox_cpus without gate_cpus) and 4 x 32 GB.
 # usage: validate_numsim_prebuilt.sh <candidate dir> [--concurrency N] [--extra name=path[:task[:clean|blocked]]] ...
 set -euo pipefail
 : "${SLURM_JOB_ID:?Run in the authorized allocation}" "${SLURM_STEP_ID:?Run in a Slurm step}"

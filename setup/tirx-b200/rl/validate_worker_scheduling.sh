@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # CPU-only regression; promote scheduling only after isolation and all checks pass.
 # TIRX_VALIDATION_SANDBOX_CPUS (default 4) is the sandbox CPU count under test; the promoted
-# executor.json records it as sandbox_cpus.
+# executor.json records it as sandbox_cpus. TIRX_VALIDATION_GATE_CPUS, when set, is recorded as
+# gate_cpus, the CPU gate's own sandbox CPU count (checked_evaluator.gate_cpus); unset, the gate
+# has sandbox_cpus.
 # The checks run in node-local /tmp (sandbox steps share this node), so a full shared quota cannot
 # abort them; evidence, promotion and activation then go to the workspace with retries, and the
 # activation is an atomic rename verified afterwards.
@@ -50,6 +52,8 @@ from pathlib import Path
 p=Path(os.environ['TIRX_ENROOT_CONFIG']); d=json.loads(p.read_text())
 for task in d['tasks'].values(): task['node']=socket.gethostname()
 d['sandbox_cpus']=int(os.environ['TIRX_VALIDATION_SANDBOX_CPUS'])
+if os.environ.get('TIRX_VALIDATION_GATE_CPUS'): d['gate_cpus']=int(os.environ['TIRX_VALIDATION_GATE_CPUS'])
+else: d.pop('gate_cpus', None)
 t=p.with_suffix('.tmp'); t.write_text(json.dumps(d, indent=2)+'\n'); t.replace(p)
 PYCODE
 activate_candidate=${TIRX_ACTIVATE_CANDIDATE:-0}
@@ -85,6 +89,7 @@ from pathlib import Path
 d = json.loads(Path(sys.argv[1]).read_text())
 for name, digest in d['execution_sha256'].items():
     assert hashlib.sha256((Path('examples/tirx_agent') / name).read_bytes()).hexdigest() == digest, name
-print('activated', d['runtime_id'], 'sandbox_cpus', d.get('sandbox_cpus'), d['execution_sha256'])
+print('activated', d['runtime_id'], 'sandbox_cpus', d.get('sandbox_cpus'), 'gate_cpus', d.get('gate_cpus'),
+      d['execution_sha256'])
 PYCODE
 printf '{"status":"passed"}\n' > "$output/result.json"

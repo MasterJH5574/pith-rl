@@ -77,8 +77,17 @@ CHECKER_CRASH_EXITS = frozenset({134, 139})
 # it is oversubscribed and 8 CPUs run the same checks 1.6-1.9x faster. The checks, their limits and
 # their verdicts are unchanged; only the sandbox's CPUs and wall clock grow. The model's clock is
 # charged at most the budget for the two runs, as for an overrun before (episode_clock 'cpu_gate_overrun').
+# A gate whose own CPUs (gate_cpus) are already at least ESCALATION_CPUS keeps them: only the wall clock
+# grows. 16 CPUs (and 16 engine workers) finished 1 more of 49 slow kernels in 900 s than 8 did
+# (2026-12-17, gate-slow/scale2), not worth a step the size of a quarter of an arm node's sandbox CPUs.
 ESCALATION_CPUS = 8
 ESCALATION_SECONDS = 3600
+
+
+def gate_cpus(runtime):
+    """The CPUs of a CPU-gate sandbox: the executor's gate_cpus, else its sandbox_cpus (the tool
+    sandboxes' CPUs, which the gate shared before gate_cpus existed); None when it names neither."""
+    return runtime.get('gate_cpus', runtime.get('sandbox_cpus'))
 
 
 def budget_kill(exit_code, timing, seconds):
@@ -264,7 +273,8 @@ class CheckedEvaluator:
             first = {'attempt': stem.name, 'exit_code': 124, **_killed(result), **self._gate_time(result)}
             episode_clock.exclude('cpu_gate_overrun', getattr(result, 'gate_seconds', None) or 0)
             run = stem.with_name(stem.name + '-escalated')
-            escalation = {'first_attempt': first, 'cpus': ESCALATION_CPUS, 'limit_seconds': ESCALATION_SECONDS,
+            escalation = {'first_attempt': first, 'cpus': self._gate_cpus(escalated=True),
+                          'limit_seconds': ESCALATION_SECONDS,
                           'attempt': run.name}
             result = await self._run_cpu_gate(source, run, escalated=True)
             episode_clock.exclude('cpu_gate_overrun',
@@ -397,6 +407,14 @@ class CheckedEvaluator:
         stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         return report
 
+    def _gate_cpus(self, escalated=False):
+        """The gate sandbox's CPUs: the runtime's gate_cpus (gate_cpus()); an escalated run's at least
+        ESCALATION_CPUS. None for a runtime with no CPU count that is not escalated (the backend's default)."""
+        cpus = gate_cpus(self.execution_runtime)
+        if escalated:
+            return max(cpus or 0, ESCALATION_CPUS)
+        return cpus
+
     def _gate_time(self, run):
         """{'cpu_gate_time': {seconds, limit_seconds}} of a gate run (its result or overflow): the
         wall-clock seconds it measured and the gate's time limit; {} when it measured none."""
@@ -408,11 +426,13 @@ class CheckedEvaluator:
 
     async def _run_cpu_gate(self, source, stem, escalated=False):
         """One trusted CPU preflight in a fresh sandbox; a timeout is returned as exit 124. An escalated
-        run has ESCALATION_CPUS and ESCALATION_SECONDS instead of the sandbox's CPUs and the budget."""
+        run has ESCALATION_SECONDS instead of the budget and at least ESCALATION_CPUS (_gate_cpus)."""
         seconds = ESCALATION_SECONDS if escalated else self.cpu_gate_seconds
-        cpus = ESCALATION_CPUS if escalated else 4
-        runtime = ({**self.execution_runtime, 'sandbox_cpus': ESCALATION_CPUS} if escalated
-                   else self.execution_runtime)
+        cpus = self._gate_cpus(escalated)
+        runtime = self.execution_runtime
+        if cpus is not None and runtime.get('backend') == 'enroot':
+            runtime = {**runtime, 'sandbox_cpus': cpus}
+        cpus = cpus or 4  # Docker: a runtime without a CPU count, as before
         timing, env, checked, overflow = {'call_start': time.time()}, None, None, None
         argv = ['docker', 'run', '--rm', '-i', '--runtime=runc', '--network=none',
                 '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges',

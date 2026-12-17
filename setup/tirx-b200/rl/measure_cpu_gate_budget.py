@@ -31,7 +31,7 @@ import time
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 sys.path.insert(0, str(REPO))
-from examples.tirx_agent.checked_evaluator import CheckedEvaluator  # noqa: E402
+from examples.tirx_agent.checked_evaluator import CheckedEvaluator, gate_cpus  # noqa: E402
 from examples.tirx_agent.kcoral_evaluator import default_image  # noqa: E402
 from examples.tirx_agent.task_registry import CPU_GATE_MAX_SECONDS, cpu_gate_budget, get_task  # noqa: E402
 
@@ -124,7 +124,7 @@ async def main():
         print(json.dumps(row), flush=True)
     summary = {'task': task.name, 'shape': shape.label, 'kernel': str(kernel), 'kernel_sha256': digest, 'host': socket.gethostname(),
                'runtime_id': json.loads(Path(args.executor).read_text()).get('runtime_id'),
-               'sandbox_cpus': runtime.get('sandbox_cpus', 2), 'current_budget': shape.cpu_gate['seconds'],
+               'gate_cpus': gate_cpus(runtime) or 2, 'current_budget': shape.cpu_gate['seconds'],
                'rule': 'clamp(ceil(4 x median gate seconds), 600, 1800)', 'runs': runs, **derive(runs)}
     (output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
     if 'refused' in summary:

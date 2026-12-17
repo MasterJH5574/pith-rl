@@ -130,7 +130,9 @@ fi
 
 # 6. The activation gate (CPU checks, judge round trip, verified renames).
 cpus=$("$python" -c "import json; print(json.load(open('$validated_dir/executor.json'))['sandbox_cpus'])")
+gate_cpus=$("$python" -c "import json; print(json.load(open('$validated_dir/executor.json')).get('gate_cpus') or '')")
 if ! TIRX_VALIDATED_EXECUTOR=$input TIRX_ACTIVATE_CANDIDATE=1 TIRX_VALIDATION_SANDBOX_CPUS=$cpus \
+    TIRX_VALIDATION_GATE_CPUS=$gate_cpus \
     bash setup/tirx-b200/rl/validate_worker_scheduling.sh; then
   # A failed check leaves validated/ untouched; a failure inside the activation may not.
   for file in "${names[@]}"; do

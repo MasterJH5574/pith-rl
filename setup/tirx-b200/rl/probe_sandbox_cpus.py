@@ -48,7 +48,7 @@ async def main():
     image = runtime['tasks']['gemm']['source_image']
     rows = []
     for cpus in counts:
-        config = runtime | {'sandbox_cpus': cpus}
+        config = runtime | {'sandbox_cpus': cpus, 'gate_cpus': cpus}
         row = {'cpus': cpus}
         started = time.monotonic()
         async with EnrootEnvironment(image, task='gemm', runtime=config, log_dir=output / f'cpus{cpus}-episode',
