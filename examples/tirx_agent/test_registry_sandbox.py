@@ -5,6 +5,7 @@ image, remote_executor.py and measure_launcher.py on the judge, enroot_worker.py
 these tests hold their copies of the registry's facts to setup/tirx-b200/tasks.
 """
 import contextlib
+import copy
 import hashlib
 import importlib
 import importlib.util
@@ -81,6 +82,13 @@ class FakeFunc:
         # The first buffer is declared flat, as the contract allows.
         self.params = [FakeParam(name, [int(np.prod(shape))] if flat and i == 0 else list(shape), dtype)
                        for i, (name, shape, dtype, _) in enumerate(oracle.BUFFERS)]
+        self.attrs = None  # a PrimFunc without attributes, as a kernel that authors no backend_config
+
+    def with_attr(self, key, value):
+        """A copy with one more attribute, as PrimFunc.with_attr (harness_check.with_target_arch)."""
+        func = copy.copy(self)
+        func.attrs = {**(self.attrs or {}), key: value}
+        return func
 
 
 class HarnessCheckRegistryTests(unittest.TestCase):
@@ -93,6 +101,7 @@ class HarnessCheckRegistryTests(unittest.TestCase):
         sys.path.insert(0, str(BASE))
         self.addCleanup(sys.path.remove, str(BASE))
         self.calls = []
+        self.analyzed_arch = None
 
     @contextlib.contextmanager
     def tool(self, task, engine):
@@ -112,6 +121,7 @@ class HarnessCheckRegistryTests(unittest.TestCase):
         def checker(mode):
             def run(func, inputs):
                 calls.append((mode, {k: (str(v.dtype), v.shape) for k, v in inputs.items()}))
+                self.analyzed_arch = json.loads(func.attrs['backend_config'])['cuda']['arch']
                 return types.SimpleNamespace(to_dict=lambda: {'verdict': 'clean', 'findings': []})
             return run
         harness.synccheck, harness.racecheck = checker('synccheck'), checker('racecheck')
@@ -156,6 +166,7 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                 kernel = Path(directory) / 'kernel.py'
                 kernel.write_text('kernel source')
                 self.calls.clear()
+                self.analyzed_arch = None
                 with self.tool(task, self.correct) as tool:
                     sync = tool.check(kernel, 'synccheck')
                     numsim = tool.check(kernel, 'numsim')
@@ -167,6 +178,7 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                                    (int(np.prod(shape)),) if i == 0 else tuple(shape))
                             for i, (name, shape, dtype, _) in enumerate(oracle.BUFFERS)}
                 self.assertEqual(self.calls[1], ('synccheck', expected))
+                self.assertEqual(self.analyzed_arch, 'sm_100a')  # the GPU evaluation's target
                 self.assertEqual((sync['status'], sync['report']['verdict']), ('passed', 'clean'))
                 self.assertEqual(sync['source_sha256'], hashlib.sha256(b'kernel source').hexdigest())
                 self.assertEqual(numsim['status'], 'passed', numsim)

@@ -93,6 +93,15 @@ class FakeParam:
         self.name, self.shape, self.dtype = name, shape, dtype
 
 
+class FakeFunc:
+    """A PrimFunc stand-in: its params, and the attributes harness_check.with_target_arch reads and sets."""
+    def __init__(self, params, attrs=None):
+        self.params, self.attrs = params, attrs
+
+    def with_attr(self, key, value):
+        return FakeFunc(self.params, {**(self.attrs or {}), key: value})
+
+
 class Var:
     """A symbolic dimension: int() refuses it as TVM's Var does."""
     def __index__(self):
@@ -115,8 +124,8 @@ class MessageTests(unittest.TestCase):
         """harness_check with the real contract, stand-in compiler/checkers, and TIRX_TASK=task."""
         contract = load(BASE / 'factory_contract.py', 'factory_contract')
         shapes = lambda: self.shapes or [[2048, 4096], [8650752]]  # noqa: E731
-        contract.load_kernel = lambda path, entry='gemm', parameters=('A', 'B', 'C'): types.SimpleNamespace(
-            params=[FakeParam(name, shape, 'uint8') for name, shape in zip(parameters, shapes())])
+        contract.load_kernel = lambda path, entry='gemm', parameters=('A', 'B', 'C'): FakeFunc(
+            [FakeParam(name, shape, 'uint8') for name, shape in zip(parameters, shapes())])
         compat = types.ModuleType('checker_compat')
         compat.CheckerUnsupportedError = type('CheckerUnsupportedError', (ValueError,), {})
         compat.checked_loop_form = lambda path, source, func, entry, parameters: (func, 0)
