@@ -7,6 +7,9 @@ import json
 import os
 import re
 from pathlib import Path
+import signal
+import threading
+import time
 import traceback
 import warnings
 
@@ -105,6 +108,73 @@ def with_facts(result):
         elif result.get('tool') != 'probe':
             result['error'] = INCOMPLETE
     return result
+
+
+# Loading a kernel runs its file, which traces the entry into a TIR function. Over 2,984 rollout
+# kernels of v12o-v12q (2026-12-17, gate-resources/out/load-base), every load that finished took at
+# most 82 s (p99 6 s) and grew the process's resident memory by at most 794 MB (p99 313 MB), with the
+# Python imports it triggers. A load past TRACE_SECONDS or growing it past TRACE_BYTES does not
+# finish (e.g. a star-unpacked buffer whose iteration never stops, which grows by about 37 MB/s): it
+# ends as that kernel's trace_error. The GPU evaluation's prepare step runs the same load.
+TRACE_SECONDS = 450
+TRACE_BYTES = 8 * 1024**3
+TRACE_POLL_SECONDS = 0.5
+
+
+class TraceLimitExceeded(RuntimeError):
+    """The kernel's load (its file run and its entry traced) passed TRACE_SECONDS or TRACE_BYTES."""
+
+
+class _TraceStop(BaseException):
+    """Raised in the kernel's Python by bounded_load's poll: not an Exception, so the kernel's own
+    `except Exception` cannot keep the load running; bounded_load re-raises it as TraceLimitExceeded."""
+
+
+def resident_bytes():
+    with open('/proc/self/statm') as statm:
+        return int(statm.read().split()[1]) * os.sysconf('SC_PAGE_SIZE')
+
+
+def bounded_load(path, *, entry, parameters, seconds=None, memory=None):
+    """load_kernel, raising TraceLimitExceeded once it has run TRACE_SECONDS or grown resident memory by
+    more than TRACE_BYTES. A timer polls both; its signal handler raises in the kernel's Python, again on
+    every later poll. Outside the main thread (no signals) it is load_kernel."""
+    seconds = TRACE_SECONDS if seconds is None else seconds
+    memory = TRACE_BYTES if memory is None else memory
+    if threading.current_thread() is not threading.main_thread():
+        return load_kernel(path, entry=entry, parameters=parameters)
+    started, base, active = time.monotonic(), resident_bytes(), [True]
+
+    def poll(signum, frame):
+        if not active[0]:
+            return
+        elapsed, grown = time.monotonic() - started, resident_bytes() - base
+        if elapsed > seconds:
+            raise _TraceStop(f'Loading the kernel did not finish: running {Path(path).name} and tracing '
+                             f'`{entry}` took more than {seconds} s.')
+        if grown > memory:
+            raise _TraceStop(f'Loading the kernel did not finish: running {Path(path).name} and tracing '
+                             f'`{entry}` used more than {memory / 1024**3:g} GiB of memory.')
+
+    previous = signal.signal(signal.SIGALRM, poll)
+
+    def stop_polling():
+        active[0] = False
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+    # Native calls interrupted by a poll restart (SA_RESTART); the handler runs at the next bytecode.
+    signal.siginterrupt(signal.SIGALRM, False)
+    signal.setitimer(signal.ITIMER_REAL, TRACE_POLL_SECONDS, TRACE_POLL_SECONDS)
+    try:
+        try:
+            return load_kernel(path, entry=entry, parameters=parameters)
+        finally:
+            stop_polling()
+    except _TraceStop as stop:
+        stop_polling()  # again, in case the poll fired before the first stop_polling took effect
+        # The kernel's frames stay on the traceback: explain_trace names the line that was running.
+        raise TraceLimitExceeded(str(stop)).with_traceback(stop.__traceback__) from None
 
 
 def registry_task():
@@ -768,7 +838,7 @@ def check_registry_task(path, mode, spec):
     try:
         validate(source, entry=entry, parameters=parameters)
         stage = 'trace_error'
-        func = load_kernel(path, entry=entry, parameters=parameters)
+        func = bounded_load(path, entry=entry, parameters=parameters)
         import numpy as np
         import tirx_harness
         inputs = {str(param.name): np.zeros(static_shape(param, spec), dtype=storage_dtype(param.dtype))
@@ -957,7 +1027,8 @@ def check(path, mode):
         attention = os.environ.get('TIRX_TASK') == 'attention'
         validate(source, entry='attention', parameters=('Q','K','V','O')) if attention else validate(source)
         stage = 'trace_error'
-        func = load_kernel(path, entry='attention', parameters=('Q','K','V','O')) if attention else load_kernel(path)
+        func = (bounded_load(path, entry='attention', parameters=('Q','K','V','O')) if attention
+                else bounded_load(path, entry='gemm', parameters=('A','B','C')))
         import numpy as np
         import tirx_harness
         inputs = {str(param.name): np.zeros(static_shape(param), dtype='uint16')

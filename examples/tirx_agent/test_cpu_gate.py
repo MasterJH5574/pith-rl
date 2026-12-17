@@ -114,6 +114,46 @@ class GateOrderTests(unittest.TestCase):
         self.assertEqual({c['failure_kind'] for c in checks.values()}, {'compile_error'})
 
 
+class TraceLimitTests(unittest.TestCase):
+    """harness_check.bounded_load: a kernel load past the time or memory limit is a TraceLimitExceeded."""
+
+    def load(self, body, **limits):
+        import runpy
+        import signal
+        tool = load_tool(None)
+        tool.load_kernel = lambda path, entry, parameters: runpy.run_path(str(path))['gemm']
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'kernel.py'
+            path.write_text(body)
+            try:
+                return tool, tool.bounded_load(path, entry='gemm', parameters=('A', 'B', 'C'), **limits), None
+            except tool.TraceLimitExceeded as exc:
+                return tool, None, (exc, tool.explain(body, 'gemm', ('A', 'B', 'C'), 'trace_error', exc, path=path))
+            finally:
+                self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+                self.assertIs(signal.getsignal(signal.SIGALRM), signal.SIG_DFL)
+
+    def test_a_load_that_never_finishes_ends_at_the_time_limit_even_if_it_catches_exceptions(self):
+        body = ('def gemm(A, B, C):\n    pass\n'
+                'while True:\n    try:\n        sum(range(1000))\n    except Exception:\n        pass\n')
+        started = __import__('time').monotonic()
+        _, func, (exc, message) = self.load(body, seconds=1)
+        self.assertLess(__import__('time').monotonic() - started, 10)
+        self.assertIn('Loading the kernel did not finish: running kernel.py and tracing `gemm` took more than 1 s.',
+                      str(exc))
+        self.assertRegex(message, r'^line [3-7]: `')
+
+    def test_a_load_whose_memory_keeps_growing_ends_at_the_memory_limit(self):
+        body = 'def gemm(A, B, C):\n    pass\nkept = []\nwhile True:\n    kept.append(bytearray(1 << 20))\n'
+        _, func, (exc, _) = self.load(body, seconds=60, memory=256 * 1024**2)
+        self.assertIn('used more than 0.25 GiB of memory', str(exc))
+
+    def test_a_load_within_the_limits_returns_the_function(self):
+        _, func, failed = self.load('def gemm(A, B, C):\n    return 7\n', seconds=5)
+        self.assertIsNone(failed)
+        self.assertEqual(func(None, None, None), 7)
+
+
 def load_tool(check):
     """The model-facing harness_check.py with check() replaced; its own imports stubbed."""
     stubs = {name: types.ModuleType(name) for name in ('factory_contract', 'checker_compat')}
