@@ -10,6 +10,9 @@ Torch-free tests of the asynchronous multi-step TIRx launch (run_async_pithtrain
      and timeline from what the guards and episodes write, with one or two groups per step.
   5. The cluster wrapper refuses a launch without a step count or with more than two groups.
   6. A durable checkpoint root commits every save, and a resume continues from its commit.
+  7. The colocated one-node smoke run (run_smoke_pithtrain.sh) passes async_steps.require_smoke_scope,
+     commits every update to its durable root and resumes from the commit, and its cluster wrapper
+     refuses a missing or non-shared root and step-count departures.
 
 Runs with unittest (python -m unittest tests.test_tirx_async_launch) or pytest.
 """
@@ -30,7 +33,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(RL))
 
 from examples.tirx_agent.async_steps import (  # noqa: E402
-    allows_policy_crossing, require_async_scope, staleness_bound, step_output)
+    allows_policy_crossing, require_async_scope, require_smoke_scope, staleness_bound, step_output)
 from examples.tirx_agent.generate import policy_versions  # noqa: E402
 import async_step_results  # noqa: E402
 import rollout_timeline  # noqa: E402
@@ -497,6 +500,114 @@ class TwoGroupStepResults(unittest.TestCase):
         result = async_step_results.step_result(self.run, 1, 1, 2)
         self.assertEqual((result['status'], result['withheld'], result['withheld_groups']), ('passed', True, [2, 3]))
         self.assertEqual(result['optimizer']['skipped_ranks'], 1)
+
+
+def smoke_arguments(steps=3, **extra):
+    """The driver's argv from run_smoke_pithtrain.sh, as slime parses it (--colocate offloads both
+    sides), captured by a stand-in python."""
+    with tempfile.TemporaryDirectory() as scratch:
+        scratch = Path(scratch)
+        (scratch / 'python').write_text('#!/bin/sh\nprintf "%s\\0" "$@" > "$CAPTURE"\n')
+        (scratch / 'python').chmod(0o755)
+        env = dict(os.environ, PATH=f'{scratch}:{os.environ["PATH"]}', CAPTURE=str(scratch / 'argv'),
+                   TIRX_RL_OUTPUT='/tmp/out', TIRX_HF_CHECKPOINT='/ckpt', TIRX_PITHTRAIN_LOAD='/step0',
+                   TIRX_SMOKE_STEPS=str(steps), TIRX_PROMPT_DATA='smoke.jsonl')
+        env.setdefault('TIRX_CHECKPOINT_ROOT', '/mnt/weka/ckpt')
+        env.update(extra)
+        run = subprocess.run(['bash', str(RL / 'run_smoke_pithtrain.sh')], env=env, capture_output=True, text=True)
+        if run.returncode:
+            return run, None
+        args = namespace((scratch / 'argv').read_text().split('\0')[:-1])
+        if args.colocate:
+            args.offload_train = args.offload_rollout = True
+        return run, args
+
+
+class SmokeScope(unittest.TestCase):
+    def test_launcher_arguments_are_the_smoke_scope(self):
+        for steps in (1, 2, 3):
+            run, args = smoke_arguments(steps)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            require_smoke_scope(args, steps)
+            self.assertEqual((args.save, args.save_interval, args.commit_checkpoints), ('/mnt/weka/ckpt', 1, True))
+            self.assertFalse(hasattr(args, 'use_wandb'))
+            self.assertEqual((args.load, args.prompt_data, args.rollout_max_context_len), ('/step0', 'smoke.jsonl', 131072))
+            self.assertFalse(allows_policy_crossing(args))
+            self.assertEqual(step_output('/o', args.num_rollout, 0), Path('/o') if steps == 1 else Path('/o/steps/rollout-0'))
+            with self.assertRaisesRegex(ValueError, 'num-rollout'):
+                require_smoke_scope(args, steps % 3 + 1)
+            with self.assertRaisesRegex(ValueError, 'colocated smoke'):
+                require_smoke_scope(args, 4)
+
+    def test_wandb_is_offline_only_by_request(self):
+        run, args = smoke_arguments(2, TIRX_WANDB_OFFLINE='1')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual((args.use_wandb, args.wandb_mode, args.wandb_dir), (True, 'offline', '/tmp/out/wandb'))
+        run, args = smoke_arguments(2, TIRX_WANDB_OFFLINE='online')
+        self.assertEqual(run.returncode, 2)
+
+    def test_scope_refuses_departures(self):
+        _, base = smoke_arguments(2)
+        departures = dict(colocate=False, offload_train=False, offload_rollout=False, flush_cache_interval=0,
+                          use_tis=False, use_rollout_logprobs=True, rollout_batch_size=2, global_batch_size=40,
+                          sglang_server_concurrency=40, rollout_num_gpus=16, eval_interval=1,
+                          save=None, commit_checkpoints=False, save_interval=2,
+                          rollout_function_path='slime.rollout.fully_async_rollout.generate_rollout_fully_async',
+                          data_source_path='examples.tirx_agent.one_step.OneGroupDataSource')
+        for name, value in departures.items():
+            args = SimpleNamespace(**vars(base))
+            setattr(args, name, value)
+            with self.assertRaises(ValueError, msg=name):
+                require_smoke_scope(args, 2)
+
+    def test_resume_from_the_commit(self):
+        with tempfile.TemporaryDirectory() as root:
+            run, args = smoke_arguments(3, TIRX_CHECKPOINT_ROOT=root, TIRX_RESUME='1')
+            self.assertEqual((args.save, args.load), (root, '/step0'))
+            self.assertIn('No checkpoint committed', run.stdout)
+            Path(root, 'checkpoint-commit.json').write_text('{}')
+            run, args = smoke_arguments(3, TIRX_CHECKPOINT_ROOT=root, TIRX_RESUME='1')
+            self.assertEqual((args.save, args.load), (root, root))
+            require_smoke_scope(args, 3)
+            _, args = smoke_arguments(3, TIRX_CHECKPOINT_ROOT=root)
+            self.assertEqual(args.load, '/step0')  # a new run; slime refuses a root holding a commit
+        run, args = smoke_arguments(3, TIRX_CHECKPOINT_ROOT='')
+        self.assertEqual(run.returncode, 1)
+        self.assertIsNone(args)
+
+    def test_launcher_refuses_bad_step_counts(self):
+        for steps in (0, 4, 'x'):
+            run, args = smoke_arguments(steps)
+            self.assertEqual(run.returncode, 2, steps)
+            self.assertIsNone(args)
+
+    def test_cluster_wrapper_refuses_departures(self):
+        ok = {'TIRX_SMOKE_STEPS': '2', 'TIRX_CHECKPOINT_ROOT': '/mnt/weka/x'}
+        for extra, message in (({}, 'TIRX_SMOKE_STEPS'), ({**ok, 'TIRX_SMOKE_STEPS': '4'}, 'TIRX_SMOKE_STEPS'),
+                               ({'TIRX_SMOKE_STEPS': '2'}, 'shared storage'),
+                               ({**ok, 'TIRX_CHECKPOINT_ROOT': '/tmp/c'}, 'shared storage'),
+                               ({**ok, 'TIRX_CHECKPOINT_ROOT': 'rel'}, 'shared storage'),
+                               ({**ok, 'TIRX_CHECKPOINT_ROOT': '/mnt/weka/../tmp/c'}, 'shared storage'),
+                               ({**ok, 'TIRX_RESUME': '2'}, 'TIRX_RESUME'),
+                               ({**ok, 'TIRX_ASYNC_STEPS': '2'}, 'async'),
+                               ({**ok, 'SLURM_STEP_NUM_NODES': '2'}, 'one node')):
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ('TIRX_SMOKE_STEPS', 'TIRX_CHECKPOINT_ROOT', 'TIRX_RESUME', 'TIRX_ASYNC_STEPS',
+                                'SLURM_STEP_NUM_NODES')}
+            env.update(extra)
+            run = subprocess.run(['bash', str(RL / 'cluster_smoke_pithtrain.sh'), 'r.json', 'step0'],
+                                 env=env, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2, extra)
+            self.assertIn(message, run.stderr)
+
+    def test_smoke_rows_are_one_group_each(self):
+        rows = [json.loads(line) for line in (RL / 'data/smoke-c131072/smoke.jsonl').read_text().splitlines()]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(sum('start_kernel' in row['metadata'] for row in rows), 1)
+
+    def test_scripts_parse(self):
+        for name in ('run_smoke_pithtrain.sh', 'cluster_smoke_pithtrain.sh'):
+            self.assertEqual(subprocess.run(['bash', '-n', str(RL / name)]).returncode, 0, name)
 
 
 if __name__ == '__main__':

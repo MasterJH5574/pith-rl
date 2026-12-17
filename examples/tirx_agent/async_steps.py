@@ -97,3 +97,40 @@ def require_async_scope(args, steps, groups=1):
         problems.append('save the final checkpoint: --save and --save-interval between 1 and the step count')
     if problems:
         raise ValueError('Not the authorized asynchronous TIRx run: ' + '; '.join(problems))
+
+
+SMOKE_ROLLOUT = 'slime.rollout.sglang_rollout.generate_rollout'
+# Updates the colocated smoke run (run_smoke_pithtrain.sh) may take: enough to see a second and third
+# policy generate and train.
+MAX_SMOKE_STEPS = 3
+
+
+def require_smoke_scope(args, steps):
+    """Refuse any launch that is not the colocated one-node smoke run: `steps` synchronous updates of
+    one twenty-sibling group each, the trainer and one TP8 engine taking turns on the same eight GPUs
+    (slime's --colocate, which offloads each side while the other runs), and a commit after every
+    update to a durable root (--commit-checkpoints, the latest commit kept), so a preempted run
+    resumes from its last update."""
+    problems = []
+
+    def expect(name, value):
+        if getattr(args, name, None) != value:
+            problems.append(f'--{name.replace("_", "-")} {getattr(args, name, None)!r}, expected {value!r}')
+
+    if not 1 <= steps <= MAX_SMOKE_STEPS:
+        problems.append(f'{steps} steps; the smoke run takes 1 to {MAX_SMOKE_STEPS}')
+    for name, value in dict(num_rollout=steps, rollout_batch_size=1, n_samples_per_prompt=GROUP_SIZE,
+                            global_batch_size=GROUP_SIZE, rollout_function_path=SMOKE_ROLLOUT,
+                            eval_function_path=EVAL_FUNCTION, data_source_path=DATA_SOURCE,
+                            eval_interval=steps, colocate=True, offload_train=True, offload_rollout=True,
+                            flush_cache_interval=1, use_tis=True, use_rollout_logprobs=False).items():
+        expect(name, value)
+    if args.rollout_num_gpus != args.actor_num_nodes * args.actor_num_gpus_per_node:
+        problems.append('the engines must take exactly the trainer\'s GPUs (--colocate)')
+    if args.sglang_server_concurrency * max(1, args.rollout_num_gpus // args.rollout_num_gpus_per_engine) != GROUP_SIZE:
+        problems.append('one group of twenty siblings in flight')
+    if not getattr(args, 'save', None) or not getattr(args, 'commit_checkpoints', False) \
+            or getattr(args, 'save_interval', None) != 1:
+        problems.append('commit every update to a durable root (--save, --commit-checkpoints, --save-interval 1)')
+    if problems:
+        raise ValueError('Not the authorized colocated smoke run: ' + '; '.join(problems))

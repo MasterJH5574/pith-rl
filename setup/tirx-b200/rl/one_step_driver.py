@@ -1,5 +1,6 @@
-"""Own an isolated Ray session and run the existing train loop: one update (run_one_step*.sh), or
-TIRX_ASYNC_STEPS asynchronous updates (run_async_pithtrain.sh, examples/tirx_agent/async_steps.py)."""
+"""Own an isolated Ray session and run the existing train loop: one update (run_one_step*.sh),
+TIRX_ASYNC_STEPS asynchronous updates (run_async_pithtrain.sh, examples/tirx_agent/async_steps.py), or
+TIRX_SMOKE_STEPS colocated updates on one node (run_smoke_pithtrain.sh)."""
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,9 @@ if check_only:
 args, restore = parse_args(return_restore_plan=True)
 output = Path(os.environ['TIRX_RL_OUTPUT'])
 async_steps = int(os.environ['TIRX_ASYNC_STEPS']) if os.environ.get('TIRX_ASYNC_STEPS') else None
+smoke_steps = int(os.environ['TIRX_SMOKE_STEPS']) if os.environ.get('TIRX_SMOKE_STEPS') else None
+if async_steps is not None and smoke_steps is not None:
+    raise RuntimeError('Set TIRX_ASYNC_STEPS or TIRX_SMOKE_STEPS, not both')
 # Groups in flight, and so groups per step (run_async_pithtrain.sh, async_steps.py).
 groups = int(os.environ.get('TIRX_GROUPS_IN_FLIGHT') or 1)
 output.mkdir(parents=True, exist_ok=True)
@@ -64,6 +68,11 @@ else:
             raise RuntimeError('The asynchronous run is the PithTrain arm')
         from examples.tirx_agent.async_steps import require_async_scope
         require_async_scope(args, async_steps, groups)
+    elif smoke_steps is not None:
+        if args.train_backend != 'pithtrain':
+            raise RuntimeError('The colocated smoke run is the PithTrain arm')
+        from examples.tirx_agent.async_steps import require_smoke_scope
+        require_smoke_scope(args, smoke_steps)
     elif (args.num_rollout, args.global_batch_size, args.n_samples_per_prompt) != (1, 20, 20):
         raise RuntimeError('Unexpected scope: only one update on twenty fresh siblings is authorized')
 pithtrain = args.train_backend == 'pithtrain'
@@ -90,22 +99,23 @@ else:
     ray.init(address='local', num_gpus=int(os.environ.get('TIRX_RAY_NUM_GPUS', '6')), num_cpus=24,
         include_dashboard=False, _temp_dir=ray_dir, runtime_env={'env_vars': env})
 ranks = args.actor_num_nodes * args.actor_num_gpus_per_node
-updates = 0 if startup_only else async_steps or 1
+updates = 0 if startup_only else async_steps or smoke_steps or 1
 # A resumed asynchronous run (run_async_pithtrain.sh, TIRX_RESUME=1) continues from the committed
 # step of its checkpoint root: rollouts start .. N - 1 run here, the earlier ones were trained and
 # verified by the attempts before it. The step count stays N in total.
 start = 0
-if async_steps is not None and getattr(args, 'commit_checkpoints', False):
+multi_steps = async_steps if async_steps is not None else smoke_steps
+if multi_steps is not None and getattr(args, 'commit_checkpoints', False):
     from slime.data.checkpoint import committed_resume
     commit = committed_resume(args)
     if commit is not None:
         start = commit['step']
-        if commit['num_rollout'] != async_steps or start >= async_steps:
+        if commit['num_rollout'] != multi_steps or start >= multi_steps:
             raise RuntimeError(f'Checkpoint of step {start} of {commit["num_rollout"]} cannot resume a '
-                               f'{async_steps}-step run')
-        print(f'Resuming from committed step {start} of {async_steps} (rollout {start - 1} trained, '
+                               f'{multi_steps}-step run')
+        print(f'Resuming from committed step {start} of {multi_steps} (rollout {start - 1} trained, '
               f'serving version {commit["weight_version"]})', flush=True)
-if async_steps is not None:
+if multi_steps is not None and args.save:
     print(f'Saving every {args.save_interval} update(s) to {args.save}'
           + (' (committed, latest kept)' if getattr(args, 'commit_checkpoints', False) else ''), flush=True)
 if os.environ.get('TIRX_CHECKPOINT_ROOT'):
@@ -147,7 +157,7 @@ try:
         directory = step_output(output, args.num_rollout, rollout_id)
         # A step whose groups were all withheld (too many ungraded siblings) skips its update on
         # every rank (one_step.guard_optimizer_step_pithtrain); its fresh replay says so.
-        withheld = async_steps is not None and json.loads(
+        withheld = (async_steps or smoke_steps) is not None and json.loads(
             (directory / 'fresh-replay-rank-0.json').read_text()).get('withheld', False)
         for rank in range(ranks):
             completion = json.loads((directory / f'optimizer-completed-rank-{rank}.json').read_text())
@@ -160,7 +170,7 @@ try:
         'probe': probe_name, 'probe_status': probe['status'], 'weight_version': probe.get('weight_version')}
     if start:
         result.update(resumed_from_step=start, optimizer_updates_this_attempt=updates - start)
-    if async_steps is not None:
+    if multi_steps is not None:
         result['save_interval'] = args.save_interval
     if async_steps is not None:
         steps = summarize(output, async_steps, ranks, groups, start)
