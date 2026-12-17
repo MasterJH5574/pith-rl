@@ -16,8 +16,8 @@ def failure_cause(candidate, stage=None):
     """The record of one candidate that left its episode ungraded: its kind, stage, exit code and
     the tail of its own error message."""
     report = candidate['report']
-    errors = [report.get('error')] + [item.get('error') for item in (report.get('cpu_checks') or {}).values()
-                                      if isinstance(item, dict)]
+    errors = ([report.get('error')] + [item.get('error') for item in (report.get('cpu_checks') or {}).values()
+                                       if isinstance(item, dict)] + [report.get('checker_error')])
     return {'candidate_id': candidate.get('id'), 'sha256': candidate.get('sha256') or report.get('sha256'),
             'failure_kind': report.get('failure_kind'), 'stage': stage or report.get('stage'),
             'exit_code': report.get('exit_code'),

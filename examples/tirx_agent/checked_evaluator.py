@@ -126,6 +126,11 @@ def _cpu_limit(result):
     return {'cpu_limit_kill': kill} if kill else {}
 
 
+def _oom_kills(result):
+    kills = getattr(result, 'oom_kills', None)
+    return {'oom_kills': kills} if kills is not None else {}
+
+
 def _memory(result):
     kill = getattr(result, 'memory_kill', None)
     return {'memory_kill': kill} if kill else {}
@@ -171,6 +176,26 @@ def _checker_crash(result):
     if any(isinstance(item, dict) and item.get('failure_kind') == 'checker_execution'
            and CHECKER_OOM.search(str(item.get('error', ''))) for item in checks.values()):
         return 'checker_out_of_memory'
+    return None
+
+
+# The longest checker_error kept (checker_message): the record of a check that failed without an
+# error of its own.
+CHECKER_ERROR_CHARS = 2000
+
+
+def checker_message(item):
+    """What a CPU check that ended without a verdict reported about its failure, bounded to
+    CHECKER_ERROR_CHARS: its error, else its report's first finding's message, else its summary; None
+    when it reported nothing. The NumSim engine reports a failure inside the simulation (an
+    engine_error) as a finding of its report, not as the check's error. The item is the gate's
+    trimmed one (the report's verdict, findings and summary are kept; its native part is not)."""
+    report = item.get('report') if isinstance(item.get('report'), dict) else {}
+    findings = report.get('findings')
+    first = findings[0] if isinstance(findings, list) and findings and isinstance(findings[0], dict) else {}
+    for text in (item.get('error'), first.get('message'), report.get('summary')):
+        if isinstance(text, str) and text.strip():
+            return text if len(text) <= CHECKER_ERROR_CHARS else text[:CHECKER_ERROR_CHARS] + '...'
     return None
 
 
@@ -326,15 +351,18 @@ class CheckedEvaluator:
             # on these exact bytes leaves the candidate ungraded (excludable), as a reproduced
             # budget overrun does. A repeat that is not started (retry_fits), runs out of the
             # sandbox's memory or ends at its time limit leaves the first run's cause too.
-            crash = {'attempt': run.name, 'exit_code': result.returncode, 'crash': first, **self._gate_time(result)}
+            crash = {'attempt': run.name, 'exit_code': result.returncode, 'crash': first, **_oom_kills(result),
+                     **self._gate_time(result)}
             if not retry_fits(getattr(result, 'gate_seconds', None)):
                 return self._ungraded_retry(stem, source_hash, result, 'cpu_check_crashed', crash, 'skipped')
             retry = run.with_name(run.name + '-retry1')
             result = await self._run_cpu_gate(source, retry, escalated=escalation is not None)
             if second := _checker_crash(result):
+                kills = [crash.get('oom_kills'), getattr(result, 'oom_kills', None)]
                 report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                           'failure_kind': 'cpu_check_crashed', 'stage': 'cpu_analysis',
                           'exit_codes': [first, second], 'sha256': source_hash, **self._gate_time(result),
+                          **({'oom_kills': kills} if kills != [None, None] else {}),
                           'error': 'The CPU safety checker crashed twice on these exact bytes '
                                    f'({first}, then {second}); GPU numerical evaluation was not run.'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
@@ -378,6 +406,12 @@ class CheckedEvaluator:
                           'numerically_correct': None,
                           'failure_kind': failed.get('failure_kind') or 'cpu_checks',
                           'stage': failed.get('stage', failed['tool']), 'cpu_checks': checks}
+                if report['failure_kind'] == 'checker_execution' and not failed.get('error'):
+                    # A check whose engine failed reports why in its report; keep it for the logs
+                    # (training.failure_cause), never in what the model is shown.
+                    message = checker_message(failed)
+                    if message:
+                        report['checker_error'] = message
         report['sha256'] = source_hash
         if escalation:
             report['cpu_gate_escalated'] = escalation
@@ -491,6 +525,10 @@ class CheckedEvaluator:
                             result.memory_kill = {'exit_code': code, 'oom_kills': checked.get('oom_kills'),
                                                   'memory_limit': CPU_GATE_MEMORY}
                             timing['memory_kill'] = result.memory_kill
+                    if isinstance(checked.get('oom_kills'), int):
+                        # Processes the sandbox's memory limit killed, e.g. a check's rustc, whose
+                        # SIGKILL leaves the build no output: the evidence of a checker_out_of_memory.
+                        result.oom_kills = timing['oom_kills'] = checked['oom_kills']
                     raw_stderr = checked['stderr']
                 else:
                     result = await asyncio.to_thread(subprocess.run, argv, input=source, text=True,

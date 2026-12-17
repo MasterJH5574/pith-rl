@@ -761,6 +761,73 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                                  ('cpu_check_crashed', ['checker_out_of_memory'] * 2, 2))
                 gpu.assert_not_called()
 
+    async def test_an_engine_error_keeps_its_message_for_the_logs(self):
+        # The v12q ql-lc256b grouped_fp8_gemm candidate 57a6f507 (5444594.357, episode 15): both checks
+        # ended with an engine_error in their reports and no error of their own, so the episode's
+        # exclusion record said nothing. The message reaches the logs, once, without a retry; what the
+        # model is shown is unchanged.
+        from .core import tool_result
+        from .training import failure_cause
+        engine = 'warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits'
+
+        def engine_gate():
+            gate = killed_gate(clean=True)
+            clean_request = gate.request
+
+            async def request(method, **kwargs):
+                checked = await clean_request(method, **kwargs)
+                checks = json.loads(checked['stdout'])
+                for name in checks:
+                    checks[name] = {**checks[name], 'status': 'failed', 'failure_kind': 'checker_execution',
+                                    'stage': name, 'report': {
+                                        'verdict': 'error', 'summary': f'{name} ERROR (1 findings, native execution)',
+                                        'findings': [{'status': 'error', 'kind': 'engine_error', 'message': engine}],
+                                        'native': {'execution_error': {'kind': 'engine_error', 'message': engine}}}}
+                return {**checked, 'stdout': json.dumps(checks).encode()}
+            gate.request = request
+            return gate
+        report, gates, gpu, _ = await self.evaluate(engine_gate())
+        self.assertEqual((report['failure_kind'], gates, report['checker_error']), ('checker_execution', 1, engine))
+        # The message came from the kept finding: the gate drops the report's native part.
+        self.assertNotIn('native', report['cpu_checks']['synccheck']['report'])
+        gpu.assert_not_called()
+        self.assertEqual(failure_cause({'id': 1, 'report': report})['error'], engine)
+        shown = tool_result(report, 1, None, messages='v11')
+        self.assertNotIn(engine, json.dumps(shown))
+        # A check with its own error keeps it (and adds nothing), and the kept message is bounded.
+        from .checked_evaluator import CHECKER_ERROR_CHARS, checker_message
+        self.assertEqual(checker_message({'error': 'own', 'report': {'summary': 'other'}}), 'own')
+        self.assertEqual(len(checker_message({'report': {'summary': 'x' * 9000}})), CHECKER_ERROR_CHARS + 3)
+        self.assertIsNone(checker_message({'report': {'findings': [{}], 'summary': ' '}}))
+        for findings in ('text', {'message': 'x'}, [None], ['text']):
+            self.assertEqual(checker_message({'report': {'findings': findings, 'summary': 's'}}), 's')
+        self.assertIsNone(checker_message({'report': 'text'}))
+
+    async def test_a_silent_rustc_kill_records_the_oom_kills(self):
+        # The v12q qc-lc256b gqa_window_attention candidate 3ac49377 (5444594.0, episode 5): the
+        # escalated gate's builds failed with Rust's allocation abort, and its repeat's with an empty
+        # log (the OOM killer's SIGKILL). The worker's OOM-kill count of each run is kept as evidence.
+        key = 'ab' * 32
+
+        def oom_gate(error, kills):
+            gate = killed_gate(clean=True)
+            clean_request = gate.request
+
+            async def request(method, **kwargs):
+                checked = await clean_request(method, **kwargs)
+                checks = json.loads(checked['stdout'])
+                checks['racecheck'] = {**checks['racecheck'], 'report': {},
+                                       'failure_kind': 'checker_execution', 'error': error}
+                return {**checked, 'stdout': json.dumps(checks).encode(), 'oom_kills': kills}
+            gate.request = request
+            return gate
+        report, gates, gpu, _ = await self.evaluate(
+            oom_gate(f'Generated Rust build failed for {key}:\nmemory allocation of 136976 bytes failed', 0),
+            oom_gate(f'Generated Rust build failed for {key}:\n', 1))
+        self.assertEqual((report['failure_kind'], report['exit_codes'], report['oom_kills'], gates),
+                         ('cpu_check_crashed', ['checker_out_of_memory'] * 2, [0, 1], 2))
+        gpu.assert_not_called()
+
     async def test_rustc_compile_error_is_not_out_of_memory(self):
         from .checked_evaluator import CHECKER_OOM
         key = 'ab' * 32
