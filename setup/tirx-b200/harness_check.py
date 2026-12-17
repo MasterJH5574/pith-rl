@@ -58,6 +58,26 @@ def kernel_engine_error(finding):
             and KERNEL_ENGINE_ERROR.fullmatch(finding['message']) is not None)
 
 
+# Finding kinds the checker reports for its own failure or an execution it could not classify, never as
+# evidence about the kernel: at error level, like an engine_error outside KERNEL_ENGINE_ERRORS, they leave
+# the check checker_execution (not graded). tirx-harness 0f9c751: numsim/checker_report.py adds
+# native_execution_error for an error verdict without a typed finding, and execution_error for an engine
+# error without a kind; engine-rs executor.rs engine_error_kind names a Rust panic in a polled warp
+# (warp_panicked), an executor worker failure (worker_failed), the engine's own warp-task bookkeeping
+# (duplicate_warp_id, warp_outside_topology) and its configured loop-iteration budget
+# (native_loop_iteration_limit: a budget, not proof that the loop never ends). poll_limit,
+# transition_limit, analysis_incomplete and choice_prefix_replay_divergence are limits or replay faults of
+# the checker wherever one reaches a report. memory_error and address_space_error (MemoryError,
+# AddressSpaceError) each mix kernel faults (a write to a read-only input, a cross-cluster shared access)
+# with the engine's internal ones (allocation bookkeeping, length mismatches), and the kind alone does not
+# tell which.
+CHECKER_SIDE_KINDS = frozenset({
+    'engine_error', 'native_execution_error', 'execution_error', 'warp_panicked', 'worker_failed',
+    'duplicate_warp_id', 'warp_outside_topology', 'native_loop_iteration_limit', 'poll_limit',
+    'transition_limit', 'analysis_incomplete', 'choice_prefix_replay_divergence', 'memory_error',
+    'address_space_error'})
+
+
 def diagnostic(result):
     """Small, stable status ahead of full findings so truncation keeps the cause."""
     report = result.get('report', {})
@@ -81,7 +101,11 @@ def diagnostic(result):
             m = re.fullmatch(r'warp \d+ failed: kernel:\d+/warp:\d+/seq:\d+/source:op:\d+/loops:\[[^\]]*\] kind:(load|store) active_mask:0x[0-9a-fA-F]+: (?:vector (?=store))?\1 requires [1-9]\d*-byte alignment on lane \d+', f.get('message', ''))
             return bool(f.get('kind') == 'engine_error' and m and
                         op.startswith('tirx.ptx.' + ('ld' if m[1] == 'load' else 'st'))) or kernel_engine_error(f)
-        kind = ('checker_execution' if any(f.get('kind') == 'engine_error' for f in findings)
+        # An engine_error at any level (as before), or an error-level finding of another checker-side
+        # kind: an incomplete-level analysis_incomplete beside a typed fault (oob) does not void it.
+        checker_side = lambda f: f.get('kind') == 'engine_error' or (  # noqa: E731
+            f.get('kind') in CHECKER_SIDE_KINDS and f.get('status') == 'error')
+        kind = ('checker_execution' if any(checker_side(f) for f in findings)
                 and not any(defect(f) for f in findings) else 'checker_findings')
     elif verdict not in (None, 'clean'):
         kind = 'checker_execution'
@@ -109,8 +133,8 @@ NEXT_STEPS = {
     'checker_unsupported': 'CPU analysis is incomplete, not proof of a bad numerical result. Inspect the '
                            'unsupported operation; use a supported equivalent or report the coverage gap. Do not '
                            'bypass checking.',
-    'checker_findings': 'Inspect the finding and source sites; repair the reported synchronization or memory '
-                        'hazard and rerun this checker.',
+    'checker_findings': 'Inspect the finding and source sites; repair the reported defect and rerun this '
+                        'checker.',
     'checker_execution': 'Analysis did not establish a clean result. Inspect the engine error and failing '
                          'operation; do not treat this as numerical correctness.',
     'numerical_mismatch': 'The NumSim outputs differ from the expected outputs of the reported case. This is one '

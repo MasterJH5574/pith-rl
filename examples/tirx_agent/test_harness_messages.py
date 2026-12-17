@@ -444,9 +444,43 @@ class EngineErrorSideTests(HarnessTool):
         # The same text under another kind, or not at error level, is not this engine error.
         self.assertEqual(self.failure_kind(engine_error(message, status='review'),
                                            engine_error('warp 0 failed: engine fault')), 'checker_execution')
-        self.assertNotEqual(self.failure_kind(engine_error(message, kind='native_execution_error')), 'checker_execution')
-        self.assertEqual(self.failure_kind(engine_error(message, kind='native_execution_error'),
-                                           engine_error('warp 0 failed: engine fault')), 'checker_execution')
+        self.assertEqual(self.failure_kind(engine_error(message, kind='native_execution_error')), 'checker_execution')
+        self.assertEqual(self.failure_kind(engine_error(message, kind='data_race')), 'checker_findings')
+
+    def test_checker_internal_kinds_stay_ungraded(self):
+        # Kinds the checker reports about itself (harness_check.CHECKER_SIDE_KINDS), whatever the message.
+        for kind, message in [
+                ('native_execution_error', 'native racecheck reported an error without a typed finding'),
+                ('execution_error', 'execution error'),
+                ('warp_panicked', 'warp 3 panicked while being polled: index out of bounds'),
+                ('worker_failed', 'executor worker 2 failed: channel closed'),
+                ('native_loop_iteration_limit', 'generated loop exceeded configured native loop iteration budget 1000000'),
+                ('duplicate_warp_id', 'duplicate warp task ID 4'),
+                ('warp_outside_topology', 'warp task ID 300 is outside launch topology with 256 warps'),
+                ('poll_limit', 'executor poll limit 100 exceeded; pending warps: [0]'),
+                ('choice_prefix_replay_divergence', 'replay diverged'),
+                ('memory_error', 'global-memory error: allocation id space exhausted'),
+                ('address_space_error', 'physical address-space error: size overflow')]:
+            with self.subTest(kind=kind):
+                self.assertEqual(self.failure_kind(engine_error(message, kind=kind)), 'checker_execution')
+                # A proven defect beside it still decides.
+                race = engine_error('unordered write/read', kind='data_race')
+                self.assertEqual(self.failure_kind(engine_error(message, kind=kind), race), 'checker_findings')
+
+    def test_an_incomplete_note_beside_a_typed_fault_does_not_void_it(self):
+        # v12j gemm_mlp: synccheck reported an out-of-bounds load and, at incomplete level, analysis_incomplete.
+        oob = engine_error('warp 95 failed: out-of-bounds access: pointer byte range [2097152, 2097168) exceeds '
+                           '2097152 bytes on lane 28', kind='oob')
+        for kind in ('analysis_incomplete', 'poll_limit', 'native_loop_iteration_limit', 'warp_panicked'):
+            with self.subTest(kind=kind):
+                note = engine_error('analysis incomplete', status='incomplete', kind=kind)
+                self.assertEqual(self.failure_kind(oob, note), 'checker_findings')
+
+    def test_typed_kernel_findings_are_still_graded(self):
+        for kind in ('oob', 'deadlock', 'ptx_contract_violation', 'warp_collective_divergence', 'invalid_launch',
+                     'mbarrier_arrival_overflow', 'tma_shared_address_misaligned', 'setmaxnreg_divergence'):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.failure_kind(engine_error('defect', kind=kind)), 'checker_findings')
 
     def test_a_proven_defect_decides_beside_a_checker_side_error(self):
         kernel = engine_error('warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits')
