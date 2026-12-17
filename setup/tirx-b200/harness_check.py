@@ -23,6 +23,41 @@ LEGACY_TASKS = ('gemm', 'attention')
 
 
 
+# NumSim's untyped engine errors (finding kind engine_error) that prove the kernel breaks the PTX ISA
+# whatever the checker's model: diagnostic grades them as checker findings, like a misaligned access.
+# Any other engine error stays checker_execution (not graded): the checker cannot model the kernel, or
+# the fault is the checker's own. Each pattern is the whole message of one engine site (tirx-harness
+# 0f9c751, numsim engine-rs/src/runtime/tcgen_ops.rs) with the rule it enforces for an sm_100a kernel:
+# the checks target the GPU evaluation's sm_100a, and the engine decodes every tcgen05 instruction with
+# its SM100 layout. Rules: PTX ISA 9.5.
+KERNEL_ENGINE_ERRORS = (
+    # decode_raw_tcgen_mxf8f6f4_instruction_descriptor: a .kind::mxf8f6f4 instruction descriptor with a
+    # reserved bit set (bits 0-1, 3 and 6 must be 0), a scale type other than UE8M0 (bit 23 must be 1;
+    # Table 52, and Table 48 lists only .ue8m0 scales for this kind) or K=64 (bit 31, valid only for
+    # sm_107f and later: section 9.7.18.4.2.1).
+    r'raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits',
+    # RawTcgenNarrowFormat::decode, for .kind::f8f6f4 and .kind::mxf8f6f4: an atype or btype field (bits
+    # 7-9, 10-12) holding 2, 6 or 7, which neither Table 51 nor Table 52 defines (E4M3 = 0, E5M2 = 1,
+    # E2M3 = 3, E3M2 = 4, E2M1 = 5).
+    r'raw mxf8f6f4 [AB] format [267] is reserved',
+    # The .kind::tf32 tcgen05.mma: scale-input-d above 15, outside the valid range [0, 15] of section
+    # 9.7.18.10.10.1.
+    r'raw TF32 scale-input-d is outside 0\.\.=15',
+)
+# What the engine puts before a warp's error: the failed warp, then the operation that raised it, if any.
+ENGINE_ERROR_PREFIX = (r'(?:warp \d+ failed: )+(?:kernel:\d+/warp:\d+/seq:\d+/source:op:\d+/loops:\[[^\]]*\] '
+                       r'kind:\w+ active_mask:0x[0-9a-fA-F]+: )?')
+KERNEL_ENGINE_ERROR = re.compile(ENGINE_ERROR_PREFIX + '(?:' + '|'.join(KERNEL_ENGINE_ERRORS) + ')')
+
+
+def kernel_engine_error(finding):
+    """Whether an error-level engine_error finding is one of KERNEL_ENGINE_ERRORS: its whole message is
+    that error after the engine's warp and operation prefix."""
+    return (finding.get('kind') == 'engine_error' and finding.get('status', 'error') == 'error'
+            and isinstance(finding.get('message'), str)
+            and KERNEL_ENGINE_ERROR.fullmatch(finding['message']) is not None)
+
+
 def diagnostic(result):
     """Small, stable status ahead of full findings so truncation keeps the cause."""
     report = result.get('report', {})
@@ -45,7 +80,7 @@ def diagnostic(result):
             op = f.get('details', {}).get('operation', {}).get('source', {}).get('op_name', '')
             m = re.fullmatch(r'warp \d+ failed: kernel:\d+/warp:\d+/seq:\d+/source:op:\d+/loops:\[[^\]]*\] kind:(load|store) active_mask:0x[0-9a-fA-F]+: (?:vector (?=store))?\1 requires [1-9]\d*-byte alignment on lane \d+', f.get('message', ''))
             return bool(f.get('kind') == 'engine_error' and m and
-                        op.startswith('tirx.ptx.' + ('ld' if m[1] == 'load' else 'st')))
+                        op.startswith('tirx.ptx.' + ('ld' if m[1] == 'load' else 'st'))) or kernel_engine_error(f)
         kind = ('checker_execution' if any(f.get('kind') == 'engine_error' for f in findings)
                 and not any(defect(f) for f in findings) else 'checker_findings')
     elif verdict not in (None, 'clean'):

@@ -372,6 +372,96 @@ class MessageTests(HarnessTool):
         self.assertNotIn("not 'Var'", result['error'])
 
 
+# The operation prefix the engine puts before an error an instruction raised.
+OPERATION = 'kernel:0/warp:4/seq:211/source:op:1048/loops:[op:5641@1] kind:Call active_mask:0x00000001: '
+
+
+def engine_error(message, status='error', kind='engine_error'):
+    return {'status': status, 'id': f'racecheck:{kind}:0e6ee2a097e8428e', 'kind': kind, 'message': message,
+            'details': {'kind': kind, 'message': message}}
+
+
+class EngineErrorSideTests(HarnessTool):
+    """A NumSim engine_error proving the kernel breaks the PTX ISA is graded (checker_findings); any other
+    engine error leaves the kernel ungraded (checker_execution)."""
+
+    def failure_kind(self, *findings, verdict='error'):
+        with self.tool() as tool:
+            return tool.diagnostic({'tool': 'racecheck', 'report': {'verdict': verdict, 'findings': list(findings)}})['failure_kind']
+
+    def test_invalid_instruction_encodings_are_kernel_defects(self):
+        for message in [
+                # v12q grouped_fp8_gemm: idesc 0x08400000 has bit 23 (scale type) 0, not UE8M0.
+                'warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits',
+                'warp 30 failed: ' + OPERATION + 'raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits',
+                'warp 1 failed: warp 1 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits',
+                'warp 0 failed: raw mxf8f6f4 A format 2 is reserved',
+                'warp 0 failed: raw mxf8f6f4 B format 6 is reserved',
+                'warp 0 failed: raw mxf8f6f4 B format 7 is reserved',
+                'warp 3 failed: ' + OPERATION + 'raw TF32 scale-input-d is outside 0..=15']:
+            with self.subTest(message=message):
+                self.assertEqual(self.failure_kind(engine_error(message)), 'checker_findings')
+
+    def test_checker_side_engine_errors_stay_ungraded(self):
+        for message in [
+                # Valid PTX the engine does not model (base offset, LBO mode, lut::b).
+                'warp 0 failed: tcgen05 shared-memory matrix descriptor uses unsupported reserved/base/LBO-mode bits',
+                # Each thread's commit is its own (PTX 9.7.18.12.1); the engine models one issuing lane.
+                'warp 0 failed: tcgen05.commit requires one issuing lane, got 2',
+                'warp 0 failed: tcgen05.mma collector requires exactly one issuing lane',
+                # The engine's own N granularity for a transposed B, stricter than Table 48.
+                'warp 0 failed: raw mxf8f6f4 cta_group=1 requires M=128 (also M=128 for dense CTA2 K=32) and N in '
+                '16..=256 by 16, got M=128, N=8',
+                # mapa only computes an address; the rank is checked where it is used.
+                'warp 0 failed: mapa CTA rank 2 is outside cluster size 2 on lane 0',
+                # Not decided here: the engine checks offsets in its own allocations.
+                'warp 0 failed: cp.async source requires 16-byte alignment on lane 1',
+                'warp 0 failed: mbarrier transaction count must be in 0..=1048575, got 1048576',
+                'warp 0 failed: ' + OPERATION + 'invalid footprint for kernel:0/warp:4/seq:211/source:op:1048/loops:[]/'
+                'lane:0: physical footprint contains overlapping spans allocation#1:[0, 16) and allocation#1:[8, 24)',
+                'warp 0 failed: raw mxf8f6f4 transpose A requires an 8-bit operand',
+                'warp 0 failed: raw mxf8f6f4 K=64 requires SFA/SFB IDs 0 or 2, got 1/0']:
+            with self.subTest(message=message):
+                self.assertEqual(self.failure_kind(engine_error(message)), 'checker_execution')
+
+    def test_only_the_whole_message_after_the_engine_prefix_counts(self):
+        ue8m0 = 'raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits'
+        for message in [ue8m0,  # no failed warp
+                        'warp 0 failed: buffer A: ' + ue8m0,  # another context
+                        'warp 0 failed: ' + ue8m0 + '; then the engine failed',
+                        'warp 0 failed: ' + ue8m0 + '\n',
+                        'warp 0 failed: internal error: ' + ue8m0,
+                        'warp 0 failed: raw mxf8f6f4 A format 1 is reserved',
+                        'warp 0 failed: raw mxf8f6f4 C format 2 is reserved',
+                        'warp 0 failed: raw mxf8f6f4 A format 27 is reserved',
+                        'warp 0 failed: raw TF32 scale-input-d is outside 0..=15 (engine limit)',
+                        'warp 0 failed: raw TF32 scale-input-dXis outside 0..=15']:
+            with self.subTest(message=message):
+                self.assertEqual(self.failure_kind(engine_error(message)), 'checker_execution')
+
+    def test_only_an_error_level_engine_error_counts(self):
+        message = 'warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits'
+        # The same text under another kind, or not at error level, is not this engine error.
+        self.assertEqual(self.failure_kind(engine_error(message, status='review'),
+                                           engine_error('warp 0 failed: engine fault')), 'checker_execution')
+        self.assertNotEqual(self.failure_kind(engine_error(message, kind='native_execution_error')), 'checker_execution')
+        self.assertEqual(self.failure_kind(engine_error(message, kind='native_execution_error'),
+                                           engine_error('warp 0 failed: engine fault')), 'checker_execution')
+
+    def test_a_proven_defect_decides_beside_a_checker_side_error(self):
+        kernel = engine_error('warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits')
+        checker = engine_error('warp 7 failed: tcgen05.commit requires one issuing lane, got 2')
+        self.assertEqual(self.failure_kind(checker, kernel), 'checker_findings')
+        self.assertEqual(self.failure_kind(checker, checker), 'checker_execution')
+
+    def test_unsupported_and_other_verdicts_are_unchanged(self):
+        message = 'warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits'
+        self.assertEqual(self.failure_kind(engine_error(message, status='incomplete'), verdict='incomplete'),
+                         'checker_unsupported')
+        with self.tool() as tool:
+            self.assertEqual(tool.diagnostic({'tool': 'racecheck', 'error': message})['failure_kind'], 'checker_execution')
+
+
 
 class ContractTests(unittest.TestCase):
     """The source contract itself (pure ast): what it accepts, and every violation of a file at once."""

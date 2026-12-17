@@ -185,7 +185,37 @@ class NextStepTests(unittest.TestCase):
                           ('warp_collective_divergence', 'divergence'), ('invalid_launch', 'launch'),
                           ('engine_error', 'alignment'), ('something_new', 'other')):
             self.assertEqual(ff.kind_class(kind), cls)
-            self.assertTrue(ff.finding_next_step('synccheck', {'kind': kind}).startswith(ff.NEXT_STEPS_BY_KIND[cls]))
+            finding = {'kind': kind, 'message': 'warp 0 failed: load requires 4-byte alignment on lane 1'}
+            self.assertTrue(ff.finding_next_step('synccheck', finding).startswith(ff.NEXT_STEPS_BY_KIND[cls]))
+
+    def test_an_engine_error_is_about_alignment_only_when_its_message_is(self):
+        for message, cls in (('warp 0 failed: kernel:0/warp:0/seq:4/source:op:98/loops:[] kind:store '
+                              'active_mask:0xffffffff: vector store requires 16-byte alignment on lane 1', 'alignment'),
+                             ('warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits',
+                              'other'),
+                             ('warp 0 failed: raw mxf8f6f4 A format 2 is reserved', 'other'), (None, 'other')):
+            with self.subTest(message=message):
+                finding = {'kind': 'engine_error', 'message': message}
+                self.assertEqual(ff.finding_class(finding), cls)
+                self.assertTrue(ff.finding_next_step('racecheck', finding).startswith(ff.NEXT_STEPS_BY_KIND[cls]))
+
+    def test_an_invalid_instruction_encoding_shows_the_checkers_message(self):
+        message = 'warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits'
+        finding = {'status': 'error', 'id': 'racecheck:engine_error:bad5a35e8963061c', 'kind': 'engine_error',
+                   'message': message, 'details': {'kind': 'engine_error', 'message': message, 'source_anchor': {
+                       'scope': 'kernel', 'kernel_index': 0, 'source_text': 'kernel grouped_fp8_gemm',
+                       'source_span': {'kind': 'span', **span(39)}}}}
+        report = checks('clean', [], 'error', [finding])
+        del report['cpu_checks']['synccheck']
+        self.assertEqual(failure_credit(report), -1)
+        for parts in (frozenset(), ALL):
+            with self.subTest(parts=sorted(parts)):
+                shown = tool_result(report, 1, None, next_steps='v2', findings=parts, source=SOURCE)
+                self.assertEqual((shown['status'], shown['stage']), ('failed', 'race_check'))
+                self.assertIn(message, json.dumps(shown))
+                text = json.dumps(shown).lower()
+                for word in ('reward', 'graded', 'alignment', 'ue8m0 = 1', 'bit 23'):
+                    self.assertNotIn(word, text)
 
     def test_race_next_step_without_and_with_report_file(self):
         shown = tool_result(REVIEW_AND_RACE, 3, None, next_steps='v2', findings=frozenset({'severity', 'next_step'}))
