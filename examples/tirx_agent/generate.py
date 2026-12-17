@@ -264,6 +264,31 @@ def optimization_follows(metadata):
     return False
 
 
+def continuation_deadline(deadline, metadata):
+    """The optimization phase's deadline: a wall-clock one (monotonic seconds) moved by the first-correct
+    recheck's deferred re-measure, its waits and attempts (its used_seconds), as an EpisodeClock's
+    real-time cap is (core.run_episode: extend_cap); an EpisodeClock is returned as it is."""
+    used = (metadata.get('tirx_deferred_remeasure_acquisition') or {}).get('used_seconds') or 0
+    if isinstance(deadline, (int, float)) and not isinstance(deadline, bool):
+        return deadline + used
+    return deadline
+
+
+def episode_step_seconds(config, deferred_remeasure):
+    """The real seconds the episode's tool sandbox must outlive: the episode's real-time cap
+    (episode_clock "model": episode_wait_cap x episode_seconds; else episode_seconds), the deferred
+    re-measure's horizon, which the cap is extended by, and one proven recheck allowance after the
+    cap (kcoral_evaluator.PROVEN_RETRY_SECONDS). The sandbox's Slurm step outlives it
+    (enroot_environment.step_minutes); a step killed at its limit would exclude a graded episode."""
+    from .kcoral_evaluator import PROVEN_RETRY_SECONDS
+    seconds = config['episode_seconds']
+    if config.get('episode_clock', 'wall') == 'model':
+        seconds *= config.get('episode_wait_cap', episode_clock.DEFAULT_CAP_FACTOR)
+    if deferred_remeasure is not None:
+        seconds += deferred_remeasure['horizon_seconds']
+    return seconds + PROVEN_RETRY_SECONDS
+
+
 def continuation_ids(options, tokenizer):
     """The token IDs of a continuation observation: format_observation of one result; of several,
     format_observations within the observation cap, as core.run_episode shows a turn of several calls
@@ -753,7 +778,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         async with open_sandbox(lambda: make_environment(image, task=task, runtime=execution_runtime,
                                     log_dir=directory / 'commands', memory='16g', workspace_size='4g',
                                     command_timeout=command_timeout(task, shape),
-                                    shape=sandbox_shape(task, shape)),
+                                    shape=sandbox_shape(task, shape),
+                                    step_seconds=episode_step_seconds(config, deferred_remeasure)),
                                 directory / 'commands', tracker, retries=SANDBOX_RETRIES) as env:
             bootstrap = await env.run('mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && test -x /usr/local/bin/apply_patch && test ! -e /workspace/kernel.py')
             if bootstrap['exit_code'] or bootstrap['timed_out']:
@@ -778,6 +804,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                                           f'candidate; trace: {directory}')
                 raise UngradedEpisode(f'Acquisition needs evaluator adjudication: {reason}; trace: {directory}')
             if optimization_follows(sample.metadata):
+                phase_options['deadline'] = continuation_deadline(phase_options['deadline'], sample.metadata)
                 await snapshot_workspace(env, directory, sample.metadata)
                 best = sample.metadata['tirx_best']
                 # One budget for the whole episode: the second segment gets what the first left.

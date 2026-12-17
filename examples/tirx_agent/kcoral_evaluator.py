@@ -29,7 +29,7 @@ from kcoral.client import Client, Program
 from kcoral.errors import KCoralError, TransportError
 
 from . import episode_clock
-from .deferred_remeasure import DEFERRED
+from .deferred_remeasure import DEFERRED, infra_failure
 from .environment import sandbox_runtime
 from .judge_build import build_judge_artifacts, describe
 from .performance_reward import COMPILER, DEVICE, RECHECK_RETRY
@@ -653,8 +653,13 @@ class KcoralEvaluator:
             attempt_stem = stem if attempt == 0 else stem.with_name(f'{stem.name}-retry{attempt}')
             # A repeat of an attempt without a verdict (or a recheck slot's repeat) is a retry: it
             # goes to the front of our client queue (queue_key).
+            clock = episode_clock.CLOCK.get()
+            mark = clock.mark() if clock is not None else None
             report = await self._evaluate_once(source, attempt_stem, large_compile, budget,
                                                retry=attempt > 0 or RECHECK_RETRY.get())
+            if mark is not None and infra_failure(report):
+                # The attempt failed for a reason of ours: its time is not the model's.
+                clock.exclude_since('judge_infra_failure', mark)
             kind = report.get('failure_kind')
             # A limit reached while the kernel ran or was timed (hang_phase) is repeated to confirm it
             # (KERNEL_TIMEOUT_ATTEMPTS). Not for proven bytes: they finished on the GPU before, so a

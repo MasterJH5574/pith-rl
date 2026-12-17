@@ -11,7 +11,7 @@ from copy import deepcopy
 
 from .episode_clock import WaitCapExceeded
 from .performance_reward import CALIBRATION, VERSION, final_evaluation, no_incumbent_score, recheck_record
-from .deferred_remeasure import Deferral
+from .deferred_remeasure import Deferral, remaining_horizon
 from . import finding_feedback as feedback
 
 
@@ -1030,9 +1030,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     timeout and the evaluator) completes, and the final evaluation grades the best candidate. An
     EpisodeClock past its real-time cap raises episode_clock.WaitCapExceeded at that check instead.
     deferred_remeasure (deferred_remeasure.parse of the RL config; off when None): at the episode's
-    end, never at the first-correct boundary, candidates the judge left without a verdict for one of
-    our reasons are measured again with backoff, and only the reward reads the later verdicts; the
-    model's turns and tool results are unchanged (deferred_remeasure.py).
+    end, candidates the judge left without a verdict for one of our reasons are measured again with
+    backoff, and only the reward reads the later verdicts; the model's turns and tool results are
+    unchanged. At the first-correct boundary only the passing kernel's recheck slots are (its record
+    is tirx_deferred_remeasure_acquisition; deferred_remeasure.py).
     first_correct_compaction (default True): the optimization phase (continuation_observation) starts
     from a summary unless acquisition already compacted and the window is below the trigger. False:
     it keeps the full history and compacts only at the normal trigger; the archived first-correct
@@ -1303,10 +1304,17 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 if not any(candidate['sha256'] == digest for candidate in sample.metadata['tirx_candidates']):
                     sample.metadata['tirx_terminal_evaluation'] = await evaluate_candidate(source)
         deferral = None
-        if deferred_remeasure is not None and reason != 'first_correct':
-            deferral = Deferral(**deferred_remeasure)
-            await remeasure_candidates(deferral)
-            sample.metadata["tirx_deferred_remeasure"] = deferral.summary()
+        # The first-correct boundary defers only the recheck of its passing kernel (final_evaluation
+        # below); other candidates wait for the episode's end, which gets the horizon left.
+        deferral_key = ("tirx_deferred_remeasure_acquisition" if reason == 'first_correct'
+                        else "tirx_deferred_remeasure")
+        if deferred_remeasure is not None:
+            deferral = Deferral(**remaining_horizon(
+                deferred_remeasure, sample.metadata.get("tirx_deferred_remeasure_acquisition")
+                if reason != 'first_correct' else None))
+            if reason != 'first_correct':
+                await remeasure_candidates(deferral)
+                sample.metadata[deferral_key] = deferral.summary()
         if best is None:
             if reason == 'wait_cap' and not sample.metadata["tirx_candidates"]:
                 # Our waits took the time before the model had a candidate: nothing to grade, so the
@@ -1328,7 +1336,12 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         earlier = sample.metadata.setdefault("tirx_rechecks", [])
         report = deepcopy(await final_evaluation(evaluate, best["source"], task_metadata, earlier, deferral=deferral))
         if deferral is not None:
-            sample.metadata["tirx_deferred_remeasure"] = deferral.summary()
+            sample.metadata[deferral_key] = deferral.summary()
+            if reason == 'first_correct' and hasattr(deadline, 'extend_cap'):
+                # The optimization phase that follows keeps its time: the waits are not the model's,
+                # and the real-time cap moves by the deferral's own time (deferred_remeasure.py).
+                deadline.exclude('deferred_remeasure', deferral.slept)
+                deadline.extend_cap(deferral.used)
         reward = compute_reward(report)
         if "performance_score" in report and "rechecks_reused_from" not in report["performance_score"]:
             phase = "acquisition" if continuation_observation is None else "optimization"

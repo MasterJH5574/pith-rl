@@ -12,6 +12,15 @@ config's "episode_clock": "model" it does not count:
                  pause before it is resubmitted;
 - sandbox_queue  a sandbox step waiting for free CPUs of the allocation (srun --exact pending): the
                  CPU gate's, a judge build's and the tool sandbox's start.
+- deferred_remeasure  the backoff waits of a deferred re-measure at the first-correct boundary
+                 (deferred_remeasure.py): the judge host was stalled, so the recheck waits for it.
+- judge_infra_failure  a judge attempt that ended without a verdict for a reason of ours
+                 (deferred_remeasure.infra_failure: the judge's teardown discard, a limit in one of our
+                 trusted phases, a measure-step kill with mostly system time; kcoral's request timeout
+                 only with that same evidence), less the waits
+                 already left out within it: the model's own evaluate calls and the rechecks alike. A
+                 failure of the kernel (a verdict, a limit while it runs or is timed) or an ambiguous
+                 one stays the model's time.
 - cpu_gate_overrun  a CPU gate that overran the task's budget and was run again with more resources
                  (checked_evaluator.ESCALATION_SECONDS): the overrun attempt and the escalated run's
                  time beyond the budget, so the two cost the model the budget at most, as an
@@ -34,7 +43,8 @@ import contextvars
 import threading
 import time
 
-WAIT_KINDS = ('judge_slot', 'judge_queue', 'judge_busy', 'sandbox_queue', 'cpu_gate_overrun')
+WAIT_KINDS = ('judge_slot', 'judge_queue', 'judge_busy', 'sandbox_queue', 'cpu_gate_overrun', 'deferred_remeasure',
+              'judge_infra_failure')
 # Real time an episode may take, as a multiple of episode_seconds, however long it waited.
 DEFAULT_CAP_FACTOR = 2.0
 
@@ -84,6 +94,23 @@ class EpisodeClock:
         if self.cap_reached is None and self.cap_seconds is not None and self.real_seconds() >= self.cap_seconds:
             self.cap_reached = round(self.real_seconds(), 1)
         return self.cap_reached is not None
+
+    def mark(self):
+        """(real seconds, excluded seconds) now, for exclude_since."""
+        return self.real_seconds(), self.excluded_seconds()
+
+    def exclude_since(self, kind, mark):
+        """Leave out the real time since mark, less the waits already left out in it."""
+        real, excluded = mark
+        self.exclude(kind, (self.real_seconds() - real) - (self.excluded_seconds() - excluded))
+
+    def extend_cap(self, seconds):
+        """Move the real-time cap by seconds the episode spent on a deferred re-measure at its
+        first-correct boundary (deferred_remeasure.py), which neither the model nor its waits used."""
+        if self.cap_seconds is not None and seconds and seconds > 0:
+            self.cap_seconds += seconds
+            if self.cap_reached is not None and self.real_seconds() < self.cap_seconds:
+                self.cap_reached = None
 
     def check_cap(self):
         """Raise WaitCapExceeded at the cap, once: the episode then ends and grades its best candidate."""

@@ -45,9 +45,25 @@ def numsim_layer(runtime, task):
     return {'cache': str(Path(path).parent / record['cache']), 'manifest_sha256': record['manifest_sha256']}
 
 
+# A sandbox step's default Slurm time limit (minutes): enough for a CPU gate or a judge build, and for an
+# episode's tool sandbox whose life is shorter.
+STEP_MINUTES = 240
+# Time a sandbox step keeps beyond the seconds it must outlive: its start, the final evaluation's
+# reads and the step's teardown.
+STEP_MARGIN_SECONDS = 1800
+
+
+def step_minutes(seconds):
+    """The step's --time: STEP_MINUTES, or the minutes covering seconds plus STEP_MARGIN_SECONDS when
+    that is longer. Only a longer limit: the allocation's own time limit still bounds every step."""
+    if seconds is None:
+        return STEP_MINUTES
+    return max(STEP_MINUTES, -(-int(seconds + STEP_MARGIN_SECONDS) // 60))
+
+
 class EnrootEnvironment:
     def __init__(self, image, *, task, runtime, log_dir=None, memory='16g',
-                 workspace_size='4g', command_timeout=600, shape=None):
+                 workspace_size='4g', command_timeout=600, shape=None, step_seconds=None):
         if not runtime.get('validated') or not runtime.get('runtime_id'):
             raise SandboxInfrastructureError('Enroot task runtime has not passed promotion checks')
         if task not in runtime['tasks']:
@@ -72,6 +88,9 @@ class EnrootEnvironment:
             raise SandboxInfrastructureError('Unsupported sandbox CPU count: ' + str(self.cpus))
         self.memory, self.workspace_size = size_bytes(memory), size_bytes(workspace_size)
         self.timeout = command_timeout
+        # The Slurm step's time limit (minutes): STEP_MINUTES, or longer for a sandbox that must outlive
+        # step_seconds (an episode's tool sandbox: its real-time cap plus a deferred re-measure; step_minutes).
+        self.step_minutes = step_minutes(step_seconds)
         self.log_dir = Path(log_dir) if log_dir else None
         if self.log_dir:
             self.log_dir.mkdir(parents=True, exist_ok=True)
@@ -100,7 +119,7 @@ class EnrootEnvironment:
         worker = Path(__file__).with_name('enroot_worker.py').resolve()
         cmd = ['srun', '--jobid=' + allocation, '--exact',
                '--nodes=1', '--ntasks=1', f'--cpus-per-task={self.cpus}', '--cpu-bind=cores', '--gres=none',
-               '--mem=' + str((self.memory + 1024**2 - 1) // 1024**2), '--time=240',
+               '--mem=' + str((self.memory + 1024**2 - 1) // 1024**2), f'--time={self.step_minutes}',
                '--job-name=pith-rl/tirx-enroot', '--input=0',
                'unshare', '--user', '--map-root-user', '--mount', '--pid', '--mount-proc', '--fork', '--kill-child',
                self.runtime['python'], str(worker), '--enroot', self.runtime.get('enroot', '/usr/bin/enroot'),
