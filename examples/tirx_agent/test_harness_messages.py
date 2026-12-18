@@ -551,12 +551,14 @@ class EngineErrorSideTests(HarnessTool):
             for verdict in ('error', 'review'):
                 with self.subTest(other=other['kind'], status=other['status'], verdict=verdict):
                     self.assertEqual(self.failure_kind(uninit, other, verdict=verdict), 'checker_execution')
-        # Findings cut short: a dropped one may have been a defect.
+        # An error verdict's findings cut short: a dropped one may have been the error. Under a review
+        # verdict all of them are review level.
         with self.tool() as tool:
             for report in ({'findings_truncated': True}, {'findings_total': 2}):
-                result = tool.diagnostic({'tool': 'racecheck', 'report': {'verdict': 'review', 'findings': [uninit],
-                                                                          **report}})
-                self.assertEqual(result['failure_kind'], 'checker_execution')
+                for verdict, kind in (('error', 'checker_execution'), ('review', None)):
+                    result = tool.diagnostic({'tool': 'racecheck', 'report': {'verdict': verdict, 'findings': [uninit],
+                                                                              **report}})
+                    self.assertEqual(result['failure_kind'], kind, (report, verdict))
 
     def test_an_unclassified_kind_did_not_finish_and_is_recorded(self):
         with self.tool() as tool:

@@ -180,17 +180,19 @@ def diagnostic(result):
         kind = 'checker_unsupported'
     elif verdict in ('error', 'review'):
         # A check fails the kernel only on a finding that proves a defect. Without one, it did not finish
-        # (checker_execution) when a finding is unfinished or unclassified, its findings were cut short, or
-        # an error verdict has no finding; otherwise its findings are all unproven and it passes as a clean
-        # check does. The proven findings are moved first and marked proven, so the gate's bounded output
-        # and the model's feedback keep them; the verdict is the checker's.
+        # (checker_execution) when a finding is unfinished or unclassified, an error verdict's findings were
+        # cut short, or an error verdict has no finding; otherwise its findings are all unproven and it
+        # passes as a clean check does. The proven findings are moved first and marked proven, so the gate's
+        # bounded output and the model's feedback keep them; the verdict is the checker's.
         findings = [f for f in report.get('findings', []) if isinstance(f, dict)]
         classes = [finding_class(f) for f in findings]
         unclassified = sorted({str(f.get('kind')) for f, c in zip(findings, classes) if c == 'unclassified'})
         if unclassified:
             extra['unclassified_finding_kinds'] = unclassified
-        cut = bool(report.get('findings_truncated')) or (
-            isinstance(report.get('findings_total'), int) and report['findings_total'] > len(findings))
+        # Findings cut short under an error verdict: a dropped one may be the error. Under a review verdict
+        # every finding is review level, so the ones dropped prove nothing either.
+        cut = verdict == 'error' and (bool(report.get('findings_truncated')) or (
+            isinstance(report.get('findings_total'), int) and report['findings_total'] > len(findings)))
         if 'proven' in classes:
             kind = 'checker_findings'
             for f, c in zip(findings, classes):
