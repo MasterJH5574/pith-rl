@@ -38,8 +38,8 @@ from dataclasses import asdict
 from pathlib import Path
 
 from . import episode_clock
-from .kcoral_evaluator import (KCORAL_HEADERS, EvaluationInfrastructureError, JUDGE_BUSY, check_judge,
-                               execute_or_busy, judge_wait_seconds, kcoral_slot)
+from .kcoral_evaluator import (KCORAL_HEADERS, EvaluationInfrastructureError, JUDGE_BUSY, JUDGE_DISCONNECTED,
+                               check_judge, execute_or_busy, judge_wait_seconds, kcoral_slot)
 from . import run_tool
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
@@ -636,6 +636,7 @@ class GpuRunner:
 
     def execute(self, p, timeout, lease_seconds=None):
         from kcoral.client import Client
+        from kcoral.errors import TransportError
         deadline = time.monotonic() + judge_wait_seconds()
         retry = False
         while True:
@@ -647,7 +648,15 @@ class GpuRunner:
                     health = check_judge(client)
                     result = execute_or_busy(client, p, timeout_seconds=timeout, timing=timing)
                 break
+            except TransportError:  # the health check lost the connection: as below
+                episode_clock.exclude('judge_busy', time.time() - timing.get('slot_acquired', time.time()))
+                raise
             except EvaluationInfrastructureError as error:
+                if str(error) == JUDGE_DISCONNECTED:
+                    # Dropped before any answer (the judge or our tunnel reset it): nothing ran for the
+                    # model, so the attempt is the judge's time. The model still sees the service as
+                    # unavailable and the run as not counted.
+                    episode_clock.exclude('judge_busy', time.time() - timing.get('slot_acquired', time.time()))
                 if str(error) != JUDGE_BUSY or time.monotonic() > deadline:
                     raise
                 # Refused as busy: nothing ran. The attempt and the pause are the judge's time.

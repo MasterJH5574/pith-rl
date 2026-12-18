@@ -166,6 +166,48 @@ class GpuRunnerCapTests(unittest.TestCase):
             self.assertEqual(refused['exit_code'], 1)
             self.assertEqual(runner.used, 0)
 
+    def test_a_dropped_connection_is_the_judge_time(self):
+        from kcoral.errors import TransportError
+        from . import gpu_run
+        from .kcoral_evaluator import JUDGE_DISCONNECTED, EvaluationInfrastructureError
+
+        @contextlib.contextmanager
+        def slot(timing=None, **kwargs):
+            timing['slot_acquired'] = time.time() - 30  # the attempt held the judge for 30 s
+            yield 0
+
+        class Client:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def health(self):
+                raise TransportError('connection refused')
+
+            def execute(self, *args, **kwargs):
+                raise TransportError('Server disconnected without sending a response.')
+
+        cases = ((TransportError, mock.patch.object(gpu_run, 'check_judge', side_effect=Client.health)),
+                 (EvaluationInfrastructureError, mock.patch.object(gpu_run, 'check_judge', return_value={})))
+        for raised, health in cases:
+            with self.subTest(raised=raised.__name__), tempfile.TemporaryDirectory() as directory, health, \
+                    mock.patch.object(gpu_run, 'kcoral_slot', slot), mock.patch('kcoral.client.Client', Client):
+                clock = EpisodeClock(100, 200)
+                token = episode_clock.CLOCK.set(clock)
+                try:
+                    with self.assertRaises(raised) as caught:  # still the unavailable service the model sees
+                        gpu_run.GpuRunner('http://127.0.0.1:1', directory, limit=3).execute(None, 60)
+                finally:
+                    episode_clock.CLOCK.reset(token)
+                if raised is EvaluationInfrastructureError:
+                    self.assertEqual(str(caught.exception), JUDGE_DISCONNECTED)
+                self.assertAlmostEqual(clock.waits['judge_busy'], 30, delta=1)
+
 
 if __name__ == '__main__':
     unittest.main()
