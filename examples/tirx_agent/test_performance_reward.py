@@ -16,6 +16,22 @@ def reports(times,source=SOURCE):
                  reference_sha256=oracle,service_instance_id='i',service_request_id=str(i),
                  baseline_ms=.04,latency_ms=t) for i,t in enumerate(times)]
 
+class FakeClock:
+    """A fake monotonic clock its sleeps advance."""
+    def __init__(self):
+        self.t,self.slept=0.,[]
+    def now(self):
+        return self.t
+    async def sleep(self,seconds):
+        self.slept.append(seconds)
+        self.t+=seconds
+
+def fast_retries(clock=None):
+    """recheck_retries on a fake clock: its waits take no real time."""
+    from .performance_reward import recheck_retries
+    clock=clock or FakeClock()
+    return recheck_retries(now=clock.now,sleep=clock.sleep)
+
 async def no_infer(ids, budget):
     return {'meta_info':{'output_token_logprobs':[(-.1,120,None)],'finish_reason':{'type':'stop'}}}
 
@@ -59,7 +75,7 @@ class RecheckReuseTests(unittest.IsolatedAsyncioTestCase):
         good=await self.triple()
         score=good['report']['performance_score']
         kill={'correct':False,'eligible':False,'numerically_correct':None,'failure_kind':'gpu_worker_cpu_limit'}
-        unknown=await final_evaluation(AsyncMock(return_value=kill),SOURCE,{'task_id':TASK})
+        unknown=await final_evaluation(AsyncMock(return_value=kill),SOURCE,{'task_id':TASK},retries=fast_retries())
         failed=await final_evaluation(AsyncMock(return_value={'correct':False,'eligible':False,
                                                               'failure_kind':'correctness'}),SOURCE,{'task_id':TASK})
         cases={'two requests':damaged(good,requests=score['requests'][:2]),
@@ -131,6 +147,166 @@ class RecheckReuseTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('rechecks_reused_from',sample.metadata['tirx_performance_score'])
         self.assertEqual(sample.metadata['tirx_performance_score']['latencies_ms'],[.002,.00201,.00203])
 
+# A recheck slot of proven bytes killed at the worker CPU limit in our own phase under judge-host
+# pressure, after the evaluator's proven retries (the 25 lc128 recheck exclusions of 2026-12-17/18).
+PRESSURE={'correct':False,'eligible':False,'numerically_correct':None,'failure_kind':'gpu_worker_cpu_limit',
+          'stage':'gpu_worker','worker_step':'measure','phase':'trusted_plan','exit_code':-24,
+          'worker_cpu_seconds':{'user':4.,'system':215.},'host_pressure_suspected':True,
+          'proven_budget':{'measure_seconds':240},'proven_retries_exhausted':{},'service_request_id':'failed'}
+NO_VERDICT={'correct':False,'eligible':False,'numerically_correct':None,'proven_budget':{'measure_seconds':240}}
+
+class RecheckRetryTests(unittest.IsolatedAsyncioTestCase):
+    """A recheck slot left without a verdict for a reason of ours is measured again (RECHECK_OURS_DELAYS)."""
+    OURS={'cpu limit in our phase':PRESSURE,
+          'kill in our phase':{**PRESSURE,'failure_kind':'gpu_worker_killed','phase':'trusted_setup'},
+          'teardown discard':{**NO_VERDICT,'failure_kind':'gpu_worker_teardown'},
+          'judge request timeout':{**NO_VERDICT,'failure_kind':'gpu_worker_timeout'},
+          'timeout in our phase':{**NO_VERDICT,'failure_kind':'gpu_timeout','phase':'trusted_check case 2'},
+          'GPU or driver':{**NO_VERDICT,'failure_kind':'gpu_environment_error','numerically_correct':False},
+          "evaluator's own code":{**NO_VERDICT,'failure_kind':'gpu_evaluator_error','numerically_correct':False}}
+
+    async def test_an_our_side_failure_then_a_pass_is_graded(self):
+        good=reports([.002,.00201,.00202])
+        for name,failure in self.OURS.items():
+            with self.subTest(name):
+                clock=FakeClock()
+                evaluate=AsyncMock(side_effect=[good[0],failure,good[1],good[2]])
+                r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK},retries=fast_retries(clock))
+                score=r['performance_score']
+                self.assertEqual((evaluate.await_count,clock.slept),(4,[30]))
+                self.assertAlmostEqual(score['reward'],math.log1p(CALIBRATION[TASK][0]/.00201))
+                self.assertEqual((score['recheck_retries']['attempts'],score['recheck_retries']['causes']),
+                                 (1,{failure['failure_kind']:1}))
+                [entry]=score['recheck_retries']['retries']
+                self.assertEqual((entry['slot'],entry['cause'],entry['outcome'],entry['correct']),
+                                 (1,failure['failure_kind'],None,True))
+                self.assertEqual(score['infrastructure_retries'],[])
+
+    async def test_repeated_our_side_failures_exclude_the_episode_as_before(self):
+        from types import SimpleNamespace
+        from .training import exclusion_causes
+        good=reports([.002])
+        clock=FakeClock()
+        evaluate=AsyncMock(side_effect=[good[0],*[PRESSURE]*4])
+        r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK},retries=fast_retries(clock))
+        score=r['performance_score']
+        self.assertEqual((evaluate.await_count,clock.slept),(5,[30,60,120]))
+        self.assertEqual((score['reward'],score['failure_kind'],r['failure_kind']),
+                         (None,'gpu_worker_cpu_limit','gpu_worker_cpu_limit'))
+        self.assertEqual((score['recheck_retries']['attempts'],score['recheck_retries']['causes'],
+                          score['recheck_retries']['slept_seconds']),(3,{'gpu_worker_cpu_limit':3},210))
+        causes=exclusion_causes(SimpleNamespace(metadata={'tirx_performance_score':score,'tirx_report':r,
+                                                          'tirx_best':{'id':2,'sha256':SHA}}))
+        self.assertEqual([(c['failure_kind'],c['stage'],c['candidate_id']) for c in causes],
+                         [('gpu_worker_cpu_limit','recheck',2)])
+        # The horizon is the evaluation's: no retry starts past it.
+        clock=FakeClock()
+        retries=fast_retries(clock)
+        retries.horizon=100
+        evaluate=AsyncMock(side_effect=[good[0],*[PRESSURE]*3])
+        r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK},retries=retries)
+        self.assertEqual((evaluate.await_count,clock.slept,r['performance_score']['reward']),(4,[30,60],None))
+
+    async def test_kernel_failures_keep_their_handling(self):
+        good=reports([.002])
+        verdicts=[{**NO_VERDICT,'failure_kind':kind,'numerically_correct':False}
+                  for kind in ('correctness','numerical_mismatch','gpu_execution_error','gpu_runtime_error',
+                               'runtime_crash','checker_findings')]
+        verdicts.append({**NO_VERDICT,'failure_kind':'kernel_timeout','phase':'candidate_run case 1'})
+        # A limit while the kernel was loaded, ran or was timed, whatever the CPU split (a kernel that
+        # hangs while its host thread yields burns mostly system time), a limit in no known phase, a
+        # CUDA error a second run did not reproduce: ambiguous, not retried, still ungraded.
+        unknown=[{**PRESSURE,'phase':'candidate_run case 1','worker_cpu_seconds':{'user':89.,'system':1.}},
+                 {**PRESSURE,'phase':'candidate_timing'},
+                 {**PRESSURE,'failure_kind':'gpu_worker_killed','phase':'candidate_load'},
+                 {**NO_VERDICT,'failure_kind':'gpu_timeout','phase':'candidate_timing',
+                  'timeout_detail':'measure: last phase candidate_timing; sandbox cpu user 80.0 s system 2.0 s'},
+                 {**NO_VERDICT,'failure_kind':'gpu_timeout','phase':'candidate_run case 1',
+                  'timeout_detail':'measure: last phase candidate_run case 1; sandbox cpu user 3.0 s system 90.0 s'},
+                 {**NO_VERDICT,'failure_kind':'gpu_timeout'},
+                 {**NO_VERDICT,'failure_kind':'gpu_worker_killed','worker_step':'measure'},
+                 {**NO_VERDICT,'failure_kind':'gpu_worker_cpu_limit','worker_step':'prepare'},
+                 {**NO_VERDICT,'failure_kind':'gpu_execution_unconfirmed','numerically_correct':False},
+                 {**NO_VERDICT,'failure_kind':'cpu_check_memory_exceeded'}]
+        for failure,reward in [*((v,-1.) for v in verdicts),*((u,None) for u in unknown)]:
+            with self.subTest(failure=failure):
+                clock=FakeClock()
+                evaluate=AsyncMock(side_effect=[good[0],failure])
+                r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK},retries=fast_retries(clock))
+                score=r['performance_score']
+                self.assertEqual((evaluate.await_count,clock.slept,score['reward'],score['failure_kind']),
+                                 (2,[],reward,failure['failure_kind']))
+                self.assertEqual(score['recheck_retries']['attempts'],0)
+        # A verdict reached by a retry is the kernel's: the recheck fails conservatively.
+        clock=FakeClock()
+        wrong={**NO_VERDICT,'failure_kind':'correctness','numerically_correct':False}
+        evaluate=AsyncMock(side_effect=[good[0],PRESSURE,wrong])
+        r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK},retries=fast_retries(clock))
+        self.assertEqual((evaluate.await_count,clock.slept,r['performance_score']['reward']),(3,[30],-1.))
+        self.assertEqual(r['performance_score']['recheck_retries']['retries'][0]['outcome'],'correctness')
+
+    async def test_a_retry_replaces_only_its_slot_and_checks_stay_independent(self):
+        good=reports([.002,.00201,.00202])
+        evaluate=AsyncMock(side_effect=[good[0],PRESSURE,good[1],PRESSURE,good[2]])
+        r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK},retries=fast_retries())
+        score=r['performance_score']
+        self.assertEqual(evaluate.await_count,5)
+        self.assertEqual(score['requests'],[['i','0'],['i','1'],['i','2']])  # never the failed attempts
+        self.assertEqual(score['latencies_ms'],[.002,.00201,.00202])
+        self.assertEqual([(e['slot'],e['cause']) for e in score['recheck_retries']['retries']],
+                         [(1,'gpu_worker_cpu_limit'),(2,'gpu_worker_cpu_limit')])
+        # A retry answered by an earlier check's request is no independent check: unverified, as before.
+        evaluate=AsyncMock(side_effect=[good[0],PRESSURE,dict(good[1],service_request_id='0'),good[2]])
+        r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK},retries=fast_retries())
+        self.assertEqual((r['performance_score']['reward'],r['performance_score']['failure_kind']),
+                         (None,'unverified_recheck'))
+        self.assertIn('independent requests',r['performance_score']['error'])
+
+    async def test_an_unanswered_judge_is_retried_and_an_outage_still_raises(self):
+        from .kcoral_evaluator import JUDGE_DISCONNECTED, EvaluationInfrastructureError
+        good=reports([.002,.00201,.00202])
+        dropped=EvaluationInfrastructureError(JUDGE_DISCONNECTED)
+        clock=FakeClock()
+        evaluate=AsyncMock(side_effect=[good[0],dropped,good[1],good[2]])
+        r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK},retries=fast_retries(clock))
+        self.assertEqual((evaluate.await_count,clock.slept),(4,[30]))
+        self.assertEqual(r['performance_score']['median_latency_ms'],.00201)
+        [entry]=r['performance_score']['recheck_retries']['retries']
+        self.assertEqual((entry['cause'],entry['error']),('judge_unanswered',JUDGE_DISCONNECTED))
+        # Unanswered on every retry: the error ends the episode, as it did without retries.
+        clock=FakeClock()
+        evaluate=AsyncMock(side_effect=[good[0],*[dropped]*4])
+        with self.assertRaises(EvaluationInfrastructureError):
+            await final_evaluation(evaluate,SOURCE,{'task_id':TASK},retries=fast_retries(clock))
+        self.assertEqual((evaluate.await_count,clock.slept),(5,[30,60,120]))
+        # Any other failure of ours to evaluate is raised at once.
+        clock=FakeClock()
+        evaluate=AsyncMock(side_effect=[good[0],EvaluationInfrastructureError('Service used an unexpected physical GPU')])
+        with self.assertRaisesRegex(EvaluationInfrastructureError,'physical GPU'):
+            await final_evaluation(evaluate,SOURCE,{'task_id':TASK},retries=fast_retries(clock))
+        self.assertEqual((evaluate.await_count,clock.slept),(2,[]))
+
+    async def test_retry_time_is_left_out_of_the_episode_clock(self):
+        from .episode_clock import CLOCK, EpisodeClock
+        clock=FakeClock()
+        episode=EpisodeClock(1000,2000,now=clock.now)
+        good=reports([.002,.00201,.00202])
+        outcomes=[good[0],PRESSURE,good[1],good[2]]
+        async def evaluate(source,metadata):
+            clock.t+=100
+            if len(outcomes)==3:  # the failed attempt held a judge slot for 20 s of it
+                episode.exclude('judge_slot',20)
+            return outcomes.pop(0)
+        token=CLOCK.set(episode)
+        try:
+            r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK},retries=fast_retries(clock))
+        finally:
+            CLOCK.reset(token)
+        # Four requests of 100 s and one 30 s wait: the retry's wait and request are not the model's.
+        self.assertEqual(r['performance_score']['recheck_retries']['used_seconds'],130)
+        self.assertEqual(episode.record()['excluded_seconds'],{'judge_slot':20,'recheck_retry':130})
+        self.assertEqual(episode.model_seconds(),430-150)
+
 class RewardTests(unittest.IsolatedAsyncioTestCase):
     def test_stable_reward_requires_stable_worker_and_preserves_historical_pin(self):
         from .performance_reward import RC0_TIMER_SHA256
@@ -200,11 +376,18 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r['performance_score']['median_latency_ms'],.00201)
         self.assertEqual(r['performance_score']['infrastructure_retries'],
                          [{'slot':2,'failure_kind':'gpu_worker_cpu_limit','exit_code':152}])
+        # Its two quick repeats; in no known phase it is not retried as ours (RecheckRetryTests).
         evaluate=AsyncMock(return_value=kill)
-        r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK})
+        r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK},retries=fast_retries())
         self.assertEqual(evaluate.await_count,3)
         self.assertIsNone(r['performance_score']['reward'])
         self.assertEqual(len(r['performance_score']['infrastructure_retries']),2)
+        self.assertEqual(r['performance_score']['recheck_retries']['attempts'],0)
+        # In one of our trusted phases: the quick repeats, then the three retries of our failures.
+        evaluate=AsyncMock(return_value={**kill,'phase':'trusted_setup'})
+        r=await final_evaluation(evaluate,SOURCE,{'task_id':TASK},retries=fast_retries())
+        self.assertEqual(evaluate.await_count,6)
+        self.assertEqual(r['performance_score']['recheck_retries']['attempts'],3)
         for kind in ('correctness','cpu_check_execution'):
             evaluate=AsyncMock(return_value={'correct':False,'eligible':False,'failure_kind':kind})
             await final_evaluation(evaluate,SOURCE,{'task_id':TASK})

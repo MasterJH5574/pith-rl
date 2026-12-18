@@ -59,6 +59,19 @@ RECHECK_TIMEOUT_RETRIES = 1
 # True while final_evaluation repeats a recheck slot: the judge client puts that request at the front
 # of its queue as a retry (kcoral_evaluator.queue_key).
 RECHECK_RETRY = contextvars.ContextVar('recheck_retry', default=False)
+# A recheck slot still without a verdict for a reason of ours (recheck_failure_ours) after its quick
+# repeats is measured again after each of these waits, before any deferred re-measure
+# (deferred_remeasure.py): one judge request each (deferred_remeasure.DEFERRED), at most
+# len(RECHECK_OURS_DELAYS) per slot, and none that would start more than RECHECK_OURS_HORIZON seconds
+# after the evaluation's first such wait. The waits ride out the judge host's short busy and pressure
+# windows; a burst that outlasts them is the deferral's. A slot that stays without a verdict leaves the
+# episode ungraded, as before. The time is never the model's: it is left out of the episode clock
+# ('recheck_retry') and, at the first-correct boundary, moves the real-time cap (core.finalize).
+RECHECK_OURS_DELAYS = (30, 60, 120)
+RECHECK_OURS_HORIZON = 1800
+# The failure_kind of a recheck attempt the judge never answered (kcoral_evaluator
+# RETRYABLE_JUDGE_ERRORS: refused as busy or dropped, past the evaluate call's own wait window).
+JUDGE_UNANSWERED = 'judge_unanswered'
 
 # Not here: cpu_check_memory_exceeded, the trusted CPU analysis out of its memory twice on the
 # same bytes. That is the checker's limit, not evidence against the kernel (a kernel that hit it
@@ -82,6 +95,50 @@ INVALID = {'source_contract', 'trace_error', 'compile_error', 'correctness',
 def failure_credit(report):
     """None = unknown; withholding is different from a demonstrated failure."""
     return -1. if report.get('failure_kind') in INVALID else None
+
+# Outcomes without a verdict whose cause is ours whatever the measure's phase: the GPU or its driver
+# failed, or the evaluator's own code raised (kcoral_evaluator.execution_kind), or the judge never
+# answered. Not here: gpu_execution_unconfirmed, a CUDA error a second run did not reproduce, which can
+# be a kernel that fails only sometimes.
+RECHECK_OURS = {'gpu_environment_error', 'gpu_evaluator_error', JUDGE_UNANSWERED}
+
+
+def recheck_failure_ours(report):
+    """Whether a recheck attempt ended without a verdict for a reason of ours, so final_evaluation
+    measures its slot again (RECHECK_OURS_DELAYS). Never a verdict or a demonstrated failure
+    (failure_credit -1). Ours: RECHECK_OURS; the judge's teardown discard or its own request timeout;
+    a worker CPU-limit, kill or wall timeout reached in one of our trusted_* phases. A limit in a
+    candidate_* phase is ambiguous whatever the CPU split (a kernel that hangs while its host thread
+    yields burns mostly system time, as the judge host's driver under pressure does), and so is one
+    in no known phase: both keep their handling."""
+    kind = report.get('failure_kind')
+    if report.get('correct') or failure_credit(report) is not None:
+        return False
+    if kind in RECHECK_OURS:
+        return True
+    if report.get('numerically_correct') is not None:
+        return False
+    if kind in ('gpu_worker_teardown', 'gpu_worker_timeout'):
+        return True
+    return (kind in ('gpu_worker_cpu_limit', 'gpu_worker_killed', 'gpu_timeout')
+            and str(report.get('phase') or '').startswith('trusted_'))
+
+
+def judge_unanswered(error):
+    """Whether error is the judge refusing a request as busy or dropping it unanswered, past the
+    evaluate call's own wait window (kcoral_evaluator.RETRYABLE_JUDGE_ERRORS): nothing ran."""
+    try:
+        from .kcoral_evaluator import RETRYABLE_JUDGE_ERRORS, EvaluationInfrastructureError
+    except ImportError:  # no judge client: nothing can raise its errors
+        return False
+    return isinstance(error, EvaluationInfrastructureError) and str(error) in RETRYABLE_JUDGE_ERRORS
+
+
+def recheck_retries(now=None, sleep=None):
+    """The backoff of one final evaluation's retries of our failures (RECHECK_OURS_DELAYS)."""
+    from .deferred_remeasure import Deferral
+    return Deferral(RECHECK_OURS_DELAYS, RECHECK_OURS_HORIZON, 0, now=now, sleep=sleep, pending=recheck_failure_ours)
+
 
 class UnverifiedRecheck(ValueError):
     """Three passing checks this calibration cannot verify as its own: a compiler, timer, device,
@@ -293,7 +350,7 @@ def reusable_recheck(record, task, digest):
             and score.get('timing_range_ms') == [lo, hi])
 
 
-async def final_evaluation(evaluate, source, metadata, earlier=(), deferral=None):
+async def final_evaluation(evaluate, source, metadata, earlier=(), deferral=None, retries=None):
     """Re-evaluate the immutable incumbent; leave uncalibrated tasks on legacy scoring.
 
     ``earlier``: this episode's previous final evaluations (recheck_record). When one of them
@@ -301,11 +358,18 @@ async def final_evaluation(evaluate, source, metadata, earlier=(), deferral=None
     three independent requests are the recheck: no new request is sent, the score is the
     same, and ``rechecks_reused_from`` names where it came from.
 
+    ``retries`` (recheck_retries(), the default): a slot still without a verdict for one of our
+    reasons (recheck_failure_ours) after its quick retries is measured again after short waits
+    (RECHECK_OURS_DELAYS). Each is a new judge request that replaces only that slot's failed
+    attempt, so the three checks stay independent requests (score_rechecks). The score records them
+    under recheck_retries; their time is left out of the episode clock.
+
     ``deferral`` (deferred_remeasure.Deferral): a slot still without a verdict for one of our reasons
-    after its quick retries is measured again later, with backoff, within the episode's horizon.
+    after those retries is measured again later, with backoff, within the episode's horizon.
     """
     from copy import deepcopy
     from hashlib import sha256
+    from . import episode_clock
     task=metadata.get('task_id')
     digest=sha256(source.encode()).hexdigest()
     for record in earlier:
@@ -315,15 +379,27 @@ async def final_evaluation(evaluate, source, metadata, earlier=(), deferral=None
                 'rechecks_reused_from':{**deepcopy(record['origin']),
                                         'requests':deepcopy(report['performance_score']['requests'])}}
             return report
-    reports,retried=[],[]
+    retries=retries if retries is not None else recheck_retries()
+    unanswered=[]  # the judge's last unanswered error (judge_unanswered), raised if it persists
+
+    async def measure(repeat):
+        token=RECHECK_RETRY.set(repeat)  # a repeat of a slot: the front of our client queue
+        try:
+            return await evaluate(source,deepcopy(metadata))
+        except Exception as error:
+            if task not in CALIBRATION or not judge_unanswered(error):
+                raise
+            unanswered[:]=[error]
+            return {'correct':False,'eligible':False,'numerically_correct':None,
+                    'failure_kind':JUDGE_UNANSWERED,'error':str(error)}
+        finally:
+            RECHECK_RETRY.reset(token)
+
+    reports,retried,ours=[],[],[]
     for _ in range(3 if task in CALIBRATION else 1):
         timeouts=0
         for attempt in range(INFRA_RETRY_LIMIT+1):
-            token=RECHECK_RETRY.set(attempt>0)
-            try:
-                report=await evaluate(source,deepcopy(metadata))
-            finally:
-                RECHECK_RETRY.reset(token)
+            report=await measure(attempt>0)
             if task not in CALIBRATION:return report
             kind=report.get('failure_kind')
             # Proven bytes were already repeated until a verdict or the episode's proven allowance
@@ -335,26 +411,42 @@ async def final_evaluation(evaluate, source, metadata, earlier=(), deferral=None
             timeouts+=kind=='gpu_timeout'
             retried.append({'slot':len(reports),'failure_kind':report['failure_kind'],
                             'exit_code':report.get('exit_code')})
+        if not (report.get('correct') and report.get('eligible')) and recheck_failure_ours(report):
+            last=report
+
+            async def again():
+                nonlocal last
+                entry={'slot':len(reports),'cause':last.get('failure_kind'),'phase':last.get('phase'),
+                       'exit_code':last.get('exit_code'),'error':str(last.get('error') or '')[:300]}
+                last=await measure(True)
+                ours.append({**entry,'outcome':last.get('failure_kind'),
+                             'correct':bool(last.get('correct') and last.get('eligible')),
+                             'service_request_id':last.get('service_request_id')})
+                return last
+            clock=episode_clock.CLOCK.get()
+            mark=clock.mark() if clock is not None else None
+            later=await retries.repeat(again,f'recheck slot {len(reports)}')
+            if mark is not None:
+                clock.exclude_since('recheck_retry',mark)  # ours: never the model's time
+            if later is not None:
+                report=later
         if deferral is not None and not (report.get('correct') and report.get('eligible')):
             from .deferred_remeasure import deferrable
             if deferrable(report):
-                async def again():
-                    token=RECHECK_RETRY.set(True)  # a repeat of this slot: the front of our client queue
-                    try:
-                        return await evaluate(source,deepcopy(metadata))
-                    finally:
-                        RECHECK_RETRY.reset(token)
-                later=await deferral.repeat(again,f'recheck slot {len(reports)}')
+                later=await deferral.repeat(lambda: measure(True),f'recheck slot {len(reports)}')
                 if later is not None:
                     retried.append({'slot':len(reports),'failure_kind':report['failure_kind'],
                                     'exit_code':report.get('exit_code'),'deferred':True})
                     report=later
+        if report.get('failure_kind')==JUDGE_UNANSWERED:
+            raise unanswered[0]  # the judge never answered this slot: an outage, as before
         if not (report.get('correct') and report.get('eligible')):
             report={**report,'performance_score':{'task_id':task,'version':VERSION,
                     'reward':failure_credit(report),'failure_kind':report.get('failure_kind'),
-                    'infrastructure_retries':retried}}
+                    'infrastructure_retries':retried,'recheck_retries':recheck_summary(retries,ours)}}
             return report
         reports.append(report)
+    extra={'infrastructure_retries':retried,'recheck_retries':recheck_summary(retries,ours)}
     try:
         score=score_rechecks(task,digest,reports)
     except UnverifiedRecheck as error:
@@ -364,8 +456,18 @@ async def final_evaluation(evaluate, source, metadata, earlier=(), deferral=None
         kind='unverified_recheck'
         return {**report,'failure_kind':kind,'error':str(error),
                 'performance_score':{'task_id':task,'version':VERSION,'reward':None,'failure_kind':kind,
-                                     'error':str(error),'infrastructure_retries':retried}}
-    return {**report,'performance_score':{**score,'infrastructure_retries':retried}}
+                                     'error':str(error),**extra}}
+    return {**report,'performance_score':{**score,**extra}}
+
+
+def recheck_summary(retries, ours):
+    """What final_evaluation's retries of our failures did: each retry's slot, the cause it retried
+    (the failure_kind before it) and its outcome; their count by cause; their waits and time."""
+    causes={}
+    for entry in ours:
+        causes[entry['cause']]=causes.get(entry['cause'],0)+1
+    return {'attempts':len(ours),'causes':causes,'retries':ours,'slept_seconds':retries.slept,
+            'used_seconds':round(retries.used,1)}
 
 
 def no_incumbent_score(task, candidates):
