@@ -705,6 +705,20 @@ class EngineErrorSideTests(HarnessTool):
         self.assertEqual(numsim_finding_kinds.finding_kinds(os.environ['TIRX_HARNESS_NUMSIM']),
                          json.loads((Path(__file__).parent / 'testdata/numsim_kinds.json').read_text()))
 
+    def test_a_finding_without_a_status_is_error_level(self):
+        # As the in-image gate tests build them (test_checker_diagnostics): no status field.
+        message = ('warp 0 failed: kernel:0/warp:0/seq:4/source:op:98/loops:[] kind:store active_mask:0xffffffff: '
+                   'vector store requires 16-byte alignment on lane 1')
+        misaligned = {'kind': 'engine_error', 'message': message,
+                      'details': {'operation': {'source': {'op_name': 'tirx.ptx.st_vec'}}}}
+        with self.tool() as tool:
+            for finding in (misaligned, {'kind': 'data_race', 'message': 'race'}):
+                result = tool.diagnostic({'tool': 'racecheck', 'report': {'verdict': 'error', 'findings': [finding]}})
+                self.assertEqual(result['failure_kind'], 'checker_findings', finding['kind'])
+            result = tool.diagnostic({'tool': 'racecheck', 'report': {'verdict': 'error', 'findings': [
+                {'kind': 'uninitialized_read', 'message': 'read'}]}})
+            self.assertIsNone(result['failure_kind'])
+
     def test_typed_kernel_findings_are_still_graded(self):
         for kind in ('oob', 'ptx_contract_violation', 'warp_collective_divergence', 'invalid_launch',
                      'mbarrier_transaction_over_delivery', 'tma_shared_address_misaligned', 'data_race',
