@@ -44,6 +44,34 @@ DEFAULT_MAX_CANDIDATES = 2
 DEFERRED = contextvars.ContextVar('deferred_remeasure', default=False)
 
 
+# RLIMIT_CPU is whole seconds and the sandbox tree's CPU time (its reaped rusage) includes bwrap and the
+# time to die after the signal, so a kill the limit sent has at least its soft limit less this.
+CPU_LIMIT_SLACK = 1.0
+
+
+def cpu_limit_unconfirmed(report):
+    """Whether this measure's CPU-limit kill (SIGXCPU, gpu_worker_cpu_limit) in a candidate_* phase came
+    with less CPU time than the sandbox's soft limit as launched (the executor's cpu_limits [soft, hard]),
+    so the limit cannot have sent it: host code the candidate runs can raise SIGXCPU itself. In a
+    candidate phase the limit in force is never below the launched one (task_worker.CpuBudget gives the
+    kernel phases the launched budget less only their own earlier CPU, and our phases' cap is above it).
+    Such a kill is not a hang the kernel's CPU time shows (hang_phase: never kernel_timeout); it stays
+    an ungraded gpu_worker_cpu_limit whose time is the model's, as a candidate-phase kill without a
+    confirmed hang already was. Kills in our own phases or in no known phase keep their outcome, and a
+    report without cpu_limits (an older executor) is never one."""
+    if (report.get('failure_kind') != 'gpu_worker_cpu_limit' or report.get('worker_step') != 'measure'
+            or not str(report.get('phase') or '').startswith('candidate_')):
+        return False
+    limits, cpu = report.get('cpu_limits'), report.get('worker_cpu_seconds')
+    if not (isinstance(limits, list) and len(limits) == 2):
+        return False
+    try:
+        used = float(cpu['user']) + float(cpu['system'])
+    except (KeyError, TypeError, ValueError):
+        return True  # limits recorded but no CPU split: nothing shows the limit was reached
+    return used < limits[0] - CPU_LIMIT_SLACK
+
+
 def deferrable(report):
     """Whether this report is a measure without a verdict for one of our reasons (module docstring)."""
     from .performance_reward import failure_credit

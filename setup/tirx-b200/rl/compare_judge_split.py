@@ -59,7 +59,8 @@ VERDICT = ('correct', 'eligible', 'numerically_correct', 'failure_kind', 'case',
            'timer_id', 'reference_sha256', 'sha256', 'timing_backends', 'tolerance')
 # Fields that differ by design: request identity, task identity, per-step accounting.
 EXPECTED_DIFFERENT = {'task_id', 'trusted_source_hashes', 'service_request_id', 'worker_steps',
-                      'worker_marks', 'service_lease_ms', 'worker_cpu_seconds', 'service_instance_id'}
+                      'worker_marks', 'service_lease_ms', 'worker_cpu_seconds', 'service_instance_id',
+                      'memory_pressure', 'cpu_limits'}
 # A verdict from our build alone: no GPU, no judge request.
 LOCAL_VERDICT = {'device', 'compute_capability', 'device_uuid', 'isolation'}
 # Fields that are fresh per request: random seeds, measured samples and their per-case errors.

@@ -158,7 +158,6 @@ def _reap_new_children(existing, grace=REAP_GRACE_SECONDS, limit=REAP_LIMIT_SECO
         time.sleep(0.005)
 
 
-
 # Every sandbox's environment beyond CUDA selection and loader paths. NUMPY_MADVISE_HUGEPAGE=0: on the
 # judge host (catalyst-fleet1, 2026-12-17 08:20-08:40Z and from 20Z) other tenants left no free or
 # unfragmented memory; THP is madvise with defrag madvise and numpy asks for huge pages for its large
@@ -169,6 +168,163 @@ def _reap_new_children(existing, grace=REAP_GRACE_SECONDS, limit=REAP_LIMIT_SECO
 # candidate and the baseline are timed on the GPU (gpu_timing: CUPTI or CUDA events on Torch CUDA
 # tensors), never through a numpy array.
 SANDBOX_ENV = {'OMP_NUM_THREADS': '2', 'OPENBLAS_NUM_THREADS': '2', 'NUMPY_MADVISE_HUGEPAGE': '0'}
+
+
+# Memory-pressure evidence of each measure sandbox (recorded only; nothing reads it to classify yet).
+# On 2026-12-17 the judge host (catalyst-fleet1) ran short of free and unfragmented memory, and judge
+# workers spent ~210 s of system time in page faults that ran synchronous compaction (150-430 us per
+# fault against 3-6 us). The sandbox's own fault count and system time per fault come from its rusage.
+# Nothing narrower than the judge container is readable on that host (2026-12-18 probe: delay accounting
+# and schedstats off, taskstats refused unprivileged, the container's cgroup read-only and undelegated),
+# so the container cgroup's PSI and memory events are the closest stall evidence, and the host-wide
+# vmstat and PSI only support it: they describe the host, not this sandbox.
+# The host-wide counters kept from /proc/vmstat (allocstall_<zone> summed as allocstall): direct
+# compaction stalls and failures, and direct reclaim. Readable without root.
+VMSTAT_COUNTERS = ('compact_stall', 'compact_fail', 'pgscan_direct')
+
+
+# The judge's memory.events counters kept (the container cgroup's): reclaim above memory.high, allocations
+# that hit memory.max, and OOM kills.
+CGROUP_EVENTS = ('high', 'max', 'oom', 'oom_kill')
+
+
+def _pressure_totals(path):
+    """The cumulative stall microseconds ('some', 'full') of a PSI file."""
+    totals = {}
+    with open(path) as stream:
+        for line in stream:
+            kind, *fields = line.split()
+            for field in fields:
+                key, _, value = field.partition('=')
+                if key == 'total':
+                    totals[kind] = int(value)
+    return totals
+
+
+def _own_cgroup():
+    """This process's cgroup v2 directory (/proc/self/cgroup '0::<path>' under /sys/fs/cgroup). The
+    sandboxes are its children and stay in it (none is moved), so its files cover them; in the judge
+    container (2026-12-18 probe) it is the container's cgroup, read-only, with no delegated subtree, so
+    it is the narrowest scope there is: the judge's own processes, not just one sandbox's."""
+    with open('/proc/self/cgroup') as stream:
+        for line in stream:
+            if line.startswith('0::'):
+                return '/sys/fs/cgroup' + line[3:].strip().rstrip('/')
+    raise OSError('no cgroup v2 entry')
+
+
+def _host_memory():
+    """One reading of the memory-pressure counters this executor can read without privileges:
+    monotonic seconds ('at'); host-wide, the /proc/vmstat counters (VMSTAT_COUNTERS, allocstall) and the
+    PSI memory stall microseconds ('psi_us': some, full); for its own cgroup (_own_cgroup), its PSI
+    ('cgroup_psi_us'), memory.events (CGROUP_EVENTS, 'cgroup_events') and memory.current/memory.max bytes
+    ('cgroup_memory'; max None when unlimited). All are read here, outside the sandboxes, which cannot
+    write any of them. A source that cannot be read or parsed is left out; never raises."""
+    reading = {'at': _time.monotonic()}
+    try:
+        counters = {}
+        with open('/proc/vmstat') as stream:
+            for line in stream:
+                name, _, value = line.partition(' ')
+                if name in VMSTAT_COUNTERS:
+                    counters[name] = int(value)
+                elif name == 'allocstall' or name.startswith('allocstall_'):
+                    counters['allocstall'] = counters.get('allocstall', 0) + int(value)
+        if counters:
+            reading['vmstat'] = counters
+    except (OSError, ValueError):
+        pass
+    try:
+        reading['psi_us'] = _pressure_totals('/proc/pressure/memory') or None
+    except (OSError, ValueError):
+        pass
+    try:
+        cgroup = _own_cgroup()
+    except (OSError, ValueError):
+        cgroup = None
+    if cgroup is not None:
+        try:
+            reading['cgroup_psi_us'] = _pressure_totals(cgroup + '/memory.pressure') or None
+        except (OSError, ValueError):
+            pass
+        try:
+            events = {}
+            with open(cgroup + '/memory.events') as stream:
+                for line in stream:
+                    name, _, value = line.partition(' ')
+                    if name in CGROUP_EVENTS:
+                        events[name] = int(value)
+            reading['cgroup_events'] = events or None
+        except (OSError, ValueError):
+            pass
+        try:
+            memory = {}
+            with open(cgroup + '/memory.current') as stream:
+                memory['current'] = int(stream.read())
+            with open(cgroup + '/memory.max') as stream:
+                text = stream.read().strip()
+                memory['max'] = None if text == 'max' else int(text)
+            reading['cgroup_memory'] = memory
+        except (OSError, ValueError):
+            pass
+    return {key: value for key, value in reading.items() if value is not None or key == 'at'}
+
+
+# The readings kept as deltas over a sandbox's window: host-wide vmstat and PSI, the cgroup's PSI and events.
+DELTA_PARTS = ('vmstat', 'psi_us', 'cgroup_psi_us', 'cgroup_events')
+
+
+class _MemoryWindow:
+    """The host's memory-pressure counters over the time a sandbox ran, as deltas.
+
+    ``start``/``stop`` bracket each stretch the sandbox works (a single run; or launch to ready and
+    go to exit in the split measure, so the wait for the GPU lease between them is not counted). A
+    source missing from any reading is left out of the result, as is a counter missing from any."""
+
+    def __init__(self):
+        self.begin, self.seconds, self.parts, self.missing, self.memory = None, 0.0, {}, set(), None
+
+    def start(self):
+        self.begin = _host_memory()
+
+    def stop(self):
+        if self.begin is None:
+            return
+        begin, self.begin = self.begin, None
+        end = _host_memory()
+        self.seconds += end['at'] - begin['at']
+        if 'cgroup_memory' in end:
+            self.memory = end['cgroup_memory']  # the last reading's, not a delta
+        for part in DELTA_PARTS:
+            before, after = begin.get(part), end.get(part)
+            if before is None or after is None:
+                self.missing.add(part)
+                continue
+            total = self.parts.get(part)
+            keys = before.keys() & after.keys() & (total.keys() if total is not None else before.keys())
+            self.parts[part] = {key: (total or {}).get(key, 0) + max(0, after[key] - before[key])
+                                for key in sorted(keys)}
+
+    def evidence(self, faults):
+        """The worker result's memory_pressure: the sandbox tree's page faults (``faults``: minflt,
+        majflt and system seconds, from its rusage), its system microseconds per minor fault, the
+        deltas over the window (window_seconds; DELTA_PARTS) and the cgroup's memory at its end."""
+        found = {'minflt': faults['minflt'], 'majflt': faults['majflt'], 'window_seconds': round(self.seconds, 3)}
+        if faults['minflt'] > 0:
+            found['system_us_per_fault'] = round(faults['system'] * 1e6 / faults['minflt'], 3)
+        for part, values in self.parts.items():
+            if part not in self.missing and values:
+                found[part] = values
+        if self.memory:
+            found['cgroup_memory'] = self.memory
+        return found
+
+
+def _faults(before, after):
+    """The page faults and system seconds between two RUSAGE_CHILDREN readings."""
+    return {'minflt': after.ru_minflt - before.ru_minflt, 'majflt': after.ru_majflt - before.ru_majflt,
+            'system': after.ru_stime - before.ru_stime}
+
 
 class _ReapedSandboxTree:
     """Adopt and reap the bwrap PID-namespace init, so a request leaves no child behind.
@@ -203,8 +359,9 @@ class _ReapedSandboxTree:
         return False
 
 
-def _run_reaped(cmd, env, timeout):
-    """Run one sandbox launch; return it, its wall time and the sandbox tree's CPU time.
+def _run_reaped(cmd, env, timeout, pressure=None):
+    """Run one sandbox launch; return it, its wall time and the sandbox tree's CPU time. Given a dict
+    ``pressure``, also fill it with the run's memory-pressure evidence (_MemoryWindow.evidence).
 
     RLIMIT_CPU counts system time, which includes time spent inside the NVIDIA driver (a slow
     context setup or allocation on the judge GPU) and page reclaim; report both parts. The wall
@@ -215,12 +372,17 @@ def _run_reaped(cmd, env, timeout):
     import resource
     import subprocess
     import time
+    window = _MemoryWindow()
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.monotonic()
+    window.start()
     with _ReapedSandboxTree():
         proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
         elapsed = time.monotonic() - started
+    window.stop()
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    if pressure is not None:
+        pressure.update(window.evidence(_faults(before, after)))
     return proc, elapsed, {'user':round(after.ru_utime-before.ru_utime, 3),
                            'system':round(after.ru_stime-before.ru_stime, 3)}
 
@@ -273,18 +435,20 @@ def _sandbox_launch(files, program, *, gpu, large_compile, artifacts=None, secon
         raise
 
 
-def _sandboxed(files, entry, args, *, gpu, large_compile, timeout, artifacts=None, **cpu):
+def _sandboxed(files, entry, args, *, gpu, large_compile, timeout, artifacts=None, **cpu_budget):
     """Run one trusted worker in a fresh bwrap as uid 65534 under prlimit.
 
     Returns the worker's result and its sandbox; the caller closes the sandbox.
     """
     box, cmd, env, trusted_paths = _sandbox_launch(files, ('/opt/trusted/' + entry, *args), gpu=gpu,
-                                                   large_compile=large_compile, artifacts=artifacts, **cpu)
+                                                   large_compile=large_compile, artifacts=artifacts, **cpu_budget)
     try:
-        proc, elapsed, cpu = _run_reaped(cmd, env, timeout)
+        pressure = {}
+        proc, elapsed, cpu = _run_reaped(cmd, env, timeout, pressure)
         return {'exit_code':proc.returncode, 'stdout':proc.stdout, 'stderr':proc.stderr,
                 'worker_cpu_seconds':cpu, 'wall_seconds':round(elapsed, 3),
-                'trusted_paths':trusted_paths}, box
+                'trusted_paths':trusted_paths, 'memory_pressure':pressure,
+                'cpu_limits':list(_cpu_limits(large_compile, cpu_budget.get('seconds'), cpu_budget.get('wall')))}, box
     except BaseException:
         box.close()
         raise
@@ -431,12 +595,31 @@ def _phases(stderr):
     return ''.join(kept), last
 
 
-def _timeout_summary(last, cpu):
+def _timeout_summary(last, cpu, pressure=None):
     """What a measure that ran out of its wall budget was doing: its last phase line and the
-    sandbox's user/system CPU seconds. Short, since it replaces the bwrap command line in the
-    TimeoutExpired text the client reads (kcoral_evaluator.judge_timed_out)."""
+    sandbox's user/system CPU seconds, then its memory-pressure evidence (_pressure_text). Short,
+    since it replaces the bwrap command line in the TimeoutExpired text the client reads
+    (kcoral_evaluator.judge_timed_out, timeout_evidence)."""
     phase = ' '.join(part for part in last if part) if last else 'none'
-    return f"measure: last phase {phase}; sandbox cpu user {cpu['user']} s system {cpu['system']} s"
+    # The phase line is the sandbox's output: no quote (it would end kcoral's quoted command text) and
+    # no ';' (the client splits the executor's parts on it; kcoral_evaluator.timeout_parts).
+    phase = phase.replace("'", '').replace(';', ',')
+    text = f"measure: last phase {phase}; sandbox cpu user {cpu['user']} s system {cpu['system']} s"
+    return text + _pressure_text(pressure) if pressure else text
+
+
+def _pressure_text(pressure):
+    """memory_pressure as '; key value' pairs (kcoral_evaluator.timeout_evidence reads them back):
+    minflt, majflt, window_seconds, then vmstat_<name>, psi_<kind>_us, cgroup_psi_<kind>_us,
+    cgroup_events_<name> and cgroup_memory_<current|max> when recorded."""
+    pairs = [(key, pressure[key]) for key in ('minflt', 'majflt', 'window_seconds') if key in pressure]
+    pairs += [('vmstat_' + key, value) for key, value in pressure.get('vmstat', {}).items()]
+    pairs += [(f'psi_{key}_us', value) for key, value in pressure.get('psi_us', {}).items()]
+    pairs += [(f'cgroup_psi_{key}_us', value) for key, value in pressure.get('cgroup_psi_us', {}).items()]
+    pairs += [('cgroup_events_' + key, value) for key, value in pressure.get('cgroup_events', {}).items()]
+    pairs += [('cgroup_memory_' + key, value) for key, value in pressure.get('cgroup_memory', {}).items()
+              if value is not None]
+    return ''.join(f'; {key} {value}' for key, value in pairs)
 
 
 def crash_signal(exit_code):
@@ -455,6 +638,11 @@ def _measure_envelope(files, digests, result, device_uuid, marks):
                 'artifact_sha256':digests, 'worker_step':'measure', 'exit_code':result['exit_code'],
                 'stdout':result['stdout'], 'stderr':stderr, 'worker_cpu_seconds':result['worker_cpu_seconds'],
                 'wall_seconds':result['wall_seconds'], 'device_uuid':device_uuid, 'marks':marks}
+    # The sandbox's CPU-time limits as launched ([soft, hard], _cpu_limits) and its memory-pressure
+    # evidence; a fake or older sandboxed result without them leaves them out.
+    for key in ('cpu_limits', 'memory_pressure'):
+        if result.get(key):
+            envelope[key] = result[key]
     signal = crash_signal(result['exit_code'])
     if last is not None:
         envelope['phase'] = ' '.join(part for part in last if part)
@@ -542,6 +730,9 @@ class _PreparedMeasure:
         self.stdout, self.stderr = b'', b''
         self.result = None  # set when the launcher exited before go
         self.closed = False
+        self.cpu_limits = None  # the sandbox's [soft, hard] CPU-time limits (_cpu_limits)
+        # The host's memory counters while the sandbox works: launch to ready, go to exit.
+        self.window = _MemoryWindow()
 
     def reap(self):
         """Kill the launcher if it runs, wait for it and reap the namespace init."""
@@ -567,6 +758,18 @@ class _PreparedMeasure:
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         return {'user':round(after.ru_utime-self.cpu_before.ru_utime, 3),
                 'system':round(after.ru_stime-self.cpu_before.ru_stime, 3)}
+
+    def pressure(self):
+        """The sandbox's memory-pressure evidence (_MemoryWindow.evidence), once it is reaped."""
+        import resource
+        self.window.stop()
+        return self.window.evidence(_faults(self.cpu_before, resource.getrusage(resource.RUSAGE_CHILDREN)))
+
+    def outcome(self, exit_code, stdout, stderr, wall):
+        """The measure's result (as _sandboxed returns it), once the sandbox is reaped."""
+        return {'exit_code':exit_code, 'stdout':stdout, 'stderr':stderr, 'worker_cpu_seconds':self.cpu(),
+                'wall_seconds':round(wall, 3), 'trusted_paths':self.trusted_paths,
+                'memory_pressure':self.pressure(), 'cpu_limits':self.cpu_limits}
 
     def close(self):
         import shutil
@@ -617,8 +820,10 @@ def prepare_measure(files, entry, manifest):
             files, ('/opt/trusted/' + LAUNCHER, entry, str(GO_TIMEOUT), *oracle), gpu=True,
             large_compile=large_compile, artifacts=artifacts, wall=seconds,
             **_raised_cpu(manifest, seconds))
+        prepared.cpu_limits = list(_cpu_limits(large_compile, wall=seconds, **_raised_cpu(manifest, seconds)))
         prepared.cpu_before = resource.getrusage(resource.RUSAGE_CHILDREN)
         prepared.tree = _ReapedSandboxTree().__enter__()
+        prepared.window.start()
         launched = _time.monotonic()
         prepared.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.PIPE)
@@ -627,6 +832,7 @@ def prepare_measure(files, entry, manifest):
         prepared.wall = _time.monotonic() - launched
         if line is not None and line.startswith(b'ready '):
             import json
+            prepared.window.stop()  # the lease wait until go is not the sandbox's
             prepared.launcher = json.loads(line[len(b'ready '):])
         elif line is not None:
             raise RuntimeError('Unexpected measure launcher output: ' + _text(line)[:200])
@@ -640,16 +846,16 @@ def prepare_measure(files, entry, manifest):
                     # client reads it (kcoral_evaluator.judge_timed_out), not an outage.
                     prepared.reap()
                     raise subprocess.TimeoutExpired(
-                        _timeout_summary(_phases(_text(prepared.stderr))[1], prepared.cpu()), ready_seconds) from None
+                        _timeout_summary(_phases(_text(prepared.stderr))[1], prepared.cpu(), prepared.pressure()),
+                        ready_seconds) from None
                 raise RuntimeError(f'The measure launcher was not ready within {ready_seconds} s: '
                                    + _text(prepared.stderr)[-2000:]) from None
             # It exited before ready: that exit is the measure's result, as in a single run.
             out, err = prepared.proc.communicate()
             prepared.wall = _time.monotonic() - launched
             prepared.reap()
-            prepared.result = {'exit_code':prepared.proc.returncode, 'stdout':_text(prepared.stdout + out),
-                               'stderr':_text(prepared.stderr + err), 'worker_cpu_seconds':prepared.cpu(),
-                               'wall_seconds':round(prepared.wall, 3), 'trusted_paths':prepared.trusted_paths}
+            prepared.result = prepared.outcome(prepared.proc.returncode, _text(prepared.stdout + out),
+                                               _text(prepared.stderr + err), prepared.wall)
             prepared.close()
         prepared.marks.update(module=LOADED, prepare=[started, _time.monotonic()], measure_seconds=seconds)
         if prepared.result is None:
@@ -683,6 +889,7 @@ def measure_prepared(prepared):
                         'launcher_stdout':_text(prepared.stdout + out)[-2000:],
                         'launcher_stderr':_text(prepared.stderr + err)[-2000:]}
         elif prepared.result is None:
+            prepared.window.start()
             go = _time.monotonic()
             try:
                 out, err = prepared.proc.communicate(b'go\n', timeout=prepared.seconds)
@@ -693,14 +900,12 @@ def measure_prepared(prepared):
                 # kcoral reports only this exception's text: name where the measure was and the
                 # sandbox's CPU split, so a hang in the candidate's code and a slow host differ.
                 raise subprocess.TimeoutExpired(
-                    _timeout_summary(_phases(_text(prepared.stderr + err))[1], prepared.cpu()),
+                    _timeout_summary(_phases(_text(prepared.stderr + err))[1], prepared.cpu(), prepared.pressure()),
                     prepared.seconds) from None
             ended = _time.monotonic()
             prepared.reap()
-            prepared.result = {'exit_code':prepared.proc.returncode, 'stdout':_text(prepared.stdout + out),
-                               'stderr':_text(prepared.stderr + err), 'worker_cpu_seconds':prepared.cpu(),
-                               'wall_seconds':round(prepared.wall + ended - go, 3),
-                               'trusted_paths':prepared.trusted_paths}
+            prepared.result = prepared.outcome(prepared.proc.returncode, _text(prepared.stdout + out),
+                                               _text(prepared.stderr + err), prepared.wall + ended - go)
             prepared.marks['go'] = go
     finally:
         prepared.close()

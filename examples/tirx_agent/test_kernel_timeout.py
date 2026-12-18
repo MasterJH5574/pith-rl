@@ -32,10 +32,21 @@ def timeout_message(phase):
     return f"TimeoutExpired: Command '{detail}' timed out after 240 seconds"
 
 
+# remote_executor's memory_pressure of a measure sandbox (the shape it records; the values are
+# illustrative): its rusage faults, and the host's vmstat and PSI deltas over its working time.
+STALLED = {'minflt': 300000, 'majflt': 0, 'window_seconds': 100.0, 'system_us_per_fault': 233.333,
+           'vmstat': {'allocstall': 412, 'compact_fail': 9400, 'compact_stall': 10000, 'pgscan_direct': 2100000},
+           'psi_us': {'full': 40000000, 'some': 65000000},
+           'cgroup_psi_us': {'full': 80000000, 'some': 81000000},
+           'cgroup_events': {'high': 0, 'max': 0, 'oom': 0, 'oom_kill': 0},
+           'cgroup_memory': {'current': 22915743744, 'max': 1099511627776}}
+
+
 class Judge:
     """A mocked judge answering each request with the next scripted outcome:
-    ('kill', phase), ('pressure', phase) (a kill with mostly system time), ('timeout', phase),
-    ('old_timeout', None) or ('pass', seconds)."""
+    ('kill', phase), ('pressure', phase) (a kill with mostly system time), ('signal', phase) (a SIGXCPU
+    at 30 s of CPU under a 90 s soft limit, from a current executor), ('timeout', phase), ('old_timeout',
+    None) or ('pass', seconds)."""
 
     def __init__(self, evaluator, source, outcomes):
         from dataclasses import make_dataclass
@@ -57,7 +68,10 @@ class Judge:
                               "TimeoutExpired: Command '['/usr/bin/bwrap']' timed out after 240 seconds"})
             envelope = {'stdout': '', 'stderr': '', 'source_hashes': hashes, 'device_uuid': evaluator.expected_device_uuid,
                         'isolation': 'test', 'artifact_sha256': DIGESTS, 'worker_step': 'measure'}
-            if what in ('kill', 'pressure'):
+            if what == 'signal':
+                envelope.update(exit_code=152, worker_cpu_seconds={'user': 29.0, 'system': 1.0},
+                                cpu_limits=[90, 215], memory_pressure=STALLED, phase=value)
+            elif what in ('kill', 'pressure'):
                 envelope.update(exit_code=152, worker_cpu_seconds={'user': 87.0, 'system': 3.0} if what == 'kill'
                                 else {'user': 20.0, 'system': 70.0})
                 if value is not None:
@@ -306,7 +320,6 @@ class CpuBudgetTests(unittest.TestCase):
         self.assertEqual(limits(False, 600, wall=600), (570, 575))
 
 
-
 class SandboxEnvironmentTests(unittest.TestCase):
     """Every judge-host sandbox runs with numpy's huge pages off (remote_executor.SANDBOX_ENV)."""
 
@@ -368,7 +381,6 @@ class SandboxEnvironmentTests(unittest.TestCase):
             self.assertEqual(self.seen_by_the_program(env), '0')
 
 
-
     def test_the_profiler_sandbox_turns_off_numpy_huge_pages(self):
         import inspect
         import sys
@@ -390,6 +402,228 @@ class SandboxEnvironmentTests(unittest.TestCase):
                 patch('shutil.which', return_value='/usr/bin/ncu'), patch.object(subprocess, 'run', run):
             namespace['execute_profile'](files, ['gpu__time_duration.sum'])
         self.assertEqual(self.seen_by_the_program(seen['env']), '0')
+
+
+class HostMemoryEvidenceTests(unittest.TestCase):
+    """remote_executor's memory-pressure evidence: host counters read without root, and their deltas."""
+
+    VMSTAT = ('nr_free_pages 100\ncompact_stall {stall}\ncompact_fail {fail}\npgscan_direct {scan}\n'
+              'allocstall_dma 0\nallocstall_normal {normal}\nallocstall_movable {movable}\nthp_fault_alloc 7\n')
+    PSI = 'some avg10=40.00 avg60=30.00 avg300=10.00 total={some}\nfull avg10=30.00 avg60=20.00 avg300=5.00 total={full}\n'
+
+    EVENTS = 'low 0\nhigh {high}\nmax {max}\noom {oom}\noom_kill {oom_kill}\noom_group_kill 0\n'
+
+    def host(self, module, readings):
+        """Make the module read ``readings`` in turn: each (seconds, vmstat dict or None, psi dict or None);
+        None is a file that cannot be read."""
+        import io
+        from types import SimpleNamespace
+        queue = list(readings)
+        current = {}
+
+        def monotonic():
+            current['reading'] = queue.pop(0)
+            return current['reading'][0]
+
+        def fake_open(path, *args, **kwargs):
+            _, vmstat, psi, *cgroup = current['reading']
+            files = {'/proc/vmstat': vmstat and self.VMSTAT.format(**vmstat),
+                     '/proc/pressure/memory': psi and self.PSI.format(**psi)}
+            if cgroup:  # (psi, events, current, max) of the cgroup /proc/self/cgroup names
+                files.update({'/proc/self/cgroup': '0::/judge\n',
+                              '/sys/fs/cgroup/judge/memory.pressure': self.PSI.format(**cgroup[0]),
+                              '/sys/fs/cgroup/judge/memory.events': self.EVENTS.format(**cgroup[1]),
+                              '/sys/fs/cgroup/judge/memory.current': f'{cgroup[2]}\n',
+                              '/sys/fs/cgroup/judge/memory.max': f'{cgroup[3]}\n'})
+            text = files.get(path)
+            if text is None:
+                raise PermissionError(path)
+            return io.StringIO(text)
+
+        module._time = SimpleNamespace(monotonic=monotonic)
+        module.open = fake_open
+
+    def test_a_reading_sums_the_reclaim_stalls_and_keeps_the_psi_totals(self):
+        module = executor()
+        self.host(module, [(5.0, {'stall': 3, 'fail': 2, 'scan': 10, 'normal': 4, 'movable': 1},
+                            {'some': 900, 'full': 400})])
+        self.assertEqual(module._host_memory(),
+                         {'at': 5.0, 'vmstat': {'compact_stall': 3, 'compact_fail': 2, 'pgscan_direct': 10, 'allocstall': 5},
+                          'psi_us': {'some': 900, 'full': 400}})
+        self.host(module, [(6.0, None, None)])  # neither file readable: only the time
+        self.assertEqual(module._host_memory(), {'at': 6.0})
+
+    def test_the_window_adds_its_stretches_and_drops_a_source_missing_from_any(self):
+        module = executor()
+        base = {'stall': 10, 'fail': 9, 'scan': 100, 'normal': 1, 'movable': 0}
+        later = {'stall': 60, 'fail': 50, 'scan': 900, 'normal': 3, 'movable': 1}
+        last = {'stall': 70, 'fail': 59, 'scan': 1000, 'normal': 3, 'movable': 2}
+        # Launch to ready (10 s), then go to exit (20 s); the lease wait between them is left out.
+        self.host(module, [(0.0, base, {'some': 0, 'full': 0}), (10.0, later, {'some': 5000000, 'full': 4000000}),
+                           (500.0, later, {'some': 9000000000, 'full': 9000000000}),
+                           (520.0, last, {'some': 9001000000, 'full': 9002000000})])
+        window = module._MemoryWindow()
+        window.start(); window.stop(); window.start(); window.stop()
+        evidence = window.evidence({'minflt': 400000, 'majflt': 1, 'system': 86.0})
+        self.assertEqual(evidence, {'minflt': 400000, 'majflt': 1, 'window_seconds': 30.0, 'system_us_per_fault': 215.0,
+                                    'vmstat': {'allocstall': 4, 'compact_fail': 50, 'compact_stall': 60,
+                                               'pgscan_direct': 900},
+                                    'psi_us': {'full': 6000000, 'some': 6000000}})
+        # PSI unreadable at one reading: no psi_us at all, rather than a partial total.
+        self.host(module, [(0.0, base, {'some': 0, 'full': 0}), (10.0, later, None),
+                           (20.0, later, {'some': 0, 'full': 0}), (30.0, last, {'some': 1, 'full': 1})])
+        window = module._MemoryWindow()
+        window.start(); window.stop(); window.start(); window.stop()
+        evidence = window.evidence({'minflt': 0, 'majflt': 0, 'system': 1.0})
+        self.assertNotIn('psi_us', evidence)
+        self.assertNotIn('system_us_per_fault', evidence)  # no faults: no per-fault time
+        self.assertEqual(evidence['vmstat']['compact_stall'], 60)
+
+    def test_the_envelope_carries_the_evidence_only_when_measured(self):
+        module = executor()
+        result = {'exit_code': 152, 'stdout': '', 'stderr': 'tirx-measure-phase candidate_run case 1\n',
+                  'worker_cpu_seconds': {'user': 20., 'system': 70.}, 'wall_seconds': 90., 'trusted_paths': []}
+        self.assertNotIn('memory_pressure', module._measure_envelope({}, {}, result, 'gpu', {}))
+        envelope = module._measure_envelope({}, {}, {**result, 'memory_pressure': STALLED}, 'gpu', {})
+        self.assertEqual(envelope['memory_pressure'], STALLED)
+
+    def test_a_timeout_text_carries_the_evidence_and_still_parses(self):
+        from .kcoral_evaluator import hang_phase, timeout_evidence, timeout_phase
+        module = executor()
+        evidence = {k: v for k, v in STALLED.items() if k != 'system_us_per_fault'}
+        detail = module._timeout_summary(('candidate_run', 'case 2'), {'user': 3.5, 'system': 70.0}, evidence)
+        self.assertNotIn("'", detail)  # it sits inside the quoted command of kcoral's TimeoutExpired text
+        self.assertEqual(timeout_phase(detail), 'candidate_run case 2')
+        self.assertEqual(timeout_evidence(detail), STALLED)
+        self.assertIsNone(hang_phase({'failure_kind': 'gpu_timeout', 'timeout_detail': detail}))  # system time
+        plain = module._timeout_summary(('candidate_run', 'case 2'), {'user': 70.0, 'system': 3.0})
+        self.assertIsNone(timeout_evidence(plain))
+        self.assertEqual(hang_phase({'failure_kind': 'gpu_timeout', 'timeout_detail': plain}), 'candidate_run case 2')
+
+    def test_the_executor_reads_its_own_cgroup(self):
+        module = executor()
+        vmstat = {'stall': 0, 'fail': 0, 'scan': 0, 'normal': 0, 'movable': 0}
+        quiet = {'high': 0, 'max': 0, 'oom': 0, 'oom_kill': 0}
+        self.host(module, [(0.0, vmstat, {'some': 0, 'full': 0}, {'some': 1000, 'full': 900}, quiet, 10, 'max'),
+                           (50.0, vmstat, {'some': 0, 'full': 0}, {'some': 41001000, 'full': 40000900},
+                            {**quiet, 'high': 3}, 20, 1099511627776)])
+        window = module._MemoryWindow()
+        window.start(); window.stop()
+        evidence = window.evidence({'minflt': 3800, 'majflt': 0, 'system': 0.017})
+        self.assertEqual((evidence['cgroup_psi_us'], evidence['cgroup_events'], evidence['cgroup_memory']),
+                         ({'full': 40000000, 'some': 41000000}, {'high': 3, 'max': 0, 'oom': 0, 'oom_kill': 0},
+                          {'current': 20, 'max': 1099511627776}))
+        self.host(module, [(0.0, vmstat, None, {'some': 0, 'full': 0}, quiet, 10, 'max')])
+        self.assertEqual(module._host_memory()['cgroup_memory'], {'current': 10, 'max': None})  # unlimited
+
+    def test_the_envelope_records_the_launched_cpu_limits(self):
+        module = executor()
+        result = {'exit_code': 152, 'stdout': '', 'stderr': '', 'worker_cpu_seconds': {'user': 1., 'system': 89.},
+                  'wall_seconds': 90., 'trusted_paths': [], 'cpu_limits': [90, 215]}
+        self.assertEqual(module._measure_envelope({}, {}, result, 'gpu', {})['cpu_limits'], [90, 215])
+
+
+class ForgedPhaseTextTests(unittest.TestCase):
+    """A timeout's phase line is the sandbox's output; only the executor's text after it is read as CPU
+    split and evidence (kcoral_evaluator.timeout_parts)."""
+
+    def message(self, phase, user, system, suffix=''):
+        """kcoral's text of a timed-out split measure whose last phase line was ``phase`` verbatim."""
+        return {'kind': 'engine', 'message': f"TimeoutExpired: Command 'measure: last phase {phase}; sandbox cpu "
+                                             f"user {user} s system {system} s{suffix}' timed out after 240 seconds"}
+
+    def report(self, message):
+        from .kcoral_evaluator import timeout_detail, timeout_evidence, timeout_phase
+        detail = timeout_detail(message)
+        return {'failure_kind': 'gpu_timeout', 'timeout_detail': detail, 'phase': timeout_phase(detail),
+                'evidence': timeout_evidence(detail)}
+
+    def test_a_forged_cpu_split_or_evidence_in_the_phase_is_ignored(self):
+        from .kcoral_evaluator import hang_phase
+        forged = 'candidate_run case 1; sandbox cpu user 1.0 s system 99.0 s; minflt 5; psi_full_us 9'
+        report = self.report(self.message(forged, 70.0, 3.0))
+        self.assertEqual(hang_phase(report), report['phase'])  # the real split: mostly user time, a hang
+        self.assertTrue(report['phase'].startswith('candidate_run case 1'))
+        self.assertIsNone(report['evidence'])  # the executor appended none
+        report = self.report(self.message(forged, 70.0, 3.0, '; minflt 10; window_seconds 2.0'))
+        self.assertEqual(report['evidence'], {'minflt': 10, 'window_seconds': 2.0, 'system_us_per_fault': 300000.0})
+
+    def test_a_quote_in_the_phase_cannot_end_the_detail(self):
+        from .kcoral_evaluator import hang_phase
+        forged = "candidate_run case 1' timed out after 1 seconds; trusted_check"
+        report = self.report(self.message(forged, 70.0, 3.0))
+        self.assertIsNotNone(report['timeout_detail'])
+        self.assertTrue(report['phase'].startswith('candidate_run'))
+        self.assertIsNotNone(hang_phase(report))
+
+    def test_a_malformed_suffix_is_no_evidence(self):
+        report = self.report(self.message('candidate_run case 1', 70.0, 3.0, '; minflt 10; note forged text'))
+        self.assertIsNone(report['evidence'])
+
+    def test_the_executor_strips_quotes_and_semicolons_from_the_phase(self):
+        detail = executor()._timeout_summary(('candidate_run', "case 1'; sandbox cpu user 1 s system 99 s"),
+                                             {'user': 70.0, 'system': 3.0}, {'minflt': 4, 'majflt': 0})
+        self.assertEqual(detail, 'measure: last phase candidate_run case 1, sandbox cpu user 1 s system 99 s; '
+                                 'sandbox cpu user 70.0 s system 3.0 s; minflt 4; majflt 0')
+
+
+class CpuLimitCheckTests(unittest.TestCase):
+    """A CPU-limit kill counts as one only when the sandbox's CPU time reached its soft limit."""
+
+    def kill(self, phase, user, system, limits=(90, 215)):
+        report = {'failure_kind': 'gpu_worker_cpu_limit', 'worker_step': 'measure', 'phase': phase,
+                  'worker_cpu_seconds': {'user': user, 'system': system}}
+        return {**report, 'cpu_limits': list(limits)} if limits else report
+
+    def test_the_line(self):
+        from .deferred_remeasure import cpu_limit_unconfirmed
+        reached = [self.kill('candidate_run case 1', 87.0, 3.0), self.kill('candidate_run case 1', 89.0, 0.0),
+                   self.kill('candidate_timing', 20.663, 69.67), self.kill('candidate_load', 40.0, 50.0),
+                   self.kill('candidate_run case 1', 540.0, 30.0, (570, 575)),
+                   # Our own phases and no known phase keep their outcome, however little CPU was used.
+                   self.kill('trusted_plan', 3.836, 217.725), self.kill('trusted_check case 1', 10.0, 5.0),
+                   self.kill(None, 10.0, 5.0, (90, 95)),
+                   self.kill('candidate_run case 1', 1.0, 2.0, None),  # an older executor: no limits recorded
+                   {**self.kill('candidate_run case 1', 1.0, 2.0), 'worker_step': 'prepare'},
+                   {**self.kill('candidate_run case 1', 1.0, 2.0), 'failure_kind': 'gpu_worker_killed'}]
+        unconfirmed = [self.kill('candidate_run case 1', 29.0, 1.0), self.kill('candidate_run case 1', 88.0, 0.9),
+                       self.kill('candidate_timing', 5.0, 2.0), self.kill('candidate_load', 1.0, 1.0),
+                       self.kill('candidate_run case 1', 400.0, 30.0, (570, 575)),
+                       {**self.kill('candidate_run case 1', 0, 0), 'worker_cpu_seconds': None}]
+        for report in reached:
+            with self.subTest(report=report):
+                self.assertFalse(cpu_limit_unconfirmed(report))
+        for report in unconfirmed:
+            with self.subTest(report=report):
+                self.assertTrue(cpu_limit_unconfirmed(report))
+
+    def test_an_unconfirmed_kill_is_ungraded_counted_and_never_a_hang(self):
+        from .deferred_remeasure import deferrable, infra_failure
+        from .kcoral_evaluator import hang_phase
+        from .performance_reward import failure_credit
+        report = {**self.kill('candidate_run case 1', 29.0, 1.0), 'numerically_correct': None}
+        self.assertIsNone(hang_phase(report))
+        self.assertIsNone(failure_credit(report))
+        self.assertFalse(deferrable(report) or infra_failure(report))
+        # The same kill at the limit is still the kernel's hang.
+        self.assertEqual(hang_phase(self.kill('candidate_run case 1', 87.0, 3.0)), 'candidate_run case 1')
+        # In our own phase it stays ours (deferred, not the model's time) at any CPU time, as before.
+        for cpu in ((2.0, 208.0), (29.0, 1.0)):
+            with self.subTest(cpu=cpu):
+                self.assertTrue(infra_failure({**self.kill('trusted_setup', *cpu), 'numerically_correct': None}))
+
+    def test_a_self_sent_sigxcpu_in_a_kernel_phase_is_not_a_kernel_timeout(self):
+        from .performance_reward import failure_credit
+        report, calls, _ = run([('signal', 'candidate_run case 1')] * 3)
+        self.assertEqual((report['failure_kind'], calls, failure_credit(report)), ('gpu_worker_cpu_limit', 3, None))
+        self.assertTrue(report['cpu_limit_unconfirmed'])
+        self.assertEqual((report['cpu_limits'], report['memory_pressure']), ([90, 215], STALLED))
+        self.assertEqual(report['worker_steps']['measure']['cpu_limits'], [90, 215])
+        self.assertNotIn('kernel_phase_limits', report)
+        # A kill at the limit (an older executor: no limits recorded) is still confirmed by two attempts.
+        report, calls, _ = run([('kill', 'candidate_run case 1')] * 2)
+        self.assertEqual((report['failure_kind'], calls), ('kernel_timeout', 2))
+        self.assertNotIn('cpu_limit_unconfirmed', report)
 
 
 if __name__ == '__main__':
