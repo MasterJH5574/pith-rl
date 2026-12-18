@@ -111,10 +111,12 @@ separately. Submit ends the episode; it does not evaluate.
 BOUNDARY = '''The authoring boundary accepts the imports `from tvm_tirx.script import tirx as T`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`,
 `from tvm_tirx.backend.cuda.lang import SMEMPool`, or
-`import tirx_kernels.tirx_lite as txl`; one decorated <ENTRY>; literal constants;
+`import tirx_kernels.tirx_lite as txl`; one decorated <ENTRY>; module-level constants;
 declarative DSL calls, local buffer operations and undecorated DSL helpers.
-Module-level assignments must be literal constants (numbers, strings, or tuples
-and lists of literals). Kernel source may not use `while` statements, `lambda`,
+Module-level assignments must bind names, not tuples (`M, N = 1, 2` is refused),
+to constants: literals, tuples, lists, sets and dicts of constants, arithmetic
+and bitwise operators on constants, earlier module-level constants and
+`txl.SwizzleMode` members. Kernel source may not use `while` statements, `lambda`,
 `class`, `try`/`raise`, `del`, `global`/`nonlocal`, set or dict comprehensions,
 generator expressions, names starting with `__` or attributes starting with `_`.
 Calls are limited to `T.*` and `txl.*` (including `txl.ptx[...]`), helpers
@@ -186,7 +188,9 @@ FORMS = '''## Submission ABI
 Export `<ENTRY>` from `/workspace/kernel.py` in one of two forms. Its kernel takes `<PARAMETERS>`
 in this order and writes only `<OUTPUT>`.
 - Inline form: a module-level `def <SIGNATURE>` decorated with `@txl.kernel()` or `@T.function`.
-  Other functions are undecorated helpers that run while it is traced.
+  Other functions are undecorated helpers that run while it is traced. Module-level assignments
+  bind names, not tuples, to literals, earlier constants, `txl.SwizzleMode` members, and containers
+  or arithmetic and bitwise operations of them.
 - Factory form: no module-level `def <ENTRY>`, but one module-level assignment `<ENTRY> = make(...)`,
   where `make` is any function defined in the file (written `native_factory(...)` elsewhere; it is
   not a library function). It runs on import, traces a nested `@txl.kernel()` or `@T.function`
@@ -209,9 +213,8 @@ first argument (a tensor-map encode). Refused: other methods (`.append`, ...), `
 `global`/`nonlocal`, `async`, set or dict comprehensions, generator expressions, names starting with
 `__`, attributes starting with `_`, other attribute assignments, rebinding an import, and the
 attributes `evaluate`, `macro`, `compile`, `jit`, `extern`, `call_extern`, `call_intrin`,
-`llvm_intrin`, `call_cpacked` and `call_packed` otherwise. In the inline form, module-level
-assignments are constant expressions without calls (`txl.SwizzleMode` members too), other assignments target new
-local names, tuples of them, or
+`llvm_intrin`, `call_cpacked` and `call_packed` otherwise. In the inline form, other assignments
+target new local names, tuples of them, or
 subscripts of `<OUTPUT>` or of local buffers; parameters,
 imports, the entry and helpers cannot be rebound, and helper names are distinct from each other and
 from those names. The source is at most 100 KB; a literal `__all__` is accepted.

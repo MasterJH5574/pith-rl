@@ -95,6 +95,10 @@ class TaskGuideTests(unittest.TestCase):
                 self.assertIn(f'`{spec.entry} = make(...)`', text)
                 self.assertIn('`native_factory(...)` elsewhere; it is not a library function', text)
                 self.assertIn('Each command starts with an empty `/tmp`; only `/workspace` persists.', text)
+                self.assertIn('Module-level assignments bind names, not tuples, to literals, earlier constants, '
+                              '`txl.SwizzleMode` members, and containers or arithmetic and bitwise operations of '
+                              'them.', text)
+                self.assertNotIn('constant expressions without calls', text)
                 abi = text.split('## Submission ABI', 1)[1].split('## ', 1)[0]
                 for name in imports:
                     self.assertIn(f'`{name}`', abi)
@@ -120,6 +124,30 @@ class TaskGuideTests(unittest.TestCase):
             self.assertIn("other methods, such as a list's `.append`, are refused.", text, key)
             self.assertIn('The source is at most 100 KB.', text, key)
             self.assertIn('Each command starts with an empty `/tmp`; only `/workspace` persists.', text, key)
+            self.assertIn('Module-level assignments must bind names, not tuples (`M, N = 1, 2` is refused), to '
+                          'constants: literals, tuples, lists, sets and dicts of constants, arithmetic and bitwise '
+                          'operators on constants, earlier module-level constants and `txl.SwizzleMode` members.',
+                          text, key)
+            self.assertNotIn('must be literal constants', text, key)
+
+    def test_module_level_constants_are_as_documented(self):
+        """The forms the guides name: accepted values, and a tuple target refused (inline form)."""
+        import sys
+        sys.path.insert(0, str(BASE))
+        import exploration_contract
+        kernel = '@txl.kernel()\ndef gemm(A, B, C):\n    pass\n'
+
+        def accepted(line):
+            try:
+                exploration_contract.validate('import tirx_kernels.tirx_lite as txl\nM = 1\n' + line + '\n' + kernel)
+            except ValueError:
+                return False
+            return True
+        for line in ('X = 64 * 2048', 'X = M << 2 | 1', 'X = -M', 'X = (1, [M, 2], {3}, {4: 5})',
+                     'X = txl.SwizzleMode.SWIZZLE_128B_ATOM', "X = 'a'"):
+            self.assertTrue(accepted(line), line)
+        for line in ('M, N = 1, 2', 'X = float(2)', 'X = 1 if M else 2', 'X = M < 2', 'X = undefined + 1'):
+            self.assertFalse(accepted(line), line)
 
     def test_options_mount_their_guide_variant(self):
         for task in REGISTRY_TASKS:

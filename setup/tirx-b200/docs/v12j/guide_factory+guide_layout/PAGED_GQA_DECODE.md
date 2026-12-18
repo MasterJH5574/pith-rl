@@ -16,7 +16,8 @@ Export `paged_gqa_decode` from `/workspace/kernel.py` in one of two forms. Its k
 `(Q, K_CACHE, V_CACHE, PAGE_TABLE, KV_LEN, O)` in this order and writes only `O`.
 - Inline form: a module-level `def paged_gqa_decode(Q, K_CACHE, V_CACHE, PAGE_TABLE, KV_LEN, O)`
   decorated with `@txl.kernel()` or `@T.function`. Other functions are undecorated helpers that run
-  while it is traced.
+  while it is traced. Module-level assignments bind names, not tuples, to literals, earlier constants,
+  `txl.SwizzleMode` members, and containers or arithmetic and bitwise operations of them.
 - Factory form: no module-level `def paged_gqa_decode`, but one module-level assignment
   `paged_gqa_decode = make(...)`, where `make` is any function defined in the file (written
   `native_factory(...)` elsewhere; it is not a library function). It runs on import, traces a nested
@@ -38,8 +39,7 @@ first argument (a tensor-map encode). Refused: other methods (`.append`, ...), `
 `class`, `try`/`raise`, `del`, `global`/`nonlocal`, `async`, set or dict comprehensions, generator
 expressions, names starting with `__`, attributes starting with `_`, other attribute assignments,
 rebinding an import, and the attributes `evaluate`, `macro`, `compile`, `jit`, `extern`, `call_extern`,
-`call_intrin`, `llvm_intrin`, `call_cpacked` and `call_packed` otherwise. In the inline form,
-module-level assignments are constant expressions without calls (`txl.SwizzleMode` members too), other
+`call_intrin`, `llvm_intrin`, `call_cpacked` and `call_packed` otherwise. In the inline form, other
 assignments target new local names, tuples of them, or subscripts of `O` or of local buffers;
 parameters, imports, the entry and helpers cannot be rebound, and helper names are distinct from each
 other and from those names. The source is at most 100 KB; a literal `__all__` is accepted.

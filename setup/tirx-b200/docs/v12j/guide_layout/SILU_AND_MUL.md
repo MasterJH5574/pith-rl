@@ -12,22 +12,23 @@ instruction family or originality is required. There is no starter or designated
 The authoring boundary accepts the imports `from tvm_tirx.script import tirx as T`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`,
 `from tvm_tirx.backend.cuda.lang import SMEMPool`, or `import tirx_kernels.tirx_lite as txl`; one
-decorated silu_and_mul; literal constants; declarative DSL calls, local buffer operations and
-undecorated DSL helpers. Module-level assignments must be literal constants (numbers, strings, or tuples
-and lists of literals). Kernel source may not use `while` statements, `lambda`, `class`, `try`/`raise`,
-`del`, `global`/`nonlocal`, set or dict comprehensions, generator expressions, names starting with `__`
-or attributes starting with `_`. Calls are limited to `T.*` and `txl.*` (including `txl.ptx[...]`),
-helpers defined in the file, `mma_shared_layout`, `SMEMPool`, `range`, `min`, `max`, `int`, `float`,
-`len`, the offset function returned by `.encode`, and the methods `.alloc`, `.arrive`, `.commit`,
-`.encode`, `.init`, `.mma_desc`, `.move_base_to`, `.offset_of`, `.permute`, `.ptr_to`, `.rearrange`,
-`.reinterpret`, `.reshape`, `.scope`, `.slice`, `.view`, `.wait`, `.role`, `.register_scope`, `.worker`,
-`.remote_view`, `.emit`, `.advance`, `.run_scheduler`, `.advance_coords`, `.consume`, `.consume_wg`,
-`.mark_done_if_drained`, `.valid` and `.reset`; other methods, such as a list's `.append`, are refused.
-Assignments may target new local names, tuples of them, and subscripts of the output or of local
-buffers: imports, parameters, the entry and helpers cannot be rebound, inputs cannot be written, and
-attributes cannot be assigned. The source is at most 100 KB. For custom inline kernels, host I/O,
-arbitrary imports and external/packed calls are unsupported. Native factory submissions use the separate
-ABI below.
+decorated silu_and_mul; module-level constants; declarative DSL calls, local buffer operations and
+undecorated DSL helpers. Module-level assignments must bind names, not tuples (`M, N = 1, 2` is
+refused), to constants: literals, tuples, lists, sets and dicts of constants, arithmetic and bitwise
+operators on constants, earlier module-level constants and `txl.SwizzleMode` members. Kernel source may
+not use `while` statements, `lambda`, `class`, `try`/`raise`, `del`, `global`/`nonlocal`, set or dict
+comprehensions, generator expressions, names starting with `__` or attributes starting with `_`. Calls
+are limited to `T.*` and `txl.*` (including `txl.ptx[...]`), helpers defined in the file,
+`mma_shared_layout`, `SMEMPool`, `range`, `min`, `max`, `int`, `float`, `len`, the offset function
+returned by `.encode`, and the methods `.alloc`, `.arrive`, `.commit`, `.encode`, `.init`, `.mma_desc`,
+`.move_base_to`, `.offset_of`, `.permute`, `.ptr_to`, `.rearrange`, `.reinterpret`, `.reshape`,
+`.scope`, `.slice`, `.view`, `.wait`, `.role`, `.register_scope`, `.worker`, `.remote_view`, `.emit`,
+`.advance`, `.run_scheduler`, `.advance_coords`, `.consume`, `.consume_wg`, `.mark_done_if_drained`,
+`.valid` and `.reset`; other methods, such as a list's `.append`, are refused. Assignments may target
+new local names, tuples of them, and subscripts of the output or of local buffers: imports, parameters,
+the entry and helpers cannot be rebound, inputs cannot be written, and attributes cannot be assigned.
+The source is at most 100 KB. For custom inline kernels, host I/O, arbitrary imports and external/packed
+calls are unsupported. Native factory submissions use the separate ABI below.
 
 Export a native `silu_and_mul(X,Y)` or `silu_and_mul = native_factory(...)`. Supported imports are
 `from tvm_tirx.script import tirx as T`, `import tirx_kernels.tirx_lite as txl`, and the documented

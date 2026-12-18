@@ -77,10 +77,12 @@ separately. Submit ends the episode; it does not evaluate.
 The authoring boundary accepts the imports `from tvm_tirx.script import tirx as T`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`,
 `from tvm_tirx.backend.cuda.lang import SMEMPool`, or
-`import tirx_kernels.tirx_lite as txl`; one decorated entry; literal constants;
+`import tirx_kernels.tirx_lite as txl`; one decorated entry; module-level constants;
 declarative DSL calls, local buffer operations and undecorated DSL helpers.
-Module-level assignments must be literal constants (numbers, strings, or tuples
-and lists of literals). Kernel source may not use `while` statements, `lambda`,
+Module-level assignments must bind names, not tuples (`M, N = 1, 2` is refused),
+to constants: literals, tuples, lists, sets and dicts of constants, arithmetic
+and bitwise operators on constants, earlier module-level constants and
+`txl.SwizzleMode` members. Kernel source may not use `while` statements, `lambda`,
 `class`, `try`/`raise`, `del`, `global`/`nonlocal`, set or dict comprehensions,
 generator expressions, names starting with `__` or attributes starting with `_`.
 Calls are limited to `T.*` and `txl.*` (including `txl.ptx[...]`), helpers
