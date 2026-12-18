@@ -363,7 +363,7 @@ def gemm(
             self.assertEqual(checked_loop_form(self.path, twice, f, entry='gemm', parameters=('A', 'B', 'C'))[1], 0)
 
     def test_status_distinguishes_missing_coverage(self):
-        for verdict, kind in (('incomplete','checker_unsupported'),('review','checker_findings'),('clean',None)):
+        for verdict, kind in (('incomplete','checker_unsupported'),('review',None),('clean',None)):
             self.assertEqual(diagnostic({'tool':'racecheck','report':{'verdict':verdict}})['failure_kind'], kind)
         self.assertEqual(diagnostic({'tool':'numsim','report':{'ok':False}})['failure_kind'], 'numerical_mismatch')
 

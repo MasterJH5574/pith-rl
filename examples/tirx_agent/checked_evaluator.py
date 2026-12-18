@@ -215,6 +215,15 @@ def retry_fits(first_seconds):
     return clock.seconds - clock.model_seconds() >= first_seconds
 
 
+def check_passed(item):
+    """Whether a CPU check of the gate passed: a clean verdict, or a review or error verdict whose findings
+    the gate found all unproven (harness_check.diagnostic: no failure_kind, status passed). Such a check
+    passes as a clean one does; its report keeps the checker's verdict and findings."""
+    verdict = (item.get('report') or {}).get('verdict')
+    return verdict == 'clean' or (verdict in ('review', 'error') and 'error' not in item
+                                  and item.get('failure_kind') is None and item.get('status') == 'passed')
+
+
 class CheckedEvaluator:
     """Recheck immutable bytes in a separate CPU sandbox before the GPU worker."""
     def __init__(self, directory, image, url, *, size=None, task='gemm', execution_runtime=None):
@@ -391,16 +400,14 @@ class CheckedEvaluator:
             for item in checks.values():
                 if 'report' in item:
                     item['report'] = {k: item['report'][k] for k in ('verdict', 'findings', 'findings_total', 'findings_truncated', 'bounded', 'summary', 'analysis_normalization') if k in item['report']}
-            clean = all(checks.get(name, {}).get('report', {}).get('verdict') == 'clean'
-                        for name in ('synccheck', 'racecheck'))
+            clean = all(check_passed(checks.get(name, {})) for name in ('synccheck', 'racecheck'))
             if clean:
                 self.cpu_cache[source_hash] = checks, stem.name
                 self.cpu_gate_times[source_hash] = self._gate_time(result)
                 report = await self._evaluate_clean(source, metadata, checks)
                 report['cpu_checks'] = checks
             else:
-                blocked = [item for item in checks.values()
-                           if item.get('report', {}).get('verdict') != 'clean']
+                blocked = [item for item in checks.values() if not check_passed(item)]
                 failed = next((item for item in blocked if item.get('failure_kind') in INVALID), blocked[0])
                 report = {'correct': False, 'eligible': False,
                           'numerically_correct': None,

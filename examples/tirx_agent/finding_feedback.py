@@ -52,7 +52,8 @@ def blocking_check(report, severity=False):
     is not clean and has the report's failure_kind. With severity, the one among those whose verdict
     is the most severe (error before review); ties keep the report's order."""
     blocked = [(tool, item) for tool, item in (report.get('cpu_checks') or {}).items()
-               if isinstance(item, dict) and (item.get('report') or {}).get('verdict') != 'clean']
+               if isinstance(item, dict) and (item.get('report') or {}).get('verdict') != 'clean'
+               and not (item.get('failure_kind') is None and item.get('status') == 'passed')]
     matching = [(tool, item) for tool, item in blocked if item.get('failure_kind') == report.get('failure_kind')]
     if severity and matching:
         return min(matching, key=lambda pair: _severity((pair[1].get('report') or {}).get('verdict')))
@@ -611,7 +612,8 @@ async def write_reports(environment, candidate, report):
         return {}
     written = {}
     for tool, check in (report.get('cpu_checks') or {}).items():
-        if not isinstance(check, dict) or (check.get('report') or {}).get('verdict') in (None, 'clean'):
+        if (not isinstance(check, dict) or (check.get('report') or {}).get('verdict') in (None, 'clean')
+                or check.get('failure_kind') is None):
             continue
         if not re.fullmatch(r'[a-z]+', str(tool)):
             continue

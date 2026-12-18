@@ -78,6 +78,55 @@ CHECKER_SIDE_KINDS = frozenset({
     'address_space_error'})
 
 
+# Finding kinds that never prove a defect, at any level: the checker's review-level reports (the kernel is
+# rejected only on proof). uninitialized_read flags a read of bytes nothing wrote, which correct kernels do
+# and discard (padding rows of an M=128 MMA fed 64 valid rows, tcgen05.ld .x64 over unwritten columns, a
+# vector over-read of padding); alias_stale_read flags a buffer read under a new name (a dtype .view());
+# tmem_lifetime_review asks for review of a TMEM lifetime. 2026-12-18 false-reject audit
+# (pith-rl/false-reject-audit).
+REVIEW_KINDS = frozenset({'uninitialized_read', 'alias_stale_read', 'tmem_lifetime_review'})
+# Umbrella kinds whose finding wraps another error as text, so the kind does not say which side it is on:
+# completion_source_* (a completion source's operation failed, or was not quiescent at exit) and
+# synchronization_collective_publication.
+UMBRELLA_KIND = re.compile(r'completion_source_\w*|synchronization_collective_publication')
+# oob findings from the engine's own bookkeeping rather than a hardware bound (tirx-harness 0f9c751, numsim
+# engine-rs/src/runtime/operand.rs): a raw shared address that no declared shared-memory view holds
+# (shared_address_cluster_offsets; older engines print it without the lane and the explanation), and an
+# access outside the extent of its tvm_access_ptr (PhysicalPtr::lane_byte_offset), which is not the
+# buffer's bound. Every other oob finding is a proven defect.
+BOOKKEEPING_OOB = (
+    r'raw shared address \d+(?: \(lane \d+\))? exceeds allocation or does not name a declared shared-memory '
+    r'view(?:[:;] [^\n]*)?',
+    r'pointer byte range \[-?\d+, -?\d+\) is outside tvm_access_ptr range \[-?\d+, -?\d+\) on lane \d+',
+)
+BOOKKEEPING_OOB_ERROR = re.compile(ENGINE_ERROR_PREFIX + r'out-of-bounds access: (?:buffer [^\s:]+: )?(?:'
+                                   + '|'.join(BOOKKEEPING_OOB) + ')')
+
+
+def misaligned_access(finding):
+    """An engine_error naming a misaligned access by its matching emitted PTX memory operation: the engine's
+    validate_physical_access names the operation ("load", "store", "vector store" for st.v2/v4) and the lane
+    whose physical address is not a multiple of the access width."""
+    op = finding.get('details', {}).get('operation', {}).get('source', {}).get('op_name', '')
+    m = re.fullmatch(r'warp \d+ failed: kernel:\d+/warp:\d+/seq:\d+/source:op:\d+/loops:\[[^\]]*\] kind:(load|store) active_mask:0x[0-9a-fA-F]+: (?:vector (?=store))?\1 requires [1-9]\d*-byte alignment on lane \d+', finding.get('message', ''))
+    return bool(finding.get('kind') == 'engine_error' and m and
+                op.startswith('tirx.ptx.' + ('ld' if m[1] == 'load' else 'st')))
+
+
+def proven_defect(finding):
+    """Whether a finding proves the kernel defective: error level, and neither a checker-side, review or
+    umbrella kind nor a bookkeeping oob; an engine_error only when it is a misaligned access or one of
+    KERNEL_ENGINE_ERRORS."""
+    kind = str(finding.get('kind') or '')
+    if finding.get('status') != 'error' or kind in REVIEW_KINDS or UMBRELLA_KIND.fullmatch(kind):
+        return False
+    if kind == 'engine_error':
+        return misaligned_access(finding) or kernel_engine_error(finding)
+    if kind == 'oob':
+        return not (isinstance(finding.get('message'), str) and BOOKKEEPING_OOB_ERROR.fullmatch(finding['message']))
+    return kind not in CHECKER_SIDE_KINDS
+
+
 def diagnostic(result):
     """Small, stable status ahead of full findings so truncation keeps the cause."""
     report = result.get('report', {})
@@ -87,26 +136,20 @@ def diagnostic(result):
     elif verdict == 'incomplete':
         kind = 'checker_unsupported'
     elif verdict in ('error', 'review'):
+        # A check fails the kernel only on a finding that proves a defect (proven_defect). Without one, a
+        # failure of the checker itself (an engine_error, an error-level CHECKER_SIDE_KINDS finding, or an
+        # error verdict with no finding) leaves it checker_execution (not graded). Otherwise its findings are
+        # unproven (review-level, umbrella or bookkeeping findings) and the check passes as a clean one does:
+        # the kernel goes on to the GPU tests. The report and its verdict are kept as the checker gave them.
         findings = report.get('findings', [])
-        def defect(f):
-            if f.get('kind') == 'data_race':
-                return True
-            # The native engine reports instruction-level faults under the
-            # same umbrella as infrastructure errors. Require both a specific
-            # execution witness and its matching emitted PTX memory operation.
-            # A misaligned address: the engine's validate_physical_access names the operation
-            # ("load", "store", "vector store" for st.v2/v4) and the lane whose physical address
-            # is not a multiple of the access width.
-            op = f.get('details', {}).get('operation', {}).get('source', {}).get('op_name', '')
-            m = re.fullmatch(r'warp \d+ failed: kernel:\d+/warp:\d+/seq:\d+/source:op:\d+/loops:\[[^\]]*\] kind:(load|store) active_mask:0x[0-9a-fA-F]+: (?:vector (?=store))?\1 requires [1-9]\d*-byte alignment on lane \d+', f.get('message', ''))
-            return bool(f.get('kind') == 'engine_error' and m and
-                        op.startswith('tirx.ptx.' + ('ld' if m[1] == 'load' else 'st'))) or kernel_engine_error(f)
-        # An engine_error at any level (as before), or an error-level finding of another checker-side
-        # kind: an incomplete-level analysis_incomplete beside a typed fault (oob) does not void it.
-        checker_side = lambda f: f.get('kind') == 'engine_error' or (  # noqa: E731
-            f.get('kind') in CHECKER_SIDE_KINDS and f.get('status') == 'error')
-        kind = ('checker_execution' if any(checker_side(f) for f in findings)
-                and not any(defect(f) for f in findings) else 'checker_findings')
+        if any(proven_defect(f) for f in findings):
+            kind = 'checker_findings'
+        elif (verdict == 'error' and not findings) or any(
+                f.get('kind') == 'engine_error' or (f.get('kind') in CHECKER_SIDE_KINDS and f.get('status') == 'error')
+                for f in findings):
+            kind = 'checker_execution'
+        else:
+            kind = None
     elif verdict not in (None, 'clean'):
         kind = 'checker_execution'
     elif report.get('ok') is False:
@@ -1261,7 +1304,8 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     options = parser.parse_args(argv)
     result = check(options.path, options.mode)
     report = result.get('report', {})
-    failed = 'error' in result or (report.get('verdict', 'clean') != 'clean') or report.get('ok') is False
+    # A check fails on its failure_kind (diagnostic): a check whose findings are all unproven passes.
+    failed = 'error' in result or result.get('failure_kind') is not None or report.get('ok') is False
     result = with_next_steps(with_facts(result))
     # Saved reports keep up to 50 findings and bounded strings; the printed result fits the tool output.
     result = bound_result(result, SAVED_BUDGET)

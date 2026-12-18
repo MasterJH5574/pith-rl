@@ -457,6 +457,114 @@ class EvaluatorKeepsFindingCountTests(unittest.IsolatedAsyncioTestCase):
         evaluator.gpu.assert_not_called()
 
 
+UNINIT = {'status': 'review', 'kind': 'uninitialized_read',
+          'message': 'shared memory read [0, 0+4) from allocation#3 includes uninitialized byte 0 was materialized with zero'}
+SHARED_MISS = {'status': 'error', 'kind': 'oob', 'message': 'warp 10 failed: out-of-bounds access: raw shared address '
+               '18720 exceeds allocation or does not name a declared shared-memory view'}
+RACE = {'status': 'error', 'kind': 'data_race', 'message': 'unordered write/read on allocation#0:[0, 4)'}
+PANIC = {'status': 'error', 'kind': 'warp_panicked', 'message': 'warp 3 panicked while being polled: overflow'}
+
+
+class UnprovenFindingsTests(unittest.IsolatedAsyncioTestCase):
+    """A check whose findings are all unproven passes as a clean one does; a checker failure beside them
+    leaves the kernel ungraded, and a proven defect beside them fails it."""
+
+    async def evaluate(self, race_findings, sync_findings=(), race_verdict='error', sync_verdict='clean'):
+        from .checked_evaluator import CheckedEvaluator
+        from .core import tool_result
+        from .performance_reward import failure_credit
+        source = 'kernel source'
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        reports = {'racecheck': (race_verdict, list(race_findings)), 'synccheck': (sync_verdict, list(sync_findings))}
+
+        def check(path, mode):
+            if mode == 'dump':  # the compile diagnosis of a check the checker could not finish
+                return {'source_sha256': digest, 'tool': 'dump', 'status': 'passed', 'stage': 'dump',
+                        'failure_kind': None, 'report': {'ok': True}}
+            verdict, findings = reports[mode]
+            result = {'source_sha256': digest, 'tool': mode,
+                      'report': {'verdict': verdict, 'findings': findings, 'findings_total': len(findings)}}
+            return {**tool.diagnostic(result), **result}
+        tool = load_tool(check)
+        with patch.dict(sys.modules, {'harness_check': tool}):
+            spec = importlib.util.spec_from_file_location('cpu_gate_under_test', GATE)
+            gate = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(gate)
+        gate.check = check
+        with tempfile.TemporaryDirectory() as directory:
+            out = io.StringIO()
+            gate.main(Path(directory) / 'kernel.py', io.StringIO(source), out)
+            evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused')
+            evaluator.gpu = AsyncMock(return_value={'correct': True, 'eligible': True, 'numerically_correct': True,
+                                                    'latency_ms': 1.5})
+            import subprocess
+            with patch('examples.tirx_agent.checked_evaluator.subprocess.run',
+                       return_value=subprocess.CompletedProcess([], 0, out.getvalue(), '')):
+                report = await evaluator(source, {})
+        # The gate runs the checks in a child process: the checks it reports are the ones it ran.
+        calls = list(report.get('cpu_checks') or (report.get('cpu_gate_unfinished') or {}).get('cpu_checks') or {})
+        return report, evaluator.gpu.await_count, failure_credit(report), tool_result(report, 1, None, next_steps='v2'), calls
+
+    def test_the_models_own_check_passes_on_unproven_findings(self):
+        def check(path, mode, findings):
+            result = {'source_sha256': 'x', 'tool': mode, 'report': {'verdict': 'review' if findings == [UNINIT]
+                                                                     else 'error', 'findings': findings}}
+            return {**tool.diagnostic(result), **result}
+        for findings, code, kind in (([UNINIT], 0, None), ([UNINIT, RACE], 1, 'checker_findings'),
+                                     ([UNINIT, PANIC], 1, 'checker_execution')):
+            with self.subTest(findings=findings):
+                tool = load_tool(lambda path, mode: check(path, mode, findings))
+                with tempfile.TemporaryDirectory() as directory:
+                    workspace = Path(directory)
+                    out = io.StringIO()
+                    self.assertEqual(tool.main(['racecheck', str(workspace / 'kernel.py')], workspace, out), code)
+                printed = json.loads(out.getvalue())
+                self.assertEqual(printed['failure_kind'], kind)
+                self.assertEqual(printed['report']['findings'][0]['kind'], 'uninitialized_read')
+
+    async def test_unproven_findings_alone_pass_to_the_gpu(self):
+        from .core import tool_result
+        for race, sync in (([UNINIT], ()), ([SHARED_MISS, UNINIT], [UNINIT]), ([UNINIT], [SHARED_MISS])):
+            with self.subTest(race=race, sync=sync):
+                report, gpu, credit, shown, calls = await self.evaluate(
+                    race, sync, race_verdict='error' if SHARED_MISS in race else 'review',
+                    sync_verdict='error' if SHARED_MISS in sync else ('review' if sync else 'clean'))
+                self.assertEqual((report['correct'], gpu, credit), (True, 1, None))
+                self.assertEqual(sorted(calls), ['racecheck', 'synccheck'])
+                # As for a clean check: the pass shows its timing, nothing about the checks.
+                self.assertEqual(shown, tool_result({**report, 'cpu_checks': {}}, 1, None, next_steps='v2'))
+                self.assertEqual(shown['status'], 'passed')
+                # The checks are kept as the checker reported them.
+                self.assertNotEqual(report['cpu_checks']['racecheck']['report']['verdict'], 'clean')
+
+    async def test_a_gpu_failure_after_unproven_findings_is_shown_as_any_gpu_failure(self):
+        from .core import tool_result
+        report, gpu, credit, shown, _ = await self.evaluate([UNINIT], race_verdict='review')
+        failing = {'correct': False, 'eligible': False, 'failure_kind': 'correctness', 'evaluated_by': 'gpu',
+                   'case': 'random', 'error': 'mismatch'}
+        with_checks = tool_result({**failing, 'cpu_checks': report['cpu_checks']}, 1, None, next_steps='v2')
+        self.assertEqual(with_checks, tool_result(failing, 1, None, next_steps='v2'))
+
+    async def test_unproven_findings_beside_a_checker_failure_are_not_graded(self):
+        report, gpu, credit, shown, _ = await self.evaluate([UNINIT, PANIC])
+        self.assertEqual((report['failure_kind'], gpu, credit, shown['status']),
+                         ('checker_execution', 0, None, 'not_graded'))
+        # The checker failure in the other check decides it too.
+        report, gpu, credit, shown, _ = await self.evaluate([UNINIT], [PANIC], race_verdict='review',
+                                                            sync_verdict='error')
+        self.assertEqual((report['failure_kind'], report['stage'], gpu, credit),
+                         ('checker_execution', 'synccheck', 0, None))
+
+    async def test_unproven_findings_beside_a_proven_defect_fail(self):
+        report, gpu, credit, shown, calls = await self.evaluate([UNINIT, SHARED_MISS, RACE])
+        self.assertEqual((report['failure_kind'], gpu, credit, shown['status'], calls),
+                         ('checker_findings', 0, -1., 'failed', ['racecheck']))
+        report, gpu, credit, shown, calls = await self.evaluate([UNINIT], [RACE], race_verdict='review',
+                                                                sync_verdict='error')
+        self.assertEqual((report['failure_kind'], report['stage'], gpu, credit),
+                         ('checker_findings', 'synccheck', 0, -1.))
+
+
 class OverflowDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
     async def test_overflow_leaves_the_candidate_ungraded_with_the_stream_and_its_size(self):
         """The gate's output is bounded by construction, so an overflow is a wrapper bug: logged and

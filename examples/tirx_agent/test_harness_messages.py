@@ -476,9 +476,77 @@ class EngineErrorSideTests(HarnessTool):
                 note = engine_error('analysis incomplete', status='incomplete', kind=kind)
                 self.assertEqual(self.failure_kind(oob, note), 'checker_findings')
 
+    def test_unproven_findings_alone_pass(self):
+        # Correct kernels read bytes nothing wrote and discard them (M=128 MMA fed 64 valid rows).
+        uninit = engine_error('read of 64 uninitialized bytes', status='review', kind='uninitialized_read')
+        alias = engine_error('stale read through a renamed view', status='review', kind='alias_stale_read')
+        tmem = engine_error('TMEM lifetime needs review', status='review', kind='tmem_lifetime_review')
+        for verdict in ('review', 'error'):
+            self.assertEqual(self.failure_kind(uninit, alias, tmem, verdict=verdict), None)
+        # The review kinds never prove a defect, even at error level; any other review-level finding neither.
+        for kind in ('uninitialized_read', 'alias_stale_read', 'tmem_lifetime_review'):
+            self.assertEqual(self.failure_kind(engine_error('x', kind=kind)), None)
+        self.assertEqual(self.failure_kind(engine_error('x', status='review', kind='data_race'), verdict='review'),
+                         None)
+        self.assertEqual(self.failure_kind(engine_error('x', status='review', kind='native_advisory_untyped'),
+                                           verdict='review'), None)
+        self.assertEqual(self.failure_kind(verdict='review'), None)
+        # Beside a proven defect they change nothing.
+        race = engine_error('unordered write/read', kind='data_race')
+        self.assertEqual(self.failure_kind(uninit, race), 'checker_findings')
+        # Beside a failure of the checker itself, the check is that failure: not graded.
+        self.assertEqual(self.failure_kind(uninit, engine_error('warp 0 failed: engine fault')), 'checker_execution')
+        self.assertEqual(self.failure_kind(uninit, engine_error('panic', kind='warp_panicked')), 'checker_execution')
+        # An error verdict with no finding at all is the checker's own failure.
+        self.assertEqual(self.failure_kind(verdict='error'), 'checker_execution')
+
+    def test_bookkeeping_oob_alone_passes(self):
+        for message in [
+                # Recorded (v12o-v12q engines) and tirx-harness 0f9c751 forms.
+                'warp 10 failed: out-of-bounds access: raw shared address 18720 exceeds allocation or does not '
+                'name a declared shared-memory view',
+                'warp 10 failed: ' + OPERATION + 'out-of-bounds access: raw shared address 18720 (lane 3) exceeds '
+                'allocation or does not name a declared shared-memory view: the address is inside the CTA\'s '
+                'shared memory (bytes [0, 196608)) but in no declared view; the nearest declared view is bytes '
+                '[16384, 18432), 2048 bytes long, and the address is 288 bytes past its end',
+                'warp 2 failed: out-of-bounds access: buffer A_smem: raw shared address 0 (lane 0) exceeds '
+                'allocation or does not name a declared shared-memory view',
+                'warp 5 failed: ' + OPERATION + 'out-of-bounds access: pointer byte range [64, 80) is outside '
+                'tvm_access_ptr range [0, 64) on lane 7']:
+            with self.subTest(message=message):
+                self.assertEqual(self.failure_kind(engine_error(message, kind='oob')), None)
+
+    def test_hardware_oob_still_rejects(self):
+        for message in [
+                'warp 16199 failed: ' + OPERATION + 'out-of-bounds access: pointer byte range [525312, 525316) '
+                'exceeds 524288 bytes on lane 0',
+                'warp 46 failed: ' + OPERATION + 'out-of-bounds access: buffer element 32 (4 bytes) is outside 128 '
+                'bytes on lane 0',
+                'warp 4 failed: ' + OPERATION + 'out-of-bounds access: negative physical pointer byte offset -130304 '
+                'on lane 0',
+                # The bookkeeping text embedded in anything else is not that finding.
+                'warp 10 failed: out-of-bounds access: pointer byte range [0, 4) exceeds 2 bytes on lane 0; raw '
+                'shared address 1 exceeds allocation or does not name a declared shared-memory view',
+                'warp 10 failed: out-of-bounds access: raw shared address 18720 exceeds allocation\nor does not '
+                'name a declared shared-memory view',
+                'out-of-bounds access: raw shared address 18720 exceeds allocation or does not name a declared '
+                'shared-memory view',
+                None]:
+            with self.subTest(message=message):
+                self.assertEqual(self.failure_kind(engine_error(message, kind='oob')), 'checker_findings')
+
+    def test_umbrella_kinds_alone_pass(self):
+        for kind in ('completion_source_operation_failed', 'completion_source_not_quiescent',
+                     'synchronization_collective_publication'):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.failure_kind(engine_error('completion source failed: ...', kind=kind)),
+                                 None)
+        self.assertEqual(self.failure_kind(engine_error('x', kind='completion_sourcery')), 'checker_findings')
+
     def test_typed_kernel_findings_are_still_graded(self):
         for kind in ('oob', 'deadlock', 'ptx_contract_violation', 'warp_collective_divergence', 'invalid_launch',
-                     'mbarrier_arrival_overflow', 'tma_shared_address_misaligned', 'setmaxnreg_divergence'):
+                     'mbarrier_arrival_overflow', 'tma_shared_address_misaligned', 'setmaxnreg_divergence',
+                     'data_race', 'mbarrier_invalid_phase', 'fixed_sync_protocol_error', 'tmem_access_outside_live_allocation'):
             with self.subTest(kind=kind):
                 self.assertEqual(self.failure_kind(engine_error('defect', kind=kind)), 'checker_findings')
 
