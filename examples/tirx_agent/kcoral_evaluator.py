@@ -69,17 +69,45 @@ def judge_timed_out(error):
 
 def timeout_detail(error):
     """The measure's last phase and sandbox CPU split that remote_executor puts in the text of a
-    timed-out measure ('measure: last phase ...'), or None from an older executor."""
+    timed-out measure ('measure: last phase ...'), or None from an older executor. The phase part
+    comes from the sandbox's own output, so the detail runs to the LAST "' timed out after N seconds":
+    subprocess.TimeoutExpired appends that after the executor's text, and a quote in a phase line cannot
+    end it early."""
     message = error.get('message') if isinstance(error, dict) else getattr(error, 'message', None)
-    found = re.search(r"Command '(measure: [^']*)' timed out", str(message or ''))
+    found = re.search(r"Command '(measure: .*)' timed out after [\d.]+ seconds", str(message or ''), re.S)
     return found.group(1) if found else None
+
+
+# The executor's CPU split in a timeout_detail. Everything before its LAST occurrence is the phase line,
+# which the sandbox writes and so can forge; everything after it is the executor's own suffix.
+_TIMEOUT_CPU = re.compile(r'; sandbox cpu user ([\d.]+) s system ([\d.]+) s')
+# The executor's evidence suffix (remote_executor._pressure_text): only '; key number' pairs.
+_EVIDENCE_SUFFIX = re.compile(r'(?:; [a-z_]+ [0-9.]+)*')
+
+
+def timeout_parts(detail):
+    """(phase text, {'user', 'system'} CPU seconds, evidence suffix) of a timeout_detail, split at the
+    last CPU split (_TIMEOUT_CPU), so a phase line that imitates the CPU split or the evidence changes
+    neither; None when the detail is not one."""
+    text = str(detail or '')
+    prefix = 'measure: last phase '
+    found = list(_TIMEOUT_CPU.finditer(text)) if text.startswith(prefix) else []
+    if not found:
+        return None
+    last = found[-1]
+    return (text[len(prefix):last.start()], {'user': float(last.group(1)), 'system': float(last.group(2))},
+            text[last.end():])
 
 
 def timeout_evidence(detail):
     """The memory-pressure evidence remote_executor appends to a timeout_detail ('; minflt N; vmstat_<name>
-    N; ...', remote_executor._pressure_text), as the memory_pressure of a measure envelope; None when absent."""
+    N; ...', remote_executor._pressure_text), as the memory_pressure of a measure envelope; None when absent
+    or when the suffix after the executor's CPU split is anything else."""
+    parts = timeout_parts(detail)
+    if parts is None or not _EVIDENCE_SUFFIX.fullmatch(parts[2]):
+        return None
     found = {}
-    for key, value in re.findall(r'; ([a-z_]+) ([0-9.]+)(?=;|$)', str(detail or '')):
+    for key, value in re.findall(r'; ([a-z_]+) ([0-9.]+)', parts[2]):
         number = float(value) if '.' in value else int(value)
         for prefix, suffix, part in (('vmstat_', '', 'vmstat'), ('psi_', '_us', 'psi_us'),
                                      ('cgroup_psi_', '_us', 'cgroup_psi_us'), ('cgroup_events_', '', 'cgroup_events'),
@@ -92,17 +120,16 @@ def timeout_evidence(detail):
                 found[key] = number
     if 'minflt' not in found:
         return None
-    cpu = re.search(r'sandbox cpu user [\d.]+ s system ([\d.]+) s', str(detail))
-    if cpu and found['minflt'] > 0:
-        found['system_us_per_fault'] = round(float(cpu.group(1)) * 1e6 / found['minflt'], 3)
+    if found['minflt'] > 0:
+        found['system_us_per_fault'] = round(parts[1]['system'] * 1e6 / found['minflt'], 3)
     return found
 
 
 def timeout_phase(detail):
     """The last measure phase named in a timeout_detail ('candidate_run case 1'), or None when it names
     none or there is no detail."""
-    found = re.match(r'measure: last phase (.+?); sandbox cpu ', str(detail or ''))
-    return found.group(1) if found and found.group(1) != 'none' else None
+    parts = timeout_parts(detail)
+    return parts[0] if parts is not None and parts[0] not in ('', 'none') else None
 
 
 class EvaluationInfrastructureError(RuntimeError):
@@ -236,10 +263,9 @@ def hang_phase(report):
     if kind == 'gpu_worker_cpu_limit' and report.get('worker_step') == 'measure':
         phase, cpu = report.get('phase'), report.get('worker_cpu_seconds') or {}
     elif kind == 'gpu_timeout':
-        detail = str(report.get('timeout_detail') or '')
-        found = re.search(r'sandbox cpu user ([\d.]+) s system ([\d.]+) s', detail)
-        phase = timeout_phase(detail)
-        cpu = {'user': float(found.group(1)), 'system': float(found.group(2))} if found else {}
+        parts = timeout_parts(report.get('timeout_detail'))
+        phase = timeout_phase(report.get('timeout_detail'))
+        cpu = parts[1] if parts is not None else {}
     else:
         return None
     if cpu.get('system', 0) > cpu.get('user', 0) or cpu_limit_unconfirmed(report):

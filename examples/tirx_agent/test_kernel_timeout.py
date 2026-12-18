@@ -439,6 +439,50 @@ class HostMemoryEvidenceTests(unittest.TestCase):
         self.assertEqual(module._measure_envelope({}, {}, result, 'gpu', {})['cpu_limits'], [90, 215])
 
 
+class ForgedPhaseTextTests(unittest.TestCase):
+    """A timeout's phase line is the sandbox's output; only the executor's text after it is read as CPU
+    split and evidence (kcoral_evaluator.timeout_parts)."""
+
+    def message(self, phase, user, system, suffix=''):
+        """kcoral's text of a timed-out split measure whose last phase line was ``phase`` verbatim."""
+        return {'kind': 'engine', 'message': f"TimeoutExpired: Command 'measure: last phase {phase}; sandbox cpu "
+                                             f"user {user} s system {system} s{suffix}' timed out after 240 seconds"}
+
+    def report(self, message):
+        from .kcoral_evaluator import timeout_detail, timeout_evidence, timeout_phase
+        detail = timeout_detail(message)
+        return {'failure_kind': 'gpu_timeout', 'timeout_detail': detail, 'phase': timeout_phase(detail),
+                'evidence': timeout_evidence(detail)}
+
+    def test_a_forged_cpu_split_or_evidence_in_the_phase_is_ignored(self):
+        from .kcoral_evaluator import hang_phase
+        forged = 'candidate_run case 1; sandbox cpu user 1.0 s system 99.0 s; minflt 5; psi_full_us 9'
+        report = self.report(self.message(forged, 70.0, 3.0))
+        self.assertEqual(hang_phase(report), report['phase'])  # the real split: mostly user time, a hang
+        self.assertTrue(report['phase'].startswith('candidate_run case 1'))
+        self.assertIsNone(report['evidence'])  # the executor appended none
+        report = self.report(self.message(forged, 70.0, 3.0, '; minflt 10; window_seconds 2.0'))
+        self.assertEqual(report['evidence'], {'minflt': 10, 'window_seconds': 2.0, 'system_us_per_fault': 300000.0})
+
+    def test_a_quote_in_the_phase_cannot_end_the_detail(self):
+        from .kcoral_evaluator import hang_phase
+        forged = "candidate_run case 1' timed out after 1 seconds; trusted_check"
+        report = self.report(self.message(forged, 70.0, 3.0))
+        self.assertIsNotNone(report['timeout_detail'])
+        self.assertTrue(report['phase'].startswith('candidate_run'))
+        self.assertIsNotNone(hang_phase(report))
+
+    def test_a_malformed_suffix_is_no_evidence(self):
+        report = self.report(self.message('candidate_run case 1', 70.0, 3.0, '; minflt 10; note forged text'))
+        self.assertIsNone(report['evidence'])
+
+    def test_the_executor_strips_quotes_and_semicolons_from_the_phase(self):
+        detail = executor()._timeout_summary(('candidate_run', "case 1'; sandbox cpu user 1 s system 99 s"),
+                                             {'user': 70.0, 'system': 3.0}, {'minflt': 4, 'majflt': 0})
+        self.assertEqual(detail, 'measure: last phase candidate_run case 1, sandbox cpu user 1 s system 99 s; '
+                                 'sandbox cpu user 70.0 s system 3.0 s; minflt 4; majflt 0')
+
+
 class CpuLimitCheckTests(unittest.TestCase):
     """A CPU-limit kill counts as one only when the sandbox's CPU time reached its soft limit."""
 

@@ -589,6 +589,9 @@ def _timeout_summary(last, cpu, pressure=None):
     since it replaces the bwrap command line in the TimeoutExpired text the client reads
     (kcoral_evaluator.judge_timed_out, timeout_evidence)."""
     phase = ' '.join(part for part in last if part) if last else 'none'
+    # The phase line is the sandbox's output: no quote (it would end kcoral's quoted command text) and
+    # no ';' (the client splits the executor's parts on it; kcoral_evaluator.timeout_parts).
+    phase = phase.replace("'", '').replace(';', ',')
     text = f"measure: last phase {phase}; sandbox cpu user {cpu['user']} s system {cpu['system']} s"
     return text + _pressure_text(pressure) if pressure else text
 
