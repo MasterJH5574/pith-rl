@@ -94,6 +94,7 @@ class TaskGuideTests(unittest.TestCase):
                 self.assertIn(f"`def {spec.entry}({', '.join(spec.parameters)})`", text)
                 self.assertIn(f'`{spec.entry} = make(...)`', text)
                 self.assertIn('`native_factory(...)` elsewhere; it is not a library function', text)
+                self.assertIn('Each command starts with an empty `/tmp`; only `/workspace` persists.', text)
                 abi = text.split('## Submission ABI', 1)[1].split('## ', 1)[0]
                 for name in imports:
                     self.assertIn(f'`{name}`', abi)
@@ -103,6 +104,22 @@ class TaskGuideTests(unittest.TestCase):
                     self.assertIn(f'`{name}`', abi)
                 listed = set(re.findall(r'`\.(\w+)`', abi.split('Refused:')[0]))
                 self.assertEqual(listed, methods | extra)
+
+    def test_inline_guides_list_the_methods_the_contract_accepts(self):
+        """The guides without guide_factory (the v12i guide, guide_layout, the legacy GEMM and attention
+        guides) state the inline form's rules: the same method list as the contract, the source size
+        limit, and that only /workspace persists between commands."""
+        methods = contract_names()[0]
+        texts = {(task, options): guides.build(guides.parse(task), options)
+                 for task in REGISTRY_TASKS for options in ((), ('guide_layout',))}
+        texts.update({(name, ()): (BASE / 'docs' / name).read_text() for name in ('GEMM.md', 'ATTENTION.md')})
+        for key, text in texts.items():
+            text = ' '.join(text.split())
+            listed = text.split('and the methods ', 1)[1].split('; other methods', 1)[0]
+            self.assertEqual(set(re.findall(r'`\.(\w+)`', listed)), methods, key)
+            self.assertIn("other methods, such as a list's `.append`, are refused.", text, key)
+            self.assertIn('The source is at most 100 KB.', text, key)
+            self.assertIn('Each command starts with an empty `/tmp`; only `/workspace` persists.', text, key)
 
     def test_options_mount_their_guide_variant(self):
         for task in REGISTRY_TASKS:

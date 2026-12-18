@@ -114,4 +114,4 @@ script, rather than regenerating hundreds of unchanged lines inside a JSON tool 
 changed lines and run a trace/compile check immediately after editing, before making further changes.
 CPU-only Torch is installed: use it in `run_command` for reference imports and small numerical models.
 There is no GPU in this development container. Do not install packages or substitute fake modules;
-report dependency failures.
+report dependency failures. Each command starts with an empty `/tmp`; only `/workspace` persists.

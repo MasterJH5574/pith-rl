@@ -36,7 +36,8 @@ OPTIONS = ('guide_factory', 'guide_layout')
 WIDTH = 104
 MAX_LINES = 120
 
-# The v12i shared text, with <ENTRY> for the entry name. Parsing requires each guide to match it.
+# The v12i shared text, with <ENTRY> for the entry name. Parsing requires each guide to match it. BOUNDARY's
+# method list is exploration_contract.METHODS, as FORMS's is (test_task_guides checks both).
 KNOWLEDGE_BASE = '''## Knowledge base
 
 - `/opt/tirx-docs/tirx-wiki/SKILL.md` and its `references/INDEX.md`.
@@ -85,6 +86,7 @@ trace/compile check immediately after editing, before making further changes.
 CPU-only Torch is installed: use it in `run_command` for reference imports and
 small numerical models. There is no GPU in this development container. Do not
 install packages or substitute fake modules; report dependency failures.
+Each command starts with an empty `/tmp`; only `/workspace` persists.
 '''
 
 TOOLS = '''## Runnable tools
@@ -119,12 +121,14 @@ Calls are limited to `T.*` and `txl.*` (including `txl.ptx[...]`), helpers
 defined in the file, `mma_shared_layout`, `SMEMPool`, `range`, `min`, `max`,
 `int`, `float`, `len`, the offset function returned by `.encode`, and the methods
 `.alloc`, `.arrive`, `.commit`, `.encode`, `.init`, `.mma_desc`, `.move_base_to`,
-`.ptr_to`, `.reinterpret`, `.reshape`, `.slice`, `.view` and `.wait`; other
-methods, such as a list's `.append`, `.offset_of`, `.permute` and
-`.rearrange`, are refused. Assignments may target new
+`.offset_of`, `.permute`, `.ptr_to`, `.rearrange`, `.reinterpret`, `.reshape`,
+`.scope`, `.slice`, `.view`, `.wait`, `.role`, `.register_scope`, `.worker`,
+`.remote_view`, `.emit`, `.advance`, `.run_scheduler`, `.advance_coords`,
+`.consume`, `.consume_wg`, `.mark_done_if_drained`, `.valid` and `.reset`; other
+methods, such as a list's `.append`, are refused. Assignments may target new
 local names, tuples of them, and subscripts of the output or of local buffers:
 imports, parameters, the entry and helpers cannot be rebound, inputs cannot be
-written, and attributes cannot be assigned.
+written, and attributes cannot be assigned. The source is at most 100 KB.
 For custom inline kernels, host I/O, arbitrary imports and external/packed calls
 are unsupported. Native factory submissions use the separate ABI below.
 '''
