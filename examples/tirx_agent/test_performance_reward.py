@@ -263,6 +263,26 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
                                      SOURCE,{'task_id':TASK})
             self.assertEqual(r['performance_score']['reward'],expected)
 
+    async def test_an_unverified_recheck_is_ungraded_not_a_crash(self):
+        # 2026-12-18 smoke r5: a stale reference pin refused every recheck of a passing winner and
+        # the ValueError stopped the training step. The check stays strict; the episode is excluded.
+        from types import SimpleNamespace
+        from .training import exclusion_causes
+        for field,value,named in [('reference_sha256','new','reference_sha256'),('device_uuid','other','device_uuid'),
+                                  ('service_request_id','0','independent requests')]:
+            rows=reports([1,1.01,1.02]);rows[1][field]=value
+            with self.subTest(field=field):
+                r=await final_evaluation(AsyncMock(side_effect=rows),SOURCE,{'task_id':TASK})
+                score=r['performance_score']
+                self.assertEqual((score['reward'],score['failure_kind'],r['failure_kind']),
+                                 (None,'unverified_recheck','unverified_recheck'))
+                self.assertIn(named,score['error'])
+                self.assertNotIn('median_latency_ms',score)
+                causes=exclusion_causes(SimpleNamespace(metadata={'tirx_performance_score':score,'tirx_report':r,
+                                                                  'tirx_best':{'id':3,'sha256':SHA}}))
+                self.assertEqual([(c['failure_kind'],c['stage'],c['candidate_id']) for c in causes],
+                                 [('unverified_recheck','recheck',3)])
+
     def test_no_incumbent_episode_with_reproduced_cpu_budget_overrun_is_ungraded(self):
         # Two overruns on the same bytes are the checker's cost, not a verdict: not graded.
         from .performance_reward import no_incumbent_score

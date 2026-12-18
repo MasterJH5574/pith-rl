@@ -83,6 +83,12 @@ def failure_credit(report):
     """None = unknown; withholding is different from a demonstrated failure."""
     return -1. if report.get('failure_kind') in INVALID else None
 
+class UnverifiedRecheck(ValueError):
+    """Three passing checks this calibration cannot verify as its own: a compiler, timer, device,
+    task, source, reference or worker identity other than the pinned one, dependent requests or an
+    invalid timing. Ours to fix, never the candidate's: final_evaluation leaves the episode ungraded."""
+
+
 def score_rechecks(task, digest, reports):
     reference, worker, worker_hash, oracle = CALIBRATION[task]
     if len(reports) != 3: raise ValueError('Need three fresh checks of the same winner')
@@ -94,21 +100,25 @@ def score_rechecks(task, digest, reports):
                     or any(r.get('trusted_source_hashes', {}).get(name) != digest
                            for name, digest in HARNESS_CALIBRATION['timing_sha256'].items())
                     or r.get('timing_backends') != HARNESS_CALIBRATION['tasks'][task]['timing_backends']):
-                raise ValueError('Unverified harness timing identity or backend')
+                raise UnverifiedRecheck('Unverified harness timing identity or backend')
         elif ('_rc0_' in task or '_rc2_' in task or '_stable_' in task) and (r.get('compiler_version') != ('0.1.0' if '_stable_' in task else '0.1.0rc2' if '_rc2_' in task else '0.1.0rc0')
                 or r.get('timer_id') != 'cuda-event-batch-rc0-v1'
                 or r.get('trusted_source_hashes', {}).get('gpu_timing.py') != RC0_TIMER_SHA256):
-            raise ValueError('Unverified compiler or timer identity')
-        if (r.get('sha256') != digest or r.get('device_uuid') != DEVICE or
-                r.get('task_id') != task or r.get('reference_sha256') != oracle or
-                r.get('trusted_source_hashes', {}).get(worker) != worker_hash or
-                not r.get('correct') or not r.get('eligible') or not r.get('numerically_correct')):
-            raise ValueError('Unverified source, task, device, correctness or benchmark version')
+            raise UnverifiedRecheck('Unverified compiler or timer identity')
+        wrong = [name for name, ok in (
+            ('sha256', r.get('sha256') == digest), ('device_uuid', r.get('device_uuid') == DEVICE),
+            ('task_id', r.get('task_id') == task), ('reference_sha256', r.get('reference_sha256') == oracle),
+            (f'{worker} sha256', r.get('trusted_source_hashes', {}).get(worker) == worker_hash),
+            ('correct', r.get('correct')), ('eligible', r.get('eligible')),
+            ('numerically_correct', r.get('numerically_correct'))) if not ok]
+        if wrong:
+            raise UnverifiedRecheck('Unverified source, task, device, correctness or benchmark version: '
+                                    + ', '.join(wrong))
         req=(r['service_instance_id'],r['service_request_id'])
-        if not all(req) or req in requests: raise ValueError('Checks must be independent requests')
+        if not all(req) or req in requests: raise UnverifiedRecheck('Checks must be independent requests')
         requests.add(req)
         for field in ('latency_ms','baseline_ms'):
-            if not math.isfinite(r[field]) or r[field]<=0: raise ValueError('Invalid timing')
+            if not math.isfinite(r[field]) or r[field]<=0: raise UnverifiedRecheck('Invalid timing')
         latencies.append(r['latency_ms'])
     t=median(latencies)
     lo,mid,hi=sorted(latencies)
@@ -345,7 +355,16 @@ async def final_evaluation(evaluate, source, metadata, earlier=(), deferral=None
                     'infrastructure_retries':retried}}
             return report
         reports.append(report)
-    score=score_rechecks(task,digest,reports)
+    try:
+        score=score_rechecks(task,digest,reports)
+    except UnverifiedRecheck as error:
+        # The judge passed the winner three times, but not as the identity this calibration pins
+        # (a stale pin, another GPU or harness): neither confirmed nor refuted, and ours, so the
+        # episode is excluded (training.exclusion_causes), never scored on these checks nor -1.
+        kind='unverified_recheck'
+        return {**report,'failure_kind':kind,'error':str(error),
+                'performance_score':{'task_id':task,'version':VERSION,'reward':None,'failure_kind':kind,
+                                     'error':str(error),'infrastructure_retries':retried}}
     return {**report,'performance_score':{**score,'infrastructure_retries':retried}}
 
 
