@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -9,12 +10,21 @@ from slime.utils.misc import load_function
 from slime.utils.types import Sample
 
 _current_rollout_id: int | None = None
+_current_rollout_started: float | None = None
 _task_rollout_id = ContextVar("rollout_sample_hook_id", default=None)
 
 
 def set_current_rollout_id(rollout_id: int | None) -> None:
-    global _current_rollout_id
+    global _current_rollout_id, _current_rollout_started
+    # Setting the same rollout again (its evaluation) keeps the time it started.
+    if rollout_id != _current_rollout_id or _current_rollout_started is None:
+        _current_rollout_started = time.time()
     _current_rollout_id = rollout_id
+
+
+def current_rollout() -> tuple[int | None, float | None]:
+    """The rollout this process is generating and the wall time (time.time()) it started."""
+    return _current_rollout_id, _current_rollout_started
 
 
 @contextmanager

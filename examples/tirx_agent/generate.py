@@ -29,6 +29,7 @@ from .core import (CUT_TURN_CLOSES, OBSERVATION_ELISIONS, THINK_CLOSES, ContextO
 from .credit import resolve as resolve_credit
 from .performance_reward import apply_reward_formula, resolve_reward, reward_terms
 from . import episode_clock, inference_records, kernel_stub, start_kernel
+from .rollout_progress import track as track_rollout_progress
 from .episode_clock import EpisodeClock, WaitCapExceeded
 from . import gpu_run, run_tool
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
@@ -335,6 +336,7 @@ def continuation_observation(result, turns, context_left, length, generated_left
     return observation
 
 
+@track_rollout_progress  # reports each finished training episode (rollout_progress.py); changes nothing in it
 async def generate(args, sample, sampling_params, evaluation=False):
     from slime.rollout.sglang_rollout import GenerateState
     from slime.utils.http_utils import post
