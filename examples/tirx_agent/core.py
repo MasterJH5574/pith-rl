@@ -365,8 +365,11 @@ def _blocking_check(report, severity=False):
     return feedback.blocking_check(report, severity)
 
 
-def _finding(finding):
-    shown = {'kind': finding.get('kind'), 'message': _clip(finding.get('message', ''), FINDING_CHARS)}
+def _finding(finding, source=None, operations=None):
+    # where: the finding's kernel.py lines (finding_feedback.location), which its clipped details may
+    # have cut.
+    shown = {'kind': finding.get('kind'), 'where': feedback.location(finding, source, operations),
+             'message': _clip(finding.get('message', ''), FINDING_CHARS)}
     if finding.get('details'):
         details = json.dumps(finding['details'], default=str)
         shown['details'] = json.loads(details) if len(details) <= FINDING_CHARS else _clip(details, FINDING_CHARS)
@@ -417,6 +420,8 @@ RETRY_OUTCOMES = {
 }
 MEMORY_GROWTH = ' Their memory use grows with the launch size and the size of the generated program.'
 COMPILE_FAILED = ' Compiling the kernel also failed (see details.compile_error). The kernel was not graded.'
+# After finding_feedback.KERNEL_RULE_STOP, in place of NOT_GRADED.
+CHECK_NOT_FINISHED = ' The check did not finish, so the kernel was not graded.'
 
 
 def evaluate_messages(config):
@@ -607,6 +612,10 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             if kind in ('checker_unsupported', 'checker_execution', 'gpu_environment_error',
                         'gpu_execution_unconfirmed') and error:
                 details['error'] = _clip(error)
+            # A CPU check that stopped at an operation of the kernel breaking a PTX rule says so.
+            stop = feedback.kernel_rule_stop(report.get('cpu_checks'), source) if kind == 'checker_execution' else None
+            if stop:
+                shown['message'] = stop + CHECK_NOT_FINISHED
         else:
             cases = report.get('correctness_cases')
             if kind == 'checker_findings' and findings:
@@ -624,7 +633,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 # counts those.
                 shown['message'] = (feedback.BLOCKS.format(tool=tool, total=counted) if marked
                                     else _clip(checked.get('summary') or f'{tool} reported findings'))
-                details['findings'] = [_finding(f) for f in listed[:FINDINGS_SHOWN]]
+                operations = feedback.operation_lines(checked.get('findings'))
+                details['findings'] = [_finding(f, source, operations) for f in listed[:FINDINGS_SHOWN]]
                 details['findings_total'] = (check.get('proven_findings_total', len(listed)) if marked
                                              else checked.get('findings_total', len(listed)))
             elif kind == 'correctness' and isinstance(cases, list) and cases:
@@ -642,6 +652,11 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             frames = _kernel_frames(check.get('traceback') or report.get('traceback'))
             if frames:
                 details['where'] = frames
+            # A GPU failure of a candidate the CPU checks did not finish on (checked_evaluator
+            # _evaluate_unfinished): where they stopped, when an operation of the kernel breaks a PTX rule.
+            stop = feedback.kernel_rule_stop((report.get('cpu_gate_unfinished') or {}).get('cpu_checks'), source)
+            if stop:
+                details['cpu_check'] = stop
         if details:
             shown['details'] = details
     reused = (report.get('evaluation_reused_from') or {}).get('candidate')

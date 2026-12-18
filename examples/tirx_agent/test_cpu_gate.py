@@ -216,6 +216,66 @@ class HarnessCheckFindingsCapTests(unittest.TestCase):
         self.assertEqual(json.loads(printed)['report'], {'verdict': 'clean'})
 
 
+class ProbeOverflowTests(unittest.TestCase):
+    """A probe whose printed result is over its budget keeps each step's status, error, next step, counts
+    and first findings (compact, in report order: the failed check's proven findings come first), not only
+    the status fields (hard-task friction 5a: 116 probe outputs in 73 episodes kept no finding)."""
+
+    def probe(self, path, mode):
+        def finding(i, status='error'):
+            return {'status': status, 'kind': 'data_race' if status == 'error' else 'uninitialized_read',
+                    'message': f'finding {i} ' + 'x' * 300, 'details': {'filler': ['z' * 200] * 40}}
+        review = {'status': 'passed', 'stage': 'synccheck', 'failure_kind': None, 'source_sha256': 's',
+                  'tool': 'synccheck', 'report': {'verdict': 'review', 'findings': [finding(i, 'review') for i in range(60)],
+                                                  'findings_total': 65536, 'summary': 'S'}}
+        race = {'status': 'failed', 'stage': 'racecheck', 'failure_kind': 'checker_findings', 'source_sha256': 's',
+                'tool': 'racecheck', 'report': {'verdict': 'error', 'findings': [finding(i) for i in range(60)],
+                                                'findings_total': 4098, 'summary': 'S', 'native': {'q': 'q' * 50_000}}}
+        dump = {'status': 'passed', 'stage': 'dump', 'failure_kind': None, 'source_sha256': 's', 'tool': 'dump',
+                'report': {'ok': True, 'errors': ['e' * 3000] * 10}}
+        return {'status': 'failed', 'stage': 'racecheck', 'failure_kind': 'checker_findings', 'source_sha256': 's',
+                'tool': 'probe', 'report': {'ok': False, 'steps': {'dump': dump, 'synccheck': review, 'racecheck': race}}}
+
+    def test_each_step_keeps_its_first_findings(self):
+        tool = load_tool(self.probe)
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            (workspace / 'kernel.py').write_text('kernel source')
+            out = io.StringIO()
+            code = tool.main(['probe', str(workspace / 'kernel.py')], workspace, out)
+            saved = json.loads((workspace / 'probe-report.json').read_text())
+        self.assertEqual(code, 1)
+        self.assertLessEqual(len(out.getvalue().encode()), tool.PRINTED_BUDGET)
+        printed = json.loads(out.getvalue())
+        self.assertEqual(printed['report']['bounded'], tool.BOUNDED_COMPACT.format(budget=tool.PRINTED_BUDGET - 400))
+        steps = printed['report']['steps']
+        race = steps['racecheck']
+        self.assertEqual((race['status'], race['failure_kind'], race['next_step']),
+                         ('failed', 'checker_findings', tool.NEXT_STEPS['checker_findings']))
+        kept = race['report']['findings']
+        self.assertEqual([f['message'][:9] for f in kept], [f'finding {i}' for i in range(len(kept))])
+        self.assertGreaterEqual(len(kept), 1)
+        self.assertEqual(set(kept[0]), {'status', 'kind', 'where', 'message'})
+        self.assertEqual(race['report']['findings_total'], 4098)
+        self.assertEqual(race['report']['findings_not_shown'], 4098 - len(kept))
+        # The passed step keeps at most PASSED_STEP_FINDINGS of its review findings, and says what they are.
+        review = steps['synccheck']
+        self.assertLessEqual(len(review['report']['findings']), tool.PASSED_STEP_FINDINGS)
+        self.assertEqual(review['next_step'], tool.PASSED_WITH_FINDINGS_STEP)
+        self.assertEqual(review['report']['verdict'], 'review')
+        # The saved report is whole (up to LIST_KEPT findings each, with their details).
+        self.assertEqual(len(saved['report']['steps']['racecheck']['report']['findings']), KEPT)
+        self.assertIn('details', saved['report']['steps']['racecheck']['report']['findings'][0])
+
+    def test_the_gate_bounds_as_before(self):
+        tool = load_tool(None)
+        result = self.probe(None, 'probe')['report']['steps']['racecheck']
+        small = tool.bound_result(result, 4000)
+        self.assertEqual(small['report']['bounded'], tool.BOUNDED.format(budget=4000))
+        self.assertNotIn('findings_not_shown', small['report'])
+        self.assertTrue(all('where' not in f for f in small['report'].get('findings', [])))
+
+
 def huge(path, mode):
     """Huge lists in several fields, a 5 MB traceback, and 1 MB of stderr from Python and fd 2."""
     sys.stderr.write('python warning\n' * 35_000)

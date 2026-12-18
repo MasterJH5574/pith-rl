@@ -7,6 +7,8 @@ failure kind.
 """
 import contextlib
 import importlib.util
+import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -739,6 +741,131 @@ class EngineErrorSideTests(HarnessTool):
         with self.tool() as tool:
             self.assertEqual(tool.diagnostic({'tool': 'racecheck', 'error': message})['failure_kind'], 'checker_execution')
 
+
+
+KERNEL_SOURCE = '@kernel\ndef k(A, B):\n    a = 1\n    b = 2\n    c = a + b\n'
+
+
+def located(op_id, line, kind='Call'):
+    return {'source_op_id': op_id, 'loop_frames': [],
+            'source': {'source_op_id': op_id, 'kind': kind, 'op_name': 'tirx.ptx.st', 'source_text': 'T.ptx.st(...)',
+                       'source_span': {'kind': 'span', 'source_name': '/workspace/kernel.py', 'line': line}}}
+
+
+def anchored(message, kind='engine_error', status='error', line=1):
+    return {'status': status, 'kind': kind, 'message': message,
+            'details': {'kind': kind, 'message': message, 'source_anchor': {
+                'scope': 'kernel', 'kernel_index': 0, 'source_text': 'kernel k',
+                'source_span': {'kind': 'span', 'source_name': '/workspace/kernel.py', 'line': line}}}}
+
+
+class WhereAndStopTests(HarnessTool):
+    """The model's own check: where each finding is (with_where), where a check that did not finish
+    stopped (engine_stop), and what a passed check's findings are. The gate's verdicts are unchanged."""
+
+    def where(self, finding, *others):
+        with self.tool() as tool:
+            return tool.finding_where(finding, KERNEL_SOURCE.splitlines(), tool.operation_lines([finding, *others]))
+
+    def test_a_finding_with_its_operations_spans_names_their_lines(self):
+        race = {'status': 'error', 'kind': 'data_race', 'message': 'race',
+                'details': {'prior': {'access_kind': 'write', 'operation': located(585, 3)},
+                            'current': {'access_kind': 'read', 'operation': located(670, 5)}}}
+        self.assertEqual(self.where(race), 'write at kernel.py:3 `a = 1` / read at kernel.py:5 `c = a + b`')
+
+    def test_an_operation_named_only_by_id_takes_the_line_another_finding_records(self):
+        race = {'status': 'error', 'kind': 'data_race', 'message': 'race',
+                'details': {'current': {'access_kind': 'read', 'operation': located(10638, 4)}}}
+        overflow = {'status': 'error', 'kind': 'mbarrier_arrival_overflow',
+                    'message': 'mbarrier generation 0 received 2 arrivals, expected 1 at '
+                               'kernel:0/warp:16/seq:35/source:op:10638/loops:[]',
+                    'details': {'operation': {'source_op_id': 10638, 'loop_frames': []}}}
+        self.assertEqual(self.where(overflow, race), 'kernel.py:4 `b = 2`')
+        engine = anchored('warp 3 failed: kernel:0/warp:3/seq:9/source:op:10638/loops:[] kind:store '
+                          'active_mask:0xffffffff: mapa CTA rank is outside the active cluster')
+        self.assertEqual(self.where(engine, race), 'write at kernel.py:4 `b = 2`')
+        # Without another finding recording it, the operation has no line.
+        self.assertEqual(self.where(overflow), 'no kernel.py line recorded for the operation')
+
+    def test_without_a_line_it_says_what_is_known(self):
+        uninitialized = anchored('shared memory read [32224, 32224+4) from allocation#6 includes uninitialized byte '
+                                 '32224 was materialized with zero', 'uninitialized_read', 'review')
+        self.assertEqual(self.where(uninitialized),
+                         'no kernel.py line recorded for the operation; the finding is attributed to the whole kernel '
+                         '(kernel.py:1), not to one statement')
+        element = {'status': 'error', 'kind': 'oob', 'message': 'out-of-bounds access',
+                   'details': {'operation': {'source_op_id': 7, 'source': {
+                       'source_op_id': 7, 'kind': 'TensorLoad', 'source_text': 'v[129]', 'source_span': None}}}}
+        self.assertEqual(self.where(element), 'no kernel.py line recorded for the operation; its TIR form: `v[129]`')
+
+    def test_an_engine_stop_says_where_and_why(self):
+        rule = 'warp 1 failed: ' + OPERATION + 'mapa CTA rank is outside the active cluster'
+        race = {'status': 'error', 'kind': 'data_race', 'message': 'r',
+                'details': {'current': {'access_kind': 'read', 'operation': located(1048, 5)}}}
+        with self.tool() as tool:
+            stop = tool.engine_stop({'findings': [anchored(rule), race]}, KERNEL_SOURCE)
+            self.assertEqual(stop, 'The check stopped because an operation of the kernel breaks a PTX rule: mapa CTA '
+                                   'rank is outside the active cluster (kernel.py:5 `c = a + b`).')
+            other = 'warp 2 failed: ' + OPERATION + 'raw TCGEN row overflow'
+            self.assertEqual(tool.engine_stop({'findings': [anchored(other)]}, KERNEL_SOURCE),
+                             'The check stopped at an operation of the kernel: raw TCGEN row overflow (no kernel.py '
+                             'line recorded for the operation; the finding is attributed to the whole kernel '
+                             '(kernel.py:1), not to one statement).')
+            # A proven engine error (checker_findings) or a check without one: nothing.
+            proven = 'warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits'
+            self.assertIsNone(tool.engine_stop({'findings': [anchored(proven)]}, KERNEL_SOURCE))
+            result = {'tool': 'racecheck', 'failure_kind': 'checker_execution',
+                      'report': {'verdict': 'error', 'summary': 'racecheck ERROR', 'findings': [anchored(rule), race]}}
+            self.assertEqual(tool.with_facts(result, KERNEL_SOURCE)['report']['summary'],
+                             'racecheck ERROR. ' + stop + ' ' + tool.INCOMPLETE)
+            # The class of every such kind is unchanged: the check did not finish.
+            for message in (rule, other):
+                self.assertEqual(tool.diagnostic({'tool': 'racecheck', 'report': {
+                    'verdict': 'error', 'findings': [anchored(message)]}})['failure_kind'], 'checker_execution')
+
+    def test_the_kernel_rule_lists_agree(self):
+        from . import finding_feedback
+        with self.tool() as tool:
+            self.assertEqual(tool.KERNEL_RULE_ENGINE_ERRORS, finding_feedback.KERNEL_RULE_ENGINE_ERRORS)
+            for message in ('mapa CTA rank is outside the active cluster',
+                            'mbarrier transaction count must be in 0..=1048575, got 1048576',
+                            'tcgen05.dealloc operand must be uniform across issuing lanes'):
+                for prefix in ('', 'warp 3 failed: ', 'warp 3 failed: ' + OPERATION):
+                    self.assertTrue(tool.KERNEL_RULE_ENGINE_ERROR.fullmatch(prefix + message))
+                    self.assertTrue(finding_feedback.KERNEL_RULE_ENGINE_ERROR.fullmatch(prefix + message))
+            self.assertIsNone(tool.KERNEL_RULE_ENGINE_ERROR.fullmatch('raw TCGEN row overflow'))
+
+    def test_a_passed_check_with_findings_says_what_they_are(self):
+        with self.tool() as tool:
+            review = {'tool': 'synccheck', 'failure_kind': None, 'status': 'passed',
+                      'report': {'verdict': 'review', 'findings': [anchored('m', 'uninitialized_read', 'review')]}}
+            self.assertEqual(tool.with_next_steps(review)['next_step'], tool.PASSED_WITH_FINDINGS_STEP)
+            clean = {'tool': 'synccheck', 'failure_kind': None, 'status': 'passed', 'report': {'verdict': 'clean'}}
+            self.assertEqual(tool.with_next_steps(clean)['next_step'], tool.PASSED_STEP)
+            text = tool.PASSED_WITH_FINDINGS_STEP.lower()
+            for word in ('reward', 'grade', 'score', 'cost'):
+                self.assertNotIn(word, text)
+
+    def test_the_printed_findings_carry_where(self):
+        race = {'status': 'error', 'kind': 'data_race', 'message': 'race',
+                'details': {'prior': {'access_kind': 'write', 'operation': located(585, 3)}}}
+
+        def check(path, mode):
+            return {'source_sha256': 's', 'tool': mode, 'status': 'failed', 'stage': mode,
+                    'failure_kind': 'checker_findings', 'report': {'verdict': 'error', 'findings': [race]}}
+        with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
+            tool.check = check
+            workspace = Path(directory)
+            (workspace / 'kernel.py').write_text(KERNEL_SOURCE)
+            out = io.StringIO()
+            tool.main(['racecheck', str(workspace / 'kernel.py')], workspace, out)
+            saved = json.loads((workspace / 'racecheck-report.json').read_text())
+        printed = json.loads(out.getvalue())
+        for shown in (printed, saved):
+            finding = shown['report']['findings'][0]
+            self.assertEqual(list(finding)[:3], ['status', 'kind', 'where'])
+            self.assertEqual(finding['where'], 'write at kernel.py:3 `a = 1`')
+            self.assertEqual(finding['details'], race['details'])
 
 
 class ContractTests(unittest.TestCase):

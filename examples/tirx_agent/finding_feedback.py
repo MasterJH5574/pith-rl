@@ -187,10 +187,65 @@ def _site(role, line, callers, source, op=None):
     return part
 
 
-def where(finding, source=None, limit=3):
+# An operation a finding records without a span, or names only by id in its message (source:op:<id>), is
+# the operation with that id that another finding of the same report records with a span: the ids of one
+# report belong to one run of the checker. harness_check.py gives the model's own check the same.
+OPERATION_REF = re.compile(r'source:op:(\d+)')
+NO_LINE = 'no kernel.py line recorded for the operation'
+ANCHORED = '; the finding is attributed to the {what} ({site}), not to one statement'
+ANCHOR_WHAT = {'kernel': 'whole kernel', 'launch': 'launch'}
+TIR_FORM = '; its TIR form: `{text}`'
+
+
+def _records(node):
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _records(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _records(value)
+
+
+def operation_lines(findings):
+    """{source_op_id: kernel.py line} of every operation the findings record with a span (the
+    statement's own line, the innermost)."""
+    lines = {}
+    for finding in findings or []:
+        if isinstance(finding, dict):
+            for record in _records(finding.get('details')):
+                spans = _span_lines(record.get('source_span'))
+                if spans and 'scope' not in record and isinstance(record.get('source_op_id'), int):
+                    lines.setdefault(record['source_op_id'], spans[-1])
+    return lines
+
+
+def _operation_ids(finding):
+    """The source_op_ids of the operations a finding records without a kernel.py line, then those its
+    message names."""
+    ids = [record['source_op_id'] for record in _records(finding.get('details'))
+           if isinstance(record.get('source_op_id'), int) and 'scope' not in record
+           and not _span_lines(record.get('source_span'))]
+    return ids + [int(op) for op in OPERATION_REF.findall(str(finding.get('message') or ''))]
+
+
+def where(finding, source=None, limit=3, operations=None):
     """The kernel.py sites of a finding as one line, e.g. 'write at kernel.py:104 `A[i] = x` / read at
-    kernel.py:192 `y = A[j]`'; None when the finding names no kernel.py line."""
+    kernel.py:192 `y = A[j]`'; None when the finding names no kernel.py line. Without the line of any
+    operation, the lines operations ({source_op_id: line}, operation_lines of its report) gives the
+    operations it names by id, else the kernel or launch it is attributed to (ANCHORED)."""
     sites = finding_sites(finding)
+    if not any(not anchored for _, _, _, anchored, _ in sites):
+        named = MESSAGE_ROLE.search(str(finding.get('message', '')))
+        role = {'load': 'read', 'store': 'write'}[named[1]] if named else None
+        lines = list(dict.fromkeys(operations[op] for op in _operation_ids(finding) if op in (operations or {})))
+        if lines:
+            sites = [(role, line, (), False, None) for line in lines]
+        elif sites:
+            scope = next((s for s, r in ANCHOR_ROLES.items() if r == sites[0][0]), 'kernel')
+            unlocated = unlocated_operation(finding)
+            return (NO_LINE + (TIR_FORM.format(**unlocated) if unlocated else '')
+                    + ANCHORED.format(what=ANCHOR_WHAT[scope], site=_site(None, sites[0][1], (), source)))
     parts = [_site(role, line, callers, source, op) for role, line, callers, _, op in sites[:limit]]
     if len(sites) > limit:
         parts.append(f'{len(sites) - limit} more lines')
@@ -225,6 +280,15 @@ def unlocated_operation(finding):
                     return found
         return None
     return first(finding.get('details') or {})
+
+
+def location(finding, source=None, operations=None):
+    """Where a finding is, as where() says, else its operation's TIR text (UNLOCATED), else NO_LINE."""
+    site = where(finding, source, operations=operations)
+    if site:
+        return site
+    unlocated = unlocated_operation(finding)
+    return UNLOCATED.format(**unlocated) if unlocated else NO_LINE
 
 
 # A deadlock's blocked waits as the checker describes them: an mbarrier wait names the barrier, the
@@ -391,6 +455,42 @@ def groups(findings):
 
 
 # ---------------------------------------------------------------------------------------------
+# A CPU check that stopped at an operation of the kernel breaking a PTX rule.
+#
+# The engine errors of harness_check.KERNEL_RULE_ENGINE_ERRORS (the same patterns; test_finding_feedback
+# checks it) state a PTX ISA rule on the operation's own operands, but the CPU gate does not take them as
+# proof: the check did not finish and the GPU tests decide (harness_check.finding_class). What the model is
+# shown of such a candidate says where the check stopped and why, instead of blaming the checker; its
+# verdict and grade are unchanged.
+KERNEL_RULE_ENGINE_ERRORS = (
+    r'mapa CTA rank is outside the active cluster',
+    r'mbarrier transaction count must be in 0\.\.=\d+, got \d+',
+    r'tcgen05\.dealloc operand must be uniform across issuing lanes',
+)
+KERNEL_RULE_ENGINE_ERROR = re.compile(
+    r'(?:(?:warp \d+ failed: )+(?:kernel:\d+/warp:\d+/seq:\d+/source:op:\d+/loops:\[[^\]]*\] '
+    r'kind:\w+ active_mask:0x[0-9a-fA-F]+: )?)?(' + '|'.join(KERNEL_RULE_ENGINE_ERRORS) + ')')
+KERNEL_RULE_STOP = 'The CPU check stopped because an operation of the kernel breaks a PTX rule: {message} ({where}).'
+
+
+def kernel_rule_stop(checks, source=None):
+    """KERNEL_RULE_STOP of the first error-level engine_error finding of KERNEL_RULE_ENGINE_ERRORS in the
+    CPU checks ({tool: item}) that did not finish (checker_execution); None without one."""
+    for item in (checks or {}).values():
+        if not isinstance(item, dict) or item.get('failure_kind') != 'checker_execution':
+            continue
+        findings = [f for f in (item.get('report') or {}).get('findings') or [] if isinstance(f, dict)]
+        for finding in findings:
+            rule = (KERNEL_RULE_ENGINE_ERROR.fullmatch(finding['message'])
+                    if finding.get('kind') == 'engine_error' and finding.get('status', 'error') == 'error'
+                    and isinstance(finding.get('message'), str) else None)
+            if rule:
+                return KERNEL_RULE_STOP.format(message=rule[1],
+                                              where=location(finding, source, operation_lines(findings)))
+    return None
+
+
+# ---------------------------------------------------------------------------------------------
 # Next steps by kind of defect: what is wrong in the kernel, never how the checker works.
 
 KIND_CLASSES = {
@@ -525,6 +625,7 @@ def present(tool, check, parts, source=None, report_file=None, finding_chars=400
     checked = check.get('report') or {}
     listed, counted = proven_findings(check)
     findings = ordered_findings(listed, 'severity' in parts)
+    operations = operation_lines(checked.get('findings'))
     if any(f.get('proven') is True for f in listed):
         total = check.get('proven_findings_total', len(listed))
     else:
@@ -535,7 +636,7 @@ def present(tool, check, parts, source=None, report_file=None, finding_chars=400
         shown = []
         for finding, count in grouped[:GROUPS_SHOWN]:
             item = {'kind': finding.get('kind'), 'count': count}
-            item.update(_shown(finding, parts, source, finding_chars))
+            item.update(_shown(finding, parts, source, finding_chars, operations))
             shown.append(item)
         details['findings'] = shown
         more = len(grouped) - GROUPS_SHOWN
@@ -546,7 +647,7 @@ def present(tool, check, parts, source=None, report_file=None, finding_chars=400
         details['findings_total'] = total
         message = BLOCKS.format(tool=tool, total=counted)
     else:
-        details['findings'] = [{'kind': f.get('kind'), **_shown(f, parts, source, finding_chars)}
+        details['findings'] = [{'kind': f.get('kind'), **_shown(f, parts, source, finding_chars, operations)}
                                for f in findings[:findings_shown]]
         details['findings_total'] = total
         message = None
@@ -562,10 +663,10 @@ def present(tool, check, parts, source=None, report_file=None, finding_chars=400
     return message, details
 
 
-def _shown(finding, parts, source, finding_chars):
+def _shown(finding, parts, source, finding_chars, operations=None):
     shown = {}
     if 'where' in parts:
-        site = where(finding, source)
+        site = where(finding, source, operations=operations)
         if site:
             shown['where'] = site
         else:
@@ -578,6 +679,7 @@ def _shown(finding, parts, source, finding_chars):
             if waits:
                 shown['blocked_waits'] = waits
         return shown
+    shown['where'] = location(finding, source, operations)
     shown['message'] = _clip(finding.get('message', ''), finding_chars)
     if finding.get('details'):
         text = json.dumps(finding['details'], default=str)
