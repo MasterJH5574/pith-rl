@@ -403,7 +403,7 @@ CPU_GATE_KILLED = 'The CPU safety checks reached their per-process CPU-time limi
 # v10 and v11 add to cpu_check_memory_exceeded what the memory use grows with, nothing about how
 # the checks work.
 MEMORY_EXCEEDED_V10 = ('The CPU safety checks ran out of memory twice while analyzing this kernel; their memory use '
-                   'grows with the launch size and the size of the generated program.')
+                   'grows with the launch: the number of CTAs they simulate and the memory those CTAs access.')
 UNSUPPORTED = 'The CPU safety checker cannot analyze {operation}{where}{reason}.'
 # A gate run that ran out of memory or crashed, whose repeat was not started or gave no verdict either
 # (checked_evaluator._ungraded_retry, report['retry_outcome']): what happened to each run, under every
@@ -418,7 +418,7 @@ RETRY_OUTCOMES = {
     ('cpu_check_crashed', 'out_of_memory'): 'The CPU safety checker crashed, and its repeat on the same kernel '
                                             'ran out of memory.',
 }
-MEMORY_GROWTH = ' Their memory use grows with the launch size and the size of the generated program.'
+MEMORY_GROWTH = ' Their memory use grows with the launch: the number of CTAs they simulate and the memory those CTAs access.'
 COMPILE_FAILED = ' Compiling the kernel also failed (see details.compile_error). The kernel was not graded.'
 # After finding_feedback.KERNEL_RULE_STOP, in place of NOT_GRADED.
 CHECK_NOT_FINISHED = ' The check did not finish, so the kernel was not graded.'

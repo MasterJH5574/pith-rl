@@ -1146,7 +1146,9 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                 shown = tool_result(report, 1, None, messages='v10')
                 self.assertEqual(shown['status'], 'not_graded')
                 self.assertIn('ran out of memory twice while analyzing this kernel', shown['message'])
-                self.assertIn('launch size', shown['message'])
+                self.assertIn('grows with the launch: the number of CTAs they simulate and the memory those CTAs '
+                              'access.', shown['message'])
+                self.assertNotIn('generated program', shown['message'])
                 self.assertEqual(tool_result(report, 1, None, messages='v9')['message'],
                                  'The CPU safety checks ran out of memory twice. This is a limit of the evaluation '
                                  'system, not a defect found in the kernel. The kernel was not graded.')
@@ -1173,7 +1175,7 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(shown['message'].startswith(
                 'The CPU safety checks ran out of memory, and their repeat on the same kernel did not finish '
                 'within its 600 s limit.'), shown['message'])
-            self.assertEqual('launch size' in shown['message'], messages != 'v9')
+            self.assertEqual('the number of CTAs they simulate' in shown['message'], messages != 'v9')
 
     async def test_memory_kill_without_time_for_a_repeat_is_not_repeated(self):
         # A repeat runs the same checks: with less model time left than the first run took, it would
