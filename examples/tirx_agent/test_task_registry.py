@@ -115,14 +115,20 @@ class LegacyTaskEquivalenceTests(unittest.TestCase):
                     self.assertEqual(source, (task_registry.BASE / name).read_text())
 
     def test_pinned_worker_and_reference_bytes_match_calibration(self):
-        """The judge-side bytes the registry names are the ones the calibration pinned."""
-        for task in CALIBRATED_LEGACY:
-            shape = task_registry.get_task(task).shape()
-            entry = task_registry.calibration(shape.task_id)
-            _, worker, reference, files = kcoral_evaluator.trusted_files(task)
-            self.assertEqual(entry['worker'], worker)
-            self.assertEqual(digest(files[worker]), entry['worker_sha256'])
-            self.assertEqual(digest(files[reference]), entry['reference_sha256'])
+        """The judge-side bytes the registry names are the ones the calibration pinned, for every
+        calibrated shape: the judge reports the hashes of the worker and reference the client sends,
+        and a pin left behind when either file changes refuses every recheck (score_rechecks)."""
+        calibrated = performance_reward.HARNESS_CALIBRATION['tasks']
+        shapes = [(name, size, shape) for name, task in task_registry.tasks().items()
+                  for size, shape in task.shapes.items() if shape.task_id in calibrated]
+        self.assertTrue({'gemm', 'attention', 'gemm_mlp'} <= {name for name, _, _ in shapes})
+        for name, size, shape in shapes:
+            with self.subTest(task_id=shape.task_id):
+                entry = task_registry.calibration(shape.task_id)
+                _, worker, reference, files = kcoral_evaluator.trusted_files(name, size)
+                self.assertEqual(entry['worker'], worker)
+                self.assertEqual(digest(files[worker]), entry['worker_sha256'])
+                self.assertEqual(digest(files[reference]), entry['reference_sha256'])
 
     def test_expected_artifacts_follow_the_worker_as_before(self):
         for task, size in (('gemm', 128), ('gemm', 1024), ('attention', 128)):
