@@ -622,7 +622,7 @@ class SmokeScope(unittest.TestCase):
         self.assertEqual(sum('start_kernel' in row['metadata'] for row in rows), 1)
 
     def test_scripts_parse(self):
-        for name in ('run_smoke_pithtrain.sh', 'cluster_smoke_pithtrain.sh'):
+        for name in ('run_smoke_pithtrain.sh', 'cluster_smoke_pithtrain.sh', 'cluster_pithtrain_contexts.sh'):
             self.assertEqual(subprocess.run(['bash', '-n', str(RL / name)]).returncode, 0, name)
 
 
