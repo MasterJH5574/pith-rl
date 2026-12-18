@@ -216,6 +216,68 @@ class HarnessCheckFindingsCapTests(unittest.TestCase):
         self.assertEqual(json.loads(printed)['report'], {'verdict': 'clean'})
 
 
+class ProbeOverflowTests(unittest.TestCase):
+    """A probe whose printed result is over its budget keeps each step's status, error, next step, counts
+    and first findings (compact, in report order: the failed check's proven findings come first), not only
+    the status fields (hard-task friction 5a: 116 probe outputs in 73 episodes kept no finding)."""
+
+    def probe(self, path, mode):
+        def finding(i, status='error'):
+            return {'status': status, 'kind': 'data_race' if status == 'error' else 'uninitialized_read',
+                    **({'proven': True} if status == 'error' else {}),
+                    'message': f'finding {i} ' + 'x' * 300, 'details': {'filler': ['z' * 200] * 40}}
+        review = {'status': 'passed', 'stage': 'synccheck', 'failure_kind': None, 'source_sha256': 's',
+                  'tool': 'synccheck', 'report': {'verdict': 'review', 'findings': [finding(i, 'review') for i in range(60)],
+                                                  'findings_total': 65536, 'summary': 'S'}}
+        race = {'status': 'failed', 'stage': 'racecheck', 'failure_kind': 'checker_findings', 'source_sha256': 's',
+                'tool': 'racecheck', 'report': {'verdict': 'error', 'findings': [finding(i) for i in range(60)],
+                                                'findings_total': 4098, 'summary': 'S', 'native': {'q': 'q' * 50_000}}}
+        dump = {'status': 'passed', 'stage': 'dump', 'failure_kind': None, 'source_sha256': 's', 'tool': 'dump',
+                'report': {'ok': True, 'errors': ['e' * 3000] * 10}}
+        return {'status': 'failed', 'stage': 'racecheck', 'failure_kind': 'checker_findings', 'source_sha256': 's',
+                'tool': 'probe', 'report': {'ok': False, 'steps': {'dump': dump, 'synccheck': review, 'racecheck': race}}}
+
+    def test_each_step_keeps_its_first_findings(self):
+        tool = load_tool(self.probe)
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            (workspace / 'kernel.py').write_text('kernel source')
+            out = io.StringIO()
+            code = tool.main(['probe', str(workspace / 'kernel.py')], workspace, out)
+            saved = json.loads((workspace / 'probe-report.json').read_text())
+        self.assertEqual(code, 1)
+        self.assertLessEqual(len(out.getvalue().encode()), tool.PRINTED_BUDGET)
+        printed = json.loads(out.getvalue())
+        self.assertEqual(printed['report']['bounded'], tool.BOUNDED_COMPACT.format(budget=tool.PRINTED_BUDGET - 400))
+        steps = printed['report']['steps']
+        race = steps['racecheck']
+        self.assertEqual((race['status'], race['failure_kind'], race['next_step']),
+                         ('failed', 'checker_findings', tool.NEXT_STEPS['checker_findings']))
+        kept = race['report']['findings']
+        self.assertEqual([f['message'][:9] for f in kept], [f'finding {i}' for i in range(len(kept))])
+        self.assertGreaterEqual(len(kept), 1)
+        # A probe step keeps the gate's proven marks (diagnostic), so the compact findings do too.
+        self.assertEqual(set(kept[0]), {'status', 'kind', 'proven', 'where', 'message'})
+        self.assertEqual(race['report']['findings_total'], 4098)
+        self.assertEqual(race['report']['findings_not_shown'], 4098 - len(kept))
+        # The passed step keeps at most PASSED_STEP_FINDINGS of its review findings, and says what they are.
+        review = steps['synccheck']
+        self.assertLessEqual(len(review['report']['findings']), tool.PASSED_STEP_FINDINGS)
+        self.assertEqual(review['next_step'], tool.PASSED_WITH_FINDINGS_STEP)
+        self.assertEqual(review['report']['verdict'], 'review')
+        # The saved report is whole (up to LIST_KEPT findings each, with their details).
+        self.assertEqual(len(saved['report']['steps']['racecheck']['report']['findings']), KEPT)
+        self.assertIn('details', saved['report']['steps']['racecheck']['report']['findings'][0])
+
+    def test_the_gate_bounds_as_before(self):
+        tool = load_tool(None)
+        result = self.probe(None, 'probe')['report']['steps']['racecheck']
+        small = tool.bound_result(result, 4000)
+        self.assertEqual(small['report']['bounded'], tool.BOUNDED.format(budget=4000))
+        self.assertNotIn('findings_not_shown', small['report'])
+        self.assertTrue(all('where' not in f for f in small['report'].get('findings', [])))
+
+
 def huge(path, mode):
     """Huge lists in several fields, a 5 MB traceback, and 1 MB of stderr from Python and fd 2."""
     sys.stderr.write('python warning\n' * 35_000)
@@ -1086,7 +1148,12 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                 shown = tool_result(report, 1, None, messages='v10')
                 self.assertEqual(shown['status'], 'not_graded')
                 self.assertIn('ran out of memory twice while analyzing this kernel', shown['message'])
-                self.assertIn('launch size', shown['message'])
+                self.assertIn('grows with the launch (the number of CTAs they simulate and the memory those CTAs '
+                              'access) and with the program generated for the checks.', shown['message'])
+                self.assertNotIn('generated program', shown['message'])
+                # The current gate sends such a candidate on to the GPU tests: no "not graded" ending here.
+                self.assertTrue(shown['message'].endswith(' The CPU checks reached no verdict on this kernel.'))
+                self.assertNotIn('not graded', shown['message'])
                 self.assertEqual(tool_result(report, 1, None, messages='v9')['message'],
                                  'The CPU safety checks ran out of memory twice. This is a limit of the evaluation '
                                  'system, not a defect found in the kernel. The kernel was not graded.')
@@ -1113,7 +1180,7 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(shown['message'].startswith(
                 'The CPU safety checks ran out of memory, and their repeat on the same kernel did not finish '
                 'within its 600 s limit.'), shown['message'])
-            self.assertEqual('launch size' in shown['message'], messages != 'v9')
+            self.assertEqual('the number of CTAs they simulate' in shown['message'], messages != 'v9')
 
     async def test_memory_kill_without_time_for_a_repeat_is_not_repeated(self):
         # A repeat runs the same checks: with less model time left than the first run took, it would

@@ -283,6 +283,11 @@ def diagnostic(result):
 # A fact the checker's own text does not state, added to the result the model's command prints
 # (main); the CPU gate's results are unchanged.
 INCOMPLETE = 'The CPU check did not reach a verdict on this kernel.'
+# A check that did not finish because the engine stopped at an operation of the kernel (an engine_error the
+# check does not take as proof: finding_class 'unfinished') says where it stopped and what the checker
+# reported, verbatim, before INCOMPLETE. It neither says the kernel is wrong nor that the checker is.
+ENGINE_STOP = 'The check stopped at an operation of the kernel ({where}). The checker reported: {message}'
+ENGINE_MESSAGE_KEPT = 600
 
 
 # What to do next for each result of the model's own check (main); generic, nothing task-specific.
@@ -303,6 +308,13 @@ NEXT_STEPS = {
                           'CPU case, not the full GPU correctness suite.',
 }
 PASSED_STEP = 'This CPU result is not full GPU correctness; use evaluate on the actual task candidate.'
+# A check that passed with findings (a review verdict, or error-level findings none of which proves a
+# defect: diagnostic) says what they are.
+PASSED_WITH_FINDINGS_STEP = ('The findings are possible defects that the checker does not count as proof, such as a '
+                             'read of bytes nothing wrote before it (uninitialized_read); by themselves they fail '
+                             'neither this check nor evaluate, whose GPU tests decide. Each one names an access to inspect: '
+                             'fix it, or confirm the access is intended (for example padding that is read and then '
+                             'discarded). ' + PASSED_STEP)
 
 
 def with_next_steps(result):
@@ -311,23 +323,39 @@ def with_next_steps(result):
     if isinstance(report, dict) and isinstance(report.get('steps'), dict):
         report['steps'] = {name: with_next_steps(step) for name, step in report['steps'].items()}
     if 'failure_kind' in result:
-        result['next_step'] = NEXT_STEPS.get(result['failure_kind'], PASSED_STEP)
+        found = (result['failure_kind'] is None and isinstance(report, dict)
+                 and report.get('verdict') in ('review', 'error') and bool(report.get('findings')))
+        result['next_step'] = NEXT_STEPS.get(result['failure_kind'], PASSED_WITH_FINDINGS_STEP if found else PASSED_STEP)
     return result
 
 
-def with_facts(result):
-    """The result with INCOMPLETE appended to the error (or the report summary) of every failed or
-    unsupported step whose analysis did not finish."""
+def engine_stop(report, source=''):
+    """ENGINE_STOP of a report's first engine_error finding that kept its check from finishing
+    (finding_class 'unfinished'); None without one."""
+    findings = [f for f in (report or {}).get('findings') or [] if isinstance(f, dict)]
+    stop = next((f for f in findings if f.get('kind') == 'engine_error' and finding_class(f) == 'unfinished'
+                 and isinstance(f.get('message'), str)), None)
+    if stop is None:
+        return None
+    where = finding_where(stop, source.splitlines(), operation_lines(findings))
+    return ENGINE_STOP.format(where=where, message=_line(stop['message'].strip(), ENGINE_MESSAGE_KEPT))
+
+
+def with_facts(result, source=''):
+    """The result with INCOMPLETE (after engine_stop, when there is one) appended to the error (or the
+    report summary) of every failed or unsupported step whose analysis did not finish."""
     report = result.get('report')
     if isinstance(report, dict) and isinstance(report.get('steps'), dict):
-        report['steps'] = {name: with_facts(step) for name, step in report['steps'].items()}
+        report['steps'] = {name: with_facts(step, source) for name, step in report['steps'].items()}
     if result.get('failure_kind') in ('checker_unsupported', 'checker_execution'):
+        stop = engine_stop(report, source) if isinstance(report, dict) else None
+        fact = f'{stop}\n{INCOMPLETE}' if stop else INCOMPLETE
         if isinstance(result.get('error'), str):
-            result['error'] = result['error'].rstrip() + '\n' + INCOMPLETE
+            result['error'] = result['error'].rstrip() + '\n' + fact
         elif isinstance(report, dict) and isinstance(report.get('summary'), str):
-            report['summary'] = report['summary'] + '. ' + INCOMPLETE
+            report['summary'] = report['summary'] + '. ' + fact
         elif result.get('tool') != 'probe':
-            result['error'] = INCOMPLETE
+            result['error'] = fact
     return result
 
 
@@ -1369,12 +1397,33 @@ def _size(value):
     return len(json.dumps(value, separators=(',', ':'), default=str).encode())
 
 
-def bound_result(result, budget):
+BOUNDED = 'over {budget} bytes: only status, counts and the first findings are kept'
+# The model's printed result (compact): over budget, each check (and each probe step) keeps its status,
+# error, next step, counts and its first findings in the report's order (a failed check lists the
+# findings that prove a defect first), each finding cut to COMPACT_KEYS.
+BOUNDED_COMPACT = ('over {budget} bytes: each check keeps its status, counts and first findings in report order, '
+                   'each without its details; findings_not_shown counts the rest. The full report is the '
+                   'full_report file.')
+COMPACT_TIERS = ((512, FALLBACK_FINDINGS), (256, 3), (128, 1), (64, 1))
+PASSED_STEP_FINDINGS = 2
+COMPACT_KEYS = ('status', 'kind', 'proven', 'where', 'message')
+
+
+def compact_finding(finding, keep):
+    """A finding cut to COMPACT_KEYS, each string kept to `keep` characters."""
+    if not isinstance(finding, dict):
+        return _bound(finding, keep, 10)
+    return {k: _bound(finding[k], keep, 10) for k in COMPACT_KEYS if k in finding}
+
+
+def bound_result(result, budget, compact=False):
     """A result whose compact JSON is at most `budget` bytes; same verdict and status fields.
 
     Lists keep their first LIST_KEPT entries (checker order) with <field>_total, strings keep
     STRING_KEPT characters around a marker. Over budget, only the identity, status, verdict,
-    counts and the first FALLBACK_FINDINGS findings remain.
+    counts and the first FALLBACK_FINDINGS findings remain. With compact (the model's printed
+    result), each finding left is compact_finding and each probe step keeps its own error, next step
+    and findings, over COMPACT_TIERS; the CPU gate bounds its results without it, as before.
     """
     bounded = _bound(result)
     if _size(bounded) <= budget:
@@ -1388,17 +1437,44 @@ def bound_result(result, budget):
             if key.endswith(('_total', '_truncated')) and not isinstance(item, (dict, list, str)):
                 out[key] = item
         if isinstance(report.get('findings'), list):
-            out['findings'] = [_bound(f, keep, 10) for f in report['findings'][:findings]]
+            if compact:
+                kept = [compact_finding(f, keep) for f in report['findings'][:findings]]
+                out['findings'] = kept
+                total = report.get('findings_total')
+                total = max(total if isinstance(total, int) else 0, len(report['findings']))
+                if total > len(kept):
+                    out['findings_not_shown'] = total - len(kept)
+            else:
+                out['findings'] = [_bound(f, keep, 10) for f in report['findings'][:findings]]
         if isinstance(report.get('steps'), dict):
-            out['steps'] = {name: fallback(step, keep, findings) for name, step in report['steps'].items()}
+            # Compact: a probe step is a whole check result, and keeps its error, next step and its own
+            # report's findings as a single check does; a step that passed keeps at most
+            # PASSED_STEP_FINDINGS of its findings (review level), so the failed step's come first.
+            out['steps'] = {name: (step_fallback if compact else fallback)(step, keep, findings)
+                            for name, step in report['steps'].items()}
         loops = (report.get('analysis_normalization') or {}).get('verified_refolded_loops') \
             if isinstance(report.get('analysis_normalization'), dict) else None
         if loops is not None:
             out['analysis_normalization'] = {'verified_refolded_loops': loops}
-        out['bounded'] = f'over {budget} bytes: only status, counts and the first findings are kept'
+        out['bounded'] = (BOUNDED_COMPACT if compact else BOUNDED).format(budget=budget)
         return out
 
-    for keep, findings in ((512, FALLBACK_FINDINGS), (128, FALLBACK_FINDINGS), (64, 0)):
+    def step_fallback(step, keep, findings):
+        out = fallback(step, keep, findings)
+        if not isinstance(step, dict):
+            return out
+        out.pop('bounded', None)
+        for key in ('next_step', 'error'):
+            if isinstance(step.get(key), str):
+                out[key] = _string(step[key], keep * 2)
+        if isinstance(step.get('report'), dict):
+            shown = findings if step.get('status') != 'passed' else min(findings, PASSED_STEP_FINDINGS)
+            out['report'] = fallback(step['report'], keep, shown)
+            out['report'].pop('bounded', None)
+        return out
+
+    tiers = COMPACT_TIERS if compact else ((512, FALLBACK_FINDINGS), (128, FALLBACK_FINDINGS), (64, 0))
+    for keep, findings in tiers:
         small = {k: bounded[k] for k in PROTECTED if k in bounded and not isinstance(bounded[k], (dict, list))}
         for key in ('next_step', 'error'):
             if isinstance(bounded.get(key), str):
@@ -1420,6 +1496,141 @@ PRINTED_BUDGET = 12_000
 SAVED_BUDGET = 1_000_000
 
 
+# ---- Where each finding is, for the model's own check (main) --------------------------------------
+# A finding's operations record their kernel.py statement as a source span (one span, or a sequential
+# list from the outer call down to the statement). An operation a finding records without a span, or
+# names only by id in its message (kernel:<k>/.../source:op:<id>), is the same operation as the one with
+# that kernel index and id that another finding of the same report records with a span: that is its
+# line. Ids are per kernel, so an operation whose kernel index is not known is not looked up. A finding with no
+# kernel.py line of an operation at all says what is known: the operation's TIR text, and the line of
+# the kernel or launch the checker attributes the whole finding to. The CPU gate's results carry none.
+WHERE_SHOWN = 3
+WHERE_ROLES = {'reader_operation': 'read', 'writer_operation': 'write', 'blocked_operations': 'wait'}
+OPERATION_ID = re.compile(r'kernel:(\d+)/warp:\d+/seq:\d+/source:op:(\d+)')
+MESSAGE_ACCESS = re.compile(r'\bkind:(load|store)\b')
+NO_LINE = 'no kernel.py line recorded for the operation'
+TIR_FORM = '; its TIR form: `{text}`'
+CALLED_FROM = ' (called from {lines})'
+ANCHOR = {'kernel': '; the finding is attributed to the whole kernel (kernel.py:{line}), not to one statement',
+          'launch': '; the finding is attributed to the launch (kernel.py:{line}), not to one statement'}
+
+
+def _span_chain(span):
+    """The kernel.py lines of a source span, outermost call first: the last is the statement itself, the
+    others the lines it is called from (a helper's statement)."""
+    if not isinstance(span, dict):
+        return ()
+    if span.get('kind') == 'sequential':
+        return tuple(line for part in span.get('spans') or [] for line in _span_chain(part))
+    line = span.get('line')
+    named = str(span.get('source_name') or '')
+    return (line,) if (named == 'kernel.py' or named.endswith('/kernel.py')) and isinstance(line, int) and line > 0 else ()
+
+
+def _int(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _records(node, role=None, kernel=None):
+    """(role, kernel index, dict) of every dict in a finding's details: the role from the nearest access
+    kind, the kernel index from the nearest record that names one."""
+    if isinstance(node, dict):
+        if isinstance(node.get('access_kind'), str):
+            role = node['access_kind']
+        kernel = _int(node.get('kernel_index')) if _int(node.get('kernel_index')) is not None else kernel
+        yield role, kernel, node
+        for key, value in node.items():
+            yield from _records(value, WHERE_ROLES.get(key, role), kernel)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _records(value, role, kernel)
+
+
+def operation_lines(findings):
+    """{(kernel index, source_op_id): its kernel.py lines (_span_chain)} of every operation the findings
+    record with a span."""
+    lines = {}
+    for finding in findings:
+        if isinstance(finding, dict):
+            for _, kernel, record in _records(finding.get('details')):
+                chain = _span_chain(record.get('source_span'))
+                op = _int(record.get('source_op_id'))
+                if chain and 'scope' not in record and op is not None and kernel is not None:
+                    lines.setdefault((kernel, op), chain)
+    return lines
+
+
+def _statement(source_lines, line, callers=()):
+    text = source_lines[line - 1].strip() if 0 < line <= len(source_lines) else ''
+    return (f'kernel.py:{line}' + (f' `{_line(text, 120)}`' if text else '')
+            + (CALLED_FROM.format(lines=', '.join(f'kernel.py:{c}' for c in callers)) if callers else ''))
+
+
+def _line(text, keep):
+    return text if len(text) <= keep else text[:keep - 3] + '...'
+
+
+def finding_where(finding, source_lines, operations):
+    """Where a finding is in kernel.py, as one line: 'write at kernel.py:104 `A[i] = x` / read at ...';
+    without an operation's line, what is known (NO_LINE, TIR_FORM, ANCHOR)."""
+    details = finding.get('details')
+    access = MESSAGE_ACCESS.search(str(finding.get('message') or ''))
+    default = {'load': 'read', 'store': 'write'}[access[1]] if access else None
+    sites, anchor, tir = {}, None, None
+    for role, kernel, record in _records(details):
+        chain = _span_chain(record.get('source_span'))
+        if 'scope' in record:
+            anchor = anchor or ((record['scope'], chain[-1]) if chain and record['scope'] in ANCHOR else None)
+            continue
+        if not chain and _int(record.get('source_op_id')) is not None and kernel is not None:
+            chain = operations.get((kernel, record['source_op_id']), ())
+        if chain:
+            line = chain[-1]
+            if line not in sites or (sites[line][0] is None and role):
+                sites[line] = (role, chain[:-1])
+        elif tir is None and isinstance(record.get('source_text'), str) and record['source_text'].strip():
+            tir = ' '.join(record['source_text'].split())
+    if not sites:
+        for kernel, op in OPERATION_ID.findall(str(finding.get('message') or '')):
+            chain = operations.get((int(kernel), int(op)))
+            if chain:
+                sites.setdefault(chain[-1], (None, chain[:-1]))
+    if sites:
+        parts = [(f'{role or default} at ' if role or default else '') + _statement(source_lines, line, callers)
+                 for line, (role, callers) in list(sites.items())[:WHERE_SHOWN]]
+        if len(sites) > WHERE_SHOWN:
+            parts.append(f'{len(sites) - WHERE_SHOWN} more lines')
+        return ' / '.join(parts)
+    text = NO_LINE + (TIR_FORM.format(text=_line(tir, 160)) if tir else '')
+    return text + (ANCHOR[anchor[0]].format(line=anchor[1]) if anchor else '')
+
+
+def with_where(result, source):
+    """The result with `where` on every finding of its report and of each probe step's report."""
+    report = result.get('report')
+    if not isinstance(report, dict):
+        return result
+    if isinstance(report.get('steps'), dict):
+        for step in report['steps'].values():
+            if isinstance(step, dict):
+                with_where(step, source)
+    findings = report.get('findings')
+    if isinstance(findings, list):
+        lines, operations = source.splitlines(), operation_lines(findings)
+        report['findings'] = [{**{k: f[k] for k in ('status', 'kind') if k in f},
+                               'where': finding_where(f, lines, operations), **f} if isinstance(f, dict) else f
+                              for f in findings]
+    return result
+
+
+PRINTED_KEYS = ('verdict', 'findings', 'findings_total', 'findings_truncated', 'summary', 'analysis_normalization')
+
+
+def printed_report(report):
+    """The part of a synccheck or racecheck report the model's command prints (the saved one is whole)."""
+    return {k: report[k] for k in PRINTED_KEYS if k in report}
+
+
 def main(argv=None, workspace=Path('/workspace'), stdout=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=['probe', 'synccheck', 'racecheck', 'dump', 'numsim'])
@@ -1436,7 +1647,14 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     report = result.get('report', {})
     # A check fails on its failure_kind (diagnostic): a check whose findings are all unproven passes.
     failed = 'error' in result or result.get('failure_kind') is not None or report.get('ok') is False
-    result = with_next_steps(with_facts(result))
+    try:
+        source = Path(options.path).read_text()
+    except (OSError, UnicodeDecodeError):
+        source = ''
+    # Line text is quoted only from the bytes that were checked: kernel.py may have changed since.
+    if hashlib.sha256(source.encode()).hexdigest() != result.get('source_sha256'):
+        source = ''
+    result = with_where(with_next_steps(with_facts(result, source)), source)
     # Saved reports keep up to 50 findings and bounded strings; the printed result fits the tool output.
     result = bound_result(result, SAVED_BUDGET)
     artifact = str(workspace / (options.mode + '-report.json'))
@@ -1447,9 +1665,15 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     archived = history / (options.mode + '-' + result['source_sha256'] + '.json')
     archived.write_text(serialized)
     if 'report' in result and options.mode in ('synccheck', 'racecheck'):
-        result['report'] = {k: result['report'][k] for k in ('verdict', 'findings', 'findings_total', 'findings_truncated',
-                                                              'summary', 'analysis_normalization') if k in result['report']}
-    printed = bound_result(result, PRINTED_BUDGET - 400)
+        result['report'] = printed_report(result['report'])
+    steps = (result.get('report') or {}).get('steps') if options.mode == 'probe' else None
+    if isinstance(steps, dict):
+        # A probe prints each check step's report as the check itself does.
+        result['report'] = {**result['report'], 'steps': {
+            name: {**step, 'report': printed_report(step['report'])}
+            if name in ('synccheck', 'racecheck') and isinstance(step, dict) and isinstance(step.get('report'), dict)
+            else step for name, step in steps.items()}}
+    printed = bound_result(result, PRINTED_BUDGET - 400, compact=True)
     printed['full_report'] = artifact
     printed['archived_report'] = str(archived)
     print(json.dumps(printed, separators=(',', ':'), default=str), file=stdout)

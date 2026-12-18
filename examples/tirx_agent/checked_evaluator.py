@@ -451,8 +451,10 @@ class CheckedEvaluator:
                           'failure_kind': failed.get('failure_kind') or 'cpu_checks',
                           'stage': failed.get('stage', failed['tool']), 'cpu_checks': checks}
                 if report['failure_kind'] == 'checker_execution' and not failed.get('error'):
-                    # A check whose engine failed reports why in its report; keep it for the logs
-                    # (training.failure_cause), never in what the model is shown.
+                    # A check whose engine stopped reports why in its report; keep it for the logs
+                    # (training.failure_cause). The ungraded evaluate message never shows it; a GPU failure
+                    # of the candidate after it shows the stop in details.cpu_check
+                    # (finding_feedback.engine_stop).
                     message = checker_message(failed)
                     if message:
                         report['checker_error'] = message

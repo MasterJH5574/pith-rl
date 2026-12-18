@@ -321,7 +321,7 @@ UNGRADED = {
     'cpu_check_output_exceeded': "The CPU safety checker's output exceeded the evaluation system's capture limit, "
                                  'so this kernel could not be checked.',
     'checker_unsupported': 'The CPU safety checker cannot analyze an operation in this kernel.',
-    'checker_execution': "The CPU safety checker's analysis engine failed on this kernel.",
+    'checker_execution': 'The CPU safety checks did not finish.',
     'gpu_worker_cpu_limit': 'The GPU evaluation worker ran out of its CPU time.',
     'gpu_worker_killed': 'The GPU evaluation worker was killed.',
     'gpu_worker_teardown': 'The GPU evaluation worker failed at its shutdown, so its result was discarded.',
@@ -365,8 +365,11 @@ def _blocking_check(report, severity=False):
     return feedback.blocking_check(report, severity)
 
 
-def _finding(finding):
-    shown = {'kind': finding.get('kind'), 'message': _clip(finding.get('message', ''), FINDING_CHARS)}
+def _finding(finding, source=None, operations=None):
+    # where: the finding's kernel.py lines (finding_feedback.location), which its clipped details may
+    # have cut.
+    shown = {'kind': finding.get('kind'), 'where': feedback.location(finding, source, operations),
+             'message': _clip(finding.get('message', ''), FINDING_CHARS)}
     if finding.get('details'):
         details = json.dumps(finding['details'], default=str)
         shown['details'] = json.loads(details) if len(details) <= FINDING_CHARS else _clip(details, FINDING_CHARS)
@@ -400,7 +403,8 @@ CPU_GATE_KILLED = 'The CPU safety checks reached their per-process CPU-time limi
 # v10 and v11 add to cpu_check_memory_exceeded what the memory use grows with, nothing about how
 # the checks work.
 MEMORY_EXCEEDED_V10 = ('The CPU safety checks ran out of memory twice while analyzing this kernel; their memory use '
-                   'grows with the launch size and the size of the generated program.')
+                   'grows with the launch (the number of CTAs they simulate and the memory those CTAs access) and '
+                   'with the program generated for the checks.')
 UNSUPPORTED = 'The CPU safety checker cannot analyze {operation}{where}{reason}.'
 # A gate run that ran out of memory or crashed, whose repeat was not started or gave no verdict either
 # (checked_evaluator._ungraded_retry, report['retry_outcome']): what happened to each run, under every
@@ -415,8 +419,14 @@ RETRY_OUTCOMES = {
     ('cpu_check_crashed', 'out_of_memory'): 'The CPU safety checker crashed, and its repeat on the same kernel '
                                             'ran out of memory.',
 }
-MEMORY_GROWTH = ' Their memory use grows with the launch size and the size of the generated program.'
+MEMORY_GROWTH = (' Their memory use grows with the launch (the number of CTAs they simulate and the memory those '
+                 'CTAs access) and with the program generated for the checks.')
 COMPILE_FAILED = ' Compiling the kernel also failed (see details.compile_error). The kernel was not graded.'
+# In place of NOT_GRADED after the v10/v11 memory messages and the checker_execution message. Under the
+# current gate a candidate whose CPU checks did not finish goes on to the GPU tests
+# (checked_evaluator._evaluate_unfinished), so a CPU result shown on its own states only that the CPU checks
+# reached no verdict, not that this ends the candidate's evaluation.
+CPU_NO_VERDICT = ' The CPU checks reached no verdict on this kernel.'
 
 
 def evaluate_messages(config):
@@ -575,13 +585,14 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 shown['message'] = GPU_TIMEOUT
             else:
                 budget = f"{report['budget_seconds']} s" if report.get('budget_seconds') else 'time'
-                shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + NOT_GRADED
+                shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + (
+                    CPU_NO_VERDICT if kind == 'checker_execution' else NOT_GRADED)
             if messages in ('v10', 'v11') and kind == 'cpu_check_memory_exceeded':
-                shown["message"] = MEMORY_EXCEEDED_V10 + NOT_GRADED
+                shown["message"] = MEMORY_EXCEEDED_V10 + CPU_NO_VERDICT
             retried = RETRY_OUTCOMES.get((kind, report.get('retry_outcome')))
             if retried:
                 growth = MEMORY_GROWTH if messages in ('v10', 'v11') and kind == 'cpu_check_memory_exceeded' else ''
-                shown['message'] = retried.format(budget=budget) + growth + NOT_GRADED
+                shown['message'] = retried.format(budget=budget) + growth + (CPU_NO_VERDICT if growth else NOT_GRADED)
             # A CPU gate the per-process CPU-time limit killed (checked_evaluator's cpu_limit_kill) is
             # named under every message version, as a command's kill is (CPU_LIMIT_NOTE): v9 and v10
             # said only that the checker stopped before finishing until 2026-12-10.
@@ -624,7 +635,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 # counts those.
                 shown['message'] = (feedback.BLOCKS.format(tool=tool, total=counted) if marked
                                     else _clip(checked.get('summary') or f'{tool} reported findings'))
-                details['findings'] = [_finding(f) for f in listed[:FINDINGS_SHOWN]]
+                operations = feedback.operation_lines(checked.get('findings'))
+                details['findings'] = [_finding(f, source, operations) for f in listed[:FINDINGS_SHOWN]]
                 details['findings_total'] = (check.get('proven_findings_total', len(listed)) if marked
                                              else checked.get('findings_total', len(listed)))
             elif kind == 'correctness' and isinstance(cases, list) and cases:
@@ -642,6 +654,11 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             frames = _kernel_frames(check.get('traceback') or report.get('traceback'))
             if frames:
                 details['where'] = frames
+            # A GPU failure of a candidate the CPU checks did not finish on (checked_evaluator
+            # _evaluate_unfinished): where the engine stopped them, and what the checker reported.
+            stop = feedback.engine_stop((report.get('cpu_gate_unfinished') or {}).get('cpu_checks'), source)
+            if stop:
+                details['cpu_check'] = stop
         if details:
             shown['details'] = details
     reused = (report.get('evaluation_reused_from') or {}).get('candidate')
