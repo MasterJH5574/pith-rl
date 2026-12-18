@@ -3,7 +3,9 @@ import ipaddress
 import logging
 import multiprocessing
 import os
+import sys
 import time
+import traceback
 from typing import Any
 
 import requests
@@ -45,7 +47,7 @@ def get_base_gpu_id(args, rank):
     return start_index
 
 
-def launch_server_process(server_args: ServerArgs) -> multiprocessing.Process:
+def launch_server_process(server_args: ServerArgs, startup_timeout: float | None = None) -> multiprocessing.Process:
     # Expandable segments help the colocated training actor tolerate repeated
     # cache releases, but SGLang's allocator/sleep path does not support them.
     # The rollout Ray actor inherits the job environment, so remove the option
@@ -62,6 +64,9 @@ def launch_server_process(server_args: ServerArgs) -> multiprocessing.Process:
             wait_for_server=True,
         )
 
+    if server_args.enable_memory_saver:
+        _expose_cuda_runtime_to_loader()
+
     multiprocessing.set_start_method("spawn", force=True)
     server_args.host = server_args.host.strip("[]")
     p = multiprocessing.Process(target=_launch_server, args=(server_args, os.getpid()))
@@ -70,13 +75,44 @@ def launch_server_process(server_args: ServerArgs) -> multiprocessing.Process:
     if getattr(server_args, "node_rank", 0) != 0:
         return p
 
-    _wait_server_healthy(
-        base_url=server_args.url(),
-        api_key=server_args.api_key,
-        is_process_alive=lambda: p.is_alive(),
-    )
+    try:
+        _wait_server_healthy(
+            base_url=server_args.url(),
+            api_key=server_args.api_key,
+            is_process_alive=lambda: p.is_alive(),
+            timeout=startup_timeout,
+        )
+    except TimeoutError:
+        kill_process_tree(p.pid)
+        raise
 
     return p
+
+
+def _expose_cuda_runtime_to_loader():
+    """
+    Put the directory of the libcudart this process loaded on LD_LIBRARY_PATH.
+
+    With the memory saver, SGLang starts its schedulers under LD_PRELOAD of torch_memory_saver's
+    preload library, which needs libcudart.so.<major> and has no RPATH. Torch finds a pip-installed
+    CUDA runtime through its own RPATH, so the dynamic loader may not: every scheduler then dies
+    before Python starts.
+    """
+    import torch
+
+    if not torch.version.cuda:
+        return
+    name = f"libcudart.so.{torch.version.cuda.split('.')[0]}"
+    with open("/proc/self/maps") as maps:
+        loaded = {line.split()[-1] for line in maps if line.rstrip().endswith("/" + name)}
+    if len(loaded) != 1:
+        logger.warning(f"Cannot locate the loaded {name} ({sorted(loaded)}); leaving LD_LIBRARY_PATH unchanged")
+        return
+    directory = os.path.dirname(os.path.realpath(loaded.pop()))
+    paths = [path for path in os.environ.get("LD_LIBRARY_PATH", "").split(":") if path]
+    if directory not in paths:
+        os.environ["LD_LIBRARY_PATH"] = ":".join([directory, *paths])
+        logger.info(f"Prepended {directory} to LD_LIBRARY_PATH for {name}")
 
 
 def _launch_server(server_args, parent_pid):
@@ -86,15 +122,27 @@ def _launch_server(server_args, parent_pid):
     # A wedged actor cannot run shutdown(). Its server must still release GPUs
     # when the owner kills that actor before creating a replacement engine.
     kill_itself_when_parent_died()
-    if os.getppid() == parent_pid:
+    if os.getppid() != parent_pid:
+        return
+    try:
         launch_server(server_args)
+    except Exception:
+        # multiprocessing joins this process's non-daemon children (the detokenizer, which never
+        # exits on its own) before it prints the traceback, so a failed startup would hang silently.
+        traceback.print_exc()
+        sys.stderr.flush()
+        try:
+            kill_process_tree(os.getpid(), include_parent=False)
+        finally:
+            os._exit(1)
 
 
-def _wait_server_healthy(base_url, api_key, is_process_alive):
+def _wait_server_healthy(base_url, api_key, is_process_alive, timeout=None):
     headers = {
         "Content-Type": "application/json; charset=utf-8",
         "Authorization": f"Bearer {api_key}",
     }
+    deadline = None if timeout is None else time.monotonic() + timeout
 
     with requests.Session() as session:
         while True:
@@ -107,6 +155,8 @@ def _wait_server_healthy(base_url, api_key, is_process_alive):
 
             if not is_process_alive():
                 raise Exception("Server process terminated unexpectedly.")
+            if deadline is not None and time.monotonic() > deadline:
+                raise TimeoutError(f"SGLang server at {base_url} was not healthy within {timeout:.0f} s")
 
             time.sleep(2)
 
@@ -198,7 +248,9 @@ class SGLangEngine(RayActor):
 
     def _init_normal(self, server_args_dict):
         logger.info(f"Launch HttpServerEngineAdapter at: {self.server_host}:{self.server_port}")
-        self.process = launch_server_process(ServerArgs(**server_args_dict))
+        self.process = launch_server_process(
+            ServerArgs(**server_args_dict), startup_timeout=self.args.rollout_engine_startup_timeout
+        )
         self._register_to_router(server_args_dict)
 
     def _register_to_router(self, server_args_dict):
