@@ -1650,7 +1650,7 @@ if runner == 0:
             if action in ('kill', 'late'): time.sleep(1.0)  # the launcher is gone before go
             report['envelope'] = executor.measure_prepared(prepared)
     except BaseException as error:
-        report['error'] = type(error).__name__ + ': ' + str(error)[:300]
+        report['error'] = type(error).__name__ + ': ' + str(error)[:2000]  # kcoral keeps the whole text
     flag = ctypes.c_int(-1)
     ctypes.CDLL(None).prctl(37, ctypes.byref(flag), 0, 0, 0)
     report.update(runner_children=sorted(executor._children()), subreaper_after=flag.value,
@@ -1695,7 +1695,12 @@ class SplitMeasureTests(unittest.TestCase):
   self.assertEqual((envelope['exit_code'],envelope['stdout'],envelope['stderr']),(0,'{"correct": true}\n','importing\n'))
   self.assertEqual((envelope['worker_step'],envelope['device_uuid'],envelope['artifact_sha256']),('measure','uuid',DIGESTS))
   self.assertEqual(set(envelope),{'isolation','trusted_paths','source_hashes','artifact_sha256','worker_step','exit_code',
-                                  'stdout','stderr','worker_cpu_seconds','wall_seconds','device_uuid','marks'})
+                                  'stdout','stderr','worker_cpu_seconds','wall_seconds','device_uuid','marks',
+                                  'cpu_limits','memory_pressure'})
+  # The launched limits (the kernel's 90 s budget; the hard one at least 95 s, the wall budget being
+  # patched to 1 s here) and the sandbox's faults with the memory counters over its working time.
+  self.assertEqual(envelope['cpu_limits'],[90,95])
+  self.assertLessEqual({'minflt','majflt','window_seconds'},set(envelope['memory_pressure']))
   marks=envelope['marks']
   self.assertLessEqual(marks['prepare'][0],marks['prepare'][1]);self.assertLessEqual(marks['prepare'][1],marks['go'])
   self.assertLessEqual(marks['measure'][0],marks['go']);self.assertLessEqual(marks['go'],marks['measure'][1])
@@ -1724,7 +1729,7 @@ class SplitMeasureTests(unittest.TestCase):
 
  def test_a_measure_timeout_names_its_last_phase_and_cpu(self):
   # kcoral reports only the exception text, so it carries where the measure was and its CPU split.
-  from .kcoral_evaluator import judge_timed_out, timeout_detail
+  from .kcoral_evaluator import judge_timed_out, timeout_detail, timeout_evidence
   for mode,phase in (('hang_in_candidate','candidate_run case 1'),('hang_after_go','none')):
    with self.subTest(mode):
     error=self.run_split(mode)['error']
@@ -1733,6 +1738,8 @@ class SplitMeasureTests(unittest.TestCase):
     self.assertTrue(judge_timed_out(message))
     detail=timeout_detail(message)
     self.assertTrue(detail.startswith(f'measure: last phase {phase}; sandbox cpu user '),detail)
+    # ...and then the sandbox's memory-pressure evidence (remote_executor._pressure_text).
+    self.assertIsInstance(timeout_evidence(detail)['minflt'],int)
   self.assertIsNone(timeout_detail({'kind':'engine','message':"TimeoutExpired: Command '['/usr/bin/bwrap']' timed out"}))
 
  def test_launcher_gone_before_go_falls_back_to_a_single_run(self):
@@ -1745,7 +1752,8 @@ class SplitMeasureTests(unittest.TestCase):
     envelope=self.run_split(mode,action,launcher,boxes=2)['envelope']
     self.assertEqual((envelope['exit_code'],envelope['stdout'],envelope['worker_step']),(0,'{"single": true}\n','measure'))
     self.assertEqual(set(envelope),{'isolation','trusted_paths','source_hashes','artifact_sha256','worker_step','exit_code',
-                                    'stdout','stderr','worker_cpu_seconds','wall_seconds','device_uuid','marks'})
+                                    'stdout','stderr','worker_cpu_seconds','wall_seconds','device_uuid','marks',
+                                    'cpu_limits','memory_pressure'})
     self.assertEqual((envelope['device_uuid'],envelope['artifact_sha256']),('uuid',DIGESTS))
     marks=envelope['marks'];fallback=marks['fallback']
     self.assertEqual((fallback['launcher_exit_code'],fallback['launcher_stderr']),(code,stderr))

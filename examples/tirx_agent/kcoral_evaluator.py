@@ -29,7 +29,7 @@ from kcoral.client import Client, Program
 from kcoral.errors import KCoralError, TransportError
 
 from . import episode_clock
-from .deferred_remeasure import DEFERRED, infra_failure
+from .deferred_remeasure import DEFERRED, cpu_limit_unconfirmed, infra_failure
 from .environment import sandbox_runtime
 from .judge_build import build_judge_artifacts, describe
 from .performance_reward import COMPILER, DEVICE, RECHECK_RETRY
@@ -73,6 +73,29 @@ def timeout_detail(error):
     message = error.get('message') if isinstance(error, dict) else getattr(error, 'message', None)
     found = re.search(r"Command '(measure: [^']*)' timed out", str(message or ''))
     return found.group(1) if found else None
+
+
+def timeout_evidence(detail):
+    """The memory-pressure evidence remote_executor appends to a timeout_detail ('; minflt N; vmstat_<name>
+    N; ...', remote_executor._pressure_text), as the memory_pressure of a measure envelope; None when absent."""
+    found = {}
+    for key, value in re.findall(r'; ([a-z_]+) ([0-9.]+)(?=;|$)', str(detail or '')):
+        number = float(value) if '.' in value else int(value)
+        for prefix, suffix, part in (('vmstat_', '', 'vmstat'), ('psi_', '_us', 'psi_us'),
+                                     ('cgroup_psi_', '_us', 'cgroup_psi_us'), ('cgroup_events_', '', 'cgroup_events'),
+                                     ('cgroup_memory_', '', 'cgroup_memory')):
+            if key.startswith(prefix) and key.endswith(suffix):
+                found.setdefault(part, {})[key[len(prefix):len(key) - len(suffix)]] = number
+                break
+        else:
+            if key in ('minflt', 'majflt', 'window_seconds'):
+                found[key] = number
+    if 'minflt' not in found:
+        return None
+    cpu = re.search(r'sandbox cpu user [\d.]+ s system ([\d.]+) s', str(detail))
+    if cpu and found['minflt'] > 0:
+        found['system_us_per_fault'] = round(float(cpu.group(1)) * 1e6 / found['minflt'], 3)
+    return found
 
 
 def timeout_phase(detail):
@@ -219,7 +242,7 @@ def hang_phase(report):
         cpu = {'user': float(found.group(1)), 'system': float(found.group(2))} if found else {}
     else:
         return None
-    if cpu.get('system', 0) > cpu.get('user', 0):
+    if cpu.get('system', 0) > cpu.get('user', 0) or cpu_limit_unconfirmed(report):
         return None
     return phase if str(phase or '').partition(' ')[0] in KERNEL_PHASES else None
 
@@ -764,9 +787,12 @@ class KcoralEvaluator:
                 self.builds.pop(next(iter(self.builds)))
         return build
 
-    def _killed(self, source, exit_code, cpu, step, phase=None):
+    def _killed(self, source, exit_code, cpu, step, phase=None, envelope=None):
         expected_hash = hashlib.sha256(source.encode()).hexdigest()
-        return {'correct': False, 'eligible': False, 'numerically_correct': None,
+        # The sandbox's CPU-time limits ([soft, hard]; deferred_remeasure.cpu_limit_unconfirmed) and its
+        # memory-pressure evidence, when the executor recorded them.
+        recorded = {key: envelope[key] for key in ('cpu_limits', 'memory_pressure') if (envelope or {}).get(key)}
+        return {**recorded, 'correct': False, 'eligible': False, 'numerically_correct': None,
                 'failure_kind': KILLED_EXIT_CODES[exit_code], 'stage': 'gpu_worker', 'worker_step': step,
                 # The measure's last phase line when the limit stopped it (hang_phase), or None.
                 'phase': phase,
@@ -900,6 +926,8 @@ class KcoralEvaluator:
                       'service_request_id': result.request_id, 'service_instance_id': health['instance_id'],
                       'timeout_detail': timeout_detail(result.error),
                       'phase': timeout_phase(timeout_detail(result.error)),
+                      **({'memory_pressure': timeout_evidence(timeout_detail(result.error))}
+                         if timeout_evidence(timeout_detail(result.error)) else {}),
                       'error': 'The GPU evaluation did not finish within its time limit; no numerical verdict '
                                'was reached.'}
             stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
@@ -917,7 +945,9 @@ class KcoralEvaluator:
         cpu = envelope.get('worker_cpu_seconds')
         if envelope['exit_code'] in KILLED_EXIT_CODES:
             report = self._killed(source, envelope['exit_code'], cpu, envelope.get('worker_step'),
-                                  envelope.get('phase'))
+                                  envelope.get('phase'), envelope)
+            if cpu_limit_unconfirmed(report):
+                report['cpu_limit_unconfirmed'] = True
         elif envelope['exit_code']:
             # CUDA can abort the fresh worker before it serializes its report. A CUDA error the
             # kernel causes is its failure, a GPU or driver failure leaves it ungraded
@@ -954,6 +984,9 @@ class KcoralEvaluator:
         # Per step: exit code, user/system CPU and wall seconds; and the request's GPU lease.
         report['worker_steps']={'prepare': prepare_step,
                                 'measure': {k: envelope.get(k) for k in ('exit_code', 'worker_cpu_seconds', 'wall_seconds')}}
+        for key in ('cpu_limits', 'memory_pressure'):
+            if envelope.get(key):
+                report['worker_steps']['measure'][key] = envelope[key]
         report['worker_marks']=envelope.get('marks')
         report['service_lease_ms']={'wait':getattr(result,'lease_wait_ms',None),'held':getattr(result,'lease_held_ms',None)}
         for name,code in report.pop('generated_code',{}).items():
