@@ -611,7 +611,15 @@ def report_text(tool, check):
     if isinstance(body.get('report'), dict) and 'findings' in body['report']:
         body['report'] = {**body['report'], 'findings': findings}
         if any(f.get('proven') is True for f in listed):
-            body['report']['findings_total'] = check.get('proven_findings_total', len(listed))
+            # The checker's summary and truncation flag count every finding: give the proven ones'.
+            body['report'].pop('summary', None)
+            total = check.get('proven_findings_total')
+            if isinstance(total, int):
+                body['report']['findings_total'] = total
+                body['report']['findings_truncated'] = total > len(listed)
+            else:
+                body['report'].pop('findings_total', None)
+                body['report'].pop('findings_truncated', None)
     text = json.dumps(body, indent=1, default=str)
     while len(text.encode()) > REPORT_FILE_BYTES and findings:
         findings = findings[:len(findings) // 2]

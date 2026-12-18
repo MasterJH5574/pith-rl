@@ -214,10 +214,16 @@ class NextStepTests(unittest.TestCase):
                          'synccheck found 1 finding in the kernel. These findings block the evaluation.')
         # The report file holds the proven findings, counted, without the gate's marks.
         report['cpu_checks']['synccheck']['proven_findings_total'] = 7
+        report['cpu_checks']['synccheck']['report']['findings_truncated'] = True
         saved = json.loads(ff.report_text('synccheck', report['cpu_checks']['synccheck']))
         self.assertEqual([f['kind'] for f in saved['report']['findings']], ['data_race'])
-        self.assertEqual(saved['report']['findings_total'], 7)
+        self.assertEqual((saved['report']['findings_total'], saved['report']['findings_truncated']), (7, True))
+        self.assertNotIn('summary', saved['report'])  # the checker's summary counts every finding
         self.assertNotIn('proven', json.dumps(saved))
+        # Without the gate's count, no total or truncation flag that would count the unproven findings.
+        del report['cpu_checks']['synccheck']['proven_findings_total']
+        saved = json.loads(ff.report_text('synccheck', report['cpu_checks']['synccheck']))
+        self.assertFalse({'findings_total', 'findings_truncated', 'summary'} & set(saved['report']))
         # Unmarked findings (an older gate) are all shown, as before.
         shown = tool_result(checks('error', [race(1, 2), uninitialized(3)], 'clean', []), 1, None, findings=ALL,
                             source=SOURCE)

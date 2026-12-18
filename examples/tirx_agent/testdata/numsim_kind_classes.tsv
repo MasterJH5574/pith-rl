@@ -1,0 +1,107 @@
+kind	class	emit site (tirx-harness 0f9c751, engine-rs/src unless .py)	why
+aligned_sync_contract_mismatch	engine_internal	strict_named_barrier.rs:774	mixed .aligned and unaligned arrivals: no PTX rule found
+async_group_issuer_violation	engine_internal	executor.rs:913	the engine models one issuing lane per async-group op; more lanes are legal PTX
+cluster_barrier_context_mismatch	engine_internal	cluster_barriers.rs:337	the engine's cluster context
+cluster_barrier_contract_mismatch	engine_internal	strict_cluster_barrier.rs:373	the engine's participant contract
+cluster_barrier_duplicate_wait	engine_internal	strict_cluster_barrier.rs:476	two waits on one phase: no PTX rule found
+cluster_barrier_early_arrival	proven	strict_cluster_barrier.rs:392	a warp arrives twice before the cluster barrier completes (PTX 9.7.15.3: arrive only once)
+cluster_barrier_generation_overflow	engine_internal	cluster_barriers.rs:217	u64 overflow of the engine's generation counter
+cluster_barrier_partial_warp	engine_internal	strict_cluster_barrier.rs:350; cluster_barriers.rs:278	partial-warp arrival, legal without .aligned; one site is the engine's unsupported unaligned wait
+cluster_barrier_rearrival_without_wait	engine_internal	completion.rs:1234 (from the strict checker)	arrive again after completion without a wait: PTX permits it after a wait, prohibits only a second arrival before completion
+cluster_barrier_resume_before_completion	engine_internal	strict_cluster_barrier.rs:512	the engine's waiter bookkeeping
+cluster_barrier_resume_without_registration	engine_internal	strict_cluster_barrier.rs:504,520	the engine's waiter bookkeeping
+cluster_barrier_unexpected_participant	engine_internal	strict_cluster_barrier.rs:383	the engine's participant contract
+cluster_barrier_wait_before_arrival	engine_internal	strict_cluster_barrier.rs:447	a wait before the warp's arrival: a hang the GPU tests settle
+data_race	proven	native_analysis/racecheck/race_check_python.rs:468	two conflicting accesses, one a write, with no ordering between them
+deadlock	engine_internal	executor.rs:630	every warp blocked in the engine: the GPU tests settle a real hang (kernel_timeout); one of six audited deadlock kernels passed on the GPU
+elect_sync_named_barrier	engine_internal	strict_named_barrier.rs:362	the engine's model of elect.sync control flow
+fixed_sync_nonconfluent	engine_internal	native_analysis/synccheck/sync_check_python.rs:811	the end state depends on the schedule: not proven clean
+fixed_sync_protocol_error	engine_internal	native_analysis/synccheck/sync_check_python.rs:757	the fixed-synchronization verifier rejected the program: not proven clean
+full_cta_aligned_control	engine_internal	strict_named_barrier.rs:842	warps missing from a full-CTA aligned barrier: a hang the GPU tests settle, or exited warps
+invalid_launch	proven	checker_runner.py:805	launch exceeds sm_100a limits (threads, shared memory)
+mbarrier_acquire_before_completion	engine_internal	native_analysis/synccheck/strict_mbarrier.rs:1439	the strict state and the physical wait disagree
+mbarrier_arrival_overflow	proven	native_analysis/synccheck/strict_mbarrier.rs:1098; hardware_barriers.rs:2150	more arrivals than the phase expects: an arrive in the next phase before any wait (PTX 9.7.15.16.5.1: a wait must return True before an arrive in the subsequent phase)
+mbarrier_arrive_before_consumption	proven	native_analysis/synccheck/strict_mbarrier.rs:1039	arrive on a completed phase no wait has observed (same PTX rule)
+mbarrier_causal_already_initialized	proven	native_analysis/sync_causality.rs:633	init on a valid mbarrier (PTX: undefined; invalidate first)
+mbarrier_causal_completion_token_stale	engine_internal	native_analysis/sync_causality.rs:833	the same, across an mbarrier epoch
+mbarrier_causal_reinitialize_generation_mismatch	engine_internal	native_analysis/sync_causality.rs:937	the engine's generation bookkeeping
+mbarrier_causal_reinitialize_with_outstanding_completions	engine_internal	native_analysis/sync_causality.rs:964	re-init with completions outstanding after inval: no PTX rule found
+mbarrier_causal_use_before_init	proven	native_analysis/sync_causality.rs:606	use of an mbarrier never initialized (PTX: must be initialized prior to use)
+mbarrier_completion_after_generation_complete	engine_internal	native_analysis/synccheck/strict_mbarrier.rs:1256	a transaction completes after the phase the engine bound it to at issue; the hardware credits the current phase, so whether the accounting is wrong depends on the phase the kernel meant
+mbarrier_counter_overflow	engine_internal	native_analysis/synccheck/strict_mbarrier.rs:1098,1280	u64 overflow of the engine's counters
+mbarrier_duplicate_arrival_target	engine_internal	hardware_barriers.rs:1109	the engine's arrival batching
+mbarrier_duplicate_waiter	engine_internal	hardware_barriers.rs:2432	the engine's waker registration
+mbarrier_expect_tx_before_consumption	engine_internal	native_analysis/synccheck/strict_mbarrier.rs:964	the strict checker's phase-reuse rule; PTX requires the wait only before an arrive-on
+mbarrier_generation_already_consumed	engine_internal	native_analysis/sync_causality.rs:1059	a second consuming wait of one phase: many threads may wait on a phase
+mbarrier_generation_overflow	engine_internal	strict_named_barrier.rs:410	u64 overflow of the engine's generation counter
+mbarrier_generation_release_missing	engine_internal	native_analysis/sync_causality.rs:1026	the engine's causal record of a phase is missing
+mbarrier_init_not_happens_before_use	engine_internal	native_analysis/sync_causality.rs:1153	the engine finds no ordering from init to use: rests on its causal model being complete
+mbarrier_invalid_expected_arrivals	proven	native_analysis/synccheck/strict_mbarrier.rs:857; hardware_barriers.rs:901	expected arrival count outside 1..2^20-1 (PTX Table 43)
+mbarrier_invalid_phase	engine_internal	native_analysis/synccheck/strict_mbarrier.rs:271; hardware_barriers.rs:1602	a parity operand other than 0 or 1: PTX uses its integer parity, so it is legal
+mbarrier_invalid_state_token	engine_internal	hardware_barriers.rs:1724	a state token two or more phases old: no PTX rule names it
+mbarrier_invalidate_with_outstanding_work	engine_internal	native_analysis/synccheck/strict_mbarrier.rs:821	mbarrier.inval with waiters or tokens: no PTX rule found
+mbarrier_local_arrive_remote_address	proven	runtime/sync.rs:1644	a .shared::cta mbarrier op on another CTA's address (PTX: undefined)
+mbarrier_prior_generation_consumption_not_happens_before	engine_internal	native_analysis/sync_causality.rs:1223	a wait exists but the engine finds no ordering to the next arrive: rests on its causal model being complete
+mbarrier_prior_generation_missing	engine_internal	native_analysis/sync_causality.rs:1197	the engine's causal record of a phase is missing
+mbarrier_prior_generation_not_consumed	proven	native_analysis/sync_causality.rs:1212	arrive in a phase whose prior phase no wait consumed at all (same PTX rule)
+mbarrier_reinit_before_consumption	proven	native_analysis/synccheck/strict_mbarrier.rs:1544; hardware_barriers.rs:917	init on a valid mbarrier whose phase completed or has waiters (PTX: undefined)
+mbarrier_reinit_while_active	proven	native_analysis/synccheck/strict_mbarrier.rs:1565; hardware_barriers.rs:926	init on a valid mbarrier with a pending phase (PTX: init on a valid object is undefined)
+mbarrier_reinit_without_inval	proven	native_analysis/synccheck/strict_mbarrier.rs:1575; hardware_barriers.rs:942	init on a valid mbarrier without mbarrier.inval (PTX: undefined)
+mbarrier_stale_completion	engine_internal	native_analysis/synccheck/strict_mbarrier.rs:1247	the same, for an older phase
+mbarrier_transaction_over_delivery	proven	native_analysis/synccheck/strict_mbarrier.rs:1098,1280	phase completes with more transaction bytes than expected (PTX: tx-count must be the total the phase tracks)
+mbarrier_use_before_init	proven	native_analysis/synccheck/strict_mbarrier.rs:810	use of an mbarrier never initialized (PTX: must be initialized prior to use)
+named_barrier_arrival_overflow	engine_internal	strict_named_barrier.rs:686	more arrivals than the bar count: no PTX rule for named barriers
+named_barrier_contract_mismatch	proven	strict_named_barrier.rs:642	threads of one barrier instance give different counts (PTX: undefined)
+named_barrier_counter_overflow	engine_internal	strict_named_barrier.rs:680	u64 overflow of the engine's counters
+named_barrier_duplicate_contribution	engine_internal	strict_named_barrier.rs:655	the same lanes arrive twice at one bar instance: arrivals count, no PTX rule found
+named_barrier_generation_overflow	engine_internal	strict_named_barrier.rs:410	u64 overflow of the engine's generation counter
+named_barrier_invalid_arrival_count	engine_internal	strict_named_barrier.rs:623	an operation with no active lanes reached the engine
+named_barrier_invalid_expected_arrivals	proven	strict_named_barrier.rs:616	bar thread count 0 (PTX: a multiple of the warp size)
+named_barrier_resume_without_registration	engine_internal	strict_named_barrier.rs:930	the engine's waiter bookkeeping
+oob	proven	executor.rs:940 (EngineError::out_of_bounds)	an access outside its buffer (the bookkeeping and unsettled messages excepted: finding_class)
+ptx_contract_violation	proven	executor.rs:932	an instruction use the PTX ISA defines as invalid or undefined
+register_oversubscription	engine_internal	setmaxnreg.rs:1516	setmaxnreg.inc beyond the pool: the hardware waits for registers, the engine fails
+scope_mismatch	engine_internal	native_analysis/racecheck/race_check_python.rs:379	release and acquire scopes do not match: no ordering, but no conflicting access is shown
+setmaxnreg_context_mismatch	engine_internal	setmaxnreg.rs:227,656,753	the engine's plan and warp context disagree
+setmaxnreg_divergence	engine_internal	executor.rs:1216 (deadlock on setmaxnreg)	a deadlock: the GPU tests settle it
+setmaxnreg_incomplete_warpgroup	proven	setmaxnreg.rs:691	setmaxnreg in a CTA without the four warps of the warpgroup (PTX: warpgroup-wide)
+setmaxnreg_invalid_count	proven	setmaxnreg.rs:679	register count outside 24..256 or not a multiple of 8 (PTX)
+setmaxnreg_invalid_direction	proven	setmaxnreg.rs:1087	.inc below or .dec above the current count (PTX: undefined)
+setmaxnreg_missing_warpgroup_sync	proven	setmaxnreg.rs:1068	a second setmaxnreg without the warpgroup synchronization PTX requires between them
+setmaxnreg_partial_warp_participation	proven	setmaxnreg.rs:665	setmaxnreg.sync.aligned by part of a warp (PTX: all threads)
+setmaxnreg_pool_deadlock	engine_internal	executor.rs:1216 (deadlock on the register pool)	a deadlock: the GPU tests settle it
+setmaxnreg_sequence_mismatch	engine_internal	setmaxnreg.rs:1034,1056	the engine's ordinal bookkeeping
+setmaxnreg_sequence_overflow	engine_internal	setmaxnreg.rs:708,782,1047	engine counter overflow
+signal_protocol_error	proven	native_analysis/racecheck/race_check_python.rs:346	plain access to a wait_until signal with no happens-before: an unsynchronized conflicting access
+sync_causality_duplicate_participant	engine_internal	native_analysis/sync_causality.rs:568	the engine passed a warp twice; a real double arrival is synchronization_duplicate_arrival
+synchronization_contract_mismatch	proven	collectives.rs:195; hardware_barriers.rs:3080	participants of one barrier occurrence disagree on its count or participants
+synchronization_duplicate_arrival	proven	hardware_barriers.rs:3094; cluster_barriers.rs:198	the same lanes arrive twice at one barrier phase
+synchronization_duplicate_contribution	engine_internal	collectives.rs:198	a warp contributes twice to an engine collective: no PTX rule found
+synchronization_duplicate_waiter	engine_internal	collectives.rs:1026; hardware_barriers.rs:2432	the engine's waker registration
+synchronization_empty_participant_set	engine_internal	completion.rs:345	engine construction
+synchronization_invalid_warpgroup_width	engine_internal	completion.rs:432	engine construction
+synchronization_key_scope_mismatch	engine_internal	completion.rs:466	two engine-built values disagree
+synchronization_not_a_participant	proven	completion.rs:472	a warp joins a barrier occurrence it is not a participant of
+synchronization_phase_already_armed	engine_internal	completion.rs (hub)	the completion hub's own phase bookkeeping
+synchronization_phase_already_complete	engine_internal	completion.rs (hub)	the completion hub's own phase bookkeeping
+synchronization_phase_not_armed	engine_internal	completion.rs (hub)	the completion hub's own phase bookkeeping
+synchronization_phase_out_of_order	engine_internal	completion.rs (hub)	the completion hub's own phase bookkeeping
+synchronization_transaction_overflow	engine_internal	hardware_barriers.rs:1333,2150	u64 overflow of the engine's counters
+synchronization_undefined_occurrence	engine_internal	hardware_barriers.rs:3282	a lookup in the hub's own state
+tcgen_alloc_after_relinquish	proven	tcgen.rs:863	tcgen05.alloc after relinquish_alloc_permit (PTX: not allowed)
+tcgen_allocation_size_increase	engine_internal	tcgen.rs:876	an engine rule on allocation sizes, not a PTX one
+tcgen_allocation_unavailable	engine_internal	tcgen.rs:960	tcgen05.alloc with no free columns: the hardware blocks, the engine fails
+tcgen_collective_argument_mismatch	engine_internal	tcgen.rs:789	paired CTAs' lifecycle arguments differ: no PTX rule found
+tcgen_cta_group_mismatch	proven	tcgen.rs:849	mixed cta_group values (PTX: all tcgen05 instructions of a kernel use the same)
+tcgen_deallocation_mismatch	proven	tcgen.rs:895	tcgen05.dealloc of columns no allocation holds
+tcgen_invalid_columns	proven	tcgen.rs:696	tcgen05.alloc columns not a power of two in 32..512 (PTX)
+tcgen_invalid_cta_group	proven	tcgen.rs:604	cta_group other than 1 or 2
+tcgen_live_allocations_at_exit	proven	tcgen.rs:547	TMEM still allocated at kernel exit (PTX: all must be deallocated)
+tcgen_missing_peer_cta	proven	tcgen.rs:747	cta_group::2 in a CTA without a peer in its cluster
+tcgen_partial_warp_participation	proven	runtime/tcgen_lifecycle.rs:51	tcgen05.alloc/dealloc .sync.aligned by part of a warp
+tma_shared_address_misaligned	proven	executor.rs:924	TMA shared-memory operand not 128-byte aligned (PTX cp.async.bulk.tensor requirement)
+tmem_access_invalid_target	engine_internal	tcgen.rs:420	the engine cannot resolve the target CTA
+tmem_access_out_of_bounds	proven	tcgen.rs:399,477	TMEM columns past the 512-column capacity
+tmem_access_outside_live_allocation	proven	tcgen.rs:449	tcgen05.ld/st/mma on TMEM columns no live allocation covers
+tmem_access_range_overflow	engine_internal	tcgen.rs:393	usize overflow of the engine's column arithmetic
+warp_collective_divergence	proven	executor.rs:874; runtime/sync.rs:69	.sync/.aligned warp-collective op reached by part of the warp (PTX: all threads must execute it)

@@ -2,8 +2,8 @@
 
 The names the engine's kind functions return (executor.rs engine_error_kind and synchronization_error_kind,
 the tcgen, TMEM and setmaxnreg kind names, synccheck's protocol kind functions), the "kind" items its
-Python bridges set (findings, and also their effect and limit sub-objects), and the kinds
-checker_report.py and checker_runner.py give findings. The CPU gate's classification
+Python bridges set (findings, and also their effect and limit sub-objects), and the kinds every Python
+module of numsim gives a dict (checker_report.py, checker_runner.py, value_analysis.py, ...). The CPU gate's classification
 (harness_check.finding_class) must place each of them; examples/tirx_agent/testdata/numsim_kinds.json is
 this list for the harness the image pins, and test_harness_messages checks it against the lists.
 Regenerate it after a harness bump: python numsim_finding_kinds.py <harness>/tools/src/tirx_harness/numsim.
@@ -56,8 +56,10 @@ def finding_kinds(root):
                 depth += {'(': 1, ')': -1}.get(text[i], 0)
                 i += 1
             kinds.update(LIT.findall(text[m.end():i - 1]))
-    for name in ('checker_report.py', 'checker_runner.py'):
-        text = (root / name).read_text()
+    for path in sorted(root.rglob('*.py')):
+        if 'test' in path.name:
+            continue
+        text = path.read_text()
         kinds.update(re.findall(r'get\("kind", "([a-z_]+)"\)', text))
         kinds.update(re.findall(r'add\(\s*"(?:error|review|incomplete)",\s*"([a-z_]+)"', text))
         kinds.update(re.findall(r'"kind": "([a-z_]+)"', text))

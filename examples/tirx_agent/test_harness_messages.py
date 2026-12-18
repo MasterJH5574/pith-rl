@@ -624,9 +624,11 @@ class EngineErrorSideTests(HarnessTool):
         # The kinds of a finding's parts (effects, resource limits, analysis scopes), never of a finding.
         parts = {'applied', 'count', 'cluster_barrier', 'mbarrier_arrive', 'mbarrier_arrive_batch',
                  'mbarrier_completion', 'mbarrier_completion_issue', 'mbarrier_wait', 'named_barrier_arrive',
-                 'ready', 'registered', 'milliseconds', 'subset', 'full_launch', 'missing_input_bindings'}
+                 'ready', 'registered', 'milliseconds', 'subset', 'full_launch', 'missing_input_bindings',
+                 'span', 'sequential', 'bool', 'integer', 'cuda'}
         with self.tool() as tool:
-            lists = {'proven': tool.PROVEN_KINDS, 'review': tool.REVIEW_KINDS,
+            lists = {'proven': tool.PROVEN_KINDS, 'engine_internal': tool.ENGINE_INTERNAL_KINDS,
+                     'review': tool.REVIEW_KINDS,
                      'umbrella': {k for k in kinds if tool.UMBRELLA_KIND.fullmatch(k)},
                      'checker_side': tool.CHECKER_SIDE_KINDS, 'engine_limit': tool.ENGINE_LIMIT_KINDS,
                      'generic': tool.GENERIC_KINDS, 'parts': parts}
@@ -634,17 +636,36 @@ class EngineErrorSideTests(HarnessTool):
                 with self.subTest(kind=kind):
                     self.assertEqual(len([name for name, members in lists.items() if kind in members]), 1)
             # Every listed kind is one the engine names (checker_side holds Python-side kinds too).
-            for name in ('proven', 'review', 'engine_limit', 'generic'):
+            for name in ('proven', 'engine_internal', 'review', 'engine_limit', 'generic'):
                 self.assertLessEqual(set(lists[name]), kinds, name)
             # Kept out of PROVEN_KINDS: the engine's own state and the kinds that are not the kernel's.
             for kind in tool.PROVEN_KINDS:
                 self.assertFalse(re.search(r'_unmodeled$|_state_missing$', kind), kind)
+            # Every kind of PROVEN_KINDS and ENGINE_INTERNAL_KINDS has its emit site and reason in the table.
+            rows = [line.split('\t') for line in
+                    (Path(__file__).parent / 'testdata/numsim_kind_classes.tsv').read_text().splitlines()[1:]]
+            self.assertTrue(all(len(row) == 4 and row[2] and row[3] for row in rows))
+            self.assertEqual({row[0] for row in rows if row[1] == 'proven'}, set(tool.PROVEN_KINDS))
+            self.assertEqual({row[0] for row in rows if row[1] == 'engine_internal'}, set(tool.ENGINE_INTERNAL_KINDS))
             # Each class at error level.
-            for kind, expected in (('named_barrier_arrival_overflow', 'checker_findings'),
-                                   ('cluster_barrier_early_arrival', 'checker_findings'),
+            for kind, expected in (('cluster_barrier_early_arrival', 'checker_findings'),
                                    ('setmaxnreg_invalid_count', 'checker_findings'),
-                                   ('tmem_access_range_overflow', 'checker_findings'),
-                                   ('synchronization_phase_out_of_order', 'checker_findings'),
+                                   ('mbarrier_arrive_before_consumption', 'checker_findings'),
+                                   ('tmem_access_outside_live_allocation', 'checker_findings'),
+                                   ('named_barrier_arrival_overflow', 'checker_execution'),
+                                   ('tmem_access_range_overflow', 'checker_execution'),
+                                   ('synchronization_phase_out_of_order', 'checker_execution'),
+                                   ('synchronization_undefined_occurrence', 'checker_execution'),
+                                   ('fixed_sync_nonconfluent', 'checker_execution'),
+                                   ('tcgen_allocation_unavailable', 'checker_execution'),
+                                   ('mbarrier_stale_completion', 'checker_execution'),
+                                   ('mbarrier_causal_completion_token_stale', 'checker_execution'),
+                                   ('mbarrier_completion_after_generation_complete', 'checker_execution'),
+                                   ('mbarrier_invalid_phase', 'checker_execution'),
+                                   ('deadlock', 'checker_execution'),
+                                   ('setmaxnreg_divergence', 'checker_execution'),
+                                   ('value_analysis_incomplete', 'checker_execution'),
+                                   ('schedule_dependent_atomic_value', None),
                                    ('tcgen_lifecycle_state_missing', 'checker_execution'),
                                    ('sync_causality_clock_overflow', 'checker_execution'),
                                    ('physical_race', 'checker_execution'),
@@ -654,6 +675,21 @@ class EngineErrorSideTests(HarnessTool):
                         'verdict': 'error', 'findings': [engine_error('x', kind=kind)]}})
                     self.assertEqual(result['failure_kind'], expected)
                     self.assertNotIn('unclassified_finding_kinds', result)
+
+    def test_the_proven_count_survives_every_bound(self):
+        race = engine_error('unordered write/read ' + 'x' * 3000, kind='data_race')
+        uninit = engine_error('read of uninitialized bytes ' + 'y' * 3000, status='review', kind='uninitialized_read')
+        with self.tool() as tool:
+            report = {'verdict': 'error', 'findings': [uninit] * 300 + [race] * 200}
+            result = {'tool': 'racecheck', 'source_sha256': 'x', 'report': report,
+                      'unclassified_finding_kinds': ['engine_internal_invariant']}
+            result = {**tool.diagnostic(result), **result}
+            self.assertEqual(result['proven_findings_total'], 200)
+            for budget in (12_000, 4_000, 1_500):
+                with self.subTest(budget=budget):
+                    small = tool.bound_result(result, budget)
+                    self.assertEqual(small['proven_findings_total'], 200)
+                    self.assertEqual(small['failure_kind'], 'checker_findings')
 
     @unittest.skipUnless(os.environ.get('TIRX_HARNESS_NUMSIM'), 'set TIRX_HARNESS_NUMSIM to a tirx_harness/numsim')
     def test_the_kind_list_is_the_pinned_harness(self):
@@ -665,9 +701,9 @@ class EngineErrorSideTests(HarnessTool):
                          json.loads((Path(__file__).parent / 'testdata/numsim_kinds.json').read_text()))
 
     def test_typed_kernel_findings_are_still_graded(self):
-        for kind in ('oob', 'deadlock', 'ptx_contract_violation', 'warp_collective_divergence', 'invalid_launch',
-                     'mbarrier_arrival_overflow', 'tma_shared_address_misaligned', 'setmaxnreg_divergence',
-                     'data_race', 'mbarrier_invalid_phase', 'fixed_sync_protocol_error', 'tmem_access_outside_live_allocation'):
+        for kind in ('oob', 'ptx_contract_violation', 'warp_collective_divergence', 'invalid_launch',
+                     'mbarrier_arrival_overflow', 'tma_shared_address_misaligned', 'data_race',
+                     'tmem_access_outside_live_allocation', 'mbarrier_use_before_init', 'tcgen_live_allocations_at_exit'):
             with self.subTest(kind=kind):
                 self.assertEqual(self.failure_kind(engine_error('defect', kind=kind)), 'checker_findings')
 
