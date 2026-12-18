@@ -1369,6 +1369,13 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         # kept through optimization) reuse that complete triple instead of three new requests.
         earlier = sample.metadata.setdefault("tirx_rechecks", [])
         report = deepcopy(await final_evaluation(evaluate, best["source"], task_metadata, earlier, deferral=deferral))
+        retried = (report.get("performance_score") or {}).get("recheck_retries") or {}
+        if retried.get("attempts"):
+            # The rechecks' retries of our failures (final_evaluation): already left out of the model's
+            # clock; at the first-correct boundary they also move the real-time cap, as a deferral does.
+            sample.metadata.setdefault("tirx_recheck_retries", []).append({"termination": reason, **retried})
+            if reason == 'first_correct' and hasattr(deadline, 'extend_cap'):
+                deadline.extend_cap(retried["used_seconds"])
         if deferral is not None:
             sample.metadata[deferral_key] = deferral.summary()
             if reason == 'first_correct' and hasattr(deadline, 'extend_cap'):

@@ -9,7 +9,7 @@ from hashlib import sha256
 from unittest.mock import AsyncMock, patch
 
 from .deferred_remeasure import DEFERRED, Deferral, deferrable, parse
-from .performance_reward import final_evaluation
+from .performance_reward import final_evaluation, recheck_retries
 from .test_core import Environment, Sample, Tokenizer
 from .test_performance_reward import SOURCE, TASK, reports
 
@@ -96,18 +96,23 @@ class RecheckDeferralTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_recheck_slot_without_a_verdict_is_measured_again_later(self):
         good = reports([.002, .00201, .00202])
         clock = Clock()
-        evaluate = AsyncMock(side_effect=[good[0], good[1], KILL, KILL, KILL, KILL, good[2]])
+        # The slot's two quick repeats, its three retries of our failures 30, 60 and 120 s apart
+        # (performance_reward.RECHECK_OURS_DELAYS), then the deferral's 120 and 300 s.
+        evaluate = AsyncMock(side_effect=[good[0], good[1], *[KILL] * 7, good[2]])
         deferral = Deferral([120, 300], 2400, 2, now=clock.now, sleep=clock.sleep)
-        r = await final_evaluation(evaluate, SOURCE, {'task_id': TASK}, deferral=deferral)
-        self.assertEqual(evaluate.await_count, 7)
-        self.assertEqual(clock.slept, [120, 300])
+        r = await final_evaluation(evaluate, SOURCE, {'task_id': TASK}, deferral=deferral,
+                                   retries=recheck_retries(now=clock.now, sleep=clock.sleep))
+        self.assertEqual(evaluate.await_count, 10)
+        self.assertEqual(clock.slept, [30, 60, 120, 120, 300])
         self.assertEqual(r['performance_score']['median_latency_ms'], .00201)
         self.assertTrue(r['performance_score']['infrastructure_retries'][-1]['deferred'])
+        self.assertEqual(r['performance_score']['recheck_retries']['causes'], {'gpu_worker_cpu_limit': 3})
         # Without a deferral the slot stays without a verdict, as before.
-        evaluate = AsyncMock(side_effect=[good[0], good[1], KILL, KILL, KILL])
-        r = await final_evaluation(evaluate, SOURCE, {'task_id': TASK})
+        evaluate = AsyncMock(side_effect=[good[0], good[1], *[KILL] * 6])
+        r = await final_evaluation(evaluate, SOURCE, {'task_id': TASK},
+                                   retries=recheck_retries(now=clock.now, sleep=clock.sleep))
         self.assertIsNone(r['performance_score']['reward'])
-        # A hang while the kernel ran is never deferred.
+        # A hang while the kernel ran is never retried nor deferred.
         evaluate = AsyncMock(side_effect=[good[0], good[1], HANG, HANG, HANG])
         r = await final_evaluation(evaluate, SOURCE, {'task_id': TASK},
                                    deferral=Deferral([120], 2400, 2, now=clock.now, sleep=clock.sleep))
@@ -196,6 +201,10 @@ class FirstCorrectTests(unittest.IsolatedAsyncioTestCase):
         self.clock = Clock()
         # The deferral reads the same fake clock its sleeps advance (only that module's time).
         patcher = patch('examples.tirx_agent.deferred_remeasure.time', SimpleNamespace(monotonic=self.clock.now))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # These tests are the deferral's: no short retries of our failures first (RecheckRetryTests).
+        patcher = patch('examples.tirx_agent.performance_reward.RECHECK_OURS_DELAYS', ())
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -311,6 +320,26 @@ class FirstCorrectTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(episode.record()['excluded_seconds'], {'deferred_remeasure': 1020})
         self.assertGreater(sample.reward, -1)  # the acquisition's incumbent, its recheck reused
 
+    async def test_recheck_retries_at_the_boundary_are_not_the_models_time(self):
+        # One short retry of the boundary recheck's burst slot: its 30 s wait and its 100 s request are
+        # left out of the model clock and move the real-time cap; a wall-clock deadline moves by them.
+        from .episode_clock import EpisodeClock
+        from .generate import continuation_deadline, optimization_follows
+        good = reports([.002, .002, .00201, .00202])
+        episode = EpisodeClock(1000, 1000, now=self.clock.now)
+        with patch('examples.tirx_agent.performance_reward.RECHECK_OURS_DELAYS', (30, 60, 120)):
+            sample, env, calls = await self.acquire([good[0], BURST, good[1], good[2], good[3]], None,
+                                                    episode, measure_seconds=100)
+        self.assertEqual((calls, self.clock.slept), ([False, False, True, False, False], [30]))
+        self.assertTrue(optimization_follows(sample.metadata))
+        self.assertEqual(sample.metadata['tirx_performance_score']['median_latency_ms'], .00201)
+        [retried] = sample.metadata['tirx_recheck_retries']
+        self.assertEqual((retried['termination'], retried['attempts'], retried['causes'], retried['used_seconds']),
+                         ('first_correct', 1, {'gpu_worker_cpu_limit': 1}, 130))
+        self.assertEqual(episode.record()['excluded_seconds'], {'recheck_retry': 130})
+        self.assertEqual((episode.cap_seconds, episode.model_seconds()), (1130, 400))
+        self.assertEqual(continuation_deadline(5000, sample.metadata), 5130)
+
     async def test_without_a_deferral_the_episode_stays_ungraded(self):
         good = reports([.002])
         sample, _, calls = await self.acquire([good[0], BURST], None)
@@ -350,10 +379,11 @@ class FirstCorrectTests(unittest.IsolatedAsyncioTestCase):
         from .enroot_environment import STEP_MINUTES, step_minutes
         from .generate import episode_step_seconds
         v12o = {'episode_seconds': 5400, 'episode_clock': 'model', 'episode_wait_cap': 3}
-        # 16200 s cap + 2400 s horizon + 1800 s proven allowance, then the step's 1800 s margin.
-        self.assertEqual(episode_step_seconds(v12o, parse(True)), 20400)
-        self.assertEqual(step_minutes(episode_step_seconds(v12o, parse(True))), 370)
-        self.assertEqual(episode_step_seconds({'episode_seconds': 2700}, None), 4500)
+        # 16200 s cap + 2400 s horizon + 1800 s proven allowance + two 1800 s recheck retry horizons,
+        # then the step's 1800 s margin.
+        self.assertEqual(episode_step_seconds(v12o, parse(True)), 24000)
+        self.assertEqual(step_minutes(episode_step_seconds(v12o, parse(True))), 430)
+        self.assertEqual(episode_step_seconds({'episode_seconds': 2700}, None), 8100)
         self.assertEqual(step_minutes(4500), STEP_MINUTES)
         self.assertEqual(step_minutes(None), STEP_MINUTES)
 

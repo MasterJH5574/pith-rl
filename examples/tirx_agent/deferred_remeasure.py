@@ -39,8 +39,9 @@ DEFERRABLE_KINDS = {'gpu_worker_cpu_limit', 'gpu_worker_killed', 'gpu_worker_tea
 DEFAULT_DELAYS = (120, 300, 600, 1200)
 DEFAULT_HORIZON = 2400
 DEFAULT_MAX_CANDIDATES = 2
-# True while a deferred attempt runs: the judge client then sends it once, without its quick retries
-# (kcoral_evaluator._evaluate), since the next deferred attempt is the retry.
+# True while a deferred attempt runs, or a recheck retry (performance_reward.recheck_retries, a Deferral
+# too): the judge client then sends it once, without its quick retries (kcoral_evaluator._evaluate),
+# since the next attempt is the retry.
 DEFERRED = contextvars.ContextVar('deferred_remeasure', default=False)
 
 
@@ -129,10 +130,14 @@ def parse(config):
 
 
 class Deferral:
-    """One episode's deferred re-measures, sharing its horizon from the first one (start)."""
+    """One episode's deferred re-measures, sharing its horizon from the first one (start).
 
-    def __init__(self, delays_seconds, horizon_seconds, max_candidates, now=None, sleep=None):
+    pending(report): whether an item is still without a verdict and is tried again (default deferrable;
+    performance_reward.recheck_retries passes its own)."""
+
+    def __init__(self, delays_seconds, horizon_seconds, max_candidates, now=None, sleep=None, pending=None):
         self.delays, self.horizon, self.max_candidates = list(delays_seconds), horizon_seconds, max_candidates
+        self.pending = pending or deferrable
         self._now = now or (lambda: time.monotonic())
         self._sleep = sleep or (lambda seconds: asyncio.sleep(seconds))
         self.deadline = None
@@ -166,7 +171,7 @@ class Deferral:
                 self.log.append({'item': label, 'delay_seconds': delay, 'failure_kind': report.get('failure_kind'),
                                  'phase': report.get('phase'), 'correct': bool(report.get('correct')),
                                  'service_request_id': report.get('service_request_id')})
-                if not deferrable(report):
+                if not self.pending(report):
                     pending.remove(label)
             self.used += self._now() - began
         return reports

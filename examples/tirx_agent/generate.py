@@ -266,9 +266,12 @@ def optimization_follows(metadata):
 
 def continuation_deadline(deadline, metadata):
     """The optimization phase's deadline: a wall-clock one (monotonic seconds) moved by the first-correct
-    recheck's deferred re-measure, its waits and attempts (its used_seconds), as an EpisodeClock's
-    real-time cap is (core.run_episode: extend_cap); an EpisodeClock is returned as it is."""
+    recheck's deferred re-measure and its retries of our failures (performance_reward
+    RECHECK_OURS_DELAYS), their waits and attempts (used_seconds), as an EpisodeClock's real-time cap is
+    (core.run_episode: extend_cap); an EpisodeClock is returned as it is."""
     used = (metadata.get('tirx_deferred_remeasure_acquisition') or {}).get('used_seconds') or 0
+    used += sum(r.get('used_seconds') or 0 for r in metadata.get('tirx_recheck_retries') or []
+                if r.get('termination') == 'first_correct')
     if isinstance(deadline, (int, float)) and not isinstance(deadline, bool):
         return deadline + used
     return deadline
@@ -277,16 +280,18 @@ def continuation_deadline(deadline, metadata):
 def episode_step_seconds(config, deferred_remeasure):
     """The real seconds the episode's tool sandbox must outlive: the episode's real-time cap
     (episode_clock "model": episode_wait_cap x episode_seconds; else episode_seconds), the deferred
-    re-measure's horizon, which the cap is extended by, and one proven recheck allowance after the
-    cap (kcoral_evaluator.PROVEN_RETRY_SECONDS). The sandbox's Slurm step outlives it
+    re-measure's horizon, which the cap is extended by, one proven recheck allowance after the
+    cap (kcoral_evaluator.PROVEN_RETRY_SECONDS), and the recheck retries' horizon of each of the two final
+    evaluations (performance_reward.RECHECK_OURS_HORIZON). The sandbox's Slurm step outlives it
     (enroot_environment.step_minutes); a step killed at its limit would exclude a graded episode."""
     from .kcoral_evaluator import PROVEN_RETRY_SECONDS
+    from .performance_reward import RECHECK_OURS_HORIZON
     seconds = config['episode_seconds']
     if config.get('episode_clock', 'wall') == 'model':
         seconds *= config.get('episode_wait_cap', episode_clock.DEFAULT_CAP_FACTOR)
     if deferred_remeasure is not None:
         seconds += deferred_remeasure['horizon_seconds']
-    return seconds + PROVEN_RETRY_SECONDS
+    return seconds + PROVEN_RETRY_SECONDS + 2 * RECHECK_OURS_HORIZON
 
 
 def continuation_ids(options, tokenizer):
