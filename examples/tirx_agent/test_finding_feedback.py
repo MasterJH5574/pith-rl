@@ -171,7 +171,7 @@ class GroupTests(unittest.TestCase):
         report = checks('review', [uninitialized(40)] * 4, 'clean', [], sync_total=65536)
         shown = tool_result(report, 1, None, findings=frozenset({'group'}))
         self.assertEqual(shown['message'], 'synccheck found 65,536 findings in the kernel. These findings block the '
-                                           'evaluation: the kernel fails until synccheck reports none.')
+                                           'evaluation.')
         self.assertEqual(shown['details']['findings'][0]['count'], 4)
 
     def test_grouping_without_lines_uses_the_buffer(self):
@@ -187,6 +187,26 @@ class NextStepTests(unittest.TestCase):
             self.assertEqual(ff.kind_class(kind), cls)
             finding = {'kind': kind, 'message': 'warp 0 failed: load requires 4-byte alignment on lane 1'}
             self.assertTrue(ff.finding_next_step('synccheck', finding).startswith(ff.NEXT_STEPS_BY_KIND[cls]))
+
+    def test_only_the_proven_findings_are_shown_and_counted(self):
+        # The gate marks the findings that decide (harness_check.diagnostic) and puts them first.
+        proven = {**race(104, 192), 'proven': True}
+        report = checks('error', [proven, uninitialized(40), uninitialized(41)], 'clean', [], sync_total=4098)
+        for parts in (ALL, frozenset({'group'}), frozenset({'group', 'where', 'next_step'}), frozenset()):
+            with self.subTest(parts=sorted(parts)):
+                shown = tool_result(report, 1, None, next_steps='v2', findings=parts, source=SOURCE)
+                text = json.dumps(shown['details'])
+                self.assertNotIn('uninitialized', text)
+                self.assertEqual(shown['details']['findings_total'], 1)
+                self.assertIn('found 1 finding in the kernel. These findings block the evaluation.', shown['message'])
+                if 'next_step' in parts:
+                    self.assertTrue(shown['next_step'].startswith(ff.NEXT_STEPS_BY_KIND['race']))
+        # The proven mark stays out of the report file.
+        self.assertNotIn('proven', ff.report_text('synccheck', report['cpu_checks']['synccheck']))
+        # Unmarked findings (an older gate) are all shown, as before.
+        shown = tool_result(checks('error', [race(1, 2), uninitialized(3)], 'clean', []), 1, None, findings=ALL,
+                            source=SOURCE)
+        self.assertEqual(shown['details']['findings_total'], 2)
 
     def test_an_engine_error_is_about_alignment_only_when_its_message_is(self):
         for message, cls in (('warp 0 failed: kernel:0/warp:0/seq:4/source:op:98/loops:[] kind:store '

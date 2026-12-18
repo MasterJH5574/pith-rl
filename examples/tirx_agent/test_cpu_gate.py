@@ -520,7 +520,8 @@ class UnprovenFindingsTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(tool.main(['racecheck', str(workspace / 'kernel.py')], workspace, out), code)
                 printed = json.loads(out.getvalue())
                 self.assertEqual(printed['failure_kind'], kind)
-                self.assertEqual(printed['report']['findings'][0]['kind'], 'uninitialized_read')
+                self.assertIn('uninitialized_read', [f['kind'] for f in printed['report']['findings']])
+                self.assertFalse(any('proven' in f for f in printed['report']['findings']))
 
     async def test_unproven_findings_alone_pass_to_the_gpu(self):
         from .core import tool_result
@@ -583,7 +584,22 @@ class UnfinishedGateTests(unittest.IsolatedAsyncioTestCase):
             evaluator.gpu = AsyncMock(return_value=json.loads(json.dumps(gpu_report)))
             evaluator._check = AsyncMock(return_value=json.loads(json.dumps(cpu_report)))
             report = await evaluator('kernel source', {})
+        if evaluator.gpu.await_count:
+            self.gpu_kwargs = evaluator.gpu.await_args.kwargs
         return report, evaluator.gpu.await_count
+
+    async def test_refolded_loops_get_the_large_compile(self):
+        cpu = self.cpu('checker_execution')
+        cpu['cpu_checks'] = {'racecheck': {'report': {'verdict': 'error', 'analysis_normalization': {
+            'verified_refolded_loops': 2}}}}
+        await self.evaluate(cpu, self.PASS)
+        self.assertEqual(self.gpu_kwargs, {'large_compile': True, 'record_proof': False})
+
+    async def test_unclassified_kinds_reach_the_report(self):
+        cpu = {**self.cpu('checker_execution'), 'unclassified_finding_kinds': ['engine_internal_invariant']}
+        for gpu in (self.PASS, self.WRONG):
+            report, _ = await self.evaluate(cpu, gpu)
+            self.assertEqual(report['unclassified_finding_kinds'], ['engine_internal_invariant'])
 
     def cpu(self, kind):
         return {'correct': False, 'eligible': False, 'numerically_correct': None, 'failure_kind': kind,
@@ -600,15 +616,16 @@ class UnfinishedGateTests(unittest.IsolatedAsyncioTestCase):
                                           'checker_execution', 'checker_unsupported'})
         for kind in sorted(CPU_UNFINISHED):
             with self.subTest(kind=kind):
-                # A pass: ungraded, kept out of every incumbent, shown as the GPU result.
+                # A pass: ungraded, kept out of every incumbent, shown as the GPU result. The GPU measure
+                # does not prove the bytes (KcoralEvaluator record_proof).
                 report, calls = await self.evaluate(self.cpu(kind), self.PASS)
+                self.assertEqual(self.gpu_kwargs, {'large_compile': False, 'record_proof': False})
                 self.assertEqual((calls, report['correct'], report['failure_kind'], failure_credit(report)),
                                  (1, False, kind, None))
                 self.assertEqual(report['gpu_unchecked_pass']['latency_ms'], 1.0)
                 self.assertFalse(deferrable(report))
                 shown = tool_result(report, 3, None, next_steps='v2', cpu_time=True)
-                self.assertEqual(shown, {'candidate': 3, 'status': 'passed', 'latency_ms': 1.0,
-                                         'cpu_check_time': '600 s of 600 s limit', 'best': None})
+                self.assertEqual(shown, {'candidate': 3, 'status': 'passed', 'latency_ms': 1.0, 'best': None})
                 best = {'id': 1, 'report': {'correct': True, 'latency_ms': 2.0}}
                 self.assertEqual(tool_result(report, 3, best, next_steps=True),
                                  {'candidate': 3, 'status': 'passed', 'latency_ms': 1.0,

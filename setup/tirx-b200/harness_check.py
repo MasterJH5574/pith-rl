@@ -59,8 +59,8 @@ def kernel_engine_error(finding):
 
 
 # Finding kinds the checker reports for its own failure or an execution it could not classify, never as
-# evidence about the kernel: at error level, like an engine_error outside KERNEL_ENGINE_ERRORS, they leave
-# the check checker_execution (not graded). tirx-harness 0f9c751: numsim/checker_report.py adds
+# evidence about the kernel: at any level, like an engine_error outside KERNEL_ENGINE_ERRORS, they mean the
+# check did not finish (finding_class 'unfinished'; checker_execution without a proven defect). tirx-harness 0f9c751: numsim/checker_report.py adds
 # native_execution_error for an error verdict without a typed finding, and execution_error for an engine
 # error without a kind; engine-rs executor.rs engine_error_kind names a Rust panic in a polled warp
 # (warp_panicked), an executor worker failure (worker_failed), the engine's own warp-task bookkeeping
@@ -89,18 +89,48 @@ REVIEW_KINDS = frozenset({'uninitialized_read', 'alias_stale_read', 'tmem_lifeti
 # completion_source_* (a completion source's operation failed, or was not quiescent at exit) and
 # synchronization_collective_publication.
 UMBRELLA_KIND = re.compile(r'completion_source_\w*|synchronization_collective_publication')
-# oob findings from the engine's own bookkeeping rather than a hardware bound (tirx-harness 0f9c751, numsim
-# engine-rs/src/runtime/operand.rs): a raw shared address that no declared shared-memory view holds
-# (shared_address_cluster_offsets; older engines print it without the lane and the explanation), and an
-# access outside the extent of its tvm_access_ptr (PhysicalPtr::lane_byte_offset), which is not the
-# buffer's bound. Every other oob finding is a proven defect.
+# oob findings that name no hardware bound (tirx-harness 0f9c751, numsim engine-rs/src/runtime/operand.rs
+# shared_address_cluster_offsets): a raw shared address inside the CTA's shared memory that no declared view
+# holds, which only the engine's own bookkeeping of views rejects. Older engines print the message without
+# the lane and the explanation. These do not prove a defect (finding_class 'unproven').
 BOOKKEEPING_OOB = (
+    r'raw shared address \d+ exceeds allocation or does not name a declared shared-memory view',
+    r"raw shared address \d+ \(lane \d+\) exceeds allocation or does not name a declared shared-memory view: the "
+    r"address is inside the CTA's shared memory \(bytes \[0, \d+\)\) but in no declared view"
+    r'(?:; the nearest declared view is bytes \[\d+, \d+\), \d+ bytes long, and the address is [^\n]*)?',
+)
+# oob findings the checker cannot settle, so the check did not finish (finding_class 'unfinished'): the same
+# raw shared address message in any other form (past the end of the CTA's shared memory, which may be a
+# hardware fault the GPU tests settle, or without the explanation), and an access outside the range of its
+# tvm_access_ptr. That check (PhysicalPtr::lane_byte_offset, operand.rs:686-695) compares the access with
+# the tvm_access_ptr's declared extent and returns before the buffer's own bound is checked, and its
+# message carries no buffer size, so whether the access also leaves the physical buffer cannot be told.
+# Every other oob finding is a proven defect.
+UNSETTLED_OOB = (
     r'raw shared address \d+(?: \(lane \d+\))? exceeds allocation or does not name a declared shared-memory '
     r'view(?:[:;] [^\n]*)?',
     r'pointer byte range \[-?\d+, -?\d+\) is outside tvm_access_ptr range \[-?\d+, -?\d+\) on lane \d+',
 )
-BOOKKEEPING_OOB_ERROR = re.compile(ENGINE_ERROR_PREFIX + r'out-of-bounds access: (?:buffer [^\s:]+: )?(?:'
-                                   + '|'.join(BOOKKEEPING_OOB) + ')')
+OOB_PREFIX = ENGINE_ERROR_PREFIX + r'out-of-bounds access: (?:buffer [^\s:]+: )?'
+BOOKKEEPING_OOB_ERROR = re.compile(OOB_PREFIX + '(?:' + '|'.join(BOOKKEEPING_OOB) + ')')
+UNSETTLED_OOB_ERROR = re.compile(OOB_PREFIX + '(?:' + '|'.join(UNSETTLED_OOB) + ')')
+# The error-level finding kinds that prove a defect of the kernel (an explicit allow-list): the kinds the
+# v12-era gate graded -1 (data races, out-of-bounds accesses, deadlocks, mbarrier and synchronization
+# protocol violations, invalid launches, warp-collective divergence, setmaxnreg, TMEM and tcgen05
+# allocation misuse, misaligned TMA payloads) and the engine's typed PTX ISA violations. oob and
+# engine_error are proven only as finding_class says. An error-level kind in no list is unclassified: the
+# check did not finish, and the kind is recorded (diagnostic's unclassified_finding_kinds).
+PROVEN_KINDS = frozenset({
+    'data_race', 'oob', 'deadlock', 'invalid_launch', 'warp_collective_divergence', 'ptx_contract_violation',
+    'async_group_issuer_violation', 'tma_shared_address_misaligned',
+    'setmaxnreg_divergence', 'setmaxnreg_pool_deadlock', 'setmaxnreg_incomplete_warpgroup',
+    'tmem_access_outside_live_allocation', 'tmem_access_out_of_bounds', 'tcgen_deallocation_mismatch',
+    'tcgen_partial_warp_participation', 'fixed_sync_protocol_error',
+    'mbarrier_arrival_overflow', 'mbarrier_completion_after_generation_complete',
+    'mbarrier_arrive_before_consumption', 'mbarrier_transaction_over_delivery', 'mbarrier_reinit_without_inval',
+    'mbarrier_invalid_phase', 'mbarrier_prior_generation_consumption_not_happens_before',
+    'mbarrier_init_not_happens_before_use', 'mbarrier_prior_generation_not_consumed',
+    'mbarrier_expect_tx_before_consumption', 'mbarrier_use_before_init'})
 
 
 def misaligned_access(finding):
@@ -113,40 +143,63 @@ def misaligned_access(finding):
                 op.startswith('tirx.ptx.' + ('ld' if m[1] == 'load' else 'st')))
 
 
-def proven_defect(finding):
-    """Whether a finding proves the kernel defective: error level, and neither a checker-side, review or
-    umbrella kind nor a bookkeeping oob; an engine_error only when it is a misaligned access or one of
-    KERNEL_ENGINE_ERRORS."""
-    kind = str(finding.get('kind') or '')
-    if finding.get('status') != 'error' or kind in REVIEW_KINDS or UMBRELLA_KIND.fullmatch(kind):
-        return False
+def finding_class(finding):
+    """One finding's class: 'proven' (it proves a defect of the kernel), 'unproven' (a possible issue that
+    proves none: review level, REVIEW_KINDS, umbrella kinds, BOOKKEEPING_OOB), 'unfinished' (the checker
+    could not finish: an incomplete-level finding, a CHECKER_SIDE_KINDS finding at any level, an engine
+    error that is not a misaligned access or one of KERNEL_ENGINE_ERRORS, UNSETTLED_OOB) or 'unclassified'
+    (an error-level kind in no list, which counts as unfinished)."""
+    kind, status = str(finding.get('kind') or ''), finding.get('status')
+    message = finding.get('message') if isinstance(finding.get('message'), str) else ''
     if kind == 'engine_error':
-        return misaligned_access(finding) or kernel_engine_error(finding)
+        return 'proven' if status == 'error' and (misaligned_access(finding) or kernel_engine_error(finding)) else 'unfinished'
+    if status == 'incomplete' or kind in CHECKER_SIDE_KINDS:
+        return 'unfinished'
+    if status != 'error' or kind in REVIEW_KINDS or UMBRELLA_KIND.fullmatch(kind):
+        return 'unproven'
     if kind == 'oob':
-        return not (isinstance(finding.get('message'), str) and BOOKKEEPING_OOB_ERROR.fullmatch(finding['message']))
-    return kind not in CHECKER_SIDE_KINDS
+        if BOOKKEEPING_OOB_ERROR.fullmatch(message):
+            return 'unproven'
+        return 'unfinished' if UNSETTLED_OOB_ERROR.fullmatch(message) else 'proven'
+    return 'proven' if kind in PROVEN_KINDS else 'unclassified'
+
+
+def proven_defect(finding):
+    """Whether a finding proves the kernel defective (finding_class 'proven')."""
+    return finding_class(finding) == 'proven'
 
 
 def diagnostic(result):
     """Small, stable status ahead of full findings so truncation keeps the cause."""
     report = result.get('report', {})
     verdict = report.get('verdict')
+    extra = {}
     if 'error' in result:
         kind = result.get('failure_kind', 'checker_execution')
     elif verdict == 'incomplete':
         kind = 'checker_unsupported'
     elif verdict in ('error', 'review'):
-        # A check fails the kernel only on a finding that proves a defect (proven_defect). Without one, a
-        # failure of the checker itself (an engine_error, an error-level CHECKER_SIDE_KINDS finding, or an
-        # error verdict with no finding) leaves it checker_execution (not graded). Otherwise its findings are
-        # unproven (review-level, umbrella or bookkeeping findings) and the check passes as a clean one does:
-        # the kernel goes on to the GPU tests. The report and its verdict are kept as the checker gave them.
-        findings = report.get('findings', [])
-        if any(proven_defect(f) for f in findings):
+        # A check fails the kernel only on a finding that proves a defect. Without one, it did not finish
+        # (checker_execution) when a finding is unfinished or unclassified, its findings were cut short, or
+        # an error verdict has no finding; otherwise its findings are all unproven and it passes as a clean
+        # check does. The proven findings are moved first and marked proven, so the gate's bounded output
+        # and the model's feedback keep them; the verdict is the checker's.
+        findings = [f for f in report.get('findings', []) if isinstance(f, dict)]
+        classes = [finding_class(f) for f in findings]
+        unclassified = sorted({str(f.get('kind')) for f, c in zip(findings, classes) if c == 'unclassified'})
+        if unclassified:
+            extra['unclassified_finding_kinds'] = unclassified
+        cut = bool(report.get('findings_truncated')) or (
+            isinstance(report.get('findings_total'), int) and report['findings_total'] > len(findings))
+        if 'proven' in classes:
             kind = 'checker_findings'
-        elif (verdict == 'error' and not findings) or any(
-                f.get('kind') == 'engine_error' or (f.get('kind') in CHECKER_SIDE_KINDS and f.get('status') == 'error')
-                for f in findings):
+            for f, c in zip(findings, classes):
+                if c == 'proven':
+                    f['proven'] = True
+            if isinstance(report.get('findings'), list):
+                report['findings'] = ([f for f, c in zip(findings, classes) if c == 'proven']
+                                      + [f for f, c in zip(findings, classes) if c != 'proven'])
+        elif cut or (verdict == 'error' and not findings) or any(c in ('unfinished', 'unclassified') for c in classes):
             kind = 'checker_execution'
         else:
             kind = None
@@ -157,13 +210,12 @@ def diagnostic(result):
     else:
         kind = None
     return {'status': 'passed' if kind is None else ('unsupported' if kind == 'checker_unsupported' else 'failed'),
-            'stage': result.get('stage', result['tool']), 'failure_kind': kind}
+            'stage': result.get('stage', result['tool']), 'failure_kind': kind, **extra}
 
 
 # A fact the checker's own text does not state, added to the result the model's command prints
 # (main); the CPU gate's results are unchanged.
-INCOMPLETE = ('Incomplete CPU analysis is not evidence of a defect in the kernel; evaluate runs the GPU tests only '
-              'after both CPU checks are clean.')
+INCOMPLETE = 'The CPU check did not finish on this kernel; that is not evidence of a defect in the kernel.'
 
 
 # What to do next for each result of the model's own check (main); generic, nothing task-specific.
@@ -1303,6 +1355,12 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     parser.add_argument('path', nargs='?', default='/workspace/kernel.py')
     options = parser.parse_args(argv)
     result = check(options.path, options.mode)
+    # diagnostic's proven marks and unclassified kinds are for the CPU gate; the model's own check shows
+    # the checker's findings as it reported them.
+    result.pop('unclassified_finding_kinds', None)
+    for finding in (result.get('report') or {}).get('findings') or []:
+        if isinstance(finding, dict):
+            finding.pop('proven', None)
     report = result.get('report', {})
     # A check fails on its failure_kind (diagnostic): a check whose findings are all unproven passes.
     failed = 'error' in result or result.get('failure_kind') is not None or report.get('ok') is False

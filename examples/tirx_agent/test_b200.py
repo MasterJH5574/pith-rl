@@ -43,14 +43,14 @@ def make_evaluator(directory,**kwargs):
  from .kcoral_evaluator import KcoralEvaluator
  return KcoralEvaluator(Path(directory)/'gpu',execution_runtime={'backend':'docker'},image='test-image',**kwargs)
 
-def evaluate(evaluator,source,stem,large_compile=False,build=ready_build):
+def evaluate(evaluator,source,stem,large_compile=False,build=ready_build,record_proof=True):
  """One evaluation with our sandboxed build replaced by build(files)."""
  import asyncio
  async def fake(runtime,image,task,files,entry,*,large_compile=False,log_dir=None):
   return build(files)
  with patch('examples.tirx_agent.kcoral_evaluator.build_judge_artifacts',side_effect=fake) as builder:
   try:
-   return asyncio.run(evaluator._evaluate(source,stem,large_compile))
+   return asyncio.run(evaluator._evaluate(source,stem,large_compile,record_proof))
   finally:
    evaluate.builds=builder.call_count
 
@@ -595,6 +595,31 @@ class ProvenBytesTests(unittest.TestCase):
     self.assertEqual(manifest(name)['measure_seconds'],240)
    self.assertNotIn('measure_seconds',manifest('evaluation-001'))
    self.assertIn('proven_budget',json.loads((Path(root)/'evaluation-002.json').read_text()))
+
+ def test_a_pass_without_record_proof_leaves_the_bytes_unproven(self):
+  # checked_evaluator._evaluate_unfinished: a candidate the CPU checks could not finish on is measured
+  # without proving its bytes, so its next evaluation takes the usual path (usual budget, no proven
+  # repeats; a hang in the kernel is kernel_timeout).
+  import json,tempfile
+  with tempfile.TemporaryDirectory() as root:
+   evaluator=make_evaluator(root);source='candidate'
+   client=self.client(evaluator,source,[50.0,40.0])
+   with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
+    first=evaluate(evaluator,source,Path(root)/'evaluation-001',record_proof=False)
+    self.assertTrue(first['correct'])
+    self.assertEqual(evaluator.proven,{})
+    again=evaluate(evaluator,source,Path(root)/'evaluation-002')
+   self.assertNotIn('proven_budget',again)
+   self.assertEqual(evaluator.proven[again['sha256']]['slowest_seconds'],40.0)
+   found=[]
+   def walk(x):
+    if isinstance(x,dict):
+     if 'artifact_sha256' in x: found.append(x)
+     for v in x.values(): walk(v)
+    elif isinstance(x,list):
+     for v in x: walk(v)
+   walk(json.loads((Path(root)/'evaluation-002.request.json').read_text()))
+   self.assertNotIn('measure_seconds',found[0])
 
  def test_the_episode_allowance_bounds_the_retries(self):
   import tempfile

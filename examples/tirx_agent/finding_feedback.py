@@ -60,6 +60,16 @@ def blocking_check(report, severity=False):
     return matching[0] if matching else (blocked[0] if blocked else (None, {}))
 
 
+def proven_findings(report):
+    """(the findings of a CPU check's report to show, their count): the ones the gate marked proven
+    (harness_check.diagnostic), when it marked any, else all of them with the report's findings_total."""
+    findings = [f for f in (report or {}).get('findings') or [] if isinstance(f, dict)]
+    proven = [f for f in findings if f.get('proven') is True]
+    if proven:
+        return proven, len(proven)
+    return findings, (report or {}).get('findings_total', len(findings))
+
+
 def ordered_findings(findings, severity=False):
     """The findings, most severe status first with severity (stable), else as reported."""
     findings = [f for f in findings or [] if isinstance(f, dict)]
@@ -477,7 +487,7 @@ GENERIC_STEPS = {'synccheck': 'Inspect the finding and its source sites; repair 
 
 def checker_next_step(tool, check, parts, source=None, report_file=None):
     """The next_step of a failed CPU check under the finding_feedback parts (next_step, report_file)."""
-    findings = ordered_findings((check.get('report') or {}).get('findings'), 'severity' in parts)
+    findings = ordered_findings(proven_findings(check.get('report'))[0], 'severity' in parts)
     first = findings[0] if findings else None
     if 'next_step' in parts:
         return finding_next_step(tool, first, source, report_file)
@@ -490,8 +500,7 @@ def checker_next_step(tool, check, parts, source=None, report_file=None):
 # ---------------------------------------------------------------------------------------------
 # The shown message and details of a checker_findings result.
 
-BLOCKS = ('{tool} found {total} in the kernel. These findings block the evaluation: the kernel fails '
-          'until {tool} reports none.')
+BLOCKS = '{tool} found {total} in the kernel. These findings block the evaluation.'
 # With severity: another check that also has findings (its own count); it blocks as well.
 ALSO = '{tool}: {total}'
 
@@ -506,8 +515,8 @@ def present(tool, check, parts, source=None, report_file=None, finding_chars=400
     """(message, details) of a checker_findings result under the finding_feedback parts; others are
     the {tool: item} of the other CPU checks."""
     checked = check.get('report') or {}
-    findings = ordered_findings(checked.get('findings'), 'severity' in parts)
-    total = checked.get('findings_total', len(findings))
+    listed, total = proven_findings(checked)
+    findings = ordered_findings(listed, 'severity' in parts)
     details = {}
     if 'group' in parts:
         grouped = groups(findings)
@@ -530,8 +539,8 @@ def present(tool, check, parts, source=None, report_file=None, finding_chars=400
         details['findings_total'] = total
         message = None
     if 'severity' in parts:
-        also = [ALSO.format(tool=name, total=_count((item.get('report') or {}).get('findings_total') or
-                                                     len((item.get('report') or {}).get('findings') or []), 'finding'))
+        also = [ALSO.format(tool=name, total=_count(proven_findings(item.get('report'))[1]
+                                                     or len(proven_findings(item.get('report'))[0]), 'finding'))
                 for name, item in (others or {}).items()
                 if name != tool and isinstance(item, dict) and item.get('failure_kind') == 'checker_findings'
                 and (item.get('report') or {}).get('verdict') not in (None, 'clean')]
@@ -580,11 +589,15 @@ WRITE_SCRIPT = ('import base64,os,sys\n'
 
 
 def report_text(tool, check):
-    """The JSON a check's report file holds: the check as the gate returned it, its findings cut from
-    the end to fit REPORT_FILE_BYTES (findings_in_file says how many remain)."""
-    body = {'tool': tool, **{k: v for k, v in check.items() if k != 'next_step'}}
+    """The JSON a check's report file holds: the check as the gate returned it (without the gate's own
+    proven marks and unclassified kinds), its findings cut from the end to fit REPORT_FILE_BYTES
+    (findings_in_file says how many remain)."""
+    body = {'tool': tool, **{k: v for k, v in check.items() if k not in ('next_step', 'unclassified_finding_kinds')}}
+    findings = [{k: v for k, v in f.items() if k != 'proven'} if isinstance(f, dict) else f
+                for f in (check.get('report') or {}).get('findings') or []]
+    if isinstance(body.get('report'), dict) and 'findings' in body['report']:
+        body['report'] = {**body['report'], 'findings': findings}  # the gate's proven marks are its own
     text = json.dumps(body, indent=1, default=str)
-    findings = list((check.get('report') or {}).get('findings') or [])
     while len(text.encode()) > REPORT_FILE_BYTES and findings:
         findings = findings[:len(findings) // 2]
         body['report'] = {**body['report'], 'findings': findings, 'findings_in_file': len(findings)}

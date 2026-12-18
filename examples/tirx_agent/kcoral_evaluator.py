@@ -627,16 +627,19 @@ class KcoralEvaluator:
             self.lease_by_digest[digest] = seconds
             self.recent_leases = (self.recent_leases + [seconds])[-LEASE_HISTORY:]
 
-    async def __call__(self, source, metadata, *, large_compile=False):
+    async def __call__(self, source, metadata, *, large_compile=False, record_proof=True):
+        """record_proof False: a correct measure does not make these bytes proven (self.proven), as for a
+        candidate the CPU checks could not finish on (checked_evaluator._evaluate_unfinished), whose later
+        evaluations take the usual path."""
         if metadata.get('task_id') != self.task_id:
             raise EvaluationInfrastructureError('Unknown trusted task_id')
         async with self.lock:
             self.count += 1
             stem = self.directory/f'evaluation-{self.count:03d}'
             stem.with_suffix('.py').write_text(source)
-            return await self._evaluate(source, stem, large_compile)
+            return await self._evaluate(source, stem, large_compile, record_proof)
 
-    async def _evaluate(self, source, stem, large_compile=False):
+    async def _evaluate(self, source, stem, large_compile=False, record_proof=True):
         # A worker killed by its CPU-time limit reports no verdict. The same bytes have
         # passed in seconds and then been killed at ~100 s on the shared B200 host, so
         # repeat the identical request a bounded number of times; likewise a measure the
@@ -707,7 +710,7 @@ class KcoralEvaluator:
         if report.get('failure_kind') == 'execution':
             report = await self._execution_verdict(report, source, stem, large_compile)
         seconds = measured_seconds(report)
-        if report.get('numerically_correct') is True and seconds is not None:
+        if record_proof and report.get('numerically_correct') is True and seconds is not None:
             if proof is None or seconds > proof['slowest_seconds']:
                 self.proven[digest] = {'slowest_seconds': round(seconds, 3), 'measured_in': stem.name}
         return report

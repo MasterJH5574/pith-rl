@@ -285,13 +285,18 @@ class CheckedEvaluator:
         the GPU report as gpu_unchecked_pass, so it is never an incumbent, a first-correct kernel or a
         reward; the model is shown the GPU result (core.tool_result). The CPU gate's report is kept beside
         the GPU's as cpu_gate_unfinished."""
-        gpu = await self.gpu(source, metadata)
+        # These bytes are not proven by a pass here (KcoralEvaluator record_proof): a later evaluation of
+        # them takes the usual path, where a hang in the kernel is kernel_timeout.
+        checks = cpu.get('cpu_checks') or {}
+        large = any((item.get('report') or {}).get('analysis_normalization', {}).get('verified_refolded_loops')
+                    for item in checks.values() if isinstance(item, dict))
+        gpu = await self.gpu(source, metadata, large_compile=large, record_proof=False)
         gpu['evaluated_by'] = 'gpu'
         if gpu.get('correct'):
             report = {**cpu, 'gpu_unchecked_pass': gpu}
         else:
             report = {**gpu, 'sha256': cpu.get('sha256'), 'cpu_gate_unfinished': cpu,
-                      **{k: cpu[k] for k in ('cpu_gate_time',) if k in cpu}}
+                      **{k: cpu[k] for k in ('cpu_gate_time', 'unclassified_finding_kinds') if k in cpu}}
         (self.directory / f'preflight-{self.count:03d}').with_suffix('.json').write_text(json.dumps(report, indent=2))
         return report
 
@@ -451,6 +456,12 @@ class CheckedEvaluator:
                     message = checker_message(failed)
                     if message:
                         report['checker_error'] = message
+            # Error-level finding kinds the gate knows neither as proven nor as unproven
+            # (harness_check.diagnostic): the check did not finish. Recorded for the run reports.
+            unclassified = sorted({str(kind) for item in checks.values() if isinstance(item, dict)
+                                   for kind in item.get('unclassified_finding_kinds') or []})
+            if unclassified:
+                report['unclassified_finding_kinds'] = unclassified
         report['sha256'] = source_hash
         if escalation:
             report['cpu_gate_escalated'] = escalation
