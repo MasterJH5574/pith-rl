@@ -683,6 +683,15 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
                 help="Timeout in seconds to wait for a rollout engine /health_generate response before killing it.",
             )
             parser.add_argument(
+                "--rollout-engine-startup-timeout",
+                type=float,
+                default=3600.0,
+                help=(
+                    "Seconds a launched SGLang server may take to answer /health_generate before it is "
+                    "killed and the engine fails to start. Covers weight loading and kernel compilation."
+                ),
+            )
+            parser.add_argument(
                 "--rollout-health-check-first-wait",
                 type=float,
                 default=600.0,
