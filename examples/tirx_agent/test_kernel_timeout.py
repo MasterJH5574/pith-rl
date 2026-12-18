@@ -306,5 +306,68 @@ class CpuBudgetTests(unittest.TestCase):
         self.assertEqual(limits(False, 600, wall=600), (570, 575))
 
 
+
+class SandboxEnvironmentTests(unittest.TestCase):
+    """Every judge-host sandbox runs with numpy's huge pages off (remote_executor.SANDBOX_ENV)."""
+
+    def launch_modules(self, root):
+        """Stand-ins for kcoral's Sandbox and the TIRx runtime paths, so the launchers build their real
+        command and environment here: the command ends in the program it was given."""
+        import sys
+
+        class Sandbox:
+            def __init__(self, readonly):
+                self.root = Path(tempfile.mkdtemp(dir=root))
+                self.workspace = self.root / 'work'
+                self.workspace.mkdir()
+
+            def command(self, gpu, program):
+                return ['bwrap', '--remount-ro', '/', '--', *program]
+
+            def close(self):
+                pass
+
+        sandbox = types.ModuleType('kcoral.support.sandbox')
+        sandbox.Sandbox = Sandbox
+        tvm = types.ModuleType('tvm_tirx')
+        tvm.__file__ = str(Path(root) / 'tvm_tirx' / '__init__.py')
+        tvm.base = types.ModuleType('tvm_tirx.base')
+        tvm.base._LOADED_LIBS = {'tvm_tirx_compiler': types.SimpleNamespace(_name=str(Path(root) / 'libtvm.so'))}
+        return patch.dict(sys.modules, {'kcoral': types.ModuleType('kcoral'),
+                                        'kcoral.support': types.ModuleType('kcoral.support'),
+                                        'kcoral.support.sandbox': sandbox, 'tvm_tirx': tvm, 'tvm_tirx.base': tvm.base})
+
+    def seen_by_the_program(self, env):
+        """NUMPY_MADVISE_HUGEPAGE as a process started with ``env`` sees it."""
+        import subprocess
+        import sys
+        probe = 'import os; print(os.environ.get("NUMPY_MADVISE_HUGEPAGE"))'
+        return subprocess.run([sys.executable, '-I', '-c', probe], env=env, capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    def test_the_judge_sandbox_turns_off_numpy_huge_pages(self):
+        module = executor()
+        with tempfile.TemporaryDirectory() as root, self.launch_modules(root), \
+                patch.dict('os.environ', {'NUMPY_MADVISE_HUGEPAGE': '1'}):
+            module._runtime_paths = lambda: (Path(root), Path(root))
+            for gpu in (True, False):
+                box, cmd, env, _ = module._sandbox_launch({'probe_worker.py': ''}, ('/opt/trusted/probe_worker.py',),
+                                                          gpu=gpu, large_compile=False)
+                box.close()
+                self.assertEqual(self.seen_by_the_program(env), '0')
+                self.assertEqual((env['OMP_NUM_THREADS'], env['OPENBLAS_NUM_THREADS']), ('2', '2'))
+
+    def test_the_kernel_runner_sandbox_turns_off_numpy_huge_pages(self):
+        module = types.ModuleType('remote_runner_under_test')
+        exec((BASE / 'remote_runner.py').read_text(), module.__dict__)
+        trusted = {name: '' for name in module.TRUSTED}
+        with tempfile.TemporaryDirectory() as root, self.launch_modules(root), \
+                patch.dict('os.environ', {'NUMPY_MADVISE_HUGEPAGE': '1'}):
+            box, cmd, env = module._command(trusted, {}, ['--stage', 'compile'], gpu=False)
+            box.close()
+            self.assertEqual(self.seen_by_the_program(env), '0')
+
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -222,6 +222,9 @@ def _command(trusted, files, args, *, gpu, artifacts=None, program=None, env_ext
         env = {k: os.environ[k] for k in ('PATH', 'LD_LIBRARY_PATH', 'CUDA_VISIBLE_DEVICES') if k in os.environ}
         env['OMP_NUM_THREADS'] = '2'
         env['OPENBLAS_NUM_THREADS'] = '2'
+        # No huge pages for numpy's arrays, as remote_executor.SANDBOX_ENV: on this host under memory
+        # pressure each such fault runs synchronous compaction (150-430 us of system time per fault).
+        env['NUMPY_MADVISE_HUGEPAGE'] = '0'
         env.update(env_extra or {})
         return box, cmd, env
     except BaseException:

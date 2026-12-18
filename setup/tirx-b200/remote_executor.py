@@ -158,6 +158,18 @@ def _reap_new_children(existing, grace=REAP_GRACE_SECONDS, limit=REAP_LIMIT_SECO
         time.sleep(0.005)
 
 
+
+# Every sandbox's environment beyond CUDA selection and loader paths. NUMPY_MADVISE_HUGEPAGE=0: on the
+# judge host (catalyst-fleet1, 2026-12-17 08:20-08:40Z and from 20Z) other tenants left no free or
+# unfragmented memory; THP is madvise with defrag madvise and numpy asks for huge pages for its large
+# arrays, so each such fault ran synchronous compaction that failed 94% of the time: 150-430 us of
+# system time per minor fault against 3-6 us, and workers in the CPU-only trusted_plan (float64
+# reference) reached the 210 s CPU cap with ~4 s user and ~210 s system. Off, numpy's arrays take 4 KiB
+# pages and never compact. Results and timing are unchanged: the arrays keep their bytes, and the
+# candidate and the baseline are timed on the GPU (gpu_timing: CUPTI or CUDA events on Torch CUDA
+# tensors), never through a numpy array.
+SANDBOX_ENV = {'OMP_NUM_THREADS': '2', 'OPENBLAS_NUM_THREADS': '2', 'NUMPY_MADVISE_HUGEPAGE': '0'}
+
 class _ReapedSandboxTree:
     """Adopt and reap the bwrap PID-namespace init, so a request leaves no child behind.
 
@@ -254,7 +266,7 @@ def _sandbox_launch(files, program, *, gpu, large_compile, artifacts=None, secon
         cmd[end:end] = mounts
         # Inherit only CUDA selection and required loader paths, never credentials.
         env = {k:os.environ[k] for k in ('PATH','LD_LIBRARY_PATH','CUDA_VISIBLE_DEVICES') if k in os.environ}
-        env['OMP_NUM_THREADS']='2'; env['OPENBLAS_NUM_THREADS']='2'
+        env.update(SANDBOX_ENV)
         return box, cmd, env, [str(tvm_python), str(tvm_lib)]
     except BaseException:
         box.close()
