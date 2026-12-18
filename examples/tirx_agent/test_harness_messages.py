@@ -746,8 +746,8 @@ class EngineErrorSideTests(HarnessTool):
 KERNEL_SOURCE = '@kernel\ndef k(A, B):\n    a = 1\n    b = 2\n    c = a + b\n'
 
 
-def located(op_id, line, kind='Call'):
-    return {'source_op_id': op_id, 'loop_frames': [],
+def located(op_id, line, kind='Call', kernel=0):
+    return {'kernel_index': kernel, 'source_op_id': op_id, 'loop_frames': [],
             'source': {'source_op_id': op_id, 'kind': kind, 'op_name': 'tirx.ptx.st', 'source_text': 'T.ptx.st(...)',
                        'source_span': {'kind': 'span', 'source_name': '/workspace/kernel.py', 'line': line}}}
 
@@ -779,7 +779,7 @@ class WhereAndStopTests(HarnessTool):
         overflow = {'status': 'error', 'kind': 'mbarrier_arrival_overflow',
                     'message': 'mbarrier generation 0 received 2 arrivals, expected 1 at '
                                'kernel:0/warp:16/seq:35/source:op:10638/loops:[]',
-                    'details': {'operation': {'source_op_id': 10638, 'loop_frames': []}}}
+                    'details': {'operation': {'kernel_index': 0, 'source_op_id': 10638, 'loop_frames': []}}}
         self.assertEqual(self.where(overflow, race), 'kernel.py:4 `b = 2`')
         engine = anchored('warp 3 failed: kernel:0/warp:3/seq:9/source:op:10638/loops:[] kind:store '
                           'active_mask:0xffffffff: mapa CTA rank is outside the active cluster')
@@ -798,42 +798,54 @@ class WhereAndStopTests(HarnessTool):
                        'source_op_id': 7, 'kind': 'TensorLoad', 'source_text': 'v[129]', 'source_span': None}}}}
         self.assertEqual(self.where(element), 'no kernel.py line recorded for the operation; its TIR form: `v[129]`')
 
-    def test_an_engine_stop_says_where_and_why(self):
+    def test_ids_are_per_kernel(self):
+        # The same source_op_id in another kernel of the module is another operation: never its line.
+        other = {'status': 'error', 'kind': 'data_race', 'message': 'race',
+                 'details': {'current': {'access_kind': 'read', 'operation': located(10638, 4, kernel=1)}}}
+        overflow = {'status': 'error', 'kind': 'mbarrier_arrival_overflow',
+                    'message': 'mbarrier generation 0 received 2 arrivals, expected 1 at '
+                               'kernel:0/warp:16/seq:35/source:op:10638/loops:[]',
+                    'details': {'operation': {'kernel_index': 0, 'source_op_id': 10638}}}
+        self.assertEqual(self.where(overflow, other), 'no kernel.py line recorded for the operation')
+        with self.tool() as tool:
+            self.assertEqual(tool.operation_lines([other]), {(1, 10638): 4})
+        # Its message names kernel 1: then the line of kernel 1's operation.
+        overflow['message'] = overflow['message'].replace('kernel:0/', 'kernel:1/')
+        overflow['details'] = {}
+        self.assertEqual(self.where(overflow, other), 'kernel.py:4 `b = 2`')
+        # An id whose kernel is not known is not looked up.
+        overflow['details'] = {'operation': {'source_op_id': 10638}}
+        overflow['message'] = 'source:op:10638'
+        self.assertEqual(self.where(overflow, other), 'no kernel.py line recorded for the operation')
+
+    def test_an_engine_stop_says_where_and_what_the_checker_reported(self):
         rule = 'warp 1 failed: ' + OPERATION + 'mapa CTA rank is outside the active cluster'
         race = {'status': 'error', 'kind': 'data_race', 'message': 'r',
                 'details': {'current': {'access_kind': 'read', 'operation': located(1048, 5)}}}
         with self.tool() as tool:
             stop = tool.engine_stop({'findings': [anchored(rule), race]}, KERNEL_SOURCE)
-            self.assertEqual(stop, 'The check stopped because an operation of the kernel breaks a PTX rule: mapa CTA '
-                                   'rank is outside the active cluster (kernel.py:5 `c = a + b`).')
-            other = 'warp 2 failed: ' + OPERATION + 'raw TCGEN row overflow'
-            self.assertEqual(tool.engine_stop({'findings': [anchored(other)]}, KERNEL_SOURCE),
-                             'The check stopped at an operation of the kernel: raw TCGEN row overflow (no kernel.py '
-                             'line recorded for the operation; the finding is attributed to the whole kernel '
-                             '(kernel.py:1), not to one statement).')
+            self.assertEqual(stop, 'The check stopped at an operation of the kernel (kernel.py:5 `c = a + b`). The '
+                                   'checker reported: ' + rule)
+            # Legal PTX the engine does not model is stated as the checker's report, never as a rule.
+            commit = 'warp 0 failed: tcgen05.commit requires one issuing lane, got 2'
+            self.assertEqual(tool.engine_stop({'findings': [anchored(commit)]}, KERNEL_SOURCE),
+                             'The check stopped at an operation of the kernel (no kernel.py line recorded for the '
+                             'operation; the finding is attributed to the whole kernel (kernel.py:1), not to one '
+                             'statement). The checker reported: ' + commit)
             # A proven engine error (checker_findings) or a check without one: nothing.
             proven = 'warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits'
             self.assertIsNone(tool.engine_stop({'findings': [anchored(proven)]}, KERNEL_SOURCE))
             result = {'tool': 'racecheck', 'failure_kind': 'checker_execution',
                       'report': {'verdict': 'error', 'summary': 'racecheck ERROR', 'findings': [anchored(rule), race]}}
             self.assertEqual(tool.with_facts(result, KERNEL_SOURCE)['report']['summary'],
-                             'racecheck ERROR. ' + stop + ' ' + tool.INCOMPLETE)
+                             'racecheck ERROR. ' + stop + '\n' + tool.INCOMPLETE)
+            for text in (stop, tool.ENGINE_STOP):
+                for word in ('breaks', 'rule', 'defect', 'not a', 'limit'):
+                    self.assertNotIn(word, text.replace(rule, ''))
             # The class of every such kind is unchanged: the check did not finish.
-            for message in (rule, other):
+            for message in (rule, commit):
                 self.assertEqual(tool.diagnostic({'tool': 'racecheck', 'report': {
                     'verdict': 'error', 'findings': [anchored(message)]}})['failure_kind'], 'checker_execution')
-
-    def test_the_kernel_rule_lists_agree(self):
-        from . import finding_feedback
-        with self.tool() as tool:
-            self.assertEqual(tool.KERNEL_RULE_ENGINE_ERRORS, finding_feedback.KERNEL_RULE_ENGINE_ERRORS)
-            for message in ('mapa CTA rank is outside the active cluster',
-                            'mbarrier transaction count must be in 0..=1048575, got 1048576',
-                            'tcgen05.dealloc operand must be uniform across issuing lanes'):
-                for prefix in ('', 'warp 3 failed: ', 'warp 3 failed: ' + OPERATION):
-                    self.assertTrue(tool.KERNEL_RULE_ENGINE_ERROR.fullmatch(prefix + message))
-                    self.assertTrue(finding_feedback.KERNEL_RULE_ENGINE_ERROR.fullmatch(prefix + message))
-            self.assertIsNone(tool.KERNEL_RULE_ENGINE_ERROR.fullmatch('raw TCGEN row overflow'))
 
     def test_a_passed_check_with_findings_says_what_they_are(self):
         with self.tool() as tool:

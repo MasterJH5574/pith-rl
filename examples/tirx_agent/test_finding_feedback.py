@@ -154,9 +154,9 @@ class WhereTests(unittest.TestCase):
     def test_an_operation_named_by_id_takes_the_line_another_finding_of_the_report_records(self):
         overflow = {'kind': 'mbarrier_arrival_overflow',
                     'message': 'generation 0 received 2 arrivals, expected 1 at kernel:0/warp:16/seq:35/source:op:1621/loops:[]',
-                    'details': {'operation': {'source_op_id': 1621}}}
+                    'details': {'operation': {'kernel_index': 0, 'source_op_id': 1621}}}
         operations = ff.operation_lines([overflow, race(104, 192)])
-        self.assertEqual(operations, {983: 104, 1621: 192})
+        self.assertEqual(operations, {(0, 983): 104, (0, 1621): 192})
         self.assertEqual(ff.where(overflow, SOURCE, operations=operations), 'kernel.py:192 `statement_192 = 192`')
         overflow['details'] = {}
         self.assertEqual(ff.where(overflow, SOURCE, operations=operations), 'kernel.py:192 `statement_192 = 192`')
@@ -165,6 +165,17 @@ class WhereTests(unittest.TestCase):
         engine['message'] = ('warp 7 failed: kernel:0/warp:7/seq:1/source:op:983/loops:[] kind:store '
                              'active_mask:0xffffffff: mapa CTA rank is outside the active cluster')
         self.assertEqual(ff.where(engine, SOURCE, operations=operations), 'write at kernel.py:104 `statement_104 = 104`')
+        # Ids are per kernel: the same id in kernel 1, or an id whose kernel is unknown, is not looked up.
+        other = race(104, 192)
+        other['details']['current']['operation']['kernel_index'] = 1
+        overflow['message'] = overflow['message'].replace('kernel:0/', 'kernel:1/')
+        self.assertEqual(ff.where(overflow, SOURCE, operations=ff.operation_lines([other])),
+                         'kernel.py:192 `statement_192 = 192`')
+        overflow['message'] = overflow['message'].replace('kernel:1/', 'kernel:2/')
+        self.assertIsNone(ff.where(overflow, SOURCE, operations=ff.operation_lines([other])))
+        overflow['message'] = 'generation 0 received 2 arrivals, expected 1 at source:op:1621'
+        self.assertIsNone(ff.where(overflow, SOURCE, operations=operations))
+        overflow['message'] = 'generation 0 received 2 arrivals, expected 1 at kernel:0/warp:16/seq:35/source:op:1621/loops:[]'
         # In the evaluate result, by default and with the where part.
         report = checks('clean', [], 'error', [overflow, race(104, 192)])
         for parts in (frozenset(), frozenset({'where'})):
@@ -521,12 +532,14 @@ if __name__ == '__main__':
     unittest.main()
 
 
-class KernelRuleStopTests(unittest.TestCase):
-    """A CPU check that stopped at an operation of the kernel breaking a PTX rule (an engine error the gate
-    does not take as proof, so the GPU tests decide) says so; the verdict and credit are unchanged."""
+class EngineStopTests(unittest.TestCase):
+    """A CPU check the engine stopped at an operation of the kernel (an engine error the gate does not take as
+    proof, so the GPU tests decide) says where, and what the checker reported verbatim; it says neither that
+    the kernel is wrong nor that the checker is. The verdict and credit are unchanged."""
 
     MAPA = ('warp 1 failed: kernel:0/warp:1/seq:9/source:op:983/loops:[] kind:Call active_mask:0x00000001: '
             'mapa CTA rank is outside the active cluster')
+    COMMIT = 'warp 0 failed: tcgen05.commit requires one issuing lane, got 2'
 
     def unfinished(self, message):
         finding = {'status': 'error', 'kind': 'engine_error', 'message': message,
@@ -536,8 +549,9 @@ class KernelRuleStopTests(unittest.TestCase):
                 'racecheck': {'tool': 'racecheck', 'status': 'failed', 'failure_kind': 'checker_execution',
                               'stage': 'racecheck', 'report': {'verdict': 'error', 'findings': [finding]}}}
 
-    STOP = ('The CPU check stopped because an operation of the kernel breaks a PTX rule: mapa CTA rank is outside '
-            'the active cluster (kernel.py:120 `statement_120 = 120`).')
+    def stop(self, message):
+        return ('The CPU check stopped at an operation of the kernel (kernel.py:120 `statement_120 = 120`). The '
+                'checker reported: ' + message)
 
     def test_a_gpu_failure_after_the_stop_names_it(self):
         cpu = {'correct': False, 'eligible': False, 'failure_kind': 'checker_execution', 'evaluated_by': 'cpu_gate',
@@ -545,21 +559,24 @@ class KernelRuleStopTests(unittest.TestCase):
         report = {'correct': False, 'eligible': True, 'failure_kind': 'runtime_crash', 'evaluated_by': 'gpu',
                   'error': 'CUDA error: an illegal memory access was encountered', 'cpu_gate_unfinished': cpu}
         self.assertEqual(failure_credit(report), -1)
-        for parts in (frozenset(), ALL):
-            shown = tool_result(report, 2, None, messages='v10', next_steps='v2', findings=parts, source=SOURCE)
-            self.assertEqual((shown['status'], shown['stage']), ('failed', 'gpu_run'))
-            self.assertEqual(shown['details']['cpu_check'], self.STOP)
-        # Another engine error is not named.
-        cpu['cpu_checks'] = self.unfinished(self.MAPA.replace('mapa CTA rank is outside the active cluster',
-                                                              'raw TCGEN row overflow'))
+        for message in (self.MAPA, self.COMMIT):
+            cpu['cpu_checks'] = self.unfinished(message)
+            for parts in (frozenset(), ALL):
+                shown = tool_result(report, 2, None, messages='v10', next_steps='v2', findings=parts, source=SOURCE)
+                self.assertEqual((shown['status'], shown['stage']), ('failed', 'gpu_run'))
+                self.assertEqual(shown['details']['cpu_check'], self.stop(message))
+        # A CPU gate without an engine stop adds nothing.
+        cpu['cpu_checks']['racecheck']['report']['findings'][0]['kind'] = 'deadlock'
         self.assertNotIn('cpu_check', tool_result(report, 2, None, source=SOURCE).get('details', {}))
 
-    def test_an_ungraded_stop_says_so_instead_of_blaming_the_checker(self):
+    def test_an_unfinished_check_shown_on_its_own_keeps_the_engine_message_out(self):
+        # The evaluate message of an ungraded CPU result keeps engine messages for the logs only
+        # (test_cpu_gate test_an_engine_error_keeps_its_message_for_the_logs); the current gate sends such a
+        # candidate to the GPU tests, whose failure carries details.cpu_check.
         report = {'correct': False, 'eligible': False, 'failure_kind': 'checker_execution', 'evaluated_by': 'cpu_gate',
-                  'cpu_checks': self.unfinished(self.MAPA)}
+                  'cpu_checks': self.unfinished(self.COMMIT)}
         self.assertIsNone(failure_credit(report))
         for messages in ('v9', 'v10'):
             shown = tool_result(report, 2, None, messages=messages, source=SOURCE)
             self.assertEqual(shown['status'], 'not_graded')
-            self.assertEqual(shown['message'], self.STOP + ' The check did not finish, so the kernel was not graded.')
-            self.assertNotIn('not a defect', shown['message'])
+            self.assertNotIn(self.COMMIT, json.dumps(shown))

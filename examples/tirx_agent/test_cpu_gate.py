@@ -1149,6 +1149,9 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('grows with the launch: the number of CTAs they simulate and the memory those CTAs '
                               'access.', shown['message'])
                 self.assertNotIn('generated program', shown['message'])
+                # The current gate sends such a candidate on to the GPU tests: no "not graded" ending here.
+                self.assertTrue(shown['message'].endswith(' The CPU checks reached no verdict on this kernel.'))
+                self.assertNotIn('not graded', shown['message'])
                 self.assertEqual(tool_result(report, 1, None, messages='v9')['message'],
                                  'The CPU safety checks ran out of memory twice. This is a limit of the evaluation '
                                  'system, not a defect found in the kernel. The kernel was not graded.')

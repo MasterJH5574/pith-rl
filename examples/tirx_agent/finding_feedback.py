@@ -187,52 +187,61 @@ def _site(role, line, callers, source, op=None):
     return part
 
 
-# An operation a finding records without a span, or names only by id in its message (source:op:<id>), is
-# the operation with that id that another finding of the same report records with a span: the ids of one
-# report belong to one run of the checker. harness_check.py gives the model's own check the same.
-OPERATION_REF = re.compile(r'source:op:(\d+)')
+# An operation a finding records without a span, or names only by id in its message
+# (kernel:<k>/.../source:op:<id>), is the operation with that kernel index and id that another finding of
+# the same report records with a span: the ids of one report belong to one run of the checker, and are
+# per kernel, so an operation whose kernel index is not known is not looked up. harness_check.py gives
+# the model's own check the same.
+OPERATION_REF = re.compile(r'kernel:(\d+)/warp:\d+/seq:\d+/source:op:(\d+)')
 NO_LINE = 'no kernel.py line recorded for the operation'
 ANCHORED = '; the finding is attributed to the {what} ({site}), not to one statement'
 ANCHOR_WHAT = {'kernel': 'whole kernel', 'launch': 'launch'}
 TIR_FORM = '; its TIR form: `{text}`'
 
 
-def _records(node):
+def _int(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _records(node, kernel=None):
+    """(kernel index, dict) of every dict in node, the kernel index from the nearest record naming one."""
     if isinstance(node, dict):
-        yield node
+        kernel = _int(node.get('kernel_index')) if _int(node.get('kernel_index')) is not None else kernel
+        yield kernel, node
         for value in node.values():
-            yield from _records(value)
+            yield from _records(value, kernel)
     elif isinstance(node, list):
         for value in node:
-            yield from _records(value)
+            yield from _records(value, kernel)
 
 
 def operation_lines(findings):
-    """{source_op_id: kernel.py line} of every operation the findings record with a span (the
-    statement's own line, the innermost)."""
+    """{(kernel index, source_op_id): kernel.py line} of every operation the findings record with a span
+    (the statement's own line, the innermost)."""
     lines = {}
     for finding in findings or []:
         if isinstance(finding, dict):
-            for record in _records(finding.get('details')):
+            for kernel, record in _records(finding.get('details')):
                 spans = _span_lines(record.get('source_span'))
-                if spans and 'scope' not in record and isinstance(record.get('source_op_id'), int):
-                    lines.setdefault(record['source_op_id'], spans[-1])
+                op = _int(record.get('source_op_id'))
+                if spans and 'scope' not in record and op is not None and kernel is not None:
+                    lines.setdefault((kernel, op), spans[-1])
     return lines
 
 
 def _operation_ids(finding):
-    """The source_op_ids of the operations a finding records without a kernel.py line, then those its
-    message names."""
-    ids = [record['source_op_id'] for record in _records(finding.get('details'))
-           if isinstance(record.get('source_op_id'), int) and 'scope' not in record
+    """The (kernel index, source_op_id) of the operations a finding records without a kernel.py line,
+    then of those its message names."""
+    ids = [(kernel, record['source_op_id']) for kernel, record in _records(finding.get('details'))
+           if _int(record.get('source_op_id')) is not None and kernel is not None and 'scope' not in record
            and not _span_lines(record.get('source_span'))]
-    return ids + [int(op) for op in OPERATION_REF.findall(str(finding.get('message') or ''))]
+    return ids + [(int(k), int(op)) for k, op in OPERATION_REF.findall(str(finding.get('message') or ''))]
 
 
 def where(finding, source=None, limit=3, operations=None):
     """The kernel.py sites of a finding as one line, e.g. 'write at kernel.py:104 `A[i] = x` / read at
     kernel.py:192 `y = A[j]`'; None when the finding names no kernel.py line. Without the line of any
-    operation, the lines operations ({source_op_id: line}, operation_lines of its report) gives the
+    operation, the lines operations ({(kernel, source_op_id): line}, operation_lines of its report) gives the
     operations it names by id, else the kernel or launch it is attributed to (ANCHORED)."""
     sites = finding_sites(finding)
     if not any(not anchored for _, _, _, anchored, _ in sites):
@@ -455,38 +464,27 @@ def groups(findings):
 
 
 # ---------------------------------------------------------------------------------------------
-# A CPU check that stopped at an operation of the kernel breaking a PTX rule.
+# A CPU check that stopped at an operation of the kernel.
 #
-# The engine errors of harness_check.KERNEL_RULE_ENGINE_ERRORS (the same patterns; test_finding_feedback
-# checks it) state a PTX ISA rule on the operation's own operands, but the CPU gate does not take them as
-# proof: the check did not finish and the GPU tests decide (harness_check.finding_class). What the model is
-# shown of such a candidate says where the check stopped and why, instead of blaming the checker; its
-# verdict and grade are unchanged.
-KERNEL_RULE_ENGINE_ERRORS = (
-    r'mapa CTA rank is outside the active cluster',
-    r'mbarrier transaction count must be in 0\.\.=\d+, got \d+',
-    r'tcgen05\.dealloc operand must be uniform across issuing lanes',
-)
-KERNEL_RULE_ENGINE_ERROR = re.compile(
-    r'(?:(?:warp \d+ failed: )+(?:kernel:\d+/warp:\d+/seq:\d+/source:op:\d+/loops:\[[^\]]*\] '
-    r'kind:\w+ active_mask:0x[0-9a-fA-F]+: )?)?(' + '|'.join(KERNEL_RULE_ENGINE_ERRORS) + ')')
-KERNEL_RULE_STOP = 'The CPU check stopped because an operation of the kernel breaks a PTX rule: {message} ({where}).'
+# An engine_error in a check that did not finish (checker_execution: none of its findings proves a defect,
+# harness_check.finding_class) is shown as where the check stopped and what the checker reported, verbatim,
+# as harness_check.ENGINE_STOP does for the model's own check. It neither says the kernel is wrong nor that
+# the checker is; the verdict and grade are unchanged.
+ENGINE_STOP = 'The CPU check stopped at an operation of the kernel ({where}). The checker reported: {message}'
+ENGINE_MESSAGE_KEPT = 600
 
 
-def kernel_rule_stop(checks, source=None):
-    """KERNEL_RULE_STOP of the first error-level engine_error finding of KERNEL_RULE_ENGINE_ERRORS in the
-    CPU checks ({tool: item}) that did not finish (checker_execution); None without one."""
+def engine_stop(checks, source=None):
+    """ENGINE_STOP of the first engine_error finding of the CPU checks ({tool: item}) that did not finish
+    (checker_execution); None without one."""
     for item in (checks or {}).values():
         if not isinstance(item, dict) or item.get('failure_kind') != 'checker_execution':
             continue
         findings = [f for f in (item.get('report') or {}).get('findings') or [] if isinstance(f, dict)]
         for finding in findings:
-            rule = (KERNEL_RULE_ENGINE_ERROR.fullmatch(finding['message'])
-                    if finding.get('kind') == 'engine_error' and finding.get('status', 'error') == 'error'
-                    and isinstance(finding.get('message'), str) else None)
-            if rule:
-                return KERNEL_RULE_STOP.format(message=rule[1],
-                                              where=location(finding, source, operation_lines(findings)))
+            if finding.get('kind') == 'engine_error' and isinstance(finding.get('message'), str):
+                return ENGINE_STOP.format(where=location(finding, source, operation_lines(findings)),
+                                          message=_clip(finding['message'], ENGINE_MESSAGE_KEPT))
     return None
 
 

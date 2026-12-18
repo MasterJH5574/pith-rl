@@ -284,24 +284,10 @@ def diagnostic(result):
 # (main); the CPU gate's results are unchanged.
 INCOMPLETE = 'The CPU check did not reach a verdict on this kernel.'
 # A check that did not finish because the engine stopped at an operation of the kernel (an engine_error the
-# check does not take as proof: finding_class 'unfinished') says where it stopped and why, before INCOMPLETE.
-# KERNEL_RULE_ENGINE_ERRORS are the engine errors (tirx-harness 0f9c751) whose message is a PTX ISA rule on
-# the operation's own operands; the others are stated as the engine's message. The verdict is unchanged.
-KERNEL_RULE_ENGINE_ERRORS = (
-    # frontend-rs emit/ptx_address.rs: a mapa whose target CTA rank on some active lane is negative or not
-    # below the cluster's CTA count; mapa maps an address into a CTA of the executing cluster.
-    r'mapa CTA rank is outside the active cluster',
-    # engine-rs runtime/sync.rs: an mbarrier expect-tx count, or a phase's pending transaction count, past
-    # the tx-count range of an mbarrier object, 0 to 2^20 - 1.
-    r'mbarrier transaction count must be in 0\.\.=\d+, got \d+',
-    # engine-rs runtime/instructions/tcgen05.rs uniform_u32: tcgen05.dealloc (.sync.aligned) given a different
-    # TMEM address by the lanes of the warp that execute it together.
-    r'tcgen05\.dealloc operand must be uniform across issuing lanes',
-)
-KERNEL_RULE_ENGINE_ERROR = re.compile('(?:' + ENGINE_ERROR_PREFIX + ')?(' + '|'.join(KERNEL_RULE_ENGINE_ERRORS) + ')')
-ENGINE_MESSAGE = re.compile('(?:' + ENGINE_ERROR_PREFIX + ')?(.*)', re.DOTALL)
-KERNEL_RULE_STOP = 'The check stopped because an operation of the kernel breaks a PTX rule: {message} ({where}).'
-ENGINE_STOP = 'The check stopped at an operation of the kernel: {message} ({where}).'
+# check does not take as proof: finding_class 'unfinished') says where it stopped and what the checker
+# reported, verbatim, before INCOMPLETE. It neither says the kernel is wrong nor that the checker is.
+ENGINE_STOP = 'The check stopped at an operation of the kernel ({where}). The checker reported: {message}'
+ENGINE_MESSAGE_KEPT = 600
 
 
 # What to do next for each result of the model's own check (main); generic, nothing task-specific.
@@ -325,8 +311,8 @@ PASSED_STEP = 'This CPU result is not full GPU correctness; use evaluate on the 
 # A check that passed with findings (a review verdict, or error-level findings none of which proves a
 # defect: diagnostic) says what they are.
 PASSED_WITH_FINDINGS_STEP = ('The findings are possible defects that the checker does not count as proof, such as a '
-                             'read of bytes nothing wrote before it (uninitialized_read); evaluate does not fail '
-                             'the kernel on them, and its GPU tests decide. Each one names an access to inspect: '
+                             'read of bytes nothing wrote before it (uninitialized_read); by themselves they fail '
+                             'neither this check nor evaluate, whose GPU tests decide. Each one names an access to inspect: '
                              'fix it, or confirm the access is intended (for example padding that is read and then '
                              'discarded). ' + PASSED_STEP)
 
@@ -344,19 +330,15 @@ def with_next_steps(result):
 
 
 def engine_stop(report, source=''):
-    """KERNEL_RULE_STOP or ENGINE_STOP of a report's first engine_error finding that kept its check from
-    finishing (finding_class 'unfinished'); None without one."""
+    """ENGINE_STOP of a report's first engine_error finding that kept its check from finishing
+    (finding_class 'unfinished'); None without one."""
     findings = [f for f in (report or {}).get('findings') or [] if isinstance(f, dict)]
     stop = next((f for f in findings if f.get('kind') == 'engine_error' and finding_class(f) == 'unfinished'
                  and isinstance(f.get('message'), str)), None)
     if stop is None:
         return None
     where = finding_where(stop, source.splitlines(), operation_lines(findings))
-    rule = KERNEL_RULE_ENGINE_ERROR.fullmatch(stop['message'])
-    if rule and stop.get('status', 'error') == 'error':
-        return KERNEL_RULE_STOP.format(message=rule[1], where=where)
-    message = ENGINE_MESSAGE.fullmatch(stop['message'])[1].strip()
-    return ENGINE_STOP.format(where=where, message=_line(message, 400))
+    return ENGINE_STOP.format(where=where, message=_line(stop['message'].strip(), ENGINE_MESSAGE_KEPT))
 
 
 def with_facts(result, source=''):
@@ -367,7 +349,7 @@ def with_facts(result, source=''):
         report['steps'] = {name: with_facts(step, source) for name, step in report['steps'].items()}
     if result.get('failure_kind') in ('checker_unsupported', 'checker_execution'):
         stop = engine_stop(report, source) if isinstance(report, dict) else None
-        fact = f'{stop} {INCOMPLETE}' if stop else INCOMPLETE
+        fact = f'{stop}\n{INCOMPLETE}' if stop else INCOMPLETE
         if isinstance(result.get('error'), str):
             result['error'] = result['error'].rstrip() + '\n' + fact
         elif isinstance(report, dict) and isinstance(report.get('summary'), str):
@@ -1517,13 +1499,14 @@ SAVED_BUDGET = 1_000_000
 # ---- Where each finding is, for the model's own check (main) --------------------------------------
 # A finding's operations record their kernel.py statement as a source span (one span, or a sequential
 # list from the outer call down to the statement). An operation a finding records without a span, or
-# names only by id in its message (source:op:<id>), is the same operation as the one with that id that
-# another finding of the same report records with a span: that is its line. A finding with no
+# names only by id in its message (kernel:<k>/.../source:op:<id>), is the same operation as the one with
+# that kernel index and id that another finding of the same report records with a span: that is its
+# line. Ids are per kernel, so an operation whose kernel index is not known is not looked up. A finding with no
 # kernel.py line of an operation at all says what is known: the operation's TIR text, and the line of
 # the kernel or launch the checker attributes the whole finding to. The CPU gate's results carry none.
 WHERE_SHOWN = 3
 WHERE_ROLES = {'reader_operation': 'read', 'writer_operation': 'write', 'blocked_operations': 'wait'}
-OPERATION_ID = re.compile(r'source:op:(\d+)')
+OPERATION_ID = re.compile(r'kernel:(\d+)/warp:\d+/seq:\d+/source:op:(\d+)')
 MESSAGE_ACCESS = re.compile(r'\bkind:(load|store)\b')
 NO_LINE = 'no kernel.py line recorded for the operation'
 TIR_FORM = '; its TIR form: `{text}`'
@@ -1543,28 +1526,35 @@ def _span_line(span):
     return line if (named == 'kernel.py' or named.endswith('/kernel.py')) and isinstance(line, int) and line > 0 else None
 
 
-def _records(node, role=None):
-    """(role, dict) of every dict in a finding's details, the role from the nearest access kind."""
+def _int(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _records(node, role=None, kernel=None):
+    """(role, kernel index, dict) of every dict in a finding's details: the role from the nearest access
+    kind, the kernel index from the nearest record that names one."""
     if isinstance(node, dict):
         if isinstance(node.get('access_kind'), str):
             role = node['access_kind']
-        yield role, node
+        kernel = _int(node.get('kernel_index')) if _int(node.get('kernel_index')) is not None else kernel
+        yield role, kernel, node
         for key, value in node.items():
-            yield from _records(value, WHERE_ROLES.get(key, role))
+            yield from _records(value, WHERE_ROLES.get(key, role), kernel)
     elif isinstance(node, list):
         for value in node:
-            yield from _records(value, role)
+            yield from _records(value, role, kernel)
 
 
 def operation_lines(findings):
-    """{source_op_id: kernel.py line} of every operation the findings record with a span."""
+    """{(kernel index, source_op_id): kernel.py line} of every operation the findings record with a span."""
     lines = {}
     for finding in findings:
         if isinstance(finding, dict):
-            for _, record in _records(finding.get('details')):
+            for _, kernel, record in _records(finding.get('details')):
                 line = _span_line(record.get('source_span'))
-                if line and 'scope' not in record and isinstance(record.get('source_op_id'), int):
-                    lines.setdefault(record['source_op_id'], line)
+                op = _int(record.get('source_op_id'))
+                if line and 'scope' not in record and op is not None and kernel is not None:
+                    lines.setdefault((kernel, op), line)
     return lines
 
 
@@ -1584,22 +1574,22 @@ def finding_where(finding, source_lines, operations):
     access = MESSAGE_ACCESS.search(str(finding.get('message') or ''))
     default = {'load': 'read', 'store': 'write'}[access[1]] if access else None
     sites, anchor, tir = {}, None, None
-    for role, record in _records(details):
+    for role, kernel, record in _records(details):
         line = _span_line(record.get('source_span'))
         if 'scope' in record:
             anchor = anchor or ((record['scope'], line) if line and record['scope'] in ANCHOR else None)
             continue
-        if line is None and isinstance(record.get('source_op_id'), int):
-            line = operations.get(record['source_op_id'])
+        if line is None and _int(record.get('source_op_id')) is not None and kernel is not None:
+            line = operations.get((kernel, record['source_op_id']))
         if line:
             if line not in sites or (sites[line] is None and role):
                 sites[line] = role
         elif tir is None and isinstance(record.get('source_text'), str) and record['source_text'].strip():
             tir = ' '.join(record['source_text'].split())
     if not sites:
-        for op in OPERATION_ID.findall(str(finding.get('message') or '')):
-            if int(op) in operations:
-                sites.setdefault(operations[int(op)], None)
+        for kernel, op in OPERATION_ID.findall(str(finding.get('message') or '')):
+            if (int(kernel), int(op)) in operations:
+                sites.setdefault(operations[(int(kernel), int(op))], None)
     if sites:
         parts = [(f'{role or default} at ' if role or default else '') + _statement(source_lines, line)
                  for line, role in list(sites.items())[:WHERE_SHOWN]]

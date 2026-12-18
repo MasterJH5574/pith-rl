@@ -176,9 +176,9 @@ from an incorrect kernel. Check generated instruction widths and pointer alignme
 A synccheck or racecheck result has a `status` (`passed` or `failed`) and the
 checker's own `report.verdict`: `clean`, `review`, `error` or `incomplete`.
 `review` findings are possible defects that the checker does not count as proof,
-such as a read of bytes nothing wrote before it (`uninitialized_read`): they do
-not fail the check, evaluate does not fail the kernel on them, and its GPU tests
-decide. Each one still names an access to inspect: fix it, or confirm that the access is
+such as a read of bytes nothing wrote before it (`uninitialized_read`): by
+themselves they fail neither the check nor evaluate, whose GPU tests decide.
+Each one still names an access to inspect: fix it, or confirm that the access is
 intended (for example padding that is read and then discarded). `incomplete`
 means the analysis did not finish; it is not `clean`.
 '''

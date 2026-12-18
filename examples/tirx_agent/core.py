@@ -420,8 +420,11 @@ RETRY_OUTCOMES = {
 }
 MEMORY_GROWTH = ' Their memory use grows with the launch: the number of CTAs they simulate and the memory those CTAs access.'
 COMPILE_FAILED = ' Compiling the kernel also failed (see details.compile_error). The kernel was not graded.'
-# After finding_feedback.KERNEL_RULE_STOP, in place of NOT_GRADED.
-CHECK_NOT_FINISHED = ' The check did not finish, so the kernel was not graded.'
+# In place of NOT_GRADED after the v10/v11 memory messages. Under the
+# current gate a candidate whose CPU checks did not finish goes on to the GPU tests
+# (checked_evaluator._evaluate_unfinished), so a CPU result shown on its own states only that the CPU checks
+# reached no verdict, not that this ends the candidate's evaluation.
+CPU_NO_VERDICT = ' The CPU checks reached no verdict on this kernel.'
 
 
 def evaluate_messages(config):
@@ -582,11 +585,11 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 budget = f"{report['budget_seconds']} s" if report.get('budget_seconds') else 'time'
                 shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + NOT_GRADED
             if messages in ('v10', 'v11') and kind == 'cpu_check_memory_exceeded':
-                shown["message"] = MEMORY_EXCEEDED_V10 + NOT_GRADED
+                shown["message"] = MEMORY_EXCEEDED_V10 + CPU_NO_VERDICT
             retried = RETRY_OUTCOMES.get((kind, report.get('retry_outcome')))
             if retried:
                 growth = MEMORY_GROWTH if messages in ('v10', 'v11') and kind == 'cpu_check_memory_exceeded' else ''
-                shown['message'] = retried.format(budget=budget) + growth + NOT_GRADED
+                shown['message'] = retried.format(budget=budget) + growth + (CPU_NO_VERDICT if growth else NOT_GRADED)
             # A CPU gate the per-process CPU-time limit killed (checked_evaluator's cpu_limit_kill) is
             # named under every message version, as a command's kill is (CPU_LIMIT_NOTE): v9 and v10
             # said only that the checker stopped before finishing until 2026-12-10.
@@ -612,10 +615,6 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             if kind in ('checker_unsupported', 'checker_execution', 'gpu_environment_error',
                         'gpu_execution_unconfirmed') and error:
                 details['error'] = _clip(error)
-            # A CPU check that stopped at an operation of the kernel breaking a PTX rule says so.
-            stop = feedback.kernel_rule_stop(report.get('cpu_checks'), source) if kind == 'checker_execution' else None
-            if stop:
-                shown['message'] = stop + CHECK_NOT_FINISHED
         else:
             cases = report.get('correctness_cases')
             if kind == 'checker_findings' and findings:
@@ -653,8 +652,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             if frames:
                 details['where'] = frames
             # A GPU failure of a candidate the CPU checks did not finish on (checked_evaluator
-            # _evaluate_unfinished): where they stopped, when an operation of the kernel breaks a PTX rule.
-            stop = feedback.kernel_rule_stop((report.get('cpu_gate_unfinished') or {}).get('cpu_checks'), source)
+            # _evaluate_unfinished): where the engine stopped them, and what the checker reported.
+            stop = feedback.engine_stop((report.get('cpu_gate_unfinished') or {}).get('cpu_checks'), source)
             if stop:
                 details['cpu_check'] = stop
         if details:
