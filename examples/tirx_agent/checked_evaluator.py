@@ -179,6 +179,17 @@ def _checker_crash(result):
     return None
 
 
+# The ungraded outcomes of a CPU gate that could not finish its checks on a candidate: its budget, its
+# memory or its process limit ran out, the checker crashed, the gate's output overflowed its capture, the
+# checker itself failed (checker_execution: an engine error or another CHECKER_SIDE_KINDS finding), or it
+# cannot analyze an operation (checker_unsupported). None is a defect of the kernel. The candidate goes on
+# to the GPU tests (CheckedEvaluator._evaluate_unfinished): a kernel failure there is -1, a pass stays
+# ungraded.
+CPU_UNFINISHED = frozenset({'cpu_check_budget_exceeded', 'cpu_check_memory_exceeded', 'cpu_check_execution',
+                            'cpu_check_crashed', 'cpu_check_output_exceeded', 'checker_execution',
+                            'checker_unsupported'})
+
+
 # The longest checker_error kept (checker_message): the record of a check that failed without an
 # error of its own.
 CHECKER_ERROR_CHARS = 2000
@@ -261,6 +272,27 @@ class CheckedEvaluator:
         except CheckerOutputOverflow as overflow:
             report = self._overflow_report(source, overflow)
         report.setdefault('evaluated_by', 'cpu_gate')
+        if report.get('evaluated_by') == 'cpu_gate' and report.get('failure_kind') in CPU_UNFINISHED:
+            report = await self._evaluate_unfinished(source, metadata, report)
+        return report
+
+    async def _evaluate_unfinished(self, source, metadata, cpu):
+        """The report of a candidate the CPU checks could not finish on (CPU_UNFINISHED), after the GPU tests
+        it now goes on to. A GPU failure with a verdict (failure_credit -1: wrong output, a crash, a hang in
+        the kernel, a build failure) is the candidate's report, -1 as for any kernel. A GPU outcome without
+        a verdict (one of ours) is its report too, ungraded under the judge's clock and deferral rules. A GPU
+        pass leaves the candidate ungraded: its report keeps the CPU gate's failure_kind, correct False, and
+        the GPU report as gpu_unchecked_pass, so it is never an incumbent, a first-correct kernel or a
+        reward; the model is shown the GPU result (core.tool_result). The CPU gate's report is kept beside
+        the GPU's as cpu_gate_unfinished."""
+        gpu = await self.gpu(source, metadata)
+        gpu['evaluated_by'] = 'gpu'
+        if gpu.get('correct'):
+            report = {**cpu, 'gpu_unchecked_pass': gpu}
+        else:
+            report = {**gpu, 'sha256': cpu.get('sha256'), 'cpu_gate_unfinished': cpu,
+                      **{k: cpu[k] for k in ('cpu_gate_time',) if k in cpu}}
+        (self.directory / f'preflight-{self.count:03d}').with_suffix('.json').write_text(json.dumps(report, indent=2))
         return report
 
     def _overflow_report(self, source, overflow):

@@ -546,14 +546,16 @@ class UnprovenFindingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(with_checks, tool_result(failing, 1, None, next_steps='v2'))
 
     async def test_unproven_findings_beside_a_checker_failure_are_not_graded(self):
+        # The checker failed: the kernel goes on to the GPU tests (UnfinishedGateTests), and their pass
+        # leaves it ungraded.
         report, gpu, credit, shown, _ = await self.evaluate([UNINIT, PANIC])
-        self.assertEqual((report['failure_kind'], gpu, credit, shown['status']),
-                         ('checker_execution', 0, None, 'not_graded'))
+        self.assertEqual((report['failure_kind'], report['correct'], gpu, credit, shown['status']),
+                         ('checker_execution', False, 1, None, 'passed'))
         # The checker failure in the other check decides it too.
         report, gpu, credit, shown, _ = await self.evaluate([UNINIT], [PANIC], race_verdict='review',
                                                             sync_verdict='error')
-        self.assertEqual((report['failure_kind'], report['stage'], gpu, credit),
-                         ('checker_execution', 'synccheck', 0, None))
+        self.assertEqual((report['failure_kind'], report['stage'], report['correct'], gpu, credit),
+                         ('checker_execution', 'synccheck', False, 1, None))
 
     async def test_unproven_findings_beside_a_proven_defect_fail(self):
         report, gpu, credit, shown, calls = await self.evaluate([UNINIT, SHARED_MISS, RACE])
@@ -563,6 +565,92 @@ class UnprovenFindingsTests(unittest.IsolatedAsyncioTestCase):
                                                                 sync_verdict='error')
         self.assertEqual((report['failure_kind'], report['stage'], gpu, credit),
                          ('checker_findings', 'synccheck', 0, -1.))
+
+
+class UnfinishedGateTests(unittest.IsolatedAsyncioTestCase):
+    """A candidate the CPU checks could not finish on goes on to the GPU tests: a kernel failure there is
+    -1, a failure of ours stays ungraded, and a pass stays ungraded."""
+    PASS = {'correct': True, 'eligible': True, 'numerically_correct': True, 'baseline_ms': 2.0, 'latency_ms': 1.0}
+    WRONG = {'correct': False, 'eligible': False, 'numerically_correct': False, 'failure_kind': 'correctness',
+             'case': 'random', 'error': 'case random failed'}
+    OURS = {'correct': False, 'eligible': False, 'numerically_correct': None, 'failure_kind': 'gpu_worker_cpu_limit',
+            'phase': 'trusted_reference', 'error': 'worker CPU limit'}
+
+    async def evaluate(self, cpu_report, gpu_report):
+        from .checked_evaluator import CheckedEvaluator
+        with tempfile.TemporaryDirectory() as directory:
+            evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused')
+            evaluator.gpu = AsyncMock(return_value=json.loads(json.dumps(gpu_report)))
+            evaluator._check = AsyncMock(return_value=json.loads(json.dumps(cpu_report)))
+            report = await evaluator('kernel source', {})
+        return report, evaluator.gpu.await_count
+
+    def cpu(self, kind):
+        return {'correct': False, 'eligible': False, 'numerically_correct': None, 'failure_kind': kind,
+                'stage': 'cpu_analysis', 'sha256': 'abc', 'error': 'the checker could not finish',
+                'cpu_gate_time': {'seconds': 600.0, 'limit_seconds': 600}}
+
+    async def test_every_unfinished_kind_goes_on_to_the_gpu(self):
+        from .checked_evaluator import CPU_UNFINISHED
+        from .core import tool_result
+        from .deferred_remeasure import deferrable
+        from .performance_reward import failure_credit
+        self.assertEqual(CPU_UNFINISHED, {'cpu_check_budget_exceeded', 'cpu_check_memory_exceeded',
+                                          'cpu_check_execution', 'cpu_check_crashed', 'cpu_check_output_exceeded',
+                                          'checker_execution', 'checker_unsupported'})
+        for kind in sorted(CPU_UNFINISHED):
+            with self.subTest(kind=kind):
+                # A pass: ungraded, kept out of every incumbent, shown as the GPU result.
+                report, calls = await self.evaluate(self.cpu(kind), self.PASS)
+                self.assertEqual((calls, report['correct'], report['failure_kind'], failure_credit(report)),
+                                 (1, False, kind, None))
+                self.assertEqual(report['gpu_unchecked_pass']['latency_ms'], 1.0)
+                self.assertFalse(deferrable(report))
+                shown = tool_result(report, 3, None, next_steps='v2', cpu_time=True)
+                self.assertEqual(shown, {'candidate': 3, 'status': 'passed', 'latency_ms': 1.0,
+                                         'cpu_check_time': '600 s of 600 s limit', 'best': None})
+                best = {'id': 1, 'report': {'correct': True, 'latency_ms': 2.0}}
+                self.assertEqual(tool_result(report, 3, best, next_steps=True),
+                                 {'candidate': 3, 'status': 'passed', 'latency_ms': 1.0,
+                                  'best': {'candidate': 1, 'latency_ms': 2.0}})
+                # A failure of the kernel: -1, shown as any GPU failure.
+                report, _ = await self.evaluate(self.cpu(kind), self.WRONG)
+                self.assertEqual((report['failure_kind'], failure_credit(report), report['evaluated_by']),
+                                 ('correctness', -1., 'gpu'))
+                self.assertEqual(report['cpu_gate_unfinished']['failure_kind'], kind)
+                plain = {**self.WRONG, 'evaluated_by': 'gpu'}
+                self.assertEqual(tool_result(report, 3, None, next_steps='v2'), tool_result(plain, 3, None, next_steps='v2'))
+                # A failure of ours: ungraded and deferrable, as for any candidate.
+                report, _ = await self.evaluate(self.cpu(kind), self.OURS)
+                self.assertEqual((report['failure_kind'], failure_credit(report)), ('gpu_worker_cpu_limit', None))
+                self.assertTrue(deferrable(report))
+
+    async def test_other_gate_outcomes_never_reach_the_gpu(self):
+        for kind in ('checker_findings', 'compile_error', 'trace_error', 'source_contract'):
+            with self.subTest(kind=kind):
+                report, calls = await self.evaluate(self.cpu(kind), self.PASS)
+                self.assertEqual((calls, report['failure_kind'], report['correct']), (0, kind, False))
+                self.assertNotIn('gpu_unchecked_pass', report)
+
+    async def test_an_unsupported_check_beside_a_clean_one_runs_the_gpu_end_to_end(self):
+        from .checked_evaluator import CheckedEvaluator
+        source = 'kernel source'
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        checks = {'synccheck': {'source_sha256': digest, 'tool': 'synccheck', 'status': 'unsupported',
+                                'stage': 'synccheck', 'failure_kind': 'checker_unsupported',
+                                'report': {'verdict': 'incomplete', 'findings': []}},
+                  'racecheck': {'source_sha256': digest, 'tool': 'racecheck', 'status': 'passed', 'stage': 'racecheck',
+                                'failure_kind': None, 'report': {'verdict': 'clean', 'findings': []}}}
+        import subprocess
+        with tempfile.TemporaryDirectory() as directory:
+            evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused')
+            evaluator.gpu = AsyncMock(return_value=dict(self.PASS))
+            with patch('examples.tirx_agent.checked_evaluator.subprocess.run',
+                       return_value=subprocess.CompletedProcess([], 0, json.dumps(checks), '')):
+                report = await evaluator(source, {})
+        self.assertEqual((report['failure_kind'], report['correct'], evaluator.gpu.await_count),
+                         ('checker_unsupported', False, 1))
+        self.assertEqual(report['cpu_checks']['synccheck']['failure_kind'], 'checker_unsupported')
 
 
 class OverflowDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
@@ -584,11 +672,14 @@ class OverflowDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                         'stdout_bytes': 12, 'stdout_limit': 1_000_000, 'stderr_bytes': 2_345_678, 'stderr_limit': 16000}
         with tempfile.TemporaryDirectory() as directory:
             evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused', execution_runtime={'backend': 'enroot'})
-            evaluator.gpu = AsyncMock()
+            evaluator.gpu = AsyncMock(return_value={'correct': True, 'eligible': True, 'latency_ms': 1.0})
             with patch('examples.tirx_agent.checked_evaluator.make_environment', return_value=Overflowing()):
                 with patch('sys.stdout', new=io.StringIO()) as log:
                     report = await evaluator('source', {})
-            evaluator.gpu.assert_not_called()
+            # The overflow is the gate's, not the kernel's: the candidate goes on to the GPU tests, and
+            # their pass leaves it ungraded (UnfinishedGateTests). Below: the gate's own report.
+            evaluator.gpu.assert_awaited_once()
+            self.assertTrue(report.pop('gpu_unchecked_pass')['correct'])
             self.assertEqual((report['failure_kind'], report['evaluated_by'], report['correct']),
                              ('cpu_check_output_exceeded', 'cpu_gate', False))
             self.assertEqual(report['checker_output_overflow']['stderr_bytes'], 2_345_678)
@@ -654,12 +745,26 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
             evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused',
                                          execution_runtime=runtime or {'backend': 'enroot'})
             self.assertEqual(evaluator.cpu_gate_seconds, 600)
-            evaluator.gpu = AsyncMock(return_value={'correct': True, 'eligible': True})
+            evaluator.gpu = AsyncMock(return_value={'correct': True, 'eligible': True, 'latency_ms': 1.0})
             with patch('examples.tirx_agent.checked_evaluator.make_environment', side_effect=list(gates)) as made:
                 report = await evaluator('source', {})
                 timing = json.loads((Path(directory) / 'preflight-001.timing.json').read_text())
             self.made = made
-            return report, made.call_count, evaluator.gpu, timing
+            report, gpu = self.cpu_side(report, evaluator.gpu)
+            return report, made.call_count, gpu, timing
+
+    def cpu_side(self, report, gpu):
+        """(the CPU gate's report, the GPU's calls for a graded evaluation). A gate that could not finish
+        (CPU_UNFINISHED) sends the candidate to the GPU tests, which pass here: the candidate stays
+        ungraded with the gate's report and the pass beside it (UnfinishedGateTests); the tests below
+        look at the gate's report, and that follow-up GPU run is not a graded one."""
+        from .checked_evaluator import CPU_UNFINISHED
+        if report.get('failure_kind') in CPU_UNFINISHED:
+            gpu.assert_awaited_once()
+            self.assertEqual(report['gpu_unchecked_pass']['correct'], True)
+            return {k: v for k, v in report.items() if k != 'gpu_unchecked_pass'}, AsyncMock()
+        self.assertNotIn('gpu_unchecked_pass', report)
+        return report, gpu
 
     async def test_killed_at_the_budget_and_at_the_escalated_limit_is_an_ungraded_overrun(self):
         # The step-9 candidate: an overrun is the checker's cost, so it is not graded (-1 before). The

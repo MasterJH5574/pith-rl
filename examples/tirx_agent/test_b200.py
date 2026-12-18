@@ -161,7 +161,7 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
   for kind, verdict in [('checker_unsupported','incomplete'), ('checker_findings','error')]:
    with self.subTest(kind=kind), tempfile.TemporaryDirectory() as root:
     evaluator = CheckedEvaluator(Path(root),'test-image','http://unused')
-    evaluator.gpu = AsyncMock()
+    evaluator.gpu = AsyncMock(return_value={'correct':True,'eligible':True,'latency_ms':1.0})
     checks = {name: {'source_sha256':digest, 'tool':name,
               'stage':name, 'failure_kind':kind, 'error':'specific feedback',
               'report':{'verdict':verdict}} for name in ('synccheck','racecheck')}
@@ -172,7 +172,10 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
     self.assertIsNone(report['numerically_correct'])
     self.assertEqual(report['cpu_checks']['synccheck']['error'],'specific feedback')
     self.assertNotIn('next_step', report)
-    evaluator.gpu.assert_not_called()
+    # An unsupported check goes on to the GPU tests; their pass leaves it ungraded. A finding does not.
+    self.assertEqual(evaluator.gpu.await_count, int(kind == 'checker_unsupported'))
+    self.assertEqual('gpu_unchecked_pass' in report, kind == 'checker_unsupported')
+    self.assertFalse(report['correct'])
 
  async def test_large_compile_requires_evidence_from_clean_cpu_checks_including_cache(self):
   import hashlib, json, subprocess, tempfile
@@ -200,7 +203,7 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
   from .explore_b200 import CheckedEvaluator
   with tempfile.TemporaryDirectory() as root:
    evaluator = CheckedEvaluator(Path(root),'test-image','http://unused')
-   evaluator.gpu = AsyncMock()
+   evaluator.gpu = AsyncMock(return_value={'correct':True,'eligible':True,'latency_ms':1.0})
    with patch('examples.tirx_agent.checked_evaluator.subprocess.run',side_effect=subprocess.TimeoutExpired('docker',620)) as cpu:
     report = await evaluator('source',{})
    # A timeout at the budget runs the same bytes once more with the escalated resources; a second
@@ -218,7 +221,10 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    self.assertTrue((Path(root)/'preflight-001-escalated.stderr').exists())
    self.assertIsNone(report['numerically_correct'])
    self.assertFalse((Path(root)/'preflight-001-retry1.stderr').exists())
-   evaluator.gpu.assert_not_called()
+   # The overrun goes on to the GPU tests; their pass leaves the candidate ungraded.
+   evaluator.gpu.assert_awaited_once()
+   self.assertFalse(report['correct'])
+   self.assertTrue(report['gpu_unchecked_pass']['correct'])
    # The overrun is the checker's cost, not a verdict on the kernel: not graded, like one timeout.
    from .performance_reward import failure_credit
    self.assertIsNone(failure_credit(report))
@@ -239,14 +245,15 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
   oom=subprocess.CompletedProcess(['docker'],1,stdout='',stderr='Traceback (most recent call last):\nMemoryError\n')
   with tempfile.TemporaryDirectory() as root:
    e=CheckedEvaluator(Path(root),'test-image','http://unused')
-   e.gpu=AsyncMock()
+   e.gpu=AsyncMock(return_value={'correct':False,'eligible':False,'numerically_correct':False,'failure_kind':'correctness'})
    with patch('examples.tirx_agent.checked_evaluator.subprocess.run',side_effect=[oom,oom]) as cpu:
     report=await e('source',{})
    self.assertEqual(cpu.call_count,2)
-   self.assertEqual(report['failure_kind'],'cpu_check_memory_exceeded')
-   self.assertIsNone(report['numerically_correct'])
-   e.gpu.assert_not_called()
-   self.assertIsNone(failure_credit(report))
+   # Out of memory twice, the candidate goes on to the GPU tests: a wrong result there fails it.
+   e.gpu.assert_awaited_once()
+   self.assertEqual(report['failure_kind'],'correctness')
+   self.assertEqual(report['cpu_gate_unfinished']['failure_kind'],'cpu_check_memory_exceeded')
+   self.assertEqual(failure_credit(report),-1.)
 
  async def test_single_cpu_gate_out_of_memory_is_rechecked_then_graded_normally(self):
   import hashlib, json, subprocess, tempfile

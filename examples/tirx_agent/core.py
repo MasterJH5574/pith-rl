@@ -551,7 +551,14 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
 
     kind = report.get('failure_kind')
     shown = {'candidate': candidate_id}
-    if report.get('correct') and report.get('eligible', True):
+    # A candidate the CPU checks could not finish on that passed the GPU tests (checked_evaluator
+    # gpu_unchecked_pass) is shown its GPU result: passed, with its timing and the best candidate so far,
+    # and no next step. It stays ungraded, and is never the best candidate.
+    unchecked = report.get('gpu_unchecked_pass')
+    if isinstance(unchecked, dict) and not report.get('correct'):
+        shown.update(status='passed', **_timing(unchecked))
+        kind = None
+    elif report.get('correct') and report.get('eligible', True):
         shown.update(status='passed', **_timing(report))
     else:
         tool, check = _blocking_check(report, 'severity' in findings)
@@ -641,7 +648,7 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     if best:
         timing = _timing(best['report'])
         shown['best'] = {'candidate': best['id'], **{k: timing[k] for k in ('latency_ms', 'speedup') if k in timing}}
-    if next_steps:
+    if next_steps and not (isinstance(unchecked, dict) and not report.get('correct')):
         shown['next_step'] = next_step(shown, kind, next_steps)
         if kind == 'checker_findings' and shown.get('status') == 'failed' and findings & {'next_step', 'report_file'}:
             shown['next_step'] = feedback.checker_next_step(tool, check, findings, source,
