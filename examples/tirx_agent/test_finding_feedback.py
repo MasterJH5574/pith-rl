@@ -171,7 +171,7 @@ class GroupTests(unittest.TestCase):
         report = checks('review', [uninitialized(40)] * 4, 'clean', [], sync_total=65536)
         shown = tool_result(report, 1, None, findings=frozenset({'group'}))
         self.assertEqual(shown['message'], 'synccheck found 65,536 findings in the kernel. These findings block the '
-                                           'evaluation: the kernel fails until synccheck reports none.')
+                                           'evaluation.')
         self.assertEqual(shown['details']['findings'][0]['count'], 4)
 
     def test_grouping_without_lines_uses_the_buffer(self):
@@ -187,6 +187,47 @@ class NextStepTests(unittest.TestCase):
             self.assertEqual(ff.kind_class(kind), cls)
             finding = {'kind': kind, 'message': 'warp 0 failed: load requires 4-byte alignment on lane 1'}
             self.assertTrue(ff.finding_next_step('synccheck', finding).startswith(ff.NEXT_STEPS_BY_KIND[cls]))
+
+    def test_only_the_proven_findings_are_shown_and_counted(self):
+        # The gate marks the findings that decide (harness_check.diagnostic) and puts them first.
+        proven = {**race(104, 192), 'proven': True}
+        report = checks('error', [proven, uninitialized(40), uninitialized(41)], 'clean', [], sync_total=4098)
+        # The gate's bounded list was cut: the gate's own count of the proven findings, else "at least".
+        for total, said, shown_total in ((7, 'found 7 findings in the kernel.', 7),
+                                         (None, 'found at least 1 finding in the kernel.', 1)):
+            item = report['cpu_checks']['synccheck']
+            item.pop('proven_findings_total', None)
+            if total:
+                item['proven_findings_total'] = total
+            for parts in (ALL, frozenset({'group'}), frozenset({'group', 'where', 'next_step'}), frozenset()):
+                with self.subTest(total=total, parts=sorted(parts)):
+                    shown = tool_result(report, 1, None, next_steps='v2', findings=parts, source=SOURCE)
+                    text = json.dumps(shown['details'])
+                    self.assertNotIn('uninitialized', text)
+                    self.assertEqual(shown['details']['findings_total'], shown_total)
+                    self.assertEqual(shown['message'], 'synccheck ' + said + ' These findings block the evaluation.')
+                    if 'next_step' in parts:
+                        self.assertTrue(shown['next_step'].startswith(ff.NEXT_STEPS_BY_KIND['race']))
+        # An uncut list counts what it holds.
+        whole = checks('error', [proven, uninitialized(40)], 'clean', [])
+        self.assertEqual(tool_result(whole, 1, None, findings=ALL, source=SOURCE)['message'],
+                         'synccheck found 1 finding in the kernel. These findings block the evaluation.')
+        # The report file holds the proven findings, counted, without the gate's marks.
+        report['cpu_checks']['synccheck']['proven_findings_total'] = 7
+        report['cpu_checks']['synccheck']['report']['findings_truncated'] = True
+        saved = json.loads(ff.report_text('synccheck', report['cpu_checks']['synccheck']))
+        self.assertEqual([f['kind'] for f in saved['report']['findings']], ['data_race'])
+        self.assertEqual((saved['report']['findings_total'], saved['report']['findings_truncated']), (7, True))
+        self.assertNotIn('summary', saved['report'])  # the checker's summary counts every finding
+        self.assertNotIn('proven', json.dumps(saved))
+        # Without the gate's count, no total or truncation flag that would count the unproven findings.
+        del report['cpu_checks']['synccheck']['proven_findings_total']
+        saved = json.loads(ff.report_text('synccheck', report['cpu_checks']['synccheck']))
+        self.assertFalse({'findings_total', 'findings_truncated', 'summary'} & set(saved['report']))
+        # Unmarked findings (an older gate) are all shown, as before.
+        shown = tool_result(checks('error', [race(1, 2), uninitialized(3)], 'clean', []), 1, None, findings=ALL,
+                            source=SOURCE)
+        self.assertEqual(shown['details']['findings_total'], 2)
 
     def test_an_engine_error_is_about_alignment_only_when_its_message_is(self):
         for message, cls in (('warp 0 failed: kernel:0/warp:0/seq:4/source:op:98/loops:[] kind:store '

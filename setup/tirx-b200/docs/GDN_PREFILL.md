@@ -78,8 +78,8 @@ python /opt/harness_check.py numsim /workspace/kernel.py
 Read the returned findings and repair errors. `incomplete` is not `clean`.
 Dump writes `/workspace/kernel.cuda` and `/workspace/kernel.ptx`; inspect narrow
 sections with rg/sed. These commands have no GPU access. `evaluate` separately
-runs trusted CPU checks and, only when both are clean, the isolated kcoral GPU
-correctness/timing worker. Model-issued checks and evaluator checks are logged
+runs trusted CPU checks and then the isolated kcoral GPU
+correctness/timing worker; a defect found by a CPU check fails the kernel. Model-issued checks and evaluator checks are logged
 separately. Submit ends the episode; it does not evaluate.
 
 The authoring boundary accepts the imports `from tvm_tirx.script import tirx as T`,

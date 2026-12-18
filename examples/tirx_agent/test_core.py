@@ -307,6 +307,64 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.metadata['tirx_termination'], 'first_correct')
         self.assertEqual(result.reward, -1)
 
+    # A candidate the CPU checks could not finish on that passed the GPU tests
+    # (checked_evaluator._evaluate_unfinished): ungraded, never the best candidate.
+    UNCHECKED_PASS = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                      'failure_kind': 'checker_unsupported', 'evaluated_by': 'cpu_gate',
+                      'gpu_unchecked_pass': {'correct': True, 'eligible': True, 'numerically_correct': True,
+                                             'baseline_ms': 2, 'latency_ms': 0.5, 'evaluated_by': 'gpu'}}
+
+    async def test_an_unchecked_gpu_pass_is_shown_passed_but_never_ends_acquisition(self):
+        source = '# mock kernel, not TIRx'
+        result, _, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write"}}',
+            '{"name":"evaluate","arguments":{}}',
+            '{"name":"finish","arguments":{}}',
+        ], stop_on_correct=True, max_turns=3, report=[(source, self.UNCHECKED_PASS)])
+        self.assertNotEqual(result.metadata['tirx_termination'], 'first_correct')
+        self.assertNotIn('tirx_best', result.metadata)
+        self.assertEqual(result.reward, -1)  # 'smoke' is uncalibrated: no incumbent scores -1 (legacy)
+        from .core import tool_result
+        for steps in (False, True, 'v2'):
+            shown = tool_result(self.UNCHECKED_PASS, 1, None, next_steps=steps)
+            self.assertEqual(shown, {'candidate': 1, 'status': 'passed', 'latency_ms': 0.5, 'best': None})
+
+    async def test_a_graded_pass_is_the_incumbent_beside_a_faster_unchecked_pass(self):
+        class ChangingEnvironment(Environment):
+            async def run(self, command):
+                self.source = command
+                return {'output': 'written'}
+        good = {'correct': True, 'eligible': True, 'baseline_ms': 2, 'latency_ms': 1}
+        reports = [('unchecked', self.UNCHECKED_PASS), ('good', good), ('good', good)]
+        result, _, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"unchecked"}}',
+            '{"name":"evaluate","arguments":{}}',
+            '{"name":"run_command","arguments":{"command":"good"}}',
+            '{"name":"evaluate","arguments":{}}',
+        ], environment=ChangingEnvironment(), max_turns=4, report=reports)
+        self.assertEqual(reports, [])
+        self.assertEqual(result.metadata['tirx_best']['source'], 'good')
+        self.assertEqual(result.reward, 2)
+        # Shown after the unchecked pass, the best candidate is still the graded one.
+        from .core import tool_result
+        shown = tool_result(good, 2, {'id': 2, 'report': good})
+        self.assertEqual(shown['best'], {'candidate': 2, 'latency_ms': 1})
+
+    def test_episode_exclusion_with_unchecked_candidates(self):
+        from .performance_reward import no_incumbent_score
+        gpu_failure = {'correct': False, 'eligible': False, 'failure_kind': 'correctness', 'evaluated_by': 'gpu',
+                       'cpu_gate_unfinished': {'failure_kind': 'checker_unsupported'}}
+        gpu_infra = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                     'failure_kind': 'gpu_worker_cpu_limit', 'evaluated_by': 'gpu',
+                     'cpu_gate_unfinished': {'failure_kind': 'checker_execution'}}
+        def score(*reports):
+            return no_incumbent_score('gemm', [{'report': r} for r in reports])
+        # Only unchecked passes or our failures: no verdict, the episode is excluded.
+        self.assertIsNone(score(self.UNCHECKED_PASS)['reward'])
+        self.assertIsNone(score(self.UNCHECKED_PASS, gpu_infra)['reward'])
+        # A GPU failure of the kernel is a verdict: -1.
+        self.assertEqual(score(self.UNCHECKED_PASS, gpu_failure)['reward'], -1.)
+
     def test_harmony_action_ignores_reasoning_and_requires_one_handoff(self):
         text = ('<|channel|>analysis<|message|>Inspect docs first.<|end|>'
                 '<|start|>assistant to=functions.run_command<|channel|>commentary'

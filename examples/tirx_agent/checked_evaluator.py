@@ -179,6 +179,17 @@ def _checker_crash(result):
     return None
 
 
+# The ungraded outcomes of a CPU gate that could not finish its checks on a candidate: its budget, its
+# memory or its process limit ran out, the checker crashed, the gate's output overflowed its capture, the
+# checker itself failed (checker_execution: an engine error or another CHECKER_SIDE_KINDS finding), or it
+# cannot analyze an operation (checker_unsupported). None is a defect of the kernel. The candidate goes on
+# to the GPU tests (CheckedEvaluator._evaluate_unfinished): a kernel failure there is -1, a pass stays
+# ungraded.
+CPU_UNFINISHED = frozenset({'cpu_check_budget_exceeded', 'cpu_check_memory_exceeded', 'cpu_check_execution',
+                            'cpu_check_crashed', 'cpu_check_output_exceeded', 'checker_execution',
+                            'checker_unsupported'})
+
+
 # The longest checker_error kept (checker_message): the record of a check that failed without an
 # error of its own.
 CHECKER_ERROR_CHARS = 2000
@@ -213,6 +224,15 @@ def retry_fits(first_seconds):
     if clock is None or first_seconds is None or clock.disarmed:
         return True
     return clock.seconds - clock.model_seconds() >= first_seconds
+
+
+def check_passed(item):
+    """Whether a CPU check of the gate passed: a clean verdict, or a review or error verdict whose findings
+    the gate found all unproven (harness_check.diagnostic: no failure_kind, status passed). Such a check
+    passes as a clean one does; its report keeps the checker's verdict and findings."""
+    verdict = (item.get('report') or {}).get('verdict')
+    return verdict == 'clean' or (verdict in ('review', 'error') and 'error' not in item
+                                  and item.get('failure_kind') is None and item.get('status') == 'passed')
 
 
 class CheckedEvaluator:
@@ -252,6 +272,32 @@ class CheckedEvaluator:
         except CheckerOutputOverflow as overflow:
             report = self._overflow_report(source, overflow)
         report.setdefault('evaluated_by', 'cpu_gate')
+        if report.get('evaluated_by') == 'cpu_gate' and report.get('failure_kind') in CPU_UNFINISHED:
+            report = await self._evaluate_unfinished(source, metadata, report)
+        return report
+
+    async def _evaluate_unfinished(self, source, metadata, cpu):
+        """The report of a candidate the CPU checks could not finish on (CPU_UNFINISHED), after the GPU tests
+        it now goes on to. A GPU failure with a verdict (failure_credit -1: wrong output, a crash, a hang in
+        the kernel, a build failure) is the candidate's report, -1 as for any kernel. A GPU outcome without
+        a verdict (one of ours) is its report too, ungraded under the judge's clock and deferral rules. A GPU
+        pass leaves the candidate ungraded: its report keeps the CPU gate's failure_kind, correct False, and
+        the GPU report as gpu_unchecked_pass, so it is never an incumbent, a first-correct kernel or a
+        reward; the model is shown the GPU result (core.tool_result). The CPU gate's report is kept beside
+        the GPU's as cpu_gate_unfinished."""
+        # These bytes are not proven by a pass here (KcoralEvaluator record_proof): a later evaluation of
+        # them takes the usual path, where a hang in the kernel is kernel_timeout.
+        checks = cpu.get('cpu_checks') or {}
+        large = any((item.get('report') or {}).get('analysis_normalization', {}).get('verified_refolded_loops')
+                    for item in checks.values() if isinstance(item, dict))
+        gpu = await self.gpu(source, metadata, large_compile=large, record_proof=False)
+        gpu['evaluated_by'] = 'gpu'
+        if gpu.get('correct'):
+            report = {**cpu, 'gpu_unchecked_pass': gpu}
+        else:
+            report = {**gpu, 'sha256': cpu.get('sha256'), 'cpu_gate_unfinished': cpu,
+                      **{k: cpu[k] for k in ('cpu_gate_time', 'unclassified_finding_kinds') if k in cpu}}
+        (self.directory / f'preflight-{self.count:03d}').with_suffix('.json').write_text(json.dumps(report, indent=2))
         return report
 
     def _overflow_report(self, source, overflow):
@@ -391,16 +437,14 @@ class CheckedEvaluator:
             for item in checks.values():
                 if 'report' in item:
                     item['report'] = {k: item['report'][k] for k in ('verdict', 'findings', 'findings_total', 'findings_truncated', 'bounded', 'summary', 'analysis_normalization') if k in item['report']}
-            clean = all(checks.get(name, {}).get('report', {}).get('verdict') == 'clean'
-                        for name in ('synccheck', 'racecheck'))
+            clean = all(check_passed(checks.get(name, {})) for name in ('synccheck', 'racecheck'))
             if clean:
                 self.cpu_cache[source_hash] = checks, stem.name
                 self.cpu_gate_times[source_hash] = self._gate_time(result)
                 report = await self._evaluate_clean(source, metadata, checks)
                 report['cpu_checks'] = checks
             else:
-                blocked = [item for item in checks.values()
-                           if item.get('report', {}).get('verdict') != 'clean']
+                blocked = [item for item in checks.values() if not check_passed(item)]
                 failed = next((item for item in blocked if item.get('failure_kind') in INVALID), blocked[0])
                 report = {'correct': False, 'eligible': False,
                           'numerically_correct': None,
@@ -412,6 +456,12 @@ class CheckedEvaluator:
                     message = checker_message(failed)
                     if message:
                         report['checker_error'] = message
+            # Error-level finding kinds the gate knows neither as proven nor as unproven
+            # (harness_check.diagnostic): the check did not finish. Recorded for the run reports.
+            unclassified = sorted({str(kind) for item in checks.values() if isinstance(item, dict)
+                                   for kind in item.get('unclassified_finding_kinds') or []})
+            if unclassified:
+                report['unclassified_finding_kinds'] = unclassified
         report['sha256'] = source_hash
         if escalation:
             report['cpu_gate_escalated'] = escalation

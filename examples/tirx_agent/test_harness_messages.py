@@ -359,8 +359,9 @@ class MessageTests(HarnessTool):
             self.assertTrue(shown['report']['steps']['synccheck']['error'].endswith(tool.INCOMPLETE))
             graded = {'tool': 'racecheck', 'failure_kind': 'checker_findings', 'report': {'summary': 's'}}
             self.assertEqual(tool.with_facts(dict(graded)), graded)
-        self.assertIn('not evidence of a defect in the kernel', tool.INCOMPLETE)
-        self.assertNotRegex(tool.INCOMPLETE, r'(?i)\b(use|inspect|fix|rerun|check the)\b')
+        # One neutral sentence, true for every check that did not finish (an unsupported operation, an
+        # engine failure, an unclassified finding, an oob the GPU tests settle).
+        self.assertEqual(tool.INCOMPLETE, 'The CPU check did not reach a verdict on this kernel.')
 
     def test_dynamic_parameter_shape_is_named_with_the_task_shape(self):
         self.shapes = [[Var()], [8650752]]
@@ -444,9 +445,272 @@ class EngineErrorSideTests(HarnessTool):
         # The same text under another kind, or not at error level, is not this engine error.
         self.assertEqual(self.failure_kind(engine_error(message, status='review'),
                                            engine_error('warp 0 failed: engine fault')), 'checker_execution')
-        self.assertNotEqual(self.failure_kind(engine_error(message, kind='native_execution_error')), 'checker_execution')
-        self.assertEqual(self.failure_kind(engine_error(message, kind='native_execution_error'),
-                                           engine_error('warp 0 failed: engine fault')), 'checker_execution')
+        self.assertEqual(self.failure_kind(engine_error(message, kind='native_execution_error')), 'checker_execution')
+        self.assertEqual(self.failure_kind(engine_error(message, kind='data_race')), 'checker_findings')
+
+    def test_checker_internal_kinds_stay_ungraded(self):
+        # Kinds the checker reports about itself (harness_check.CHECKER_SIDE_KINDS), whatever the message.
+        for kind, message in [
+                ('native_execution_error', 'native racecheck reported an error without a typed finding'),
+                ('execution_error', 'execution error'),
+                ('warp_panicked', 'warp 3 panicked while being polled: index out of bounds'),
+                ('worker_failed', 'executor worker 2 failed: channel closed'),
+                ('native_loop_iteration_limit', 'generated loop exceeded configured native loop iteration budget 1000000'),
+                ('duplicate_warp_id', 'duplicate warp task ID 4'),
+                ('warp_outside_topology', 'warp task ID 300 is outside launch topology with 256 warps'),
+                ('poll_limit', 'executor poll limit 100 exceeded; pending warps: [0]'),
+                ('choice_prefix_replay_divergence', 'replay diverged'),
+                ('memory_error', 'global-memory error: allocation id space exhausted'),
+                ('address_space_error', 'physical address-space error: size overflow')]:
+            with self.subTest(kind=kind):
+                self.assertEqual(self.failure_kind(engine_error(message, kind=kind)), 'checker_execution')
+                # A proven defect beside it still decides.
+                race = engine_error('unordered write/read', kind='data_race')
+                self.assertEqual(self.failure_kind(engine_error(message, kind=kind), race), 'checker_findings')
+
+    def test_an_incomplete_note_beside_a_typed_fault_does_not_void_it(self):
+        # v12j gemm_mlp: synccheck reported an out-of-bounds load and, at incomplete level, analysis_incomplete.
+        oob = engine_error('warp 95 failed: out-of-bounds access: pointer byte range [2097152, 2097168) exceeds '
+                           '2097152 bytes on lane 28', kind='oob')
+        for kind in ('analysis_incomplete', 'poll_limit', 'native_loop_iteration_limit', 'warp_panicked'):
+            with self.subTest(kind=kind):
+                note = engine_error('analysis incomplete', status='incomplete', kind=kind)
+                self.assertEqual(self.failure_kind(oob, note), 'checker_findings')
+
+    def test_unproven_findings_alone_pass(self):
+        # Correct kernels read bytes nothing wrote and discard them (M=128 MMA fed 64 valid rows).
+        uninit = engine_error('read of 64 uninitialized bytes', status='review', kind='uninitialized_read')
+        alias = engine_error('stale read through a renamed view', status='review', kind='alias_stale_read')
+        tmem = engine_error('TMEM lifetime needs review', status='review', kind='tmem_lifetime_review')
+        for verdict in ('review', 'error'):
+            self.assertEqual(self.failure_kind(uninit, alias, tmem, verdict=verdict), None)
+        # The review kinds never prove a defect, even at error level; any other review-level finding neither.
+        for kind in ('uninitialized_read', 'alias_stale_read', 'tmem_lifetime_review'):
+            self.assertEqual(self.failure_kind(engine_error('x', kind=kind)), None)
+        self.assertEqual(self.failure_kind(engine_error('x', status='review', kind='data_race'), verdict='review'),
+                         None)
+        self.assertEqual(self.failure_kind(engine_error('x', status='review', kind='native_advisory_untyped'),
+                                           verdict='review'), None)
+        self.assertEqual(self.failure_kind(verdict='review'), None)
+        # Beside a proven defect they change nothing.
+        race = engine_error('unordered write/read', kind='data_race')
+        self.assertEqual(self.failure_kind(uninit, race), 'checker_findings')
+        # Beside a failure of the checker itself, the check is that failure: not graded.
+        self.assertEqual(self.failure_kind(uninit, engine_error('warp 0 failed: engine fault')), 'checker_execution')
+        self.assertEqual(self.failure_kind(uninit, engine_error('panic', kind='warp_panicked')), 'checker_execution')
+        # An error verdict with no finding at all is the checker's own failure.
+        self.assertEqual(self.failure_kind(verdict='error'), 'checker_execution')
+
+    def test_bookkeeping_oob_alone_passes(self):
+        for message in [
+                # Recorded (v12o-v12q engines) and tirx-harness 0f9c751 forms.
+                'warp 10 failed: out-of-bounds access: raw shared address 18720 exceeds allocation or does not '
+                'name a declared shared-memory view',
+                'warp 10 failed: ' + OPERATION + 'out-of-bounds access: raw shared address 18720 (lane 3) exceeds '
+                'allocation or does not name a declared shared-memory view: the address is inside the CTA\'s '
+                'shared memory (bytes [0, 196608)) but in no declared view; the nearest declared view is bytes '
+                '[16384, 18432), 2048 bytes long, and the address is 288 bytes past its end',
+                'warp 2 failed: out-of-bounds access: buffer A_smem: raw shared address 0 exceeds allocation or '
+                'does not name a declared shared-memory view',
+                'warp 10 failed: out-of-bounds access: raw shared address 18720 (lane 3) exceeds allocation or does '
+                'not name a declared shared-memory view: the address is inside the CTA\'s shared memory (bytes [0, '
+                '196608)) but in no declared view']:
+            with self.subTest(message=message):
+                self.assertEqual(self.failure_kind(engine_error(message, kind='oob')), None)
+
+    def test_unsettled_oob_did_not_finish(self):
+        # Past the end of the CTA's shared memory (perhaps a hardware fault: the GPU tests settle it), the
+        # same message without the explanation, and a tvm_access_ptr range, whose message cannot tell
+        # whether the access also leaves the buffer.
+        for message in [
+                'warp 10 failed: ' + OPERATION + 'out-of-bounds access: raw shared address 233472 (lane 3) exceeds '
+                'allocation or does not name a declared shared-memory view: the CTA\'s shared memory is bytes [0, '
+                '196608) and the address is 36864 bytes past its end; the nearest declared view is bytes [163840, '
+                '196608), 32768 bytes long, and the address is 36864 bytes past its end',
+                'warp 10 failed: out-of-bounds access: raw shared address 18720 (lane 3) exceeds allocation or does '
+                'not name a declared shared-memory view',
+                'warp 10 failed: out-of-bounds access: raw shared address 18720 (lane 3) exceeds allocation or does '
+                'not name a declared shared-memory view; the nearest declared view is bytes [0, 64), 64 bytes long, '
+                'and the address is 18656 bytes past its end',
+                'warp 5 failed: ' + OPERATION + 'out-of-bounds access: pointer byte range [64, 80) is outside '
+                'tvm_access_ptr range [0, 64) on lane 7']:
+            with self.subTest(message=message):
+                oob = engine_error(message, kind='oob')
+                self.assertEqual(self.failure_kind(oob), 'checker_execution')
+                uninit = engine_error('x', status='review', kind='uninitialized_read')
+                self.assertEqual(self.failure_kind(uninit, oob), 'checker_execution')
+                race = engine_error('unordered write/read', kind='data_race')
+                self.assertEqual(self.failure_kind(oob, race), 'checker_findings')
+
+    def test_an_unfinished_finding_beside_unproven_ones_did_not_finish(self):
+        uninit = engine_error('read of uninitialized bytes', status='review', kind='uninitialized_read')
+        for other in (engine_error('analysis incomplete', status='incomplete', kind='analysis_incomplete'),
+                      # racecheck's notice that it dropped findings past its limit
+                      engine_error('findings_truncated', status='incomplete', kind='analysis_incomplete'),
+                      engine_error('budget', status='review', kind='native_loop_iteration_limit'),
+                      engine_error('x', status='incomplete', kind='some_new_incomplete_kind')):
+            for verdict in ('error', 'review'):
+                with self.subTest(other=other['kind'], status=other['status'], verdict=verdict):
+                    self.assertEqual(self.failure_kind(uninit, other, verdict=verdict), 'checker_execution')
+        # An error verdict's findings cut short: a dropped one may have been the error. Under a review
+        # verdict all of them are review level.
+        with self.tool() as tool:
+            for report in ({'findings_truncated': True}, {'findings_total': 2}):
+                for verdict, kind in (('error', 'checker_execution'), ('review', None)):
+                    result = tool.diagnostic({'tool': 'racecheck', 'report': {'verdict': verdict, 'findings': [uninit],
+                                                                              **report}})
+                    self.assertEqual(result['failure_kind'], kind, (report, verdict))
+
+    def test_an_unclassified_kind_did_not_finish_and_is_recorded(self):
+        with self.tool() as tool:
+            result = tool.diagnostic({'tool': 'racecheck', 'report': {'verdict': 'error', 'findings': [
+                engine_error('x', kind='engine_internal_invariant'),
+                engine_error('y', status='review', kind='uninitialized_read')]}})
+            self.assertEqual((result['failure_kind'], result['unclassified_finding_kinds']),
+                             ('checker_execution', ['engine_internal_invariant']))
+            # A proven defect still decides; the unclassified kind is still recorded.
+            result = tool.diagnostic({'tool': 'racecheck', 'report': {'verdict': 'error', 'findings': [
+                engine_error('x', kind='engine_internal_invariant'), engine_error('race', kind='data_race')]}})
+            self.assertEqual((result['failure_kind'], result['unclassified_finding_kinds']),
+                             ('checker_findings', ['engine_internal_invariant']))
+            # Review level: unproven, not unclassified.
+            self.assertNotIn('unclassified_finding_kinds', tool.diagnostic({'tool': 'racecheck', 'report': {
+                'verdict': 'review', 'findings': [engine_error('x', status='review', kind='engine_internal_invariant')]}}))
+
+    def test_proven_findings_come_first_and_are_marked(self):
+        uninit = engine_error('u', status='review', kind='uninitialized_read')
+        race = engine_error('race', kind='data_race')
+        report = {'verdict': 'error', 'findings': [uninit, dict(uninit), race]}
+        with self.tool() as tool:
+            self.assertEqual(tool.diagnostic({'tool': 'racecheck', 'report': report})['failure_kind'], 'checker_findings')
+        self.assertEqual([(f['kind'], f.get('proven')) for f in report['findings']],
+                         [('data_race', True), ('uninitialized_read', None), ('uninitialized_read', None)])
+
+    def test_hardware_oob_still_rejects(self):
+        for message in [
+                'warp 16199 failed: ' + OPERATION + 'out-of-bounds access: pointer byte range [525312, 525316) '
+                'exceeds 524288 bytes on lane 0',
+                'warp 46 failed: ' + OPERATION + 'out-of-bounds access: buffer element 32 (4 bytes) is outside 128 '
+                'bytes on lane 0',
+                'warp 4 failed: ' + OPERATION + 'out-of-bounds access: negative physical pointer byte offset -130304 '
+                'on lane 0',
+                # The bookkeeping text embedded in anything else is not that finding.
+                'warp 10 failed: out-of-bounds access: pointer byte range [0, 4) exceeds 2 bytes on lane 0; raw '
+                'shared address 1 exceeds allocation or does not name a declared shared-memory view',
+                'warp 10 failed: out-of-bounds access: raw shared address 18720 exceeds allocation\nor does not '
+                'name a declared shared-memory view',
+                'out-of-bounds access: raw shared address 18720 exceeds allocation or does not name a declared '
+                'shared-memory view',
+                None]:
+            with self.subTest(message=message):
+                self.assertEqual(self.failure_kind(engine_error(message, kind='oob')), 'checker_findings')
+
+    def test_umbrella_kinds_alone_pass(self):
+        for kind in ('completion_source_operation_failed', 'completion_source_not_quiescent',
+                     'synchronization_collective_publication'):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.failure_kind(engine_error('completion source failed: ...', kind=kind)),
+                                 None)
+        # Not an umbrella kind, and in no list: unclassified, so the check did not finish.
+        self.assertEqual(self.failure_kind(engine_error('x', kind='completion_sourcery')), 'checker_execution')
+
+    def test_every_engine_kind_has_exactly_one_class(self):
+        # The kinds of the NumSim engine the image pins (rl/numsim_finding_kinds.py over tirx-harness
+        # 0f9c751). A kind the engine adds after a harness bump is in no list: regenerate the file, and
+        # this test fails until the kind is placed.
+        import json
+        import re
+        kinds = set(json.loads((Path(__file__).parent / 'testdata/numsim_kinds.json').read_text()))
+        # The kinds of a finding's parts (effects, resource limits, analysis scopes), never of a finding.
+        parts = {'applied', 'count', 'cluster_barrier', 'mbarrier_arrive', 'mbarrier_arrive_batch',
+                 'mbarrier_completion', 'mbarrier_completion_issue', 'mbarrier_wait', 'named_barrier_arrive',
+                 'ready', 'registered', 'milliseconds', 'subset', 'full_launch', 'missing_input_bindings',
+                 'span', 'sequential', 'bool', 'integer', 'cuda'}
+        with self.tool() as tool:
+            lists = {'proven': tool.PROVEN_KINDS, 'engine_internal': tool.ENGINE_INTERNAL_KINDS,
+                     'review': tool.REVIEW_KINDS,
+                     'umbrella': {k for k in kinds if tool.UMBRELLA_KIND.fullmatch(k)},
+                     'checker_side': tool.CHECKER_SIDE_KINDS, 'engine_limit': tool.ENGINE_LIMIT_KINDS,
+                     'generic': tool.GENERIC_KINDS, 'parts': parts}
+            for kind in sorted(kinds):
+                with self.subTest(kind=kind):
+                    self.assertEqual(len([name for name, members in lists.items() if kind in members]), 1)
+            # Every listed kind is one the engine names (checker_side holds Python-side kinds too).
+            for name in ('proven', 'engine_internal', 'review', 'engine_limit', 'generic'):
+                self.assertLessEqual(set(lists[name]), kinds, name)
+            # Kept out of PROVEN_KINDS: the engine's own state and the kinds that are not the kernel's.
+            for kind in tool.PROVEN_KINDS:
+                self.assertFalse(re.search(r'_unmodeled$|_state_missing$', kind), kind)
+            # Every kind of PROVEN_KINDS and ENGINE_INTERNAL_KINDS has its emit site and reason in the table.
+            rows = [line.split('\t') for line in
+                    (Path(__file__).parent / 'testdata/numsim_kind_classes.tsv').read_text().splitlines()[1:]]
+            self.assertTrue(all(len(row) == 4 and row[2] and row[3] for row in rows))
+            self.assertEqual({row[0] for row in rows if row[1] == 'proven'}, set(tool.PROVEN_KINDS))
+            self.assertEqual({row[0] for row in rows if row[1] == 'engine_internal'}, set(tool.ENGINE_INTERNAL_KINDS))
+            # Each class at error level.
+            for kind, expected in (('cluster_barrier_early_arrival', 'checker_findings'),
+                                   ('setmaxnreg_invalid_count', 'checker_findings'),
+                                   ('mbarrier_reinit_without_inval', 'checker_findings'),
+                                   ('mbarrier_arrive_before_consumption', 'checker_execution'),
+                                   ('mbarrier_arrival_overflow', 'checker_execution'),
+                                   ('mbarrier_prior_generation_not_consumed', 'checker_execution'),
+                                   ('synchronization_not_a_participant', 'checker_execution'),
+                                   ('synchronization_duplicate_arrival', 'checker_execution'),
+                                   ('tmem_access_outside_live_allocation', 'checker_findings'),
+                                   ('named_barrier_arrival_overflow', 'checker_execution'),
+                                   ('tmem_access_range_overflow', 'checker_execution'),
+                                   ('synchronization_phase_out_of_order', 'checker_execution'),
+                                   ('synchronization_undefined_occurrence', 'checker_execution'),
+                                   ('fixed_sync_nonconfluent', 'checker_execution'),
+                                   ('tcgen_allocation_unavailable', 'checker_execution'),
+                                   ('mbarrier_stale_completion', 'checker_execution'),
+                                   ('mbarrier_causal_completion_token_stale', 'checker_execution'),
+                                   ('mbarrier_completion_after_generation_complete', 'checker_execution'),
+                                   ('mbarrier_invalid_phase', 'checker_execution'),
+                                   ('deadlock', 'checker_execution'),
+                                   ('setmaxnreg_divergence', 'checker_execution'),
+                                   ('value_analysis_incomplete', 'checker_execution'),
+                                   ('schedule_dependent_atomic_value', None),
+                                   ('tcgen_lifecycle_state_missing', 'checker_execution'),
+                                   ('sync_causality_clock_overflow', 'checker_execution'),
+                                   ('physical_race', 'checker_execution'),
+                                   ('completion_source_operation_failed', None)):
+                with self.subTest(kind=kind):
+                    result = tool.diagnostic({'tool': 'racecheck', 'report': {
+                        'verdict': 'error', 'findings': [engine_error('x', kind=kind)]}})
+                    self.assertEqual(result['failure_kind'], expected)
+                    self.assertNotIn('unclassified_finding_kinds', result)
+
+    def test_the_proven_count_survives_every_bound(self):
+        race = engine_error('unordered write/read ' + 'x' * 3000, kind='data_race')
+        uninit = engine_error('read of uninitialized bytes ' + 'y' * 3000, status='review', kind='uninitialized_read')
+        with self.tool() as tool:
+            report = {'verdict': 'error', 'findings': [uninit] * 300 + [race] * 200}
+            result = {'tool': 'racecheck', 'source_sha256': 'x', 'report': report,
+                      'unclassified_finding_kinds': ['engine_internal_invariant']}
+            result = {**tool.diagnostic(result), **result}
+            self.assertEqual(result['proven_findings_total'], 200)
+            for budget in (12_000, 4_000, 1_500):
+                with self.subTest(budget=budget):
+                    small = tool.bound_result(result, budget)
+                    self.assertEqual(small['proven_findings_total'], 200)
+                    self.assertEqual(small['failure_kind'], 'checker_findings')
+
+    @unittest.skipUnless(os.environ.get('TIRX_HARNESS_NUMSIM'), 'set TIRX_HARNESS_NUMSIM to a tirx_harness/numsim')
+    def test_the_kind_list_is_the_pinned_harness(self):
+        import json
+        sys.path.insert(0, str(BASE / 'rl'))
+        self.addCleanup(sys.path.remove, str(BASE / 'rl'))
+        import numsim_finding_kinds
+        self.assertEqual(numsim_finding_kinds.finding_kinds(os.environ['TIRX_HARNESS_NUMSIM']),
+                         json.loads((Path(__file__).parent / 'testdata/numsim_kinds.json').read_text()))
+
+    def test_typed_kernel_findings_are_still_graded(self):
+        for kind in ('oob', 'ptx_contract_violation', 'warp_collective_divergence', 'invalid_launch',
+                     'mbarrier_transaction_over_delivery', 'tma_shared_address_misaligned', 'data_race',
+                     'tmem_access_outside_live_allocation', 'mbarrier_use_before_init', 'tcgen_live_allocations_at_exit'):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.failure_kind(engine_error('defect', kind=kind)), 'checker_findings')
 
     def test_a_proven_defect_decides_beside_a_checker_side_error(self):
         kernel = engine_error('warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits')

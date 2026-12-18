@@ -551,7 +551,15 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
 
     kind = report.get('failure_kind')
     shown = {'candidate': candidate_id}
-    if report.get('correct') and report.get('eligible', True):
+    # A candidate the CPU checks could not finish on that passed the GPU tests (checked_evaluator
+    # gpu_unchecked_pass) is shown its GPU result: passed, with its timing and the best candidate so far,
+    # and nothing else (no next step, no CPU check time). It stays ungraded, and is never the best
+    # candidate.
+    unchecked = report.get('gpu_unchecked_pass')
+    if isinstance(unchecked, dict) and not report.get('correct'):
+        shown.update(status='passed', **_timing(unchecked))
+        kind = None
+    elif report.get('correct') and report.get('eligible', True):
         shown.update(status='passed', **_timing(report))
     else:
         tool, check = _blocking_check(report, 'severity' in findings)
@@ -610,10 +618,15 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 details.update(shown_details)
             elif kind == 'checker_findings':
                 checked = check.get('report') or {}
-                listed = checked.get('findings') or []
-                shown['message'] = _clip(checked.get('summary') or f'{tool} reported findings')
+                listed, counted = feedback.proven_findings(check)
+                marked = any(f.get('proven') is True for f in listed)
+                # The checker's summary counts every finding; with only the proven ones shown, the message
+                # counts those.
+                shown['message'] = (feedback.BLOCKS.format(tool=tool, total=counted) if marked
+                                    else _clip(checked.get('summary') or f'{tool} reported findings'))
                 details['findings'] = [_finding(f) for f in listed[:FINDINGS_SHOWN]]
-                details['findings_total'] = checked.get('findings_total', len(listed))
+                details['findings_total'] = (check.get('proven_findings_total', len(listed)) if marked
+                                             else checked.get('findings_total', len(listed)))
             elif kind == 'correctness' and isinstance(cases, list) and cases:
                 failed = next((case for case in cases if not case.get('ok')), cases[-1])
                 name = failed.get('case', report.get('case'))
@@ -635,13 +648,14 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     if reused is not None:
         shown['reused'] = REUSED_RESULT.format(candidate=reused)
     gate = report.get('cpu_gate_time') or {}
-    if cpu_time and gate.get('seconds') is not None and gate.get('limit_seconds'):
+    if (cpu_time and gate.get('seconds') is not None and gate.get('limit_seconds')
+            and not (isinstance(unchecked, dict) and not report.get('correct'))):
         shown['cpu_check_time'] = CPU_CHECK_TIME.format(seconds=round(gate['seconds']), limit=gate['limit_seconds'])
     shown['best'] = None
     if best:
         timing = _timing(best['report'])
         shown['best'] = {'candidate': best['id'], **{k: timing[k] for k in ('latency_ms', 'speedup') if k in timing}}
-    if next_steps:
+    if next_steps and not (isinstance(unchecked, dict) and not report.get('correct')):
         shown['next_step'] = next_step(shown, kind, next_steps)
         if kind == 'checker_findings' and shown.get('status') == 'failed' and findings & {'next_step', 'report_file'}:
             shown['next_step'] = feedback.checker_next_step(tool, check, findings, source,
