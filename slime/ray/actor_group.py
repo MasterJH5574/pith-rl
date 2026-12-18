@@ -10,6 +10,7 @@ from ray.util.scheduling_strategies import PlacementGroupSchedulingStrategy
 
 from slime.ray.training_recovery import configure_recovery_checkpoint, training_recovery_enabled
 from slime.ray.utils import NOSET_VISIBLE_DEVICES_ENV_VARS_LIST, add_default_ray_env_vars
+from slime.utils.cuda_runtime import library_path_with_cuda_runtime
 from slime.utils.weight_sync import should_flush_cache
 
 
@@ -95,6 +96,13 @@ class RayTrainGroup:
                 )
 
             env_vars["LD_PRELOAD"] = dynlib_path
+            # Ray starts the worker (through bash) under this LD_PRELOAD; the loader must find the
+            # library's libcudart, which a pip-installed CUDA runtime does not put on its path.
+            library_path = library_path_with_cuda_runtime(
+                env_vars.get("LD_LIBRARY_PATH", os.environ.get("LD_LIBRARY_PATH"))
+            )
+            if library_path is not None:
+                env_vars["LD_LIBRARY_PATH"] = library_path
             env_vars["TMS_INIT_ENABLE"] = "1"
             env_vars["TMS_INIT_ENABLE_CPU_BACKUP"] = "1"
 

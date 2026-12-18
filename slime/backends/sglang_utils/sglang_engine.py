@@ -17,6 +17,7 @@ from slime.backends.sglang_utils.external import get_server_info
 from slime.backends.sglang_utils.server_control import unregister_worker
 from slime.ray.ray_actor import RayActor
 from slime.utils import accelerator
+from slime.utils.cuda_runtime import library_path_with_cuda_runtime
 from slime.utils.http_utils import get_host_info
 
 logger = logging.getLogger(__name__)
@@ -90,29 +91,11 @@ def launch_server_process(server_args: ServerArgs, startup_timeout: float | None
 
 
 def _expose_cuda_runtime_to_loader():
-    """
-    Put the directory of the libcudart this process loaded on LD_LIBRARY_PATH.
-
-    With the memory saver, SGLang starts its schedulers under LD_PRELOAD of torch_memory_saver's
-    preload library, which needs libcudart.so.<major> and has no RPATH. Torch finds a pip-installed
-    CUDA runtime through its own RPATH, so the dynamic loader may not: every scheduler then dies
-    before Python starts.
-    """
-    import torch
-
-    if not torch.version.cuda:
-        return
-    name = f"libcudart.so.{torch.version.cuda.split('.')[0]}"
-    with open("/proc/self/maps") as maps:
-        loaded = {line.split()[-1] for line in maps if line.rstrip().endswith("/" + name)}
-    if len(loaded) != 1:
-        logger.warning(f"Cannot locate the loaded {name} ({sorted(loaded)}); leaving LD_LIBRARY_PATH unchanged")
-        return
-    directory = os.path.dirname(os.path.realpath(loaded.pop()))
-    paths = [path for path in os.environ.get("LD_LIBRARY_PATH", "").split(":") if path]
-    if directory not in paths:
-        os.environ["LD_LIBRARY_PATH"] = ":".join([directory, *paths])
-        logger.info(f"Prepended {directory} to LD_LIBRARY_PATH for {name}")
+    """SGLang starts its schedulers under LD_PRELOAD of torch_memory_saver's preload library."""
+    library_path = library_path_with_cuda_runtime(os.environ.get("LD_LIBRARY_PATH"))
+    if library_path is not None:
+        os.environ["LD_LIBRARY_PATH"] = library_path
+        logger.info(f"LD_LIBRARY_PATH for the SGLang server: {library_path}")
 
 
 def _launch_server(server_args, parent_pid):
