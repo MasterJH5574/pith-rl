@@ -64,6 +64,13 @@ Do not copy a personal private key into the shared cluster account.
 
 The wrapper binds loopback only, checks health and compiler/architecture
 identity, exports `TIRX_KCORAL_URL`, and removes its own tunnel on exit.
+Since CMU requires its VPN, the tunnel goes through the relay named in
+`TIRX_KCORAL_ROUTE_FILE` (default `/mnt/weka/shrd/ci/haok/pith-rl/vpn/judge-route`,
+one line `host port`), or straight to Catalyst when that file is absent. When
+ssh exits, the wrapper reconnects with a 2 s to 10 s backoff, rereading the
+route each time, and logs each reconnect to stderr; the judge client resubmits
+requests that dropped meanwhile. `python3 setup/tirx-b200/rl/test_with_kcoral_tunnel.py`
+tests the loop (`TIRX_TUNNEL_SSHD_TEST=1` adds a real-sshd test).
 The generation adapter uses that URL as `judge_url` and records the effective
 configuration in each episode manifest. Propagate it into Ray worker environments.
 Containers need the host network namespace to reach this loopback listener.
