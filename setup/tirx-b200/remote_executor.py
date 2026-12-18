@@ -158,6 +158,103 @@ def _reap_new_children(existing, grace=REAP_GRACE_SECONDS, limit=REAP_LIMIT_SECO
         time.sleep(0.005)
 
 
+# Host memory pressure (catalyst-fleet1, 2026-12-17 08:20-08:40Z and from 20Z: other tenants, no swap,
+# direct reclaim, PSI memory full ~40%). THP there is madvise with defrag madvise, and numpy asks for
+# huge pages for its large arrays (NUMPY_MADVISE_HUGEPAGE defaults on), so each such page fault ran
+# synchronous compaction, which failed 94% of the time on the fragmented host: 150-430 us of system
+# time per minor fault against 3-6 us normally. Workers in the CPU-only trusted_plan (float64
+# reference) reached the 210 s CPU cap with ~4 s user and ~210 s system. Off, numpy's arrays take
+# ordinary 4 KiB pages and its faults never compact. It changes no result and no timing: the arrays
+# keep their bytes, and the candidate and the baseline are timed on the GPU (gpu_timing: CUPTI or CUDA
+# events on Torch CUDA tensors), never through a numpy array.
+SANDBOX_ENV = {'OMP_NUM_THREADS': '2', 'OPENBLAS_NUM_THREADS': '2', 'NUMPY_MADVISE_HUGEPAGE': '0'}
+# The host-wide counters kept from /proc/vmstat (allocstall_<zone> summed as allocstall): direct
+# compaction stalls and failures, and direct reclaim. Readable without root.
+VMSTAT_COUNTERS = ('compact_stall', 'compact_fail', 'pgscan_direct')
+
+
+def _host_memory():
+    """One reading of the host's memory-pressure counters: monotonic seconds ('at'), the /proc/vmstat
+    counters (VMSTAT_COUNTERS, allocstall) and the cumulative PSI memory stall microseconds
+    ('psi_us': some, full). A source that cannot be read or parsed is left out; never raises."""
+    reading = {'at': _time.monotonic()}
+    try:
+        counters = {}
+        with open('/proc/vmstat') as stream:
+            for line in stream:
+                name, _, value = line.partition(' ')
+                if name in VMSTAT_COUNTERS:
+                    counters[name] = int(value)
+                elif name == 'allocstall' or name.startswith('allocstall_'):
+                    counters['allocstall'] = counters.get('allocstall', 0) + int(value)
+        if counters:
+            reading['vmstat'] = counters
+    except (OSError, ValueError):
+        pass
+    try:
+        psi = {}
+        with open('/proc/pressure/memory') as stream:
+            for line in stream:
+                kind, *fields = line.split()
+                for field in fields:
+                    key, _, value = field.partition('=')
+                    if key == 'total':
+                        psi[kind] = int(value)
+        if psi:
+            reading['psi_us'] = psi
+    except (OSError, ValueError):
+        pass
+    return reading
+
+
+class _MemoryWindow:
+    """The host's memory-pressure counters over the time a sandbox ran, as deltas.
+
+    ``start``/``stop`` bracket each stretch the sandbox works (a single run; or launch to ready and
+    go to exit in the split measure, so the wait for the GPU lease between them is not counted). A
+    source missing from any reading is left out of the result, as is a counter missing from any."""
+
+    def __init__(self):
+        self.begin, self.seconds, self.parts, self.missing = None, 0.0, {}, set()
+
+    def start(self):
+        self.begin = _host_memory()
+
+    def stop(self):
+        if self.begin is None:
+            return
+        begin, self.begin = self.begin, None
+        end = _host_memory()
+        self.seconds += end['at'] - begin['at']
+        for part in ('vmstat', 'psi_us'):
+            before, after = begin.get(part), end.get(part)
+            if before is None or after is None:
+                self.missing.add(part)
+                continue
+            total = self.parts.get(part)
+            keys = before.keys() & after.keys() & (total.keys() if total is not None else before.keys())
+            self.parts[part] = {key: (total or {}).get(key, 0) + max(0, after[key] - before[key])
+                                for key in sorted(keys)}
+
+    def evidence(self, faults):
+        """The worker result's memory_pressure: the sandbox tree's page faults (``faults``: minflt,
+        majflt and system seconds, from its rusage), its system microseconds per minor fault, and the
+        host-wide deltas over the window (window_seconds, vmstat, psi_us)."""
+        found = {'minflt': faults['minflt'], 'majflt': faults['majflt'], 'window_seconds': round(self.seconds, 3)}
+        if faults['minflt'] > 0:
+            found['system_us_per_fault'] = round(faults['system'] * 1e6 / faults['minflt'], 3)
+        for part, values in self.parts.items():
+            if part not in self.missing and values:
+                found[part] = values
+        return found
+
+
+def _faults(before, after):
+    """The page faults and system seconds between two RUSAGE_CHILDREN readings."""
+    return {'minflt': after.ru_minflt - before.ru_minflt, 'majflt': after.ru_majflt - before.ru_majflt,
+            'system': after.ru_stime - before.ru_stime}
+
+
 class _ReapedSandboxTree:
     """Adopt and reap the bwrap PID-namespace init, so a request leaves no child behind.
 
@@ -191,8 +288,9 @@ class _ReapedSandboxTree:
         return False
 
 
-def _run_reaped(cmd, env, timeout):
-    """Run one sandbox launch; return it, its wall time and the sandbox tree's CPU time.
+def _run_reaped(cmd, env, timeout, pressure=None):
+    """Run one sandbox launch; return it, its wall time and the sandbox tree's CPU time. Given a dict
+    ``pressure``, also fill it with the run's memory-pressure evidence (_MemoryWindow.evidence).
 
     RLIMIT_CPU counts system time, which includes time spent inside the NVIDIA driver (a slow
     context setup or allocation on the judge GPU) and page reclaim; report both parts. The wall
@@ -203,12 +301,17 @@ def _run_reaped(cmd, env, timeout):
     import resource
     import subprocess
     import time
+    window = _MemoryWindow()
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.monotonic()
+    window.start()
     with _ReapedSandboxTree():
         proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
         elapsed = time.monotonic() - started
+    window.stop()
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    if pressure is not None:
+        pressure.update(window.evidence(_faults(before, after)))
     return proc, elapsed, {'user':round(after.ru_utime-before.ru_utime, 3),
                            'system':round(after.ru_stime-before.ru_stime, 3)}
 
@@ -254,7 +357,7 @@ def _sandbox_launch(files, program, *, gpu, large_compile, artifacts=None, secon
         cmd[end:end] = mounts
         # Inherit only CUDA selection and required loader paths, never credentials.
         env = {k:os.environ[k] for k in ('PATH','LD_LIBRARY_PATH','CUDA_VISIBLE_DEVICES') if k in os.environ}
-        env['OMP_NUM_THREADS']='2'; env['OPENBLAS_NUM_THREADS']='2'
+        env.update(SANDBOX_ENV)
         return box, cmd, env, [str(tvm_python), str(tvm_lib)]
     except BaseException:
         box.close()
@@ -269,10 +372,11 @@ def _sandboxed(files, entry, args, *, gpu, large_compile, timeout, artifacts=Non
     box, cmd, env, trusted_paths = _sandbox_launch(files, ('/opt/trusted/' + entry, *args), gpu=gpu,
                                                    large_compile=large_compile, artifacts=artifacts, **cpu)
     try:
-        proc, elapsed, cpu = _run_reaped(cmd, env, timeout)
+        pressure = {}
+        proc, elapsed, cpu = _run_reaped(cmd, env, timeout, pressure)
         return {'exit_code':proc.returncode, 'stdout':proc.stdout, 'stderr':proc.stderr,
                 'worker_cpu_seconds':cpu, 'wall_seconds':round(elapsed, 3),
-                'trusted_paths':trusted_paths}, box
+                'trusted_paths':trusted_paths, 'memory_pressure':pressure}, box
     except BaseException:
         box.close()
         raise
@@ -443,6 +547,8 @@ def _measure_envelope(files, digests, result, device_uuid, marks):
                 'artifact_sha256':digests, 'worker_step':'measure', 'exit_code':result['exit_code'],
                 'stdout':result['stdout'], 'stderr':stderr, 'worker_cpu_seconds':result['worker_cpu_seconds'],
                 'wall_seconds':result['wall_seconds'], 'device_uuid':device_uuid, 'marks':marks}
+    if result.get('memory_pressure'):
+        envelope['memory_pressure'] = result['memory_pressure']
     signal = crash_signal(result['exit_code'])
     if last is not None:
         envelope['phase'] = ' '.join(part for part in last if part)
@@ -530,6 +636,8 @@ class _PreparedMeasure:
         self.stdout, self.stderr = b'', b''
         self.result = None  # set when the launcher exited before go
         self.closed = False
+        # The host's memory counters while the sandbox works: launch to ready, go to exit.
+        self.window = _MemoryWindow()
 
     def reap(self):
         """Kill the launcher if it runs, wait for it and reap the namespace init."""
@@ -555,6 +663,12 @@ class _PreparedMeasure:
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         return {'user':round(after.ru_utime-self.cpu_before.ru_utime, 3),
                 'system':round(after.ru_stime-self.cpu_before.ru_stime, 3)}
+
+    def pressure(self):
+        """The sandbox's memory-pressure evidence (_MemoryWindow.evidence), once it is reaped."""
+        import resource
+        self.window.stop()
+        return self.window.evidence(_faults(self.cpu_before, resource.getrusage(resource.RUSAGE_CHILDREN)))
 
     def close(self):
         import shutil
@@ -607,6 +721,7 @@ def prepare_measure(files, entry, manifest):
             **_raised_cpu(manifest, seconds))
         prepared.cpu_before = resource.getrusage(resource.RUSAGE_CHILDREN)
         prepared.tree = _ReapedSandboxTree().__enter__()
+        prepared.window.start()
         launched = _time.monotonic()
         prepared.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.PIPE)
@@ -615,6 +730,7 @@ def prepare_measure(files, entry, manifest):
         prepared.wall = _time.monotonic() - launched
         if line is not None and line.startswith(b'ready '):
             import json
+            prepared.window.stop()  # the lease wait until go is not the sandbox's
             prepared.launcher = json.loads(line[len(b'ready '):])
         elif line is not None:
             raise RuntimeError('Unexpected measure launcher output: ' + _text(line)[:200])
@@ -637,7 +753,8 @@ def prepare_measure(files, entry, manifest):
             prepared.reap()
             prepared.result = {'exit_code':prepared.proc.returncode, 'stdout':_text(prepared.stdout + out),
                                'stderr':_text(prepared.stderr + err), 'worker_cpu_seconds':prepared.cpu(),
-                               'wall_seconds':round(prepared.wall, 3), 'trusted_paths':prepared.trusted_paths}
+                               'wall_seconds':round(prepared.wall, 3), 'trusted_paths':prepared.trusted_paths,
+                               'memory_pressure':prepared.pressure()}
             prepared.close()
         prepared.marks.update(module=LOADED, prepare=[started, _time.monotonic()], measure_seconds=seconds)
         if prepared.result is None:
@@ -671,6 +788,7 @@ def measure_prepared(prepared):
                         'launcher_stdout':_text(prepared.stdout + out)[-2000:],
                         'launcher_stderr':_text(prepared.stderr + err)[-2000:]}
         elif prepared.result is None:
+            prepared.window.start()
             go = _time.monotonic()
             try:
                 out, err = prepared.proc.communicate(b'go\n', timeout=prepared.seconds)
@@ -688,7 +806,7 @@ def measure_prepared(prepared):
             prepared.result = {'exit_code':prepared.proc.returncode, 'stdout':_text(prepared.stdout + out),
                                'stderr':_text(prepared.stderr + err), 'worker_cpu_seconds':prepared.cpu(),
                                'wall_seconds':round(prepared.wall + ended - go, 3),
-                               'trusted_paths':prepared.trusted_paths}
+                               'trusted_paths':prepared.trusted_paths, 'memory_pressure':prepared.pressure()}
             prepared.marks['go'] = go
     finally:
         prepared.close()

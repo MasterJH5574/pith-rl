@@ -1695,7 +1695,10 @@ class SplitMeasureTests(unittest.TestCase):
   self.assertEqual((envelope['exit_code'],envelope['stdout'],envelope['stderr']),(0,'{"correct": true}\n','importing\n'))
   self.assertEqual((envelope['worker_step'],envelope['device_uuid'],envelope['artifact_sha256']),('measure','uuid',DIGESTS))
   self.assertEqual(set(envelope),{'isolation','trusted_paths','source_hashes','artifact_sha256','worker_step','exit_code',
-                                  'stdout','stderr','worker_cpu_seconds','wall_seconds','device_uuid','marks'})
+                                  'stdout','stderr','worker_cpu_seconds','wall_seconds','device_uuid','marks',
+                                  'memory_pressure'})
+  # The sandbox's faults and the host's memory counters over launch-to-ready and go-to-exit.
+  self.assertLessEqual({'minflt','majflt','window_seconds'},set(envelope['memory_pressure']))
   marks=envelope['marks']
   self.assertLessEqual(marks['prepare'][0],marks['prepare'][1]);self.assertLessEqual(marks['prepare'][1],marks['go'])
   self.assertLessEqual(marks['measure'][0],marks['go']);self.assertLessEqual(marks['go'],marks['measure'][1])
@@ -1745,7 +1748,8 @@ class SplitMeasureTests(unittest.TestCase):
     envelope=self.run_split(mode,action,launcher,boxes=2)['envelope']
     self.assertEqual((envelope['exit_code'],envelope['stdout'],envelope['worker_step']),(0,'{"single": true}\n','measure'))
     self.assertEqual(set(envelope),{'isolation','trusted_paths','source_hashes','artifact_sha256','worker_step','exit_code',
-                                    'stdout','stderr','worker_cpu_seconds','wall_seconds','device_uuid','marks'})
+                                    'stdout','stderr','worker_cpu_seconds','wall_seconds','device_uuid','marks',
+                                    'memory_pressure'})
     self.assertEqual((envelope['device_uuid'],envelope['artifact_sha256']),('uuid',DIGESTS))
     marks=envelope['marks'];fallback=marks['fallback']
     self.assertEqual((fallback['launcher_exit_code'],fallback['launcher_stderr']),(code,stderr))

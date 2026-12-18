@@ -396,6 +396,8 @@ class InfraFailureTimeTests(unittest.TestCase):
                  ([('pressure', 'trusted_plan')] * 3, 3, 'every quick retry of a burst'),
                  ([('kill', 'candidate_run case 1')] * 2, 0, 'a hang while the kernel runs'),
                  ([('pressure', 'candidate_run case 1'), ('pass', 1.0)], 0, 'pressure in a candidate phase'),
+                 ([('memory', 'candidate_run case 1'), ('pass', 1.0)], 1,
+                  'a host memory stall in a candidate phase, shown by the judge'),
                  ([('pressure', None), ('pass', 1.0)], 1, 'measure-step pressure in no known phase'),
                  ([('kill', None), ('pass', 1.0)], 0, 'an ambiguous kill')]
         for outcomes, excluded, name in cases:
@@ -419,6 +421,70 @@ class InfraFailureTimeTests(unittest.TestCase):
         clock.exclude('judge_queue', 20)  # inside the attempt: not left out twice
         clock.exclude_since('judge_infra_failure', mark)
         self.assertEqual((clock.waits['judge_infra_failure'], clock.model_seconds()), (30, 0))
+
+
+class HostMemoryPressureTests(unittest.TestCase):
+    """A CPU-limit kill in a candidate_* phase is the host's only with the judge's memory evidence."""
+
+    def stalled(self, cpu=None, **evidence):
+        from .test_kernel_timeout import STALLED
+        found = {**STALLED, **evidence}
+        return {**KILL, 'phase': 'candidate_run case 1', 'worker_step': 'measure', 'stage': 'gpu_worker',
+                'worker_cpu_seconds': cpu or {'user': 4.0, 'system': 70.0}, 'host_pressure_suspected': True,
+                'memory_pressure': {k: v for k, v in found.items() if v is not None}}
+
+    def test_the_host_stalled_the_worker(self):
+        from .deferred_remeasure import host_memory_pressure, infra_failure
+        from .kcoral_evaluator import hang_phase
+        for phase in ('candidate_load', 'candidate_run case 2', 'candidate_timing'):
+            with self.subTest(phase=phase):
+                report = {**self.stalled(), 'phase': phase}
+                self.assertTrue(host_memory_pressure(report))
+                self.assertTrue(deferrable(report) and infra_failure(report))
+                self.assertIsNone(hang_phase(report))
+        # The edges: 50 us per fault, 2 ms per fault, PSI full 5% of the window; reclaim alone.
+        for report in (self.stalled(minflt=1400000), self.stalled(minflt=35000),
+                       self.stalled(psi_us={'full': 5000000, 'some': 5000000}),
+                       self.stalled(vmstat={'allocstall': 1, 'compact_stall': 0})):
+            with self.subTest(evidence=report['memory_pressure']):
+                self.assertTrue(host_memory_pressure(report))
+
+    def test_without_every_part_of_the_evidence_it_stays_the_model(self):
+        from .deferred_remeasure import host_memory_pressure, infra_failure
+        cases = {
+            'faults at the healthy cost (5 us)': self.stalled(minflt=14000000),
+            'just under 50 us per fault': self.stalled(minflt=1400001),
+            # System time that page faults cannot account for: a kernel's own syscalls or driver calls.
+            'far more system time than faults (a yielding spin)': self.stalled(minflt=1000),
+            'no faults at all': self.stalled(minflt=0),
+            'user time dominates (a kernel spinning on the GPU)': self.stalled({'user': 87.0, 'system': 3.0}, minflt=10000),
+            'equal user and system time': self.stalled({'user': 40.0, 'system': 40.0}),
+            'no compaction or reclaim on the host': self.stalled(vmstat={'compact_stall': 0, 'allocstall': 0,
+                                                                         'pgscan_direct': 0}),
+            'PSI full below 5%': self.stalled(psi_us={'full': 4999999, 'some': 30000000}),
+            'only PSI some': self.stalled(psi_us={'some': 90000000}),
+            'vmstat unreadable on the judge': self.stalled(vmstat=None),
+            'PSI unreadable on the judge': self.stalled(psi_us=None),
+            'an empty window': self.stalled(window_seconds=0.0),
+            'malformed evidence': self.stalled(minflt='many'),
+            'no evidence (an older executor)': {k: v for k, v in self.stalled().items() if k != 'memory_pressure'},
+            'no CPU split': {**self.stalled(), 'worker_cpu_seconds': None},
+            'a wall timeout': {**self.stalled(), 'failure_kind': 'gpu_timeout'},
+            'a kill without the CPU-limit signal': {**self.stalled(), 'failure_kind': 'gpu_worker_killed'},
+            'our build step compiling the kernel': {**self.stalled(), 'worker_step': 'prepare'},
+            'no phase': {**self.stalled(), 'phase': None},
+        }
+        for name, report in cases.items():
+            with self.subTest(name):
+                self.assertFalse(host_memory_pressure(report))
+                if str(report.get('phase') or '').startswith('candidate_'):
+                    self.assertFalse(deferrable(report) or infra_failure(report))
+
+    def test_our_own_phases_keep_their_rule(self):
+        from .deferred_remeasure import host_memory_pressure, infra_failure
+        report = {**self.stalled(minflt=14000000), 'phase': 'trusted_plan'}
+        self.assertFalse(host_memory_pressure(report))  # the rule is for candidate phases only
+        self.assertTrue(deferrable(report) and infra_failure(report))  # ours already
 
 
 class JudgeClientTests(unittest.TestCase):

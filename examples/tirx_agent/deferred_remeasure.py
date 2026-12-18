@@ -13,8 +13,9 @@ episode's horizon_seconds of deferral are spent. The model sees nothing differen
 ended, and each candidate's tool result stays what it was (not_graded). Only the reward reads the later
 verdict: a candidate that passes can become the incumbent the final rechecks score, one that fails with
 a verdict counts as that failure, and a recheck slot left without a verdict is measured again the same
-way. A limit the measure reaches while the candidate's kernel runs (a candidate_* phase) is never
-deferred: that is the kernel's own time (kernel_timeout, -1 after two attempts) or already its verdict.
+way. A limit the measure reaches while the candidate's kernel runs (a candidate_* phase) is not
+deferred: that is the kernel's own time (kernel_timeout, -1 after two attempts) or already its verdict,
+unless the judge's own counters show the host's memory stalled the worker (host_memory_pressure).
 
 The first-correct boundary defers only its recheck slots, never other candidates: its kernel already
 passed, and without a recheck verdict the acquisition would be excluded (2026-12-17, a 30 min burst
@@ -44,6 +45,68 @@ DEFAULT_MAX_CANDIDATES = 2
 DEFERRED = contextvars.ContextVar('deferred_remeasure', default=False)
 
 
+# A CPU-limit kill in a candidate_* phase is the judge host's, not the kernel's, only when the judge's
+# own counters (remote_executor memory_pressure) show all of the following over the measure sandbox:
+# Its system microseconds per minor fault (its rusage) at least PRESSURE_US_PER_FAULT: 10x the healthy
+# host (3-6 us), well below the stalls of 2026-12-17 (150-430 us: synchronous THP compaction failing
+# 94% of the time on catalyst-fleet1).
+PRESSURE_US_PER_FAULT = 50.0
+# ...and at most MAX_US_PER_FAULT, ~5x the worst stall seen: its faults must account for its system
+# time. Far more system time per fault is system work that is not page faults (driver calls, syscalls).
+MAX_US_PER_FAULT = 2000.0
+# Its system time above its user time (host_pressure_suspected): the stalled kills had ~4 s user and
+# ~210 s system; a host thread spinning on a kernel that never finishes burns user time (87-89 s user
+# and 1-3 s system in every v12 candidate_run kill).
+# Host-wide (/proc/vmstat): direct compaction or direct reclaim stalled some allocation on the host
+# while the sandbox ran (compact_stall or allocstall above zero).
+# Host-wide (/proc/pressure/memory): every non-idle task on the host stalled on memory ("full") for at
+# least PRESSURE_PSI_FULL_SHARE of the sandbox's working time (~40% in the 2026-12-17 bursts).
+PRESSURE_PSI_FULL_SHARE = 0.05
+
+
+def host_memory_pressure(report):
+    """Whether this report is a CPU-limit kill of the measure step in a candidate_* phase that the
+    judge host's memory pressure caused, by every condition above; else False. A report without the
+    evidence (an older executor; /proc unreadable on the judge) is never one: ambiguous stays counted.
+
+    Why a kernel cannot make one of these by itself. Every number is the trusted executor's, read
+    outside the sandbox: the reaped sandbox tree's rusage (the kernel's accounting) and the host's
+    /proc/vmstat and /proc/pressure/memory; the sandbox writes none of them. The per-process part alone
+    could be shaped by host code that mixes cheap faults with fault-free system work (yielding,
+    syscalls, driver calls), so it is never enough. What the sandbox cannot produce is the host-wide
+    part: a page fault slow because reclaim or compaction stalls it needs the host short of free or
+    unfragmented memory, and PSI "full" needs every non-idle task on the host stalled on memory at
+    once. The sandbox is held to a 32 GiB address space (prlimit --as) on a host shared with other
+    tenants (load 300-450 on 224 threads), so it can neither drain nor fragment the host's memory nor
+    stall the other tenants' tasks. A kernel that hangs during such a burst can be excused this once,
+    but nothing is granted: the attempt only stays ungraded and is measured again later (deferrable),
+    when its hang is a user-time kill again and so kernel_timeout.
+
+    The evidence covers the whole sandbox, not the candidate phase alone (the executor sees only the
+    reaped tree). That is the case it is for: a stall in our own phases (trusted_plan) uses up the
+    measure's shared CPU cap, and the kill then lands in the next candidate phase with almost no
+    candidate CPU (task_worker.CpuBudget)."""
+    if (report.get('failure_kind') != 'gpu_worker_cpu_limit' or report.get('worker_step') != 'measure'
+            or not str(report.get('phase') or '').startswith('candidate_')):
+        return False
+    cpu, evidence = report.get('worker_cpu_seconds'), report.get('memory_pressure')
+    if not isinstance(cpu, dict) or not isinstance(evidence, dict):
+        return False
+    try:
+        user, system = float(cpu['user']), float(cpu['system'])
+        faults, window = int(evidence['minflt']), float(evidence['window_seconds'])
+        vmstat, psi = evidence['vmstat'], evidence['psi_us']
+        stalls = int(vmstat.get('compact_stall', 0)) + int(vmstat.get('allocstall', 0))
+        full = float(psi['full'])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+    if system <= user or faults <= 0 or window <= 0:
+        return False
+    per_fault = system * 1e6 / faults
+    return (PRESSURE_US_PER_FAULT <= per_fault <= MAX_US_PER_FAULT and stalls > 0
+            and full / (window * 1e6) >= PRESSURE_PSI_FULL_SHARE)
+
+
 def deferrable(report):
     """Whether this report is a measure without a verdict for one of our reasons (module docstring)."""
     from .performance_reward import failure_credit
@@ -51,7 +114,7 @@ def deferrable(report):
         return False
     kind, phase = report.get('failure_kind'), str(report.get('phase') or '')
     if phase.startswith('candidate_'):
-        return False
+        return host_memory_pressure(report)
     if kind == 'gpu_timeout':
         return phase.startswith('trusted_')
     return kind in DEFERRABLE_KINDS
@@ -60,14 +123,15 @@ def deferrable(report):
 def infra_failure(report):
     """Whether this judge attempt failed for a reason the report shows is ours, so its time is not the
     model's (episode_clock 'judge_infra_failure'): a deferrable outcome (never a verdict, never a limit in
-    a candidate_* phase) that is a teardown discard by the judge, or a limit reached in one of our
-    trusted_* phases, or a kill with mostly system time in the measure step (the judge host's driver under
-    memory pressure). kcoral's request timeout counts only with that same evidence. Anything else is
+    a candidate_* phase, unless host_memory_pressure) that is a teardown discard by the judge, or a limit
+    reached in one of our trusted_* phases, or a kill with mostly system time in the measure step (the
+    judge host's driver under memory pressure), or a candidate_* kill the host's memory pressure caused
+    (host_memory_pressure). kcoral's request timeout counts only with that same evidence. Anything else is
     ambiguous and stays the model's: a kill with no phase and mostly user time, or a kill while our build
     step compiles the model's own kernel (worker_step 'prepare'), where the pressure can be the kernel's."""
     if not deferrable(report):
         return False
-    if report.get('failure_kind') == 'gpu_worker_teardown':
+    if report.get('failure_kind') == 'gpu_worker_teardown' or host_memory_pressure(report):
         return True
     return (str(report.get('phase') or '').startswith('trusted_')
             or (report.get('host_pressure_suspected') is True and report.get('worker_step') == 'measure'))

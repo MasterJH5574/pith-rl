@@ -29,7 +29,7 @@ from kcoral.client import Client, Program
 from kcoral.errors import KCoralError, TransportError
 
 from . import episode_clock
-from .deferred_remeasure import DEFERRED, infra_failure
+from .deferred_remeasure import DEFERRED, host_memory_pressure, infra_failure
 from .environment import sandbox_runtime
 from .judge_build import build_judge_artifacts, describe
 from .performance_reward import COMPILER, DEVICE, RECHECK_RETRY
@@ -694,6 +694,7 @@ class KcoralEvaluator:
                  'worker_step': report.get('worker_step'),
                  'worker_cpu_seconds': report.get('worker_cpu_seconds'),
                  'host_pressure_suspected': report.get('host_pressure_suspected'),
+                 **({'host_memory_pressure': True} if host_memory_pressure(report) else {}),
                  'timeout_detail': report.get('timeout_detail'), 'measure_seconds': budget,
                  'service_request_id': report.get('service_request_id')})
             attempt += 1
@@ -764,9 +765,12 @@ class KcoralEvaluator:
                 self.builds.pop(next(iter(self.builds)))
         return build
 
-    def _killed(self, source, exit_code, cpu, step, phase=None):
+    def _killed(self, source, exit_code, cpu, step, phase=None, pressure=None):
         expected_hash = hashlib.sha256(source.encode()).hexdigest()
-        return {'correct': False, 'eligible': False, 'numerically_correct': None,
+        # The judge's memory-pressure evidence for the sandbox (remote_executor memory_pressure), which
+        # can make a candidate_* kill the host's (deferred_remeasure.host_memory_pressure).
+        evidence = {'memory_pressure': pressure} if pressure else {}
+        return {**evidence, 'correct': False, 'eligible': False, 'numerically_correct': None,
                 'failure_kind': KILLED_EXIT_CODES[exit_code], 'stage': 'gpu_worker', 'worker_step': step,
                 # The measure's last phase line when the limit stopped it (hang_phase), or None.
                 'phase': phase,
@@ -917,7 +921,7 @@ class KcoralEvaluator:
         cpu = envelope.get('worker_cpu_seconds')
         if envelope['exit_code'] in KILLED_EXIT_CODES:
             report = self._killed(source, envelope['exit_code'], cpu, envelope.get('worker_step'),
-                                  envelope.get('phase'))
+                                  envelope.get('phase'), envelope.get('memory_pressure'))
         elif envelope['exit_code']:
             # CUDA can abort the fresh worker before it serializes its report. A CUDA error the
             # kernel causes is its failure, a GPU or driver failure leaves it ungraded
@@ -954,6 +958,8 @@ class KcoralEvaluator:
         # Per step: exit code, user/system CPU and wall seconds; and the request's GPU lease.
         report['worker_steps']={'prepare': prepare_step,
                                 'measure': {k: envelope.get(k) for k in ('exit_code', 'worker_cpu_seconds', 'wall_seconds')}}
+        if envelope.get('memory_pressure'):
+            report['worker_steps']['measure']['memory_pressure'] = envelope['memory_pressure']
         report['worker_marks']=envelope.get('marks')
         report['service_lease_ms']={'wait':getattr(result,'lease_wait_ms',None),'held':getattr(result,'lease_held_ms',None)}
         for name,code in report.pop('generated_code',{}).items():

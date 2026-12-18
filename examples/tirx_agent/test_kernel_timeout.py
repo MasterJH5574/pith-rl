@@ -32,10 +32,19 @@ def timeout_message(phase):
     return f"TimeoutExpired: Command '{detail}' timed out after 240 seconds"
 
 
+# remote_executor's memory_pressure of a sandbox stalled by the host (2026-12-17 08:20-08:40Z on
+# catalyst-fleet1): 70 s of system time over 300 000 minor faults (233 us each), compaction and direct
+# reclaim on the host, and PSI memory full for 40% of the sandbox's 100 s.
+STALLED = {'minflt': 300000, 'majflt': 0, 'window_seconds': 100.0, 'system_us_per_fault': 233.333,
+           'vmstat': {'allocstall': 412, 'compact_fail': 9400, 'compact_stall': 10000, 'pgscan_direct': 2100000},
+           'psi_us': {'full': 40000000, 'some': 65000000}}
+
+
 class Judge:
     """A mocked judge answering each request with the next scripted outcome:
-    ('kill', phase), ('pressure', phase) (a kill with mostly system time), ('timeout', phase),
-    ('old_timeout', None) or ('pass', seconds)."""
+    ('kill', phase), ('pressure', phase) (a kill with mostly system time), ('memory', phase) (that kill
+    with the executor's evidence of a host memory stall, STALLED), ('timeout', phase), ('old_timeout', None)
+    or ('pass', seconds)."""
 
     def __init__(self, evaluator, source, outcomes):
         from dataclasses import make_dataclass
@@ -57,9 +66,11 @@ class Judge:
                               "TimeoutExpired: Command '['/usr/bin/bwrap']' timed out after 240 seconds"})
             envelope = {'stdout': '', 'stderr': '', 'source_hashes': hashes, 'device_uuid': evaluator.expected_device_uuid,
                         'isolation': 'test', 'artifact_sha256': DIGESTS, 'worker_step': 'measure'}
-            if what in ('kill', 'pressure'):
+            if what in ('kill', 'pressure', 'memory'):
                 envelope.update(exit_code=152, worker_cpu_seconds={'user': 87.0, 'system': 3.0} if what == 'kill'
                                 else {'user': 20.0, 'system': 70.0})
+                if what == 'memory':
+                    envelope['memory_pressure'] = STALLED
                 if value is not None:
                     envelope['phase'] = value
             else:
@@ -176,6 +187,21 @@ class KernelTimeoutTests(unittest.TestCase):
         report, calls, _ = run([('pressure', 'candidate_timing')] * 3)
         self.assertEqual((report['failure_kind'], calls, failure_credit(report)), ('gpu_worker_cpu_limit', 3, None))
         self.assertTrue(report['host_pressure_suspected'])
+
+    def test_a_host_memory_stall_in_a_kernel_phase_is_not_a_hang(self):
+        from .deferred_remeasure import deferrable, host_memory_pressure, infra_failure
+        from .performance_reward import failure_credit
+        report, calls, root = run([('memory', 'candidate_run case 1')] * 3)
+        self.assertEqual((report['failure_kind'], calls, failure_credit(report)), ('gpu_worker_cpu_limit', 3, None))
+        self.assertEqual(report['memory_pressure'], STALLED)
+        self.assertEqual(report['worker_steps']['measure']['memory_pressure'], STALLED)
+        self.assertTrue(host_memory_pressure(report) and deferrable(report) and infra_failure(report))
+        self.assertEqual([k.get('host_memory_pressure') for k in report['worker_kill_retries']], [True, True])
+        # Without the evidence the same kill stays the model's (not deferred, its time counted).
+        report, calls, _ = run([('pressure', 'candidate_run case 1')] * 3)
+        self.assertNotIn('memory_pressure', report)
+        self.assertFalse(host_memory_pressure(report) or deferrable(report) or infra_failure(report))
+        self.assertNotIn('host_memory_pressure', report['worker_kill_retries'][0])
 
     def test_a_cpu_limit_kill_in_the_reference_phase_stays_infrastructure(self):
         from .core import tool_result
@@ -304,6 +330,88 @@ class CpuBudgetTests(unittest.TestCase):
         self.assertEqual(limits(False), (90, 95))  # probes and the prepare step
         self.assertEqual(limits(True, wall=875), (850, 855))
         self.assertEqual(limits(False, 600, wall=600), (570, 575))
+
+
+class HostMemoryEvidenceTests(unittest.TestCase):
+    """remote_executor's memory-pressure evidence: host counters read without root, and their deltas."""
+
+    VMSTAT = ('nr_free_pages 100\ncompact_stall {stall}\ncompact_fail {fail}\npgscan_direct {scan}\n'
+              'allocstall_dma 0\nallocstall_normal {normal}\nallocstall_movable {movable}\nthp_fault_alloc 7\n')
+    PSI = 'some avg10=40.00 avg60=30.00 avg300=10.00 total={some}\nfull avg10=30.00 avg60=20.00 avg300=5.00 total={full}\n'
+
+    def host(self, module, readings):
+        """Make the module read ``readings`` in turn: each (seconds, vmstat dict or None, psi dict or None);
+        None is a file that cannot be read."""
+        import io
+        from types import SimpleNamespace
+        queue = list(readings)
+        current = {}
+
+        def monotonic():
+            current['reading'] = queue.pop(0)
+            return current['reading'][0]
+
+        def fake_open(path, *args, **kwargs):
+            _, vmstat, psi = current['reading']
+            text = {'/proc/vmstat': vmstat and self.VMSTAT.format(**vmstat),
+                    '/proc/pressure/memory': psi and self.PSI.format(**psi)}[path]
+            if text is None:
+                raise PermissionError(path)
+            return io.StringIO(text)
+
+        module._time = SimpleNamespace(monotonic=monotonic)
+        module.open = fake_open
+
+    def test_the_sandbox_environment_turns_off_numpy_huge_pages(self):
+        module = executor()
+        self.assertEqual(module.SANDBOX_ENV, {'OMP_NUM_THREADS': '2', 'OPENBLAS_NUM_THREADS': '2',
+                                              'NUMPY_MADVISE_HUGEPAGE': '0'})
+        self.assertIn('env.update(SANDBOX_ENV)', (BASE / 'remote_executor.py').read_text())
+        self.assertIn("env['NUMPY_MADVISE_HUGEPAGE'] = '0'", (BASE / 'remote_runner.py').read_text())
+
+    def test_a_reading_sums_the_reclaim_stalls_and_keeps_the_psi_totals(self):
+        module = executor()
+        self.host(module, [(5.0, {'stall': 3, 'fail': 2, 'scan': 10, 'normal': 4, 'movable': 1},
+                            {'some': 900, 'full': 400})])
+        self.assertEqual(module._host_memory(),
+                         {'at': 5.0, 'vmstat': {'compact_stall': 3, 'compact_fail': 2, 'pgscan_direct': 10, 'allocstall': 5},
+                          'psi_us': {'some': 900, 'full': 400}})
+        self.host(module, [(6.0, None, None)])  # neither file readable: only the time
+        self.assertEqual(module._host_memory(), {'at': 6.0})
+
+    def test_the_window_adds_its_stretches_and_drops_a_source_missing_from_any(self):
+        module = executor()
+        base = {'stall': 10, 'fail': 9, 'scan': 100, 'normal': 1, 'movable': 0}
+        later = {'stall': 60, 'fail': 50, 'scan': 900, 'normal': 3, 'movable': 1}
+        last = {'stall': 70, 'fail': 59, 'scan': 1000, 'normal': 3, 'movable': 2}
+        # Launch to ready (10 s), then go to exit (20 s); the lease wait between them is left out.
+        self.host(module, [(0.0, base, {'some': 0, 'full': 0}), (10.0, later, {'some': 5000000, 'full': 4000000}),
+                           (500.0, later, {'some': 9000000000, 'full': 9000000000}),
+                           (520.0, last, {'some': 9001000000, 'full': 9002000000})])
+        window = module._MemoryWindow()
+        window.start(); window.stop(); window.start(); window.stop()
+        evidence = window.evidence({'minflt': 400000, 'majflt': 1, 'system': 86.0})
+        self.assertEqual(evidence, {'minflt': 400000, 'majflt': 1, 'window_seconds': 30.0, 'system_us_per_fault': 215.0,
+                                    'vmstat': {'allocstall': 4, 'compact_fail': 50, 'compact_stall': 60,
+                                               'pgscan_direct': 900},
+                                    'psi_us': {'full': 6000000, 'some': 6000000}})
+        # PSI unreadable at one reading: no psi_us at all, rather than a partial total.
+        self.host(module, [(0.0, base, {'some': 0, 'full': 0}), (10.0, later, None),
+                           (20.0, later, {'some': 0, 'full': 0}), (30.0, last, {'some': 1, 'full': 1})])
+        window = module._MemoryWindow()
+        window.start(); window.stop(); window.start(); window.stop()
+        evidence = window.evidence({'minflt': 0, 'majflt': 0, 'system': 1.0})
+        self.assertNotIn('psi_us', evidence)
+        self.assertNotIn('system_us_per_fault', evidence)  # no faults: no per-fault time
+        self.assertEqual(evidence['vmstat']['compact_stall'], 60)
+
+    def test_the_envelope_carries_the_evidence_only_when_measured(self):
+        module = executor()
+        result = {'exit_code': 152, 'stdout': '', 'stderr': 'tirx-measure-phase candidate_run case 1\n',
+                  'worker_cpu_seconds': {'user': 20., 'system': 70.}, 'wall_seconds': 90., 'trusted_paths': []}
+        self.assertNotIn('memory_pressure', module._measure_envelope({}, {}, result, 'gpu', {}))
+        envelope = module._measure_envelope({}, {}, {**result, 'memory_pressure': STALLED}, 'gpu', {})
+        self.assertEqual(envelope['memory_pressure'], STALLED)
 
 
 if __name__ == '__main__':
