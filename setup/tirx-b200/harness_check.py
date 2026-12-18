@@ -1406,7 +1406,7 @@ BOUNDED_COMPACT = ('over {budget} bytes: each check keeps its status, counts and
                    'full_report file.')
 COMPACT_TIERS = ((512, FALLBACK_FINDINGS), (256, 3), (128, 1), (64, 1))
 PASSED_STEP_FINDINGS = 2
-COMPACT_KEYS = ('status', 'kind', 'where', 'message')
+COMPACT_KEYS = ('status', 'kind', 'proven', 'where', 'message')
 
 
 def compact_finding(finding, keep):
@@ -1510,20 +1510,21 @@ OPERATION_ID = re.compile(r'kernel:(\d+)/warp:\d+/seq:\d+/source:op:(\d+)')
 MESSAGE_ACCESS = re.compile(r'\bkind:(load|store)\b')
 NO_LINE = 'no kernel.py line recorded for the operation'
 TIR_FORM = '; its TIR form: `{text}`'
+CALLED_FROM = ' (called from {lines})'
 ANCHOR = {'kernel': '; the finding is attributed to the whole kernel (kernel.py:{line}), not to one statement',
           'launch': '; the finding is attributed to the launch (kernel.py:{line}), not to one statement'}
 
 
-def _span_line(span):
-    """The innermost kernel.py line of a source span (the statement itself), else None."""
+def _span_chain(span):
+    """The kernel.py lines of a source span, outermost call first: the last is the statement itself, the
+    others the lines it is called from (a helper's statement)."""
     if not isinstance(span, dict):
-        return None
+        return ()
     if span.get('kind') == 'sequential':
-        lines = [_span_line(part) for part in span.get('spans') or []]
-        return next((line for line in reversed(lines) if line), None)
+        return tuple(line for part in span.get('spans') or [] for line in _span_chain(part))
     line = span.get('line')
     named = str(span.get('source_name') or '')
-    return line if (named == 'kernel.py' or named.endswith('/kernel.py')) and isinstance(line, int) and line > 0 else None
+    return (line,) if (named == 'kernel.py' or named.endswith('/kernel.py')) and isinstance(line, int) and line > 0 else ()
 
 
 def _int(value):
@@ -1546,21 +1547,23 @@ def _records(node, role=None, kernel=None):
 
 
 def operation_lines(findings):
-    """{(kernel index, source_op_id): kernel.py line} of every operation the findings record with a span."""
+    """{(kernel index, source_op_id): its kernel.py lines (_span_chain)} of every operation the findings
+    record with a span."""
     lines = {}
     for finding in findings:
         if isinstance(finding, dict):
             for _, kernel, record in _records(finding.get('details')):
-                line = _span_line(record.get('source_span'))
+                chain = _span_chain(record.get('source_span'))
                 op = _int(record.get('source_op_id'))
-                if line and 'scope' not in record and op is not None and kernel is not None:
-                    lines.setdefault((kernel, op), line)
+                if chain and 'scope' not in record and op is not None and kernel is not None:
+                    lines.setdefault((kernel, op), chain)
     return lines
 
 
-def _statement(source_lines, line):
+def _statement(source_lines, line, callers=()):
     text = source_lines[line - 1].strip() if 0 < line <= len(source_lines) else ''
-    return f'kernel.py:{line}' + (f' `{_line(text, 120)}`' if text else '')
+    return (f'kernel.py:{line}' + (f' `{_line(text, 120)}`' if text else '')
+            + (CALLED_FROM.format(lines=', '.join(f'kernel.py:{c}' for c in callers)) if callers else ''))
 
 
 def _line(text, keep):
@@ -1575,24 +1578,26 @@ def finding_where(finding, source_lines, operations):
     default = {'load': 'read', 'store': 'write'}[access[1]] if access else None
     sites, anchor, tir = {}, None, None
     for role, kernel, record in _records(details):
-        line = _span_line(record.get('source_span'))
+        chain = _span_chain(record.get('source_span'))
         if 'scope' in record:
-            anchor = anchor or ((record['scope'], line) if line and record['scope'] in ANCHOR else None)
+            anchor = anchor or ((record['scope'], chain[-1]) if chain and record['scope'] in ANCHOR else None)
             continue
-        if line is None and _int(record.get('source_op_id')) is not None and kernel is not None:
-            line = operations.get((kernel, record['source_op_id']))
-        if line:
-            if line not in sites or (sites[line] is None and role):
-                sites[line] = role
+        if not chain and _int(record.get('source_op_id')) is not None and kernel is not None:
+            chain = operations.get((kernel, record['source_op_id']), ())
+        if chain:
+            line = chain[-1]
+            if line not in sites or (sites[line][0] is None and role):
+                sites[line] = (role, chain[:-1])
         elif tir is None and isinstance(record.get('source_text'), str) and record['source_text'].strip():
             tir = ' '.join(record['source_text'].split())
     if not sites:
         for kernel, op in OPERATION_ID.findall(str(finding.get('message') or '')):
-            if (int(kernel), int(op)) in operations:
-                sites.setdefault(operations[(int(kernel), int(op))], None)
+            chain = operations.get((int(kernel), int(op)))
+            if chain:
+                sites.setdefault(chain[-1], (None, chain[:-1]))
     if sites:
-        parts = [(f'{role or default} at ' if role or default else '') + _statement(source_lines, line)
-                 for line, role in list(sites.items())[:WHERE_SHOWN]]
+        parts = [(f'{role or default} at ' if role or default else '') + _statement(source_lines, line, callers)
+                 for line, (role, callers) in list(sites.items())[:WHERE_SHOWN]]
         if len(sites) > WHERE_SHOWN:
             parts.append(f'{len(sites) - WHERE_SHOWN} more lines')
         return ' / '.join(parts)
@@ -1645,6 +1650,9 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     try:
         source = Path(options.path).read_text()
     except (OSError, UnicodeDecodeError):
+        source = ''
+    # Line text is quoted only from the bytes that were checked: kernel.py may have changed since.
+    if hashlib.sha256(source.encode()).hexdigest() != result.get('source_sha256'):
         source = ''
     result = with_where(with_next_steps(with_facts(result, source)), source)
     # Saved reports keep up to 50 findings and bounded strings; the printed result fits the tool output.

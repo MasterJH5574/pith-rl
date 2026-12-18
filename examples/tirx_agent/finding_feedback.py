@@ -203,53 +203,61 @@ def _int(value):
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _records(node, kernel=None):
-    """(kernel index, dict) of every dict in node, the kernel index from the nearest record naming one."""
+def _records(node, kernel=None, role=None):
+    """(kernel index, role, dict) of every dict in node: the kernel index from the nearest record naming
+    one, the role (read, write, wait, ...) from the nearest access kind or key, as kernel_sites."""
     if isinstance(node, dict):
         kernel = _int(node.get('kernel_index')) if _int(node.get('kernel_index')) is not None else kernel
-        yield kernel, node
-        for value in node.values():
-            yield from _records(value, kernel)
+        if isinstance(node.get('access_kind'), str):
+            role = node['access_kind']
+        yield kernel, role, node
+        for key, value in node.items():
+            yield from _records(value, kernel, KEY_ROLES.get(key, role))
     elif isinstance(node, list):
         for value in node:
-            yield from _records(value, kernel)
+            yield from _records(value, kernel, role)
 
 
 def operation_lines(findings):
-    """{(kernel index, source_op_id): kernel.py line} of every operation the findings record with a span
-    (the statement's own line, the innermost)."""
+    """{(kernel index, source_op_id): its kernel.py lines, outermost call first} of every operation the
+    findings record with a span (the last line is the statement itself)."""
     lines = {}
     for finding in findings or []:
         if isinstance(finding, dict):
-            for kernel, record in _records(finding.get('details')):
+            for kernel, _, record in _records(finding.get('details')):
                 spans = _span_lines(record.get('source_span'))
                 op = _int(record.get('source_op_id'))
                 if spans and 'scope' not in record and op is not None and kernel is not None:
-                    lines.setdefault((kernel, op), spans[-1])
+                    lines.setdefault((kernel, op), tuple(spans))
     return lines
 
 
 def _operation_ids(finding):
-    """The (kernel index, source_op_id) of the operations a finding records without a kernel.py line,
-    then of those its message names."""
-    ids = [(kernel, record['source_op_id']) for kernel, record in _records(finding.get('details'))
+    """[((kernel index, source_op_id), role)] of the operations a finding records without a kernel.py line,
+    each with its record's role, then of those its message names (no role)."""
+    ids = [((kernel, record['source_op_id']), role) for kernel, role, record in _records(finding.get('details'))
            if _int(record.get('source_op_id')) is not None and kernel is not None and 'scope' not in record
            and not _span_lines(record.get('source_span'))]
-    return ids + [(int(k), int(op)) for k, op in OPERATION_REF.findall(str(finding.get('message') or ''))]
+    return ids + [((int(k), int(op)), None) for k, op in OPERATION_REF.findall(str(finding.get('message') or ''))]
 
 
 def where(finding, source=None, limit=3, operations=None):
     """The kernel.py sites of a finding as one line, e.g. 'write at kernel.py:104 `A[i] = x` / read at
     kernel.py:192 `y = A[j]`'; None when the finding names no kernel.py line. Without the line of any
-    operation, the lines operations ({(kernel, source_op_id): line}, operation_lines of its report) gives the
-    operations it names by id, else the kernel or launch it is attributed to (ANCHORED)."""
+    operation, the lines operations ({(kernel, source_op_id): lines}, operation_lines of its report) gives
+    the operations it names by id (each with its record's role, else the message's access), else the
+    kernel or launch it is attributed to (ANCHORED)."""
     sites = finding_sites(finding)
     if not any(not anchored for _, _, _, anchored, _ in sites):
         named = MESSAGE_ROLE.search(str(finding.get('message', '')))
-        role = {'load': 'read', 'store': 'write'}[named[1]] if named else None
-        lines = list(dict.fromkeys(operations[op] for op in _operation_ids(finding) if op in (operations or {})))
-        if lines:
-            sites = [(role, line, (), False, None) for line in lines]
+        default = {'load': 'read', 'store': 'write'}[named[1]] if named else None
+        found = {}
+        for key, role in _operation_ids(finding):
+            chain = (operations or {}).get(key)
+            if chain and (chain[-1] not in found or (found[chain[-1]][0] is None and role)):
+                found[chain[-1]] = (role, chain[:-1])
+        if found:
+            sites = [(role or default, line, callers, False, None) for line, (role, callers) in found.items()]
         elif sites:
             scope = next((s for s, r in ANCHOR_ROLES.items() if r == sites[0][0]), 'kernel')
             unlocated = unlocated_operation(finding)

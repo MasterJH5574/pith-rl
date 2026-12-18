@@ -321,7 +321,7 @@ UNGRADED = {
     'cpu_check_output_exceeded': "The CPU safety checker's output exceeded the evaluation system's capture limit, "
                                  'so this kernel could not be checked.',
     'checker_unsupported': 'The CPU safety checker cannot analyze an operation in this kernel.',
-    'checker_execution': "The CPU safety checker's analysis engine failed on this kernel.",
+    'checker_execution': 'The CPU safety checks did not finish.',
     'gpu_worker_cpu_limit': 'The GPU evaluation worker ran out of its CPU time.',
     'gpu_worker_killed': 'The GPU evaluation worker was killed.',
     'gpu_worker_teardown': 'The GPU evaluation worker failed at its shutdown, so its result was discarded.',
@@ -403,7 +403,8 @@ CPU_GATE_KILLED = 'The CPU safety checks reached their per-process CPU-time limi
 # v10 and v11 add to cpu_check_memory_exceeded what the memory use grows with, nothing about how
 # the checks work.
 MEMORY_EXCEEDED_V10 = ('The CPU safety checks ran out of memory twice while analyzing this kernel; their memory use '
-                   'grows with the launch: the number of CTAs they simulate and the memory those CTAs access.')
+                   'grows with the launch (the number of CTAs they simulate and the memory those CTAs access) and '
+                   'with the program generated for the checks.')
 UNSUPPORTED = 'The CPU safety checker cannot analyze {operation}{where}{reason}.'
 # A gate run that ran out of memory or crashed, whose repeat was not started or gave no verdict either
 # (checked_evaluator._ungraded_retry, report['retry_outcome']): what happened to each run, under every
@@ -418,9 +419,10 @@ RETRY_OUTCOMES = {
     ('cpu_check_crashed', 'out_of_memory'): 'The CPU safety checker crashed, and its repeat on the same kernel '
                                             'ran out of memory.',
 }
-MEMORY_GROWTH = ' Their memory use grows with the launch: the number of CTAs they simulate and the memory those CTAs access.'
+MEMORY_GROWTH = (' Their memory use grows with the launch (the number of CTAs they simulate and the memory those '
+                 'CTAs access) and with the program generated for the checks.')
 COMPILE_FAILED = ' Compiling the kernel also failed (see details.compile_error). The kernel was not graded.'
-# In place of NOT_GRADED after the v10/v11 memory messages. Under the
+# In place of NOT_GRADED after the v10/v11 memory messages and the checker_execution message. Under the
 # current gate a candidate whose CPU checks did not finish goes on to the GPU tests
 # (checked_evaluator._evaluate_unfinished), so a CPU result shown on its own states only that the CPU checks
 # reached no verdict, not that this ends the candidate's evaluation.
@@ -583,7 +585,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 shown['message'] = GPU_TIMEOUT
             else:
                 budget = f"{report['budget_seconds']} s" if report.get('budget_seconds') else 'time'
-                shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + NOT_GRADED
+                shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + (
+                    CPU_NO_VERDICT if kind == 'checker_execution' else NOT_GRADED)
             if messages in ('v10', 'v11') and kind == 'cpu_check_memory_exceeded':
                 shown["message"] = MEMORY_EXCEEDED_V10 + CPU_NO_VERDICT
             retried = RETRY_OUTCOMES.get((kind, report.get('retry_outcome')))

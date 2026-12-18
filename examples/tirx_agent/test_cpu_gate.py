@@ -224,6 +224,7 @@ class ProbeOverflowTests(unittest.TestCase):
     def probe(self, path, mode):
         def finding(i, status='error'):
             return {'status': status, 'kind': 'data_race' if status == 'error' else 'uninitialized_read',
+                    **({'proven': True} if status == 'error' else {}),
                     'message': f'finding {i} ' + 'x' * 300, 'details': {'filler': ['z' * 200] * 40}}
         review = {'status': 'passed', 'stage': 'synccheck', 'failure_kind': None, 'source_sha256': 's',
                   'tool': 'synccheck', 'report': {'verdict': 'review', 'findings': [finding(i, 'review') for i in range(60)],
@@ -255,7 +256,8 @@ class ProbeOverflowTests(unittest.TestCase):
         kept = race['report']['findings']
         self.assertEqual([f['message'][:9] for f in kept], [f'finding {i}' for i in range(len(kept))])
         self.assertGreaterEqual(len(kept), 1)
-        self.assertEqual(set(kept[0]), {'status', 'kind', 'where', 'message'})
+        # A probe step keeps the gate's proven marks (diagnostic), so the compact findings do too.
+        self.assertEqual(set(kept[0]), {'status', 'kind', 'proven', 'where', 'message'})
         self.assertEqual(race['report']['findings_total'], 4098)
         self.assertEqual(race['report']['findings_not_shown'], 4098 - len(kept))
         # The passed step keeps at most PASSED_STEP_FINDINGS of its review findings, and says what they are.
@@ -1146,8 +1148,8 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                 shown = tool_result(report, 1, None, messages='v10')
                 self.assertEqual(shown['status'], 'not_graded')
                 self.assertIn('ran out of memory twice while analyzing this kernel', shown['message'])
-                self.assertIn('grows with the launch: the number of CTAs they simulate and the memory those CTAs '
-                              'access.', shown['message'])
+                self.assertIn('grows with the launch (the number of CTAs they simulate and the memory those CTAs '
+                              'access) and with the program generated for the checks.', shown['message'])
                 self.assertNotIn('generated program', shown['message'])
                 # The current gate sends such a candidate on to the GPU tests: no "not graded" ending here.
                 self.assertTrue(shown['message'].endswith(' The CPU checks reached no verdict on this kernel.'))

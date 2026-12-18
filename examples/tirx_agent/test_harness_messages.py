@@ -6,6 +6,7 @@ switched off (explain returning the contract's own text) and must get the same s
 failure kind.
 """
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -808,7 +809,7 @@ class WhereAndStopTests(HarnessTool):
                     'details': {'operation': {'kernel_index': 0, 'source_op_id': 10638}}}
         self.assertEqual(self.where(overflow, other), 'no kernel.py line recorded for the operation')
         with self.tool() as tool:
-            self.assertEqual(tool.operation_lines([other]), {(1, 10638): 4})
+            self.assertEqual(tool.operation_lines([other]), {(1, 10638): (4,)})
         # Its message names kernel 1: then the line of kernel 1's operation.
         overflow['message'] = overflow['message'].replace('kernel:0/', 'kernel:1/')
         overflow['details'] = {}
@@ -862,8 +863,10 @@ class WhereAndStopTests(HarnessTool):
         race = {'status': 'error', 'kind': 'data_race', 'message': 'race',
                 'details': {'prior': {'access_kind': 'write', 'operation': located(585, 3)}}}
 
+        checked = {'sha': hashlib.sha256(KERNEL_SOURCE.encode()).hexdigest()}
+
         def check(path, mode):
-            return {'source_sha256': 's', 'tool': mode, 'status': 'failed', 'stage': mode,
+            return {'source_sha256': checked['sha'], 'tool': mode, 'status': 'failed', 'stage': mode,
                     'failure_kind': 'checker_findings', 'report': {'verdict': 'error', 'findings': [race]}}
         with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
             tool.check = check
@@ -878,6 +881,28 @@ class WhereAndStopTests(HarnessTool):
             self.assertEqual(list(finding)[:3], ['status', 'kind', 'where'])
             self.assertEqual(finding['where'], 'write at kernel.py:3 `a = 1`')
             self.assertEqual(finding['details'], race['details'])
+        # kernel.py changed after the check: its lines are named without their (new) text.
+        checked['sha'] = 'other bytes'
+        with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
+            tool.check = check
+            workspace = Path(directory)
+            (workspace / 'kernel.py').write_text(KERNEL_SOURCE)
+            out = io.StringIO()
+            tool.main(['racecheck', str(workspace / 'kernel.py')], workspace, out)
+        self.assertEqual(json.loads(out.getvalue())['report']['findings'][0]['where'], 'write at kernel.py:3')
+
+    def test_a_helper_statement_names_its_caller(self):
+        op = located(585, 4)
+        op['source']['source_span'] = {'kind': 'sequential', 'spans': [
+            {'kind': 'span', 'source_name': '/workspace/kernel.py', 'line': 5},
+            {'kind': 'span', 'source_name': '/workspace/kernel.py', 'line': 3}]}
+        race = {'status': 'error', 'kind': 'data_race', 'message': 'race',
+                'details': {'prior': {'access_kind': 'write', 'operation': op}}}
+        self.assertEqual(self.where(race), 'write at kernel.py:3 `a = 1` (called from kernel.py:5)')
+        # Looked up by id, with the role of the record that names it.
+        named = {'status': 'error', 'kind': 'oob', 'message': 'kernel:0/warp:1/seq:2/source:op:585/loops:[] kind:load',
+                 'details': {'current': {'access_kind': 'write', 'operation': {'kernel_index': 0, 'source_op_id': 585}}}}
+        self.assertEqual(self.where(named, race), 'write at kernel.py:3 `a = 1` (called from kernel.py:5)')
 
 
 class ContractTests(unittest.TestCase):

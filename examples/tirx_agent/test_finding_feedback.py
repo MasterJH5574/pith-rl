@@ -156,7 +156,7 @@ class WhereTests(unittest.TestCase):
                     'message': 'generation 0 received 2 arrivals, expected 1 at kernel:0/warp:16/seq:35/source:op:1621/loops:[]',
                     'details': {'operation': {'kernel_index': 0, 'source_op_id': 1621}}}
         operations = ff.operation_lines([overflow, race(104, 192)])
-        self.assertEqual(operations, {(0, 983): 104, (0, 1621): 192})
+        self.assertEqual(operations, {(0, 983): (104,), (0, 1621): (192,)})
         self.assertEqual(ff.where(overflow, SOURCE, operations=operations), 'kernel.py:192 `statement_192 = 192`')
         overflow['details'] = {}
         self.assertEqual(ff.where(overflow, SOURCE, operations=operations), 'kernel.py:192 `statement_192 = 192`')
@@ -176,6 +176,18 @@ class WhereTests(unittest.TestCase):
         overflow['message'] = 'generation 0 received 2 arrivals, expected 1 at source:op:1621'
         self.assertIsNone(ff.where(overflow, SOURCE, operations=operations))
         overflow['message'] = 'generation 0 received 2 arrivals, expected 1 at kernel:0/warp:16/seq:35/source:op:1621/loops:[]'
+        # A looked-up line takes the role of the record that names the operation, and keeps its caller.
+        caller = race(104, 192)
+        caller['details']['prior']['operation']['source']['source_span'] = {
+            'kind': 'sequential', 'spans': [span(95), span(81)]}
+        ops = ff.operation_lines([caller])
+        named = {'kind': 'oob', 'message': 'kernel:0/warp:1/seq:2/source:op:983/loops:[] kind:load',
+                 'details': {'current': {'access_kind': 'write', 'operation': {'kernel_index': 0, 'source_op_id': 983}}}}
+        self.assertEqual(ff.where(named, SOURCE, operations=ops),
+                         'write at kernel.py:81 `statement_81 = 81` (called from kernel.py:95)')
+        named['details'] = {}
+        self.assertEqual(ff.where(named, SOURCE, operations=ops),
+                         'read at kernel.py:81 `statement_81 = 81` (called from kernel.py:95)')
         # In the evaluate result, by default and with the where part.
         report = checks('clean', [], 'error', [overflow, race(104, 192)])
         for parts in (frozenset(), frozenset({'where'})):
@@ -528,10 +540,6 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
             await self.run_evaluate(finding_feedback={'nope'})
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class EngineStopTests(unittest.TestCase):
     """A CPU check the engine stopped at an operation of the kernel (an engine error the gate does not take as
     proof, so the GPU tests decide) says where, and what the checker reported verbatim; it says neither that
@@ -580,3 +588,10 @@ class EngineStopTests(unittest.TestCase):
             shown = tool_result(report, 2, None, messages=messages, source=SOURCE)
             self.assertEqual(shown['status'], 'not_graded')
             self.assertNotIn(self.COMMIT, json.dumps(shown))
+            # Neutral if ever reached: the current gate sends such a candidate on to the GPU tests.
+            self.assertEqual(shown['message'], 'The CPU safety checks did not finish. The CPU checks reached no '
+                                               'verdict on this kernel.')
+
+
+if __name__ == '__main__':
+    unittest.main()
