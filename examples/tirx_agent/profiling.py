@@ -61,7 +61,8 @@ def execute_profile(files, metrics):
         end = len(command) - 1 - command[::-1].index('--remount-ro')
         command[end:end] = ['--ro-bind', str(trusted), '/opt/trusted']
         env = {k: os.environ[k] for k in ('PATH', 'LD_LIBRARY_PATH', 'CUDA_VISIBLE_DEVICES') if k in os.environ}
-        env.update(OMP_NUM_THREADS='2', OPENBLAS_NUM_THREADS='2', HOME='/work')
+        # NUMPY_MADVISE_HUGEPAGE=0 as in remote_executor.SANDBOX_ENV: no huge-page faults that compact.
+        env.update(OMP_NUM_THREADS='2', OPENBLAS_NUM_THREADS='2', NUMPY_MADVISE_HUGEPAGE='0', HOME='/work')
         result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=210)
         return {'exit_code': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr,
                 'device_uuid': str(torch.cuda.get_device_properties(0).uuid),

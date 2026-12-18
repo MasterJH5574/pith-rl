@@ -369,5 +369,28 @@ class SandboxEnvironmentTests(unittest.TestCase):
 
 
 
+    def test_the_profiler_sandbox_turns_off_numpy_huge_pages(self):
+        import inspect
+        import sys
+        import subprocess
+        from . import profiling
+        namespace = {}
+        exec(inspect.getsource(profiling.execute_profile), namespace)  # as kcoral runs the uploaded module
+        seen = {}
+
+        def run(command, env, **kwargs):
+            seen['env'] = env
+            return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+        torch = types.ModuleType('torch')
+        torch.cuda = types.SimpleNamespace(get_device_properties=lambda index: types.SimpleNamespace(uuid='gpu'))
+        files = {name: '' for name in ('profile_worker.py', 'kernel.py', 'factory_contract.py',
+                                       'exploration_contract.py', 'zoo_reference.py')}
+        with tempfile.TemporaryDirectory() as root, self.launch_modules(root), \
+                patch.dict(sys.modules, {'torch': torch}), patch.dict('os.environ', {'NUMPY_MADVISE_HUGEPAGE': '1'}), \
+                patch('shutil.which', return_value='/usr/bin/ncu'), patch.object(subprocess, 'run', run):
+            namespace['execute_profile'](files, ['gpu__time_duration.sum'])
+        self.assertEqual(self.seen_by_the_program(seen['env']), '0')
+
+
 if __name__ == '__main__':
     unittest.main()
