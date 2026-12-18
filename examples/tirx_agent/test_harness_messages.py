@@ -359,8 +359,9 @@ class MessageTests(HarnessTool):
             self.assertTrue(shown['report']['steps']['synccheck']['error'].endswith(tool.INCOMPLETE))
             graded = {'tool': 'racecheck', 'failure_kind': 'checker_findings', 'report': {'summary': 's'}}
             self.assertEqual(tool.with_facts(dict(graded)), graded)
-        self.assertIn('not evidence of a defect in the kernel', tool.INCOMPLETE)
-        self.assertNotRegex(tool.INCOMPLETE, r'(?i)\b(use|inspect|fix|rerun|check the)\b')
+        # One neutral sentence, true for every check that did not finish (an unsupported operation, an
+        # engine failure, an unclassified finding, an oob the GPU tests settle).
+        self.assertEqual(tool.INCOMPLETE, 'The CPU check did not reach a verdict on this kernel.')
 
     def test_dynamic_parameter_shape_is_named_with_the_task_shape(self):
         self.shapes = [[Var()], [8650752]]
@@ -612,6 +613,56 @@ class EngineErrorSideTests(HarnessTool):
                                  None)
         # Not an umbrella kind, and in no list: unclassified, so the check did not finish.
         self.assertEqual(self.failure_kind(engine_error('x', kind='completion_sourcery')), 'checker_execution')
+
+    def test_every_engine_kind_has_exactly_one_class(self):
+        # The kinds of the NumSim engine the image pins (rl/numsim_finding_kinds.py over tirx-harness
+        # 0f9c751). A kind the engine adds after a harness bump is in no list: regenerate the file, and
+        # this test fails until the kind is placed.
+        import json
+        import re
+        kinds = set(json.loads((Path(__file__).parent / 'testdata/numsim_kinds.json').read_text()))
+        # The kinds of a finding's parts (effects, resource limits, analysis scopes), never of a finding.
+        parts = {'applied', 'count', 'cluster_barrier', 'mbarrier_arrive', 'mbarrier_arrive_batch',
+                 'mbarrier_completion', 'mbarrier_completion_issue', 'mbarrier_wait', 'named_barrier_arrive',
+                 'ready', 'registered', 'milliseconds', 'subset', 'full_launch', 'missing_input_bindings'}
+        with self.tool() as tool:
+            lists = {'proven': tool.PROVEN_KINDS, 'review': tool.REVIEW_KINDS,
+                     'umbrella': {k for k in kinds if tool.UMBRELLA_KIND.fullmatch(k)},
+                     'checker_side': tool.CHECKER_SIDE_KINDS, 'engine_limit': tool.ENGINE_LIMIT_KINDS,
+                     'generic': tool.GENERIC_KINDS, 'parts': parts}
+            for kind in sorted(kinds):
+                with self.subTest(kind=kind):
+                    self.assertEqual(len([name for name, members in lists.items() if kind in members]), 1)
+            # Every listed kind is one the engine names (checker_side holds Python-side kinds too).
+            for name in ('proven', 'review', 'engine_limit', 'generic'):
+                self.assertLessEqual(set(lists[name]), kinds, name)
+            # Kept out of PROVEN_KINDS: the engine's own state and the kinds that are not the kernel's.
+            for kind in tool.PROVEN_KINDS:
+                self.assertFalse(re.search(r'_unmodeled$|_state_missing$', kind), kind)
+            # Each class at error level.
+            for kind, expected in (('named_barrier_arrival_overflow', 'checker_findings'),
+                                   ('cluster_barrier_early_arrival', 'checker_findings'),
+                                   ('setmaxnreg_invalid_count', 'checker_findings'),
+                                   ('tmem_access_range_overflow', 'checker_findings'),
+                                   ('synchronization_phase_out_of_order', 'checker_findings'),
+                                   ('tcgen_lifecycle_state_missing', 'checker_execution'),
+                                   ('sync_causality_clock_overflow', 'checker_execution'),
+                                   ('physical_race', 'checker_execution'),
+                                   ('completion_source_operation_failed', None)):
+                with self.subTest(kind=kind):
+                    result = tool.diagnostic({'tool': 'racecheck', 'report': {
+                        'verdict': 'error', 'findings': [engine_error('x', kind=kind)]}})
+                    self.assertEqual(result['failure_kind'], expected)
+                    self.assertNotIn('unclassified_finding_kinds', result)
+
+    @unittest.skipUnless(os.environ.get('TIRX_HARNESS_NUMSIM'), 'set TIRX_HARNESS_NUMSIM to a tirx_harness/numsim')
+    def test_the_kind_list_is_the_pinned_harness(self):
+        import json
+        sys.path.insert(0, str(BASE / 'rl'))
+        self.addCleanup(sys.path.remove, str(BASE / 'rl'))
+        import numsim_finding_kinds
+        self.assertEqual(numsim_finding_kinds.finding_kinds(os.environ['TIRX_HARNESS_NUMSIM']),
+                         json.loads((Path(__file__).parent / 'testdata/numsim_kinds.json').read_text()))
 
     def test_typed_kernel_findings_are_still_graded(self):
         for kind in ('oob', 'deadlock', 'ptx_contract_violation', 'warp_collective_divergence', 'invalid_launch',

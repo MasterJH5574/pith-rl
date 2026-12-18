@@ -60,14 +60,22 @@ def blocking_check(report, severity=False):
     return matching[0] if matching else (blocked[0] if blocked else (None, {}))
 
 
-def proven_findings(report):
-    """(the findings of a CPU check's report to show, their count): the ones the gate marked proven
-    (harness_check.diagnostic), when it marked any, else all of them with the report's findings_total."""
-    findings = [f for f in (report or {}).get('findings') or [] if isinstance(f, dict)]
+def proven_findings(check):
+    """(the findings of a CPU check to show, their count as text): the ones the gate marked proven
+    (harness_check.diagnostic), when it marked any, else all of them. The count is the gate's count of
+    proven findings (proven_findings_total), else the number listed: "at least" that number when the
+    gate's bounded list was cut; unmarked findings are counted by the report's findings_total."""
+    report = (check or {}).get('report') or {}
+    findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
     proven = [f for f in findings if f.get('proven') is True]
-    if proven:
-        return proven, len(proven)
-    return findings, (report or {}).get('findings_total', len(findings))
+    if not proven:
+        return findings, _count(report.get('findings_total') or len(findings), 'finding')
+    total = (check or {}).get('proven_findings_total')
+    if isinstance(total, int) and total >= len(proven):
+        return proven, _count(total, 'finding')
+    cut = bool(report.get('findings_truncated')) or (
+        isinstance(report.get('findings_total'), int) and report['findings_total'] > len(findings))
+    return proven, ('at least ' if cut else '') + _count(len(proven), 'finding')
 
 
 def ordered_findings(findings, severity=False):
@@ -487,7 +495,7 @@ GENERIC_STEPS = {'synccheck': 'Inspect the finding and its source sites; repair 
 
 def checker_next_step(tool, check, parts, source=None, report_file=None):
     """The next_step of a failed CPU check under the finding_feedback parts (next_step, report_file)."""
-    findings = ordered_findings(proven_findings(check.get('report'))[0], 'severity' in parts)
+    findings = ordered_findings(proven_findings(check)[0], 'severity' in parts)
     first = findings[0] if findings else None
     if 'next_step' in parts:
         return finding_next_step(tool, first, source, report_file)
@@ -515,8 +523,12 @@ def present(tool, check, parts, source=None, report_file=None, finding_chars=400
     """(message, details) of a checker_findings result under the finding_feedback parts; others are
     the {tool: item} of the other CPU checks."""
     checked = check.get('report') or {}
-    listed, total = proven_findings(checked)
+    listed, counted = proven_findings(check)
     findings = ordered_findings(listed, 'severity' in parts)
+    if any(f.get('proven') is True for f in listed):
+        total = check.get('proven_findings_total', len(listed))
+    else:
+        total = checked.get('findings_total', len(findings))
     details = {}
     if 'group' in parts:
         grouped = groups(findings)
@@ -532,15 +544,14 @@ def present(tool, check, parts, source=None, report_file=None, finding_chars=400
         if total and total > len(findings):
             details['findings_listed'] = len(findings)
         details['findings_total'] = total
-        message = BLOCKS.format(tool=tool, total=_count(total or len(findings), 'finding'))
+        message = BLOCKS.format(tool=tool, total=counted)
     else:
         details['findings'] = [{'kind': f.get('kind'), **_shown(f, parts, source, finding_chars)}
                                for f in findings[:findings_shown]]
         details['findings_total'] = total
         message = None
     if 'severity' in parts:
-        also = [ALSO.format(tool=name, total=_count(proven_findings(item.get('report'))[1]
-                                                     or len(proven_findings(item.get('report'))[0]), 'finding'))
+        also = [ALSO.format(tool=name, total=proven_findings(item)[1])
                 for name, item in (others or {}).items()
                 if name != tool and isinstance(item, dict) and item.get('failure_kind') == 'checker_findings'
                 and (item.get('report') or {}).get('verdict') not in (None, 'clean')]
@@ -589,14 +600,18 @@ WRITE_SCRIPT = ('import base64,os,sys\n'
 
 
 def report_text(tool, check):
-    """The JSON a check's report file holds: the check as the gate returned it (without the gate's own
-    proven marks and unclassified kinds), its findings cut from the end to fit REPORT_FILE_BYTES
-    (findings_in_file says how many remain)."""
-    body = {'tool': tool, **{k: v for k, v in check.items() if k not in ('next_step', 'unclassified_finding_kinds')}}
-    findings = [{k: v for k, v in f.items() if k != 'proven'} if isinstance(f, dict) else f
-                for f in (check.get('report') or {}).get('findings') or []]
+    """The JSON a check's report file holds: the check as the gate returned it, with the findings the
+    evaluate result shows (proven_findings: the proven ones, counted by findings_total, when the gate
+    marked any) and without the gate's own marks and counts, its findings cut from the end to fit
+    REPORT_FILE_BYTES (findings_in_file says how many remain)."""
+    hidden = ('next_step', 'unclassified_finding_kinds', 'proven_findings_total')
+    body = {'tool': tool, **{k: v for k, v in check.items() if k not in hidden}}
+    listed = proven_findings(check)[0]
+    findings = [{k: v for k, v in f.items() if k != 'proven'} for f in listed]
     if isinstance(body.get('report'), dict) and 'findings' in body['report']:
-        body['report'] = {**body['report'], 'findings': findings}  # the gate's proven marks are its own
+        body['report'] = {**body['report'], 'findings': findings}
+        if any(f.get('proven') is True for f in listed):
+            body['report']['findings_total'] = check.get('proven_findings_total', len(listed))
     text = json.dumps(body, indent=1, default=str)
     while len(text.encode()) > REPORT_FILE_BYTES and findings:
         findings = findings[:len(findings) // 2]

@@ -114,23 +114,68 @@ UNSETTLED_OOB = (
 OOB_PREFIX = ENGINE_ERROR_PREFIX + r'out-of-bounds access: (?:buffer [^\s:]+: )?'
 BOOKKEEPING_OOB_ERROR = re.compile(OOB_PREFIX + '(?:' + '|'.join(BOOKKEEPING_OOB) + ')')
 UNSETTLED_OOB_ERROR = re.compile(OOB_PREFIX + '(?:' + '|'.join(UNSETTLED_OOB) + ')')
-# The error-level finding kinds that prove a defect of the kernel (an explicit allow-list): the kinds the
-# v12-era gate graded -1 (data races, out-of-bounds accesses, deadlocks, mbarrier and synchronization
-# protocol violations, invalid launches, warp-collective divergence, setmaxnreg, TMEM and tcgen05
-# allocation misuse, misaligned TMA payloads) and the engine's typed PTX ISA violations. oob and
-# engine_error are proven only as finding_class says. An error-level kind in no list is unclassified: the
-# check did not finish, and the kind is recorded (diagnostic's unclassified_finding_kinds).
+# The kinds of the NumSim engine (tirx-harness 0f9c751, every kind its kind functions and Python bridges
+# name: rl/numsim_finding_kinds.py; examples/tirx_agent/testdata/numsim_kinds.json) fall in exactly one of
+# PROVEN_KINDS, REVIEW_KINDS, UMBRELLA_KIND, CHECKER_SIDE_KINDS, ENGINE_LIMIT_KINDS and GENERIC_KINDS
+# (test_harness_messages checks it); the rest name the parts of a finding (effects, limits, scopes).
+# PROVEN_KINDS: the error-level kinds that prove a defect of the kernel, all the engine's typed protocol,
+# barrier, setmaxnreg, tcgen05, TMEM and launch violations, data races, deadlocks and out-of-bounds
+# accesses outside these other lists. oob and engine_error are proven only as finding_class says. An
+# error-level kind in no list is unclassified: the check did not finish, and the kind is recorded
+# (diagnostic's unclassified_finding_kinds).
 PROVEN_KINDS = frozenset({
-    'data_race', 'oob', 'deadlock', 'invalid_launch', 'warp_collective_divergence', 'ptx_contract_violation',
-    'async_group_issuer_violation', 'tma_shared_address_misaligned',
-    'setmaxnreg_divergence', 'setmaxnreg_pool_deadlock', 'setmaxnreg_incomplete_warpgroup',
-    'tmem_access_outside_live_allocation', 'tmem_access_out_of_bounds', 'tcgen_deallocation_mismatch',
-    'tcgen_partial_warp_participation', 'fixed_sync_protocol_error',
-    'mbarrier_arrival_overflow', 'mbarrier_completion_after_generation_complete',
-    'mbarrier_arrive_before_consumption', 'mbarrier_transaction_over_delivery', 'mbarrier_reinit_without_inval',
-    'mbarrier_invalid_phase', 'mbarrier_prior_generation_consumption_not_happens_before',
-    'mbarrier_init_not_happens_before_use', 'mbarrier_prior_generation_not_consumed',
-    'mbarrier_expect_tx_before_consumption', 'mbarrier_use_before_init'})
+    'aligned_sync_contract_mismatch', 'async_group_issuer_violation', 'cluster_barrier_context_mismatch',
+    'cluster_barrier_contract_mismatch', 'cluster_barrier_duplicate_wait', 'cluster_barrier_early_arrival',
+    'cluster_barrier_generation_overflow', 'cluster_barrier_partial_warp', 'cluster_barrier_rearrival_without_wait',
+    'cluster_barrier_resume_before_completion', 'cluster_barrier_resume_without_registration',
+    'cluster_barrier_unexpected_participant', 'cluster_barrier_wait_before_arrival', 'data_race', 'deadlock',
+    'elect_sync_named_barrier', 'fixed_sync_nonconfluent', 'fixed_sync_protocol_error', 'full_cta_aligned_control',
+    'invalid_launch', 'mbarrier_acquire_before_completion', 'mbarrier_arrival_overflow',
+    'mbarrier_arrive_before_consumption', 'mbarrier_causal_already_initialized',
+    'mbarrier_causal_completion_token_stale', 'mbarrier_causal_reinitialize_generation_mismatch',
+    'mbarrier_causal_reinitialize_with_outstanding_completions', 'mbarrier_causal_use_before_init',
+    'mbarrier_completion_after_generation_complete', 'mbarrier_counter_overflow',
+    'mbarrier_duplicate_arrival_target', 'mbarrier_duplicate_waiter', 'mbarrier_expect_tx_before_consumption',
+    'mbarrier_generation_already_consumed', 'mbarrier_generation_overflow', 'mbarrier_generation_release_missing',
+    'mbarrier_init_not_happens_before_use', 'mbarrier_invalid_expected_arrivals', 'mbarrier_invalid_phase',
+    'mbarrier_invalid_state_token', 'mbarrier_invalidate_with_outstanding_work',
+    'mbarrier_local_arrive_remote_address', 'mbarrier_prior_generation_consumption_not_happens_before',
+    'mbarrier_prior_generation_missing', 'mbarrier_prior_generation_not_consumed',
+    'mbarrier_reinit_before_consumption', 'mbarrier_reinit_while_active', 'mbarrier_reinit_without_inval',
+    'mbarrier_stale_completion', 'mbarrier_transaction_over_delivery', 'mbarrier_use_before_init',
+    'named_barrier_arrival_overflow', 'named_barrier_contract_mismatch', 'named_barrier_counter_overflow',
+    'named_barrier_duplicate_contribution', 'named_barrier_generation_overflow',
+    'named_barrier_invalid_arrival_count', 'named_barrier_invalid_expected_arrivals',
+    'named_barrier_resume_without_registration', 'oob', 'ptx_contract_violation', 'register_oversubscription',
+    'scope_mismatch', 'setmaxnreg_context_mismatch', 'setmaxnreg_divergence', 'setmaxnreg_incomplete_warpgroup',
+    'setmaxnreg_invalid_count', 'setmaxnreg_invalid_direction', 'setmaxnreg_missing_warpgroup_sync',
+    'setmaxnreg_partial_warp_participation', 'setmaxnreg_pool_deadlock', 'setmaxnreg_sequence_mismatch',
+    'setmaxnreg_sequence_overflow', 'signal_protocol_error', 'sync_causality_duplicate_participant',
+    'synchronization_contract_mismatch', 'synchronization_duplicate_arrival',
+    'synchronization_duplicate_contribution', 'synchronization_duplicate_waiter',
+    'synchronization_empty_participant_set', 'synchronization_invalid_warpgroup_width',
+    'synchronization_key_scope_mismatch', 'synchronization_not_a_participant', 'synchronization_phase_already_armed',
+    'synchronization_phase_already_complete', 'synchronization_phase_not_armed',
+    'synchronization_phase_out_of_order', 'synchronization_transaction_overflow',
+    'synchronization_undefined_occurrence', 'tcgen_alloc_after_relinquish', 'tcgen_allocation_size_increase',
+    'tcgen_allocation_unavailable', 'tcgen_collective_argument_mismatch', 'tcgen_cta_group_mismatch',
+    'tcgen_deallocation_mismatch', 'tcgen_invalid_columns', 'tcgen_invalid_cta_group',
+    'tcgen_live_allocations_at_exit', 'tcgen_missing_peer_cta', 'tcgen_partial_warp_participation',
+    'tma_shared_address_misaligned', 'tmem_access_invalid_target', 'tmem_access_out_of_bounds',
+    'tmem_access_outside_live_allocation', 'tmem_access_range_overflow', 'warp_collective_divergence'})
+# The engine's own state or capacity, not the kernel's: a lifecycle state it lost (*_state_missing), its
+# causality clocks, completion tokens, epochs and retained generation window running out, or a warp
+# it does not know. The check did not finish.
+ENGINE_LIMIT_KINDS = frozenset({
+    'barrier_generation_release_retired', 'mbarrier_causal_completion_token_space_exhausted',
+    'mbarrier_causal_completion_token_unknown', 'mbarrier_causal_epoch_overflow',
+    'mbarrier_completion_token_space_exhausted', 'mbarrier_future_completion_not_bufferable',
+    'mbarrier_unknown_completion_token', 'sync_causality_clock_dimension_mismatch', 'sync_causality_clock_overflow',
+    'sync_causality_invalid_warp', 'tcgen_lifecycle_state_missing', 'tmem_access_lifecycle_state_missing'})
+# The kinds checker_report.py gives a finding that names none, or an advisory without a type: they say
+# nothing about the kernel. At error level the check did not finish.
+GENERIC_KINDS = frozenset({
+    'native_advisory', 'native_advisory_untyped', 'physical_race', 'protocol_error', 'sync_protocol_error'})
 
 
 def misaligned_access(finding):
@@ -153,7 +198,7 @@ def finding_class(finding):
     message = finding.get('message') if isinstance(finding.get('message'), str) else ''
     if kind == 'engine_error':
         return 'proven' if status == 'error' and (misaligned_access(finding) or kernel_engine_error(finding)) else 'unfinished'
-    if status == 'incomplete' or kind in CHECKER_SIDE_KINDS:
+    if status == 'incomplete' or kind in CHECKER_SIDE_KINDS or kind in ENGINE_LIMIT_KINDS:
         return 'unfinished'
     if status != 'error' or kind in REVIEW_KINDS or UMBRELLA_KIND.fullmatch(kind):
         return 'unproven'
@@ -161,6 +206,8 @@ def finding_class(finding):
         if BOOKKEEPING_OOB_ERROR.fullmatch(message):
             return 'unproven'
         return 'unfinished' if UNSETTLED_OOB_ERROR.fullmatch(message) else 'proven'
+    if kind in GENERIC_KINDS:
+        return 'unfinished'
     return 'proven' if kind in PROVEN_KINDS else 'unclassified'
 
 
@@ -195,6 +242,7 @@ def diagnostic(result):
             isinstance(report.get('findings_total'), int) and report['findings_total'] > len(findings)))
         if 'proven' in classes:
             kind = 'checker_findings'
+            extra['proven_findings_total'] = classes.count('proven')
             for f, c in zip(findings, classes):
                 if c == 'proven':
                     f['proven'] = True
@@ -217,7 +265,7 @@ def diagnostic(result):
 
 # A fact the checker's own text does not state, added to the result the model's command prints
 # (main); the CPU gate's results are unchanged.
-INCOMPLETE = 'The CPU check did not finish on this kernel; that is not evidence of a defect in the kernel.'
+INCOMPLETE = 'The CPU check did not reach a verdict on this kernel.'
 
 
 # What to do next for each result of the model's own check (main); generic, nothing task-specific.
@@ -1360,6 +1408,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     # diagnostic's proven marks and unclassified kinds are for the CPU gate; the model's own check shows
     # the checker's findings as it reported them.
     result.pop('unclassified_finding_kinds', None)
+    result.pop('proven_findings_total', None)
     for finding in (result.get('report') or {}).get('findings') or []:
         if isinstance(finding, dict):
             finding.pop('proven', None)

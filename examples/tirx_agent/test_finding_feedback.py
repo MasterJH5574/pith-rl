@@ -192,17 +192,32 @@ class NextStepTests(unittest.TestCase):
         # The gate marks the findings that decide (harness_check.diagnostic) and puts them first.
         proven = {**race(104, 192), 'proven': True}
         report = checks('error', [proven, uninitialized(40), uninitialized(41)], 'clean', [], sync_total=4098)
-        for parts in (ALL, frozenset({'group'}), frozenset({'group', 'where', 'next_step'}), frozenset()):
-            with self.subTest(parts=sorted(parts)):
-                shown = tool_result(report, 1, None, next_steps='v2', findings=parts, source=SOURCE)
-                text = json.dumps(shown['details'])
-                self.assertNotIn('uninitialized', text)
-                self.assertEqual(shown['details']['findings_total'], 1)
-                self.assertIn('found 1 finding in the kernel. These findings block the evaluation.', shown['message'])
-                if 'next_step' in parts:
-                    self.assertTrue(shown['next_step'].startswith(ff.NEXT_STEPS_BY_KIND['race']))
-        # The proven mark stays out of the report file.
-        self.assertNotIn('proven', ff.report_text('synccheck', report['cpu_checks']['synccheck']))
+        # The gate's bounded list was cut: the gate's own count of the proven findings, else "at least".
+        for total, said, shown_total in ((7, 'found 7 findings in the kernel.', 7),
+                                         (None, 'found at least 1 finding in the kernel.', 1)):
+            item = report['cpu_checks']['synccheck']
+            item.pop('proven_findings_total', None)
+            if total:
+                item['proven_findings_total'] = total
+            for parts in (ALL, frozenset({'group'}), frozenset({'group', 'where', 'next_step'}), frozenset()):
+                with self.subTest(total=total, parts=sorted(parts)):
+                    shown = tool_result(report, 1, None, next_steps='v2', findings=parts, source=SOURCE)
+                    text = json.dumps(shown['details'])
+                    self.assertNotIn('uninitialized', text)
+                    self.assertEqual(shown['details']['findings_total'], shown_total)
+                    self.assertEqual(shown['message'], 'synccheck ' + said + ' These findings block the evaluation.')
+                    if 'next_step' in parts:
+                        self.assertTrue(shown['next_step'].startswith(ff.NEXT_STEPS_BY_KIND['race']))
+        # An uncut list counts what it holds.
+        whole = checks('error', [proven, uninitialized(40)], 'clean', [])
+        self.assertEqual(tool_result(whole, 1, None, findings=ALL, source=SOURCE)['message'],
+                         'synccheck found 1 finding in the kernel. These findings block the evaluation.')
+        # The report file holds the proven findings, counted, without the gate's marks.
+        report['cpu_checks']['synccheck']['proven_findings_total'] = 7
+        saved = json.loads(ff.report_text('synccheck', report['cpu_checks']['synccheck']))
+        self.assertEqual([f['kind'] for f in saved['report']['findings']], ['data_race'])
+        self.assertEqual(saved['report']['findings_total'], 7)
+        self.assertNotIn('proven', json.dumps(saved))
         # Unmarked findings (an older gate) are all shown, as before.
         shown = tool_result(checks('error', [race(1, 2), uninitialized(3)], 'clean', []), 1, None, findings=ALL,
                             source=SOURCE)

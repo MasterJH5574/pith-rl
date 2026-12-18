@@ -618,14 +618,15 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 details.update(shown_details)
             elif kind == 'checker_findings':
                 checked = check.get('report') or {}
-                listed, total = feedback.proven_findings(checked)
+                listed, counted = feedback.proven_findings(check)
+                marked = any(f.get('proven') is True for f in listed)
                 # The checker's summary counts every finding; with only the proven ones shown, the message
                 # counts those.
-                shown['message'] = (feedback.BLOCKS.format(tool=tool, total=feedback._count(total, 'finding'))
-                                    if any(f.get('proven') is True for f in listed)
+                shown['message'] = (feedback.BLOCKS.format(tool=tool, total=counted) if marked
                                     else _clip(checked.get('summary') or f'{tool} reported findings'))
                 details['findings'] = [_finding(f) for f in listed[:FINDINGS_SHOWN]]
-                details['findings_total'] = total
+                details['findings_total'] = (check.get('proven_findings_total', len(listed)) if marked
+                                             else checked.get('findings_total', len(listed)))
             elif kind == 'correctness' and isinstance(cases, list) and cases:
                 failed = next((case for case in cases if not case.get('ok')), cases[-1])
                 name = failed.get('case', report.get('case'))
