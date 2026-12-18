@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from .compaction import (EDIT_TOOL_NOTE, FACTS, LEDGER_HEADER, REWRITE, THINK_CLOSE, ledger_entries, tool_history, verify_tags, NOTE_TRUNCATED, NOTICE, PROMPT, STATE_FIRST, REASONING_DROPPED, RETRY_SYSTEM, STATE_NOTICE,
                          STATE_RESUME, STATE_TRUNCATED, TRUNCATED, VERSIONS, Checkpoint, bound_exchange,
-                         fallback_note, prompt_version, state_block)
+                         fallback_note, prompt_version, state_block, unusable)
 from .core import (CUT_TURN_ELIDED, CUT_TURN_NOTE, FORECAST_CONTEXT, FORECAST_GENERATED, FORECAST_WRITE, LOW_CONTEXT,
                    bounded_process, compute_reward, evaluate_messages, limit_lines, parse_action, run_episode,
                    tool_result)
@@ -2329,6 +2329,51 @@ class ControllerFixTests(unittest.IsolatedAsyncioTestCase):
         # The window shrank: the old tool calls are gone except the bounded last exchange.
         self.assertNotIn('"step 1 ', resumed)
 
+    def test_a_stopped_note_without_its_next_action_is_unusable(self):
+        state = '\n- `/workspace/kernel.py`: drafted, not yet probed\n- /workspace/notes.md: the design' * 10
+        for heading in ('## 1. Workspace', '1. **Workspace**', '**Workspace**', 'Workspace:'):
+            with self.subTest(heading=heading):
+                cut = heading + state + '\n2. Best verified result: none\n3. Attempts\n- tried cp.async (kern'
+                self.assertEqual(unusable(cut, 'stop'), 'it stopped before its next action')
+                # A note cut at its cap has its own path (marked or rewritten), unchanged here.
+                self.assertIsNone(unusable(cut, 'length'))
+        for heading in ('## 4. Next action', '4. **Next action**', '**Next action**', '4. Next:', '### Next steps',
+                        '- **Next action**:', 'NEXT ACTION'):
+            with self.subTest(heading=heading):
+                self.assertIsNone(unusable('1. Workspace' + state + '\n' + heading + '\n- probe kernel.py', 'stop'))
+        # A next action mentioned inside a line is not the section; nor does a marker count as content.
+        self.assertEqual(unusable('1. Workspace' + state + ' then the next action', 'stop'),
+                         'it stopped before its next action')
+        self.assertEqual(unusable('1. Workspace\n- kernel.py\n' + NOTE_TRUNCATED, 'stop'), 'it was too short')
+
+    async def test_a_note_that_stops_before_its_next_action_is_retried(self):
+        notes = [('**1. Workspace**\n- `/workspace/kernel.py` — subs', 'stop'),
+                 ('1. Workspace\n- kernel.py drafted\n4. Next action\n- run the probe on kernel.py', 'stop')]
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'), lambda n: notes[n],
+                                    Checkpoint(.5, max_compactions=1, tail_bound=True, retry=True), max_turns=6)
+        kinds = [(s['kind'], s.get('landed')) for s in result.metadata['tirx_closed_segments']]
+        self.assertEqual(kinds, [('execution', None), ('summary', False), ('summary', True)])
+        self.assertTrue(self.summaries[1][0].startswith('<|im_start|>system\n' + RETRY_SYSTEM))
+        compaction, = result.metadata['tirx_compactions']
+        self.assertEqual((compaction['landed'], compaction['fallback'], compaction['summaries']), (True, False, 2))
+        self.assertIn('- run the probe on kernel.py', self.tokenizer.decode(result.tokens))
+        # Two such notes: the controller's note says why.
+        self.summaries.clear()
+        self.generated = []
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'), lambda n: notes[0],
+                                    Checkpoint(.5, max_compactions=1, tail_bound=True, retry=True), max_turns=6)
+        compaction, = result.metadata['tirx_compactions']
+        self.assertTrue(compaction['fallback'])
+        self.assertEqual(compaction['problem'], 'it stopped before its next action')
+        self.assertIn('[Written by the controller: the summary request did not return a usable note (it stopped '
+                      'before its next action).', self.tokenizer.decode(result.tokens))
+        # Without summary_retry the same note is used as before.
+        self.summaries.clear()
+        self.generated = []
+        result = await self.episode(lambda n, r: (self.command(n), 'stop'), lambda n: notes[n],
+                                    Checkpoint(.5, max_compactions=1), max_turns=6)
+        self.assertEqual([s.get('landed') for s in result.metadata['tirx_closed_segments']], [None, True])
+
     async def test_without_repair_an_unusable_summary_keeps_the_window(self):
         notes = [(tool_call('run_command', command='ls'), 'stop')]
         result = await self.episode(lambda n, r: (self.command(n), 'stop'), lambda n: notes[n],
@@ -3059,7 +3104,7 @@ class ReattachTests(unittest.IsolatedAsyncioTestCase):
             text = tokenizer.decode(ids)
             if text.startswith('<|im_start|>system\nWrite a factual'):
                 summaries.append(text)
-                body, reason = 'Checkpoint: kernel.py drafted; keep going.', 'stop'
+                body, reason = 'Checkpoint: kernel.py drafted.\nNext action: keep going.', 'stop'
             else:
                 body, reason = actions(turns[0]), 'stop'
                 turns[0] += 1
