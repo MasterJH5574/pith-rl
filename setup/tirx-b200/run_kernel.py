@@ -57,6 +57,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 import traceback
 
 DEFAULT_SAVE = '/workspace/run-output.npz'
@@ -377,6 +378,95 @@ GPU_ONLY_HERE = ('run_kernel: a GPU run goes to a B200 only as the last command 
                  'in NumSim.')
 
 
+# The per-launch deadline of the GPU run's checked launch, as the evaluation's (staged_measure.py, whose
+# wait_launch and _complete these are copies of; test_launch_deadline keeps them equal). remote_runner sets
+# it in the run sandbox's environment for a plain GPU run only, so a launch under a profiler or the
+# sanitizer (a tool's application, or --profile's child) keeps only the run's time limit. A launch the GPU
+# had unfinished for that long, counted from when the GPU began it, ends the process with
+# DEADLINE_EXCEEDED; one the GPU never began with DEADLINE_NOT_STARTED. The --bench timing has no deadline.
+DEADLINE_ENV = 'TIRX_LAUNCH_DEADLINE_SECONDS'
+DEADLINE_EXCEEDED, DEADLINE_NOT_STARTED = 86, 87
+DEADLINE_LINE = 'tirx-run-launch-deadline'
+POLL_FIRST, POLL_MAX = 0.0002, 0.005
+
+
+class _QueryFailed(Exception):
+    """An event query raised (a CUDA error); the caller's dev.sync() then raises it as before."""
+
+
+def _complete(event):
+    try:
+        return bool(event.query())
+    except Exception as exc:
+        raise _QueryFailed() from exc
+
+
+def wait_launch(start, end, limit, *, clock=time.monotonic, sleep=time.sleep):
+    """Wait for event ``end`` (recorded after the launch; ``start`` before it). Call it once the launch
+    call has returned. None when ``end`` completed or a query raised; else (outcome, seconds):
+    'exceeded' when ``end`` was still incomplete ``limit`` seconds after ``start`` was first seen
+    complete, 'not_started' when ``start`` was still incomplete ``limit`` seconds after the call.
+    staged_measure.py and run_kernel.py hold the same copy (test_launch_deadline keeps them equal)."""
+    try:
+        returned, started, pause = clock(), None, POLL_FIRST
+        while True:
+            if _complete(end):
+                return None
+            if started is None and _complete(start):
+                started = clock()
+            now = clock()
+            if started is None and now - returned > limit:
+                if _complete(end):
+                    return None
+                if not _complete(start):
+                    return 'not_started', now - returned
+                started = clock()
+            elif started is not None and now - started > limit:
+                if _complete(end):
+                    return None
+                return 'exceeded', now - started
+            sleep(pause)
+            pause = min(pause * 2, POLL_MAX)
+    except _QueryFailed:
+        return None
+
+
+def deadline_seconds():
+    """The per-launch deadline this run was started with (DEADLINE_ENV), or None."""
+    import math
+    text = os.environ.get(DEADLINE_ENV)
+    if not text:
+        return None
+    limit = float(text)
+    if not (math.isfinite(limit) and limit > 0):
+        raise RuntimeError(f'Invalid {DEADLINE_ENV}: {text!r}')
+    return limit
+
+
+def launch(executable, args, limit):
+    """The checked launch under the deadline ``limit`` (seconds), on Torch's current stream as --bench's
+    timing launches it (the default stream either way). Returns once the launch ended; the caller then
+    syncs as before. At a breach, a line on stderr and the deadline's exit code, without cleanup: the
+    process exit tears down the CUDA context and the unfinished launch with it."""
+    import torch
+    import tvm_ffi
+    try:
+        stream = torch.cuda.current_stream()
+        start, end = torch.cuda.Event(), torch.cuda.Event()
+    except Exception:
+        executable(*args)  # no CUDA events here (Torch could not set up CUDA): the launch without a deadline
+        return
+    with tvm_ffi.use_torch_stream(stream):
+        start.record(stream)
+        executable(*args)
+        end.record(stream)
+    outcome = wait_launch(start, end, limit)
+    if outcome is not None:
+        print(f'{DEADLINE_LINE} outcome={outcome[0]} waited={outcome[1]:.3f} limit={limit:g}', file=sys.stderr,
+              flush=True)
+        os._exit(DEADLINE_EXCEEDED if outcome[0] == 'exceeded' else DEADLINE_NOT_STARTED)
+
+
 CHANNEL_FILE_LIMIT = 32 * 1024**2
 VALUED = {'--entry', '--set', '--inputs', '--fill', '--raw', '--show', '--expect', '--atol', '--rtol', '--save',
           '--reps', '--ctas'}
@@ -518,7 +608,11 @@ def gpu_stage(options, values, fill, printer):
         arrays[name] = array
         args.append(array)
     executable = Executable(tvm_ffi.load_module(str(compiled / 'kernel.so')))
-    executable(*args)
+    limit = deadline_seconds()
+    if limit is None:
+        executable(*args)
+    else:
+        launch(executable, args, limit)
     dev.sync()
     after = {}
     for name, array in arrays.items():
@@ -635,6 +729,7 @@ def profile(printer, options):
     command = [tool, '--csv', '--page', 'raw', '--metrics', ','.join(PROFILE_METRICS), '--launch-count', '1',
                '--target-processes', 'all', sys.executable, sys.argv[0], *argv, '--profiled']
     env = dict(os.environ)
+    env.pop(DEADLINE_ENV, None)  # the profiled launch replays under Nsight Compute: the run's limit only
     import tempfile
     shim = launch_shim(tempfile.mkdtemp(prefix='launch-shim-'))
     if shim:

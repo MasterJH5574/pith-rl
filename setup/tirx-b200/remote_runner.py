@@ -12,10 +12,11 @@ program in two runs, the split of remote_executor's prepare_measure/measure_prep
 
 Both sandboxes are kcoral's (remote_executor's layout): uid 65534, no network, read-only runtime,
 this request's private /work, prlimit on CPU time, address space and file size. A compile failure
-returns from ``run_user`` before any GPU work. The launch is killed at RUN_SECONDS.
+returns from ``run_user`` before any GPU work. The launch is killed at RUN_SECONDS; before that, a
+launch the GPU has had unfinished for RUN_LAUNCH_DEADLINE_SECONDS ends the run (run_kernel.launch).
 
-Canary: after a run that timed out or ended by a signal or a CUDA error, ``run_user`` runs a
-tiny GPU computation with a known result in a fresh sandbox. If it fails, a marker on this host
+Canary: after a run that timed out, reached its launch deadline or ended by a signal or a CUDA error,
+``run_user`` runs a tiny GPU computation with a known result in a fresh sandbox. If it fails, a marker on this host
 makes later run requests check the GPU first and refuse while it still fails; evaluations are not
 affected by the marker.
 """
@@ -28,6 +29,14 @@ UPLOADS = 'user'
 ISOLATION = 'fresh bubblewrap: unshared PID/network/user/mount; readonly runtime; the model\'s files only'
 COMPILE_SECONDS = 120
 RUN_SECONDS = 90
+# The per-launch deadline of a plain GPU run's checked launch (run_kernel.py: DEADLINE_ENV, its exit codes
+# and stderr line; spelled out here, test_launch_deadline requires them to match). Fixed, since the
+# model's inputs have any size: about 280 times the slowest correct evaluated launch seen (35.9 ms).
+# Profiled and sanitized runs (the tools' applications, --profile's child) get no deadline.
+RUN_LAUNCH_DEADLINE_SECONDS = 10
+DEADLINE_ENV = 'TIRX_LAUNCH_DEADLINE_SECONDS'
+DEADLINE_EXITS = {86: 'exceeded', 87: 'not_started'}
+DEADLINE_LINE = 'tirx-run-launch-deadline'
 FILE_LIMIT = 32 * 1024**2
 ARRAYS = '.out/run-output.npz'
 ARRAY_LIMIT = 4 * 1024**2
@@ -283,7 +292,8 @@ def compile_user(trusted, manifest, args):
             box.close()
         prepared.box, cmd, env = _command(trusted, files,
                                           ['--stage', 'run', '--wait-go', '--compiled', '/opt/artifacts', *args],
-                                          gpu=True, artifacts=prepared.artifacts)
+                                          gpu=True, artifacts=prepared.artifacts,
+                                          env_extra={DEADLINE_ENV: str(RUN_LAUNCH_DEADLINE_SECONDS)})
         prepared.tree = _Reaped().__enter__()
         launched = _time.monotonic()
         prepared.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -328,10 +338,29 @@ def _canary(trusted):
     return {**result, 'ok': result['exit_code'] == 0 and 'canary ok' in result['stdout']}
 
 
-def _suspect(result):
-    """Whether a run's end could have left the GPU unusable: a timeout, a signal or a CUDA error."""
+def launch_deadline(result):
+    """{'outcome', 'waited_seconds', 'limit_seconds'} when the run ended at its launch deadline: a deadline
+    exit code and, as the last such line on stderr, run_kernel's deadline line with the same outcome."""
     code = result.get('exit_code')
-    if result.get('timed_out') or not isinstance(code, int) or code < 0 or code > 128:
+    if code not in DEADLINE_EXITS:
+        return None
+    lines = [line for line in str(result.get('stderr') or '').splitlines() if line.startswith(DEADLINE_LINE + ' ')]
+    if not lines:
+        return None
+    fields = dict(part.partition('=')[::2] for part in lines[-1].split()[1:])
+    try:
+        found = {'outcome': fields['outcome'], 'waited_seconds': float(fields['waited']),
+                 'limit_seconds': float(fields['limit'])}
+    except (KeyError, ValueError):
+        return None
+    return found if found['outcome'] == DEADLINE_EXITS[code] else None
+
+
+def _suspect(result):
+    """Whether a run's end could have left the GPU unusable: a timeout, a launch deadline, a signal or a
+    CUDA error."""
+    code = result.get('exit_code')
+    if result.get('timed_out') or result.get('launch_deadline') or not isinstance(code, int) or code < 0 or code > 128:
         return True
     return code not in (0, 2, 3) and any(word in result.get('stderr', '') + result.get('stdout', '')
                                          for word in CUDA_ERRORS)
@@ -366,6 +395,9 @@ def run_user(prepared, trusted, manifest, args):
             result = {'exit_code': None, 'timed_out': True}
         result.update(stdout=_text(prepared.stdout + out), stderr=_text(prepared.stderr + err), step='run',
                       wall_seconds=round(_time.monotonic() - started, 3), ready=prepared.ready)
+        deadline = launch_deadline(result)
+        if deadline is not None:
+            result['launch_deadline'] = deadline
         arrays = prepared.box.workspace / ARRAYS
         if arrays.is_file() and not arrays.is_symlink() and arrays.stat().st_size <= ARRAY_LIMIT:
             result['arrays'] = base64.b64encode(arrays.read_bytes()).decode()

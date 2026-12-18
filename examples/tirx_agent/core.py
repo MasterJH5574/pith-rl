@@ -309,7 +309,7 @@ STAGES = {'source_contract': 'source_rules', 'trace_error': 'trace', 'compile_er
           'gpu_execution_unconfirmed': 'gpu_run', 'gpu_evaluator_error': 'gpu_run', 'gpu_timeout': 'gpu_run',
           'gpu_worker_cpu_limit': 'gpu_run', 'gpu_worker_killed': 'gpu_run', 'gpu_worker_teardown': 'gpu_run',
           'gpu_worker_timeout': 'gpu_run',
-          'runtime_crash': 'gpu_run', 'kernel_timeout': 'gpu_run'}
+          'runtime_crash': 'gpu_run', 'kernel_timeout': 'gpu_run', 'kernel_deadline': 'gpu_run'}
 CHECK_STAGES = {'synccheck': 'sync_check', 'racecheck': 'race_check'}
 NOT_GRADED = ' This is a limit of the evaluation system, not a defect found in the kernel. The kernel was not graded.'
 # What happened, for each way the evaluation system can end an evaluation without a verdict.
@@ -327,6 +327,9 @@ UNGRADED = {
     'gpu_worker_teardown': 'The GPU evaluation worker failed at its shutdown, so its result was discarded.',
     'gpu_worker_timeout': 'The GPU evaluation service did not finish this request within its time limit.',
     'gpu_environment_error': 'The GPU or its driver failed during the run.',
+    # A launch deadline the GPU check did not confirm (kcoral_evaluator.deadline_confirmed): the GPU never
+    # began the launch, or failed its check after it.
+    'kernel_deadline': 'The GPU or its driver failed during the run.',
     'gpu_execution_unconfirmed': 'The GPU run raised an error that a second run did not reproduce.',
     'gpu_evaluator_error': "The GPU evaluator's own code raised an error while running the kernel.",
 }

@@ -578,7 +578,9 @@ class GpuRunner:
             return header + f'\nrun_kernel: the GPU request failed: {message[:500]}', 1
         stdout, stderr = envelope.get('stdout', ''), envelope.get('stderr', '')
         what = 'compile' if envelope.get('step') == 'compile' else 'GPU launch'
-        if envelope.get('timed_out'):
+        # The launch deadline (remote_runner.launch_deadline) ends a launch that may not terminate sooner
+        # than the run's time limit: the same outcome, so the same text.
+        if envelope.get('timed_out') or envelope.get('launch_deadline'):
             text = f'run_kernel: the {what} was stopped at its time limit; the kernel may not terminate.'
             return '\n'.join(filter(None, [header, stdout.strip(), text])), 1
         code = envelope.get('exit_code')
