@@ -494,14 +494,16 @@ class CpuLimitCheckTests(unittest.TestCase):
     def test_the_line(self):
         from .deferred_remeasure import cpu_limit_unconfirmed
         reached = [self.kill('candidate_run case 1', 87.0, 3.0), self.kill('candidate_run case 1', 89.0, 0.0),
-                   self.kill('candidate_timing', 20.663, 69.67), self.kill(None, 88.5, 0.6, (90, 95)),
-                   self.kill('trusted_plan', 3.836, 217.725), self.kill('trusted_setup', 2.0, 207.0),
+                   self.kill('candidate_timing', 20.663, 69.67), self.kill('candidate_load', 40.0, 50.0),
                    self.kill('candidate_run case 1', 540.0, 30.0, (570, 575)),
+                   # Our own phases and no known phase keep their outcome, however little CPU was used.
+                   self.kill('trusted_plan', 3.836, 217.725), self.kill('trusted_check case 1', 10.0, 5.0),
+                   self.kill(None, 10.0, 5.0, (90, 95)),
                    self.kill('candidate_run case 1', 1.0, 2.0, None),  # an older executor: no limits recorded
                    {**self.kill('candidate_run case 1', 1.0, 2.0), 'worker_step': 'prepare'},
                    {**self.kill('candidate_run case 1', 1.0, 2.0), 'failure_kind': 'gpu_worker_killed'}]
         unconfirmed = [self.kill('candidate_run case 1', 29.0, 1.0), self.kill('candidate_run case 1', 88.0, 0.9),
-                       self.kill('trusted_check case 1', 100.0, 20.0), self.kill(None, 10.0, 5.0, (90, 95)),
+                       self.kill('candidate_timing', 5.0, 2.0), self.kill('candidate_load', 1.0, 1.0),
                        self.kill('candidate_run case 1', 400.0, 30.0, (570, 575)),
                        {**self.kill('candidate_run case 1', 0, 0), 'worker_cpu_seconds': None}]
         for report in reached:
@@ -515,15 +517,16 @@ class CpuLimitCheckTests(unittest.TestCase):
         from .deferred_remeasure import deferrable, infra_failure
         from .kcoral_evaluator import hang_phase
         from .performance_reward import failure_credit
-        for phase in ('candidate_run case 1', 'trusted_setup'):
-            with self.subTest(phase=phase):
-                report = {**self.kill(phase, 29.0, 1.0), 'numerically_correct': None}
-                self.assertIsNone(hang_phase(report))
-                self.assertIsNone(failure_credit(report))
-                self.assertFalse(deferrable(report) or infra_failure(report))
-        # The same kill at the limit keeps its classification: the kernel's in a kernel phase, ours in our own.
+        report = {**self.kill('candidate_run case 1', 29.0, 1.0), 'numerically_correct': None}
+        self.assertIsNone(hang_phase(report))
+        self.assertIsNone(failure_credit(report))
+        self.assertFalse(deferrable(report) or infra_failure(report))
+        # The same kill at the limit is still the kernel's hang.
         self.assertEqual(hang_phase(self.kill('candidate_run case 1', 87.0, 3.0)), 'candidate_run case 1')
-        self.assertTrue(infra_failure({**self.kill('trusted_setup', 2.0, 208.0), 'numerically_correct': None}))
+        # In our own phase it stays ours (deferred, not the model's time) at any CPU time, as before.
+        for cpu in ((2.0, 208.0), (29.0, 1.0)):
+            with self.subTest(cpu=cpu):
+                self.assertTrue(infra_failure({**self.kill('trusted_setup', *cpu), 'numerically_correct': None}))
 
     def test_a_self_sent_sigxcpu_in_a_kernel_phase_is_not_a_kernel_timeout(self):
         from .performance_reward import failure_credit
