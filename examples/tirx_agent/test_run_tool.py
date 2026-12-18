@@ -720,5 +720,35 @@ class LaunchShimTest(unittest.TestCase):
         self.assertEqual((launch['same'], [a[0] for a in launch['attrs']]), (1, [99]))
         self.assertEqual(launch['code'], 0)
 
+
+class ExpressionTest(unittest.TestCase):
+    """--set, --expect and --show expressions see np, ml_dtypes and the parameters everywhere in the
+    expression, also inside a lambda or comprehension, which see only the expression's globals."""
+
+    def setUp(self):
+        try:
+            import ml_dtypes  # noqa: F401
+            import numpy  # noqa: F401
+        except ImportError:
+            self.skipTest('numpy or ml_dtypes is not installed here')
+        self.run_kernel = _module('run_kernel')
+
+    def test_names_are_visible_in_nested_scopes(self):
+        evaluate = self.run_kernel.evaluate
+        X = evaluate('np.arange(4)', {}, '--set X=')
+        self.assertEqual(evaluate('[np.float32(v) * 2 for v in X]', {'X': X}, '--show'), [0, 2, 4, 6])
+        self.assertEqual(evaluate('(lambda a: np.sum(a + X))(1)', {'X': X}, '--show'), 10)
+        self.assertEqual(evaluate('list(map(lambda v: ml_dtypes.bfloat16(v), X))', {'X': X}, '--show'),
+                         [0, 1, 2, 3])
+        self.assertEqual(evaluate('len(X)', {'X': X}, '--show'), 4)
+
+    def test_a_parameter_cannot_replace_the_builtins(self):
+        self.assertEqual(self.run_kernel.evaluate('len([1, 2])', {'__builtins__': {}}, '--show'), 2)
+
+    def test_errors_name_the_expression(self):
+        with self.assertRaises(self.run_kernel.RunError) as caught:
+            self.run_kernel.evaluate('[Y for v in range(2)]', {}, '--show')
+        self.assertIn("NameError: name 'Y' is not defined", str(caught.exception))
+
 if __name__ == '__main__':
     unittest.main()

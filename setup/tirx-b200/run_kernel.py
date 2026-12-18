@@ -308,8 +308,10 @@ def namespace(values):
 
 
 def evaluate(expression, values, what):
+    # The names are the expression's globals, not its locals: a lambda or comprehension in it sees
+    # only globals, so `np` and the parameters would otherwise be undefined there.
     try:
-        return eval(expression, {'__builtins__': __builtins__}, namespace(values))
+        return eval(expression, {**namespace(values), '__builtins__': __builtins__})
     except Exception as error:
         raise RunError(f'{what} {expression!r}: {type(error).__name__}: {error}') from None
 
