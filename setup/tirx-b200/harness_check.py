@@ -207,7 +207,9 @@ def finding_class(finding):
     could not finish: an incomplete-level finding, a CHECKER_SIDE_KINDS finding at any level, an engine
     error that is not a misaligned access or one of KERNEL_ENGINE_ERRORS, UNSETTLED_OOB) or 'unclassified'
     (an error-level kind in no list, which counts as unfinished)."""
-    kind, status = str(finding.get('kind') or ''), finding.get('status')
+    # A finding without a status is error level, as checker_report.py gives every finding one and the
+    # misaligned-access rule never required it.
+    kind, status = str(finding.get('kind') or ''), finding.get('status', 'error')
     message = finding.get('message') if isinstance(finding.get('message'), str) else ''
     if kind == 'engine_error':
         proven = status == 'error' and (misaligned_access(finding) or kernel_engine_error(finding))
