@@ -650,7 +650,12 @@ class EngineErrorSideTests(HarnessTool):
             # Each class at error level.
             for kind, expected in (('cluster_barrier_early_arrival', 'checker_findings'),
                                    ('setmaxnreg_invalid_count', 'checker_findings'),
-                                   ('mbarrier_arrive_before_consumption', 'checker_findings'),
+                                   ('mbarrier_reinit_without_inval', 'checker_findings'),
+                                   ('mbarrier_arrive_before_consumption', 'checker_execution'),
+                                   ('mbarrier_arrival_overflow', 'checker_execution'),
+                                   ('mbarrier_prior_generation_not_consumed', 'checker_execution'),
+                                   ('synchronization_not_a_participant', 'checker_execution'),
+                                   ('synchronization_duplicate_arrival', 'checker_execution'),
                                    ('tmem_access_outside_live_allocation', 'checker_findings'),
                                    ('named_barrier_arrival_overflow', 'checker_execution'),
                                    ('tmem_access_range_overflow', 'checker_execution'),
@@ -702,7 +707,7 @@ class EngineErrorSideTests(HarnessTool):
 
     def test_typed_kernel_findings_are_still_graded(self):
         for kind in ('oob', 'ptx_contract_violation', 'warp_collective_divergence', 'invalid_launch',
-                     'mbarrier_arrival_overflow', 'tma_shared_address_misaligned', 'data_race',
+                     'mbarrier_transaction_over_delivery', 'tma_shared_address_misaligned', 'data_race',
                      'tmem_access_outside_live_allocation', 'mbarrier_use_before_init', 'tcgen_live_allocations_at_exit'):
             with self.subTest(kind=kind):
                 self.assertEqual(self.failure_kind(engine_error('defect', kind=kind)), 'checker_findings')
