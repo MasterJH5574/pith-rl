@@ -17,6 +17,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import time
 
@@ -287,6 +288,35 @@ def episode_step_seconds(config, deferred_remeasure):
     if deferred_remeasure is not None:
         seconds += deferred_remeasure['horizon_seconds']
     return seconds + PROVEN_RETRY_SECONDS
+
+
+# The tool sandbox's memory (its Slurm step's cgroup) when the config does not set it.
+SANDBOX_MEMORY = '16g'
+SANDBOX_MEMORY_SIZE = re.compile(r'[1-9][0-9]*[mg]')
+
+
+def sandbox_limits(config, task, shape):
+    """(per-command seconds, memory) of the episode's tool sandbox, where the model's own commands run.
+    "sandbox_command_seconds": "gate" gives each command the CPU gate's budget for the task shape (its
+    cpu_gate seconds, as checked_evaluator times a gate), or a positive integer of seconds; absent, the
+    task's command_timeout. "sandbox_memory": "gate" gives the sandbox the CPU gate's memory
+    (checked_evaluator.CPU_GATE_MEMORY), or a size such as "32g"; absent, SANDBOX_MEMORY."""
+    from .checked_evaluator import CPU_GATE_MEMORY
+    seconds = config.get('sandbox_command_seconds')
+    if seconds is None:
+        seconds = command_timeout(task, shape)
+    elif seconds == 'gate':
+        seconds = get_task(task).shape(shape).cpu_gate['seconds']
+    elif isinstance(seconds, bool) or not isinstance(seconds, int) or seconds < 1:
+        raise ValueError('sandbox_command_seconds must be "gate" or a positive integer')
+    memory = config.get('sandbox_memory')
+    if memory is None:
+        memory = SANDBOX_MEMORY
+    elif memory == 'gate':
+        memory = CPU_GATE_MEMORY
+    elif not isinstance(memory, str) or not SANDBOX_MEMORY_SIZE.fullmatch(memory):
+        raise ValueError('sandbox_memory must be "gate" or a size such as "32g"')
+    return seconds, memory
 
 
 def continuation_ids(options, tokenizer):
@@ -711,6 +741,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # our reasons; only the reward reads the later verdicts (deferred_remeasure.py). Off by default.
     from .deferred_remeasure import parse as parse_deferred_remeasure
     deferred_remeasure = parse_deferred_remeasure(config.get('deferred_remeasure'))
+    # "sandbox_command_seconds", "sandbox_memory": the limits of the model's own commands (sandbox_limits).
+    command_seconds, sandbox_memory = sandbox_limits(config, task, shape)
     # "observation_elision": "v12j" shows a command output exactly one line over observation_lines whole
     # instead of replacing that line with the cut note (core.limit_lines); absent or "v10" keeps v10's.
     observation_elision = config.get('observation_elision', 'v10')
@@ -776,8 +808,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         phase_options['start_kernel'] = start.source
     try:
         async with open_sandbox(lambda: make_environment(image, task=task, runtime=execution_runtime,
-                                    log_dir=directory / 'commands', memory='16g', workspace_size='4g',
-                                    command_timeout=command_timeout(task, shape),
+                                    log_dir=directory / 'commands', memory=sandbox_memory, workspace_size='4g',
+                                    command_timeout=command_seconds,
                                     shape=sandbox_shape(task, shape),
                                     step_seconds=episode_step_seconds(config, deferred_remeasure)),
                                 directory / 'commands', tracker, retries=SANDBOX_RETRIES) as env:

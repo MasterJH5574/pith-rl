@@ -193,6 +193,34 @@ class CpuGateBudgetTests(unittest.TestCase):
             with self.subTest(reference=reference), mock.patch.object(task_registry, 'get_task', return_value=changed):
                 self.assertEqual(task_registry.command_timeout('silu_and_mul'), seconds)
 
+    def test_sandbox_limits_default_to_command_timeout_and_16g(self):
+        for name in task_registry.tasks():
+            with self.subTest(task=name):
+                self.assertEqual(generate.sandbox_limits({}, name, None), (task_registry.command_timeout(name), '16g'))
+
+    def test_sandbox_limits_gate_take_the_cpu_gate_budget_and_memory(self):
+        from .checked_evaluator import CPU_GATE_MEMORY
+        config = {'sandbox_command_seconds': 'gate', 'sandbox_memory': 'gate'}
+        expected = {'gqa_causal_prefill': 600, 'gqa_prefill_d256': 650, 'gqa_window_attention': 600}
+        for name, seconds in expected.items():
+            with self.subTest(task=name):
+                self.assertEqual(generate.sandbox_limits(config, name, None), (seconds, CPU_GATE_MEMORY))
+        for name in task_registry.tasks():
+            with self.subTest(task=name):
+                gate = task_registry.get_task(name).shape(None).cpu_gate['seconds']
+                self.assertEqual(generate.sandbox_limits(config, name, None)[0], gate)
+        self.assertEqual(CPU_GATE_MEMORY, '32g')
+        self.assertEqual(generate.sandbox_limits({'sandbox_command_seconds': 3600, 'sandbox_memory': '24g'},
+                                                 'gqa_prefill_d256', None), (3600, '24g'))
+
+    def test_sandbox_limits_refuse_bad_values(self):
+        for config in ({'sandbox_command_seconds': 0}, {'sandbox_command_seconds': True},
+                       {'sandbox_command_seconds': 60.5}, {'sandbox_command_seconds': '600'},
+                       {'sandbox_memory': '32'}, {'sandbox_memory': '0g'}, {'sandbox_memory': 32},
+                       {'sandbox_memory': '32G'}, {'sandbox_memory': '32gb'}):
+            with self.subTest(config=config), self.assertRaises(ValueError):
+                generate.sandbox_limits(config, 'gqa_prefill_d256', None)
+
     def test_evaluator_uses_the_task_budget(self):
         from .checked_evaluator import CheckedEvaluator
         task = task_registry.get_task('silu_and_mul')
