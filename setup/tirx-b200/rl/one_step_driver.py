@@ -88,7 +88,9 @@ if pithtrain and (args.rollout_data_postprocess_path != 'examples.tirx_agent.one
 # cluster. The enclosing Slurm step supplies the verified idle GPUs (eight for the Megatron arm).
 env = {name: value for name, value in os.environ.items()
        if name.startswith('TIRX_') or name in ('PYTHONPATH', 'SLURM_JOB_ID', 'SLURM_JOB_UID',
-           'SLURM_JOB_USER', 'PITH_TIRX_JUDGE_WAIT_SECONDS', 'HF_HUB_OFFLINE', 'TRANSFORMERS_OFFLINE')}
+           'SLURM_JOB_USER', 'PITH_TIRX_JUDGE_WAIT_SECONDS', 'HF_HUB_OFFLINE', 'TRANSFORMERS_OFFLINE',
+           # W&B's host, mode and credentials file for the trainer ranks' shared-mode runs.
+           'WANDB_BASE_URL', 'WANDB_MODE', 'NETRC')}
 import tempfile
 # The launcher's node-local per-step directory; used as is, since Ray's socket paths must stay short.
 ray_dir = os.environ.get('TIRX_RAY_TEMP') or tempfile.mkdtemp(prefix='pith-rl-one-step-')

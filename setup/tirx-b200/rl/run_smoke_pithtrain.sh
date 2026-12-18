@@ -31,8 +31,8 @@
 # TIRX_CHECKPOINT_ROOT (required, durable), TIRX_RESUME (0 or 1),
 # TIRX_MAX_CONTEXT_LEN, TIRX_MAX_RESPONSE_LEN, TIRX_PITHTRAIN_RECOMPUTE, TIRX_SGLANG_MEM_FRACTION
 # (default 0.7: the trainer's CUDA context and caching allocator stay resident beside the engine),
-# TIRX_WANDB_OFFLINE (1: log to W&B offline files under $TIRX_RL_OUTPUT/wandb, never synced; by default
-# W&B is not used at all; nothing goes online until the project and run naming are confirmed).
+# TIRX_WANDB_NAME / TIRX_WANDB_OFFLINE (wandb_args.sh: online to PithRL/tirx-b200-rl under that run
+# name, offline with TIRX_WANDB_OFFLINE=1, off without a name).
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
 : "${TIRX_RL_OUTPUT:?Provide a new persistent experiment directory}"
@@ -53,14 +53,7 @@ fi
 correction_args=(--use-tis
   --custom-tis-function-path examples.train_infer_mismatch_helper.mis.compute_mis_weights_with_cp
   --custom-config-path examples/train_infer_mismatch_helper/mis.yaml)
-wandb_args=()
-if [[ ${TIRX_WANDB_OFFLINE:-0} == 1 ]]; then
-  export WANDB_MODE=offline
-  wandb_args=(--use-wandb --wandb-mode offline --wandb-dir "$TIRX_RL_OUTPUT/wandb"
-    --wandb-project tirx-smoke-offline --wandb-group "smoke-${SLURM_JOB_ID:-local}.${SLURM_STEP_ID:-0}")
-elif [[ ${TIRX_WANDB_OFFLINE:-0} != 0 ]]; then
-  echo "TIRX_WANDB_OFFLINE ($TIRX_WANDB_OFFLINE) must be 0 or 1" >&2; exit 2
-fi
+source setup/tirx-b200/rl/wandb_args.sh
 exec python setup/tirx-b200/rl/one_step_driver.py \
   --train-backend pithtrain --pithtrain-config examples.tirx_agent.pithtrain_config.cfg \
   --actor-num-nodes 1 --actor-num-gpus-per-node 8 --colocate \

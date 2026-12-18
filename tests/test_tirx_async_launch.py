@@ -512,6 +512,8 @@ def smoke_arguments(steps=3, **extra):
         env = dict(os.environ, PATH=f'{scratch}:{os.environ["PATH"]}', CAPTURE=str(scratch / 'argv'),
                    TIRX_RL_OUTPUT='/tmp/out', TIRX_HF_CHECKPOINT='/ckpt', TIRX_PITHTRAIN_LOAD='/step0',
                    TIRX_SMOKE_STEPS=str(steps), TIRX_PROMPT_DATA='smoke.jsonl')
+        for key in ('TIRX_WANDB_NAME', 'TIRX_WANDB_OFFLINE', 'TIRX_WANDB_HOST'):
+            env.pop(key, None)
         env.setdefault('TIRX_CHECKPOINT_ROOT', '/mnt/weka/ckpt')
         env.update(extra)
         run = subprocess.run(['bash', str(RL / 'run_smoke_pithtrain.sh')], env=env, capture_output=True, text=True)
@@ -539,12 +541,26 @@ class SmokeScope(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'colocated smoke'):
                 require_smoke_scope(args, 4)
 
-    def test_wandb_is_offline_only_by_request(self):
-        run, args = smoke_arguments(2, TIRX_WANDB_OFFLINE='1')
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual((args.use_wandb, args.wandb_mode, args.wandb_dir), (True, 'offline', '/tmp/out/wandb'))
-        run, args = smoke_arguments(2, TIRX_WANDB_OFFLINE='online')
-        self.assertEqual(run.returncode, 2)
+    def test_wandb_run_naming_and_escape_hatch(self):
+        name = 'smoke-20261218-a1'
+        for offline, mode in (('0', 'online'), ('1', 'offline')):
+            run, args = smoke_arguments(2, TIRX_WANDB_NAME=name, TIRX_WANDB_OFFLINE=offline)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual((args.use_wandb, args.wandb_mode, args.wandb_team, args.wandb_project, args.wandb_group,
+                              args.wandb_host, args.wandb_dir, args.disable_wandb_random_suffix),
+                             (True, mode, 'PithRL', 'tirx-b200-rl', name, 'https://api.forge.coreweave.com',
+                              '/tmp/out/wandb', True))
+            self.assertFalse(hasattr(args, 'wandb_key'))
+        for extra in ({'TIRX_WANDB_OFFLINE': '1'}, {'TIRX_WANDB_NAME': name, 'TIRX_WANDB_OFFLINE': 'x'},
+                      {'TIRX_WANDB_NAME': 'a b'}):
+            run, args = smoke_arguments(2, **extra)
+            self.assertEqual(run.returncode, 2, extra)
+        _, argv = launched_arguments(3, TIRX_WANDB_NAME='trial-20261218-v12r-lc128')
+        args = namespace(argv)
+        require_async_scope(args, 3)
+        self.assertEqual((args.wandb_group, args.wandb_mode), ('trial-20261218-v12r-lc128', 'online'))
+        _, argv = launched_arguments(3)
+        self.assertFalse(hasattr(namespace(argv), 'use_wandb'))
 
     def test_scope_refuses_departures(self):
         _, base = smoke_arguments(2)

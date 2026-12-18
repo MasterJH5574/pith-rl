@@ -44,6 +44,13 @@ export TIRX_PITHTRAIN_SRC=${TIRX_PITHTRAIN_SRC:-$PITHTRAIN_DIR}
 CONTROLLER_WORKSPACE=$(sed -n 's#^home = \(.*/workspace\)/.*#\1#p' workspace/runtime/controller-venv/pyvenv.cfg)
 export TIRX_EXTRA_RO_MOUNTS="$BASE_PYTHON,$PITHTRAIN_DIR,$TIRX_PITHTRAIN_SRC,$CONTROLLER_WORKSPACE"
 [[ $VENV == "$RL_REPO"/* ]] || TIRX_EXTRA_RO_MOUNTS="$TIRX_EXTRA_RO_MOUNTS,$VENV"
+# Online W&B (TIRX_WANDB_NAME, wandb_args.sh) logs in with the key wandb resolves from the account's
+# netrc; check that login with the server before any GPU work rather than fail at the first log.
+if [[ -n ${TIRX_WANDB_NAME:-} && ${TIRX_WANDB_OFFLINE:-0} == 0 ]]; then
+  export NETRC=${NETRC:-$HOME/.netrc}
+  "$VENV/bin/python" setup/tirx-b200/rl/wandb_login_check.py "${TIRX_WANDB_HOST:-https://api.forge.coreweave.com}" || {
+    echo 'W&B login failed; fix the credentials or set TIRX_WANDB_OFFLINE=1' >&2; exit 2; }
+fi
 export TIRX_CONTAINER_ENGINE=enroot TIRX_TRAINING_SLURM=1 TIRX_SANDBOX_BACKEND=enroot
 export TIRX_RL_RUNTIME=$(readlink -f workspace/runtime)
 export TIRX_HF_CHECKPOINT=$(readlink -f workspace/models/Qwen3.8-27B)
