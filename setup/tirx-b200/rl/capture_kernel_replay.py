@@ -57,18 +57,28 @@ class DiagnosticStopped(Exception):
         self.sample = sample
 
 
-async def main(args):
-    out = Path(args.output)
-    out.mkdir(parents=True, exist_ok=True)
-    runtime = json.loads((REPO / 'workspace/runtime/tirx-enroot/validated/executor.json').read_text())
+def validated_executor():
+    """The executor the diagnostic sandbox runs under: TIRX_SOURCE_EXECUTOR (a staged arm's copy,
+    cluster_pithtrain_contexts.sh) or else the live validated one. Its execution pins must match this
+    checkout and each task's rootfs must be an extraction of the pinned image."""
+    path = Path(os.environ.get('TIRX_SOURCE_EXECUTOR') or REPO / 'workspace/runtime/tirx-enroot/validated/executor.json')
+    runtime = json.loads(path.read_text())
     for name, expected in runtime['execution_sha256'].items():
         if hashlib.sha256((REPO / 'examples/tirx_agent' / name).read_bytes()).hexdigest() != expected:
-            raise RuntimeError('Validated executor changed: ' + name)
+            raise RuntimeError(f'Validated executor changed: {name} (executor {path})')
     for task in runtime['tasks'].values():
         root = Path(task['rootfs'])
         if root.with_name(root.name + '.image-sha256').read_text().strip() != task['source_image'].removeprefix('sha256:'):
-            raise RuntimeError('Shared task extraction does not match validated image')
-        task['node'] = socket.gethostname()  # Current allocated node; immutable shared rootfs.
+            raise RuntimeError(f'Task extraction {root} does not match validated image (executor {path})')
+    return path, runtime
+
+
+async def main(args):
+    out = Path(args.output)
+    out.mkdir(parents=True, exist_ok=True)
+    _, runtime = validated_executor()
+    for task in runtime['tasks'].values():
+        task['node'] = socket.gethostname()  # Current allocated node; immutable rootfs.
     runtime['backend'] = 'enroot'
     runtime['state_directory'] = str(out / 'workers')
     (out / 'executor.json').write_text(json.dumps(runtime, indent=2))
@@ -182,14 +192,26 @@ async def main(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--checkpoint', required=True)
-    parser.add_argument('--output', required=True)
-    parser.add_argument('--url', required=True)
+    parser.add_argument('--check-executor', action='store_true',
+        help='Only check the executor (pins and task rootfs identity), print it and exit')
+    parser.add_argument('--checkpoint')
+    parser.add_argument('--output')
+    parser.add_argument('--url')
     parser.add_argument('--compaction-trigger', type=float,
         default=float(os.environ.get('TIRX_DIAGNOSTIC_COMPACTION_TRIGGER', '.30')))
     parser.add_argument('--token-budget', type=int,
         default=int(os.environ.get('TIRX_DIAGNOSTIC_TOKEN_BUDGET', '12000')))
     parser.add_argument('--max-turns', type=int,
         default=int(os.environ.get('TIRX_DIAGNOSTIC_MAX_TURNS', '6')))
-    parser.add_argument('--tp-size', type=int, required=True, help="The serving engine's TP size")
-    asyncio.run(main(parser.parse_args()))
+    parser.add_argument('--tp-size', type=int, help="The serving engine's TP size")
+    arguments = parser.parse_args()
+    if arguments.check_executor:
+        path, runtime = validated_executor()
+        print(json.dumps({'executor': str(path), 'runtime_id': runtime['runtime_id'],
+                          'execution_sha256': sorted(runtime['execution_sha256'])}))
+    else:
+        missing = [f'--{name.replace("_", "-")}' for name in ('checkpoint', 'output', 'url', 'tp_size')
+                   if getattr(arguments, name) is None]
+        if missing:
+            parser.error('the following arguments are required: ' + ', '.join(missing))
+        asyncio.run(main(arguments))

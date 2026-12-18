@@ -7,6 +7,11 @@
 #   2. Replay: frozen PithTrain (pp1 x cp8 by default, TIRX_REPLAY_CP; FSDP over all eight GPUs) scores the same contexts through the
 #      PithTrain backend's micro-batch and log-prob path; the batch alignment check admits and the
 #      strict per-context and per-episode report is recorded, as megatron_context_replay.py.
+# The capture's sandbox runs under the live validated executor, or under a staged arm's when
+# TIRX_SOURCE_EXECUTOR names it (with TIRX_RL_CONFIG, default config.json beside it): its execution
+# pins and the config's runtime_id are checked here before SGLang starts, its task image is localized
+# on this node (localize_rootfs.py, as cluster_one_step_pithtrain.sh does), and the capture reads that
+# copy (source-executor.json in the output) with the extraction mounted read-only.
 # usage: cluster_pithtrain_contexts.sh [--replay-only <contexts.json>]
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
@@ -51,6 +56,30 @@ if subprocess.check_output(['nvidia-smi', '--query-compute-apps=pid', '--format=
 print('Checkpoint verified; eight idle GPUs', flush=True)
 PY
 all_devices=$CUDA_VISIBLE_DEVICES
+if [[ -z $replay_input && -n ${TIRX_SOURCE_EXECUTOR:-} ]]; then
+  export TIRX_RL_CONFIG=${TIRX_RL_CONFIG:-$(dirname -- "$(readlink -f -- "$TIRX_SOURCE_EXECUTOR")")/config.json}
+  rootfs=$(python3 - "$TIRX_SOURCE_EXECUTOR" "$TIRX_RL_CONFIG" "$TIRX_MEGATRON_SMOKE_OUTPUT/source-executor.json" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+source, config, target = map(Path, sys.argv[1:])
+runtime = json.loads(source.read_text())
+for name, expected in runtime['execution_sha256'].items():
+    if hashlib.sha256((Path('examples/tirx_agent') / name).read_bytes()).hexdigest() != expected:
+        raise RuntimeError(f'Validated executor changed: {name} (executor {source})')
+runtime_id = json.loads(config.read_text())['runtime_id']
+if runtime_id != runtime['runtime_id']:
+    raise RuntimeError(f"Config {config} runtime_id {runtime_id} is not the executor's {runtime['runtime_id']}")
+sys.path.insert(0, 'setup/tirx-b200/rl')
+from localize_rootfs import localize
+local = localize(runtime)
+target.write_text(json.dumps(runtime, indent=2))
+print(f'Capture executor {source} ({runtime_id}), config {config}, task rootfs {local}', file=sys.stderr)
+print(local)
+PY
+  )
+  export TIRX_SOURCE_EXECUTOR="$TIRX_MEGATRON_SMOKE_OUTPUT/source-executor.json"
+  export TIRX_EXTRA_RO_MOUNTS="$TIRX_EXTRA_RO_MOUNTS,$(dirname -- "$rootfs")"
+fi
 if [[ -z $replay_input ]]; then
   export TIRX_TRAINING_SLURM=1
   export TIRX_SGLANG_PYTHON="$VENV/bin/python"
