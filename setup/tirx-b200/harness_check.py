@@ -524,7 +524,15 @@ def live_dsl_names():
     import exploration_contract as contract
     namespaces = {'T': T, 'T.cuda': T.cuda, 'txl': txl, 'txl.smem': txl.smem, 'txl.idioms': txl.idioms}
     names = {f'{prefix}.{a}' for prefix, obj in namespaces.items() for a in dir(obj) if not a.startswith('_')}
-    names |= {'txl.' + n[2:] for n in names if n.startswith('T.')}
+
+    def forwarded(obj, name):  # txl forwards T's names but refuses or retires some (AttributeError)
+        try:
+            getattr(obj, name)
+            return True
+        except Exception:
+            return False
+    names |= {f'txl.{a}' for a in dir(T) if not a.startswith('_') and forwarded(txl, a)}
+    names |= {f'txl.cuda.{a}' for a in dir(T.cuda) if not a.startswith('_') and forwarded(txl.cuda, a)}
     return {n for n in names if not any(n == m or n.startswith(m + '.') for m in contract.MODULE_CHAINS)
             and not any(contract.denied_name(part) for part in n.split('.')[1:])}
 

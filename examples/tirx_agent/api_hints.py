@@ -21,6 +21,13 @@ MISSING = (re.compile(r"has no attribute '(\w+)'"), re.compile(r"does not expose
            re.compile(r"txl\.cuda\.(\w+) is retired"))
 UNDEFINED = re.compile(r"NameError: name '(\w+)' is not defined")
 HINT = '{name} does not exist; did you mean {names}?'
+# The T and T.cuda names txl and txl.cuda do not forward (tirx-lite refuses or retires them; read with getattr in
+# the image), so a hint never names txl.<one of these>.
+TXL_REFUSED = frozenset({'Bind', 'Cast', 'ComposeLayout', 'Layout', 'Let', 'S', 'TileLayout', 'alloc_shared', 'evaluate',
+                         'function', 'function_', 'inline', 'ir', 'ir_builder', 'jit', 'let', 'meta_class', 'meta_var',
+                         'tile', 'tmem'})
+TXL_CUDA_REFUSED = frozenset({'any_sync', 'atomic_add', 'atomic_cas', 'ballot_sync', 'reduce_add_sync_u32',
+                              'reduce_min_sync_u32', 'syncthreads_and', 'syncthreads_or'})
 
 
 def _contract():
@@ -35,9 +42,9 @@ def names(index=INDEX):
     """The existing T/txl names: the API index's, txl's forwarded ones, less the denied routes."""
     listed = set(re.findall(r'^- `((?:T|txl)(?:\.\w+)+)', Path(index).read_text(), re.M)) if Path(index).is_file() else set()
     for name in list(listed):
-        if name.startswith('T.cuda.'):
+        if name.startswith('T.cuda.') and name.count('.') == 2 and name[len('T.cuda.'):] not in TXL_CUDA_REFUSED:
             listed.add('txl.cuda.' + name[len('T.cuda.'):])
-        elif name.startswith('T.') and name.count('.') == 1:
+        elif name.startswith('T.') and name.count('.') == 1 and name[2:] not in TXL_REFUSED:
             listed.add('txl.' + name[2:])
     contract = _contract()
     return frozenset(n for n in listed if not any(n == m or n.startswith(m + '.') for m in contract.MODULE_CHAINS)

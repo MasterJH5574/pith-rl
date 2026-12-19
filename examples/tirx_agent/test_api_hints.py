@@ -43,6 +43,10 @@ class NameHints(unittest.TestCase):
             with self.subTest(real=real):
                 self.assertIn(real, api_hints.hint(error, SOURCE))
         self.assertEqual(api_hints.hint("AttributeError: 'Var' object has no attribute 'shape'", SOURCE), '')
+        # A name tirx-lite refuses (txl.meta_var, txl.cuda.ballot_sync) is never suggested.
+        self.assertNotIn('txl.meta_var', api_hints.names())
+        self.assertNotIn('txl.cuda.ballot_sync', api_hints.names())
+        self.assertIn('T.cuda.ballot_sync', api_hints.names())
         # A denied route is never suggested.
         self.assertNotIn('T.ir_builder', api_hints.hint(
             "AttributeError: module 'x' has no attribute 'ir_buildr'", 'w = T.ir_buildr.x\n'))
