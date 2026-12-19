@@ -5,6 +5,7 @@ Unlike the guided contract, it does not prescribe identifiers, loops, launch
 geometry, barriers, or a change relative to the trusted timing reference.
 """
 import ast
+import builtins
 
 IMPORTS = {
     'from tvm_tirx.script import tirx as T',
@@ -133,6 +134,31 @@ CONSTANT_OPERATORS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod
                       ast.LShift, ast.RShift, ast.BitOr, ast.BitXor, ast.BitAnd,
                       ast.UAdd, ast.USub, ast.Invert, ast.Not)
 
+# Values that reach a call without a call node, and host introspection. These are deny rules, kept narrow so
+# that no ordinary kernel is refused:
+# - The TIRx parser calls a callable annotation (of a parameter, a return or an annotated assignment) while it
+#   traces, and Python calls a decorator. Neither may be a Python builtin other than ANNOTATION_BUILTINS, nor a
+#   call of anything but a T or txl name (or, for an annotation, a function defined in the file).
+# - txl.kernel's check_ir=False and allowed_func_calls relax the low-level IR check; T.function and txl.kernel
+#   accept no other options than check_ir=True.
+# - DENIED_BUILTINS reach the host process, files, the interpreter or reflection; they are refused wherever they
+#   are read. Every other builtin stays usable, also as a variable name.
+# - yield and await: a generator's or coroutine's frame reaches its globals and builtins.
+# - INTROSPECTION_ATTRIBUTES (and any co_*): frame, code and function internals.
+# - PARSER_NAMES: names the parser puts in a T.function's namespace; inside a T.function a read of one the
+#   file does not bind would reach the library modules.
+ANNOTATION_BUILTINS = frozenset({'int', 'float', 'bool', 'str'})
+DENIED_BUILTINS = frozenset({
+    'exit', 'quit', 'breakpoint', 'help', 'credits', 'copyright', 'license', 'eval', 'exec', 'compile', 'open',
+    'input', '__import__', 'getattr', 'setattr', 'delattr', 'globals', 'locals', 'vars', 'dir', 'memoryview',
+    'type'})
+INTROSPECTION_ATTRIBUTES = frozenset({
+    'gi_frame', 'gi_code', 'f_globals', 'f_locals', 'f_builtins', 'f_back', 'f_code', 'cr_frame', 'ag_frame',
+    'tb_frame', 'func_globals', 'func_code', 'func_closure'})
+PARSER_NAMES = frozenset({'tvm', 'tvm_tirx', 'tirx', 'script', 'Axis', 'Tx'})
+KERNEL_CONSTRUCTORS = ('T.function', 'txl.kernel')
+UNSUPPORTED_SYNTAX = (ast.Yield, ast.YieldFrom, ast.Await)
+
 
 class ContractViolations(ValueError):
     """Every source-rule violation found in one file, as [(message, line or None)] in the order the
@@ -245,6 +271,90 @@ def dsl_violations(tree, accepted=frozenset()):
     return found
 
 
+def is_builtin(name):
+    return name in dir(builtins) or name in ('exit', 'quit', 'help', 'copyright', 'credits', 'license')
+
+
+def file_bindings(tree):
+    """Every name the file binds anywhere (assignment and loop targets, parameters, defs, imports, :=, ...)."""
+    names = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            names.add(n.id)
+        elif isinstance(n, ast.arg):
+            names.add(n.arg)
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(n.name)
+        elif isinstance(n, ast.alias):
+            names.add((n.asname or n.name).split('.')[0])
+    return names
+
+
+def annotation_violation(node, aliases, functions):
+    """Whether an annotation is refused: a builtin other than ANNOTATION_BUILTINS, or a call of anything but a T
+    or txl name or a function of the file. Anything else (DSL types, names, strings, subscripts) is left alone."""
+    if isinstance(node, ast.Name):
+        return is_builtin(node.id) and node.id not in ANNOTATION_BUILTINS
+    if isinstance(node, ast.Call):
+        func = node.func
+        return not (dsl_chain(func, aliases) is not None or isinstance(func, ast.Name) and func.id in functions)
+    return False
+
+
+def host_value_violations(tree, aliases):
+    """[(message, node)] for the deny rules above (the comment of ANNOTATION_BUILTINS)."""
+    functions = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    bound = file_bindings(tree)
+    found = []
+    for n in ast.walk(tree):
+        annotations = []
+        if isinstance(n, ast.arg) and n.annotation is not None:
+            annotations.append(n.annotation)
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.returns is not None:
+            annotations.append(n.returns)
+        elif isinstance(n, ast.AnnAssign):
+            annotations.append(n.annotation)
+        elif isinstance(n, ast.Assign) and any(isinstance(t, ast.Attribute) and t.attr == '__annotations__'
+                                               for t in n.targets) and isinstance(n.value, ast.Dict):
+            annotations += [v for v in n.value.values if v is not None]
+        for a in annotations:
+            if annotation_violation(a, aliases, functions):
+                found.append(('Unsupported annotation: ' + ast.unparse(a)[:80], a))
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for d in n.decorator_list:
+                if (isinstance(d, ast.Name) and is_builtin(d.id)
+                        or isinstance(d, ast.Call) and dsl_chain(d.func, aliases) is None):
+                    found.append(('Unsupported decorator: ' + ast.unparse(d)[:80], d))
+        if isinstance(n, ast.Call) and dsl_chain(n.func, aliases) in KERNEL_CONSTRUCTORS:
+            for keyword in n.keywords:
+                if keyword.arg == 'allowed_func_calls' or keyword.arg == 'check_ir' and not (
+                        isinstance(keyword.value, ast.Constant) and keyword.value.value is True):
+                    found.append((f'Unsupported {dsl_chain(n.func, aliases)} option: ' + ast.unparse(keyword)[:80],
+                                  keyword))
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in DENIED_BUILTINS:
+            found.append(('Unsupported builtin name: ' + n.id, n))
+        if isinstance(n, UNSUPPORTED_SYNTAX):
+            found.append(('Unsupported Python syntax: ' + type(n).__name__, n))
+        if isinstance(n, ast.Attribute) and (n.attr in INTROSPECTION_ATTRIBUTES or n.attr.startswith('co_')):
+            found.append(('Unsupported introspection attribute: ' + n.attr, n))
+    # Inside a T.function (decorated with it or passed to it), a parser name the file does not bind.
+    roots = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and any(
+        dsl_chain(d.func if isinstance(d, ast.Call) else d, aliases) == 'T.function' for d in n.decorator_list)]
+    applied = {a.id for n in ast.walk(tree) if isinstance(n, ast.Call) and 'T.function' in (
+        dsl_chain(n.func, aliases), isinstance(n.func, ast.Call) and dsl_chain(n.func.func, aliases))
+        for a in n.args if isinstance(a, ast.Name)}
+    roots += [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in applied]
+    seen = set()
+    for root in roots:
+        for part in [*root.body, root.args, *([root.returns] if root.returns else [])]:
+            for n in ast.walk(part):
+                if (isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in PARSER_NAMES
+                        and n.id not in bound and id(n) not in seen):
+                    seen.add(id(n))
+                    found.append(('Unsupported name: ' + n.id, n))
+    return found
+
+
 def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names=()):
     """Check the inline form. A file without exactly one module-level def of the entry raises
     ValueError at once; otherwise every violation found is raised together (ContractViolations).
@@ -352,5 +462,7 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names
     for message, node in dsl_violations(tree):
         if id(node) not in decorators:
             refuse(message, node)
+    for message, node in host_value_violations(tree, dsl_aliases(tree)):
+        refuse(message, node)
     raise_violations(violations)
     return tree

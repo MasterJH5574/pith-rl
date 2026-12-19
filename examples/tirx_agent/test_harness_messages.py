@@ -100,6 +100,15 @@ CASES = [
      'w = helper(txl)', ['txl is used here as a value']),
     ('keyword unpacking', lambda s: s.replace(BODY, '    w = helper(**{"x": v})\n' + BODY),
      'w = helper(**{"x": v})', ['keyword unpacking (**mapping)']),
+    ('builtin annotation', lambda s: s.replace(BODY, '    x: exit = 0\n' + BODY),
+     'x: exit = 0', ['the annotation exit is not accepted', 'The parser calls a callable annotation',
+                     'exit is not accepted in kernel source']),
+    ('denied builtin', lambda s: s.replace(BODY, '    w = helper(open)\n' + BODY),
+     'w = helper(open)', ['open is not accepted in kernel source', 'other builtins are fine']),
+    ('introspection attribute', lambda s: s.replace(BODY, '    w = v.gi_frame\n' + BODY),
+     'w = v.gi_frame', ['attribute .gi_frame is not accepted', 'co_*']),
+    ('kernel option', lambda s: s.replace(ENTRY, '@txl.kernel(check_ir=False)\ndef mxfp8_quantize('),
+     '@txl.kernel(check_ir=False)', ['the option check_ir=False is not accepted']),
 ]
 
 

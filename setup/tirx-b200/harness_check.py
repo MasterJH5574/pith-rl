@@ -830,6 +830,19 @@ DSL_NAME = ('{name} is not one of the T and txl names kernel source may use: DSL
             'TXL_NAMES), and every instruction under txl.ptx or T.ptx is accepted. Host calls, IR constructors and the '
             "libraries' Python modules are not part of kernel source.")
 BARE_DSL = '{name} is used here as a value; kernel source uses T and txl only through their names (T.<name>, txl.<name>).'
+ANNOTATION = ('the annotation {annotation} is not accepted. The parser calls a callable annotation while it traces '
+              'the kernel, so an annotation may not be a Python builtin other than int, float, bool or str, nor a '
+              'call of anything but a T or txl name or a function defined in this file.')
+DECORATOR = ('the decorator {decorator} is not accepted. Python calls a decorator, so it may not be a Python builtin '
+             'nor a call of anything but a T or txl name (such as @txl.kernel()).')
+KERNEL_OPTION = ('the option {option} is not accepted: check_ir=False and allowed_func_calls relax the check of the '
+                 "kernel's low-level IR; @txl.kernel accepts check_ir=True (its default).")
+DENIED_BUILTIN = ('{name} is not accepted in kernel source: it reaches the host process, files, the interpreter or '
+                  'reflection. Kernel source may not use {names}; other builtins are fine.')
+INTROSPECTION = ('attribute .{name} is not accepted: frame, code and function introspection attributes ({names} and '
+                 'co_*) are not part of kernel source.')
+PARSER_NAME = ('{name} is not defined in this file. Inside a @T.function a name the file does not define would resolve '
+               "in the parser's namespace, where {name} is a library module; kernel source uses T and txl instead.")
 MODULE_CONSTANT = ('a module-level constant must be a literal, a tuple/list of constants, arithmetic on literals and '
                    'earlier module-level constants (such as 16384 // MB), or a txl.SwizzleMode member; calls and '
                    'other expressions are allowed inside {entry} and helpers.')
@@ -1048,6 +1061,34 @@ def explain_contract(source, entry, parameters, message, line=None):
     if match:
         node = first(lambda n: isinstance(n, ast.Name) and n.id == match.group(1))
         return node and at(node, BARE_DSL.format(name=match.group(1)))
+    match = re.match(r'Unsupported annotation: (.+)$', message, re.S)
+    if match:
+        node = first(lambda n: isinstance(n, ast.expr) and ast.unparse(n)[:80] == match.group(1))
+        return node and at(node, ANNOTATION.format(annotation=match.group(1)))
+    match = re.match(r'Unsupported decorator: (.+)$', message, re.S)
+    if match:
+        node = first(lambda n: isinstance(n, ast.expr) and ast.unparse(n)[:80] == match.group(1)
+                     and any(n in getattr(p, 'decorator_list', ()) for p in ast.walk(tree)))
+        return node and at(node, DECORATOR.format(decorator=match.group(1)))
+    match = re.match(r'Unsupported (?:T\.function|txl\.kernel) option: (.+)$', message, re.S)
+    if match:
+        node = first(lambda n: isinstance(n, ast.keyword) and ast.unparse(n)[:80] == match.group(1))
+        return node and at(node, KERNEL_OPTION.format(option=match.group(1)))
+    match = re.match(r'Unsupported builtin name: (\w+)$', message)
+    if match:
+        from exploration_contract import DENIED_BUILTINS
+        node = first(lambda n: isinstance(n, ast.Name) and n.id == match.group(1))
+        return node and at(node, DENIED_BUILTIN.format(name=match.group(1), names=', '.join(sorted(DENIED_BUILTINS))))
+    match = re.match(r'Unsupported introspection attribute: (\w+)$', message)
+    if match:
+        from exploration_contract import INTROSPECTION_ATTRIBUTES
+        node = first(lambda n: isinstance(n, ast.Attribute) and n.attr == match.group(1))
+        return node and at(node, INTROSPECTION.format(name=match.group(1),
+                                                      names=', '.join(sorted(INTROSPECTION_ATTRIBUTES))))
+    match = re.match(r'Unsupported name: (\w+)$', message)
+    if match:
+        node = first(lambda n: isinstance(n, ast.Name) and n.id == match.group(1))
+        return node and at(node, PARSER_NAME.format(name=match.group(1)))
     if message.startswith('Unsupported Python syntax: keyword unpacking'):
         node = first(lambda n: isinstance(n, ast.keyword) and n.arg is None)
         return node and at(node, 'keyword unpacking (**mapping) in a call is not supported in kernel source; '

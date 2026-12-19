@@ -129,6 +129,68 @@ gemm = make()
             with self.subTest(source=source):
                 self.assertTrue(self.violations(source), source)
 
+    def found(self, source, validate=None):
+        try:
+            (validate or self.validate)(HEADER + source)
+        except ValueError as exc:
+            return [message for message, _ in getattr(exc, 'violations', [(str(exc), None)])]
+        return []
+
+    def test_host_values_are_refused_by_narrow_deny_rules(self):
+        # validate() only; nothing runs. The parser calls a callable annotation (x: exit = 0 called exit()),
+        # Python calls a decorator, and a generator's frame reaches its globals.
+        entry = '@T.function\ndef gemm(A: T.handle, B: T.handle, C: T.handle):\n'
+        kernel = '@txl.kernel()\ndef gemm(A: T.handle, B: T.handle, C: T.handle):\n'
+        refused = {
+            kernel + '    x: exit = 0\n': 'Unsupported annotation: exit',
+            kernel + '    x: print = 0\n': 'Unsupported annotation: print',
+            kernel + '    def h(v) -> quit:\n        pass\n': 'Unsupported annotation: quit',
+            kernel + '    def h(v: help):\n        pass\n': 'Unsupported annotation: help',
+            kernel + '    x: A.same_as(B) = 0\n': 'Unsupported annotation: A.same_as(B)',
+            kernel + '    w = [breakpoint]\n': 'Unsupported builtin name: breakpoint',
+            kernel + '    f = getattr\n': 'Unsupported builtin name: getattr',
+            kernel + '    t = type\n': 'Unsupported builtin name: type',
+            'def g():\n    yield 0\n\n' + kernel + '    pass\n': 'Unsupported Python syntax: Yield',
+            kernel + '    w = A.gi_frame\n': 'Unsupported introspection attribute: gi_frame',
+            kernel + '    w = A.f_globals\n': 'Unsupported introspection attribute: f_globals',
+            kernel + '    w = A.co_consts\n': 'Unsupported introspection attribute: co_consts',
+            entry + '    m = tvm_tirx.libinfo\n': 'Unsupported name: tvm_tirx',
+            entry + '    if A == B:\n        tirx = 0\n    m = script\n': 'Unsupported name: script',
+            '@txl.kernel(check_ir=False)\ndef gemm(A: T.handle, B: T.handle, C: T.handle):\n    pass\n':
+                'Unsupported txl.kernel option: check_ir=False',
+            '@txl.kernel(allowed_func_calls=("f",))\ndef gemm(A: T.handle, B: T.handle, C: T.handle):\n    pass\n':
+                "Unsupported txl.kernel option: allowed_func_calls=('f',)",
+        }
+        for body, message in refused.items():
+            with self.subTest(body=body):
+                self.assertIn(message, self.found(body, self.contract.validate))
+        accepted = (kernel + '    x: T.int32 = 0\n    y: int = 0\n    s: "int32" = 0\n',
+                    kernel + '    sum = 0\n    id = sum + 1\n    w = [abs(id), sorted]\n',
+                    entry + '    tvm_tirx = 0\n    m = tvm_tirx\n',
+                    '@txl.kernel(check_ir=True)\ndef gemm(A: T.handle, B: T.handle, C: T.handle):\n    pass\n',
+                    'def h(n):\n    return T.Tensor((n,), "float32")\n\n' + kernel + '    x: h(4) = 0\n')
+        for body in accepted:
+            with self.subTest(body=body):
+                found = self.found(body, self.contract.validate)
+                self.assertFalse([m for m in found if m.startswith(('Unsupported annotation', 'Unsupported builtin',
+                                                                   'Unsupported name', 'Unsupported txl'))], found)
+        factory = """def make(o):
+    def k(A, B, C):
+        txl.device_entry(launch=txl.cuda.LaunchConfig(grid=1, block=32))
+    k.__annotations__ = {"A": txl.Tensor((32,), "float32"), "B": txl.Tensor((32,), "float32"),
+                         "C": txl.Tensor((32,), "float32")}
+    return txl.kernel()(k)
+
+
+gemm = make(0)
+"""
+        self.assertEqual(self.found(factory), [])
+        self.assertIn('Unsupported annotation: exit', self.found(factory.replace('"A": txl.Tensor((32,), "float32")',
+                                                                                 '"A": exit')))
+        decorated = factory.replace('    def k(A, B, C):', '    @print\n    def k(A, B, C):')
+        self.assertIn('Unsupported decorator: print', self.found(decorated))
+        self.assertIn('Unsupported decorator: o.same_as()', self.found(decorated.replace('@print', '@o.same_as()')))
+
     def test_allowlist_has_no_escape(self):
         names = self.contract.DSL_NAMES
         for root in ('T', 'txl'):
