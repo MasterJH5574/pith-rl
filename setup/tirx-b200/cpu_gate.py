@@ -224,5 +224,25 @@ def main(path=Path('/workspace/kernel.py'), stdin=sys.stdin, stdout=None):
         os.close(result)
 
 
+# The gate is evaluate's own step: the controller runs `python /opt/cpu_gate.py --gate` in a sandbox
+# of its own (enroot_worker.GATE_COMMAND, checked_evaluator), whose /workspace/kernel.py it writes
+# from stdin. The same file is in every sandbox image, so any other invocation (a model's
+# `python /opt/cpu_gate.py --help`, or no arguments with nothing on stdin, which used to empty the
+# model's own kernel.py) is refused before anything is read or written.
+GATE_FLAG = '--gate'
+REFUSAL = ('cpu_gate.py: this is the CPU gate that evaluate runs in a sandbox of its own, not a command for '
+           'this workspace; nothing was read or written. To run the same CPU checks on a file, use '
+           'python /opt/harness_check.py synccheck FILE or python /opt/harness_check.py racecheck FILE.')
+
+
+def script(argv, run=main):
+    """The command line's exit: the gate only for exactly GATE_FLAG, else the refusal (exit 2)."""
+    if argv != [GATE_FLAG]:
+        print(REFUSAL, file=sys.stderr)
+        return 2
+    run()
+    return 0
+
+
 if __name__ == '__main__':
-    main()
+    sys.exit(script(sys.argv[1:]))

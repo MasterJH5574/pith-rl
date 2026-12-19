@@ -148,6 +148,17 @@ class RunToolTest(unittest.TestCase):
             shim = (root / 'tool_shim.py').read_text()
             self.assertIn(f"\nRUN_SECONDS = {_module('remote_runner').RUN_SECONDS}\n", shim)
 
+    def test_help_says_gpu_waits_do_not_count_toward_the_command_limit(self):
+        # Models read the 220 s per-command limit as covering the GPU tools and wrapped them in `timeout`.
+        sentence = "Waiting for a GPU, and the run itself, do not count toward the sandbox's per-command time limit."
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / '.tirx'
+            subprocess.run(run_tool.write_command(root=str(root)), shell=True, check=True)
+            for tool in run_tool.TOOLS:
+                done = subprocess.run(['python3', str(root / f'{tool}.py'), '--help'], capture_output=True, text=True)
+                self.assertIn(sentence, ' '.join(done.stdout.split()), tool)
+        self.assertIn(sentence, ' '.join(run_tool.SOURCE.read_text().split('"""')[1].split()))
+
     def test_seed_raises_when_the_write_fails(self):
         class Failing:
             async def run(self, command):
@@ -805,6 +816,331 @@ int main(int argc, char **argv) {
   return 0;
 }
 '''
+
+
+class CancelTest(unittest.TestCase):
+    """A GPU tool stopped by the model's own `timeout` (r ep7 t119, ep11 t130; xl ep1 t75, ep16 t79): the
+    shim withdraws its request, the worker passes the withdrawal on, and the controller (the real
+    EnrootEnvironment._answer and GpuRunner.execute, the judge replaced) drops a request still waiting for
+    a slot, uncounted. One already sent runs, counts, and its output lands in the request's result.txt,
+    which the stopped tool names. While it waits the tool says the wait is not counted against the
+    command's limit, and its place in the slot queue."""
+
+    def setUp(self):
+        try:
+            from examples.tirx_agent import gpu_run
+        except ImportError as error:  # the controller environment (kcoral) is not installed here
+            self.skipTest(str(error))
+        from examples.tirx_agent import enroot_worker, kcoral_evaluator
+        self.gpu_run, self.worker, self.evaluator = gpu_run, enroot_worker, kcoral_evaluator
+        self.scratch = tempfile.TemporaryDirectory()
+        self.root = Path(self.scratch.name) / 'workspace'
+        self.root.mkdir()
+        self.runtime = Path(self.scratch.name) / 'runtime'
+        self.runtime.mkdir()
+        subprocess.run(run_tool.write_command(root=str(self.root / '.tirx')), shell=True, check=True)
+        self.saved_workspace = gpu_run.WORKSPACE
+        gpu_run.WORKSPACE = str(self.root)
+        self.held = []
+
+    def tearDown(self):
+        for handle in self.held:
+            handle.close()
+        self.gpu_run.WORKSPACE = self.saved_workspace
+        self.scratch.cleanup()
+
+    def hold_every_slot(self):
+        import fcntl
+        for index in range(self.evaluator.KCORAL_MAX_IN_FLIGHT):
+            handle = open(self.runtime / f'kcoral-slot-{index}.lock', 'a')
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.held.append(handle)
+
+    def runner(self, seconds_on_gpu=0.0):
+        import contextlib
+        import dataclasses
+        from unittest import mock
+        gpu_run, test = self.gpu_run, self
+        self.submitted = []
+
+        @dataclasses.dataclass
+        class Result:
+            results: dict
+            status: str = 'COMPLETED'
+            queue_ms: float = 0.0
+            lease_wait_ms: float = 0.0
+
+        def execute_or_busy(client, program, timeout_seconds, timing=None):
+            test.submitted.append(time.time())
+            time.sleep(seconds_on_gpu)
+            return Result({'run': {'stdout': 'ran on the GPU\n', 'stderr': '', 'returncode': 0, 'files': {},
+                                   'missing': []}})
+
+        class Client:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        class Runner(gpu_run.GpuRunner):
+            def tool_request(self, request, archive):
+                return self.execute(None, 60, 5.0)
+
+        for patch in (mock.patch.object(gpu_run, 'check_judge', return_value={}),
+                      mock.patch.object(gpu_run, 'execute_or_busy', execute_or_busy),
+                      mock.patch('kcoral.client.Client', Client),
+                      mock.patch.dict(os.environ, {'TIRX_RL_RUNTIME': str(self.runtime)})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return Runner('http://127.0.0.1:1', Path(self.scratch.name) / 'runs', limit=40)
+
+    def run_command(self, command, runner, timeout=60):
+        """One command as the Enroot worker runs it, answered by EnrootEnvironment._answer with
+        runner.serve in an event loop of its own; the worker's result."""
+        import threading
+        import types
+        from examples.tirx_agent.enroot_environment import EnrootEnvironment
+        events_r, events_w = os.pipe()
+        replies_r, replies_w = os.pipe()
+        out = os.fdopen(events_w, 'w')
+        channel = self.worker.GpuChannel(self.root, out=out, reply_fd=replies_r)
+        env = {**os.environ, 'TIRX_GPU_REQUESTS': str(self.root / '.tirx/requests'), 'TIRX_GPU_CANCEL_SECONDS': '1'}
+
+        async def controller():
+            loop = asyncio.get_running_loop()
+            reader = asyncio.StreamReader()
+            await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(events_r, 'rb'))
+            transport, protocol = await loop.connect_write_pipe(
+                lambda: asyncio.StreamReaderProtocol(asyncio.StreamReader()), os.fdopen(replies_w, 'wb'))
+            sandbox = EnrootEnvironment.__new__(EnrootEnvironment)
+            sandbox.proc = types.SimpleNamespace(stdout=reader, returncode=None,
+                                                 stdin=asyncio.StreamWriter(transport, protocol, None, loop))
+            while True:
+                pending, sandbox._pending_line = getattr(sandbox, '_pending_line', None), None
+                line = await (pending if pending is not None else reader.readline())
+                if not line:
+                    break
+                await sandbox._answer(json.loads(line), runner.serve)
+            transport.close()
+
+        thread = threading.Thread(target=lambda: asyncio.run(controller()))
+        thread.start()
+        try:
+            result = self.worker.execute(['bash', '-c', f'cd {self.root}\n{command}'], timeout=timeout, limit=64000,
+                                         env=env, gpu=channel)
+        finally:
+            out.close()
+            thread.join(30)
+            os.close(replies_r)
+        result['output'] = result['stdout'].decode() + result['stderr'].decode()
+        return result
+
+    def test_a_request_stopped_while_it_waits_for_a_slot_is_withdrawn(self):
+        runner = self.runner()
+        self.hold_every_slot()
+        result = self.run_command("timeout 2 python3 .tirx/kcoral_python.py -- -c 'print(1)'; echo rc=$?", runner)
+        output = result['output']
+        self.assertIn("[kcoral_python: waiting for a GPU. Time spent waiting for or running on the GPU does not "
+                      "count toward the sandbox's per-command time limit.]", output)
+        self.assertIn('[kcoral_python: queued for a GPU slot, position 1]', output)
+        self.assertIn('kcoral_python: stopped by SIGTERM before the run reached the GPU; nothing ran and the run '
+                      'was not counted.', output)
+        self.assertIn('rc=124', output)
+        self.assertEqual((runner.used, self.submitted), (0, []))
+        self.assertEqual(list((self.root / '.tirx/requests').iterdir()), [])
+        record = json.loads(next((Path(self.scratch.name) / 'runs').glob('gpu-run-*.json')).read_text())
+        self.assertTrue(record['cancelled'])
+        # Nothing of ours is left in the queue, and the next request runs as usual.
+        self.assertEqual([t for t in os.listdir(self.runtime / 'kcoral-tickets') if not t.startswith('.')], [])
+        for handle in self.held:
+            handle.close()
+        self.held = []
+        result = self.run_command("python3 .tirx/kcoral_python.py -- -c 'print(1)'", runner)
+        self.assertIn('ran on the GPU', result['output'])
+        self.assertEqual(runner.used, 1)
+
+    def test_a_request_already_sent_runs_counts_and_leaves_its_output(self):
+        runner = self.runner(seconds_on_gpu=3.0)
+        result = self.run_command("timeout 1 python3 .tirx/kcoral_python.py -- -c 'print(1)'; echo rc=$?", runner)
+        output = result['output']
+        self.assertIn('rc=124', output)
+        self.assertEqual((runner.used, len(self.submitted)), (1, 1))
+        [directory] = list((self.root / '.tirx/requests').iterdir())
+        self.assertIn(f'kcoral_python: stopped by SIGTERM after the run was sent to the GPU. The run continues and '
+                      f'counts; its output will be written to {directory}/result.txt', output)
+        text = (directory / 'result.txt').read_text()
+        self.assertIn('[GPU runs used: 1 of 40; 39 left]', text)
+        self.assertIn('ran on the GPU', text)
+
+    def test_the_worker_never_forwards_a_request_withdrawn_before_it_was_taken(self):
+        import io
+        requests = self.root / '.tirx/requests'
+        requests.mkdir()
+        channel = self.worker.GpuChannel(self.root, out=io.StringIO(), reply_fd=0)
+        directory = requests / '1-abc'
+        directory.mkdir()
+        (directory / 'request.json').write_text(json.dumps({'tool': 'kcoral_python', 'argv': [], 'cwd': '/'}))
+        (directory / 'inputs.tar').write_bytes(b'')
+        (directory / 'cancel').write_text('')
+        channel.poll()
+        self.assertEqual((channel.out.getvalue(), channel.outstanding, channel.count), ('', None, 0))
+        self.assertTrue(json.loads((directory / 'response.json').read_text())['cancelled'])
+
+    def test_result_text_names_files_that_were_not_saved(self):
+        text = self.worker.result_text({'output': 'kcoral_ncu: summary', 'files': [{'path': '/workspace/p.ncu-rep'}]})
+        self.assertEqual(text, 'kcoral_ncu: summary\nNot saved, because the command was stopped before this result '
+                               'arrived: /workspace/p.ncu-rep\n')
+
+
+class DeviceInitTest(unittest.TestCase):
+    """A GPU that does not initialise before the request's code runs is the service's failure: the launcher
+    reports it as the first line after go, remote_runner ends the request as device_unavailable, and the
+    controller sends it once more and, failing again, refunds it with its own message. The compile step's
+    Torch warning about cudaGetDeviceCount (Error 304; that sandbox has no GPU by design) is left out of a
+    compile error, where r ep7 read it as a broken GPU (gpu-run-012, -020)."""
+
+    WARNING = ('/home/benchsrv/projects/kcoral/.venv/lib/python3.12/site-packages/torch/cuda/__init__.py:241: '
+               'UserWarning: CUDA initialization: Unexpected error from cudaGetDeviceCount(). Did you run some '
+               'cuda functions before calling NumCudaDevices() that might have already set an error? Error 304: '
+               'OS call failed or operation not supported on this OS (Triggered internally at '
+               '/__w/pytorch/pytorch/c10/cuda/CUDAFunctions.cpp:119.)\n'
+               '  return torch._C._cuda_getDeviceCount() > 0\n')
+
+    def test_the_launcher_reports_the_device_before_the_request_runs(self):
+        import contextlib
+        import io
+        launcher, runner = _module('tool_launcher'), _module('remote_runner')
+        self.assertEqual((launcher.DEVICE_LINE, launcher.DEVICE_FAILED), (runner.DEVICE_LINE, runner.DEVICE_FAILED))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertIsNone(launcher.checked_device(lambda: None))
+            code = launcher.checked_device(lambda: 'cuInit returned CUDA_ERROR_OPERATING_SYSTEM (304)')
+        self.assertEqual(code, launcher.DEVICE_FAILED)
+        self.assertEqual(out.getvalue(), 'tirx-device-check ok\n'
+                         'tirx-device-check failed cuInit returned CUDA_ERROR_OPERATING_SYSTEM (304)\n')
+        # wait_for_go runs the check after go, before it returns to run the request.
+        import inspect
+        source = inspect.getsource(launcher.wait_for_go)
+        self.assertLess(source.index("line.strip() != 'go'"), source.index('checked_device()'))
+
+    def test_only_the_first_line_with_the_launchers_exit_is_a_device_failure(self):
+        runner = _module('remote_runner')
+        failed = b'tirx-device-check failed cuInit returned CUDA_ERROR_OPERATING_SYSTEM (304)\n'
+        self.assertEqual(runner.device_failure(88, failed),
+                         ('cuInit returned CUDA_ERROR_OPERATING_SYSTEM (304)', b''))
+        self.assertEqual(runner.device_failure(0, b'tirx-device-check ok\nran k once\n'), (None, b'ran k once\n'))
+        # The request's own output cannot claim it: it never comes first, and the exit code must match.
+        self.assertEqual(runner.device_failure(88, b'tirx-device-check ok\n' + failed), (None, failed))
+        self.assertEqual(runner.device_failure(1, failed)[0], None)
+        self.assertEqual(runner.device_failure(88, b'no check line\n'), (None, b'no check line\n'))
+
+    def test_run_user_ends_a_device_failure_before_any_gpu_work(self):
+        from unittest import mock
+        runner = _module('remote_runner')
+
+        class Proc:
+            def __init__(self, out, code):
+                self.out, self.returncode = out, code
+                self.stdin = mock.Mock()
+
+            def communicate(self, timeout=None):
+                return self.out, b'warning\n'
+
+            def poll(self):
+                return self.returncode
+
+        for out, code, step in ((b'tirx-device-check failed cuInit returned 304\n', 88, 'device_unavailable'),
+                                (b'tirx-device-check ok\nran k once\n', 0, 'run')):
+            prepared = runner._Prepared()
+            prepared.proc, prepared.compile = Proc(out, code), {'exit_code': 0}
+            with self.subTest(step=step), tempfile.TemporaryDirectory() as directory, \
+                    mock.patch.object(tempfile, 'gettempdir', return_value=directory), \
+                    mock.patch.object(runner, '_device_uuid', return_value='u'), \
+                    mock.patch.object(runner, '_canary', side_effect=AssertionError('no canary')):
+                prepared.box = mock.Mock(workspace=Path(directory) / 'box')
+                result = runner.run_user(prepared, {}, {}, [])
+                self.assertEqual(result['step'], step)
+                if step == 'run':
+                    self.assertEqual(result['stdout'], 'ran k once\n')
+                else:
+                    self.assertEqual(result['error'], 'the GPU did not initialise before the run: cuInit returned 304')
+                    self.assertNotIn('stdout', result)
+
+    def runner(self, outcomes):
+        try:
+            from examples.tirx_agent import gpu_run
+        except ImportError as error:  # the controller environment (kcoral) is not installed here
+            self.skipTest(str(error))
+        calls = []
+
+        class Runner(gpu_run.GpuRunner):
+            def request(self, files, args, stem):
+                calls.append('run_kernel')
+                return outcomes.pop(0), {'status': 'COMPLETED'}
+
+            def tool_request(self, request, archive):
+                calls.append(request['tool'])
+                outcome = outcomes.pop(0)
+                return {**outcome, 'returncode': outcome.get('returncode', 0)}, {'status': 'COMPLETED'}
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return gpu_run, Runner('http://127.0.0.1:1', Path(directory.name) / 'runs', limit=5), calls
+
+    def test_a_device_failure_is_retried_once_then_not_counted(self):
+        failed = {'step': 'device_unavailable', 'error': 'the GPU did not initialise before the run: cuInit'}
+        ran = {'stdout': 'ran k once\n', 'stderr': '', 'exit_code': 0, 'step': 'run'}
+        gpu_run, runner, calls = self.runner([failed, dict(failed)])
+        result, writes = asyncio.run(runner._run(['/workspace/k.py'], {'/workspace/k.py': b'k'}, '/workspace/k.py',
+                                                 None, '/workspace/run-output.npz'))
+        self.assertEqual((calls, runner.used, writes), (['run_kernel', 'run_kernel'], 0, []))
+        self.assertEqual(result['output'], 'run_kernel: the GPU service failed before running your command; this '
+                                           'run was not counted. Try again later.')
+        self.assertEqual(result['exit_code'], 1)
+        record = json.loads((runner.directory / 'gpu-run-001.json').read_text())
+        self.assertEqual(len(record['device_failures']), 1)
+        gpu_run, runner, calls = self.runner([dict(failed), ran])
+        result, _ = asyncio.run(runner._run(['/workspace/k.py'], {'/workspace/k.py': b'k'}, '/workspace/k.py',
+                                            None, '/workspace/run-output.npz'))
+        self.assertEqual((len(calls), runner.used), (2, 1))
+        self.assertIn('ran k once', result['output'])
+        # A harness tool request the same way.
+        gpu_run, runner, calls = self.runner([dict(failed), dict(failed)])
+        result, _ = asyncio.run(runner._tool('kcoral_python', ['--', 'a.py'], {'tool': 'kcoral_python'}, b''))
+        self.assertEqual((calls, runner.used), (['kcoral_python'] * 2, 0))
+        self.assertTrue(result['output'].startswith('kcoral_python: the GPU service failed before running'))
+
+    def test_kernel_errors_stay_the_models(self):
+        # A launch failure after the device initialised is the kernel's: counted, its error shown.
+        launch = {'stdout': 'run_kernel: CUDA error: an illegal memory access was encountered\n',
+                  'stderr': 'CUDA_ERROR_ILLEGAL_ADDRESS\n', 'exit_code': 1, 'step': 'run'}
+        gpu_run, runner, calls = self.runner([launch])
+        result, _ = asyncio.run(runner._run(['/workspace/k.py'], {'/workspace/k.py': b'k'}, '/workspace/k.py',
+                                            None, '/workspace/run-output.npz'))
+        self.assertEqual((calls, runner.used, result['exit_code']), (['run_kernel'], 1, 1))
+        self.assertIn('CUDA_ERROR_ILLEGAL_ADDRESS', result['output'])
+
+    def test_the_compile_steps_cuda_warning_is_left_out(self):
+        compile_error = {'exit_code': 1, 'step': 'compile', 'timed_out': False,
+                         'stdout': 'run_kernel: ValueError: no ptx instruction matches these operands\n',
+                         'stderr': self.WARNING}
+        gpu_run, runner, _ = self.runner([])
+        text, code = runner.describe(compile_error, {'status': 'COMPLETED'}, 1)
+        self.assertEqual(code, 1)
+        self.assertIn('no ptx instruction matches', text)
+        self.assertNotIn('304', text)
+        self.assertNotIn('stderr', text)
+        # Other compile stderr stays, and so does the warning in a run with the GPU.
+        text, _ = runner.describe({**compile_error, 'stderr': self.WARNING + 'Traceback: boom\n'},
+                                  {'status': 'COMPLETED'}, 1)
+        self.assertIn('stderr (last lines):\nTraceback: boom', text)
+        self.assertNotIn('304', text)
+        text, _ = runner.describe({**compile_error, 'step': 'run'}, {'status': 'COMPLETED'}, 1)
+        self.assertIn('Error 304', text)
 
 
 class LaunchShimTest(unittest.TestCase):

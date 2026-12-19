@@ -1303,5 +1303,51 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(budget_kill(137, {}, 600))
 
 
+class GateCommandLineTests(unittest.TestCase):
+    """The gate runs only as evaluate's step (`cpu_gate.py --gate`); run by hand in the model's sandbox
+    (r ep1 t98: `cd /opt && python cpu_gate.py --help` emptied /workspace/kernel.py) it refuses and
+    writes nothing."""
+
+    def test_only_the_gate_flag_runs_the_gate(self):
+        gate = load_gate(flood)
+        for argv in ([], ['--help'], ['-h'], ['kernel.py'], ['--gate', 'x'], ['--gate=1']):
+            ran, err = [], io.StringIO()
+            with self.subTest(argv=argv), patch('sys.stderr', err):
+                self.assertEqual(gate.script(argv, run=lambda: ran.append(1)), 2)
+                self.assertEqual(ran, [])
+                self.assertIn('nothing was read or written', err.getvalue())
+        ran = []
+        self.assertEqual(gate.script(['--gate'], run=lambda: ran.append(1)), 0)
+        self.assertEqual(ran, [1])
+
+    def test_a_refused_run_leaves_the_workspace_kernel_untouched(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # /opt as the image has it: the gate beside harness_check.py (reduced to the names it imports).
+            opt = root / 'opt'
+            opt.mkdir()
+            (opt / 'cpu_gate.py').write_bytes(GATE.read_bytes())
+            (opt / 'harness_check.py').write_text('bound_result = check = compile_check = None\n')
+            kernel = root / 'kernel.py'
+            kernel.write_text('the model kernel\n')
+            for argv in (['--help'], []):
+                done = subprocess.run([sys.executable, str(opt / 'cpu_gate.py'), *argv], cwd=opt, input='',
+                                      capture_output=True, text=True)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertEqual(done.stdout, '')
+                self.assertIn('not a command for this workspace', done.stderr)
+            self.assertEqual(kernel.read_text(), 'the model kernel\n')
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ['kernel.py', 'opt'])
+            self.assertEqual(sorted(p.name for p in opt.iterdir() if p.name != '__pycache__'),
+                             ['cpu_gate.py', 'harness_check.py'])
+
+    def test_the_gate_commands_pass_the_flag(self):
+        worker = (Path(__file__).with_name('enroot_worker.py')).read_text()
+        self.assertIn('{ python /opt/cpu_gate.py --gate; s=$?', worker)
+        evaluator = (Path(__file__).with_name('checked_evaluator.py')).read_text()
+        self.assertIn("python /opt/cpu_gate.py --gate']", evaluator)
+
+
 if __name__ == '__main__':
     unittest.main()

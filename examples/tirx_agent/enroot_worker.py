@@ -102,7 +102,7 @@ GATE_TIMING = 'tirx-gate-timing'
 GATE_COMMAND = (
     f't() {{ echo "{GATE_TIMING} $1 $(date +%s.%N)" >&2; }}; t registry_copy_start; '
     'mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && t registry_copy_done && '
-    't python_start && { python /opt/cpu_gate.py; s=$?; t python_done; exit $s; }')
+    't python_start && { python /opt/cpu_gate.py --gate; s=$?; t python_done; exit $s; }')
 
 
 # Tasks a sandbox may run: GEMM and attention, whose files are in the image, or a registry task whose
@@ -732,8 +732,13 @@ def cpu_time_limit(method, wall_seconds, cpus):
 # A GPU tool in the sandbox (gpu_channel.py) writes a request directory under /workspace/.tirx/requests
 # and waits. While a `run` that allows it executes, this worker takes one request at a time: it reads
 # the directory without following links, marks it accepted, passes it to the controller as an event
-# line on stdout and writes the controller's reply (its next stdin line) as response.json. The
-# command's wall-clock limit pauses while a request is out, up to GPU_PAUSE_CAP in all.
+# line on stdout and writes the controller's reply (its next stdin line) as response.json, with its
+# text as result.txt beside it (the tool removes both; they stay only when the tool was stopped before
+# the reply came). The command's wall-clock limit pauses while a request is out, up to GPU_PAUSE_CAP in all.
+# A tool stopped by a signal writes `cancel` in its directory: the worker passes that on as a gpu_cancel
+# event, and the controller withdraws the request if it has not been sent to the GPU yet. The
+# controller may send gpu_status lines (the request's place in its queue) before the reply; each is
+# written as status.json for the waiting tool to print.
 GPU_REQUESTS = ('.tirx', 'requests')
 GPU_REQUEST_LIMIT = 1024**2              # request.json
 GPU_INPUT_LIMIT = 33 * 1024**2           # inputs.tar: at most 32 MiB of files, with the tar headers
@@ -828,8 +833,40 @@ def next_gpu_request(workspace, seen):
         os.close(fd)
 
 
+def _replace(sub, name, data):
+    """Write `name` in the directory `sub` whole (a new .part file renamed over it, links never followed)."""
+    part = name + '.part'
+    try:
+        os.unlink(part, dir_fd=sub)
+    except OSError:
+        pass
+    _write_new(sub, part, data)
+    os.rename(part, name, src_dir_fd=sub, dst_dir_fd=sub)
+
+
+def result_text(response):
+    """result.txt of a reply: what the tool would have printed, for a tool stopped before the reply came."""
+    lines = [str(response.get('output') or '').rstrip('\n')]
+    unsaved = [entry.get('path') for entry in response.get('files') or [] if isinstance(entry, dict)]
+    if unsaved:
+        lines.append('Not saved, because the command was stopped before this result arrived: '
+                     + ', '.join(str(path) for path in unsaved))
+    return '\n'.join(filter(None, lines)) + '\n'
+
+
 def write_gpu_response(workspace, name, response):
-    """Answer request `name` (response.json, written whole); False when its directory is gone."""
+    """Answer request `name` (response.json, written whole, after its text as result.txt); False when
+    its directory is gone."""
+    return _write_request_files(workspace, name, [('result.txt', result_text(response).encode()),
+                                                  ('response.json', json.dumps(response).encode())])
+
+
+def write_gpu_status(workspace, name, status):
+    """The request's status (status.json) for the waiting tool; False when its directory is gone."""
+    return _write_request_files(workspace, name, [('status.json', json.dumps(status).encode())])
+
+
+def _write_request_files(workspace, name, files):
     fd = gpu_requests_fd(workspace)
     if fd is None:
         return False
@@ -839,13 +876,28 @@ def write_gpu_response(workspace, name, response):
         os.close(fd)
         return False
     try:
-        for leftover in ('response.json.part',):
-            try:
-                os.unlink(leftover, dir_fd=sub)
-            except OSError:
-                pass
-        _write_new(sub, 'response.json.part', json.dumps(response).encode())
-        os.rename('response.json.part', 'response.json', src_dir_fd=sub, dst_dir_fd=sub)
+        for file, data in files:
+            _replace(sub, file, data)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(sub)
+        os.close(fd)
+
+
+def gpu_request_cancelled(workspace, name):
+    """Whether the tool that made request `name` was stopped (it wrote `cancel` there)."""
+    fd = gpu_requests_fd(workspace)
+    if fd is None:
+        return False
+    try:
+        sub = _directory_fd(name, dir_fd=fd)
+    except OSError:
+        os.close(fd)
+        return False
+    try:
+        os.stat('cancel', dir_fd=sub, follow_symlinks=False)
         return True
     except OSError:
         return False
@@ -858,10 +910,13 @@ class GpuChannel:
     """One command's GPU-tool requests: forwarded to the controller one at a time (`out` on stdout,
     replies read from `reply_fd`), with the time they were out, to pause the command's limit."""
 
+    CANCEL_POLL = 0.2  # seconds between looks for the outstanding request's withdrawal
+
     def __init__(self, workspace, out=None, reply_fd=0):
         self.workspace, self.out, self.reply_fd = workspace, out or sys.stdout, reply_fd
         self.seen = gpu_request_names(workspace)
         self.outstanding = self.started = None
+        self.cancel_sent, self.next_cancel_look = False, 0.0
         self.paused, self.count, self.buffer = 0.0, 0, bytearray()
 
     def pause(self):
@@ -879,11 +934,21 @@ class GpuChannel:
             if error is not None:
                 write_gpu_response(self.workspace, name, {'exit_code': 2, 'output': f'GPU request refused: {error}'})
                 return
+            if gpu_request_cancelled(self.workspace, name):  # its tool was stopped before it was taken
+                write_gpu_response(self.workspace, name, {'exit_code': 1, 'cancelled': True,
+                                                          'output': 'GPU request withdrawn: nothing ran.'})
+                return
             self.count += 1
             self.outstanding, self.started = name, time.monotonic()
+            self.cancel_sent, self.next_cancel_look = False, time.monotonic() + self.CANCEL_POLL
             print(json.dumps({'event': 'gpu_request', 'id': name, 'request': request,
                               'inputs': base64.b64encode(inputs).decode()}), file=self.out, flush=True)
             return
+        if not self.cancel_sent and time.monotonic() >= self.next_cancel_look:
+            self.next_cancel_look = time.monotonic() + self.CANCEL_POLL
+            if gpu_request_cancelled(self.workspace, self.outstanding):
+                self.cancel_sent = True
+                print(json.dumps({'event': 'gpu_cancel', 'id': self.outstanding}), file=self.out, flush=True)
         ready, _, _ = select.select([self.reply_fd], [], [], wait)
         if ready:
             chunk = os.read(self.reply_fd, 1 << 20)
@@ -896,6 +961,10 @@ class GpuChannel:
             line, _, rest = bytes(self.buffer).partition(b'\n')
             self.buffer = bytearray(rest)
             message = json.loads(line)
+            if message.get('method') == 'gpu_status':
+                if message.get('id') == self.outstanding and isinstance(message.get('status'), dict):
+                    write_gpu_status(self.workspace, self.outstanding, message['status'])
+                continue
             if message.get('method') != 'gpu_response' or message.get('id') != self.outstanding:
                 raise RuntimeError('Unexpected RPC message during a command')
             response = message.get('response') if isinstance(message.get('response'), dict) else {

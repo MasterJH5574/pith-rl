@@ -25,6 +25,7 @@ a run can delay an evaluation but not change what it measures or decides.
 import argparse
 import asyncio
 import base64
+import contextvars
 import hashlib
 import io
 import json
@@ -41,7 +42,7 @@ from . import episode_clock
 from .kcoral_evaluator import (KCORAL_HEADERS, EvaluationInfrastructureError, JUDGE_BUSY, JUDGE_DISCONNECTED,
                                check_judge, execute_or_busy, judge_wait_seconds, kcoral_slot)
 from . import run_tool
-from .kcoral_evaluator import precheck_judge
+from .kcoral_evaluator import RequestCancelled, precheck_judge
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 TRUSTED = {'run_kernel.py': BASE / 'run_kernel.py', 'gpu_timing.py': BASE / 'gpu_timing.py',
@@ -70,6 +71,22 @@ PYTHONS = ('python', 'python3', '/opt/venv/bin/python', '/opt/venv/bin/python3',
 SHELL_SYNTAX = set('|&;<>()')
 # The line run_kernel.py --check-args ends a refused run with (run_kernel.CHECKED).
 CHECKED = 'run_kernel: checked before the GPU run: nothing ran on the GPU and the run was not counted.'
+# The channel request being served (serve): its RequestControl, read in the request's thread by execute.
+# A tool killed by a signal while its request waits for a slot withdraws it (gpu_channel.py); the
+# controller can stop it only until the program is sent, after which it runs and is counted.
+CONTROL = contextvars.ContextVar('gpu_request_control', default=None)
+CANCELLED = '{tool}: the request was withdrawn before it reached the GPU: nothing ran and it was not counted.'
+# A request whose GPU did not initialise before any of the request's code ran (remote_runner.device_failure):
+# the service's failure, retried once, then refused and not counted.
+DEVICE_UNAVAILABLE = 'device_unavailable'
+DEVICE_FAILED = ('{tool}: the GPU service failed before running your command; this run was not counted. '
+                 'Try again later.')
+# The compile step runs in a sandbox without a GPU device (remote_runner.compile_user), where importing
+# Torch warns that cudaGetDeviceCount failed (Error 304). The warning says nothing about the kernel, and
+# shown beside a compile error it reads as a broken GPU (r ep7 gpu-run-012, -020), so it is left out.
+COMPILE_CUDA_WARNING = re.compile(
+    r'^\S*torch/cuda/__init__\.py:\d+: UserWarning: CUDA initialization: .*cudaGetDeviceCount.*\n'
+    r'(?:  return torch\._C\._cuda_getDeviceCount\(\) > 0\n?)?', re.MULTILINE)
 CRASH_SIGNALS = {4: 'SIGILL', 5: 'SIGTRAP', 6: 'SIGABRT', 7: 'SIGBUS', 8: 'SIGFPE', 9: 'SIGKILL',
                  11: 'SIGSEGV', 24: 'SIGXCPU', 31: 'SIGSYS'}
 
@@ -391,9 +408,18 @@ class GpuRunner:
         return (f'{tool}: not enough GPU runs left in this episode ({left} of {self.limit}; this run needs {cost}).'
                 + (' --cpu runs still work.' if tool == 'run_kernel' else ''))
 
+    def cancelled(self, tool, record=None, stem=None):
+        """The reply to a request withdrawn before it was sent (RequestCancelled): nothing ran, not counted."""
+        if record is not None:
+            record.update(cancelled=True, finished=time.time())
+            stem.with_suffix('.json').write_text(json.dumps(record, indent=1, default=str))
+        return {**self.refused(CANCELLED.format(tool=tool), code=1), 'cancelled': True}
+
     async def _run(self, argv, files, file, inputs, save):
         """A run_kernel request with its files ({workspace path: bytes}): (result, files to write)."""
         cost = run_cost(argv)
+        if _withdrawn():
+            return self.cancelled('run_kernel'), []
         if self.used + cost > self.limit:
             return self.refused(self.no_runs_left('run_kernel', cost)), []
         for path, what in ((file, 'FILE'), (inputs, '--inputs')):
@@ -414,10 +440,13 @@ class GpuRunner:
         clock = episode_clock.CLOCK.get()
         mark = clock.mark() if clock is not None else None
         try:
-            envelope, service = await asyncio.to_thread(self.request, relative, args, stem)
+            envelope, service = await self._attempts(lambda: self.request(relative, args, stem), record)
         except episode_clock.WaitCapExceeded:
             self.used -= cost  # the cap ended the wait: nothing ran, so the run is not counted
             raise
+        except RequestCancelled:
+            self.used -= cost
+            return self.cancelled('run_kernel', record, stem), []
         except Exception as error:  # no result: a busy, restarting or unreachable service
             self.used -= cost
             record['infrastructure_error'] = str(error)
@@ -438,6 +467,12 @@ class GpuRunner:
             print(f'{self.directory}: GPU runs unavailable: {envelope.get("error")}', flush=True)
             return self.refused('run_kernel: the GPU is not available for runs right now; nothing ran and the run '
                                 'was not counted. Try again later.', code=1), []
+        if device_unavailable(envelope):
+            self.used -= cost
+            if mark is not None:
+                clock.exclude_since('judge_infra_failure', mark)
+            print(f'{self.directory}: GPU device failed before run {number}: {envelope.get("error")}', flush=True)
+            return self.refused(DEVICE_FAILED.format(tool='run_kernel'), code=1), []
         if isinstance(envelope, dict) and (envelope.get('launch_deadline') or {}).get('outcome') == 'not_started':
             # The GPU never began the launch (remote_runner.launch_deadline): the service's fault, as above.
             self.used -= cost
@@ -483,6 +518,8 @@ class GpuRunner:
     async def _tool(self, tool, argv, request, archive):
         """A harness tool request (the shim's parse) and its inputs: (result, files to write)."""
         cost = TOOL_COST[tool]
+        if _withdrawn():
+            return self.cancelled(tool), []
         if self.used + cost > self.limit:
             return self.refused(self.no_runs_left(tool, cost)), []
         for key in ('export', 'output_dir'):
@@ -494,11 +531,16 @@ class GpuRunner:
         self.directory.mkdir(parents=True, exist_ok=True)
         record = {'tool': tool, 'argv': argv, 'request': request, 'inputs_sha256': hashlib.sha256(archive).hexdigest(),
                   'started': time.time()}
+        clock = episode_clock.CLOCK.get()
+        mark = clock.mark() if clock is not None else None
         try:
-            outcome, service = await asyncio.to_thread(self.tool_request, request, archive)
+            outcome, service = await self._attempts(lambda: self.tool_request(request, archive), record)
         except episode_clock.WaitCapExceeded:
             self.used -= cost  # the cap ended the wait: nothing ran, so the run is not counted
             raise
+        except RequestCancelled:
+            self.used -= cost
+            return self.cancelled(tool, record, stem), []
         except Exception as error:  # no result: a busy, restarting or unreachable service
             self.used -= cost
             record['infrastructure_error'] = str(error)
@@ -513,6 +555,12 @@ class GpuRunner:
         stem.with_suffix('.json').write_text(json.dumps(record, indent=1, default=str))
         if isinstance(outcome, dict) and isinstance(outcome.get('canary'), dict) and not outcome['canary'].get('ok'):
             print(f'{self.directory}: GPU canary failed after run {number}: {outcome["canary"]}', flush=True)
+        if device_unavailable(outcome):
+            self.used -= cost
+            if mark is not None:
+                clock.exclude_since('judge_infra_failure', mark)
+            print(f'{self.directory}: GPU device failed before run {number}: {outcome.get("error")}', flush=True)
+            return self.refused(DEVICE_FAILED.format(tool=tool), code=1), []
         if isinstance(outcome, dict) and outcome.get('step') == 'unavailable':
             self.used -= cost
             print(f'{self.directory}: GPU runs unavailable: {outcome.get("error")}', flush=True)
@@ -570,11 +618,19 @@ class GpuRunner:
                 code = code or 1
         return {'exit_code': code, 'timed_out': False, 'truncated': False, 'output': '\n'.join(lines)}, writes
 
-    async def serve(self, event):
+    async def serve(self, event, control=None):
         """One request from the channel (a GPU tool inside any command; gpu_channel.py): the reply the
         tool prints and saves. The request is the model's data: only its tool, argv, directory and
         inputs are read, and the request itself is rebuilt from the argv as the tool's own parser
-        does, with the same checks as a whole command."""
+        does, with the same checks as a whole command. `control` (a RequestControl, from the
+        sandbox's RPC) withdraws the request while it waits for a slot and reports its queue place."""
+        token = CONTROL.set(control)
+        try:
+            return await self._serve(event)
+        finally:
+            CONTROL.reset(token)
+
+    async def _serve(self, event):
         try:
             tool, argv, cwd, archive = channel_request(event)
         except ValueError as error:
@@ -598,7 +654,21 @@ class GpuRunner:
             async with self.lock:
                 result, writes = await self._tool(tool, argv, parsed, archive)
         return {'exit_code': result['exit_code'], 'output': result['output'],
+                **({'cancelled': True} if result.get('cancelled') else {}),
                 'files': [{**write, 'data': base64.b64encode(write['data']).decode()} for write in writes]}
+
+    async def _attempts(self, call, record):
+        """(outcome, service) of call() run in a thread, sent once more when the GPU did not initialise
+        before the request ran (device_unavailable); each such failure is kept in the run's record."""
+        clock = episode_clock.CLOCK.get()
+        mark = clock.mark() if clock is not None else None
+        outcome, service = await asyncio.to_thread(call)
+        if device_unavailable(outcome):
+            if mark is not None:
+                clock.exclude_since('judge_infra_failure', mark)  # the failed attempt is the service's time
+            record['device_failures'] = [{'outcome': outcome, 'service': service}]
+            outcome, service = await asyncio.to_thread(call)
+        return outcome, service
 
     def describe(self, envelope, service, number):
         """(tool output, exit code) of a finished request."""
@@ -624,6 +694,8 @@ class GpuRunner:
             lines.append(f'run_kernel: the {what} was stopped at its time limit; the kernel may not terminate.')
         elif signal in CRASH_SIGNALS:
             lines.append(f'run_kernel: the {what} process ended with {CRASH_SIGNALS[signal]}.')
+        if envelope.get('step') == 'compile':
+            stderr = COMPILE_CUDA_WARNING.sub('', stderr)
         if code not in (0, 2) and stderr.strip():
             lines.append('stderr (last lines):\n' + '\n'.join(stderr.strip().splitlines()[-15:]))
         return '\n'.join(filter(None, lines)), (code if isinstance(code, int) and 0 <= code < 128 else 1)
@@ -683,14 +755,19 @@ class GpuRunner:
         deadline = time.monotonic() + judge_wait_seconds()
         retry = False
         attempts = []  # each attempt's client timing, kept on the error of one that fails
+        control = CONTROL.get()
+        cancelled = control.cancelled if control is not None else None
         while True:
             timing = {'request_written': time.time(), 'busy_retries': len(attempts)}
             attempts.append(timing)
             try:
                 precheck_judge(self.url, kind, timing)  # an unreachable judge never holds a slot
                 # A resubmission after a busy refusal is a retry: the front of our client queue.
-                with kcoral_slot(timing=timing, lease_seconds=lease_seconds, retry=retry, kind=kind), \
+                with kcoral_slot(timing=timing, lease_seconds=lease_seconds, retry=retry, kind=kind, cancelled=cancelled,
+                                 on_queued=control.queued if control is not None and not retry else None), \
                         Client(self.url, headers=KCORAL_HEADERS) as client:
+                    if cancelled is not None and cancelled.is_set():
+                        raise RequestCancelled()  # withdrawn as the slot came free: still nothing sent
                     health = check_judge(client)
                     result = execute_or_busy(client, p, timeout_seconds=timeout, timing=timing)
                 break
@@ -711,7 +788,10 @@ class GpuRunner:
                 # Refused as busy: nothing ran. The attempt and the pause are the judge's time.
                 episode_clock.exclude('judge_busy', time.time() - timing.get('slot_acquired', time.time()) + 5)
                 episode_clock.check_cap()
-                time.sleep(5)
+                if cancelled is not None and cancelled.wait(5):
+                    raise RequestCancelled() from None  # withdrawn before the resubmission
+                if cancelled is None:
+                    time.sleep(5)
                 retry = True
             except Exception as error:  # any other judge error (e.g. a KCoralError other than 503)
                 error.client_timing = attempts
@@ -723,8 +803,39 @@ class GpuRunner:
         return results.get('run', {}), service
 
 
+class RequestControl:
+    """One channel request's control from the sandbox's RPC (enroot_environment): `cancelled` is set when
+    the tool that sent it was stopped (its withdrawal), and queued(position) sends its place in our client
+    queue back to the waiting tool. queued is called from the request's thread; `report` must be safe
+    to call from any thread."""
+
+    def __init__(self, report=None):
+        import threading
+        self.cancelled = threading.Event()
+        self.report = report
+
+    def queued(self, position):
+        if self.report is not None:
+            try:
+                self.report({'state': 'queued', 'position': position})
+            except Exception:  # a report is a courtesy: never the request's failure
+                pass
+
+
+def _withdrawn():
+    control = CONTROL.get()
+    return control is not None and control.cancelled.is_set()
+
+
+def device_unavailable(outcome):
+    """Whether the GPU did not initialise before the request's code ran (remote_runner.device_failure)."""
+    return isinstance(outcome, dict) and outcome.get('step') == DEVICE_UNAVAILABLE
+
+
 class RunnerEnvironment:
     """The episode's sandbox, with whole-command GPU runs of the runner sent to GpuRunner."""
+
+    gpu_tools = True  # the episode has the GPU tools (core.TIMEOUT_NOTE_GPU_TOOLS)
 
     def __init__(self, environment, runner):
         self._environment = environment

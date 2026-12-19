@@ -34,7 +34,10 @@ NOTE = ('In this workspace: the server is implicit (no --remote). The tool works
         "stopped after 90 s on the GPU and counts against the episode's GPU runs; ncu, nsys, "
         'compute-sanitizer and iket runs count as two. kcoral_ncu and kcoral_nsys print a short summary '
         'of the report and save its text form beside it, with .txt added; with the application '
-        'python /workspace/.tirx/run_kernel.py FILE ..., they profile that kernel\'s launch.')
+        'python /workspace/.tirx/run_kernel.py FILE ..., they profile that kernel\'s launch. Waiting for a GPU, '
+        "and the run itself, do not count toward the sandbox's per-command time limit. A run stopped while it "
+        'waits is withdrawn and not counted; one already on the GPU finishes and counts, and the tool prints '
+        'where its output is written.')
 EXAMPLES = {
     'kcoral_python': '--send /workspace/kernel.py --send /workspace/test.py -- test.py',
     'kcoral_ncu': ('--send /workspace/kernel.py -o /workspace/profile.ncu-rep -f -- '

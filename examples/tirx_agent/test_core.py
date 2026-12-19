@@ -1529,6 +1529,20 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         result, _, _, _ = await self.episode(list(actions), environment=self.cpu_environment(-9, 300., True))
         self.assertEqual(result.metadata['tirx_events'][0]['observation']['note'], sized)
 
+    async def test_timeout_note_says_gpu_tool_waits_do_not_count(self):
+        # r ep7 t119: a model that read the 220 s note wrapped run_kernel in `timeout 570`, which stopped it
+        # while it waited for a GPU. With the GPU tools, the note says that wait is not counted.
+        actions = ['{"name":"run_command","arguments":{"command":"racecheck kernel.py"}}',
+                   '{"name":"submit","arguments":{}}']
+        environment = self.cpu_environment(-9, 300., True)
+        environment.gpu_tools = True
+        result, _, _, _ = await self.episode(list(actions), environment=environment)
+        self.assertEqual(result.metadata['tirx_events'][0]['observation']['note'],
+                         "The command reached the sandbox's per-command time limit of 220 s (wall clock) and was "
+                         "stopped; the output shows only what it printed before then. A longer timeout inside the "
+                         "command does not extend this limit. Time the GPU tools in /workspace/.tirx spend waiting "
+                         "for or running on the GPU does not count toward this limit.")
+
     async def test_timeout_note_without_a_reported_limit(self):
         class TimedOutEnvironment(Environment):
             async def run(self, command):
