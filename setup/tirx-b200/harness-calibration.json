@@ -444,7 +444,7 @@
     "attention_bf16_b200_causal_window_128_64_17_stable_harness_v8": {
       "reference_ms": 0.110032,
       "worker": "attention_worker.py",
-      "worker_sha256": "2c46b7beeca3d19db628ebb9e2e59ed9e38b9fc8e12c00d9c1e5d60e8e4cdeb4",
+      "worker_sha256": "c26714c41a34c11b6fcd2eb8f9ec8c144c7935e9d7186385fdd25859af2688f4",
       "reference_sha256": "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17",
       "timing_backends": [
         "cupti",
@@ -458,7 +458,7 @@
     "gemm_bf16_b200_open_nt_128_stable_harness_v12": {
       "reference_ms": 0.04,
       "worker": "b200_worker.py",
-      "worker_sha256": "eec2d88398ae4d479a0ee221306ab725d2a327ff18db6ced0c17909885caaaa7",
+      "worker_sha256": "4abddac7c53d5d409dd3165c8a355d3749ae5afe22b3e52b477c126674959134",
       "reference_sha256": "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce",
       "timing_backends": [
         "cupti",
