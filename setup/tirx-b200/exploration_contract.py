@@ -26,6 +26,94 @@ METHODS = {'ptr_to', 'alloc', 'move_base_to', 'commit', 'mma_desc', 'encode',
 # Enum classes whose members a module-level constant may name (the README spells swizzles as
 # txl.SwizzleMode.SWIZZLE_128B_ATOM).
 CONSTANT_ENUMS = {'txl.SwizzleMode'}
+
+# The DSL names kernel source may use. A name is an attribute chain from T or txl, spelled exactly; a
+# subscript is written [] (txl.ptx[]). txl forwards the names it does not define to T, so each name of
+# SCRIPT_NAMES and DTYPES is accepted as T.<name> and txl.<name>, and each of CUDA_NAMES as
+# T.cuda.<name> and txl.cuda.<name>. A chain below an instruction table spells a PTX instruction and
+# its modifiers (txl.ptx.ld.global_.f32, txl.ptx["fence.proxy.async.shared::cta"]) and is accepted.
+# The list is the device-kernel language of the TIRx-lite README and the task guides, and every name the
+# recorded correct candidates use. Not on it: host calls (the call_* builders, T.Call, T.Op), the IR,
+# parser and Python-callback constructors (make_node, pyfunc, setattr_, func_attr, ...), the
+# libraries' Python modules (T.ir, T.external_kernel, txl.entry, ...), the CUDA debug escapes
+# (T.cuda.printf, T.cuda.func_call, timers, IKET events) and the other backends' namespaces.
+INSTRUCTION_TABLES = ('T.ptx', 'txl.ptx')
+DTYPE_SCALARS = ('bool', 'boolean', 'void', 'bfloat16', 'bf16', 'f16', 'f32', 'f64',
+                 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64')
+DTYPE_VECTORS = ('float16', 'float32', 'float64', 'float4_e2m1fn', 'float6_e2m3fn', 'float6_e3m2fn',
+                 'float8_e3m4', 'float8_e4m3', 'float8_e4m3b11fnuz', 'float8_e4m3fn', 'float8_e4m3fnuz',
+                 'float8_e5m2', 'float8_e5m2fnuz', 'float8_e8m0fnu',
+                 'int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64')
+DTYPES = {*DTYPE_SCALARS, *(base + lanes for base in DTYPE_VECTORS
+                            for lanes in ('', 'x2', 'x4', 'x8', 'x16', 'x32', 'x64'))}
+SCRIPT_NAMES = {
+    # expressions
+    'abs', 'acos', 'acosh', 'address_of', 'asin', 'asinh', 'atan', 'atan2', 'atanh', 'atomic_add',
+    'bitwise_and', 'bitwise_not', 'bitwise_or', 'bitwise_xor', 'cast', 'ceil', 'ceildiv', 'clz',
+    'copysign', 'cos', 'cosh', 'dtype', 'erf', 'exp', 'exp10', 'exp2', 'fabs', 'floor', 'floordiv',
+    'floormod', 'fma', 'fmod', 'hypot', 'if_then_else', 'infinity', 'isfinite', 'isinf', 'isnan',
+    'isnullptr', 'ldexp', 'likely', 'log', 'log10', 'log1p', 'log2', 'logical_and', 'logical_not',
+    'logical_or', 'max', 'max_value', 'min', 'min_value', 'nearbyint', 'nextafter', 'popcount', 'pow',
+    'ptr_byte_offset', 'reinterpret', 'round', 'rsqrt', 'select', 'shift_left', 'shift_right',
+    'sigmoid', 'sin', 'sinh', 'sqrt', 'tan', 'tanh', 'trunc', 'truncdiv', 'truncmod',
+    'eq_', 'ne_', 'lt_', 'le_', 'gt_', 'ge_', 'and_', 'or_', 'not_', 'if_then_else_',
+    'gpu_warp_activemask', 'gpu_warp_shuffle', 'gpu_warp_shuffle_down', 'gpu_warp_shuffle_up',
+    'gpu_warp_shuffle_xor',
+    # expression nodes and types
+    'Add', 'And', 'BitwiseAnd', 'BitwiseNot', 'BitwiseOr', 'BitwiseXor', 'Broadcast', 'Cast', 'Div',
+    'EQ', 'FloatImm', 'FloorDiv', 'FloorMod', 'GE', 'GT', 'IntImm', 'LE', 'LShift', 'LT', 'Max', 'Min',
+    'Mod', 'Mul', 'NE', 'Not', 'Or', 'RShift', 'Ramp', 'Select', 'Shuffle', 'Sub', 'Var',
+    'broadcast', 'ramp', 'Ptr', 'ptr', 'handle', 'Tensor', 'TensorMap',
+    # statements, scopes and storage
+    'function', 'device_entry', 'launch_thread', 'if_', 'then_', 'else_', 'assign', 'bind_',
+    'serial', 'unroll', 'vectorized', 'grid', 'for_', 'while_', 'break_', 'continue_', 'return_',
+    'gpu_thread_return', 'assume', 'assume_aligned', 'assume_always', 'static_assert',
+    'local_scalar', 'shared_scalar', 'decl_scalar', 'alloc_scalar', 'alloc_local', 'alloc_shared',
+    'alloc_tensor', 'decl_tensor', 'tensor_store',
+}
+TXL_NAMES = {
+    'kernel', 'device_entry', 'cta_id', 'thread_id', 'warp_id', 'lane_id', 'specialize',
+    'warp_id_in_role', 'tid_in_role', 'smem_pool', 'smem_desc_add_16B_offset', 'local_scalar',
+    'alloc_local', 'alloc_tensor', 'decl_tensor', 'stack_alloca', 'reinterpret', 'uniform',
+    'keep_alive', 'cu_tensor_map_encode_tiled', 'query_cancel_first_ctaid_x',
+    'Pipeline', 'PipelineState', 'MBarrier', 'TMABar', 'TCGen05Bar', 'RingState', 'SmemDescriptor',
+    'KDesc', 'KStep', 'KTile', 'KTileView', 'ClusterLaunchControlScheduler',
+    'ClusterPersistentScheduler2D', 'FlashAttentionLPTScheduler', 'FlashAttentionLinearScheduler',
+    'SwizzleMode', 'smem.smem_desc_add_16B_offset', 'smem.SmemDescriptor', 'smem.KTileView',
+    'idioms.FULL_MASK', 'idioms.cast_f16x2_to_f32x2', 'idioms.decode_instr_descriptor',
+    'idioms.mma_chain', 'idioms.sigmoid_tanh_approx_f32', 'idioms.warp_scan_add',
+    *(f'SwizzleMode.{member}{value}' for member in ('SWIZZLE_NONE', 'SWIZZLE_32B_ATOM',
+                                                    'SWIZZLE_64B_ATOM', 'SWIZZLE_128B_ATOM')
+      for value in ('', '.value')),
+}
+CUDA_NAMES = {
+    'LaunchConfig', 'KernelAttributes', 'BackendConfig', 'TCGen05InstrDescriptorAttrs',
+    'TCGen05InstrDescriptorBlockScaledAttrs', 'TensorMapEncodeTiledAttr',
+    'any_sync', 'atomic_add', 'atomic_cas', 'ballot_sync', 'bfloat1622float2', 'bfloat162float',
+    'block_dim', 'block_idx', 'bmma_sync', 'clock64', 'cluster_cta_id', 'cluster_dim', 'cluster_id',
+    'cluster_sync', 'cta_max', 'cta_min', 'cta_pair_id', 'cta_reduce', 'cta_sum', 'cta_sync',
+    'cvta_generic_to_shared', 'decl_tmem', 'elect_sync', 'fadd2_rn', 'fdividef', 'ffs_u32',
+    'float22bfloat162_rn', 'float22bfloat162_rn_from_float2', 'float22half2', 'float2_x', 'float2_y',
+    'float8tohalf8', 'float_as_uint', 'fmul2_rn', 'fp8x4_e4m3_from_float4', 'get_tmem_addr',
+    'grid_dim', 'grid_sync', 'half2float', 'half8tofloat8', 'hmax2', 'hmin2', 'lane_id',
+    'linear_thread_id', 'make_float2', 'mbarrier_wait', 'mbarrier_wait_acquire_cluster', 'mma_fill',
+    'mma_store', 'mov_sreg', 'nano_sleep', 'reduce_add_sync_u32', 'reduce_min_sync_u32',
+    'sm100_2sm_leader_smem_addr', 'smem_addr_from_uint64', 'syncthreads_and', 'syncthreads_or',
+    'tcgen05_encode_instr_descriptor', 'tcgen05_encode_instr_descriptor_block_scaled',
+    'tcgen05_encode_matrix_descriptor', 'tcgen05.encode_instr_descriptor',
+    'tcgen05.encode_instr_descriptor_block_scaled', 'tcgen05.encode_matrix_descriptor',
+    'tensormap_encode_tiled', 'thread_fence', 'thread_idx', 'thread_in_warpgroup', 'thread_rank',
+    'trap_when_assert_failed', 'uint_as_float', 'wait_until', 'warp_id', 'warp_in_warpgroup',
+    'warp_max', 'warp_min', 'warp_reduce', 'warp_sum', 'warp_sync', 'warpgroup_id', 'warpgroup_sync',
+    'wgmma_encode_matrix_descriptor', 'wgmma_noop_barrier', 'wgmma.encode_matrix_descriptor',
+    'wgmma.noop_barrier',
+}
+DSL_NAMES = frozenset({
+    *(f'{root}.{name}' for root in ('T', 'txl') for name in SCRIPT_NAMES | DTYPES),
+    *(f'{root}.{name}.dtype' for root in ('T', 'txl') for name in DTYPES),
+    *(f'{root}.cuda.{name}' for root in ('T', 'txl') for name in CUDA_NAMES),
+    *(f'txl.{name}' for name in TXL_NAMES),
+})
 CONSTANT_OPERATORS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow,
                       ast.LShift, ast.RShift, ast.BitOr, ast.BitXor, ast.BitAnd,
                       ast.UAdd, ast.USub, ast.Invert, ast.Not)
@@ -82,6 +170,64 @@ def dsl_name(func):
     while isinstance(node, (ast.Attribute, ast.Subscript)):
         node = node.value
     return node is not func and isinstance(node, ast.Name) and node.id in ('T', 'txl')
+
+
+def dsl_chain(node, aliases=None, *, spelled=False):
+    """The DSL name an attribute/subscript chain spells, as DSL_NAMES writes it ('T.cuda.cta_sync',
+    'txl.ptx[]'), or None when it is not rooted at T, txl or a name aliasing one of them (aliases:
+    {name: 'T' or 'txl'}). spelled keeps an alias's own name as the root (I.cuda.cta_sync)."""
+    parts = []
+    while isinstance(node, (ast.Attribute, ast.Subscript)):
+        parts.append('.' + node.attr if isinstance(node, ast.Attribute) else '[]')
+        node = node.value
+    if not isinstance(node, ast.Name) or (aliases or {}).get(node.id, node.id) not in ('T', 'txl'):
+        return None
+    root = node.id if spelled else (aliases or {}).get(node.id, node.id)
+    return root + ''.join(reversed(parts))
+
+
+def accepted_dsl_name(name, accepted=frozenset()):
+    """Whether kernel source may use this DSL name: one of DSL_NAMES (or of accepted), or a chain below an
+    instruction table."""
+    return (name in DSL_NAMES or name in accepted
+            or any(name.startswith(table + sep) for table in INSTRUCTION_TABLES for sep in ('.', '[')))
+
+
+def dsl_aliases(tree):
+    """{name: 'T' or 'txl'} for each name a plain assignment binds to T or txl (I = T)."""
+    return {t.id: n.value.id for n in ast.walk(tree) if isinstance(n, ast.Assign)
+            and isinstance(n.value, ast.Name) and n.value.id in ('T', 'txl')
+            for t in n.targets if isinstance(t, ast.Name)}
+
+
+def dsl_violations(tree, accepted=frozenset()):
+    """[(message, node)] for the DSL names of one file: each chain from T, txl or an alias of them
+    (I = T) that accepted_dsl_name refuses, each other use of those names, and keyword unpacking (**) in a
+    call. A chain with a private or FORBIDDEN attribute is left to that rule. (A backend_config is checked
+    after tvm.compile, on the configuration it resolves to: factory_contract.module_violations.)"""
+    aliases = dsl_aliases(tree)
+    roots = {'T', 'txl', *aliases}
+    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    found = []
+    for n in ast.walk(tree):
+        up = parent.get(n)
+        if isinstance(n, (ast.Attribute, ast.Subscript)) and not (
+                isinstance(up, (ast.Attribute, ast.Subscript)) and up.value is n):
+            name = dsl_chain(n, aliases)
+            parts = name.replace('[]', '.').split('.') if name else []
+            if name and not accepted_dsl_name(name, accepted) and not any(
+                    p.startswith('_') or p in FORBIDDEN for p in parts):
+                found.append(('Unsupported DSL name: ' + dsl_chain(n, aliases, spelled=True), n))
+        if isinstance(n, ast.Name) and n.id in roots and isinstance(n.ctx, ast.Load):
+            chain_root = isinstance(up, (ast.Attribute, ast.Subscript)) and up.value is n
+            alias = isinstance(up, ast.Assign) and up.value is n and n.id in ('T', 'txl')
+            if not (chain_root or alias):
+                found.append((f'Unsupported use of {n.id}: only {n.id}.<name> is accepted', n))
+        if isinstance(n, ast.keyword):
+            if n.arg is None:
+                found.append(('Unsupported Python syntax: keyword unpacking (**)', n.value))
+
+    return found
 
 
 def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names=()):
@@ -186,5 +332,10 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names
                     if isinstance(root, ast.Name) and root.id not in {*parameters[:-1], 'T', 'txl'}:
                         continue
                 refuse('Cannot rebind imports, mutate inputs or assign attributes', n)
+    # The entry's decorator itself is left to the decorator rule (its arguments are checked).
+    decorators = {id(n.func if isinstance(n, ast.Call) else n) for n in fn.decorator_list}
+    for message, node in dsl_violations(tree):
+        if id(node) not in decorators:
+            refuse(message, node)
     raise_violations(violations)
     return tree

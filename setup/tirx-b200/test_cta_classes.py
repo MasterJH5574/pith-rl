@@ -240,9 +240,15 @@ class CtaClassTests(unittest.TestCase):
         self.assertEqual(len(analysis.key_terms), 2)
 
     def test_a_global_layout_is_refused(self):
+        # The source contract refuses T.TileLayout in kernel source (exploration_contract.DSL_NAMES); the
+        # CTA analysis still refuses a global layout on its own, so it is loaded here past the contract.
         source = LAYOUT
         self.path.write_text(source)
-        func = normalize_for_checks(load_kernel(self.path))[0]
+        with self.assertRaises(Exception) as contract:
+            load_kernel(self.path)
+        self.assertIn('Unsupported DSL name: T.TileLayout.from_iters', str(contract.exception))
+        with patch('factory_contract.validate'):
+            func = normalize_for_checks(load_kernel(self.path))[0]
         with self.assertRaises(CtaRefuse) as refused:
             analyze_ctas(func)
         self.assertIn('layout', str(refused.exception))

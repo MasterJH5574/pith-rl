@@ -33,10 +33,11 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertEqual(analyze(normalized).unsupported, ())
         self.assertTrue(analyze(f).unsupported)
 
-    def test_removed_storage_sync_is_trace_error(self):
+    def test_removed_storage_sync_is_refused_by_the_source_contract(self):
+        # tvm_storage_sync is not a DSL name (exploration_contract.DSL_NAMES), so it never reaches tracing.
         self.path.write_text(SOURCE.replace('T.cuda.cta_sync()', 'T.tvm_storage_sync("shared")'))
         result = check(self.path, 'synccheck')
-        self.assertEqual(result['failure_kind'], 'trace_error')
+        self.assertEqual(result['failure_kind'], 'source_contract')
         self.assertIn('tvm_storage_sync', result['error'])
 
     def test_unsafe_vectorized_forms_remain_unsupported(self):

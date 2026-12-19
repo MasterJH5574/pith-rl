@@ -81,7 +81,7 @@ def make_kernel():
         return descriptor
     def device(A, B, C, *, host):
         txl.ptx.tcgen05.wait__ld.sync.aligned()
-    device.__annotations__ = {'A': txl.gptr[txl.bf16, (128,128)]}
+    device.__annotations__ = {'A': txl.Tensor((128, 128), "bfloat16")}
     return txl.kernel(warps=4, host_prelude=host_prelude)(device)
 gemm = make_kernel()
 """
@@ -112,7 +112,7 @@ gemm = make_kernel()
   exploration.validate(REFERENCE.replace('        T.cuda.mbarrier_wait(bar.ptr_to([0]), ko % 2)\n',''))
   exploration.validate('''import tirx_kernels.tirx_lite as txl
 @txl.kernel(warps=4, arch="sm_100a", grid=1)
-def gemm(A: txl.gptr(txl.bf16), B: txl.gptr(txl.bf16), C: txl.gptr(txl.bf16)):
+def gemm(A: txl.Tensor((128, 128), "bfloat16"), B: txl.Tensor((128, 128), "bfloat16"), C: txl.Tensor((128, 128), "bfloat16")):
     a_desc, a_off = tile.encode(major="k", mma_k=16)
     _offset = a_off(0)
 ''')
@@ -128,11 +128,11 @@ def gemm(A: txl.gptr(txl.bf16), B: txl.gptr(txl.bf16), C: txl.gptr(txl.bf16)):
 def elected():
     return txl.cuda.elect_sync() != txl.uint32(0)
 @txl.kernel(warps=4, arch="sm_100a", grid=1)
-def gemm(A: txl.gptr(txl.bf16), B: txl.gptr(txl.bf16), C: txl.gptr(txl.bf16)):
+def gemm(A: txl.Tensor((128, 128), "bfloat16"), B: txl.Tensor((128, 128), "bfloat16"), C: txl.Tensor((128, 128), "bfloat16")):
     def wait_for_load():
         txl.ptx.tcgen05.wait__ld.sync.aligned()
     registers = [txl.uint32(i) for i in range(4)]
-    with txl.If(elected()), txl.Then():
+    with txl.if_(elected()), txl.then_():
         wait_for_load()
 '''
   exploration.validate(source)

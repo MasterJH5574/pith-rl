@@ -7,9 +7,10 @@ import importlib.util
 import json
 from pathlib import Path
 import secrets
+import shutil
 import sys
 
-from factory_contract import load_kernel, validate
+from factory_contract import library_violations, load_kernel, module_violations, validate
 
 REFERENCE = "/opt/trusted/native_reference.py"
 # Written by the prepare step; mounted read-only for the measure step.
@@ -73,6 +74,10 @@ def prepare(*, size=128):
         candidate = compile_kernel(candidate_function)
     except Exception as exc:
         return {**identity, "correct": False, "eligible": False, "failure_kind": "compile_error", "error": str(exc)[:2500]}
+    refused = module_violations(candidate)
+    if refused:
+        return {**identity, "correct": False, "eligible": False, "failure_kind": "source_contract",
+                "error": "\n".join(refused)[-2500:]}
     identity['compiled'] = True
     codes = {}
     for label, executable in [('reference', reference), ('candidate', candidate)]:
@@ -87,6 +92,11 @@ def prepare(*, size=128):
     ARTIFACTS.mkdir()
     reference.export_library(str(ARTIFACTS / 'reference.so'))
     candidate.export_library(str(ARTIFACTS / 'candidate.so'))
+    refused = library_violations(ARTIFACTS / 'candidate.so')
+    if refused:
+        shutil.rmtree(ARTIFACTS)
+        return {**identity, "compiled": False, "correct": False, "eligible": False,
+                "failure_kind": "source_contract", "error": "\n".join(refused)[-2500:]}
     (ARTIFACTS / 'prepare.json').write_text(json.dumps({
         'size': size, 'identity': identity, 'generated_code': codes, 'candidate_mma': candidate_mma,
         'target': json.loads(json.dumps(target.export(), default=str)),

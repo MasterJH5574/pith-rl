@@ -89,6 +89,17 @@ CASES = [
      'def mxfp8_quantize(', ['exactly one of @txl.kernel() or @T.function']),
     ('lambda', lambda s: s.replace(BODY, '    f = lambda y: y\n' + BODY),
      'f = lambda y: y', ['Lambda is not supported']),
+    ('host extern call', lambda s: s.replace(BODY, '    w = txl.call_pure_extern("getpid", ty="int32")\n' + BODY),
+     'w = txl.call_pure_extern("getpid", ty="int32")',
+     ['txl.call_pure_extern is not one of the T and txl names', 'DSL_NAMES in /opt/exploration_contract.py']),
+    ('library module', lambda s: s.replace(BODY, '    w = txl.entry.tvm_tirx.base.os.getpid()\n' + BODY),
+     'w = txl.entry.tvm_tirx.base.os.getpid()', ['txl.entry.tvm_tirx.base.os.getpid is not one of']),
+    ('device printf', lambda s: s.replace(BODY, '    txl.cuda.printf("x")\n' + BODY),
+     'txl.cuda.printf("x")', ['txl.cuda.printf is not one of']),
+    ('txl as a value', lambda s: s.replace(BODY, '    w = helper(txl)\n' + BODY),
+     'w = helper(txl)', ['txl is used here as a value']),
+    ('keyword unpacking', lambda s: s.replace(BODY, '    w = helper(**{"x": v})\n' + BODY),
+     'w = helper(**{"x": v})', ['keyword unpacking (**mapping)']),
 ]
 
 
