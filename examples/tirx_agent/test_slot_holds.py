@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 FIELDS = {'wait_start', 'acquired', 'released', 'slot', 'pool', 'queue_position', 'queue', 'kind', 'retry',
           'expected_lease_seconds', 'poll_seconds', 'head_at', 'host', 'pid', 'run', 'job', 'program',
-          'busy_retries', 'outcome', 'error'}
+          'class', 'class_wait', 'busy_retries', 'outcome', 'error'}
 
 
 def _hold_many(runtime, count):

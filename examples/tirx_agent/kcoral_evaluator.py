@@ -465,6 +465,53 @@ def execute_or_busy(client, program, timeout_seconds, busy_path=None, timing=Non
         raise EvaluationInfrastructureError(JUDGE_DISCONNECTED) from error
 
 
+# Clients that are not rollout arms may hold only a share of the slots. TIRX_SLOT_CLASS names the
+# process's class: arm (the default; no cap), training or audit. A capped class takes one of its
+# class tokens, flock'd files $TIRX_RL_RUNTIME/kcoral-class-<class>-{0..cap-1}.lock, before it joins
+# the slot queue, and keeps it until its slot is released, so at most `cap` of its requests are
+# queued or held at once. TIRX_SLOT_CLASS_CAP overrides the cap: a number (this class) or
+# class=cap pairs (training=2,audit=1). Every client of a class should use the same cap.
+SLOT_CLASS_CAPS = {'training': 2, 'audit': 1}
+
+
+def slot_class():
+    """(class, cap) of this process; cap None when the class is not capped."""
+    name = os.environ.get('TIRX_SLOT_CLASS', '').strip() or 'arm'
+    caps = dict(SLOT_CLASS_CAPS)
+    override = os.environ.get('TIRX_SLOT_CLASS_CAP', '').strip()
+    try:
+        if override.isdigit():
+            caps[name] = int(override)
+        elif override:
+            caps.update((k.strip(), int(v)) for k, v in (pair.split('=') for pair in override.split(',')))
+    except ValueError:
+        pass  # a malformed override keeps the defaults
+    cap = caps.get(name)
+    if name == 'arm' or not re.fullmatch(r'[a-z0-9_-]{1,32}', name) or cap is None or not 0 < cap < KCORAL_MAX_IN_FLIGHT:
+        return name, None
+    return name, cap
+
+
+def _open_lock(path):
+    return open(path, 'a')
+
+
+def _take_class_token(directory, name, cap, poll_seconds):
+    """Wait for one of the class's `cap` tokens; return its locked handle. Raises OSError if a token
+    file cannot be opened (the caller then queues without one)."""
+    while True:
+        for index in range(cap):
+            handle = _open_lock(os.path.join(directory, f'kcoral-class-{name}-{index}.lock'))
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                handle.close()
+                continue
+            return handle
+        episode_clock.check_cap()
+        time.sleep(poll_seconds)
+
+
 def _try_slot(directory):
     """Lock a free slot file without waiting; return (index, handle) or None."""
     for index in range(KCORAL_MAX_IN_FLIGHT):
@@ -601,6 +648,7 @@ def slot_hold_record(timing, kind, released, outcome, error=None):
             'poll_seconds': timing.get('poll_seconds'), 'head_at': timing.get('queue_head_at'),
             'host': socket.gethostname(), 'pid': os.getpid(), 'run': _run_name(), 'job': job,
             'program': os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else None,
+            'class': timing.get('slot_class'), 'class_wait': timing.get('class_wait_seconds'),
             'busy_retries': timing.get('busy_retries'), 'outcome': outcome,
             'error': None if error is None else str(error)[:200]}
 
@@ -674,6 +722,8 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
     slot index, the number of tickets ahead at enqueue, the queue mode and the key's shift, when
     the waiter first became the head (queue_head_at) and its last poll interval (poll_seconds).
 
+    A client of a capped class (slot_class) first takes a class token, counted in the slot wait.
+
     Every wait appends one record to the hold log (log_slot_hold) after the slot is released,
     with `kind` naming the holder (SLOT_KINDS; else timing['kind'], else 'other'). TIRX_SLOT_KIND,
     when set, names every hold of the process (e.g. calibrate).
@@ -683,11 +733,20 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
     tickets = os.path.join(directory, 'kcoral-tickets')
     now = time.time_ns()
     timing['slot_wait_start'] = now / 1e9
-    key = queue_key(now, lease_seconds, retry)
-    timing.update(queue_shift_seconds=(key - now) / 1e9, expected_lease_seconds=lease_seconds, retry=retry)
-    ticket = None
+    ticket = token = None
     outcome, released, failure = 'ok', None, None
     try:
+        timing['slot_class'], cap = slot_class()
+        if cap is not None:
+            # A capped class's token first (SLOT_CLASS_CAPS); its wait is part of the slot wait.
+            try:
+                token = _take_class_token(directory, timing['slot_class'], cap, poll_seconds)
+            except OSError as error:  # e.g. a full quota: queue as before, never fail the request
+                timing['slot_class_fallback'] = errno.errorcode.get(error.errno, str(error.errno))
+            timing['class_wait_seconds'] = time.time() - timing['slot_wait_start']
+            now = time.time_ns()  # the queue key is the arrival in the slot queue
+        key = queue_key(now, lease_seconds, retry)
+        timing.update(queue_shift_seconds=(key - now) / 1e9, expected_lease_seconds=lease_seconds, retry=retry)
         try:
             name, ticket = _enqueue(tickets, key)
         except OSError as error:
@@ -733,6 +792,8 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
         outcome, failure = type(error).__name__, error
         raise
     finally:
+        if token is not None:
+            token.close()  # the class token, once the slot is released
         # After the release, so the record never delays a peer's slot.
         log_slot_hold(directory, timing, kind, time.time() if released is None else released, outcome, failure)
 
