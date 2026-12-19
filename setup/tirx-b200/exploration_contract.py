@@ -1,8 +1,11 @@
-"""Declarative authoring boundary, without a prescribed GEMM implementation.
+"""Source contract for kernel source: any Python is accepted except the known escape routes.
 
-This complements disposable process isolation; it is not a Python security proof.
-Unlike the guided contract, it does not prescribe identifiers, loops, launch
-geometry, barriers, or a change relative to the trusted timing reference.
+Kernel source runs as Python in the trusted prepare step (the TIRx parser traces a T.function, txl.kernel
+calls its function). The contract refuses only routes from it to the host process, the libraries' Python
+modules or the timing (deny_violations), plus the imports, the entry's ABI, rebinding an import, writing
+an input and assigning an attribute of an import; any other name is left to the trace, which fails on a
+name that does not exist. It complements process isolation and the checks of the compiled module
+(factory_contract.module_violations, library_violations); it is not a Python security proof.
 """
 import ast
 
@@ -12,23 +15,10 @@ IMPORTS = {
     'from tvm_tirx.backend.cuda.layout import mma_shared_layout',
     'import tirx_kernels.tirx_lite as txl',
 }
+IMPORT_NAMES = ('T', 'txl', 'mma_shared_layout', 'SMEMPool')
+# Host calls and host-side compilation: the call/extern builders, the macro front end and compilation.
 FORBIDDEN = {'call_extern', 'call_packed', 'call_cpacked', 'call_intrin',
-             'llvm_intrin', 'extern', 'evaluate', 'macro', 'compile', 'jit'}
-# The methods a kernel may call, in both submission forms: the tensor, pool, descriptor and barrier
-# methods the TIRx-lite README documents (.offset_of, .permute, .rearrange and .scope among them),
-# and the warp-role, pipeline-state and scheduler methods (txl.specialize roles, txl.RingState,
-# txl.PipelineState, the txl schedulers) that the factory form has always accepted.
-METHODS = {'ptr_to', 'alloc', 'move_base_to', 'commit', 'mma_desc', 'encode',
-           'init', 'slice', 'view', 'reinterpret', 'reshape', 'wait', 'arrive',
-           'offset_of', 'permute', 'rearrange', 'scope',
-           'role', 'register_scope', 'worker', 'remote_view', 'emit', 'advance', 'run_scheduler',
-           'advance_coords', 'consume', 'consume_wg', 'mark_done_if_drained', 'valid', 'reset'}
-# Enum classes whose members a module-level constant may name (the README spells swizzles as
-# txl.SwizzleMode.SWIZZLE_128B_ATOM).
-CONSTANT_ENUMS = {'txl.SwizzleMode'}
-CONSTANT_OPERATORS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow,
-                      ast.LShift, ast.RShift, ast.BitOr, ast.BitXor, ast.BitAnd,
-                      ast.UAdd, ast.USub, ast.Invert, ast.Not)
+             'llvm_intrin', 'extern', 'macro', 'compile', 'jit'}
 
 
 # Deny rules for the known routes from kernel source (Python run in the trusted prepare step) to the host
@@ -54,6 +44,10 @@ NAMESPACES = frozenset({'T', 'txl', 'T.cuda', 'txl.cuda', 'txl.smem', 'txl.idiom
 DENIED_BUILTINS = frozenset({'eval', 'exec', 'compile', 'open', '__import__', 'getattr', 'setattr',
                              'delattr', 'globals', 'locals', 'vars', 'exit', 'quit', 'breakpoint', 'help', 'credits',
                              'copyright', 'license'})
+# Exceptions that are not an Exception: raised from kernel source they pass every `except Exception` of the
+# prepare step and end it without a report (raise SystemExit(0) exits 0 with an empty stdout).
+EXIT_EXCEPTIONS = frozenset({'SystemExit', 'KeyboardInterrupt', 'GeneratorExit', 'BaseException',
+                             'BaseExceptionGroup'})
 # Frame, code and function internals (and any co_*): they reach other code's globals and builtins.
 INTROSPECTION_ATTRIBUTES = frozenset({
     'gi_frame', 'gi_code', 'f_globals', 'f_locals', 'f_builtins', 'f_back', 'f_code', 'cr_frame', 'ag_frame',
@@ -81,44 +75,6 @@ def raise_violations(violations):
     distinct = list(dict.fromkeys(violations))
     if distinct:
         raise ContractViolations(distinct)
-
-
-def constant_value(node, constants):
-    """Whether a module-level value is a constant: a literal; a tuple, list, set or dict of
-    constants; arithmetic or bitwise operators on constants; an earlier module-level constant by
-    name; or a member of a CONSTANT_ENUMS class."""
-    if isinstance(node, ast.Constant):
-        return True
-    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-        return all(constant_value(e, constants) for e in node.elts)
-    if isinstance(node, ast.Dict):
-        return all(k is not None and constant_value(k, constants) for k in node.keys) and all(
-            constant_value(v, constants) for v in node.values)
-    if isinstance(node, ast.UnaryOp):
-        return isinstance(node.op, CONSTANT_OPERATORS) and constant_value(node.operand, constants)
-    if isinstance(node, ast.BinOp):
-        return (isinstance(node.op, CONSTANT_OPERATORS) and constant_value(node.left, constants)
-                and constant_value(node.right, constants))
-    if isinstance(node, ast.Name):
-        return node.id in constants
-    if isinstance(node, ast.Attribute):
-        return ast.unparse(node.value) in CONSTANT_ENUMS and not node.attr.startswith('_')
-    return False
-
-
-def dsl_name(func):
-    """Whether a call's callee names the DSL itself: an attribute or subscript chain rooted at T or txl
-    with no call inside it (txl.ptx.ld.global_.f32, txl.ptx["and.b32"], T.cuda.cta_sync). A method of a
-    value the DSL returned (txl.smem_pool().offset_of, txl.thread_id().astype) is a method call, which
-    only the METHODS list allows, as it would be on a named variable. Calling a DSL call's result directly
-    is a DSL call only for the kernel constructors (txl.kernel(...)(device)): T.meta_var(f)(...) or
-    T.constexpr(f)(...) would call f."""
-    if isinstance(func, ast.Call):
-        return dsl_chain(func.func) in KERNEL_CONSTRUCTORS
-    node = func
-    while isinstance(node, (ast.Attribute, ast.Subscript)):
-        node = node.value
-    return node is not func and isinstance(node, ast.Name) and node.id in ('T', 'txl')
 
 
 def dsl_chain(node, aliases=None):
@@ -196,6 +152,17 @@ def deny_violations(tree, packed_calls=frozenset()):
             found.append(('Denied Python syntax: ' + type(n).__name__, n))
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in DENIED_BUILTINS:
             found.append(('Denied builtin: ' + n.id, n))
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in EXIT_EXCEPTIONS:
+            found.append(('Denied exception: ' + n.id, n))
+        if isinstance(n, (ast.AsyncFunctionDef, ast.AsyncFor, ast.AsyncWith)) or (
+                isinstance(n, ast.comprehension) and n.is_async):
+            found.append(('Denied Python syntax: ' + ('async comprehension' if isinstance(n, ast.comprehension)
+                                                      else type(n).__name__), n))
+        # Calling the result of a T/txl call: only the kernel constructors return a function to call
+        # (T.meta_var(f)(...) and T.constexpr(f)(...) would call f).
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Call) and dsl_chain(n.func.func, aliases)
+                and dsl_chain(n.func.func, aliases) not in KERNEL_CONSTRUCTORS):
+            found.append(('Denied call of a T/txl call result: ' + ast.unparse(n.func)[:80], n))
         if isinstance(n, ast.Attribute):
             if n.attr in INTROSPECTION_ATTRIBUTES or n.attr.startswith('co_'):
                 found.append(('Denied introspection attribute: ' + n.attr, n))
@@ -240,11 +207,40 @@ def deny_violations(tree, packed_calls=frozenset()):
     return found
 
 
+def binding_violations(tree, inputs=()):
+    """[(message, node)] for rebinding an import (any binding of T, txl, mma_shared_layout or SMEMPool other
+    than its allowed import: the chain checks rely on those names), writing an input (a subscript store rooted
+    at one of inputs) and assigning an attribute of an import or an alias of one (T.x = f would replace
+    library code in the trusted prepare step)."""
+    aliases = dsl_aliases(tree)
+    found = []
+    imports = {id(alias) for n in getattr(tree, 'body', ()) if isinstance(n, (ast.Import, ast.ImportFrom))
+               for alias in n.names}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)) and n.id in IMPORT_NAMES:
+            found.append(('Cannot rebind an import: ' + n.id, n))
+        elif isinstance(n, ast.arg) and n.arg in IMPORT_NAMES:
+            found.append(('Cannot rebind an import: ' + n.arg, n))
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name in IMPORT_NAMES:
+            found.append(('Cannot rebind an import: ' + n.name, n))
+        elif isinstance(n, ast.alias) and id(n) not in imports and (n.asname or n.name).split('.')[0] in IMPORT_NAMES:
+            found.append(('Cannot rebind an import: ' + (n.asname or n.name), n))
+        elif isinstance(n, (ast.Attribute, ast.Subscript)) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            root = n.value
+            while isinstance(root, (ast.Attribute, ast.Subscript)):
+                root = root.value
+            name = isinstance(root, ast.Name) and root.id
+            if name in IMPORT_NAMES or name in aliases:
+                found.append(('Cannot assign an attribute of an import: ' + ast.unparse(n)[:80], n))
+            elif isinstance(n, ast.Subscript) and name in inputs:
+                found.append(('Cannot write an input: ' + name, n))
+    return found
+
+
 def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names=()):
-    """Check the inline form. A file without exactly one module-level def of the entry raises
-    ValueError at once; otherwise every violation found is raised together (ContractViolations).
-    Module-level assignments to metadata_names (the literal __all__ factory_contract checks) are
-    skipped."""
+    """Check the inline form. A file without exactly one module-level def of the entry raises ValueError at
+    once; otherwise every violation found is raised together (ContractViolations). Module-level assignments
+    to metadata_names (the literal __all__ factory_contract checks) are skipped."""
     if len(source) > 100000:
         raise ValueError('Source exceeds 100 KB')
     tree = ast.parse(source)
@@ -260,18 +256,6 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names
         violations.append((message, getattr(node, 'lineno', None)))
 
     fn = entries[0]
-    helpers = sorted((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n is not fn),
-                     key=lambda n: (n.lineno, n.col_offset))
-    helper_names = {n.name for n in helpers}
-    reserved = {'T', 'txl', entry, 'mma_shared_layout', 'SMEMPool', *parameters}
-    named = set()
-    for n in helpers:
-        if n.name in reserved or n.name in named:
-            refuse('DSL helpers must have distinct, non-reserved names', n)
-        named.add(n.name)
-    for n in helpers:
-        if n.decorator_list:
-            refuse('Only the gemm entry may be decorated', n.decorator_list[0])
     args = fn.args
     if ([n.arg for n in args.args] != list(parameters) or args.defaults
             or args.kw_defaults or args.vararg or args.kwarg or args.kwonlyargs or args.posonlyargs):
@@ -279,70 +263,14 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names
     decorators = [ast.unparse(n.func if isinstance(n, ast.Call) else n) for n in fn.decorator_list]
     if decorators not in [['T.function'], ['txl.kernel']]:
         refuse('Use @T.function or @txl.kernel', fn)
-    constants = set()
-    for n in tree.body:
-        if isinstance(n, ast.FunctionDef):
-            continue
-        if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str):
-            continue
-        if isinstance(n, (ast.Import, ast.ImportFrom)) and ast.unparse(n) in IMPORTS:
-            continue
-        if isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) for t in n.targets):
-            if not constant_value(n.value, constants):
-                refuse('Unsupported module-level constant: ' + ', '.join(t.id for t in n.targets), n)
-            constants.update(t.id for t in n.targets)
-            continue
-        refuse('Only documented imports, literal constants, gemm and DSL helpers are allowed', n)
-    protected = reserved | helper_names
-    descriptor_offsets = set()
-    for node in ast.walk(fn):
-        if (isinstance(node, ast.Assign) and len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Tuple) and len(node.targets[0].elts) == 2
-                and isinstance(node.targets[0].elts[1], ast.Name)
-                and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
-                and node.value.func.attr == 'encode'):
-            descriptor_offsets.add(node.targets[0].elts[1].id)
     for n in ast.walk(tree):
-        if isinstance(n, (ast.Import, ast.ImportFrom)) and n not in tree.body:
+        if isinstance(n, (ast.Import, ast.ImportFrom)) and (n not in tree.body or ast.unparse(n) not in IMPORTS):
             refuse('Imports must be module-level and allowlisted', n)
-        if isinstance(n, (ast.Lambda, ast.ClassDef, ast.Try, ast.Raise, ast.Delete,
-                          ast.Global, ast.Nonlocal, ast.While, ast.AsyncFunctionDef,
-                          ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            refuse('Unsupported Python syntax: ' + type(n).__name__, n)
-        if isinstance(n, ast.arg) and n.arg in protected - set(parameters):
-            refuse('Cannot shadow an import, entry or helper with an argument', n)
-        if isinstance(n, (ast.For, ast.comprehension)) and any(isinstance(t, ast.Name) and t.id in protected for t in ast.walk(n.target)):
-            refuse('Cannot rebind a protected name in a loop', n if isinstance(n, ast.For) else n.target)
-        if isinstance(n, ast.comprehension) and n.is_async:
-            refuse('Async comprehensions are unsupported', n.target)
         if isinstance(n, ast.Name) and n.id.startswith('__'):
             refuse('Private names are unsupported', n)
-        if isinstance(n, ast.Attribute) and (n.attr.startswith('_') or n.attr in FORBIDDEN):
+        if isinstance(n, ast.Attribute) and n.attr.startswith('_'):
             refuse('Unsupported attribute: ' + n.attr, n)
-        if isinstance(n, ast.Call):
-            name = ast.unparse(n.func)
-            allowed = name in {'mma_shared_layout', 'SMEMPool', 'range', 'min', 'max', 'int', 'float', 'len'} | helper_names
-            allowed |= name in descriptor_offsets
-            allowed |= dsl_name(n.func)
-            allowed |= isinstance(n.func, ast.Attribute) and n.func.attr in METHODS
-            if not allowed:
-                refuse('Unsupported authoring call: ' + name, n)
-        if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
-            for target in targets:
-                if isinstance(target, (ast.Tuple, ast.List)) and all(
-                        isinstance(t, ast.Name) and t.id not in protected for t in target.elts):
-                    continue
-                if isinstance(target, ast.Name) and target.id not in protected:
-                    continue
-                if isinstance(target, ast.Subscript):
-                    root = target.value
-                    while isinstance(root, ast.Subscript):
-                        root = root.value
-                    if isinstance(root, ast.Name) and root.id not in {*parameters[:-1], 'T', 'txl'}:
-                        continue
-                refuse('Cannot rebind imports, mutate inputs or assign attributes', n)
-    for message, node in deny_violations(tree):
+    for message, node in binding_violations(tree, parameters[:-1]) + deny_violations(tree):
         refuse(message, node)
     raise_violations(violations)
     return tree

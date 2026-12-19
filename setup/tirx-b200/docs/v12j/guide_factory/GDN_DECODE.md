@@ -85,36 +85,33 @@ separately. Submit ends the episode; it does not evaluate.
 Export `gdn_decode` from `/workspace/kernel.py` in one of two forms. Its kernel takes `(Q, K, V, A, B, A_LOG, DT_BIAS, S)`
 in this order and writes only `S`.
 - Inline form: a module-level `def gdn_decode(Q, K, V, A, B, A_LOG, DT_BIAS, S)` decorated with `@txl.kernel()` or `@T.function`.
-  Other functions are undecorated helpers that run while it is traced. Module-level assignments
-  bind names, not tuples, to literals, earlier constants, `txl.SwizzleMode` members, and containers
-  or arithmetic and bitwise operations of them.
+  Other functions are helpers that run while it is traced.
 - Factory form: no module-level `def gdn_decode`, but one module-level assignment `gdn_decode = make(...)`,
   where `make` is any function defined in the file (written `native_factory(...)` elsewhere; it is
   not a library function). It runs on import, traces a nested `@txl.kernel()` or `@T.function`
   kernel with the parameters above and returns that Kernel or Function, which the evaluator compiles.
 
-Both forms accept only these module-level imports: `from tvm_tirx.script import tirx as T`,
-`import tirx_kernels.tirx_lite as txl`, `from tvm_tirx.backend.cuda.layout import mma_shared_layout`
-and `from tvm_tirx.backend.cuda.lang import SMEMPool`. Calls are limited to `T.*` and `txl.*`
-(including `txl.ptx[...]`), functions defined in the file, `mma_shared_layout`, `SMEMPool`, `range`,
-`min`, `max`, `int`, `float`, `len`, the offset function returned by `.encode`, and the methods
-`.alloc`, `.arrive`, `.commit`, `.encode`, `.init`, `.mma_desc`, `.move_base_to`, `.offset_of`,
-`.permute`, `.ptr_to`, `.rearrange`, `.reinterpret`, `.reshape`, `.scope`, `.slice`, `.view`,
-`.wait`, `.role`, `.register_scope`, `.worker`, `.remote_view`, `.emit`, `.advance`,
-`.run_scheduler`, `.advance_coords`, `.consume`, `.consume_wg`, `.mark_done_if_drained`, `.valid`
-and `.reset`. The factory form also accepts `tuple`, `list`, `str`, `bool`, assignments to a
-defined function's `__annotations__`, and one host call,
-`T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (or `txl.call_packed`) with that literal
-first argument. Refused: other methods, `while`, `lambda`,
-`class`, `try`/`raise`, `del`,
-`global`/`nonlocal`, `async`, set/dict comprehensions, generator expressions, names starting with
-`__`, attributes starting with `_`, other attribute assignments, rebinding an import, and the
-attributes `evaluate`, `macro`, `compile`, `jit`, `extern`, `call_extern`, `call_intrin`,
-`llvm_intrin`, `call_cpacked` and `call_packed` otherwise. Host routes are also refused (/opt/exploration_contract.py).
-In the inline form, other assignments
-target new local names, tuples of them, or
-subscripts of `S` or of local buffers; parameters,
-imports, the entry and helpers cannot be rebound, and helper names are distinct and unreserved. The source is at most 100 KB; a literal `__all__` is accepted.
+Both forms accept only these module-level imports:
+`from tvm_tirx.backend.cuda.lang import SMEMPool`,
+`from tvm_tirx.backend.cuda.layout import mma_shared_layout`,
+`from tvm_tirx.script import tirx as T` and `import tirx_kernels.tirx_lite as txl`. Any other Python
+is accepted but the routes /opt/exploration_contract.py denies: other imports, and imports inside
+functions; names starting with `__` and attributes starting with `_`; binding `SMEMPool`, `T`,
+`mma_shared_layout` and `txl` again, assigning an attribute of one, and writing an input; the
+host-call and channel names in its DENIED_NAMES, `call_cpacked*` and `*_lowered`; the libraries'
+Python modules in its MODULE_CHAINS (and the same under `txl`), and `T`, `txl`, `T.cuda`,
+`txl.cuda`, `txl.smem` or `txl.idioms` used as a value; the builtins in its DENIED_BUILTINS and the
+exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt` and
+`SystemExit`; the frame and code attributes in its INTROSPECTION_ATTRIBUTES and `co_*`; `yield`,
+`await` and `async`; calling the result of a `T`/`txl` call other than `txl.kernel(...)` or
+`T.function(...)`; `check_ir=False`, `allowed_func_calls` and `**` options of `txl.kernel` and
+`T.function`; `LaunchConfig` arguments other than `block`, `cluster`, `dynamic_smem_bytes`, `grid`,
+`preferred_cluster` and `programmatic_stream_serialization`; inside a `@T.function`, the names
+`Axis`, `Tx`, `script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them; a `T.let[...]`
+type other than a `T`/`txl` name, a dtype string, a module-level string constant or a value's
+`.dtype`. The factory form's one host call is `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)`
+(or `txl.call_packed`) with that literal first argument, and it may assign a function's
+`__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
 
 Use `python /opt/harness_check.py synccheck`, `racecheck`, `dump`, or `numsim`
 with `/workspace/kernel.py`. NumSim checks one random case;

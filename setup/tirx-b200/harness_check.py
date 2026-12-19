@@ -590,7 +590,7 @@ def explain_violations(source, entry, parameters, violations):
     whole = {line for message, line in violations
              if message.startswith(('Unsupported module-level constant', 'Unsupported Python syntax',
                                     'Unsupported factory syntax'))}
-    shown = []
+    shown, rules = [], []
     for message, line in violations:
         if line in whole and message.startswith(('Unsupported authoring call', 'Unsupported factory call')):
             continue
@@ -600,17 +600,27 @@ def explain_violations(source, entry, parameters, violations):
             text = f'line {line}: `{code}`: {message}' if line else message
         if (line, text) not in shown:
             shown.append((line, text))
-    shown.sort(key=lambda pair: (pair[0] is None, pair[0] or 0))
+            rules.append(message.split(':', 1)[0])
+    order = sorted(range(len(shown)), key=lambda i: (shown[i][0] is None, shown[i][0] or 0))
+    shown, rules = [shown[i] for i in order], [rules[i] for i in order]
+    # The first VIOLATIONS_SHOWN in line order, then the first of each rule not shown yet, so every rule
+    # the file breaks is named at least once.
+    selected = list(range(min(len(shown), VIOLATIONS_SHOWN)))
+    named = {rules[i] for i in selected}
+    for i, rule in enumerate(rules):
+        if rule not in named:
+            selected.append(i)
+            named.add(rule)
     said, out = set(), []
-    for _, text in shown[:VIOLATIONS_SHOWN]:
+    for _, text in [shown[i] for i in sorted(selected)]:
         sentences = SENTENCE.split(text)
         kept = [s for i, s in enumerate(sentences) if i == 0 or s not in said]
         said.update(sentences)
         out.append(' '.join(kept))
     if len(shown) > 1:
         out[0] += FIRST_OF.format(count=len(shown))
-    if len(shown) > VIOLATIONS_SHOWN:
-        out.append(MORE_VIOLATIONS.format(count=len(shown) - VIOLATIONS_SHOWN))
+    if len(shown) > len(selected):
+        out.append(MORE_VIOLATIONS.format(count=len(shown) - len(selected)))
     return '\n'.join(out)
 
 
@@ -914,10 +924,24 @@ DENIED = {
                                  'low-level IR check.'),
     'Denied T.function option': ("{name} is not accepted: check_ir=False and allowed_func_calls disable the kernel's "
                                  'low-level IR check.'),
+    'Denied exception': ('{name} is not accepted in kernel source: it is not an Exception, so raised while the '
+                         'kernel is traced it would end the evaluation without a result.'),
+    'Denied call of a T/txl call result': ('calling the result of {name} is not accepted: only txl.kernel(...) and '
+                                           'T.function(...) return a function to call; T.meta_var(f) and '
+                                           'T.constexpr(f) would hand back f itself.'),
     'Denied LaunchConfig argument': ('the LaunchConfig argument {name} is not accepted: kernel source may set only '
                                      'grid, block, cluster, preferred_cluster, dynamic_smem_bytes and '
                                      'programmatic_stream_serialization. The evaluator launches and times the kernel '
                                      'on its own stream, with the other launch attributes at their defaults.'),
+}
+BINDING_RULES = {
+    'rebind an import': ('{name} is one of the imports (T, txl, mma_shared_layout, SMEMPool) and cannot be bound '
+                         'again (assigned, used as a parameter or loop variable, or defined); the source checks '
+                         'read these names as the libraries.'),
+    'assign an attribute of an import': ('{name} assigns an attribute of an imported library, which would change '
+                                         'library code for the rest of the evaluation; assign local names instead.'),
+    'write an input': ('{name} is an input of the kernel and read-only here; write only the output and local '
+                       'buffers.'),
 }
 SMEM_CALL = 'txl.smem is a module, not a function; a shared-memory pool is txl.smem_pool().'
 MODULE_EQUIVALENT = ' Use {name}, the same name outside the module.'
@@ -990,13 +1014,12 @@ def explain_contract(source, entry, parameters, message, line=None):
     """The rule behind one contract message, at its line (`line`, the line the contract recorded,
     else the first node it can apply to); None when it is not recognized or cannot be located."""
     import re
-    from exploration_contract import FORBIDDEN, IMPORTS, METHODS
+    from exploration_contract import FORBIDDEN, IMPORTS
     tree = ast.parse(source)
     lines = source.splitlines()
     signature = f"{entry}({', '.join(parameters)})"
     imports = '; '.join(sorted(IMPORTS))
-    calls = ('T.* and txl.* calls (txl.ptx.* included), helpers defined in this file, '
-             'range/min/max/int/float/len, and the methods .' + ', .'.join(sorted(METHODS)))
+    calls = 'any call but the routes the source contract denies'
 
     def at(node, text):
         code = lines[node.lineno - 1].strip() if 0 < node.lineno <= len(lines) else ''
@@ -1056,7 +1079,7 @@ def explain_contract(source, entry, parameters, message, line=None):
             return at(node, rule) + ' ' + preamble
         node = first(lambda n: True) if line is not None else None
         if node is not None and on_line(node):
-            if message.startswith('Factory permits') and isinstance(node, (ast.Import, ast.ImportFrom)):
+            if message.startswith(('Factory permits', 'Factory imports')) and isinstance(node, (ast.Import, ast.ImportFrom)):
                 return at(node, f'this import is not allowed. The only allowed imports are: {imports}.') + ' ' + preamble
             if message.startswith('Factory permits'):
                 return at(node, 'not allowed at module level. Module level may hold only the allowed imports, '
@@ -1112,8 +1135,9 @@ def explain_contract(source, entry, parameters, message, line=None):
         node = first(lambda n: type(n).__name__ == kind)
         return node and at(node, f'{kind} is not supported in kernel source.')
     if message.startswith('Imports must be module-level'):
-        node = first(lambda n: isinstance(n, (ast.Import, ast.ImportFrom)) and n not in tree.body)
-        return node and at(node, f'imports must be at module level and one of: {imports}.')
+        node = first(lambda n: isinstance(n, (ast.Import, ast.ImportFrom))
+                     and (n not in tree.body or ast.unparse(n) not in IMPORTS))
+        return node and at(node, f'this import is not allowed: imports must be at module level and one of: {imports}.')
     if message.startswith('Cannot shadow an import, entry or helper'):
         node = first(lambda n: isinstance(n, ast.arg) and n.arg in (reserved | helpers) - set(parameters))
         return node and at(node, f'argument {node.arg} reuses a reserved name (an import, {entry} or a helper).')
@@ -1172,6 +1196,12 @@ def explain_contract(source, entry, parameters, message, line=None):
         if node is not None and kind == 'Denied library module':
             text += module_equivalent(tree, name, node)
         return node and at(node, text)
+    match = re.match(r'Cannot (rebind an import|assign an attribute of an import|write an input): (.+)$', message, re.S)
+    if match:
+        kind, name = match.groups()
+        node = first(lambda n: (isinstance(n, ast.expr) and ast.unparse(n)[:80] == name) or getattr(n, 'arg', None) == name
+                     or getattr(n, 'id', None) == name or getattr(n, 'name', None) == name)
+        return node and at(node, BINDING_RULES[kind].format(name=name))
     match = re.match(r'Denied use of ([\w.]+) as a value$', message)
     if match:
         from exploration_contract import dsl_aliases, dsl_chain

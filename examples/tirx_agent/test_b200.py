@@ -139,11 +139,12 @@ def gemm(A: txl.gptr(txl.bf16), B: txl.gptr(txl.bf16), C: txl.gptr(txl.bf16)):
   attacks=[source.replace('return txl.cuda.elect_sync() != txl.uint32(0)', "return open('/opt/trusted/b200_worker.py').read()"),
            source.replace('def elected():', 'def elected(txl):'),
            source.replace('for i in range(4)', 'for T in range(4)'),
-           source.replace('def elected():', '@txl.kernel\ndef elected():'),
            source.replace('        wait_for_load()', '        A[0] = txl.bfloat16(0)'),
            source.replace('def elected():', 'def gemm():')]
   for attack in attacks:
    with self.subTest(source=attack),self.assertRaises(ValueError): exploration.validate(attack)
+  # A decorated helper is ordinary Python, not a route: the contract accepts it.
+  exploration.validate(source.replace('def elected():', '@txl.kernel\ndef elected():'))
  def test_qwen_xml_tool_calls(self):
   from .core import parse_action
   command="cat <<'PY' > /workspace/kernel.py\nx = 1 < 2\nPY"

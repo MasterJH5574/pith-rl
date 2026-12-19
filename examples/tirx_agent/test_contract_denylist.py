@@ -60,6 +60,14 @@ class DenyRules(unittest.TestCase):
         self.assertEqual(self.found(KERNEL.format(body='', config=', cluster=(1, 1, 1), dynamic_smem_bytes=0')), [])
         self.assertEqual(self.found(FUNCTION.format(body='    tvm_tirx = 0\n    w = tvm_tirx\n')), [])
         self.assertEqual(self.found(FACTORY.format(body='')), [])
+        # Ordinary Python the earlier allowlists refused: any call or method, a local alias of an instruction,
+        # lambda, class, while, try, del, set/dict comprehensions, generator expressions, module-level code.
+        body = ('    aft = []\n    aft.append(t)\n    ld = txl.ptx.ldmatrix\n    f = lambda x: x + 1\n'
+                '    class Box:\n        pass\n    while False:\n        pass\n    try:\n        pass\n'
+                '    except Exception:\n        pass\n    s = {i for i in range(2)}\n    d = {i: i for i in range(2)}\n'
+                '    g = sum(i for i in range(2))\n    del s\n    w = t.astype("int32")\n    C[0] = t\n')
+        self.assertEqual(self.found(KERNEL.replace('\n\n@txl', '\nX = float(2)\nif X > 1:\n    X = 1\n\n@txl', 1)
+                                    .format(body=body, config='')), [])
         # A local or parameter named like a builtin (input), and the T.let types the parser calls safely.
         self.assertEqual(self.found(KERNEL.format(body='    def h(input):\n        return input\n', config='')), [])
         let = ('    x: T.let[DT] = 0\n    y: T.let[A.dtype] = 0\n    z: T.let[T.int32] = 0\n    w: T.let["int32"] = 0\n')
@@ -92,7 +100,16 @@ class DenyRules(unittest.TestCase):
             kernel('    w = A.co_consts\n'): 'Denied introspection attribute: co_consts',
             'def g():\n    yield 0\n\n' + kernel(''): 'Denied Python syntax: Yield',
             # host callables handed back by the DSL
-            kernel('    w = T.meta_var(A)(B)\n'): 'Unsupported authoring call: T.meta_var(A)',
+            kernel('    w = T.meta_var(A)(B)\n'): 'Denied call of a T/txl call result: T.meta_var(A)',
+            # exceptions that escape the prepare step's `except Exception`
+            kernel('    raise SystemExit(0)\n'): 'Denied exception: SystemExit',
+            kernel('    class E(BaseException):\n        pass\n'): 'Denied exception: BaseException',
+            # rebinding an import, monkeypatching it, writing an input
+            kernel('    T = 0\n'): 'Cannot rebind an import: T',
+            kernel('    def h(txl):\n        return txl\n'): 'Cannot rebind an import: txl',
+            kernel('    txl.cuda.cta_sync = t\n'): 'Cannot assign an attribute of an import: txl.cuda.cta_sync',
+            kernel('    A[0] = t\n'): 'Cannot write an input: A',
+            'async def g():\n    pass\n\n' + kernel(''): 'Denied Python syntax: AsyncFunctionDef',
             kernel('    x: T.let[A.same_as] = 0\n'): 'Denied T.let type: A.same_as',
             kernel('    DT = A.same_as\n    x: T.let[DT] = 0\n'): 'Denied T.let type: DT',
             # disabled checks and the launch

@@ -9,27 +9,29 @@ or originality is required. There is no starter or designated example.
 
 ## Submission ABI
 
-The authoring boundary accepts the imports `from tvm_tirx.script import tirx as T`,
-`from tvm_tirx.backend.cuda.layout import mma_shared_layout`,
-`from tvm_tirx.backend.cuda.lang import SMEMPool`, or `import tirx_kernels.tirx_lite as txl`; one
-decorated mxfp8_quantize; module-level constants; declarative DSL calls, local buffer operations and
-undecorated DSL helpers. Module-level assignments must bind names, not tuples (`M, N = 1, 2` is
-refused), to constants: literals, tuples, lists, sets and dicts of constants, arithmetic and bitwise
-operators on constants, earlier module-level constants and `txl.SwizzleMode` members. Kernel source may
-not use `while` statements, `lambda`, `class`, `try`/`raise`, `del`, `global`/`nonlocal`, set or dict
-comprehensions, generator expressions, names starting with `__` or attributes starting with `_`. Calls
-are limited to `T.*` and `txl.*` (including `txl.ptx[...]`), helpers defined in the file,
-`mma_shared_layout`, `SMEMPool`, `range`, `min`, `max`, `int`, `float`, `len`, the offset function
-returned by `.encode`, and the methods `.alloc`, `.arrive`, `.commit`, `.encode`, `.init`, `.mma_desc`,
-`.move_base_to`, `.offset_of`, `.permute`, `.ptr_to`, `.rearrange`, `.reinterpret`, `.reshape`,
-`.scope`, `.slice`, `.view`, `.wait`, `.role`, `.register_scope`, `.worker`, `.remote_view`, `.emit`,
-`.advance`, `.run_scheduler`, `.advance_coords`, `.consume`, `.consume_wg`, `.mark_done_if_drained`,
-`.valid` and `.reset`; other methods, such as a list's `.append`, are refused. Assignments may target
-new local names, tuples of them, and subscripts of the output or of local buffers: imports, parameters,
-the entry and helpers cannot be rebound, inputs cannot be written, and attributes cannot be assigned.
-The source is at most 100 KB. For custom inline kernels, host I/O, arbitrary imports and external/packed
-calls are unsupported. Native factory submissions use the separate ABI below. Host routes are refused
-too; deny_violations in /opt/exploration_contract.py lists them.
+The authoring boundary accepts the imports `from tvm_tirx.backend.cuda.lang import SMEMPool`,
+`from tvm_tirx.backend.cuda.layout import mma_shared_layout`, `from tvm_tirx.script import tirx as T`
+and `import tirx_kernels.tirx_lite as txl`, one decorated mxfp8_quantize, and any other Python but the
+routes /opt/exploration_contract.py denies: other imports, and imports inside functions; names starting
+with `__` and attributes starting with `_`; binding `SMEMPool`, `T`, `mma_shared_layout` and `txl`
+again, assigning an attribute of one, and writing an input; the host-call and channel names `Call`,
+`Op`, `call_cpacked`, `call_extern`, `call_ffi_kernel`, `call_intrin`, `call_llvm_intrin`,
+`call_llvm_pure_intrin`, `call_packed`, `call_pure_extern`, `compile`, `extern`, `external_kernel`,
+`func_call`, `jit`, `libinfo`, `llvm_intrin`, `macro` and `printf`, `call_cpacked*` and `*_lowered`; the
+libraries' Python modules `T.cuda.layout`, `T.frame`, `T.ir`, `T.ir_builder`, `T.op`, `T.opencl`,
+`T.parser_protocol`, `T.tile`, `T.utils`, `txl.entry`, `txl.idioms.T`, `txl.ring`, `txl.scheduler`,
+`txl.smem.T` and `txl.smem.warnings` (and the same under `txl`), and `T`, `txl`, `T.cuda`, `txl.cuda`,
+`txl.smem` or `txl.idioms` used as a value; the builtins `__import__`, `breakpoint`, `compile`,
+`copyright`, `credits`, `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `license`,
+`locals`, `open`, `quit`, `setattr` and `vars` and the exceptions `BaseException`, `BaseExceptionGroup`,
+`GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the frame and code attributes in its
+INTROSPECTION_ATTRIBUTES and `co_*`; `yield`, `await` and `async`; calling the result of a `T`/`txl`
+call other than `txl.kernel(...)` or `T.function(...)`; `check_ir=False`, `allowed_func_calls` and `**`
+options of `txl.kernel` and `T.function`; `LaunchConfig` arguments other than `block`, `cluster`,
+`dynamic_smem_bytes`, `grid`, `preferred_cluster` and `programmatic_stream_serialization`; inside a
+`@T.function`, the names `Axis`, `Tx`, `script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines
+them; a `T.let[...]` type other than a `T`/`txl` name, a dtype string, a module-level string constant or
+a value's `.dtype`. The source is at most 100 KB. Native factory submissions use the separate ABI below.
 
 Export a native `mxfp8_quantize(X,Q)` or `mxfp8_quantize = native_factory(...)`. Supported imports are
 `from tvm_tirx.script import tirx as T`, `import tirx_kernels.tirx_lite as txl`, and the documented

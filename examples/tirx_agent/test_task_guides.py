@@ -15,17 +15,23 @@ SPEC.loader.exec_module(guides)
 REGISTRY_TASKS = [task for task in task_registry.tasks() if task not in task_registry.LEGACY_TASKS]
 
 
-def contract_names():
-    """(METHODS, FORBIDDEN, IMPORTS, the factory form's extra methods, if it has any) read from the contract
-    sources."""
-    inline = ast.parse((BASE / 'exploration_contract.py').read_text())
-    values = {node.targets[0].id: ast.literal_eval(node.value) for node in inline.body
-              if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-              and node.targets[0].id in ('METHODS', 'FORBIDDEN', 'IMPORTS')}
-    factory = (BASE / 'factory_contract.py').read_text()
-    extra = re.search(r"node\.func\.attr in METHODS \| (\{[^}]*\})", factory)
-    return values['METHODS'], values['FORBIDDEN'], values['IMPORTS'], ast.literal_eval(extra.group(1)) if extra else set()
+def contract():
+    """This checkout's exploration_contract module."""
+    import sys
+    sys.path.insert(0, str(BASE))
+    import exploration_contract
+    return exploration_contract
 
+
+def stated_routes(text, contract):
+    """The contract's rules a guide's text states: its imports, the names, builtins, exceptions and launch fields
+    it denies, and the place the full rules are."""
+    text = ' '.join(text.split())
+    names = list(contract.IMPORTS) + list(contract.EXIT_EXCEPTIONS) + list(contract.LAUNCH_CONFIG_FIELDS)
+    for name in names:
+        assert f'`{name}`' in text, name
+    assert '/opt/exploration_contract.py denies' in text
+    assert 'The source is at most 100 KB' in text
 
 class TaskGuideTests(unittest.TestCase):
     def test_written_variants_are_current(self):
@@ -85,7 +91,7 @@ class TaskGuideTests(unittest.TestCase):
             self.assertEqual(sorted(old + added), sorted(new + removed), task)
 
     def test_factory_guides_state_both_forms_as_the_contract_accepts(self):
-        methods, forbidden, imports, extra = contract_names()
+        c = contract()
         for task in REGISTRY_TASKS:
             spec = task_registry.get_task(task)
             for options in (('guide_factory',), ('guide_factory', 'guide_layout')):
@@ -95,59 +101,31 @@ class TaskGuideTests(unittest.TestCase):
                 self.assertIn(f'`{spec.entry} = make(...)`', text)
                 self.assertIn('`native_factory(...)` elsewhere; it is not a library function', text)
                 self.assertIn('Each command starts with an empty `/tmp`; only `/workspace` persists.', text)
-                self.assertIn('Module-level assignments bind names, not tuples, to literals, earlier constants, '
-                              '`txl.SwizzleMode` members, and containers or arithmetic and bitwise operations of '
-                              'them.', text)
-                self.assertNotIn('constant expressions without calls', text)
-                abi = text.split('## Submission ABI', 1)[1].split('## ', 1)[0]
-                for name in imports:
-                    self.assertIn(f'`{name}`', abi)
-                for name in methods | extra:
-                    self.assertIn(f'`.{name}`', abi)
-                for name in forbidden:
-                    self.assertIn(f'`{name}`', abi)
-                listed = set(re.findall(r'`\.(\w+)`', abi.split('Refused:')[0]))
-                self.assertEqual(listed, methods | extra)
+                stated_routes(text.split('## Submission ABI', 1)[1].split('## ', 1)[0], c)
 
-    def test_inline_guides_list_the_methods_the_contract_accepts(self):
+    def test_inline_guides_state_the_routes_the_contract_denies(self):
         """The guides without guide_factory (the v12i guide, guide_layout, the legacy GEMM and attention
-        guides) state the inline form's rules: the same method list as the contract, the source size
-        limit, and that only /workspace persists between commands."""
-        methods = contract_names()[0]
+        guides) state the contract's rules as rendered from it, and that only /workspace persists."""
+        c = contract()
         texts = {(task, options): guides.build(guides.parse(task), options)
                  for task in REGISTRY_TASKS for options in ((), ('guide_layout',))}
         texts.update({(name, ()): (BASE / 'docs' / name).read_text() for name in ('GEMM.md', 'ATTENTION.md')})
         for key, text in texts.items():
-            text = ' '.join(text.split())
-            listed = text.split('and the methods ', 1)[1].split('; other methods', 1)[0]
-            self.assertEqual(set(re.findall(r'`\.(\w+)`', listed)), methods, key)
-            self.assertIn("other methods, such as a list's `.append`, are refused.", text, key)
-            self.assertIn('The source is at most 100 KB.', text, key)
-            self.assertIn('Each command starts with an empty `/tmp`; only `/workspace` persists.', text, key)
-            self.assertIn('Module-level assignments must bind names, not tuples (`M, N = 1, 2` is refused), to '
-                          'constants: literals, tuples, lists, sets and dicts of constants, arithmetic and bitwise '
-                          'operators on constants, earlier module-level constants and `txl.SwizzleMode` members.',
-                          text, key)
-            self.assertNotIn('must be literal constants', text, key)
+            with self.subTest(key=key):
+                stated_routes(text, c)
+                self.assertIn(' '.join(guides.substitute(guides.BOUNDARY, 'X').split()).split('one decorated X')[1],
+                              ' '.join(text.split()))
+                self.assertIn('Each command starts with an empty `/tmp`; only `/workspace` persists.',
+                              ' '.join(text.split()))
 
-    def test_module_level_constants_are_as_documented(self):
-        """The forms the guides name: accepted values, and a tuple target refused (inline form)."""
-        import sys
-        sys.path.insert(0, str(BASE))
-        import exploration_contract
+    def test_ordinary_python_the_guides_no_longer_refuse_is_accepted(self):
+        c = contract()
         kernel = '@txl.kernel()\ndef gemm(A, B, C):\n    pass\n'
-
-        def accepted(line):
-            try:
-                exploration_contract.validate('import tirx_kernels.tirx_lite as txl\nM = 1\n' + line + '\n' + kernel)
-            except ValueError:
-                return False
-            return True
-        for line in ('X = 64 * 2048', 'X = M << 2 | 1', 'X = -M', 'X = (1, [M, 2], {3}, {4: 5})',
-                     'X = txl.SwizzleMode.SWIZZLE_128B_ATOM', "X = 'a'"):
-            self.assertTrue(accepted(line), line)
-        for line in ('M, N = 1, 2', 'X = float(2)', 'X = 1 if M else 2', 'X = M < 2', 'X = undefined + 1'):
-            self.assertFalse(accepted(line), line)
+        for line in ('M, N = 1, 2', 'X = float(2)', 'X = 1 if 2 else 3', 'f = lambda y: y', 'xs = [1]\nxs.append(2)'):
+            c.validate('import tirx_kernels.tirx_lite as txl\n' + line + '\n' + kernel)
+        for line in ('X = eval', 'txl.cuda.cta_sync = 1', 'X = SystemExit'):
+            with self.assertRaises(ValueError):
+                c.validate('import tirx_kernels.tirx_lite as txl\n' + line + '\n' + kernel)
 
     def test_options_mount_their_guide_variant(self):
         for task in REGISTRY_TASKS:
