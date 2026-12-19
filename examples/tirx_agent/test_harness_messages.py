@@ -996,6 +996,21 @@ class ExplainedContractTests(HarnessTool):
                 return tool.explain(source, 'mxfp8_quantize', ('X', 'Q'), 'source_contract', exc)
         raise AssertionError('accepted')
 
+    def test_a_denied_module_names_its_equivalent_and_txl_smem_called_names_the_pool(self):
+        source = GOOD.replace(BODY, '    st = txl.ring.RingState(2)\n' + BODY)
+        txl = types.ModuleType('tirx_kernels.tirx_lite')
+        txl.RingState = object
+        script = types.ModuleType('tvm_tirx.script')
+        script.tirx = types.ModuleType('tvm_tirx.script.tirx')
+        stubs = {'tirx_kernels': types.ModuleType('tirx_kernels'), 'tirx_kernels.tirx_lite': txl,
+                 'tvm_tirx': types.ModuleType('tvm_tirx'), 'tvm_tirx.script': script}
+        with mock.patch.dict(sys.modules, stubs):
+            text = self.explain(source)
+        self.assertIn('txl.ring is a Python module of the libraries', text)
+        self.assertIn('Use txl.RingState, the same name outside the module.', text)
+        text = self.explain(GOOD.replace(BODY, '    pool = txl.smem()\n' + BODY))
+        self.assertIn('txl.smem is a module, not a function; a shared-memory pool is txl.smem_pool().', text)
+
     def test_several_violations_are_listed_once_each_in_line_order(self):
         source = GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nX2 = float(2)\n').replace(
             BODY, '    xs = [v]\n    xs.append(v)\n    xs.append(v)\n    f = lambda y: y\n' + BODY)

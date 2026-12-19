@@ -890,7 +890,9 @@ DENIED = {
     'Denied library module': ("{name} is a Python module of the libraries, from which host modules (sys, os, ...) "
                               'are reachable; kernel source uses the T and txl names instead.'),
     'Denied builtin': ('{name} is not accepted in kernel source: it reaches dynamic code, files, reflection or the '
-                       'host process. Other builtins are fine.'),
+                       'host process. The source contract refuses eval, exec, compile, open, __import__, getattr, '
+                       'setattr, delattr, globals, locals, vars, exit, quit, breakpoint, help, credits, copyright '
+                       'and license wherever they are read.'),
     'Denied introspection attribute': ("attribute .{name} is not accepted: frame, code and function internals reach "
                                        "other code's globals and builtins."),
     'Denied Python syntax': ('{name} is not accepted in kernel source: a generator or coroutine frame reaches its '
@@ -898,7 +900,8 @@ DENIED = {
     'Denied parser name': ("{name} is not defined in this file. Inside a @T.function it would resolve in the parser's "
                            'namespace, where it is a library module.'),
     'Denied T.let type': ('T.let[{name}] is not accepted: the parser calls the type T.let holds while it traces, so it '
-                          'must be a T or txl type or a dtype string.'),
+                          "must be a T or txl type, a dtype string, a module-level string constant or a value's "
+                          '.dtype.'),
     'Denied txl.kernel option': ("{name} is not accepted: check_ir=False and allowed_func_calls disable the kernel's "
                                  'low-level IR check.'),
     'Denied T.function option': ("{name} is not accepted: check_ir=False and allowed_func_calls disable the kernel's "
@@ -908,6 +911,8 @@ DENIED = {
                                      'programmatic_stream_serialization. The evaluator launches and times the kernel '
                                      'on its own stream, with the other launch attributes at their defaults.'),
 }
+SMEM_CALL = 'txl.smem is a module, not a function; a shared-memory pool is txl.smem_pool().'
+MODULE_EQUIVALENT = ' Use {name}, the same name outside the module.'
 DENIED_VALUE = ('{name} is used here as a value; kernel source uses it only through its names ({name}.<name>) or a '
                 'plain alias (I = {name}), since as a value it would carry a library module past these checks.')
 MODULE_CONSTANT = ('a module-level constant must be a literal, a tuple/list of constants, arithmetic on literals and '
@@ -941,6 +946,36 @@ def file_end(tree, lines):
         inside = FILE_ENDS_INSIDE.format(kind='class' if isinstance(node, ast.ClassDef) else 'def',
                                          name=node.name + ('' if isinstance(node, ast.ClassDef) else '(...)'))
     return FILE_ENDS.format(line=last, inside=inside)
+
+
+def module_equivalent(tree, module, node):
+    """' Use <name>, ...' when the name a denied library-module chain reaches (txl.ring.RingState) also exists
+    outside the module (txl.RingState, T.<name>, T.cuda.<name>); '' otherwise or outside the sandbox."""
+    from exploration_contract import MODULE_CHAINS, dsl_aliases, dsl_chain
+    parents = {id(c): p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
+    outer = node
+    while isinstance(parents.get(id(outer)), ast.Attribute) and parents[id(outer)].value is outer:
+        outer = parents[id(outer)]
+    chain = dsl_chain(outer, dsl_aliases(tree)) or ''
+    rest = chain[len(module) + 1:].split('.')[0] if chain.startswith(module + '.') else ''
+    if not rest:
+        return ''
+    try:
+        from tvm_tirx.script import tirx as T
+        import tirx_kernels.tirx_lite as txl
+    except Exception:
+        return ''
+    roots = {'T': T, 'txl': txl}
+    for candidate in (f"{module.split('.')[0]}.{rest}", f'txl.{rest}', f'T.{rest}', f'T.cuda.{rest}'):
+        try:
+            obj = roots[candidate.split('.')[0]]
+            for part in candidate.split('.')[1:]:
+                obj = getattr(obj, part)
+        except Exception:
+            continue
+        if not any(candidate == m or candidate.startswith(m + '.') for m in MODULE_CHAINS):
+            return MODULE_EQUIVALENT.format(name=candidate)
+    return ''
 
 
 def explain_contract(source, entry, parameters, message, line=None):
@@ -1125,12 +1160,19 @@ def explain_contract(source, entry, parameters, message, line=None):
         node = first(lambda n: (isinstance(n, ast.keyword) or isinstance(n, ast.expr)) and (
             ast.unparse(n)[:80] == name or getattr(n, 'attr', None) == name or getattr(n, 'id', None) == name
             or type(n).__name__ == name))
-        return node and at(node, DENIED[kind].format(name=name))
+        text = DENIED[kind].format(name=name)
+        if node is not None and kind == 'Denied library module':
+            text += module_equivalent(tree, name, node)
+        return node and at(node, text)
     match = re.match(r'Denied use of ([\w.]+) as a value$', message)
     if match:
         from exploration_contract import dsl_aliases, dsl_chain
         aliases = dsl_aliases(tree)
         node = first(lambda n: isinstance(n, (ast.Name, ast.Attribute)) and dsl_chain(n, aliases) == match.group(1))
+        parents = {id(c): p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
+        called = node is not None and isinstance(parents.get(id(node)), ast.Call) and parents[id(node)].func is node
+        if called and match.group(1) == 'txl.smem':
+            return at(node, SMEM_CALL)
         return node and at(node, DENIED_VALUE.format(name=match.group(1)))
     if message.startswith('Expected exactly') and fn:
         return at(fn, f'the entry must be def {signature}: exactly these parameters, in this order, with no '

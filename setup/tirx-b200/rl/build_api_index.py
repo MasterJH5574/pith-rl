@@ -16,6 +16,7 @@ setup/tirx-b200/docs/v12j/TIRX_API_INDEX.md.
 """
 import argparse
 import importlib
+import importlib.util
 import inspect
 import itertools
 import sys
@@ -29,10 +30,10 @@ of its docstring, and the file that defines it (under the venv's site-packages).
 module-level public names and every `txl.ptx` call form; members of classes and deeper
 attributes are not listed. Search with `rg -n 'NAME' /opt/tirx-docs/TIRX_API_INDEX.md`.
 
-Kernel source may not use some of these names: the source contract (deny_violations in
-/opt/exploration_contract.py) refuses host-call builders and channels (the call_* builders,
-`T.Call`, `T.Op`, `func_call`, `printf`, `external_kernel`) and the libraries' Python modules
-(`T.ir`, `T.ir_builder`, `T.op`, `txl.entry`, ...).
+The libraries' Python modules that the source contract denies (`T.ir`, `T.ir_builder`, `T.op`,
+`txl.entry`, ...; deny_violations in /opt/exploration_contract.py) are left out. The contract also
+refuses some names listed here: host-call builders and channels (the call_* builders, `T.Call`,
+`T.Op`, `func_call`, `printf`, `external_kernel`).
 """
 # --literal (knowledge-base option api_index_literal) lists, under each txl.ptx form, its literal
 # spellings: every combination of its required slots' choices, alone and with one choice of one optional
@@ -97,6 +98,23 @@ def public(obj):
     return sorted(name for name in names if not name.startswith('_'))
 
 
+def denied_module(name):
+    """Whether a name is, or is under, a library-module chain the source contract denies (MODULE_CHAINS of this
+    checkout's exploration_contract.py)."""
+    from pathlib import Path
+    global _MODULE_CHAINS
+    if _MODULE_CHAINS is None:
+        spec = importlib.util.spec_from_file_location(
+            'exploration_contract_for_index', Path(__file__).resolve().parents[1] / 'exploration_contract.py')
+        contract = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(contract)
+        _MODULE_CHAINS = contract.MODULE_CHAINS
+    return any(name == m or name.startswith(m + '.') for m in _MODULE_CHAINS)
+
+
+_MODULE_CHAINS = None
+
+
 def namespace_lines(prefix, obj, roots, depth=1, seen=None):
     """One line per public name of obj, and (to `depth` levels) of the namespaces among them that
     belong to the same package."""
@@ -104,6 +122,8 @@ def namespace_lines(prefix, obj, roots, depth=1, seen=None):
     lines, nested = [], []
     package = (getattr(obj, '__name__', '') or '').split('.')[0]
     for name in public(obj):
+        if denied_module(f'{prefix}.{name}'):
+            continue  # a library module the source contract denies: kernel source cannot use its names
         try:
             value = getattr(obj, name)
         except Exception as error:  # noqa: BLE001 - recorded, not fatal
