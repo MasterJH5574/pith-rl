@@ -595,7 +595,7 @@ TRACE_RULES = (
      'txl.assign stores into one element of a tensor in local scope (txl.alloc_local); this destination is '
      'not a tensor element.'),
     ('stmt within If frame should be either in ThenFrame or ElseFrame',
-     'inside `with txl.if_(cond):` (or T.If), statements must be inside its `with txl.then_():` or '
+     'inside `with txl.if_(cond):` (or T.if_), statements must be inside its `with txl.then_():` or '
      '`with txl.else_():` frame; this line emits a statement directly in the if_ frame.'),
 )
 LOW_LEVEL_IR_RULE = ('Rule: a txl kernel may not read or write a tensor in global or shared memory by element '
@@ -826,8 +826,8 @@ FACTORY_ONLY_PACKED = (' The tensor-map host encode T.call_packed("runtime.cuTen
                        'only in the factory form.')
 FUNCTIONS_SHOWN = 8
 DSL_NAME = ('{name} is not one of the T and txl names kernel source may use: DSL_NAMES in '
-            '/opt/exploration_contract.py lists them (built from SCRIPT_NAMES, DTYPES, CUDA_NAMES and TXL_NAMES), '
-            'and every instruction under txl.ptx or T.ptx is accepted. Host calls, IR constructors and the '
+            '/opt/exploration_contract.py lists them (built from SCRIPT_NAMES, T_NAMES, DTYPES, CUDA_NAMES and '
+            'TXL_NAMES), and every instruction under txl.ptx or T.ptx is accepted. Host calls, IR constructors and the '
             "libraries' Python modules are not part of kernel source.")
 BARE_DSL = '{name} is used here as a value; kernel source uses T and txl only through their names (T.<name>, txl.<name>).'
 MODULE_CONSTANT = ('a module-level constant must be a literal, a tuple/list of constants, arithmetic on literals and '

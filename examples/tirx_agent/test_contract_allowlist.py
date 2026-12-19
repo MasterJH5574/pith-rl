@@ -98,6 +98,37 @@ gemm = make()
             self.validate(source.replace('txl.call_packed("runtime.cuTensorMapEncodeTiled", 0)',
                                          'txl.call_pure_extern("getpid", ty="int32")'))
 
+    def test_documented_layout_and_reexport_names_are_accepted(self):
+        # Names the knowledge base documents (the API index, the reference kernels) that are kernel DSL: the
+        # layout constructors, handle_add_byte_offset, and txl.smem's and txl.idioms' re-exports of names
+        # already accepted.
+        body = '''    lay = T.TileLayout.from_iters(shard=[T.Iter(32, 1, "m")], replica=[])
+    spec = T.TileLayout(T.S[32:1])
+    swz = txl.smem.ComposeLayout(1, 3, 4, txl.smem.TileLayout(txl.smem.S[8:1]))
+    p = txl.handle_add_byte_offset(A.data, 16)
+    mode = txl.smem.SwizzleMode.SWIZZLE_128B_ATOM
+    view = txl.idioms.KTileView
+'''
+        self.assertEqual(self.violations(body), [])
+
+    def test_namespaces_of_reexports_stay_closed(self):
+        # Accepting txl.smem.<name> accepts that exact chain only: the module itself, its other attributes
+        # (its T, its imported modules) and a class's other members stay refused.
+        for chain in ('txl.smem', 'txl.smem.T.call_extern', 'txl.smem.warnings.warn', 'txl.idioms.T',
+                      'txl.smem.SMEMPool.alloc', 'T.TileLayout.check_well_formed', 'T.smem', 'txl.smem.Iter',
+                      'T.S', 'T.Axis', 'txl.TileLayout', 'T.meta_var', 'T.let', 'T.constexpr', 'txl.constexpr'):
+            with self.subTest(chain=chain):
+                found = self.violations(f'    x = {chain}\n')
+                self.assertTrue(found and found[0].startswith(('Unsupported DSL name: ', 'Unsupported attribute: ')),
+                                found)
+
+    def test_host_value_passthroughs_stay_refused(self):
+        # meta_var returns its argument, T.let[f] calls f while tracing, and the parser strips constexpr
+        # from T.constexpr(f)(...): each would hand kernel source a host callable (T.meta_var(open)(...)).
+        for source in ('    f = T.meta_var(print)(1)\n', '    x: T.let[exit] = 0\n', '    T.constexpr(print)(1)\n'):
+            with self.subTest(source=source):
+                self.assertTrue(self.violations(source), source)
+
     def test_allowlist_has_no_escape(self):
         names = self.contract.DSL_NAMES
         for root in ('T', 'txl'):

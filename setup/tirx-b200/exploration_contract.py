@@ -25,7 +25,7 @@ METHODS = {'ptr_to', 'alloc', 'move_base_to', 'commit', 'mma_desc', 'encode',
            'advance_coords', 'consume', 'consume_wg', 'mark_done_if_drained', 'valid', 'reset'}
 # Enum classes whose members a module-level constant may name (the README spells swizzles as
 # txl.SwizzleMode.SWIZZLE_128B_ATOM).
-CONSTANT_ENUMS = {'txl.SwizzleMode'}
+CONSTANT_ENUMS = {'txl.SwizzleMode', 'txl.smem.SwizzleMode'}
 
 # The DSL names kernel source may use. A name is an attribute chain from T or txl, spelled exactly; a
 # subscript is written [] (txl.ptx[]). txl forwards the names it does not define to T, so each name of
@@ -37,6 +37,13 @@ CONSTANT_ENUMS = {'txl.SwizzleMode'}
 # parser and Python-callback constructors (make_node, pyfunc, setattr_, func_attr, ...), the
 # libraries' Python modules (T.ir, T.external_kernel, txl.entry, ...), the CUDA debug escapes
 # (T.cuda.printf, T.cuda.func_call, timers, IKET events) and the other backends' namespaces.
+# Added after the knowledge base was checked against the list (every T/txl name its guides, API index,
+# examples and reference kernels spell): the layout constructors (TileLayout, ComposeLayout, Iter and the
+# S[...]/R[...] spec builders, FFI data objects that emit nothing), handle_add_byte_offset (one fixed
+# pointer-offset intrinsic, as ptr_byte_offset) and txl.smem's and txl.idioms' re-exports of names already
+# listed. Not added: meta_var (the identity: T.meta_var(f)(...) calls any host callable f), the let
+# annotation (T.let[f] calls f at trace time) and the constexpr marker (the parser strips it, leaving the
+# call of its argument).
 INSTRUCTION_TABLES = ('T.ptx', 'txl.ptx')
 DTYPE_SCALARS = ('bool', 'boolean', 'void', 'bfloat16', 'bf16', 'f16', 'f32', 'f64',
                  'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64')
@@ -70,7 +77,11 @@ SCRIPT_NAMES = {
     'gpu_thread_return', 'assume', 'assume_aligned', 'assume_always', 'static_assert',
     'local_scalar', 'shared_scalar', 'decl_scalar', 'alloc_scalar', 'alloc_local', 'alloc_shared',
     'alloc_tensor', 'decl_tensor', 'tensor_store',
+    'handle_add_byte_offset', 'Iter', 'R[]',
 }
+# Names of T that tirx-lite deliberately does not forward (txl.<name> raises AttributeError), so they are
+# accepted as T.<name> only.
+T_NAMES = {'TileLayout', 'TileLayout.from_iters', 'ComposeLayout', 'S[]'}
 TXL_NAMES = {
     'kernel', 'device_entry', 'cta_id', 'thread_id', 'warp_id', 'lane_id', 'specialize',
     'warp_id_in_role', 'tid_in_role', 'smem_pool', 'smem_desc_add_16B_offset', 'local_scalar',
@@ -82,8 +93,11 @@ TXL_NAMES = {
     'SwizzleMode', 'smem.smem_desc_add_16B_offset', 'smem.SmemDescriptor', 'smem.KTileView',
     'idioms.FULL_MASK', 'idioms.cast_f16x2_to_f32x2', 'idioms.decode_instr_descriptor',
     'idioms.mma_chain', 'idioms.sigmoid_tanh_approx_f32', 'idioms.warp_scan_add',
-    *(f'SwizzleMode.{member}{value}' for member in ('SWIZZLE_NONE', 'SWIZZLE_32B_ATOM',
-                                                    'SWIZZLE_64B_ATOM', 'SWIZZLE_128B_ATOM')
+    'idioms.KTileView', 'smem.KDesc', 'smem.KStep', 'smem.KTile', 'smem.smem_pool', 'smem.SMEMPool',
+    'smem.mma_shared_layout', 'smem.SwizzleMode', 'smem.TileLayout', 'smem.TileLayout.from_iters',
+    'smem.ComposeLayout', 'smem.S[]',
+    *(f'{enum}.{member}{value}' for enum in ('SwizzleMode', 'smem.SwizzleMode')
+      for member in ('SWIZZLE_NONE', 'SWIZZLE_32B_ATOM', 'SWIZZLE_64B_ATOM', 'SWIZZLE_128B_ATOM')
       for value in ('', '.value')),
 }
 CUDA_NAMES = {
@@ -110,6 +124,7 @@ CUDA_NAMES = {
 }
 DSL_NAMES = frozenset({
     *(f'{root}.{name}' for root in ('T', 'txl') for name in SCRIPT_NAMES | DTYPES),
+    *(f'T.{name}' for name in T_NAMES),
     *(f'{root}.{name}.dtype' for root in ('T', 'txl') for name in DTYPES),
     *(f'{root}.cuda.{name}' for root in ('T', 'txl') for name in CUDA_NAMES),
     *(f'txl.{name}' for name in TXL_NAMES),
