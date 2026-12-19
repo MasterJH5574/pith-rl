@@ -1,9 +1,7 @@
 """Operator-only CUDA liveness check in the service and its isolated worker.
 
-The judge sends each request to one of its GPUs, which the request cannot choose. With one GPU listed
-in machine.json (evaluation_gpus) this is one request. With several, it repeats the probe (at most
-PROBES_PER_GPU per listed GPU) until the reward GPU (reward_gpu_uuid) has passed it; every probe must
-pass on a listed GPU.
+One request to each judge server (machine.json evaluation_gpus: one server per GPU, the reward GPU's
+at TIRX_KCORAL_URL), each of which must run on its own GPU in the service and in our sandbox.
 """
 from dataclasses import asdict
 import json
@@ -12,7 +10,8 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from examples.tirx_agent.kcoral_evaluator import DEVICE, DEVICES, KCORAL_HEADERS, check_judge, kcoral_slot
+from examples.tirx_agent.kcoral_evaluator import (DEVICE, DEVICES, KCORAL_HEADERS, check_judge, judge_servers,
+                                                  kcoral_slot)
 from kcoral.client import Client, Program
 
 PROBE = '''
@@ -52,46 +51,34 @@ inner = p.run(fn=p.get_function(module=m, name='execute_isolated'),
               args=[{'probe_worker.py': worker}, 'probe_worker.py', True, False])
 p.return_(key='inner', value=inner)
 (output / 'request.json').write_text(json.dumps(p.instructions, indent=2))
-PROBES_PER_GPU = 4
-
-
-def probed_device(result):
-    """The GPU a completed probe ran on, or None."""
-    try:
-        return result.results['outer']['uuid'] if result.status == 'COMPLETED' else None
-    except (KeyError, TypeError):
-        return None
-
-
 record = {}
-results = []
+results = []  # (GPU UUID of the server, its result)
 try:
-    with kcoral_slot(), Client(os.environ['TIRX_KCORAL_URL'], headers=KCORAL_HEADERS) as client:
-        record['health'] = check_judge(client)
-        for _ in range(1 if len(DEVICES) == 1 else PROBES_PER_GPU * len(DEVICES)):
+    # Every judge server, one GPU each (machine.json evaluation_gpus), the reward GPU's first at
+    # TIRX_KCORAL_URL: one request each, on that server's own slot pool.
+    for gpu, url in judge_servers(os.environ['TIRX_KCORAL_URL']):
+        pool = {} if gpu == DEVICE else {'pool': gpu}
+        # One GPU: the record is as it always was ({health, result}); several: one entry per server.
+        entry = record if len(DEVICES) == 1 else {'gpu': gpu, 'url': url}
+        if entry is not record:
+            record.setdefault('servers', []).append(entry)
+        with kcoral_slot(**pool), Client(url, headers=KCORAL_HEADERS) as client:
+            entry['health'] = check_judge(client)
             result = client.execute(p, timeout_seconds=140, output_limit_bytes=2000000)
-            results.append(result)
-            record['result'] = asdict(result)  # the last probe
-            if len(DEVICES) > 1:
-                record.setdefault('probes', []).append(asdict(result))
-            if result.status != 'COMPLETED' or probed_device(result) == DEVICE:
-                break
+            entry['result'] = asdict(result)
+        results.append((gpu, result))
 except BaseException as error:
     record['error'] = repr(error)
     raise
 finally:
     (output / 'result.json').write_text(json.dumps(record, indent=2))
     print(json.dumps(record, indent=2))
-for result in results:
+for gpu, result in results:
     if result.status != 'COMPLETED':
         raise RuntimeError('CUDA liveness control did not complete')
     inner_result = json.loads(result.results['inner']['stdout'])
     if not result.results['outer']['passed'] or not inner_result['passed']:
         raise RuntimeError('B200 CUDA unavailable; see outer/isolated-worker evidence')
     for probe in (result.results['outer'], inner_result):
-        if probe['uuid'] not in DEVICES:
+        if probe['uuid'] != gpu:
             raise RuntimeError('Unexpected physical GPU')
-    if inner_result['uuid'] != result.results['outer']['uuid']:
-        raise RuntimeError('The isolated worker ran on another GPU than its kcoral worker')
-if DEVICE not in {probed_device(result) for result in results}:
-    raise RuntimeError(f'The reward GPU {DEVICE} did not answer {len(results)} probes')

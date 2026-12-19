@@ -2,10 +2,13 @@
   "kcoral_url": "http://127.0.0.1:8901",
   "evaluation_gpu_uuid": "5cf3b76b-f314-4fc4-60bb-212145948d1a",
   "evaluation_gpus": [
-    "5cf3b76b-f314-4fc4-60bb-212145948d1a"
+    {
+      "uuid": "5cf3b76b-f314-4fc4-60bb-212145948d1a",
+      "judge_url": "http://127.0.0.1:8901"
+    }
   ],
   "reward_gpu_uuid": "5cf3b76b-f314-4fc4-60bb-212145948d1a",
-  "evaluation_gpus_note": "Every GPU the judge may measure on (kcoral_evaluator accepts each); reward_gpu_uuid is the calibrated one, the only GPU whose rechecks score and whose measures calibrate; evaluation_gpu_uuid is its legacy name and must equal it",
+  "evaluation_gpus_note": "One kcoral server per judge GPU, serving that GPU alone (a request cannot choose the GPU of a server with several). Reward GPU first, then as listed, server i listens on kcoral_url's port + i and with_kcoral_tunnel.sh forwards local port + i to it. Evaluations and GPU tools may use any server; rechecks and calibration only the reward GPU's (reward_gpu_uuid, the GPU harness-calibration.json was measured on). evaluation_gpu_uuid is its legacy name and must equal it",
   "retired_gpu_uuid": "aff76307-71d5-37df-fd90-83fe611b5e73",
   "retired_reason": "The judge moved to another physical B200 on 2026-12-07 (kcoral relaunched on tvm-tirx 3b42a814); calibrations before that date timed the retired GPU",
   "evaluation_device_node": "/dev/nvidia7",

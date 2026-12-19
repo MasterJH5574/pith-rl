@@ -43,8 +43,9 @@ import contextvars
 import threading
 import time
 
+# judge_set_aside: a recheck measured off the reward GPU (performance_reward.final_evaluation), not used.
 WAIT_KINDS = ('judge_slot', 'judge_queue', 'judge_busy', 'sandbox_queue', 'cpu_gate_overrun', 'deferred_remeasure',
-              'judge_infra_failure')
+              'judge_infra_failure', 'judge_set_aside')
 # Real time an episode may take, as a multiple of episode_seconds, however long it waited.
 DEFAULT_CAP_FACTOR = 2.0
 

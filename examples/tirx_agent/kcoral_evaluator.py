@@ -32,7 +32,7 @@ from . import episode_clock
 from .deferred_remeasure import DEFERRED, cpu_limit_unconfirmed, infra_failure
 from .environment import sandbox_runtime
 from .judge_build import build_judge_artifacts, describe
-from .performance_reward import COMPILER, DEVICE, DEVICES, RECHECK_RETRY
+from .performance_reward import COMPILER, DEVICE, DEVICES, RECHECK_RETRY, REWARD_MEASURE
 from . import task_registry
 from .task_registry import get_task
 
@@ -435,10 +435,17 @@ def execute_or_busy(client, program, timeout_seconds, busy_path=None, timing=Non
         raise EvaluationInfrastructureError(JUDGE_DISCONNECTED) from error
 
 
-def _try_slot(directory):
+def _pool_names(pool):
+    """(slot file prefix, ticket directory) of one judge server's slot pool: the reward GPU's (pool
+    None) keeps the names every checkout used, so older checkouts share its slots; another GPU's
+    server has its own, named by its UUID (kcoral_slot)."""
+    return ('kcoral-slot', 'kcoral-tickets') if pool is None else (f'kcoral-slot-{pool[:8]}', f'kcoral-tickets-{pool[:8]}')
+
+
+def _try_slot(directory, prefix='kcoral-slot'):
     """Lock a free slot file without waiting; return (index, handle) or None."""
     for index in range(KCORAL_MAX_IN_FLIGHT):
-        handle = open(os.path.join(directory, f'kcoral-slot-{index}.lock'), 'a')
+        handle = open(os.path.join(directory, f'{prefix}-{index}.lock'), 'a')
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -530,7 +537,7 @@ def _older_live_ticket(tickets, name):
 
 
 @contextmanager
-def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=False):
+def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=False, pool=None):
     """Hold one of KCORAL_MAX_IN_FLIGHT cross-process slots around one kcoral request.
 
     The slots are flock'd files $TIRX_RL_RUNTIME/kcoral-slot-{0..5}.lock (required), shared by
@@ -544,10 +551,14 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
 
     `timing`, when given, receives wall-clock (epoch) slot_wait_start and slot_acquired, the
     slot index, the number of tickets ahead at enqueue, the queue mode and the key's shift.
+
+    `pool`: the GPU UUID of a judge server other than the reward GPU's, whose slots and queue are its
+    own (_pool_names); None is the reward GPU's server, the only one of a single-GPU judge.
     """
     timing = {} if timing is None else timing
     directory = os.environ['TIRX_RL_RUNTIME']
-    tickets = os.path.join(directory, 'kcoral-tickets')
+    prefix, queue = _pool_names(pool)
+    tickets = os.path.join(directory, queue)
     now = time.time_ns()
     timing['slot_wait_start'] = now / 1e9
     key = queue_key(now, lease_seconds, retry)
@@ -564,7 +575,7 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
     try:
         while True:
             if ticket is None or not _older_live_ticket(tickets, name):
-                taken = _try_slot(directory)
+                taken = _try_slot(directory, prefix)
                 if taken:
                     break
             episode_clock.check_cap()  # a judge that never frees a slot cannot hold the episode forever
@@ -585,6 +596,66 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
         yield index
     finally:
         handle.close()  # closing the descriptor releases the lock
+
+
+def judge_servers(url):
+    """[(GPU UUID, URL)] of the judge's servers, one GPU each: the reward GPU's at ``url``, then server
+    i at ``url``'s port + i, in DEVICES order (performance_reward.judge_devices, with_kcoral_tunnel.sh)."""
+    if len(DEVICES) == 1:
+        return [(DEVICE, url)]
+    from urllib.parse import urlsplit
+    parts = urlsplit(url)
+    return [(uuid, url if i == 0 else parts._replace(netloc=f'{parts.hostname}:{parts.port + i}').geturl())
+            for i, uuid in enumerate(DEVICES)]
+
+
+def _pool_load(directory, pool):
+    """Requests of ours on one judge server's pool now: its held slots and its live waiters."""
+    prefix, queue = _pool_names(pool)
+    held = 0
+    for index in range(KCORAL_MAX_IN_FLIGHT):
+        try:
+            handle = open(os.path.join(directory, f'{prefix}-{index}.lock'), 'a')
+        except OSError:
+            continue
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            held += 1
+        finally:
+            handle.close()
+    try:
+        waiting = sum(1 for name in os.listdir(os.path.join(directory, queue)) if not name.startswith('.'))
+    except OSError:
+        waiting = 0
+    return held + waiting
+
+
+@contextmanager
+def judge_slot(url, timing=None, *, devices=None, reward=None, lease_seconds=None, retry=False, slot=None):
+    """A slot on one judge server (kcoral_slot); yields (its GPU UUID, its URL, slot index).
+
+    ``reward`` (default: REWARD_MEASURE, set by final_evaluation and the calibrations): the reward GPU's
+    server only. Otherwise the server of ``devices`` (default: every judge GPU) with the fewest of our
+    requests, the reward GPU's last among equals. With one judge GPU this is kcoral_slot on its server.
+    ``slot``: the kcoral_slot to hold (a caller's own reference to it).
+    """
+    reward = REWARD_MEASURE.get() if reward is None else reward
+    servers = [(uuid, address) for uuid, address in judge_servers(url)
+               if (devices is None or uuid in devices) and (not reward or uuid == DEVICE)]
+    if not servers:
+        raise EvaluationInfrastructureError('No judge server for this request (reward GPU required: %s)' % reward)
+    if len(servers) == 1:
+        uuid, address = servers[0]
+    else:
+        directory = os.environ['TIRX_RL_RUNTIME']
+        uuid, address = min(servers, key=lambda s: (_pool_load(directory, None if s[0] == DEVICE else s[0]),
+                                                    s[0] == DEVICE))
+    if timing is not None and len(DEVICES) > 1:
+        timing['judge_gpu'] = uuid
+    pool = {} if uuid == DEVICE else {'pool': uuid}  # the reward GPU's: kcoral_slot's call as before
+    with (slot or kcoral_slot)(timing=timing, lease_seconds=lease_seconds, retry=retry, **pool) as index:
+        yield uuid, address, index
 
 
 def judge_wait_seconds():
@@ -611,14 +682,15 @@ def check_judge(client):
     return health
 
 
-def check_gpu_count(health, devices=DEVICES):
-    """A judge relaunched on another number of GPUs than machine.json lists (evaluation_gpus, which
-    names the reward GPU) is refused before any measure. kcoral's /health gives the count only
-    (None when the server does not know it, which leaves it to the per-measure device check)."""
+def check_gpu_count(health):
+    """Every judge server serves exactly one GPU (performance_reward.judge_devices): one relaunched on
+    several is refused before any measure, since a request could not choose its GPU there. kcoral's
+    /health gives the count only (None when the server does not know it, which leaves it to the
+    per-measure device check)."""
     count = health.get('gpu_count')
-    if count is not None and (isinstance(count, bool) or count != len(devices)):
+    if count is not None and (isinstance(count, bool) or count != 1):
         raise EvaluationInfrastructureError(
-            f'The judge serves {count!r} GPUs; machine.json lists {len(devices)} (evaluation_gpus)')
+            f'The judge server serves {count!r} GPUs; each must serve one (machine.json evaluation_gpus)')
 
 
 def default_image(runtime, task):
@@ -640,14 +712,13 @@ class KcoralEvaluator:
         self.directory = Path(output_dir)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.url = url
-        # The reward GPU, and every GPU whose measures this evaluator accepts: by default the judge's
-        # listed GPUs (DEVICES) when expecting the reward GPU, else that one GPU. Each report records
-        # its device_uuid; rechecks keep only the reward GPU's (performance_reward.final_evaluation).
+        # The reward GPU, and the judge GPUs (one server each) this evaluator measures on: by default
+        # every one. A recheck goes to the reward GPU's server (REWARD_MEASURE, judge_slot); each
+        # report records the GPU it ran on, which must be its server's.
         self.expected_device_uuid = expected_device_uuid
-        self.devices = (tuple(devices) if devices is not None
-                        else DEVICES if expected_device_uuid == DEVICE else (expected_device_uuid,))
-        if expected_device_uuid not in self.devices:
-            raise ValueError('The reward GPU must be one of the accepted devices')
+        self.devices = DEVICES if devices is None else tuple(devices)
+        if expected_device_uuid not in self.devices or not set(self.devices) <= set(DEVICES):
+            raise ValueError('The reward GPU must be one of the accepted devices, all of them judge GPUs')
         # The task's shape: its judge entry, reference and exported artifacts (task_registry).
         self.shape = get_task(task).shape(size)
         self.count = 0
@@ -912,8 +983,9 @@ class KcoralEvaluator:
         # Wall-clock (epoch) client timestamps; the slot wait is otherwise invisible in traces.
         timing = {'request_written': time.time(), 'busy_retries': BUSY_RETRIES.get()}
         lease = self.expected_lease(hashlib.sha256(source.encode()).hexdigest())
-        with kcoral_slot(timing=timing, lease_seconds=lease, retry=retry or BUSY_RETRIES.get() > 0), \
-                Client(self.url, headers=KCORAL_HEADERS) as client:
+        with judge_slot(self.url, timing, devices=self.devices, lease_seconds=lease,
+                        retry=retry or BUSY_RETRIES.get() > 0) as (gpu, url, _), \
+                Client(url, headers=KCORAL_HEADERS) as client:
             submitted = time.monotonic()  # left the slot queue: the judge retry window counts from here
             try:
                 try:
@@ -987,7 +1059,7 @@ class KcoralEvaluator:
             raise EvaluationInfrastructureError('Uploaded evaluator/source identity mismatch')
         if envelope.get('artifact_sha256') != build['artifact_sha256']:
             raise EvaluationInfrastructureError('Judge measured different libraries than we built')
-        if envelope.get('device_uuid') not in self.devices:
+        if envelope.get('device_uuid') != gpu:  # the GPU of the server it was sent to
             raise EvaluationInfrastructureError('Service used an unexpected physical GPU')
         cpu = envelope.get('worker_cpu_seconds')
         if envelope['exit_code'] in KILLED_EXIT_CODES:

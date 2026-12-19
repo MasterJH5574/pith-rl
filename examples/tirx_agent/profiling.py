@@ -11,7 +11,7 @@ from pathlib import Path
 
 from kcoral.client import Client, Program
 from kcoral.errors import KCoralError
-from .kcoral_evaluator import BASE, BUSY_RETRIES, DEVICES, KCORAL_HEADERS, EvaluationInfrastructureError, kcoral_slot, record_busy
+from .kcoral_evaluator import BASE, BUSY_RETRIES, DEVICES, KCORAL_HEADERS, EvaluationInfrastructureError, judge_slot, record_busy
 
 
 METRICS = (
@@ -124,7 +124,7 @@ class GPUProfiler:
     def __init__(self, directory, url='http://127.0.0.1:8901', devices=DEVICES):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
-        # Profiles are observations, not rewards: any of the judge's GPUs (gpu_count=1 takes any).
+        # Profiles are observations, not rewards: any of the judge's GPUs (one server each).
         self.url, self.devices = url, tuple(devices)
         self.cache = {}
 
@@ -150,7 +150,8 @@ class GPUProfiler:
         started = time.monotonic()
         timing = {'request_written': time.time(), 'busy_retries': BUSY_RETRIES.get()}
         # kcoral's exclusive GPU lease isolates the profiled launch; the server queues it.
-        with kcoral_slot(timing=timing), Client(self.url, headers=KCORAL_HEADERS) as client:
+        with judge_slot(self.url, timing, devices=self.devices, reward=False) as (gpu, url, _), \
+                Client(url, headers=KCORAL_HEADERS) as client:
             try:
                 result = client.execute(program, timeout_seconds=240, gpu_count=1, output_limit_bytes=2000000)
             except KCoralError as error:
@@ -165,7 +166,7 @@ class GPUProfiler:
         for stream in ('stdout', 'stderr'):
             stem.with_suffix('.' + stream).write_text(envelope[stream])
         hashes = {k: hashlib.sha256(v.encode()).hexdigest() for k, v in files.items()}
-        if envelope['device_uuid'] not in self.devices or envelope['source_hashes'] != hashes:
+        if envelope['device_uuid'] != gpu or envelope['source_hashes'] != hashes:
             raise EvaluationInfrastructureError('Profiling identity mismatch')
         if envelope['exit_code']:
             raise EvaluationInfrastructureError('Profiler failed: ' + envelope['stderr'][-3000:] + envelope['stdout'][-1000:])

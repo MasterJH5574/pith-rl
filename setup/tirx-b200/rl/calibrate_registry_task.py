@@ -35,7 +35,7 @@ sys.path.insert(0, str(ROOT))
 from examples.tirx_agent.checked_evaluator import CheckedEvaluator  # noqa: E402
 from examples.tirx_agent.environment import sandbox_runtime  # noqa: E402
 from examples.tirx_agent.kcoral_evaluator import default_image  # noqa: E402
-from examples.tirx_agent.performance_reward import DEVICE, HARNESS_CALIBRATION  # noqa: E402
+from examples.tirx_agent.performance_reward import DEVICE, HARNESS_CALIBRATION, REWARD_MEASURE  # noqa: E402
 from examples.tirx_agent.task_registry import get_task, trusted_files  # noqa: E402
 
 REQUESTS = 9
@@ -82,6 +82,7 @@ async def main():
     parser.add_argument('--negative')
     parser.add_argument('--reference', choices=('control', 'baseline'), default='control')
     args = parser.parse_args()
+    REWARD_MEASURE.set(True)  # a reference time is the reward GPU's: every request goes to its server
     task = get_task(args.task)
     shape = task.shape(args.shape)
     # A non-default shape's control is rl/controls/<task>_<shape>.py.

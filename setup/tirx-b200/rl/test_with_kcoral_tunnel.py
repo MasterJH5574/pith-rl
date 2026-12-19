@@ -322,12 +322,12 @@ class StubTunnelTests(TunnelTestBase):
         self.assertNotEqual(proc.returncode, 0)
         self.assert_clean()
 
-    def test_a_judge_on_another_number_of_gpus_stops_the_wrapper(self):
-        # machine.json lists the judge's GPUs (evaluation_gpus); a judge serving another number of
-        # them was relaunched without this checkout. None: a server that does not know its count.
-        devices = json.loads((HERE.parent / 'machine.json').read_text())['evaluation_gpus']
+    def test_a_judge_server_on_several_gpus_stops_the_wrapper(self):
+        # Each judge server serves one GPU (machine.json evaluation_gpus); one on several was relaunched
+        # without this checkout. None: a server that does not know its count. With one judge GPU the
+        # tunnel is the one forward to 127.0.0.1:8901, as before.
         self.route.write_text('relay 1111\n')
-        for count, ok in ((len(devices), True), (None, True), (len(devices) + 1, False)):
+        for count, ok in ((1, True), (None, True), (2, False), (True, False)):
             with self.subTest(gpu_count=count):
                 self.env['FAKE_HEALTH'] = json.dumps({**HEALTH, 'gpu_count': count})
                 proc = self.start('true')
@@ -335,8 +335,10 @@ class StubTunnelTests(TunnelTestBase):
                 err = (self.dir / 'wrapper.err').read_text()
                 self.assertEqual(proc.returncode == 0, ok, err)
                 if not ok:
-                    self.assertIn(f'machine.json lists {len(devices)}', err)
+                    self.assertIn('each must serve one', err)
                 self.assert_clean()
+        forwards = {json.loads(line)['forward'] for line in self.log.read_text().splitlines()}
+        self.assertEqual(forwards, {f'127.0.0.1:{self.port}:127.0.0.1:8901'})
 
     def test_supervisor_stops_when_the_wrapper_is_killed(self):
         self.route.write_text('relay 1111\n')

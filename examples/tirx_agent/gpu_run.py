@@ -39,7 +39,7 @@ from pathlib import Path
 
 from . import episode_clock
 from .kcoral_evaluator import (KCORAL_HEADERS, EvaluationInfrastructureError, JUDGE_BUSY, JUDGE_DISCONNECTED,
-                               check_judge, execute_or_busy, judge_wait_seconds, kcoral_slot)
+                               check_judge, execute_or_busy, judge_slot, judge_wait_seconds, kcoral_slot)
 from . import run_tool
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
@@ -643,8 +643,10 @@ class GpuRunner:
             timing = {'request_written': time.time()}
             try:
                 # A resubmission after a busy refusal is a retry: the front of our client queue.
-                with kcoral_slot(timing=timing, lease_seconds=lease_seconds, retry=retry), \
-                        Client(self.url, headers=KCORAL_HEADERS) as client:
+                # Any judge GPU's server (feedback, not reward): the one with the fewest of our requests.
+                with judge_slot(self.url, timing, reward=False, lease_seconds=lease_seconds, retry=retry,
+                                slot=kcoral_slot) as (_, url, _), \
+                        Client(url, headers=KCORAL_HEADERS) as client:
                     health = check_judge(client)
                     result = execute_or_busy(client, p, timeout_seconds=timeout, timing=timing)
                 break

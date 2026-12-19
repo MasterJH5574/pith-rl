@@ -22,6 +22,22 @@ route_file=${TIRX_KCORAL_ROUTE_FILE:-/mnt/weka/shrd/ci/haok/pith-rl/vpn/judge-ro
 min_delay=${TIRX_KCORAL_RECONNECT_MIN_SECONDS:-2}
 max_delay=${TIRX_KCORAL_RECONNECT_MAX_SECONDS:-10}
 direct_host=catalyst-fleet1.cs.cmu.edu
+# One forward per judge server (machine.json evaluation_gpus, one GPU each): the reward GPU's server at
+# $TIRX_KCORAL_PORT, server i at $TIRX_KCORAL_PORT + i, to its judge_url (the reward server's port + i,
+# performance_reward.judge_devices). One GPU: the one forward to 127.0.0.1:8901, as before.
+forwards=()
+while read -r forward; do
+  forwards+=(-L "$forward")
+done < <(/usr/bin/python3 -c '
+import json, sys
+from urllib.parse import urlsplit
+machine = json.load(open(sys.argv[1]))
+servers = sorted(machine["evaluation_gpus"], key=lambda e: e["uuid"] != machine["reward_gpu_uuid"])
+for i, server in enumerate(servers):
+    url = urlsplit(server["judge_url"])
+    print(f"127.0.0.1:{int(sys.argv[2]) + i}:{url.hostname}:{url.port}")
+' "$RL_REPO/setup/tirx-b200/machine.json" "$TIRX_KCORAL_PORT")
+(( ${#forwards[@]} > 0 )) || { echo "no judge servers in machine.json" >&2; exit 2; }
 
 log() {
   printf '%s with_kcoral_tunnel[%s]: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(hostname -s)" "$*" >&2
@@ -66,7 +82,7 @@ supervise() {
         -o "UserKnownHostsFile=$TIRX_KCORAL_KNOWN_HOSTS" \
         -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=10 \
         -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
-        -L "127.0.0.1:$TIRX_KCORAL_PORT:127.0.0.1:8901" \
+        "${forwards[@]}" \
         "ruihangl@$ssh_host" &
       ssh_pid=$!
       # Poll rather than block in wait, to notice a wrapper that died without its trap.
@@ -102,31 +118,36 @@ import urllib.request
 pid = int(sys.argv[1])
 runtime = json.loads(Path(sys.argv[2]).read_text())
 machine = json.loads(Path(sys.argv[3]).read_text())
-url = os.environ['TIRX_KCORAL_URL'] + '/health'
-for attempt in range(20):
-    os.kill(pid, 0)
-    try:
-        with urllib.request.urlopen(url, timeout=5) as response:
-            health = json.load(response)
-        break
-    except (urllib.error.URLError, TimeoutError, ConnectionError):
-        if attempt == 19:
-            raise
-        time.sleep(1)
-else:
-    raise RuntimeError('kcoral tunnel did not become ready')
-if (health.get('status') != 'ok'
-        or health.get('target', {}).get('arch') != 'sm_100a'
-        or health.get('versions', {}).get('tvm_tirx') != runtime['compiler']
-        or health.get('versions', {}).get('tvm_ffi') != '0.1.16'):
-    raise RuntimeError(f'Unexpected kcoral identity: {health}')
-# As kcoral_evaluator.check_gpu_count: a judge on another number of GPUs than machine.json lists
-# (evaluation_gpus, with the reward GPU) is a relaunch this checkout does not know; None is unknown.
-devices = machine['evaluation_gpus']
-if machine['reward_gpu_uuid'] not in devices or (
-        health.get('gpu_count') is not None and health['gpu_count'] != len(devices)):
-    raise RuntimeError(f'The judge serves {health.get("gpu_count")!r} GPUs; machine.json lists {len(devices)}: {health}')
-print(json.dumps({'node': os.uname().nodename, 'url': url, 'health': health}), flush=True)
+base = os.environ['TIRX_KCORAL_URL']
+port = int(base.rsplit(':', 1)[1])
+servers = len(machine['evaluation_gpus'])
+if machine['reward_gpu_uuid'] not in [e['uuid'] for e in machine['evaluation_gpus']]:
+    raise RuntimeError('machine.json: reward_gpu_uuid is not one of evaluation_gpus')
+for server in range(servers):
+    url = (base if server == 0 else base.rsplit(':', 1)[0] + f':{port + server}') + '/health'
+    for attempt in range(20):
+        os.kill(pid, 0)
+        try:
+            with urllib.request.urlopen(url, timeout=5) as response:
+                health = json.load(response)
+            break
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if attempt == 19:
+                raise
+            time.sleep(1)
+    else:
+        raise RuntimeError('kcoral tunnel did not become ready')
+    if (health.get('status') != 'ok'
+            or health.get('target', {}).get('arch') != 'sm_100a'
+            or health.get('versions', {}).get('tvm_tirx') != runtime['compiler']
+            or health.get('versions', {}).get('tvm_ffi') != '0.1.16'):
+        raise RuntimeError(f'Unexpected kcoral identity: {health}')
+    # As kcoral_evaluator.check_gpu_count: every judge server serves exactly one GPU (machine.json
+    # evaluation_gpus); a server on several is a relaunch this checkout does not know. None is unknown.
+    count = health.get('gpu_count')
+    if count is not None and (isinstance(count, bool) or count != 1):
+        raise RuntimeError(f'The judge server serves {count!r} GPUs; each must serve one: {health}')
+    print(json.dumps({'node': os.uname().nodename, 'url': url, 'health': health}), flush=True)
 PY
 kill -0 "$tunnel_pid"
 "$@"

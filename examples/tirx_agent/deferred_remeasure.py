@@ -165,6 +165,18 @@ class Deferral:
             self.used += self._now() - began
         return reports
 
+    def clock(self):
+        """Now, on the deferral's clock."""
+        return self._now()
+
+    def refund(self, seconds):
+        """Give back seconds of an attempt whose measure was set aside for our reasons (measured off
+        the reward GPU, performance_reward.final_evaluation): neither used nor taken from the horizon."""
+        if seconds and seconds > 0:
+            self.used -= seconds
+            if self.deadline is not None:
+                self.deadline += seconds
+
     async def repeat(self, attempt, label):
         """repeat_all of one item: its last report, or None when no try fit in the horizon."""
         return (await self.repeat_all({label: attempt})).get(label)

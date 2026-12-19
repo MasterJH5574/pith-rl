@@ -1,7 +1,7 @@
-"""A judge serving several GPUs (machine.json evaluation_gpus, reward_gpu_uuid).
+"""A judge with one kcoral server per GPU (machine.json evaluation_gpus, reward_gpu_uuid).
 
-Which measures a recheck keeps, which GPU a sandbox binds, the per-GPU canary marker, the liveness
-checks and the measure telemetry; and, for each, that with today's single GPU nothing changes.
+Which server a request goes to and which measures a recheck keeps, which GPU a sandbox binds, the per-GPU canary marker, the liveness checks and the measure telemetry; and,
+for each, that with today's single GPU nothing changes.
 """
 import json
 import os
@@ -9,6 +9,7 @@ from pathlib import Path
 import runpy
 import sys
 import tempfile
+import time
 import types
 import unittest
 from dataclasses import dataclass, make_dataclass
@@ -16,13 +17,15 @@ from hashlib import sha256
 from unittest import mock
 from unittest.mock import AsyncMock, MagicMock
 
-from . import performance_reward
-from .performance_reward import (DEVICE, DEVICES, OFF_REWARD_DEVICE_RETRIES, final_evaluation, judge_devices,
-                                 recheck_record, reusable_recheck, score_rechecks)
+from . import episode_clock, kcoral_evaluator, performance_reward
+from .deferred_remeasure import Deferral
+from .performance_reward import (DEVICE, DEVICES, final_evaluation, judge_devices, recheck_record, reusable_recheck,
+                                 score_rechecks)
 from .test_performance_reward import SHA, SOURCE, TASK, reports
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 OTHER = '0a0b0c0d-0000-1111-2222-333344445555'  # a second judge GPU, not calibrated
+URL = 'http://127.0.0.1:18901'  # the reward GPU's server, as with_kcoral_tunnel.sh forwards it
 
 
 def setUpModule():
@@ -39,31 +42,57 @@ def tearDownModule():
 
 
 def two_gpus():
-    """The judge lists a second GPU; the reward GPU stays the calibrated one."""
-    return mock.patch.object(performance_reward, 'DEVICES', (DEVICE, OTHER))
+    """The judge has a second GPU on its own server; the reward GPU stays the calibrated one."""
+    patches = [mock.patch.object(module, 'DEVICES', (DEVICE, OTHER)) for module in (performance_reward, kcoral_evaluator)]
+
+    class Both:
+        def __enter__(self):
+            for patch in patches:
+                patch.start()
+
+        def __exit__(self, *args):
+            for patch in reversed(patches):
+                patch.stop()
+    return Both()
+
+
+def machine(*entries, reward=DEVICE, kcoral_url='http://127.0.0.1:8901'):
+    return {'evaluation_gpus': [{'uuid': u, 'judge_url': url} for u, url in entries], 'reward_gpu_uuid': reward,
+            'evaluation_gpu_uuid': reward, 'kcoral_url': kcoral_url}
 
 
 class MachineDevicesTests(unittest.TestCase):
-    def test_todays_machine_json_is_one_gpu_that_is_the_reward_gpu(self):
-        machine = json.loads((BASE / 'machine.json').read_text())
+    def test_todays_machine_json_is_one_server_on_the_reward_gpu(self):
+        data = json.loads((BASE / 'machine.json').read_text())
         self.assertEqual(DEVICES, (DEVICE,))
-        self.assertEqual(DEVICE, machine['evaluation_gpu_uuid'])  # the UUID every earlier check pinned
+        self.assertEqual(DEVICE, data['evaluation_gpu_uuid'])  # the UUID every earlier check pinned
+        self.assertEqual(data['evaluation_gpus'], [{'uuid': DEVICE, 'judge_url': 'http://127.0.0.1:8901'}])
+        self.assertEqual(kcoral_evaluator.judge_servers(URL), [(DEVICE, URL)])
 
-    def test_a_device_list_must_name_the_reward_gpu_once_in_torch_form(self):
-        good = {'evaluation_gpus': [DEVICE, OTHER], 'reward_gpu_uuid': DEVICE, 'evaluation_gpu_uuid': DEVICE}
+    def test_one_server_per_gpu_on_consecutive_ports_reward_first(self):
+        good = machine((OTHER, 'http://127.0.0.1:8902'), (DEVICE, 'http://127.0.0.1:8901'))
         self.assertEqual(judge_devices(good), ((DEVICE, OTHER), DEVICE))
-        for change in ({'evaluation_gpus': []}, {'evaluation_gpus': [DEVICE, DEVICE]},
-                       {'evaluation_gpus': [DEVICE, 'GPU-' + OTHER]}, {'evaluation_gpus': [DEVICE, OTHER.upper()]},
-                       {'evaluation_gpus': DEVICE}, {'reward_gpu_uuid': 'missing'},
-                       {'evaluation_gpu_uuid': OTHER}, {'reward_gpu_uuid': OTHER}):
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                judge_devices({**good, **change})
+        bad = [machine(), {**good, 'evaluation_gpus': [DEVICE, OTHER]},
+               machine((DEVICE, 'http://127.0.0.1:8901'), (DEVICE, 'http://127.0.0.1:8902')),
+               machine((DEVICE, 'http://127.0.0.1:8901'), ('GPU-' + OTHER, 'http://127.0.0.1:8902')),
+               machine((DEVICE, 'http://127.0.0.1:8901'), (OTHER.upper(), 'http://127.0.0.1:8902')),
+               # option M: several GPUs on one server, where a request cannot choose its GPU
+               machine((DEVICE, 'http://127.0.0.1:8901'), (OTHER, 'http://127.0.0.1:8901')),
+               machine((DEVICE, 'http://127.0.0.1:8901'), (OTHER, 'http://127.0.0.1:8903')),
+               machine((DEVICE, 'http://127.0.0.1:8901'), (OTHER, 'http://10.0.0.1:8902')),
+               machine((DEVICE, 'http://127.0.0.1:8902'), (OTHER, 'http://127.0.0.1:8903')),
+               machine((DEVICE, 'http://127.0.0.1:8901'), reward=OTHER), {**good, 'evaluation_gpu_uuid': OTHER}]
+        for case in bad:
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                judge_devices(case)
+        with two_gpus():
+            self.assertEqual(kcoral_evaluator.judge_servers(URL), [(DEVICE, URL), (OTHER, 'http://127.0.0.1:18902')])
 
 
 class RecheckDeviceTests(unittest.IsolatedAsyncioTestCase):
-    async def test_one_gpu_a_recheck_on_an_unknown_device_is_refused_without_a_repeat(self):
-        # Parity: with one judge GPU no slot is ever repeated for its device; an unlisted device is
-        # refused by score_rechecks as before (the judge client refuses it first in production).
+    async def test_one_gpu_a_recheck_on_an_unknown_device_is_refused_as_before(self):
+        # Parity: an unlisted device is refused by score_rechecks as before (the judge client refuses
+        # it first in production), with no repeat and nothing set aside.
         rows = reports([1, 1.01, 1.02])
         rows[1]['device_uuid'] = OTHER
         evaluate = AsyncMock(side_effect=rows)
@@ -72,56 +101,81 @@ class RecheckDeviceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r['performance_score']['failure_kind'], 'unverified_recheck')
         self.assertEqual(r['performance_score']['infrastructure_retries'], [])
 
-    async def test_one_gpu_the_score_records_the_reward_gpu_for_each_check(self):
-        r = await final_evaluation(AsyncMock(side_effect=reports([1, 1.01, 1.02])), SOURCE, {'task_id': TASK})
+    async def test_rechecks_are_sent_to_the_reward_gpu_and_record_it(self):
+        seen = []
+
+        async def evaluate(source, metadata):
+            seen.append(performance_reward.REWARD_MEASURE.get())
+            return rows.pop(0)
+        rows = reports([1, 1.01, 1.02])
+        r = await final_evaluation(evaluate, SOURCE, {'task_id': TASK})
+        self.assertEqual(seen, [True] * 3)
+        self.assertFalse(performance_reward.REWARD_MEASURE.get())
         self.assertEqual(r['performance_score']['device_uuids'], [DEVICE] * 3)
-        self.assertEqual(r['performance_score']['infrastructure_retries'], [])
 
-    async def test_a_check_on_another_listed_gpu_is_measured_again(self):
-        rows = reports([1, 1.01, 1.02, 1.03])
-        rows[1]['device_uuid'] = OTHER
-        retries, remaining = [], iter(rows)
+    async def test_a_check_on_another_listed_gpu_is_set_aside_and_the_episode_not_graded(self):
+        # The client sends rechecks to the reward GPU's server alone; a report from another GPU is
+        # ours (a safety net), never a verdict or a time, whatever it says: no repeat, not graded.
+        for verdict in ({}, {'correct': False, 'eligible': False, 'failure_kind': 'correctness'}):
+            with self.subTest(verdict=verdict):
+                rows = reports([1, 1.01, 1.02])
+                rows[1] = {**rows[1], **verdict, 'device_uuid': OTHER}
+                evaluate = AsyncMock(side_effect=rows)
+                with two_gpus():
+                    r = await final_evaluation(evaluate, SOURCE, {'task_id': TASK})
+                score = r['performance_score']
+                self.assertEqual(evaluate.await_count, 2)
+                self.assertEqual((score['reward'], score['failure_kind'], r['failure_kind']),
+                                 (None, 'unverified_recheck', 'unverified_recheck'))
+                self.assertIn('not the reward GPU', score['error'])
 
-        async def recorded(*args):
-            retries.append(performance_reward.RECHECK_RETRY.get())
-            return next(remaining)
-        evaluate = AsyncMock(side_effect=recorded)
+    async def test_a_set_aside_measure_is_not_the_models_time(self):
+        clock = episode_clock.EpisodeClock(1000)
+        token = episode_clock.CLOCK.set(clock)
+
+        async def slow_off_gpu(source, metadata):
+            time.sleep(.2)
+            return {**reports([1])[0], 'device_uuid': OTHER}
+        try:
+            with two_gpus():
+                await final_evaluation(slow_off_gpu, SOURCE, {'task_id': TASK})
+        finally:
+            episode_clock.CLOCK.reset(token)
+        self.assertGreaterEqual(clock.waits['judge_set_aside'], .2)
+        self.assertLess(clock.model_seconds(), .1)
+        # One GPU: a check measured on it is the model's time as before.
+        clock = episode_clock.EpisodeClock(1000)
+        token = episode_clock.CLOCK.set(clock)
+        try:
+            await final_evaluation(AsyncMock(side_effect=reports([1, 1.01, 1.02])), SOURCE, {'task_id': TASK})
+        finally:
+            episode_clock.CLOCK.reset(token)
+        self.assertEqual(clock.waits, {})
+
+    async def test_a_set_aside_deferred_measure_uses_none_of_the_horizon(self):
+        clock = {'now': 0.}
+
+        async def sleep(seconds):
+            clock['now'] += seconds
+        deferral = Deferral([10], 100, 1, now=lambda: clock['now'], sleep=sleep)
+        timeout = {**reports([1])[0], 'correct': False, 'eligible': False, 'numerically_correct': None,
+                   'failure_kind': 'gpu_worker_killed'}
+        results = [reports([1])[0], timeout, timeout, timeout]
+
+        async def evaluate(source, metadata):
+            clock['now'] += 7  # each measure takes 7 s
+            if results:
+                return results.pop(0)
+            return {**reports([1])[0], 'device_uuid': OTHER}  # the deferred try: off the reward GPU
         with two_gpus():
-            r = await final_evaluation(evaluate, SOURCE, {'task_id': TASK})
-        score = r['performance_score']
-        self.assertEqual(evaluate.await_count, 4)
-        self.assertEqual(retries, [False, False, True, False])  # the repeat goes to the front of our queue
-        self.assertEqual(score['device_uuids'], [DEVICE] * 3)
-        self.assertEqual(score['latencies_ms'], [1, 1.02, 1.03])
-        self.assertEqual(score['infrastructure_retries'],
-                         [{'slot': 1, 'failure_kind': 'off_reward_device', 'device_uuid': OTHER,
-                           'verdict_failure_kind': None}])
-        self.assertIsNotNone(score['reward'])
-
-    async def test_a_verdict_on_another_listed_gpu_is_not_scored(self):
-        # A failed check off the reward GPU is set aside like a passing one: rechecks are the reward GPU's.
-        failed = {**reports([1])[0], 'correct': False, 'eligible': False, 'failure_kind': 'correctness',
-                  'device_uuid': OTHER}
-        evaluate = AsyncMock(side_effect=[failed, *reports([1, 1.01, 1.02])])
-        with two_gpus():
-            r = await final_evaluation(evaluate, SOURCE, {'task_id': TASK})
-        self.assertEqual(evaluate.await_count, 4)
-        self.assertEqual(r['performance_score']['device_uuids'], [DEVICE] * 3)
-        self.assertEqual(r['performance_score']['infrastructure_retries'][0]['verdict_failure_kind'], 'correctness')
-
-    async def test_a_slot_that_never_reaches_the_reward_gpu_leaves_the_episode_ungraded(self):
-        off = {**reports([1])[0], 'device_uuid': OTHER}
-        evaluate = AsyncMock(return_value=off)
-        with two_gpus():
-            r = await final_evaluation(evaluate, SOURCE, {'task_id': TASK})
-        score = r['performance_score']
-        self.assertEqual(evaluate.await_count, OFF_REWARD_DEVICE_RETRIES + 1)
-        self.assertEqual((score['reward'], score['failure_kind'], r['failure_kind']),
-                         (None, 'unverified_recheck', 'unverified_recheck'))
-        self.assertIn('never ran on the reward GPU', score['error'])
+            r = await final_evaluation(evaluate, SOURCE, {'task_id': TASK}, deferral=deferral)
+        self.assertEqual(r['performance_score']['failure_kind'], 'unverified_recheck')
+        self.assertEqual(deferral.log[0]['delay_seconds'], 10)
+        # Started after 4 measures (28 s): its 10 s sleep is used, the set-aside measure's 7 s given back.
+        self.assertEqual((deferral.deadline, deferral.used), (28 + 100 + 7, 10))
 
     async def test_reports_without_a_device_stand_as_they_are(self):
-        # A build verdict or a timeout reached no GPU measure: no repeat for its device.
+        # A build verdict or a timeout reached no GPU measure: nothing set aside for its device.
         built = {'correct': False, 'eligible': False, 'failure_kind': 'compile_error'}
         evaluate = AsyncMock(return_value=built)
         with two_gpus():
@@ -162,51 +216,82 @@ class RecheckReuseDeviceTests(unittest.IsolatedAsyncioTestCase):
 
 
 class JudgeClientDeviceTests(unittest.TestCase):
-    def evaluate_on(self, device, **kwargs):
-        from . import kcoral_evaluator as module
+    def evaluate_on(self, device_of, reward=False, **kwargs):
+        """One evaluation; the server at each URL reports the GPU device_of[url]. Returns the evaluator,
+        its report and the URLs it sent requests to."""
         from .test_b200 import DIGESTS, evaluate, judge_hashes, make_evaluator
         root = tempfile.mkdtemp()
-        evaluator = make_evaluator(root, **kwargs)
+        evaluator = make_evaluator(root, url=URL, **kwargs)
         src = 'candidate'
         report = {'sha256': sha256(src.encode()).hexdigest(), 'task_id': evaluator.task_id, 'correct': False,
                   'reference_sha256': evaluator.hashes[evaluator.reference_name]}
         telemetry = {'before': {'sm_clock_mhz': 1965}, 'after': {'sm_clock_mhz': 1950}}
-        envelope = {'exit_code': 0, 'stdout': json.dumps(report), 'stderr': '', 'source_hashes': judge_hashes(evaluator, src),
-                    'device_uuid': device, 'isolation': 'test', 'artifact_sha256': DIGESTS, 'gpu_telemetry': telemetry}
-        client = MagicMock()
-        client.__enter__.return_value = client
-        client.health.return_value = {'versions': {'tvm_tirx': module.COMPILER}, 'target': {'arch': 'sm_100a'},
-                                      'instance_id': 'test', 'gpu_count': len(DEVICES)}  # check_judge: machine.json's
         Result = make_dataclass('Result', ['status', 'results', 'request_id'])
-        client.execute.return_value = Result('COMPLETED', {'evaluation': envelope}, 'r')
-        with mock.patch.object(module, 'Client', return_value=client):
-            return evaluator, evaluate(evaluator, src, Path(root) / 'evaluation')
+        sent = []
 
-    def test_one_gpu_the_evaluator_accepts_exactly_the_reward_gpu(self):
-        from .kcoral_evaluator import EvaluationInfrastructureError
-        evaluator, report = self.evaluate_on(DEVICE)
-        self.assertEqual((evaluator.devices, evaluator.expected_device_uuid), ((DEVICE,), DEVICE))
-        self.assertEqual(report['device_uuid'], DEVICE)
-        self.assertEqual(report['gpu_telemetry'], {'before': {'sm_clock_mhz': 1965}, 'after': {'sm_clock_mhz': 1950}})
-        with self.assertRaisesRegex(EvaluationInfrastructureError, 'unexpected physical GPU'):
-            self.evaluate_on(OTHER)
+        def client_for(url, headers=None):
+            client = MagicMock()
+            client.__enter__.return_value = client
+            client.health.return_value = {'versions': {'tvm_tirx': kcoral_evaluator.COMPILER},
+                                          'target': {'arch': 'sm_100a'}, 'instance_id': url, 'gpu_count': 1}
+            envelope = {'exit_code': 0, 'stdout': json.dumps(report), 'stderr': '', 'artifact_sha256': DIGESTS,
+                        'source_hashes': judge_hashes(evaluator, src), 'device_uuid': device_of[url],
+                        'isolation': 'test', 'gpu_telemetry': telemetry}
+            client.execute.side_effect = lambda *a, **k: sent.append(url) or Result('COMPLETED', {'evaluation': envelope}, 'r')
+            return client
+        token = performance_reward.REWARD_MEASURE.set(reward)
+        try:
+            with mock.patch.object(kcoral_evaluator, 'Client', side_effect=client_for):
+                return evaluator, evaluate(evaluator, src, Path(root) / 'evaluation'), sent
+        finally:
+            performance_reward.REWARD_MEASURE.reset(token)
 
-    def test_a_listed_second_gpu_is_accepted_and_recorded(self):
-        _, report = self.evaluate_on(OTHER, devices=(DEVICE, OTHER))
-        self.assertEqual(report['device_uuid'], OTHER)
+    def test_one_gpu_every_request_goes_to_the_one_server_on_the_reward_gpu(self):
+        for reward in (False, True):
+            evaluator, report, sent = self.evaluate_on({URL: DEVICE}, reward)
+            self.assertEqual((evaluator.devices, evaluator.expected_device_uuid), ((DEVICE,), DEVICE))
+            self.assertEqual((report['device_uuid'], sent, report['service_instance_id']), (DEVICE, [URL], URL))
+            self.assertEqual(report['gpu_telemetry'], {'before': {'sm_clock_mhz': 1965}, 'after': {'sm_clock_mhz': 1950}})
+            timing = json.loads(next(Path(evaluator.directory).parent.glob('evaluation*.service.json')).read_text())
+            self.assertNotIn('judge_gpu', timing['client_timing'])  # client records as before
+        with self.assertRaisesRegex(kcoral_evaluator.EvaluationInfrastructureError, 'unexpected physical GPU'):
+            self.evaluate_on({URL: OTHER})
 
-    def test_a_reward_only_evaluator_refuses_another_listed_gpu(self):
-        from .kcoral_evaluator import EvaluationInfrastructureError
-        with self.assertRaisesRegex(EvaluationInfrastructureError, 'unexpected physical GPU'):
-            self.evaluate_on(OTHER, devices=(DEVICE,))
+    def test_rechecks_go_to_the_reward_server_and_others_to_the_least_busy(self):
+        second = 'http://127.0.0.1:18902'
+        servers = {URL: DEVICE, second: OTHER}
+        with two_gpus():
+            _, report, sent = self.evaluate_on(servers, reward=True)
+            self.assertEqual((sent, report['device_uuid']), ([URL], DEVICE))
+            _, report, sent = self.evaluate_on(servers)  # equal load: the reward GPU's last
+            self.assertEqual((sent, report['device_uuid']), ([second], OTHER))
+            with kcoral_evaluator.kcoral_slot(.01, pool=OTHER), kcoral_evaluator.kcoral_slot(.01, pool=OTHER):
+                _, report, sent = self.evaluate_on(servers)  # two of ours on the second GPU's server
+            self.assertEqual(sent, [URL])
+            # The server must run on its own GPU: one relaunched on another is refused.
+            with self.assertRaisesRegex(kcoral_evaluator.EvaluationInfrastructureError, 'unexpected physical GPU'):
+                self.evaluate_on({URL: DEVICE, second: DEVICE})
+            # An evaluator on the reward GPU alone (the calibrations) never uses the other server.
+            _, _, sent = self.evaluate_on(servers, devices=(DEVICE,))
+            self.assertEqual(sent, [URL])
         from .test_b200 import make_evaluator
-        with self.assertRaises(ValueError):
-            make_evaluator(tempfile.mkdtemp(), devices=(OTHER,))
+        for devices in ((OTHER,), (DEVICE, OTHER)):  # not the reward GPU, or not a judge GPU
+            with self.subTest(devices=devices), self.assertRaises(ValueError):
+                make_evaluator(tempfile.mkdtemp(), devices=devices)
 
-    def test_check_judge_refuses_another_gpu_count(self):
-        from .kcoral_evaluator import EvaluationInfrastructureError, check_gpu_count, check_judge
-        from .performance_reward import COMPILER
-        health = {'versions': {'tvm_tirx': COMPILER}, 'target': {'arch': 'sm_100a'}}
+    def test_each_server_has_its_own_slot_pool(self):
+        directory = os.environ['TIRX_RL_RUNTIME']
+        with kcoral_evaluator.kcoral_slot(.01) as reward, kcoral_evaluator.kcoral_slot(.01, pool=OTHER) as other:
+            self.assertEqual((reward, other), (0, 0))
+            self.assertEqual(kcoral_evaluator._pool_load(directory, None), 1)
+            self.assertEqual(kcoral_evaluator._pool_load(directory, OTHER), 1)
+        names = sorted(n for n in os.listdir(directory) if n.endswith('.lock'))
+        self.assertIn('kcoral-slot-0.lock', names)  # the reward GPU's keeps the names every checkout used
+        self.assertIn(f'kcoral-slot-{OTHER[:8]}-0.lock', names)
+
+    def test_check_judge_refuses_a_server_on_several_gpus(self):
+        from .kcoral_evaluator import EvaluationInfrastructureError, check_judge
+        health = {'versions': {'tvm_tirx': kcoral_evaluator.COMPILER}, 'target': {'arch': 'sm_100a'}}
         client = MagicMock()
         for count, ok in ((1, True), (None, True), (2, False), (0, False), (True, False)):
             with self.subTest(gpu_count=count):
@@ -214,13 +299,12 @@ class JudgeClientDeviceTests(unittest.TestCase):
                 if ok:
                     self.assertEqual(check_judge(client)['gpu_count'], count)
                 else:
-                    with self.assertRaisesRegex(EvaluationInfrastructureError, 'machine.json lists 1'):
+                    with self.assertRaisesRegex(EvaluationInfrastructureError, 'each must serve one'):
                         check_judge(client)
         client.health.return_value = health  # an older fake or server without the field
         check_judge(client)
-        check_gpu_count({'gpu_count': 2}, devices=(DEVICE, OTHER))
 
-    def test_the_profiler_accepts_any_listed_gpu(self):
+    def test_the_profiler_uses_any_judge_gpu(self):
         from .profiling import GPUProfiler
         self.assertEqual(GPUProfiler(tempfile.mkdtemp()).devices, (DEVICE,))
 
@@ -507,50 +591,51 @@ def probe_result(outer, inner=None, passed=True):
 
 
 class LivenessProbeTests(unittest.TestCase):
-    """rl/probe_remote_cuda.py: every probe on a listed GPU, until the reward GPU answered."""
+    """rl/probe_remote_cuda.py: one request to each judge server, each on its own GPU."""
 
-    def run_probe(self, results, devices=(DEVICE,)):
-        from . import kcoral_evaluator
+    def run_probe(self, results):
+        """results: {server URL: its probe result}."""
         try:
             import kcoral.client
         except ImportError as error:
             self.skipTest(str(error))
-        client = MagicMock()
-        client.__enter__.return_value = client
-        client.execute.side_effect = results
+        sent = []
+
+        def client_for(url, headers=None):
+            client = MagicMock()
+            client.__enter__.return_value = client
+            client.execute.side_effect = lambda *a, **k: sent.append(url) or results[url]
+            return client
         output = tempfile.mkdtemp()
-        with mock.patch.object(kcoral.client, 'Client', return_value=client), \
-                mock.patch.object(kcoral_evaluator, 'check_judge', return_value={'gpu_count': len(devices)}), \
-                mock.patch.object(kcoral_evaluator, 'DEVICES', devices), \
+        with mock.patch.object(kcoral.client, 'Client', side_effect=client_for), \
+                mock.patch.object(kcoral_evaluator, 'check_judge', return_value={'gpu_count': 1}), \
                 mock.patch.object(sys, 'argv', ['probe', output]), \
-                mock.patch.dict(os.environ, {'TIRX_KCORAL_URL': 'http://judge'}), \
+                mock.patch.dict(os.environ, {'TIRX_KCORAL_URL': URL}), \
                 mock.patch('builtins.print'):
             try:
                 runpy.run_path(str(BASE / 'rl/probe_remote_cuda.py'), run_name='__main__')
                 error = None
             except RuntimeError as raised:
                 error = str(raised)
-        return client.execute.call_count, json.loads((Path(output) / 'result.json').read_text()), error
+        return sent, json.loads((Path(output) / 'result.json').read_text()), error
 
     def test_one_gpu_is_one_request_as_before(self):
-        calls, record, error = self.run_probe([probe_result(DEVICE)])
-        self.assertEqual((calls, sorted(record), error), (1, ['health', 'result'], None))
-        calls, _, error = self.run_probe([probe_result(OTHER)])
-        self.assertEqual((calls, error), (1, 'Unexpected physical GPU'))
-        calls, _, error = self.run_probe([probe_result(DEVICE, passed=False)])
-        self.assertEqual((calls, error), (1, 'B200 CUDA unavailable; see outer/isolated-worker evidence'))
-
-    def test_several_gpus_probe_until_the_reward_gpu_answers(self):
-        calls, record, error = self.run_probe([probe_result(OTHER), probe_result(DEVICE)], (DEVICE, OTHER))
-        self.assertEqual((calls, len(record['probes']), error), (2, 2, None))
-        never = [probe_result(OTHER)] * 8
-        calls, _, error = self.run_probe(never, (DEVICE, OTHER))
-        self.assertEqual(calls, 8)
-        self.assertIn('did not answer 8 probes', error)
-        calls, _, error = self.run_probe([probe_result(DEVICE, inner=OTHER)], (DEVICE, OTHER))
-        self.assertIn('another GPU than its kcoral worker', error)
-        calls, _, error = self.run_probe([probe_result('f' * 8), probe_result(DEVICE)], (DEVICE, OTHER))
+        sent, record, error = self.run_probe({URL: probe_result(DEVICE)})
+        self.assertEqual((sent, sorted(record), error), ([URL], ['health', 'result'], None))
+        _, _, error = self.run_probe({URL: probe_result(OTHER)})
         self.assertEqual(error, 'Unexpected physical GPU')
+        _, _, error = self.run_probe({URL: probe_result(DEVICE, passed=False)})
+        self.assertEqual(error, 'B200 CUDA unavailable; see outer/isolated-worker evidence')
+
+    def test_several_gpus_probe_each_server_on_its_own_gpu(self):
+        second = 'http://127.0.0.1:18902'
+        with two_gpus():
+            sent, record, error = self.run_probe({URL: probe_result(DEVICE), second: probe_result(OTHER)})
+            self.assertEqual((sent, [s['gpu'] for s in record['servers']], error), ([URL, second], [DEVICE, OTHER], None))
+            _, _, error = self.run_probe({URL: probe_result(DEVICE), second: probe_result(DEVICE)})
+            self.assertEqual(error, 'Unexpected physical GPU')
+            _, _, error = self.run_probe({URL: probe_result(DEVICE), second: probe_result(OTHER, inner=DEVICE)})
+            self.assertEqual(error, 'Unexpected physical GPU')
 
 
 if __name__ == '__main__':

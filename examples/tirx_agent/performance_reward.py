@@ -10,26 +10,44 @@ _SETUP = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 
 
 def judge_devices(machine):
-    """(every judge GPU, the reward GPU) of a machine.json. An evaluation may run on any listed GPU;
-    rechecks and calibration only on the reward GPU, the one every reference_ms was timed on."""
-    devices, reward = machine['evaluation_gpus'], machine['reward_gpu_uuid']
-    if (not isinstance(devices, list) or not devices or len(set(devices)) != len(devices)
-            or not all(isinstance(d, str) and d and d == d.strip().lower() and not d.startswith('gpu-')
-                       for d in devices)):
+    """(the judge's GPUs, reward GPU first; the reward GPU) of a machine.json.
+
+    Each judge GPU has its own kcoral server, serving that GPU alone (evaluation_gpus: uuid and
+    judge_url): a request cannot choose a GPU of a server that has several, so a recheck could not be
+    kept on the reward GPU. In the order returned (reward GPU first, then as listed) server i listens
+    on the reward server's port + i, and with_kcoral_tunnel.sh forwards local port + i to it.
+    An evaluation may run on any listed GPU; rechecks and calibration only on the reward GPU, the one
+    every reference_ms was timed on (harness-calibration.json reward_gpu_uuid).
+    """
+    from urllib.parse import urlsplit
+    entries, reward = machine['evaluation_gpus'], machine['reward_gpu_uuid']
+    if not isinstance(entries, list) or not entries or not all(
+            isinstance(e, dict) and set(e) == {'uuid', 'judge_url'} for e in entries):
+        raise ValueError(f'evaluation_gpus must list {{uuid, judge_url}} per judge GPU: {entries!r}')
+    devices = [e['uuid'] for e in entries]
+    if len(set(devices)) != len(devices) or not all(
+            isinstance(d, str) and d and d == d.strip().lower() and not d.startswith('gpu-') for d in devices):
         raise ValueError(f'evaluation_gpus must list distinct GPU UUIDs as torch spells them: {devices!r}')
     if reward not in devices or machine.get('evaluation_gpu_uuid') != reward:
         raise ValueError('reward_gpu_uuid must be one of evaluation_gpus and equal evaluation_gpu_uuid')
-    return tuple(devices), reward
+    ordered = sorted(entries, key=lambda e: e['uuid'] != reward)  # stable: reward first, then as listed
+    first = urlsplit(ordered[0]['judge_url'])
+    for i, entry in enumerate(ordered):
+        url = urlsplit(entry['judge_url'])
+        if (url.scheme, url.hostname, url.path, url.port) != (first.scheme, first.hostname, '', first.port + i):
+            raise ValueError('Judge server i (reward GPU first) must be at the reward server\'s host and '
+                             f'port + i: {[e["judge_url"] for e in ordered]}')
+    if ordered[0]['judge_url'] != machine.get('kcoral_url'):
+        raise ValueError('The reward GPU\'s judge_url must be kcoral_url')
+    return tuple(e['uuid'] for e in ordered), reward
+
 
 
 # The judge's physical B200s and the TIRx version it reports. DEVICES: every GPU the judge may measure
-# on. DEVICE: the calibrated reward GPU (machine.json reward_gpu_uuid). Our sandbox image builds the
-# kernels the judge loads, so its compiler (rl/release.json) must be the judge's exactly.
+# on, one kcoral server each, the reward GPU's first. DEVICE: the calibrated reward GPU (machine.json
+# reward_gpu_uuid). Our sandbox image builds the kernels the judge loads, so its compiler
+# (rl/release.json) must be the judge's exactly.
 DEVICES, DEVICE = judge_devices(json.loads((_SETUP / 'machine.json').read_text()))
-# A judge serving several GPUs sends each request to its least-loaded GPU, and a request cannot name
-# one. A recheck slot measured on a GPU other than DEVICE is repeated, at most this many times; then
-# the episode is not graded (unverified_recheck). With one judge GPU it never happens.
-OFF_REWARD_DEVICE_RETRIES = 6
 COMPILER = json.loads((_SETUP / 'rl/release.json').read_text())['compiler']
 # One common reference per task so variations in the Torch/Python reference
 # timing cannot reverse two candidates' relative order. Calibration provenance:
@@ -79,6 +97,9 @@ RECHECK_TIMEOUT_RETRIES = 1
 # True while final_evaluation repeats a recheck slot: the judge client puts that request at the front
 # of its queue as a retry (kcoral_evaluator.queue_key).
 RECHECK_RETRY = contextvars.ContextVar('recheck_retry', default=False)
+# True while final_evaluation measures a recheck (and while a calibration measures): the judge client
+# sends that request to the reward GPU's server only (kcoral_evaluator.judge_slot).
+REWARD_MEASURE = contextvars.ContextVar('reward_measure', default=False)
 
 # Not here: cpu_check_memory_exceeded, the trusted CPU analysis out of its memory twice on the
 # same bytes. That is the checker's limit, not evidence against the kernel (a kernel that hit it
@@ -344,30 +365,35 @@ async def final_evaluation(evaluate, source, metadata, earlier=(), deferral=None
     reports,retried=[],[]
 
     def off_reward_device(report):
-        # A report measured on another listed judge GPU (DEVICES) than the calibrated one. Reports
-        # without a device reached no GPU measure (a build verdict, a timeout) and stand as they are;
-        # an unlisted device is the judge client's error, and score_rechecks refuses it as before.
+        # A report measured on another listed judge GPU (DEVICES) than the calibrated one: the judge
+        # client sends rechecks to the reward GPU's server and refuses a measure from another GPU there,
+        # so this is a safety net. Reports without a device reached no GPU measure (a build verdict, a
+        # timeout) and stand as they are; an unlisted device is refused by score_rechecks as before.
         return task in CALIBRATION and report.get('device_uuid') in DEVICES and report['device_uuid'] != DEVICE
 
     async def measure(retry):
-        """One check of this slot. A check measured off the reward GPU is set aside and the slot
-        measured again, at most OFF_REWARD_DEVICE_RETRIES times."""
-        for move in range(OFF_REWARD_DEVICE_RETRIES+1):
-            token=RECHECK_RETRY.set(retry or move>0)
-            try:
-                report=await evaluate(source,deepcopy(metadata))
-            finally:
-                RECHECK_RETRY.reset(token)
-            if not off_reward_device(report) or move==OFF_REWARD_DEVICE_RETRIES:
-                return report
-            retried.append({'slot':len(reports),'failure_kind':'off_reward_device',
-                            'device_uuid':report['device_uuid'],'verdict_failure_kind':report.get('failure_kind')})
+        """One check of this slot, sent to the reward GPU (REWARD_MEASURE). A check measured anywhere
+        else is set aside: its judge time is left out of the model's clock (episode_clock)."""
+        from . import episode_clock
+        clock=episode_clock.CLOCK.get()
+        mark=clock.mark() if clock is not None else None
+        token,reward=RECHECK_RETRY.set(retry),REWARD_MEASURE.set(True)
+        try:
+            report=await evaluate(source,deepcopy(metadata))
+        finally:
+            RECHECK_RETRY.reset(token)
+            REWARD_MEASURE.reset(reward)
+        if off_reward_device(report) and clock is not None:
+            clock.exclude_since('judge_set_aside',mark)
+        return report
 
     for _ in range(3 if task in CALIBRATION else 1):
         timeouts=0
         for attempt in range(INFRA_RETRY_LIMIT+1):
             report=await measure(attempt>0)
             if task not in CALIBRATION:return report
+            if off_reward_device(report):
+                break
             kind=report.get('failure_kind')
             # Proven bytes were already repeated until a verdict or the episode's proven allowance
             # ran out (kcoral_evaluator.PROVEN_K); this slot does not repeat them again.
@@ -378,21 +404,26 @@ async def final_evaluation(evaluate, source, metadata, earlier=(), deferral=None
             timeouts+=kind=='gpu_timeout'
             retried.append({'slot':len(reports),'failure_kind':report['failure_kind'],
                             'exit_code':report.get('exit_code')})
-        if deferral is not None and not (report.get('correct') and report.get('eligible')):
+        if (deferral is not None and not off_reward_device(report)
+                and not (report.get('correct') and report.get('eligible'))):
             from .deferred_remeasure import deferrable
             if deferrable(report):
                 async def again():
-                    return await measure(True)  # a repeat of this slot: the front of our client queue
+                    began=deferral.clock()
+                    later=await measure(True)  # a repeat of this slot: the front of our client queue
+                    if off_reward_device(later):  # set aside: it uses none of the deferral's horizon
+                        deferral.refund(deferral.clock()-began)
+                    return later
                 later=await deferral.repeat(again,f'recheck slot {len(reports)}')
                 if later is not None:
                     retried.append({'slot':len(reports),'failure_kind':report['failure_kind'],
                                     'exit_code':report.get('exit_code'),'deferred':True})
                     report=later
         if off_reward_device(report):
-            # Every repeat of this slot ran off the reward GPU: neither a verdict nor a time this
-            # calibration can use, and ours, so the episode is excluded like any unverified recheck.
+            # Measured off the reward GPU: neither a verdict nor a time this calibration can use, and
+            # ours, so the episode is excluded like any unverified recheck.
             kind='unverified_recheck'
-            error=f"Recheck slot {len(reports)} never ran on the reward GPU (last on {report['device_uuid']})"
+            error=f"Recheck slot {len(reports)} ran on {report['device_uuid']}, not the reward GPU {DEVICE}"
             return {**report,'failure_kind':kind,'error':error,
                     'performance_score':{'task_id':task,'version':VERSION,'reward':None,'failure_kind':kind,
                                          'error':error,'infrastructure_retries':retried}}
