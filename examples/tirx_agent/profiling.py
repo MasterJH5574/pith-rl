@@ -11,7 +11,7 @@ from pathlib import Path
 
 from kcoral.client import Client, Program
 from kcoral.errors import KCoralError
-from .kcoral_evaluator import BASE, BUSY_RETRIES, DEVICE, KCORAL_HEADERS, EvaluationInfrastructureError, kcoral_slot, record_busy
+from .kcoral_evaluator import BASE, BUSY_RETRIES, DEVICES, KCORAL_HEADERS, EvaluationInfrastructureError, kcoral_slot, record_busy
 
 
 METRICS = (
@@ -37,6 +37,7 @@ def execute_profile(files, metrics):
     import torch
     import tvm_tirx as tvm
     import tvm_tirx.base
+
     from kcoral.support.sandbox import Sandbox
     allowed = {'profile_worker.py', 'kernel.py', 'factory_contract.py',
                'exploration_contract.py', 'zoo_reference.py'}
@@ -96,11 +97,11 @@ def parse_metrics(stdout):
 
 
 class GPUProfiler:
-    def __init__(self, directory, url='http://127.0.0.1:8901',
-                 expected_device_uuid=DEVICE):
+    def __init__(self, directory, url='http://127.0.0.1:8901', devices=DEVICES):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
-        self.url, self.expected_device_uuid = url, expected_device_uuid
+        # Profiles are observations, not rewards: any of the judge's GPUs (gpu_count=1 takes any).
+        self.url, self.devices = url, tuple(devices)
         self.cache = {}
 
     async def __call__(self, source, verified_report):
@@ -140,7 +141,7 @@ class GPUProfiler:
         for stream in ('stdout', 'stderr'):
             stem.with_suffix('.' + stream).write_text(envelope[stream])
         hashes = {k: hashlib.sha256(v.encode()).hexdigest() for k, v in files.items()}
-        if envelope['device_uuid'] != self.expected_device_uuid or envelope['source_hashes'] != hashes:
+        if envelope['device_uuid'] not in self.devices or envelope['source_hashes'] != hashes:
             raise EvaluationInfrastructureError('Profiling identity mismatch')
         if envelope['exit_code']:
             raise EvaluationInfrastructureError('Profiler failed: ' + envelope['stderr'][-3000:] + envelope['stdout'][-1000:])

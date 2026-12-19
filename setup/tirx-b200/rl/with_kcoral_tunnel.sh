@@ -90,7 +90,7 @@ supervise "$$" &
 tunnel_pid=$!
 trap 'kill "$tunnel_pid" 2>/dev/null || true; wait "$tunnel_pid" 2>/dev/null || true' EXIT
 uv run --no-project --no-managed-python --no-python-downloads --python /usr/bin/python3 \
-  python - "$tunnel_pid" "$RL_REPO/setup/tirx-b200/rl/release.json" <<'PY'
+  python - "$tunnel_pid" "$RL_REPO/setup/tirx-b200/rl/release.json" "$RL_REPO/setup/tirx-b200/machine.json" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -101,6 +101,7 @@ import urllib.request
 
 pid = int(sys.argv[1])
 runtime = json.loads(Path(sys.argv[2]).read_text())
+machine = json.loads(Path(sys.argv[3]).read_text())
 url = os.environ['TIRX_KCORAL_URL'] + '/health'
 for attempt in range(20):
     os.kill(pid, 0)
@@ -119,6 +120,12 @@ if (health.get('status') != 'ok'
         or health.get('versions', {}).get('tvm_tirx') != runtime['compiler']
         or health.get('versions', {}).get('tvm_ffi') != '0.1.16'):
     raise RuntimeError(f'Unexpected kcoral identity: {health}')
+# As kcoral_evaluator.check_gpu_count: a judge on another number of GPUs than machine.json lists
+# (evaluation_gpus, with the reward GPU) is a relaunch this checkout does not know; None is unknown.
+devices = machine['evaluation_gpus']
+if machine['reward_gpu_uuid'] not in devices or (
+        health.get('gpu_count') is not None and health['gpu_count'] != len(devices)):
+    raise RuntimeError(f'The judge serves {health.get("gpu_count")!r} GPUs; machine.json lists {len(devices)}: {health}')
 print(json.dumps({'node': os.uname().nodename, 'url': url, 'health': health}), flush=True)
 PY
 kill -0 "$tunnel_pid"

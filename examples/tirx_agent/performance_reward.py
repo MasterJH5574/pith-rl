@@ -7,9 +7,29 @@ from statistics import median, pstdev, mean
 
 VERSION = 'b200-log1p-median3-v6-bottom-lines'
 _SETUP = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
-# The judge's physical B200 and the TIRx version it reports. Our sandbox image builds the kernels the
-# judge loads, so its compiler (rl/release.json) must be the judge's exactly.
-DEVICE = json.loads((_SETUP / 'machine.json').read_text())['evaluation_gpu_uuid']
+
+
+def judge_devices(machine):
+    """(every judge GPU, the reward GPU) of a machine.json. An evaluation may run on any listed GPU;
+    rechecks and calibration only on the reward GPU, the one every reference_ms was timed on."""
+    devices, reward = machine['evaluation_gpus'], machine['reward_gpu_uuid']
+    if (not isinstance(devices, list) or not devices or len(set(devices)) != len(devices)
+            or not all(isinstance(d, str) and d and d == d.strip().lower() and not d.startswith('gpu-')
+                       for d in devices)):
+        raise ValueError(f'evaluation_gpus must list distinct GPU UUIDs as torch spells them: {devices!r}')
+    if reward not in devices or machine.get('evaluation_gpu_uuid') != reward:
+        raise ValueError('reward_gpu_uuid must be one of evaluation_gpus and equal evaluation_gpu_uuid')
+    return tuple(devices), reward
+
+
+# The judge's physical B200s and the TIRx version it reports. DEVICES: every GPU the judge may measure
+# on. DEVICE: the calibrated reward GPU (machine.json reward_gpu_uuid). Our sandbox image builds the
+# kernels the judge loads, so its compiler (rl/release.json) must be the judge's exactly.
+DEVICES, DEVICE = judge_devices(json.loads((_SETUP / 'machine.json').read_text()))
+# A judge serving several GPUs sends each request to its least-loaded GPU, and a request cannot name
+# one. A recheck slot measured on a GPU other than DEVICE is repeated, at most this many times; then
+# the episode is not graded (unverified_recheck). With one judge GPU it never happens.
+OFF_REWARD_DEVICE_RETRIES = 6
 COMPILER = json.loads((_SETUP / 'rl/release.json').read_text())['compiler']
 # One common reference per task so variations in the Torch/Python reference
 # timing cannot reverse two candidates' relative order. Calibration provenance:
@@ -128,7 +148,8 @@ def score_rechecks(task, digest, reports):
             'failure_kind':None, 'timing_consistent_within_5_percent':stable,
             'timing_warning':None if stable else 'variable_timing',
             'timing_range_ms':[lo,hi], 'timing_spread_relative':(hi-lo)/t,
-            'requests':[list(x) for x in sorted(requests)]}
+            'requests':[list(x) for x in sorted(requests)],
+            'device_uuids':[r['device_uuid'] for r in reports]}
 
 # The terminal reward of a correct kernel (TIRX_RL_CONFIG 'reward_formula', 'reward_options').
 # 'gate_log' (default): max(f, c + ln(ref / t)). From scratch, ref is the task's reference_ms (scratch_c, scratch_f).
@@ -266,13 +287,18 @@ def reusable_recheck(record, task, digest):
     """True only for a complete, valid triple of these exact bytes under this task and calibration.
 
     A failed, unknown (infrastructure) or incomplete earlier evaluation is never reused.
-    The score must be exactly what score_rechecks returns for its three latencies.
+    The score must be exactly what score_rechecks returns for its three latencies, and its checks
+    must have run on the reward GPU (DEVICE): every one of its device_uuids, or, for a record
+    from before they were kept, the last check's device_uuid, the scorer having required all three to match.
     """
     if (task not in CALIBRATION or record.get('task_id') != task or record.get('sha256') != digest
             or record.get('calibration') != calibration_identity(task)):
         return False
     report = record.get('report') or {}
     score = report.get('performance_score') or {}
+    devices = score['device_uuids'] if 'device_uuids' in score else [report.get('device_uuid')] * 3
+    if not isinstance(devices, list) or len(devices) != 3 or any(d != DEVICE for d in devices):
+        return False
     latencies, requests = score.get('latencies_ms'), score.get('requests')
     if (not report.get('correct') or not report.get('eligible') or report.get('sha256') != digest
             or score.get('version') != VERSION or score.get('task_id') != task
@@ -316,14 +342,31 @@ async def final_evaluation(evaluate, source, metadata, earlier=(), deferral=None
                                         'requests':deepcopy(report['performance_score']['requests'])}}
             return report
     reports,retried=[],[]
-    for _ in range(3 if task in CALIBRATION else 1):
-        timeouts=0
-        for attempt in range(INFRA_RETRY_LIMIT+1):
-            token=RECHECK_RETRY.set(attempt>0)
+
+    def off_reward_device(report):
+        # A report measured on another listed judge GPU (DEVICES) than the calibrated one. Reports
+        # without a device reached no GPU measure (a build verdict, a timeout) and stand as they are;
+        # an unlisted device is the judge client's error, and score_rechecks refuses it as before.
+        return task in CALIBRATION and report.get('device_uuid') in DEVICES and report['device_uuid'] != DEVICE
+
+    async def measure(retry):
+        """One check of this slot. A check measured off the reward GPU is set aside and the slot
+        measured again, at most OFF_REWARD_DEVICE_RETRIES times."""
+        for move in range(OFF_REWARD_DEVICE_RETRIES+1):
+            token=RECHECK_RETRY.set(retry or move>0)
             try:
                 report=await evaluate(source,deepcopy(metadata))
             finally:
                 RECHECK_RETRY.reset(token)
+            if not off_reward_device(report) or move==OFF_REWARD_DEVICE_RETRIES:
+                return report
+            retried.append({'slot':len(reports),'failure_kind':'off_reward_device',
+                            'device_uuid':report['device_uuid'],'verdict_failure_kind':report.get('failure_kind')})
+
+    for _ in range(3 if task in CALIBRATION else 1):
+        timeouts=0
+        for attempt in range(INFRA_RETRY_LIMIT+1):
+            report=await measure(attempt>0)
             if task not in CALIBRATION:return report
             kind=report.get('failure_kind')
             # Proven bytes were already repeated until a verdict or the episode's proven allowance
@@ -339,16 +382,20 @@ async def final_evaluation(evaluate, source, metadata, earlier=(), deferral=None
             from .deferred_remeasure import deferrable
             if deferrable(report):
                 async def again():
-                    token=RECHECK_RETRY.set(True)  # a repeat of this slot: the front of our client queue
-                    try:
-                        return await evaluate(source,deepcopy(metadata))
-                    finally:
-                        RECHECK_RETRY.reset(token)
+                    return await measure(True)  # a repeat of this slot: the front of our client queue
                 later=await deferral.repeat(again,f'recheck slot {len(reports)}')
                 if later is not None:
                     retried.append({'slot':len(reports),'failure_kind':report['failure_kind'],
                                     'exit_code':report.get('exit_code'),'deferred':True})
                     report=later
+        if off_reward_device(report):
+            # Every repeat of this slot ran off the reward GPU: neither a verdict nor a time this
+            # calibration can use, and ours, so the episode is excluded like any unverified recheck.
+            kind='unverified_recheck'
+            error=f"Recheck slot {len(reports)} never ran on the reward GPU (last on {report['device_uuid']})"
+            return {**report,'failure_kind':kind,'error':error,
+                    'performance_score':{'task_id':task,'version':VERSION,'reward':None,'failure_kind':kind,
+                                         'error':error,'infrastructure_retries':retried}}
         if not (report.get('correct') and report.get('eligible')):
             report={**report,'performance_score':{'task_id':task,'version':VERSION,
                     'reward':failure_credit(report),'failure_kind':report.get('failure_kind'),

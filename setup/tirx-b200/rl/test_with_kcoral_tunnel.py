@@ -322,6 +322,22 @@ class StubTunnelTests(TunnelTestBase):
         self.assertNotEqual(proc.returncode, 0)
         self.assert_clean()
 
+    def test_a_judge_on_another_number_of_gpus_stops_the_wrapper(self):
+        # machine.json lists the judge's GPUs (evaluation_gpus); a judge serving another number of
+        # them was relaunched without this checkout. None: a server that does not know its count.
+        devices = json.loads((HERE.parent / 'machine.json').read_text())['evaluation_gpus']
+        self.route.write_text('relay 1111\n')
+        for count, ok in ((len(devices), True), (None, True), (len(devices) + 1, False)):
+            with self.subTest(gpu_count=count):
+                self.env['FAKE_HEALTH'] = json.dumps({**HEALTH, 'gpu_count': count})
+                proc = self.start('true')
+                proc.communicate(timeout=60)
+                err = (self.dir / 'wrapper.err').read_text()
+                self.assertEqual(proc.returncode == 0, ok, err)
+                if not ok:
+                    self.assertIn(f'machine.json lists {len(devices)}', err)
+                self.assert_clean()
+
     def test_supervisor_stops_when_the_wrapper_is_killed(self):
         self.route.write_text('relay 1111\n')
         proc = self.start_poller()

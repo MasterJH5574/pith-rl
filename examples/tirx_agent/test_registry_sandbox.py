@@ -824,13 +824,15 @@ class ClusterScriptTests(unittest.TestCase):
     def test_calibration_entry_and_report_checks(self):
         calibrate = load(BASE / 'rl/calibrate_registry_task.py', 'calibrate_registry_task_under_test')
         task_id, worker, reference, files = trusted_files('silu_and_mul')
-        from .performance_reward import HARNESS_CALIBRATION
+        from .performance_reward import DEVICE, HARNESS_CALIBRATION
         good = {'correct': True, 'eligible': True, 'numerically_correct': True, 'task_id': task_id,
+                'device_uuid': DEVICE,
                 'timer_id': HARNESS_CALIBRATION['timer_id'], 'reference_sha256': calibrate.digest(files[reference]),
                 'trusted_source_hashes': {**HARNESS_CALIBRATION['timing_sha256'], worker: calibrate.digest(files[worker])},
                 'timing_backends': ['cupti'] * 6, 'latency_ms': 0.02, 'baseline_ms': 0.05}
         self.assertIsNone(calibrate.check_report(good, task_id, files, worker, reference))
-        for change in ({'correct': False}, {'timer_id': 'other'}, {'reference_sha256': 'x'},
+        # A reference time is the reward GPU's alone: another judge GPU's measure is refused.
+        for change in ({'correct': False}, {'timer_id': 'other'}, {'reference_sha256': 'x'}, {'device_uuid': 'other'},
                        {'trusted_source_hashes': {**good['trusted_source_hashes'], 'gpu_timing.py': 'x'}}):
             with self.subTest(change=change):
                 self.assertIsNotNone(calibrate.check_report({**good, **change}, task_id, files, worker, reference))

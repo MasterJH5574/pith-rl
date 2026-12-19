@@ -9,7 +9,7 @@ import sys
 
 ROOT=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT))
-from examples.tirx_agent.kcoral_evaluator import KcoralEvaluator
+from examples.tirx_agent.kcoral_evaluator import DEVICE, KcoralEvaluator
 
 async def main():
     original=Path(sys.argv[1]); output=Path(sys.argv[2]); output.mkdir(parents=True,exist_ok=True)
@@ -27,7 +27,8 @@ async def main():
     digest=hashlib.sha256(source.encode()).hexdigest()
     checks=evidence['reports'][0]['cpu_checks']
     assert all(checks[k]['source_sha256']==digest and checks[k]['report']['verdict']=='clean' for k in ('synccheck','racecheck'))
-    evaluator=KcoralEvaluator(output/'gpu',url=os.environ['TIRX_KCORAL_URL'],task=task)
+    # Only the reward GPU (machine.json reward_gpu_uuid) times a reference: another judge GPU is refused.
+    evaluator=KcoralEvaluator(output/'gpu',url=os.environ['TIRX_KCORAL_URL'],task=task,devices=(DEVICE,))
     result={'status':'running','scope':'Upstream harness timing calibration, fixed nine requests',
             'cpu_validation':str(original),'source_sha256':digest,'reports':[],'triples':[]}
     try:

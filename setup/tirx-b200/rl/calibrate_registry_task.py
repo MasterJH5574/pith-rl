@@ -35,7 +35,7 @@ sys.path.insert(0, str(ROOT))
 from examples.tirx_agent.checked_evaluator import CheckedEvaluator  # noqa: E402
 from examples.tirx_agent.environment import sandbox_runtime  # noqa: E402
 from examples.tirx_agent.kcoral_evaluator import default_image  # noqa: E402
-from examples.tirx_agent.performance_reward import HARNESS_CALIBRATION  # noqa: E402
+from examples.tirx_agent.performance_reward import DEVICE, HARNESS_CALIBRATION  # noqa: E402
 from examples.tirx_agent.task_registry import get_task, trusted_files  # noqa: E402
 
 REQUESTS = 9
@@ -51,6 +51,9 @@ def check_report(report, task_id, files, worker, reference_name):
         return f"not correct and eligible: {report.get('failure_kind')} {str(report.get('error'))[:500]}"
     if report.get('task_id') != task_id or report.get('timer_id') != HARNESS_CALIBRATION['timer_id']:
         return f"task {report.get('task_id')} / timer {report.get('timer_id')}"
+    if report.get('device_uuid') != DEVICE:
+        # A reference time is the reward GPU's (machine.json reward_gpu_uuid): rechecks run only there.
+        return f"measured on GPU {report.get('device_uuid')}, not the reward GPU {DEVICE}"
     hashes = report.get('trusted_source_hashes', {})
     for name, pinned in HARNESS_CALIBRATION['timing_sha256'].items():
         if hashes.get(name) != pinned:

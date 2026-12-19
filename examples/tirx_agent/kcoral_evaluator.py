@@ -32,7 +32,7 @@ from . import episode_clock
 from .deferred_remeasure import DEFERRED, cpu_limit_unconfirmed, infra_failure
 from .environment import sandbox_runtime
 from .judge_build import build_judge_artifacts, describe
-from .performance_reward import COMPILER, DEVICE, RECHECK_RETRY
+from .performance_reward import COMPILER, DEVICE, DEVICES, RECHECK_RETRY
 from . import task_registry
 from .task_registry import get_task
 
@@ -596,18 +596,29 @@ def judge_wait_seconds():
 
 
 def check_judge(client):
-    """Validate the service target and runtime; never wait for an idle judge.
+    """Validate the service target, runtime and GPU count; never wait for an idle judge.
 
-    Every GPU instruction holds kcoral's exclusive GPU lease (the only path to the
-    B200), so concurrent requests cannot overlap our timed GPU work. The server
-    queues a busy submission itself.
+    Every GPU instruction holds kcoral's exclusive lease on the GPU it runs on, so
+    concurrent requests cannot overlap our timed GPU work. The server queues a busy
+    submission itself.
     """
     health = client.health()
     if health.get('target', {}).get('arch') != 'sm_100a':
         raise EvaluationInfrastructureError('Unexpected service target')
     if health.get('versions', {}).get('tvm_tirx') != COMPILER:
         raise EvaluationInfrastructureError(f'Expected the calibrated TIRx {COMPILER} service')
+    check_gpu_count(health)
     return health
+
+
+def check_gpu_count(health, devices=DEVICES):
+    """A judge relaunched on another number of GPUs than machine.json lists (evaluation_gpus, which
+    names the reward GPU) is refused before any measure. kcoral's /health gives the count only
+    (None when the server does not know it, which leaves it to the per-measure device check)."""
+    count = health.get('gpu_count')
+    if count is not None and (isinstance(count, bool) or count != len(devices)):
+        raise EvaluationInfrastructureError(
+            f'The judge serves {count!r} GPUs; machine.json lists {len(devices)} (evaluation_gpus)')
 
 
 def default_image(runtime, task):
@@ -625,11 +636,18 @@ def trusted_files(task, size=None):
 
 class KcoralEvaluator:
     def __init__(self, output_dir, *, url='http://127.0.0.1:8901', expected_device_uuid=DEVICE, size=None, task='gemm',
-                 execution_runtime=None, image=None):
+                 execution_runtime=None, image=None, devices=None):
         self.directory = Path(output_dir)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.url = url
+        # The reward GPU, and every GPU whose measures this evaluator accepts: by default the judge's
+        # listed GPUs (DEVICES) when expecting the reward GPU, else that one GPU. Each report records
+        # its device_uuid; rechecks keep only the reward GPU's (performance_reward.final_evaluation).
         self.expected_device_uuid = expected_device_uuid
+        self.devices = (tuple(devices) if devices is not None
+                        else DEVICES if expected_device_uuid == DEVICE else (expected_device_uuid,))
+        if expected_device_uuid not in self.devices:
+            raise ValueError('The reward GPU must be one of the accepted devices')
         # The task's shape: its judge entry, reference and exported artifacts (task_registry).
         self.shape = get_task(task).shape(size)
         self.count = 0
@@ -969,7 +987,7 @@ class KcoralEvaluator:
             raise EvaluationInfrastructureError('Uploaded evaluator/source identity mismatch')
         if envelope.get('artifact_sha256') != build['artifact_sha256']:
             raise EvaluationInfrastructureError('Judge measured different libraries than we built')
-        if envelope.get('device_uuid') != self.expected_device_uuid:
+        if envelope.get('device_uuid') not in self.devices:
             raise EvaluationInfrastructureError('Service used an unexpected physical GPU')
         cpu = envelope.get('worker_cpu_seconds')
         if envelope['exit_code'] in KILLED_EXIT_CODES:
