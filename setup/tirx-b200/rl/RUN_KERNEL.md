@@ -132,6 +132,65 @@ still takes over a tool that ends a command (after `&&`, `;` or a newline, with 
 `| head`/`| tail` after it). The channel changes the pinned executor files `enroot_worker.py` and
 `enroot_environment.py`, so the executor is re-validated and re-promoted with the next image.
 
+### Checks before a GPU run (2026-12-19)
+
+Over 19 v12r runs, 1,012 of 5,094 GPU-tool calls failed for reasons the sandbox can tell before the
+call takes a judge slot. These calls are now answered in the sandbox with the error the GPU would
+print, followed by `TOOL: checked before the GPU run: nothing ran on the GPU and the run was not
+counted.` The rule is to refuse only what is certain to fail on the GPU. Anything undecided goes
+to the GPU as before.
+
+- **Harness tools** (`gpu_precheck.py`, called by the shim after it packs the inputs, in both the
+  channel path and `--prepare-request`). The GPU sandbox runs from `/work` and holds only the
+  archive's files, and `/workspace` does not exist there. The checks are:
+  - The script exists. This covers kcoral_python's target and a profiled, sanitized or IKET
+    `python X` application.
+  - The script compiles, and so does `-c` code. This runs only when the sandbox Python is the
+    GPU's 3.12.
+  - The leading imports do not name a workspace module that was not sent. Only the imports before
+    any other statement are read. The scan stops at a sent module or at a module that is neither
+    installed nor in the workspace, and it is skipped when `-e PYTHONPATH` is set.
+  - ncu and compute-sanitizer options are in the static `--help` lists of the GPU's versions
+    (ncu 2026.3.1, sanitizer 2026.3.0, the same as the image). A prefix of a known option is
+    accepted. nsys options are not checked, since the image's nsys (2026.5.2) is newer than the
+    GPU's (2026.3.2).
+  - A profiled `run_kernel.py` passes run_kernel's own check.
+- **run_kernel** (`run_kernel.py --check-args`, `check_arguments`). It runs in the sandbox before
+  `channel_run`, and `GpuRunner.__call__` runs it before a whole-command run. It follows the GPU
+  stages' steps in order on CPU arrays of the declared shapes:
+  - option misuse (`--check`/`--ctas` without `--cpu`, `--reps`, `--fill`) and `--inputs`;
+  - `--set`;
+  - the gpu_stage parameter checks and the conversion of each value;
+  - `--expect` (name and expected shape);
+  - `--show`, which is refused only when it fails with the same message for three fillings of the
+    outputs (unchanged, ones, random).
+
+  It runs in a child process with the GPU run's 32 GiB address-space limit. It stops (undecided)
+  at an expression that names files, the environment or the clock, at a kernel file that does not
+  load here, and above 256 MiB of parameters. It also stops when the child runs out of memory or
+  has not answered within 20 s; the child is then killed.
+
+Two shim fixes change no grading:
+- `kcoral_python -- python3 test.py` runs test.py, with a note.
+- A sanitizer's or IKET's application path ending in `.tirx/run_kernel.py` or `tk/run_kernel.py`
+  runs as `/workspace/.tirx/run_kernel.py`. remote_runner runs that path as the trusted
+  run_kernel on the kernel compiled first, as ncu and nsys already do. The shim also sends its
+  FILE.
+
+ncu options written right after `--` (with or without `ncu`, and with a second `--` before the
+application) are applied as capture options, so a profiled `.tirx/run_kernel.py` there reaches the
+trusted runner.
+
+An offline replay of the 5,094 recorded calls ran inside the v12r sandbox image (cpuonly, no judge).
+- Of the 1,012 pre-checkable failures, 643 are refused (8.9 slot-hours; their callers queued 41 h)
+  and 86 now run as intended after the path fixes.
+- Most of the rest could not be replayed. Their inputs were not recorded: `--inputs` files, and
+  scripts edited after their last heredoc. Others fail only at run time, such as a file the script
+  opens.
+- No call that succeeded is stopped. The only (b) or (c) calls stopped are certain failures: 7
+  crashes and 1 hang whose `--expect`/`--show` argument would have failed after the launch, and 1
+  compile timeout whose options were refused.
+
 The image (727db1697930) ships neither `evolution/remote` nor the shims, so both are seeded with
 `run_kernel.py`, and no image change is needed. The image already has `ncu`,
 `compute-sanitizer`, `run-iket` and the kcoral client, and `/opt/tirx-docs` already holds the

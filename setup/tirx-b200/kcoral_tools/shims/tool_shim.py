@@ -11,7 +11,8 @@ profiler's own command line given after '--' (`-- ncu OPTIONS APP`) as capture o
 plain `-k NAME` as a kernel-name prefix, and sends run_kernel.py's FILE when the application is
 run_kernel.py. A Python interpreter named first after kcoral_python's '--' is left out (the arguments
 after '--' are Python's own), and a profiled run_kernel.py given by another path ending in
-.tirx/run_kernel.py or tk/run_kernel.py runs as /workspace/.tirx/run_kernel.py.
+.tirx/run_kernel.py or tk/run_kernel.py runs as /workspace/.tirx/run_kernel.py. Before a request
+goes to the GPU, gpu_precheck.py answers here one that is certain to fail there.
 """
 import contextlib
 import io
@@ -339,6 +340,48 @@ def pack(tool, request, send):
     return archive
 
 
+def sent_paths(tool, request, send):
+    """{archive name: workspace path} of the packed inputs (as pack_inputs names them)."""
+    send = [Path(path) for path in send]
+    application = run_kernel_application(tool, request)
+    if application is not None:
+        names = {path.name for path in send}
+        send += [path for path in run_kernel_inputs(application) if path.name not in names]
+    found = {}
+    for path in send:
+        if path.is_dir():
+            for entry in sorted(path.rglob('*')):
+                if entry.is_file() and '__pycache__' not in entry.parts:
+                    found[entry.relative_to(path).as_posix()] = str(entry.absolute())
+        elif path.is_file():
+            found[path.name] = str(path.absolute())
+    return found
+
+
+def refusal(tool, request, send, archive):
+    """The text and exit code of a request certain to fail on the GPU (gpu_precheck.py), or None."""
+    try:
+        import gpu_precheck
+        local = sent_paths(tool, request, send)
+        refused = gpu_precheck.check(tool, request, archive, local=local, cwd=os.getcwd())
+    except Exception:  # the check itself failed: the request goes to the GPU as before
+        return None
+    if refused is None:
+        return None
+    text, code = refused.args
+    lines = [*request.get('notes', []), text]
+    if 'No such file or directory' in text:
+        names = ', '.join(sorted(local)) if local else None
+        lines.append(f'{tool}: the files sent with --send are in /work, the directory the command runs in, under '
+                     f'their own names: {names}' if names else f'{tool}: no files were sent with --send')
+        if tool == 'kcoral_python' and 'run_kernel.py' in text:
+            lines.append(f'{tool}: run_kernel.py runs on the GPU as its own command: python {RUN_KERNEL} FILE ...')
+    elif text.startswith('ModuleNotFoundError'):
+        lines.append(f'{tool}: a module in the workspace reaches the GPU only when it is sent with --send')
+    lines.append(f'{tool}: {gpu_precheck.NOT_RUN}')
+    return '\n'.join(lines), code
+
+
 def check_output(tool, request):
     """The local checks of the report path (as the harness CLI makes them)."""
     if tool in PROFILERS:
@@ -355,6 +398,10 @@ def prepare(tool, argv):
     request, send, _ = request_for(tool, argv, os.getcwd())
     check_output(tool, request)
     archive = pack(tool, request, send)
+    refused = refusal(tool, request, send, archive)
+    if refused is not None:
+        print(refused[0], file=sys.stderr)
+        return refused[1]
     REQUEST.mkdir(exist_ok=True)
     (REQUEST / 'inputs.tar').write_bytes(archive)
     (REQUEST / 'request.json').write_text(json.dumps(request))
@@ -375,6 +422,10 @@ def main(tool):
         request, send, _ = request_for(tool, argv, os.getcwd())  # the harness's own argument errors
         check_output(tool, request)
         archive = pack(tool, request, send)
+        refused = refusal(tool, request, send, archive)
+        if refused is not None:
+            print(refused[0], file=sys.stderr)
+            return refused[1]
     except SystemExit as error:
         if error.code == 2:  # an argument error: show a command that works
             print(f'Example:\n  python /workspace/.tirx/{tool}.py {EXAMPLES[tool]}', file=sys.stderr)

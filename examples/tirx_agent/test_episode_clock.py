@@ -149,6 +149,9 @@ class GpuRunnerCapTests(unittest.TestCase):
         from . import gpu_run
 
         class Workspace:
+            async def run(self, command):  # run_kernel's own check of the arguments: it passes
+                return {'exit_code': 0, 'timed_out': False, 'output': ''}
+
             async def snapshot(self, path):
                 with tarfile.open(path, 'w') as tar:
                     info = tarfile.TarInfo('./k.py')
