@@ -28,6 +28,11 @@ Each line gives the name, its kind, its signature where Python reports one, the 
 of its docstring, and the file that defines it (under the venv's site-packages). It lists
 module-level public names and every `txl.ptx` call form; members of classes and deeper
 attributes are not listed. Search with `rg -n 'NAME' /opt/tirx-docs/TIRX_API_INDEX.md`.
+
+Kernel source may not use some of these names: the source contract (deny_violations in
+/opt/exploration_contract.py) refuses host-call builders and channels (the call_* builders,
+`T.Call`, `T.Op`, `func_call`, `printf`, `external_kernel`) and the libraries' Python modules
+(`T.ir`, `T.ir_builder`, `T.op`, `txl.entry`, ...).
 """
 # --literal (knowledge-base option api_index_literal) lists, under each txl.ptx form, its literal
 # spellings: every combination of its required slots' choices, alone and with one choice of one optional

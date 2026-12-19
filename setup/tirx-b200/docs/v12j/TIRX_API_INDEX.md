@@ -7,6 +7,11 @@ of its docstring, and the file that defines it (under the venv's site-packages).
 module-level public names and every `txl.ptx` call form; members of classes and deeper
 attributes are not listed. Search with `rg -n 'NAME' /opt/tirx-docs/TIRX_API_INDEX.md`.
 
+Kernel source may not use some of these names: the source contract (deny_violations in
+/opt/exploration_contract.py) refuses host-call builders and channels (the call_* builders,
+`T.Call`, `T.Op`, `func_call`, `printf`, `external_kernel`) and the libraries' Python modules
+(`T.ir`, `T.ir_builder`, `T.op`, `txl.entry`, ...).
+
 ## `txl` (tirx_kernels.tirx_lite)
 
 - `txl.ClusterLaunchControlScheduler(*args, **kwargs)` (class): The backend CLC object routed through tirx-lite-native pipeline expansion. [tirx_kernels/tirx_lite/scheduler.py]

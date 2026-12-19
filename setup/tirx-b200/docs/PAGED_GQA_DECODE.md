@@ -104,6 +104,8 @@ imports, parameters, the entry and helpers cannot be rebound, inputs cannot be
 written, and attributes cannot be assigned. The source is at most 100 KB.
 For custom inline kernels, host I/O, arbitrary imports and external/packed calls
 are unsupported. Native factory submissions use the separate ABI below.
+Host routes are refused too;
+deny_violations in /opt/exploration_contract.py lists them.
 
 
 ## Submission ABI

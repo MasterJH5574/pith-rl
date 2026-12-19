@@ -133,6 +133,8 @@ imports, parameters, the entry and helpers cannot be rebound, inputs cannot be
 written, and attributes cannot be assigned. The source is at most 100 KB.
 For custom inline kernels, host I/O, arbitrary imports and external/packed calls
 are unsupported. Native factory submissions use the separate ABI below.
+Host routes are refused too;
+deny_violations in /opt/exploration_contract.py lists them.
 '''
 
 ABI_FORMS = '''Supported imports are `from tvm_tirx.script import tirx as T`,
@@ -206,7 +208,7 @@ in this order and writes only `<OUTPUT>`.
   not a library function). It runs on import, traces a nested `@txl.kernel()` or `@T.function`
   kernel with the parameters above and returns that Kernel or Function, which the evaluator compiles.
 
-Both forms accept only these imports, at module level: `from tvm_tirx.script import tirx as T`,
+Both forms accept only these module-level imports: `from tvm_tirx.script import tirx as T`,
 `import tirx_kernels.tirx_lite as txl`, `from tvm_tirx.backend.cuda.layout import mma_shared_layout`
 and `from tvm_tirx.backend.cuda.lang import SMEMPool`. Calls are limited to `T.*` and `txl.*`
 (including `txl.ptx[...]`), functions defined in the file, `mma_shared_layout`, `SMEMPool`, `range`,
@@ -218,16 +220,16 @@ and `from tvm_tirx.backend.cuda.lang import SMEMPool`. Calls are limited to `T.*
 and `.reset`. The factory form also accepts `tuple`, `list`, `str`, `bool`, assignments to a
 defined function's `__annotations__`, and one host call,
 `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (or `txl.call_packed`) with that literal
-first argument (a tensor-map encode). Refused: other methods (`.append`, ...), `while`, `lambda`,
+first argument. Refused: other methods, `while`, `lambda`,
 `class`, `try`/`raise`, `del`,
-`global`/`nonlocal`, `async`, set or dict comprehensions, generator expressions, names starting with
+`global`/`nonlocal`, `async`, set/dict comprehensions, generator expressions, names starting with
 `__`, attributes starting with `_`, other attribute assignments, rebinding an import, and the
 attributes `evaluate`, `macro`, `compile`, `jit`, `extern`, `call_extern`, `call_intrin`,
-`llvm_intrin`, `call_cpacked` and `call_packed` otherwise. In the inline form, other assignments
+`llvm_intrin`, `call_cpacked` and `call_packed` otherwise. Host routes are also refused (/opt/exploration_contract.py).
+In the inline form, other assignments
 target new local names, tuples of them, or
 subscripts of `<OUTPUT>` or of local buffers; parameters,
-imports, the entry and helpers cannot be rebound, and helper names are distinct from each other and
-from those names. The source is at most 100 KB; a literal `__all__` is accepted.
+imports, the entry and helpers cannot be rebound, and helper names are distinct and unreserved. The source is at most 100 KB; a literal `__all__` is accepted.
 '''
 
 

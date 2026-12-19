@@ -33,7 +33,8 @@ returned by `.encode`, and the methods `.alloc`, `.arrive`, `.commit`, `.encode`
 new local names, tuples of them, and subscripts of the output or of local buffers: imports, parameters,
 the entry and helpers cannot be rebound, inputs cannot be written, and attributes cannot be assigned.
 The source is at most 100 KB. For custom inline kernels, host I/O, arbitrary imports and external/packed
-calls are unsupported. Native factory submissions use the separate ABI below.
+calls are unsupported. Native factory submissions use the separate ABI below. Host routes are refused
+too; deny_violations in /opt/exploration_contract.py lists them.
 
 Export a native `gdn_prefill(Q,K,V,A,B,A_LOG,DT_BIAS,CU_SEQLENS,S0,OUT)` or
 `gdn_prefill = native_factory(...)`. Supported imports are `from tvm_tirx.script import tirx as T`,
