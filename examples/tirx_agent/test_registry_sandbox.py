@@ -445,13 +445,14 @@ class TaskMountTests(unittest.TestCase):
         # (exploration_contract.DSL_NAMES); and factory_contract's checks of the compiled candidate; and the
         # documented layout names and re-exports added to DSL_NAMES; and the deny rules for values that reach
         # a call without a call node (exploration_contract.host_value_violations); and the over-rejection
-        # audit's names, methods, builtins and narrowed forms (narrowed_violations).
+        # audit's names, methods, builtins and narrowed forms (narrowed_violations); and the LaunchConfig fields
+        # (LAUNCH_CONFIG_FIELDS).
         # A contract change must update these digests deliberately.
         pins = task_registry.gate_file_pins()
         self.assertEqual(pins['/opt/factory_contract.py']['sha256'],
                          'fe034207cdbf0fc53779bd9bd3463498dea78345e1f6dd777e710f2eca793ff1')
         self.assertEqual(pins['/opt/exploration_contract.py']['sha256'],
-                         'd2c72f032508b08361157badc110d1b81d722296c15435f4099fc265cc959d38')
+                         '17ebffc703e66bae9c777654a7ccd8d29341fd09bfa595e1291592e5abbed3c9')
 
     def test_worker_refuses_tampered_or_incomplete_gate_pins(self):
         worker = self.worker()

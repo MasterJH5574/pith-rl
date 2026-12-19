@@ -234,6 +234,18 @@ gemm = make(0)
             with self.subTest(body=body):
                 self.assertIn(message, self.found(body, self.contract.validate))
 
+    def test_launch_config_takes_the_listed_fields_only(self):
+        launch = ('grid=1, block=32, cluster=(1, 1, 1), preferred_cluster=(1, 1, 1), dynamic_smem_bytes=0, '
+                  'programmatic_stream_serialization=False')
+        source = KERNEL.format(body='', config='').replace('grid=1, block=32', launch)
+        self.assertEqual(self.found(source[len(HEADER):]), [])
+        for extra in ('stream=0', 'cooperative=True', 'priority=1', 'access_policy_window=None'):
+            with self.subTest(extra=extra):
+                self.assertIn('Unsupported LaunchConfig argument: ' + extra,
+                              self.found(source[len(HEADER):].replace(launch, launch + ', ' + extra)))
+        self.assertIn('Unsupported LaunchConfig argument: 1',
+                      self.found(source[len(HEADER):].replace('LaunchConfig(grid', 'LaunchConfig(1, grid')))
+
     def test_allowlist_has_no_escape(self):
         names = self.contract.DSL_NAMES
         for root in ('T', 'txl'):

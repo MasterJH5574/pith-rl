@@ -852,6 +852,9 @@ NARROWED = {
     'T.gpu_storage_sync': 'T.gpu_storage_sync is accepted only as T.gpu_storage_sync("shared") or ("warp").',
     'txl.gpu_storage_sync': 'txl.gpu_storage_sync is accepted only as txl.gpu_storage_sync("shared") or ("warp").',
 }
+LAUNCH_ARGUMENT = ('the LaunchConfig argument {argument} is not accepted: kernel source may set only {fields}. The '
+                   'evaluator launches and times the kernel on its own stream, with the other launch attributes at '
+                   'their defaults.')
 PARSER_NAME = ('{name} is not defined in this file. Inside a @T.function a name the file does not define would resolve '
                "in the parser's namespace, where {name} is a library module; kernel source uses T and txl instead.")
 MODULE_CONSTANT = ('a module-level constant must be a literal, a tuple/list of constants, arithmetic on literals and '
@@ -1079,6 +1082,12 @@ def explain_contract(source, entry, parameters, message, line=None):
         aliases = dsl_aliases(tree)
         node = first(lambda n: isinstance(n, ast.Attribute) and dsl_chain(n, aliases) == match.group(1))
         return node and at(node, NARROWED[match.group(1)])
+    match = re.match(r'Unsupported LaunchConfig argument: (.+)$', message, re.S)
+    if match:
+        from exploration_contract import LAUNCH_CONFIG_FIELDS
+        node = first(lambda n: isinstance(n, (ast.keyword, ast.expr)) and ast.unparse(n)[:80] == match.group(1))
+        return node and at(node, LAUNCH_ARGUMENT.format(argument=match.group(1),
+                                                        fields=', '.join(sorted(LAUNCH_CONFIG_FIELDS))))
     match = re.match(r'Unsupported annotation: (.+)$', message, re.S)
     if match:
         node = first(lambda n: isinstance(n, ast.expr) and ast.unparse(n)[:80] == match.group(1))

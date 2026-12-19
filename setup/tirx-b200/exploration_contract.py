@@ -171,6 +171,11 @@ INTROSPECTION_ATTRIBUTES = frozenset({
     'tb_frame', 'func_globals', 'func_code', 'func_closure'})
 PARSER_NAMES = frozenset({'tvm', 'tvm_tirx', 'tirx', 'script', 'Axis', 'Tx'})
 KERNEL_CONSTRUCTORS = ('T.function', 'txl.kernel')
+# The LaunchConfig fields kernel source may set. The evaluator launches and times the kernel on its own stream;
+# the other fields (stream, cooperative, priority, access_policy_window, events, ...) would change how or where
+# the timed launch runs. LaunchConfig takes keywords only.
+LAUNCH_CONFIG_FIELDS = frozenset({'grid', 'block', 'cluster', 'preferred_cluster', 'dynamic_smem_bytes',
+                                  'programmatic_stream_serialization'})
 UNSUPPORTED_SYNTAX = (ast.Yield, ast.YieldFrom, ast.Await)
 
 
@@ -428,6 +433,9 @@ def host_value_violations(tree, aliases):
                         isinstance(keyword.value, ast.Constant) and keyword.value.value is True):
                     found.append((f'Unsupported {dsl_chain(n.func, aliases)} option: ' + ast.unparse(keyword)[:80],
                                   keyword))
+        if isinstance(n, ast.Call) and dsl_chain(n.func, aliases) in ('T.cuda.LaunchConfig', 'txl.cuda.LaunchConfig'):
+            for argument in [*n.args, *(k for k in n.keywords if k.arg not in LAUNCH_CONFIG_FIELDS)]:
+                found.append(('Unsupported LaunchConfig argument: ' + ast.unparse(argument)[:80], argument))
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in DENIED_BUILTINS:
             found.append(('Unsupported builtin name: ' + n.id, n))
         if isinstance(n, UNSUPPORTED_SYNTAX):

@@ -109,6 +109,8 @@ CASES = [
      'w = helper(open)', ['open is not accepted in kernel source', 'other builtins are fine']),
     ('introspection attribute', lambda s: s.replace(BODY, '    w = v.gi_frame\n' + BODY),
      'w = v.gi_frame', ['attribute .gi_frame is not accepted', 'co_*']),
+    ('launch stream', lambda s: s.replace('LaunchConfig(grid=2048, block=128)', 'LaunchConfig(grid=2048, block=128, stream=0)'),
+     'txl.device_entry(', ['the LaunchConfig argument stream=0 is not accepted', 'its own stream']),
     ('kernel option', lambda s: s.replace(ENTRY, '@txl.kernel(check_ir=False)\ndef mxfp8_quantize('),
      '@txl.kernel(check_ir=False)', ['the option check_ir=False is not accepted']),
 ]
