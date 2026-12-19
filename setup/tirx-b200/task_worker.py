@@ -30,6 +30,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import sys
 
 import numpy as np
@@ -217,7 +218,7 @@ def prepare(oracle_name):
     recording the failure."""
     import tvm_tirx as tvm
     import tvm_tirx.tirx
-    from factory_contract import load_kernel, validate
+    from factory_contract import library_violations, load_kernel, module_violations, validate
     if os.getuid() != 65534:
         raise RuntimeError('Expected isolated unprivileged worker')
     oracle = importlib.import_module(oracle_name)
@@ -239,6 +240,10 @@ def prepare(oracle_name):
         if nvrtc_failure(exc):
             return nvrtc_report(report, exc)
         return {**report, 'failure_kind': 'compile_error', 'error': str(exc)[-2500:]}
+    # Before the CUDA compile, which runs the compiler the backend_config names.
+    refused = module_violations(executable)
+    if refused:
+        return {**report, 'failure_kind': 'source_contract', 'error': '\n'.join(refused)[-2500:]}
     try:
         compile_device_source(executable)
     except (MemoryError, OSError, RecursionError) as exc:
@@ -247,10 +252,14 @@ def prepare(oracle_name):
         if nvrtc_failure(exc) == 'kernel':
             return nvrtc_report(report, exc)
         report['device_compile_unchecked'] = str(exc)[-2500:]
-    cuda = '\n'.join(m.inspect_source() for m in executable.mod.imports if m.kind == 'cuda')
-    report.update(compiled=True, generated_code={'candidate_cuda': cuda})
     ARTIFACTS.mkdir()
     executable.export_library(str(ARTIFACTS / 'candidate.so'))
+    refused = library_violations(ARTIFACTS / 'candidate.so')
+    if refused:
+        shutil.rmtree(ARTIFACTS)
+        return {**report, 'failure_kind': 'source_contract', 'error': '\n'.join(refused)[-2500:]}
+    cuda = '\n'.join(m.inspect_source() for m in executable.mod.imports if m.kind == 'cuda')
+    report.update(compiled=True, generated_code={'candidate_cuda': cuda})
     (ARTIFACTS / 'prepare.json').write_text(json.dumps({'identity': report,
         'target': json.loads(json.dumps(target.export(), default=str)), 'candidate_parameter_ranks': ranks}))
     return {'prepared': True}

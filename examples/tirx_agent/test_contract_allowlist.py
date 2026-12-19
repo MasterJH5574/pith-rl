@@ -1,4 +1,5 @@
-"""The source contract's DSL-name allowlist (exploration_contract.DSL_NAMES). Pure ast: no TVM."""
+"""The source contract's DSL-name allowlist (exploration_contract.DSL_NAMES) and the compiled-library
+symbol reader (factory_contract.undefined_symbols). Pure ast and ELF parsing: no TVM."""
 import importlib.util
 from pathlib import Path
 import sys
@@ -106,6 +107,23 @@ gemm = make()
                          'cuda.printf', 'cuda.func_call', 'cuda.timer_init', 'cuda.iket_mark', 'cuda.layout'):
                 self.assertNotIn(f'{root}.{name}', names)
         self.assertTrue(all(name.startswith(('T.', 'txl.')) and '_' != name.split('.')[1][:1] for name in names))
+
+
+class LibrarySymbols(unittest.TestCase):
+    def test_undefined_symbols_of_an_extension_module(self):
+        sys.path.insert(0, str(BASE))
+        self.addCleanup(sys.path.remove, str(BASE))
+        import _ctypes
+        spec = importlib.util.spec_from_file_location('factory_contract_symbols', BASE / 'factory_contract.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        if not str(getattr(_ctypes, '__file__', '')).endswith('.so'):
+            self.skipTest('_ctypes is built in')
+        symbols = module.undefined_symbols(_ctypes.__file__)
+        self.assertIn('ffi_call', symbols)
+        self.assertFalse(symbols & {'PyInit__ctypes'})  # defined, not imported
+        with self.assertRaises(RuntimeError):
+            module.undefined_symbols(__file__)
 
 
 if __name__ == '__main__':

@@ -116,3 +116,74 @@ def load_kernel(path, *, entry='gemm', parameters=('A', 'B', 'C')):
     func = getattr(module, entry)
     return getattr(func, 'func', func)
 
+
+# The compiled candidate, checked in the trusted prepare step after tvm.compile (module_violations) and
+# export_library (library_violations): the measure step trusts the output of the process that loads candidate.so, so
+# its host code may call only the TVM FFI runtime and its own kernels.
+# The dynamic symbols candidate.so may import: the TVM FFI error and reference-count entry points and
+# the toolchain's weak startup symbols. Every recorded correct candidate imports exactly these.
+HOST_SYMBOLS = frozenset({
+    'TVMFFIErrorMoveFromRaised', 'TVMFFIErrorSetRaised', 'TVMFFIErrorSetRaisedFromCStrParts',
+    'TVMFFIObjectDecRef', '_ITM_deregisterTMCloneTable', '_ITM_registerTMCloneTable',
+    '__cxa_finalize', '__gmon_start__'})
+# The functions host code may look up by name, besides the kernels of its own CUDA module: the
+# tensor-map encode.
+HOST_FUNCTIONS = frozenset({'runtime.cuTensorMapEncodeTiled'})
+
+
+def undefined_symbols(path):
+    """The names of the undefined dynamic symbols (.dynsym) of a 64-bit little-endian ELF library."""
+    import struct
+    data = Path(path).read_bytes()
+    if data[:4] != b'\x7fELF' or data[4] != 2 or data[5] != 1:
+        raise RuntimeError(f'{path} is not a 64-bit little-endian ELF file')
+    shoff, = struct.unpack_from('<Q', data, 0x28)
+    shentsize, shnum = struct.unpack_from('<HH', data, 0x3A)
+    sections = [struct.unpack_from('<IIQQQQIIQQ', data, shoff + i * shentsize) for i in range(shnum)]
+    names = set()
+    for _, kind, _, _, offset, size, link, _, _, entsize in sections:
+        if kind != 11:  # SHT_DYNSYM
+            continue
+        strtab = sections[link][4]
+        for at in range(offset, offset + size, entsize):
+            name, _, _, shndx = struct.unpack_from('<IBBH', data, at)
+            if name and shndx == 0:  # SHN_UNDEF
+                end = data.index(b'\0', strtab + name)
+                names.add(data[strtab + name:end].decode())
+    return names
+
+
+def module_violations(executable):
+    """[message] for a compiled candidate (tvm.compile's result), before its CUDA source is compiled: a
+    CUDA module whose resolved backend_config passes the compilers other arguments than the target's
+    default (the load-time CUDA compile runs NVRTC or nvcc with them; arch, target_format and the choice
+    of compiler may differ), and a host lookup of a function by name other than HOST_FUNCTIONS and its
+    own kernels."""
+    import json
+    import re
+    from tvm_tirx.backend.cuda.backend_config import resolve_backend_config
+    found = []
+    default = resolve_backend_config(None, {'kind': 'cuda', 'arch': 'sm_100a'})
+    cuda = [m for m in executable.mod.imports if m.kind == 'cuda']
+    for module in cuda:
+        config = json.loads(module.inspect_source('backend_config') or '{}').get('cuda', {})
+        changed = sorted(key for key in set(config) | set(default) if key not in ('arch', 'target_format', 'compiler')
+                         and config.get(key) != default.get(key))
+        if changed:
+            found.append('Unsupported CUDA backend_config: ' + ', '.join(
+                f'{key}={json.dumps(config.get(key))}' for key in changed))
+    # The host code caches each function it looks up by name in a global .tvm_func.<name>; its own kernels
+    # are the __global__ functions of its CUDA source.
+    looked_up = set(re.findall(r'^@"?\.tvm_func\.([^"\s]+)"? = ', executable.mod.inspect_source('ll'), re.M))
+    kernels = {name for m in cuda for name in re.findall(
+        r'__global__\s+void\s+(?:__\w+__\([^)]*\)\s+)*(\w+)\s*\(', m.inspect_source())}
+    calls = sorted(looked_up - HOST_FUNCTIONS - kernels)
+    if calls:
+        found.append('Unsupported host function call in the compiled kernel: ' + ', '.join(calls))
+    return found
+
+
+def library_violations(library):
+    """[message] for the library export_library wrote: undefined dynamic symbols outside HOST_SYMBOLS."""
+    symbols = sorted(undefined_symbols(library) - HOST_SYMBOLS)
+    return ['Unsupported host call in the compiled kernel: ' + ', '.join(symbols)] if symbols else []

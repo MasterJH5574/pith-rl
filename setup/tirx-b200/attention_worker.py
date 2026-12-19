@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import sys
 
 # Written by the prepare step; mounted read-only for the measure step.
@@ -19,7 +20,7 @@ def prepare():
     import tvm_tirx as tvm
     import tvm_tirx.tirx
     from gpu_timing import TIMER_ID
-    from factory_contract import load_kernel
+    from factory_contract import library_violations, load_kernel, module_violations
     from attention_reference import SIZE, DIM, WINDOW
     if os.getuid() != 65534:
         raise RuntimeError('Expected isolated unprivileged worker')
@@ -39,11 +40,18 @@ def prepare():
         executable = tvm.compile(tvm.IRModule({'main':fn}),target=target)
     except Exception as exc:
         return {**identity,'failure_kind':'compile_error','error':str(exc)[-2500:]}
+    refused = module_violations(executable)
+    if refused:
+        return {**identity,'failure_kind':'source_contract','error':'\n'.join(refused)[-2500:]}
+    ARTIFACTS.mkdir()
+    executable.export_library(str(ARTIFACTS / 'candidate.so'))
+    refused = library_violations(ARTIFACTS / 'candidate.so')
+    if refused:
+        shutil.rmtree(ARTIFACTS)
+        return {**identity,'failure_kind':'source_contract','error':'\n'.join(refused)[-2500:]}
     cuda = '\n'.join(m.inspect_source() for m in executable.mod.imports if m.kind=='cuda')
     identity.update(compiled=True,generated_code={'candidate_cuda':cuda},
                     tensor_core_mma='tcgen05' if 'tcgen05.mma' in cuda else None)
-    ARTIFACTS.mkdir()
-    executable.export_library(str(ARTIFACTS / 'candidate.so'))
     (ARTIFACTS / 'prepare.json').write_text(json.dumps({'identity':identity,
         'target':json.loads(json.dumps(target.export(),default=str)),
         'candidate_parameter_ranks':[len(p.shape) for p in fn.params]}))

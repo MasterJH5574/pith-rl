@@ -122,6 +122,9 @@ class DeviceCompileTests(unittest.TestCase):
         contract = types.ModuleType('factory_contract')
         contract.validate = lambda *args, **kwargs: None
         contract.load_kernel = load_kernel
+        # The compiled-candidate checks (factory_contract.module_violations, library_violations) pass.
+        contract.module_violations = lambda executable: []
+        contract.library_violations = lambda library: []
         timing = types.ModuleType('gpu_timing')
         timing.TIMER_ID = 'stub-timer'
         oracle = types.ModuleType('stub_oracle')
@@ -222,6 +225,21 @@ class DeviceCompileTests(unittest.TestCase):
         self.assertTrue(identity['compiled'])
         self.assertNotIn('device_compile_unchecked', identity)
         self.assertTrue((self.temp / 'artifacts/candidate.so').exists())
+
+    def test_a_refused_compiled_candidate_is_a_source_contract_failure(self):
+        contract = sys.modules['factory_contract']
+        # Refused after tvm.compile: before the CUDA compile, which would run the named compiler.
+        with mock.patch.object(contract, 'module_violations', lambda executable: ['Unsupported CUDA backend_config: x']):
+            report = self.worker.prepare('stub_oracle')
+        self.assertEqual((report['failure_kind'], report['error']), ('source_contract', 'Unsupported CUDA backend_config: x'))
+        self.assertEqual(self.calls, [])
+        self.assertFalse((self.temp / 'artifacts').exists())
+        # Refused after export_library: the library is removed.
+        with mock.patch.object(contract, 'library_violations', lambda library: ['Unsupported host call: write']):
+            report = self.worker.prepare('stub_oracle')
+        self.assertEqual((report['failure_kind'], report['error']), ('source_contract', 'Unsupported host call: write'))
+        self.assertNotIn('generated_code', report)
+        self.assertFalse((self.temp / 'artifacts').exists())
 
     def test_an_already_compiled_module_is_not_compiled_again(self):
         self.modules = [FakeModule(fmt='cubin')]
