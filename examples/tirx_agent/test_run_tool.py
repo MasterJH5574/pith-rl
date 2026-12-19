@@ -93,6 +93,60 @@ class RunToolTest(unittest.TestCase):
             done = subprocess.run(['python3', str(root / 'kcoral_ncu.py'), '--help'], capture_output=True, text=True)
             self.assertIn('Example:\n  python /workspace/.tirx/kcoral_ncu.py', done.stdout)
 
+    def test_profiled_bench_and_timeout_are_what_runs(self):
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / '.tirx'
+            subprocess.run(run_tool.write_command(root=str(root)), shell=True, check=True)
+            (Path(directory) / 'k.py').write_text('k = 1')
+            dropped = ('kcoral_ncu: --bench was dropped from the run_kernel.py application, so ncu profiles its one '
+                       'checked launch. With --bench, ncu also replays and profiles every timed launch, which '
+                       'usually runs past the 90 s limit. To keep --bench, give ncu a launch count (-c N).')
+
+            def prepare(tool, *argv):
+                done = subprocess.run(['python3', str(root / f'{tool}.py'), '--prepare-request', *argv],
+                                      capture_output=True, text=True, cwd=directory)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return json.loads((root / 'request/request.json').read_text())
+
+            app = ['python', '/workspace/.tirx/run_kernel.py', 'k.py']
+            # Without a launch selection ncu profiles the checked launch: --bench and its --reps are dropped.
+            request = prepare('kcoral_ncu', '-o', 'r', '-f', '--', *app, '--bench', '--fill', '1', '--reps', '5')
+            self.assertEqual(request['application'], [*app, '--fill', '1'])
+            self.assertEqual(request['notes'], [dropped])
+            request = prepare('kcoral_ncu', '-o', 'r', '-f', '--', 'ncu', '--set', 'full', *app, '--reps=5', '--bench')
+            self.assertEqual(request['application'], app)
+            # With one, the model chose the launches: the application is kept.
+            for selection in (['-c', '3'], ['--launch-count=3'], ['-s', '2'], ['-c3']):
+                request = prepare('kcoral_ncu', '-o', 'r', '-f', *selection, '--', *app, '--bench')
+                self.assertEqual(request['application'], [*app, '--bench'], selection)
+                self.assertEqual(request['notes'], [], selection)
+            # Other applications and nsys are untouched.
+            request = prepare('kcoral_ncu', '-o', 'r', '-f', '--', 'python', 'k.py', '--bench')
+            self.assertEqual((request['application'], request['notes']), (['python', 'k.py', '--bench'], []))
+            request = prepare('kcoral_nsys', '-o', 'r.nsys-rep', '-f', '--', *app, '--bench')
+            self.assertEqual((request['application'], request['notes']), ([*app, '--bench'], []))
+            # A --timeout past a run's limit is accepted, and the result says it does not extend the run.
+            note = 'kcoral_python: --timeout 1500 does not extend the run: each run is stopped after 90 s on the GPU.'
+            self.assertEqual(prepare('kcoral_python', '--timeout', '1500', '--', 'k.py')['notes'], [note])
+            self.assertEqual(prepare('kcoral_python', '--timeout=1500', '--', 'k.py')['notes'], [note])
+            self.assertEqual(prepare('kcoral_python', '--timeout', '60', '--', 'k.py')['notes'], [])
+            self.assertEqual(prepare('kcoral_python', '--', 'k.py')['notes'], [])  # the default 300
+            self.assertEqual(prepare('kcoral_ncu', '--timeout', '600', '-o', 'r', '-f', '--', 'python', 'k.py')['notes'],
+                             ['kcoral_ncu: --timeout 600 does not extend the run: each run is stopped after 90 s on '
+                              'the GPU.'])
+            # The help describes --timeout as it works here, with argparse's own layout.
+            for tool in run_tool.TOOLS:
+                done = subprocess.run(['python3', str(root / f'{tool}.py'), '--help'], capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                text = ' '.join(done.stdout.split())
+                self.assertIn('--timeout TIMEOUT accepted, 1-3600 (default: 300); it does not extend a run: each run '
+                              'is stopped after 90 s on the GPU', text, tool)
+                self.assertNotIn('increase only', text, tool)
+            # The limit the notes state is the runner's.
+            shim = (root / 'tool_shim.py').read_text()
+            self.assertIn(f"\nRUN_SECONDS = {_module('remote_runner').RUN_SECONDS}\n", shim)
+
     def test_seed_raises_when_the_write_fails(self):
         class Failing:
             async def run(self, command):
@@ -236,6 +290,31 @@ class GpuRunTest(unittest.TestCase):
             self.assertIn('this run needs 2', refused['output'])
             self.assertEqual(runner.used, 2)
 
+    def test_profiler_programs_prepare_off_the_gpu(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as directory:
+            runner = self.gpu_run.GpuRunner('http://127.0.0.1:1', directory)
+            for tool, key in (('kcoral_ncu', 'ncu_args'), ('kcoral_nsys', 'nsys_args')):
+                request = {'tool': tool, key: ['--x'], 'application': ['python', 'a.py'], 'env': {'A': '1'},
+                           'timeout': 300}
+                with mock.patch.object(runner, 'execute', return_value=({}, {})) as execute:
+                    runner.tool_request(request, b'tar')
+                ops = execute.call_args.args[0].instructions
+                functions = {op['id']: op for op in ops if op['op'] == 'get_function'}
+                runs = [op for op in ops if op['op'] == 'run']
+                self.assertEqual(len(runs), 2, tool)
+                prepare, capture = (functions[run['fn']['$ref']] for run in runs)
+                self.assertEqual((prepare['name'], prepare.get('cpu_only')), ('prepare_profile', True))
+                self.assertEqual((capture['name'], capture.get('cpu_only', False)), (tool.split('_')[1], False))
+                self.assertEqual(runs[0]['args'][2:], [['python', 'a.py'], tool == 'kcoral_ncu'])
+                # The capture gets the request's arguments and the prepared handle, by reference.
+                self.assertEqual(runs[1]['args'][2:], [['--x'], ['python', 'a.py'], {'A': '1'}, {'$ref': runs[0]['id']}])
+                self.assertEqual(runs[0]['args'][1], runs[1]['args'][1])  # the same uploaded inputs
+                self.assertEqual(ops[-1]['value'], {'$ref': runs[1]['id']})
+                # Both functions are in the uploaded runner module.
+                self.assertTrue(all(f'\ndef {name}(' in runner.module for name in ('prepare_profile', capture['name'])))
+
     def test_selected_files(self):
         import io
         import tarfile
@@ -369,6 +448,63 @@ class RemoteRunnerTest(unittest.TestCase):
         # The shim changes a launch only when it carries the shared-memory opt-in (mode 2).
         self.assertIn('sharedMemoryMode == 2', kernel.LAUNCH_SHIM)
         self.assertIn('CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES', kernel.LAUNCH_SHIM)
+
+    def test_profilers_compile_before_the_lease(self):
+        from unittest import mock
+        runner = _module('remote_runner')
+        with tempfile.TemporaryDirectory() as directory:
+            compiled = Path(directory) / 'compiled'
+            compiled.mkdir()
+            argv = ['/usr/bin/python3', '/opt/trusted/run_kernel.py', '--stage', 'run']
+            # The cpu_only run compiles the application and builds the shim.
+            with mock.patch.object(runner, '_run_kernel_application', return_value=(argv, compiled, None)) as built, \
+                    mock.patch.object(runner, '_launch_shim', return_value=b'ELF'), \
+                    mock.patch.object(runner, '_archive_files', return_value={'k.py': b''}):
+                prepared = runner.prepare_profile({}, b'', ['python', 'run_kernel.py', 'k.py'], True)
+                self.assertEqual(built.call_args.args[1:], ({'k.py': b''}, ['python', 'run_kernel.py', 'k.py']))
+            self.assertEqual({k: v for k, v in prepared.items() if k != 'shim_seconds'},
+                             {'program': argv, 'artifacts': str(compiled), 'failed': None, 'shim': b'ELF'})
+            # The capture under the lease uses them and compiles nothing itself.
+            captured = []
+
+            def tool_run(trusted, archive, program, overrides, **kwargs):
+                captured.append((program, kwargs['artifacts'], kwargs['files']))
+                return {'returncode': 0, 'report': None}
+
+            unexpected = mock.Mock(side_effect=AssertionError('ran under the lease'))
+            with mock.patch.object(runner, '_tool_run', tool_run), \
+                    mock.patch.object(runner, '_run_kernel_application', unexpected), \
+                    mock.patch.object(runner, '_launch_shim', unexpected), \
+                    mock.patch.object(runner, '_archive_files', return_value={'k.py': b''}), \
+                    mock.patch.object(runner, '_executable', return_value='/x/ncu'), \
+                    mock.patch.object(runner, '_install_root', return_value=None), \
+                    mock.patch.object(runner, '_version', return_value='v'):
+                outcome = runner.ncu({}, b'', ['--set', 'full'], ['python', 'run_kernel.py', 'k.py'], {}, prepared)
+                self.assertEqual(captured[-1][0][-4:], argv)
+                self.assertEqual((captured[-1][1], captured[-1][2][runner.SHIM]), (compiled, b'ELF'))
+                self.assertTrue(outcome['launch_shim'])
+                self.assertFalse(compiled.exists())  # removed after the capture, as before
+                compiled.mkdir()
+                runner.nsys({}, b'', [], ['python', 'run_kernel.py', 'k.py'], {}, {**prepared, 'shim': None})
+                self.assertEqual((captured[-1][0][-4:], captured[-1][1]), (argv, compiled))
+                self.assertNotIn(runner.SHIM, captured[-1][2])
+                self.assertFalse(compiled.exists())
+                # A compile that failed in the cpu_only run is the outcome, with no capture.
+                failed = {'step': 'compile', 'returncode': 2, 'stdout': 'bad', 'stderr': ''}
+                with mock.patch.object(runner, '_device_uuid', return_value='gpu'):
+                    outcome = runner.ncu({}, b'', [], ['python', 'run_kernel.py', 'k.py'], {},
+                                         {'program': None, 'artifacts': None, 'failed': failed, 'shim': None,
+                                          'shim_seconds': 0.0})
+                self.assertEqual((outcome['step'], outcome['report'], len(captured)), ('compile', None, 2))
+        # Without the cpu_only run's handle (an older client's request) the capture compiles as before.
+        with mock.patch.object(runner, '_run_kernel_application', return_value=(None, None, None)) as built, \
+                mock.patch.object(runner, '_launch_shim', return_value=None), \
+                mock.patch.object(runner, '_tool_run', return_value={'returncode': 0, 'report': None}), \
+                mock.patch.object(runner, '_archive_files', return_value={'a.py': b''}), \
+                mock.patch.object(runner, '_executable', return_value='/x/ncu'), \
+                mock.patch.object(runner, '_version', return_value='v'):
+            runner.ncu({}, b'', [], ['python', 'a.py'], {})
+            self.assertEqual(built.call_count, 1)
 
     def test_the_launch_shim_is_built_once_per_runner_source(self):
         from unittest import mock
