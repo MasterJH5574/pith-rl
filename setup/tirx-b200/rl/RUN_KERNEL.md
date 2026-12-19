@@ -165,7 +165,8 @@ to the GPU as before.
   - `--show`, which is refused only when it fails with the same message for three fillings of the
     outputs (unchanged, ones, random).
 
-  It runs in a child process with the GPU run's 32 GiB address-space limit. It stops (undecided)
+  It runs in a child process limited to 4 GiB of address space: a quarter of the sandbox's 16 GiB
+  memory cgroup, which the model's own processes share. It stops (undecided)
   at an expression that names files, the environment or the clock, at a kernel file that does not
   load here, and above 256 MiB of parameters. It also stops when the child runs out of memory or
   has not answered within 20 s; the child is then killed.

@@ -366,6 +366,25 @@ class RunKernelCheckTest(unittest.TestCase):
         self.assertIsNone(self.check('--set', 'Z=1', signature=False))
         self.assertIsNotNone(self.check('--set', 'Z=(', signature=False))
 
+    def test_a_child_out_of_memory_or_killed_lets_the_run_go_ahead(self):
+        # An expression past the child's memory cap, or a child killed for any reason, is undecided:
+        # no refusal and no text, and the run goes to the GPU with its arguments unchanged.
+        import io
+        import os
+        import signal
+        big = ('--set', 'X=np.zeros((8, 4)) + np.ones(1024**3)[:1].sum()')
+        with mock.patch.object(self.kernel, 'CHECK_MEMORY', 512 * 1024**2):
+            self.assertIsNone(self.check(*big))
+        with mock.patch.object(self.kernel, '_check_result', lambda options, signature: os.kill(os.getpid(),
+                                                                                                signal.SIGKILL)):
+            self.assertIsNone(self.check('--set', 'X=('))
+            out = io.StringIO()
+            with mock.patch.object(self.kernel, 'channel_run', return_value=0) as channel:
+                self.assertEqual(self.kernel.main(['k.py', '--set', 'X=('], stdout=out), 0)
+            self.assertEqual(out.getvalue(), '')
+            self.assertEqual(channel.call_args[0][0], ['k.py', '--set', 'X=('])
+        self.assertLessEqual(self.kernel.CHECK_MEMORY, 8 * 1024**3)
+
     def test_main_refuses_before_the_channel_and_check_args_only_checks(self):
         import io
         out = io.StringIO()
