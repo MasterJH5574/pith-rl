@@ -60,6 +60,10 @@ class DenyRules(unittest.TestCase):
         self.assertEqual(self.found(KERNEL.format(body='', config=', cluster=(1, 1, 1), dynamic_smem_bytes=0')), [])
         self.assertEqual(self.found(FUNCTION.format(body='    tvm_tirx = 0\n    w = tvm_tirx\n')), [])
         self.assertEqual(self.found(FACTORY.format(body='')), [])
+        # A local or parameter named like a builtin (input), and the T.let types the parser calls safely.
+        self.assertEqual(self.found(KERNEL.format(body='    def h(input):\n        return input\n', config='')), [])
+        let = ('    x: T.let[DT] = 0\n    y: T.let[A.dtype] = 0\n    z: T.let[T.int32] = 0\n    w: T.let["int32"] = 0\n')
+        self.assertEqual(self.found(KERNEL.replace('\n\n@txl', '\nDT = "float32"\n\n@txl', 1).format(body=let, config='')), [])
 
     def test_each_route_is_refused(self):
         kernel = lambda body: KERNEL.format(body=body, config='')
@@ -90,11 +94,17 @@ class DenyRules(unittest.TestCase):
             # host callables handed back by the DSL
             kernel('    w = T.meta_var(A)(B)\n'): 'Unsupported authoring call: T.meta_var(A)',
             kernel('    x: T.let[A.same_as] = 0\n'): 'Denied T.let type: A.same_as',
+            kernel('    DT = A.same_as\n    x: T.let[DT] = 0\n'): 'Denied T.let type: DT',
             # disabled checks and the launch
             KERNEL.replace('@txl.kernel()', '@txl.kernel(check_ir=False)').format(body='', config=''):
                 'Denied txl.kernel option: check_ir=False',
             KERNEL.replace('@txl.kernel()', '@txl.kernel(allowed_func_calls=("f",))').format(body='', config=''):
                 "Denied txl.kernel option: allowed_func_calls=('f',)",
+            KERNEL.format(body='', config='').replace('@txl.kernel()', '@txl.kernel(**{"check_ir": False})'):
+                'Denied txl.kernel option: **{\'check_ir\': False}',
+            # A namespace alias also bound another way is no alias: its assignment is a namespace used as a value.
+            kernel('    S = txl.smem\n    S = 0\n'): 'Denied use of txl.smem as a value',
+            kernel('    S = txl.smem\n    def h(S):\n        return S\n'): 'Denied use of txl.smem as a value',
             KERNEL.format(body='', config=', stream=0'): 'Denied LaunchConfig argument: stream=0',
             KERNEL.format(body='', config=', cooperative=True'): 'Denied LaunchConfig argument: cooperative=True',
         }

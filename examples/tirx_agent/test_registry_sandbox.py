@@ -449,7 +449,7 @@ class TaskMountTests(unittest.TestCase):
         self.assertEqual(pins['/opt/factory_contract.py']['sha256'],
                          '03006dbfac36b9111731e1ad65f925e929a8bbf65bc56ad913426dae02bcab26')
         self.assertEqual(pins['/opt/exploration_contract.py']['sha256'],
-                         '5c66511b69ddc0aea4faaeedbe6ca646235c8e459c2db78da5ddef093530995c')
+                         '9aa053c7e97b69139ff24cda834acfef234d42de84ceb31f38459faf487ea5a3')
 
     def test_worker_refuses_tampered_or_incomplete_gate_pins(self):
         worker = self.worker()

@@ -48,9 +48,10 @@ MODULE_CHAINS = frozenset({
 # Namespaces usable through their names or a plain alias (I = T); as a value they would carry a module past
 # the chain checks.
 NAMESPACES = frozenset({'T', 'txl', 'T.cuda', 'txl.cuda', 'txl.smem', 'txl.idioms'})
-# Builtins refused wherever read (also as an annotation, which the parser calls): dynamic code, files and
-# input, reflection, and process exit, the debugger and the site printers.
-DENIED_BUILTINS = frozenset({'eval', 'exec', 'compile', 'open', 'input', '__import__', 'getattr', 'setattr',
+# Builtins refused wherever read (also as an annotation, which the parser calls): dynamic code, files,
+# reflection, and process exit, the debugger and the site printers. (input is left out: kernels name
+# parameters input.)
+DENIED_BUILTINS = frozenset({'eval', 'exec', 'compile', 'open', '__import__', 'getattr', 'setattr',
                              'delattr', 'globals', 'locals', 'vars', 'exit', 'quit', 'breakpoint', 'help', 'credits',
                              'copyright', 'license'})
 # Frame, code and function internals (and any co_*): they reach other code's globals and builtins.
@@ -152,6 +153,18 @@ def dsl_aliases(tree):
             if name not in other and len(v) == 1 and next(iter(v)) in NAMESPACES}
 
 
+def let_type(node, aliases, strings=frozenset()):
+    """Whether T.let[...] holds a type the parser may call: a T/txl name (bare or called), a dtype string, a
+    module-level string constant, or the .dtype of a value."""
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.Name):
+        return node.id in strings
+    if isinstance(node, ast.Attribute) and node.attr == 'dtype':
+        return True
+    return dsl_chain(node.func if isinstance(node, ast.Call) else node, aliases) is not None
+
+
 def denied_name(name):
     return name in DENIED_NAMES or name.startswith(DENIED_PREFIXES) or name.endswith(DENIED_SUFFIXES)
 
@@ -169,6 +182,13 @@ def deny_violations(tree, packed_calls=frozenset()):
             bound.add(n.arg)
         elif isinstance(n, (ast.FunctionDef, ast.ClassDef, ast.alias)):
             bound.add(getattr(n, 'name', None) if not isinstance(n, ast.alias) else (n.asname or n.name).split('.')[0])
+    # Module-level string constants (DT = "float32"), every binding of which is that assignment.
+    stores = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del))]
+    constants = {t.id: id(t) for n in getattr(tree, 'body', ()) if isinstance(n, ast.Assign)
+                 and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str) for t in n.targets
+                 if isinstance(t, ast.Name)}
+    strings = {name for name, site in constants.items() if all(id(n) == site for n in stores if n.id == name)
+               and name not in bound - {n.id for n in stores}}
     found = []
     for n in ast.walk(tree):
         up = parent.get(id(n))
@@ -189,17 +209,17 @@ def deny_violations(tree, packed_calls=frozenset()):
             module = chain and next((m for m in MODULE_CHAINS if chain == m or chain.startswith((m + '.', m + '['))), None)
             if module:
                 found.append(('Denied library module: ' + module, n))
-            elif chain in NAMESPACES and not (isinstance(up, ast.Assign) and up.value is n):
+            elif chain in NAMESPACES and not (isinstance(up, ast.Assign) and up.value is n and all(
+                    isinstance(t, ast.Name) and t.id in aliases for t in up.targets)):
                 found.append((f'Denied use of {chain} as a value', n))
-        if isinstance(n, ast.Subscript) and dsl_chain(n.value, aliases) == 'T.let' and not (
-                isinstance(n.slice, ast.Constant) or dsl_chain(n.slice.func if isinstance(n.slice, ast.Call)
-                                                               else n.slice, aliases)):
+        if isinstance(n, ast.Subscript) and dsl_chain(n.value, aliases) == 'T.let' and not let_type(n.slice, aliases, strings):
             found.append(('Denied T.let type: ' + ast.unparse(n.slice)[:80], n))
         if isinstance(n, ast.Call):
             callee = dsl_chain(n.func, aliases)
             if callee in KERNEL_CONSTRUCTORS:
                 for keyword in n.keywords:
-                    if keyword.arg == 'allowed_func_calls' or keyword.arg == 'check_ir' and not (
+                    # ** would hide the option's name from this check.
+                    if keyword.arg is None or keyword.arg == 'allowed_func_calls' or keyword.arg == 'check_ir' and not (
                             isinstance(keyword.value, ast.Constant) and keyword.value.value is True):
                         found.append((f'Denied {callee} option: ' + ast.unparse(keyword)[:80], keyword))
             if callee in ('T.cuda.LaunchConfig', 'txl.cuda.LaunchConfig'):
