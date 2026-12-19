@@ -24,7 +24,9 @@ next step). Outcomes of a finished episode:
   error      its generate raised (the run stops).
 ungraded is every finished episode that is not graded; ungraded_cause/<cause> counts them by cause
 (excluded failure kinds, 'aborted', 'error_<exception type>'). A cancelled episode (run stop)
-counts only as cancelled.
+counts only as cancelled. contract_refusals counts the source_contract refusals of the finished
+episodes (candidates and tool results, contract_refusals.py) and contract_refusals_by_rule splits
+them by the rule each message names, so a change to the contract can be judged on what it refused.
 
 Reporting never changes the episode: track() returns or raises exactly what generate does, and
 a failure here (W&B, the file) is logged as a warning and dropped. TIRX_ROLLOUT_PROGRESS=0 turns it off.
@@ -41,6 +43,8 @@ import re
 import socket
 import threading
 import time
+
+from .contract_refusals import episode_refusals
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +155,7 @@ class RolloutProgress:
         self.started_at = None
         self.counts = dict.fromkeys(COUNTS, 0)
         self.causes = {}
+        self.contract = {}
         self.in_flight = 0
         self.last_progress = None
         self.last_episode = None
@@ -192,6 +197,10 @@ class RolloutProgress:
                         for cause in causes:
                             self.causes[cause_key(cause)] = self.causes.get(cause_key(cause), 0) + 1
                     self.last_progress = now
+                    for source, counts in episode_refusals(meta).items():
+                        by_rule = self.contract.setdefault(source, {})
+                        for name, count in counts.items():
+                            by_rule[name] = by_rule.get(name, 0) + count
                 trace = meta.get('tirx_trace_directory')
                 self.last_episode = {
                     'outcome': outcome, 'passed': bool(passed), 'causes': causes, 'finished_at': now,
@@ -213,6 +222,7 @@ class RolloutProgress:
             self.key, self.started_at = key, started if started is not None else now
             self.counts = dict.fromkeys(COUNTS, 0)
             self.causes = {}
+            self.contract = {}
             self.last_progress, self.last_episode = self.started_at, None
 
     def _record(self, event, now):
@@ -228,6 +238,8 @@ class RolloutProgress:
             'rollout_id': rollout_id, 'rollout_step': _rollout_step(args, rollout_id),
             'rollout_started_at': self.started_at, 'elapsed_seconds': round(now - self.started_at, 3),
             'total': total, 'in_flight': self.in_flight, **self.counts, 'ungraded_by_cause': dict(self.causes),
+            'contract_refusals': {source: sum(self.contract.get(source, {}).values()) for source in ('candidate', 'tool')},
+            'contract_refusals_by_rule': {source: dict(self.contract.get(source, {})) for source in ('candidate', 'tool')},
             'last_progress_at': self.last_progress,
             'seconds_since_progress': round(now - self.last_progress, 3),
             'last_episode': dict(self.last_episode) if self.last_episode else None,
@@ -311,6 +323,11 @@ def wandb_metrics(record):
             metrics[PREFIX + name] = record[name]
     for cause, count in record['ungraded_by_cause'].items():
         metrics[f'{PREFIX}ungraded_cause/{cause}'] = count
+    for source, count in (record.get('contract_refusals') or {}).items():
+        metrics[f'{PREFIX}contract_refusals/{source}'] = count
+    for source, by_rule in (record.get('contract_refusals_by_rule') or {}).items():
+        for name, count in by_rule.items():
+            metrics[f'{PREFIX}contract_refusal_rule/{source}/{cause_key(name)}'] = count
     episode = record.get('last_episode')
     if record['event'] == 'episode' and episode:
         metrics[PREFIX + 'episode_wall_seconds'] = episode['wall_seconds']

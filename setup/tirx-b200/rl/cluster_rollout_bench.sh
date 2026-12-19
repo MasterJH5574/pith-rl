@@ -91,3 +91,5 @@ bash -c '
 ' "$VENV" --rollout-num-gpus 8 --rollout-num-gpus-per-engine 8 --sglang-server-concurrency 20 \
   --sglang-mem-fraction-static 0.8 "$@"
 python3 setup/tirx-b200/rl/rollout_timeline.py "$TIRX_RL_OUTPUT" --json "$TIRX_RL_OUTPUT/timeline.json" || true
+# Source-contract refusals by rule (candidates and tool results), so contract changes are judged on data.
+python3 examples/tirx_agent/contract_refusals.py "$TIRX_RL_OUTPUT" --json "$TIRX_RL_OUTPUT/contract-refusals.json" || true
