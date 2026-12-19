@@ -42,6 +42,14 @@ def judge_devices(machine):
     return tuple(e['uuid'] for e in ordered), reward
 
 
+def calibrated_on(record, name):
+    """A calibration record's reward GPU (its reward_gpu_uuid), refused unless it is DEVICE: editing
+    machine.json's reward GPU must come with a recalibration, never silently rescale rewards."""
+    if record.get('reward_gpu_uuid') != DEVICE:
+        raise ValueError(f'{name} was calibrated for reward GPU {record.get("reward_gpu_uuid")!r}, '
+                         f'not machine.json reward_gpu_uuid {DEVICE!r}: recalibrate it')
+    return DEVICE
+
 
 # The judge's physical B200s and the TIRx version it reports. DEVICES: every GPU the judge may measure
 # on, one kcoral server each, the reward GPU's first. DEVICE: the calibrated reward GPU (machine.json
@@ -74,6 +82,8 @@ CALIBRATION.update({'gemm_bf16_b200_open_nt_128_stable_v7': (0.03903743982315064
 RC0_TIMER_SHA256 = '7f0293ca8ced13f2a43309d0f0417573be3125974fdf01966a298e470fa5c69b'
 HARNESS_CALIBRATION = json.loads((Path(__file__).resolve().parents[2] /
     'setup/tirx-b200/harness-calibration.json').read_text())
+# Every reference here (the constants above included) scores rechecks on this reward GPU alone.
+calibrated_on(HARNESS_CALIBRATION, 'harness-calibration.json')
 # Only measured entries under 'tasks' score; placeholders for new registry tasks live under
 # 'pending' and are never read here (task_registry.calibration refuses them).
 for task, calibration in HARNESS_CALIBRATION['tasks'].items():

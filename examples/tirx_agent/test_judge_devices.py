@@ -1,6 +1,7 @@
 """A judge with one kcoral server per GPU (machine.json evaluation_gpus, reward_gpu_uuid).
 
-Which server a request goes to and which measures a recheck keeps, which GPU a sandbox binds, the per-GPU canary marker, the liveness checks and the measure telemetry; and,
+Which server a request goes to and which measures a recheck keeps, the calibration's reward GPU, which
+GPU a sandbox binds, the per-GPU canary marker, the liveness checks and the measure telemetry; and,
 for each, that with today's single GPU nothing changes.
 """
 import json
@@ -19,8 +20,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 from . import episode_clock, kcoral_evaluator, performance_reward
 from .deferred_remeasure import Deferral
-from .performance_reward import (DEVICE, DEVICES, final_evaluation, judge_devices, recheck_record, reusable_recheck,
-                                 score_rechecks)
+from .performance_reward import (DEVICE, DEVICES, calibrated_on, final_evaluation, judge_devices, recheck_record,
+                                 reusable_recheck, score_rechecks)
 from .test_performance_reward import SHA, SOURCE, TASK, reports
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
@@ -87,6 +88,22 @@ class MachineDevicesTests(unittest.TestCase):
                 judge_devices(case)
         with two_gpus():
             self.assertEqual(kcoral_evaluator.judge_servers(URL), [(DEVICE, URL), (OTHER, 'http://127.0.0.1:18902')])
+
+    def test_calibrations_are_the_reward_gpus(self):
+        # Editing machine.json's reward GPU without recalibrating is refused, not silently rescaled.
+        self.assertEqual(json.loads((BASE / 'harness-calibration.json').read_text())['reward_gpu_uuid'], DEVICE)
+        self.assertEqual(json.loads((BASE / 'start-kernels/variants.json').read_text())['reward_gpu_uuid'], DEVICE)
+        self.assertEqual(calibrated_on({'reward_gpu_uuid': DEVICE}, 'x'), DEVICE)
+        for record in ({}, {'reward_gpu_uuid': OTHER}):
+            with self.subTest(record=record), self.assertRaisesRegex(ValueError, 'recalibrate'):
+                calibrated_on(record, 'x')
+        from . import start_kernel
+        start_kernel.variants.cache_clear()
+        try:
+            with mock.patch.object(performance_reward, 'DEVICE', OTHER), self.assertRaisesRegex(ValueError, 'variants'):
+                start_kernel.variants()
+        finally:
+            start_kernel.variants.cache_clear()
 
 
 class RecheckDeviceTests(unittest.IsolatedAsyncioTestCase):

@@ -1,5 +1,7 @@
 {
   "schema": 1,
+  "reward_gpu_uuid": "5cf3b76b-f314-4fc4-60bb-212145948d1a",
+  "reward_gpu_note": "The judge GPU whose rollouts recorded these latency_ms (machine.json reward_gpu_uuid must equal it). Change it only after measuring the variants again.",
   "variants": {
     "fp8_blockwise_gemm__start_slow_bd4f3861": {
       "task": "fp8_blockwise_gemm",

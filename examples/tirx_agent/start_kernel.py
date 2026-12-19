@@ -128,6 +128,9 @@ def variants():
     a kernel file whose sha256 is the recorded one, a positive latency."""
     data = json.loads(VARIANTS.read_text())
     _check(data.get('schema') == 1, 'schema')
+    # The latencies are the reward GPU's (variants.json reward_gpu_uuid): a start-kernel reward's ref.
+    from .performance_reward import calibrated_on
+    calibrated_on(data, 'start-kernels/variants.json')
     out = {}
     for key, entry in data['variants'].items():
         _check(set(entry) == {'task', 'rung', 'sha256', 'latency_ms', 'latency_source'}, f'{key}: fields {sorted(entry)}')
