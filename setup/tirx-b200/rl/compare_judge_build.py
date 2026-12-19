@@ -32,7 +32,7 @@ def judge_build(url, files, entry):
     m = p.upload(kind='module', source=(BASE / 'remote_executor.py').read_text())
     f = p.get_function(module=m, name='prepare_isolated', cpu_only=True)
     p.return_(key='build', value=p.run(fn=f, args=[files, entry, False]))
-    with kcoral_slot(), Client(url, headers=KCORAL_HEADERS) as client:
+    with kcoral_slot(kind='other'), Client(url, headers=KCORAL_HEADERS) as client:
         health = check_judge(client)
         result = client.execute(p, timeout_seconds=600, output_limit_bytes=2000000)
     if result.status != 'COMPLETED':

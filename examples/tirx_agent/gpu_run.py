@@ -405,7 +405,8 @@ class GpuRunner:
         except Exception as error:  # no result: a busy, restarting or unreachable service
             self.used -= cost
             record['infrastructure_error'] = str(error)
-            stem.with_suffix('.json').write_text(json.dumps(record, indent=1))
+            record['client_timing'] = getattr(error, 'client_timing', None)
+            stem.with_suffix('.json').write_text(json.dumps(record, indent=1, default=str))
             return self.refused(f'run_kernel: the GPU service was unavailable ({error}); nothing ran and the run '
                                 'was not counted. Try again later.', code=1), []
         record.update(service=service, finished=time.time())
@@ -485,7 +486,8 @@ class GpuRunner:
         except Exception as error:  # no result: a busy, restarting or unreachable service
             self.used -= cost
             record['infrastructure_error'] = str(error)
-            stem.with_suffix('.json').write_text(json.dumps(record, indent=1))
+            record['client_timing'] = getattr(error, 'client_timing', None)
+            stem.with_suffix('.json').write_text(json.dumps(record, indent=1, default=str))
             return self.refused(f'{tool}: the GPU service was unavailable ({error}); nothing ran and the run '
                                 'was not counted. Try again later.', code=1), []
         files = outcome.pop('files', None) if isinstance(outcome, dict) else None
@@ -662,8 +664,10 @@ class GpuRunner:
         from kcoral.errors import TransportError
         deadline = time.monotonic() + judge_wait_seconds()
         retry = False
+        attempts = []  # each attempt's client timing, kept on the error of one that fails
         while True:
-            timing = {'request_written': time.time()}
+            timing = {'request_written': time.time(), 'busy_retries': len(attempts)}
+            attempts.append(timing)
             try:
                 # A resubmission after a busy refusal is a retry: the front of our client queue.
                 with kcoral_slot(timing=timing, lease_seconds=lease_seconds, retry=retry, kind=kind), \
@@ -671,10 +675,12 @@ class GpuRunner:
                     health = check_judge(client)
                     result = execute_or_busy(client, p, timeout_seconds=timeout, timing=timing)
                 break
-            except TransportError:  # the health check lost the connection: as below
+            except TransportError as error:  # the health check lost the connection: as below
                 episode_clock.exclude('judge_busy', time.time() - timing.get('slot_acquired', time.time()))
+                error.client_timing = attempts
                 raise
             except EvaluationInfrastructureError as error:
+                error.client_timing = attempts
                 if str(error) == JUDGE_DISCONNECTED:
                     # Dropped before any answer (the judge or our tunnel reset it): nothing ran for the
                     # model, so the attempt is the judge's time. The model still sees the service as
@@ -687,6 +693,9 @@ class GpuRunner:
                 episode_clock.check_cap()
                 time.sleep(5)
                 retry = True
+            except Exception as error:  # any other judge error (e.g. a KCoralError other than 503)
+                error.client_timing = attempts
+                raise
         episode_clock.exclude('judge_queue', episode_clock.service_waits(result))
         service = asdict(result)
         results = service.pop('results', None) or {}

@@ -578,7 +578,7 @@ SLOT_POOL = 'kcoral'
 # A line is one write() of at most this many bytes, so concurrent appends from any host never interleave.
 SLOT_HOLD_LINE_BYTES = 4000
 # The holder kinds a caller passes; a process may name its own (TIRX_SLOT_KIND, e.g. calibrate).
-SLOT_KINDS = ('evaluate', 'recheck', 'gpu_run', 'profile', 'calibrate', 'other')
+SLOT_KINDS = ('evaluate', 'recheck', 'gpu_run', 'profile', 'calibrate', 'probe', 'other')
 
 
 def _run_name():
@@ -587,7 +587,7 @@ def _run_name():
     return os.path.basename(os.path.normpath(output)) if output else None
 
 
-def slot_hold_record(timing, kind, released, outcome):
+def slot_hold_record(timing, kind, released, outcome, error=None):
     """The hold log's record of one kcoral_slot wait (see SLOT_HOLD_DIRECTORY)."""
     job = os.environ.get('SLURM_JOB_ID')
     if job and os.environ.get('SLURM_STEP_ID'):
@@ -600,7 +600,8 @@ def slot_hold_record(timing, kind, released, outcome):
             'poll_seconds': timing.get('poll_seconds'), 'head_at': timing.get('queue_head_at'),
             'host': socket.gethostname(), 'pid': os.getpid(), 'run': _run_name(), 'job': job,
             'program': os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else None,
-            'outcome': outcome}
+            'busy_retries': timing.get('busy_retries'), 'outcome': outcome,
+            'error': None if error is None else str(error)[:200]}
 
 
 def slot_hold_line(record):
@@ -612,10 +613,10 @@ def slot_hold_line(record):
     return json.dumps(record, separators=(',', ':'), default=str) + '\n'
 
 
-def log_slot_hold(directory, timing, kind, released, outcome):
+def log_slot_hold(directory, timing, kind, released, outcome, error=None):
     """Append one wait's record to the hold log with a single O_APPEND write; never raise."""
     try:
-        line = slot_hold_line(slot_hold_record(timing, kind, released, outcome)).encode()
+        line = slot_hold_line(slot_hold_record(timing, kind, released, outcome, error)).encode()
         day = time.strftime('%Y-%m-%d', time.gmtime(released))
         holds = os.path.join(directory, SLOT_HOLD_DIRECTORY)
         os.makedirs(holds, exist_ok=True)
@@ -660,7 +661,7 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
     key = queue_key(now, lease_seconds, retry)
     timing.update(queue_shift_seconds=(key - now) / 1e9, expected_lease_seconds=lease_seconds, retry=retry)
     ticket = None
-    outcome, released = 'ok', None
+    outcome, released, failure = 'ok', None, None
     try:
         try:
             name, ticket = _enqueue(tickets, key)
@@ -701,11 +702,11 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
             handle.close()  # closing the descriptor releases the lock
             released = time.time()
     except BaseException as error:
-        outcome = type(error).__name__
+        outcome, failure = type(error).__name__, error
         raise
     finally:
         # After the release, so the record never delays a peer's slot.
-        log_slot_hold(directory, timing, kind, time.time() if released is None else released, outcome)
+        log_slot_hold(directory, timing, kind, time.time() if released is None else released, outcome, failure)
 
 
 def judge_wait_seconds():

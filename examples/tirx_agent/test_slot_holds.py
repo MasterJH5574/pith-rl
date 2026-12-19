@@ -14,7 +14,8 @@ import unittest
 from unittest.mock import patch
 
 FIELDS = {'wait_start', 'acquired', 'released', 'slot', 'pool', 'queue_position', 'queue', 'kind', 'retry',
-          'expected_lease_seconds', 'poll_seconds', 'head_at', 'host', 'pid', 'run', 'job', 'program', 'outcome'}
+          'expected_lease_seconds', 'poll_seconds', 'head_at', 'host', 'pid', 'run', 'job', 'program',
+          'busy_retries', 'outcome', 'error'}
 
 
 def _hold_many(runtime, count):
@@ -171,6 +172,99 @@ class HoldLogTests(unittest.TestCase):
         records = self.records()
         self.assertEqual(len(records), 100)
         self.assertEqual({r['pid'] for r in records}, {w.pid for w in workers})
+
+
+class HolderTests(unittest.TestCase):
+    """Every holder names its kind, and a hold whose request failed is still recorded."""
+
+    def setUp(self):
+        self.runtime = tempfile.TemporaryDirectory()
+        patcher = patch.dict(os.environ, {'TIRX_RL_RUNTIME': self.runtime.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.runtime.cleanup)
+
+    def records(self):
+        holds = Path(self.runtime.name, 'kcoral-slot-holds')
+        return [json.loads(line) for path in sorted(holds.glob('*.log')) for line in path.read_text().splitlines()]
+
+    def test_every_caller_names_its_kind(self):
+        import re
+        root = Path(__file__).resolve().parents[2]
+        sources = [*root.glob('examples/tirx_agent/*.py'), *root.glob('setup/tirx-b200/**/*.py')]
+        calls = 0
+        for path in sources:
+            if path.name.startswith('test_'):
+                continue
+            text = path.read_text()
+            for match in re.finditer(r'with kcoral_slot\(', text):  # every holder takes it in a with
+                depth, end = 1, match.end()
+                while depth:  # to the call's closing parenthesis
+                    depth += {'(': 1, ')': -1}.get(text[end], 0)
+                    end += 1
+                calls += 1
+                self.assertIn('kind=', text[match.end():end], f'{path.relative_to(root)}: {text[match.start():end]}')
+        self.assertGreaterEqual(calls, 10)
+
+    def test_failed_evaluate_requests_are_recorded_with_their_error(self):
+        from kcoral.errors import KCoralError, TransportError
+        from . import kcoral_evaluator as module
+        from .test_b200 import KcoralQueueTests, evaluate
+        cases = (('health', TransportError('connection reset'), module.EvaluationInfrastructureError,
+                  module.JUDGE_DISCONNECTED),
+                 ('execute', TransportError('Server disconnected'), module.EvaluationInfrastructureError,
+                  module.JUDGE_DISCONNECTED),
+                 ('execute', KCoralError(status_code=500, message='internal error'), KCoralError, 'internal error'),
+                 ('execute', KCoralError(status_code=503, message='no worker slot'), module.EvaluationInfrastructureError,
+                  module.JUDGE_BUSY))
+        for index, (call, failure, raised, text) in enumerate(cases):
+            with self.subTest(call=call, failure=failure), tempfile.TemporaryDirectory() as root:
+                evaluator, client, src = KcoralQueueTests.evaluator_and_client(None, root)
+                getattr(client, call).side_effect = failure
+                token = module.BUSY_RETRIES.set(index)
+                try:
+                    with patch.object(module, 'Client', return_value=client), self.assertRaises(raised):
+                        evaluate(evaluator, src, Path(root) / 'evaluation')
+                finally:
+                    module.BUSY_RETRIES.reset(token)
+                record = self.records()[-1]
+                self.assertEqual((record['kind'], record['outcome'], record['busy_retries']),
+                                 ('evaluate', raised.__name__, index))
+                self.assertIn(text, record['error'])
+                self.assertIsNotNone(record['acquired'])
+        self.assertEqual(len(self.records()), len(cases))
+
+    def test_gpu_run_records_every_busy_attempt_and_keeps_client_timing(self):
+        from kcoral.errors import KCoralError
+        from . import gpu_run
+
+        class Client:  # the judge refuses as busy (503), then fails (500)
+            answers = iter([KCoralError(status_code=503, message='no worker slot'),
+                            KCoralError(status_code=500, message='internal error')])
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, *args, **kwargs):
+                raise next(self.answers)
+
+        with tempfile.TemporaryDirectory() as directory, patch('kcoral.client.Client', Client), \
+                patch.object(gpu_run, 'check_judge', return_value={}), patch.object(gpu_run.time, 'sleep'):
+            with self.assertRaises(KCoralError) as caught:
+                gpu_run.GpuRunner('http://127.0.0.1:1', directory, limit=3).execute(None, 60, 2.0, 'profile')
+        attempts = caught.exception.client_timing
+        self.assertEqual([a['busy_retries'] for a in attempts], [0, 1])
+        self.assertTrue(all('slot_acquired' in a for a in attempts))
+        records = self.records()
+        self.assertEqual([(r['kind'], r['busy_retries'], r['outcome']) for r in records],
+                         [('profile', 0, 'EvaluationInfrastructureError'), ('profile', 1, 'KCoralError')])
+        self.assertTrue(records[1]['retry'])
 
 
 class RecheckKindTests(unittest.IsolatedAsyncioTestCase):
