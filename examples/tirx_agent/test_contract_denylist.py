@@ -1,0 +1,196 @@
+"""The source contract's deny rules (exploration_contract.deny_violations) and the compiled-library checks
+(factory_contract.undefined_symbols, module_violations, library_violations). validate() only: nothing runs."""
+import importlib.util
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
+
+HEADER = 'from tvm_tirx.script import tirx as T\nimport tirx_kernels.tirx_lite as txl\n\n'
+KERNEL = HEADER + '''@txl.kernel()
+def gemm(A: txl.Tensor((32,), "float32"), B: txl.Tensor((32,), "float32"), C: txl.Tensor((32,), "float32")):
+    txl.device_entry(launch=txl.cuda.LaunchConfig(grid=1, block=32{config}))
+    t = txl.thread_id()
+{body}    txl.cuda.cta_sync()
+'''
+FUNCTION = HEADER + '''@T.function
+def gemm(A: T.Tensor((32,), "float32"), B: T.Tensor((32,), "float32"), C: T.Tensor((32,), "float32")):
+    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=32))
+{body}    T.cuda.cta_sync()
+'''
+FACTORY = HEADER + '''def make():
+    def k(A, B, C):
+        txl.call_packed("runtime.cuTensorMapEncodeTiled", 0)
+        txl.device_entry(launch=txl.cuda.LaunchConfig(grid=1, block=32))
+{body}    k.__annotations__ = {{"A": txl.Tensor((32,), "float32"), "B": txl.Tensor((32,), "float32"),
+                         "C": txl.Tensor((32,), "float32")}}
+    return txl.kernel()(k)
+
+
+gemm = make()
+'''
+
+
+class DenyRules(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(BASE))
+        self.addCleanup(sys.path.remove, str(BASE))
+        for name in ('factory_contract', 'exploration_contract'):
+            spec = importlib.util.spec_from_file_location(name, BASE / f'{name}.py')
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            spec.loader.exec_module(module)
+            self.addCleanup(sys.modules.pop, name, None)
+        self.validate = sys.modules['factory_contract'].validate
+
+    def found(self, source):
+        try:
+            self.validate(source, entry='gemm', parameters=('A', 'B', 'C'))
+        except ValueError as exc:
+            return [message for message, _ in getattr(exc, 'violations', [(str(exc), None)])]
+        return []
+
+    def test_ordinary_kernels_pass(self):
+        body = ('    v = txl.local_scalar("float32", T.exp2(T.float32(0)))\n'
+                '    txl.ptx.ld.global_.f32(v, A.ptr_to([t]))\n'
+                '    I = T\n    w = I.float32\n    cuda = txl.cuda\n')
+        self.assertEqual(self.found(KERNEL.format(body=body, config='')), [])
+        self.assertEqual(self.found(KERNEL.format(body='', config=', cluster=(1, 1, 1), dynamic_smem_bytes=0')), [])
+        self.assertEqual(self.found(FUNCTION.format(body='    tvm_tirx = 0\n    w = tvm_tirx\n')), [])
+        self.assertEqual(self.found(FACTORY.format(body='')), [])
+
+    def test_each_route_is_refused(self):
+        kernel = lambda body: KERNEL.format(body=body, config='')
+        cases = {
+            # host calls, extern calls and host channels
+            kernel('    T.call_pure_extern("int32", "getpid")\n'): 'Denied name: call_pure_extern',
+            kernel('    w = txl.call_cpacked_lowered\n'): 'Denied name: call_cpacked_lowered',
+            kernel('    w = T.call_packed_lowered\n'): 'Denied name: call_packed_lowered',
+            kernel('    w = T.Call\n'): 'Denied name: Call',
+            kernel('    w = T.Op\n'): 'Denied name: Op',
+            kernel('    w = txl.cuda.func_call\n'): 'Denied name: func_call',
+            kernel('    w = txl.cuda.printf\n'): 'Denied name: printf',
+            kernel('    w = T.external_kernel\n'): 'Denied name: external_kernel',
+            kernel('    w = A.libinfo\n'): 'Denied name: libinfo',
+            # library modules, directly or through a namespace value
+            kernel('    w = T.ir_builder\n'): 'Denied library module: T.ir_builder',
+            kernel('    w = txl.entry.sys\n'): 'Denied library module: txl.entry',
+            kernel('    S = txl.smem\n    w = S.T\n'): 'Denied library module: txl.smem.T',
+            kernel('    w = [T]\n'): 'Denied use of T as a value',
+            kernel('    w = [txl.smem]\n'): 'Denied use of txl.smem as a value',
+            FUNCTION.format(body='    m = tvm_tirx.libinfo\n'): 'Denied parser name: tvm_tirx',
+            # builtins, introspection, generators
+            kernel('    x: exit = 0\n'): 'Denied builtin: exit',
+            kernel('    w = [getattr, open]\n'): 'Denied builtin: getattr',
+            kernel('    w = A.gi_frame\n'): 'Denied introspection attribute: gi_frame',
+            kernel('    w = A.co_consts\n'): 'Denied introspection attribute: co_consts',
+            'def g():\n    yield 0\n\n' + kernel(''): 'Denied Python syntax: Yield',
+            # host callables handed back by the DSL
+            kernel('    w = T.meta_var(A)(B)\n'): 'Unsupported authoring call: T.meta_var(A)',
+            kernel('    x: T.let[A.same_as] = 0\n'): 'Denied T.let type: A.same_as',
+            # disabled checks and the launch
+            KERNEL.replace('@txl.kernel()', '@txl.kernel(check_ir=False)').format(body='', config=''):
+                'Denied txl.kernel option: check_ir=False',
+            KERNEL.replace('@txl.kernel()', '@txl.kernel(allowed_func_calls=("f",))').format(body='', config=''):
+                "Denied txl.kernel option: allowed_func_calls=('f',)",
+            KERNEL.format(body='', config=', stream=0'): 'Denied LaunchConfig argument: stream=0',
+            KERNEL.format(body='', config=', cooperative=True'): 'Denied LaunchConfig argument: cooperative=True',
+        }
+        for source, message in cases.items():
+            with self.subTest(message=message):
+                self.assertIn(message, self.found(source))
+        # The factory's literal tensor-map encode stays the one accepted call_packed.
+        self.assertIn('Only native tensor-map host encoding is allowed',
+                      self.found(FACTORY.format(body='').replace('"runtime.cuTensorMapEncodeTiled"', '"getpid"')))
+
+
+class LibrarySymbols(unittest.TestCase):
+    def test_undefined_symbols_of_an_extension_module(self):
+        sys.path.insert(0, str(BASE))
+        self.addCleanup(sys.path.remove, str(BASE))
+        import _ctypes
+        spec = importlib.util.spec_from_file_location('factory_contract_symbols', BASE / 'factory_contract.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        if not str(getattr(_ctypes, '__file__', '')).endswith('.so'):
+            self.skipTest('_ctypes is built in')
+        symbols = module.undefined_symbols(_ctypes.__file__)
+        self.assertIn('ffi_call', symbols)
+        self.assertFalse(symbols & {'PyInit__ctypes'})  # defined, not imported
+        with self.assertRaises(module.UnreadableLibrary):
+            module.undefined_symbols(__file__)
+        # A truncated or corrupted library is refused, never a parse crash in the trusted prepare step.
+        library = Path(_ctypes.__file__).read_bytes()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'candidate.so'
+            for cut in (0, 16, 64, 1024, len(library) // 2, len(library) - 1):
+                with self.subTest(cut=cut):
+                    path.write_bytes(library[:cut])
+                    try:
+                        found = module.library_violations(path)
+                    except Exception as exc:  # pragma: no cover - the failure being tested
+                        self.fail(f'library_violations raised {exc!r}')
+                    self.assertTrue(found == [] or found[0].startswith(('The compiled kernel library could not be read',
+                                                                         'Unsupported host call')), found)
+            # Section headers pointing past the end of the file.
+            corrupt = bytearray(library)
+            corrupt[0x28:0x30] = (len(library) + 4096).to_bytes(8, 'little')
+            path.write_bytes(bytes(corrupt))
+            self.assertEqual(module.library_violations(path),
+                             ['The compiled kernel library could not be read to check its host calls'])
+            self.assertEqual(module.library_violations(Path(directory) / 'missing.so'),
+                             ['The compiled kernel library could not be read to check its host calls'])
+
+
+
+class CompiledModuleChecks(unittest.TestCase):
+    """factory_contract.module_violations on a stand-in of tvm.compile's result."""
+    DEFAULT = {'arch': 'sm_100a', 'compiler': 'nvrtc', 'nvcc': ['--use_fast_math'], 'nvrtc': ['--use_fast_math'],
+               'ptxas': ['-v']}
+
+    def setUp(self):
+        import json
+        import types
+        from unittest import mock
+        backend = types.ModuleType('tvm_tirx.backend.cuda.backend_config')
+        backend.resolve_backend_config = lambda config, target: dict(self.DEFAULT)
+        stubs = {name: types.ModuleType(name) for name in ('tvm_tirx', 'tvm_tirx.backend', 'tvm_tirx.backend.cuda')}
+        stubs['tvm_tirx.backend.cuda.backend_config'] = backend
+        patcher = mock.patch.dict(sys.modules, stubs)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        spec = importlib.util.spec_from_file_location('factory_contract_modules', BASE / 'factory_contract.py')
+        self.contract = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.contract)
+        self.json = json
+
+    def executable(self, lookups, kernels, source, config=None):
+        import types
+        cuda = types.SimpleNamespace(
+            kind='cuda', get_function=lambda name: lambda: (b'', 'cuda', kernels),
+            inspect_source=lambda fmt='': self.json.dumps({'cuda': config or self.DEFAULT}) if fmt == 'backend_config' else source)
+        ll = ''.join(f'@.tvm_func.{name} = internal global ptr null\n' for name in lookups)
+        host = types.SimpleNamespace(inspect_source=lambda fmt: ll, imports=[cuda])
+        return types.SimpleNamespace(mod=host)
+
+    def test_own_kernels_come_from_the_module_function_table(self):
+        source = '// __global__ void write(int x)\nextern "C" __global__ void __maxnreg__(255) k_kernel(float* A) {}'
+        ok = self.executable(['k_kernel', 'runtime.cuTensorMapEncodeTiled'], ('k_kernel',), source)
+        self.assertEqual(self.contract.module_violations(ok), [])
+        # A name the CUDA text mentions but the module does not implement is not one of its kernels.
+        refused = self.executable(['write'], ('k_kernel',), source)
+        self.assertEqual(self.contract.module_violations(refused),
+                         ['Unsupported host function call in the compiled kernel: write'])
+
+    def test_compiler_arguments_must_be_the_defaults(self):
+        self.assertEqual(self.contract.module_violations(self.executable(
+            [], (), '', {**self.DEFAULT, 'compiler': 'nvcc', 'arch': 'sm_100f'})), [])
+        self.assertEqual(self.contract.module_violations(self.executable(
+            [], (), '', {**self.DEFAULT, 'nvcc': ['-Xcompiler', '-x']})),
+            ['Unsupported CUDA backend_config: nvcc=["-Xcompiler", "-x"]'])
+
+
+if __name__ == '__main__':
+    unittest.main()

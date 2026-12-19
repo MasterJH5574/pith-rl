@@ -59,25 +59,6 @@ class ApiIndexTests(unittest.TestCase):
         self.assertIn('### `txl.idioms`', text)
         self.assertIn('- `txl.idioms.tile(a, b)` (function): Tile something.', text)
 
-    def test_the_contract_filter_lists_only_accepted_names(self):
-        index = load()
-        package = fake_package()
-        keep = lambda name: name in ('txl.kernel', 'txl.idioms.tile') or name == 'txl.idioms'
-        text = index.build(package, package, {}, roots=[], keep=keep)
-        self.assertIn(index.CONTRACT_NOTE, text)
-        self.assertIn('- `txl.kernel(fn=None, *, check_ir=True)` (function): Decorate a kernel.', text)
-        self.assertIn('### `txl.idioms`', text)
-        self.assertNotIn('txl.Tensor', text)
-        self.assertNotIn('txl.WARP', text)
-        self.assertNotIn('`T.kernel', text)
-        # main's filter is the checkout's contract: names kernel source may use, and namespaces over them.
-        real = index.contract_filter()
-        for name in ('txl.kernel', 'T.TileLayout', 'txl.smem.KDesc', 'txl.ptx', 'T.cuda', 'txl.smem', 'T.S'):
-            self.assertTrue(real(name), name)
-        for name in ('T.call_extern', 'T.ir', 'txl.entry', 'T.external_kernel', 'T.cuda.printf', 'T.cuda.iket',
-                     'txl.smem.warnings', 'T.ir_builder'):
-            self.assertFalse(real(name), name)
-
     def test_ptx_families_list_each_call_form(self):
         index = load()
         slot = types.SimpleNamespace

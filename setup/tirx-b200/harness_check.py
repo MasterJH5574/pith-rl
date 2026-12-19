@@ -825,11 +825,33 @@ FACTORY_ONLY_CALL = ' {name}(...) is accepted only in the factory form.'
 FACTORY_ONLY_PACKED = (' The tensor-map host encode T.call_packed("runtime.cuTensorMapEncodeTiled", ...) is accepted '
                        'only in the factory form.')
 FUNCTIONS_SHOWN = 8
-DSL_NAME = ('{name} is not one of the T and txl names kernel source may use: DSL_NAMES in '
-            '/opt/exploration_contract.py lists them (built from SCRIPT_NAMES, T_NAMES, DTYPES, CUDA_NAMES and '
-            'TXL_NAMES), and every instruction under txl.ptx or T.ptx is accepted. Host calls, IR constructors and the '
-            "libraries' Python modules are not part of kernel source.")
-BARE_DSL = '{name} is used here as a value; kernel source uses T and txl only through their names (T.<name>, txl.<name>).'
+# The deny rules of the source contract (exploration_contract.deny_violations): each text names the route.
+DENIED = {
+    'Denied name': ('{name} is not accepted in kernel source: it builds a host call or a host channel (the call_* '
+                    'and extern builders, T.Call, T.Op, func_call, printf, external kernels).'),
+    'Denied library module': ("{name} is a Python module of the libraries, from which host modules (sys, os, ...) "
+                              'are reachable; kernel source uses the T and txl names instead.'),
+    'Denied builtin': ('{name} is not accepted in kernel source: it reaches dynamic code, files, reflection or the '
+                       'host process. Other builtins are fine.'),
+    'Denied introspection attribute': ("attribute .{name} is not accepted: frame, code and function internals reach "
+                                       "other code's globals and builtins."),
+    'Denied Python syntax': ('{name} is not accepted in kernel source: a generator or coroutine frame reaches its '
+                             'globals and builtins.'),
+    'Denied parser name': ("{name} is not defined in this file. Inside a @T.function it would resolve in the parser's "
+                           'namespace, where it is a library module.'),
+    'Denied T.let type': ('T.let[{name}] is not accepted: the parser calls the type T.let holds while it traces, so it '
+                          'must be a T or txl type or a dtype string.'),
+    'Denied txl.kernel option': ("{name} is not accepted: check_ir=False and allowed_func_calls disable the kernel's "
+                                 'low-level IR check.'),
+    'Denied T.function option': ("{name} is not accepted: check_ir=False and allowed_func_calls disable the kernel's "
+                                 'low-level IR check.'),
+    'Denied LaunchConfig argument': ('the LaunchConfig argument {name} is not accepted: kernel source may set only '
+                                     'grid, block, cluster, preferred_cluster, dynamic_smem_bytes and '
+                                     'programmatic_stream_serialization. The evaluator launches and times the kernel '
+                                     'on its own stream, with the other launch attributes at their defaults.'),
+}
+DENIED_VALUE = ('{name} is used here as a value; kernel source uses it only through its names ({name}.<name>) or a '
+                'plain alias (I = {name}), since as a value it would carry a library module past these checks.')
 MODULE_CONSTANT = ('a module-level constant must be a literal, a tuple/list of constants, arithmetic on literals and '
                    'earlier module-level constants (such as 16384 // MB), or a txl.SwizzleMode member; calls and '
                    'other expressions are allowed inside {entry} and helpers.')
@@ -872,7 +894,7 @@ def explain_contract(source, entry, parameters, message, line=None):
     lines = source.splitlines()
     signature = f"{entry}({', '.join(parameters)})"
     imports = '; '.join(sorted(IMPORTS))
-    calls = ('T.* and txl.* calls of the accepted DSL names (txl.ptx.* included), helpers defined in this file, '
+    calls = ('T.* and txl.* calls (txl.ptx.* included), helpers defined in this file, '
              'range/min/max/int/float/len, and the methods .' + ', .'.join(sorted(METHODS)))
 
     def at(node, text):
@@ -1037,23 +1059,21 @@ def explain_contract(source, entry, parameters, message, line=None):
                              f'reserved (T, txl, mma_shared_layout, SMEMPool, {entry} and the parameters are)') + '.')
             seen.add(n.name)
         return None
-    match = re.match(r'Unsupported DSL name: (.+)$', message)
+    if message.startswith('Use @T.function or @txl.kernel') and fn:
+        return at(fn, f'{entry} must be decorated with exactly one of @txl.kernel() or @T.function.')
+    match = re.match(r'(Denied [\w. ]+?): (.+)$', message, re.S)
+    if match and match.group(1) in DENIED:
+        kind, name = match.groups()
+        node = first(lambda n: (isinstance(n, ast.keyword) or isinstance(n, ast.expr)) and (
+            ast.unparse(n)[:80] == name or getattr(n, 'attr', None) == name or getattr(n, 'id', None) == name
+            or type(n).__name__ == name))
+        return node and at(node, DENIED[kind].format(name=name))
+    match = re.match(r'Denied use of ([\w.]+) as a value$', message)
     if match:
         from exploration_contract import dsl_aliases, dsl_chain
         aliases = dsl_aliases(tree)
-        node = first(lambda n: isinstance(n, (ast.Attribute, ast.Subscript))
-                     and dsl_chain(n, aliases, spelled=True) == match.group(1))
-        return node and at(node, DSL_NAME.format(name=match.group(1)))
-    match = re.match(r'Unsupported use of (\w+): ', message)
-    if match:
-        node = first(lambda n: isinstance(n, ast.Name) and n.id == match.group(1))
-        return node and at(node, BARE_DSL.format(name=match.group(1)))
-    if message.startswith('Unsupported Python syntax: keyword unpacking'):
-        node = first(lambda n: isinstance(n, ast.keyword) and n.arg is None)
-        return node and at(node, 'keyword unpacking (**mapping) in a call is not supported in kernel source; '
-                                 'pass each keyword by name.')
-    if message.startswith('Use @T.function or @txl.kernel') and fn:
-        return at(fn, f'{entry} must be decorated with exactly one of @txl.kernel() or @T.function.')
+        node = first(lambda n: isinstance(n, (ast.Name, ast.Attribute)) and dsl_chain(n, aliases) == match.group(1))
+        return node and at(node, DENIED_VALUE.format(name=match.group(1)))
     if message.startswith('Expected exactly') and fn:
         return at(fn, f'the entry must be def {signature}: exactly these parameters, in this order, with no '
                       'defaults, *args or **kwargs.')

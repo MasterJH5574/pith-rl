@@ -75,7 +75,7 @@ the one your task prompt states, against an independent float64 CPU reference.
 - Actual PTX ISA: `/opt/tirx-docs/tirx-wiki/references/manuals/ptx_isa.rst`.
 - TIRx-lite guide and public kernel patterns: `/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/`.
 - Installed, executable API source: `/opt/venv/lib/python3.12/site-packages/tirx_kernels/`.
-- API index (every accepted txl, txl.ptx and T name): `/opt/tirx-docs/TIRX_API_INDEX.md`.
+- API index (every public txl, txl.ptx and T name): `/opt/tirx-docs/TIRX_API_INDEX.md`.
 - API version and CPU checker notes: `/opt/tirx-docs/CHECKER_NOTES.md`.
 - Debug tools: `/opt/tirx-docs/tirx-debug-kernel/references/`.
 - B200 engineering articles: `/opt/tirx-docs/tirx-wiki/references/blogs/colfax/`.
