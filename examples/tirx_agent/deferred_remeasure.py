@@ -90,9 +90,15 @@ def infra_failure(report):
     model's (episode_clock 'judge_infra_failure'): a deferrable outcome (never a verdict, never a limit in
     a candidate_* phase) that is a teardown discard by the judge, or a limit reached in one of our
     trusted_* phases, or a kill with mostly system time in the measure step (the judge host's driver under
-    memory pressure). kcoral's request timeout counts only with that same evidence. Anything else is
-    ambiguous and stays the model's: a kill with no phase and mostly user time, or a kill while our build
+    memory pressure); or a launch deadline the GPU check did not confirm. kcoral's request timeout counts
+    only with that same evidence. Anything else is ambiguous and stays the model's: a kill with no phase
+    and mostly user time, or a kill while our build
     step compiles the model's own kernel (worker_step 'prepare'), where the pressure can be the kernel's."""
+    if report.get('failure_kind') == 'kernel_deadline':
+        # A launch deadline the GPU check did not confirm (kcoral_evaluator.deadline_confirmed): the GPU
+        # never began the launch, or failed its check after it. A confirmed one is the kernel's time.
+        breach, canary = report.get('deadline') or {}, report.get('canary') or {}
+        return breach.get('outcome') == 'not_started' or canary.get('ok') is not True
     if not deferrable(report):
         return False
     if report.get('failure_kind') == 'gpu_worker_teardown':

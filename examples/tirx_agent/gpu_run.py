@@ -333,10 +333,13 @@ class GpuRunner:
     `directory`. Reached by a whole command (__call__, tool) or from inside any command through the
     request channel (serve)."""
 
-    def __init__(self, url, directory, *, limit=DEFAULT_LIMIT):
+    def __init__(self, url, directory, *, limit=DEFAULT_LIMIT, launch_deadline=True):
         self.url = url
         self.directory = Path(directory)
         self.limit = limit
+        # The checked launch's deadline (remote_runner.RUN_LAUNCH_DEADLINE_SECONDS); False sends none, so the
+        # run is exactly as before it (the RL config's "launch_deadline").
+        self.launch_deadline = launch_deadline
         self.used = 0
         self.trusted = {name: path.read_text() for name, path in TRUSTED.items()}
         self.module = (BASE / 'remote_runner.py').read_text()
@@ -390,6 +393,10 @@ class GpuRunner:
         args = judge_arguments(argv, save)
         record = {'argv': argv, 'judge_args': args, 'files': {k: hashlib.sha256(v).hexdigest() for k, v in relative.items()},
                   'started': time.time()}
+        # A run refunded below for a reason of ours (the GPU unavailable, or never starting the launch):
+        # its time is not the model's either (episode_clock 'judge_infra_failure').
+        clock = episode_clock.CLOCK.get()
+        mark = clock.mark() if clock is not None else None
         try:
             envelope, service = await asyncio.to_thread(self.request, relative, args, stem)
         except episode_clock.WaitCapExceeded:
@@ -409,9 +416,18 @@ class GpuRunner:
             print(f'{self.directory}: GPU canary failed after run {number}: {envelope["canary"]}', flush=True)
         if isinstance(envelope, dict) and envelope.get('step') == 'unavailable':
             self.used -= cost
+            if mark is not None:
+                clock.exclude_since('judge_infra_failure', mark)
             print(f'{self.directory}: GPU runs unavailable: {envelope.get("error")}', flush=True)
             return self.refused('run_kernel: the GPU is not available for runs right now; nothing ran and the run '
                                 'was not counted. Try again later.', code=1), []
+        if isinstance(envelope, dict) and (envelope.get('launch_deadline') or {}).get('outcome') == 'not_started':
+            # The GPU never began the launch (remote_runner.launch_deadline): the service's fault, as above.
+            self.used -= cost
+            if mark is not None:
+                clock.exclude_since('judge_infra_failure', mark)
+            return self.refused('run_kernel: the GPU service was unavailable (the GPU did not start the launch); '
+                                'nothing ran and the run was not counted. Try again later.', code=1), []
         text, code = self.describe(envelope, service, number)
         # Paths as the model wrote them: the GPU machine's /work is this workspace.
         text = text.replace(SAVED, save).replace(JUDGE_WORK + '/', WORKSPACE + '/')
@@ -578,7 +594,9 @@ class GpuRunner:
             return header + f'\nrun_kernel: the GPU request failed: {message[:500]}', 1
         stdout, stderr = envelope.get('stdout', ''), envelope.get('stderr', '')
         what = 'compile' if envelope.get('step') == 'compile' else 'GPU launch'
-        if envelope.get('timed_out'):
+        # The launch deadline (remote_runner.launch_deadline) ends a launch that may not terminate sooner
+        # than the run's time limit: the same outcome, so the same text.
+        if envelope.get('timed_out') or envelope.get('launch_deadline'):
             text = f'run_kernel: the {what} was stopped at its time limit; the kernel may not terminate.'
             return '\n'.join(filter(None, [header, stdout.strip(), text])), 1
         code = envelope.get('exit_code')
@@ -596,6 +614,8 @@ class GpuRunner:
         """One kcoral program (blocking; run in a thread): upload, compile, launch."""
         from kcoral.client import Program
         manifest = {'files': {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}}
+        if self.launch_deadline:
+            manifest['launch_deadline'] = True  # remote_runner.compile_user
         p = Program()
         for name, data in sorted(files.items()):
             p.upload_file(blob=data, path='user/' + name)

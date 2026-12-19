@@ -8,7 +8,8 @@ sandbox while measure_launcher.py waits for ``go`` (remote_executor.prepare_meas
 and ``measure`` does the rest after ``go``, exactly as task_worker.measure does it after deriving
 each case: the same loop (Torch cross-check, candidate run, ``assess``, stop at the first failing
 case), the same phase lines, report and timing. The verdict and the report are task_worker.measure's
-for the same seed.
+for the same seed. Only a staged measure has the per-launch deadline of the test runs (DEADLINE_ENV);
+with it, the report also records the limit and each test launch's span.
 
 This file runs on the judge only: the client uploads it with the launcher, never in our build or a
 model's sandbox. It imports task_worker for every helper, so the two cannot drift apart.
@@ -19,12 +20,120 @@ import json
 import math
 import os
 import secrets
+import sys
 import time
 
 import numpy as np
 
-from task_worker import (PREPARED, TRUSTED, KernelExecutionError, from_torch, initial_state, load_failure,
+from task_worker import (PHASE, PREPARED, TRUSTED, KernelExecutionError, from_torch, initial_state, load_failure,
                          parameter_names, phase, to_torch)
+
+# The per-launch deadline of the candidate's test runs (candidate_run). The client sets it in the
+# sandbox's environment (remote_executor.DEADLINE_ENV) for bytes it has not yet measured correct; without
+# it each run ends in dev.sync() as before. A launch is bracketed by two CUDA events on its stream, and
+# its end is polled with short sleeps instead of a spinning sync. The clock starts only once the launch
+# call has returned and the start event is seen complete: the candidate's work is then queued with
+# nothing of ours ahead of it, so module loading, argument packing and any host stall before that point
+# never count. A host stall after it only delays the next look, and the end event is queried once more
+# before a breach is declared, so the time counted is a lower bound on how long the GPU had the launch
+# unfinished. The candidate's timing (candidate_timing) has no deadline: its bytes have just finished
+# every test case, and the CPU-time limit (task_worker.CpuBudget) stays its bound, as it stays the
+# backstop for everything here.
+DEADLINE_ENV = 'TIRX_LAUNCH_DEADLINE_SECONDS'
+# Exit codes of a breach, which remote_executor reads together with the deadline's phase line: the
+# launch ran past the deadline; or its start event was not reached within it (the GPU never began the
+# launch, which no kernel causes: our own work was all that was ahead of it).
+DEADLINE_EXCEEDED, DEADLINE_NOT_STARTED = 86, 87
+DEADLINE_PHASE = 'kernel_deadline'
+# Poll interval: the first look is immediate, then the sleep doubles up to the cap.
+POLL_FIRST, POLL_MAX = 0.0002, 0.005
+
+
+class _QueryFailed(Exception):
+    """An event query raised (a CUDA error); the caller's dev.sync() then raises it as before."""
+
+
+def _complete(event):
+    try:
+        return bool(event.query())
+    except Exception as exc:
+        raise _QueryFailed() from exc
+
+
+def wait_launch(start, end, limit, *, clock=time.monotonic, sleep=time.sleep):
+    """Wait for event ``end`` (recorded after the launch; ``start`` before it). Call it once the launch
+    call has returned. None when ``end`` completed or a query raised; else (outcome, seconds):
+    'exceeded' when ``end`` was still incomplete ``limit`` seconds after ``start`` was first seen
+    complete, 'not_started' when ``start`` was still incomplete ``limit`` seconds after the call.
+    staged_measure.py and run_kernel.py hold the same copy (test_launch_deadline keeps them equal)."""
+    try:
+        returned, started, pause = clock(), None, POLL_FIRST
+        while True:
+            if _complete(end):
+                return None
+            if started is None and _complete(start):
+                started = clock()
+            now = clock()
+            if started is None and now - returned > limit:
+                if _complete(end):
+                    return None
+                if not _complete(start):
+                    return 'not_started', now - returned
+                started = clock()
+            elif started is not None and now - started > limit:
+                if _complete(end):
+                    return None
+                return 'exceeded', now - started
+            sleep(pause)
+            pause = min(pause * 2, POLL_MAX)
+    except _QueryFailed:
+        return None
+
+
+def deadline_seconds():
+    """The per-launch deadline this sandbox was started with (DEADLINE_ENV), or None."""
+    text = os.environ.get(DEADLINE_ENV)
+    if not text:
+        return None
+    limit = float(text)
+    if not (math.isfinite(limit) and limit > 0):
+        raise RuntimeError(f'Invalid {DEADLINE_ENV}: {text!r}')
+    return limit
+
+
+def breach(case, outcome, waited, limit):
+    """End the measure at a deadline breach: the phase line remote_executor reads, then the exit code
+    (no cleanup: the process exit tears down the CUDA context and the unfinished launch with it)."""
+    sys.stderr.write(f'{PHASE} {DEADLINE_PHASE} case={case} outcome={outcome} waited={waited:.3f} '
+                     f'limit={limit:g}\n')
+    sys.stderr.flush()
+    os._exit(DEADLINE_EXCEEDED if outcome == 'exceeded' else DEADLINE_NOT_STARTED)
+
+
+def launch(executable, args, limit, case, spans):
+    """One test launch of the candidate under the deadline ``limit`` (seconds). The events are on
+    Torch's current stream, which the launch is put on too (tvm_ffi.use_torch_stream, as gpu_timing
+    does; it is the default stream, as without it). Appends the start-to-end milliseconds, an upper bound
+    on the launch's GPU time, to ``spans``. Returns once the launch ended; the caller then syncs as before."""
+    import torch
+    import tvm_ffi
+    try:
+        stream = torch.cuda.current_stream()
+        start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    except Exception:
+        executable(*args)  # no CUDA events here (Torch could not set up CUDA): the launch without a deadline
+        return
+    with tvm_ffi.use_torch_stream(stream):
+        start.record(stream)
+        executable(*args)
+        end.record(stream)
+    outcome = wait_launch(start, end, limit)
+    if outcome is not None:
+        breach(case, *outcome, limit)
+    try:
+        spans.append(round(start.elapsed_time(end), 4))
+    except Exception:
+        pass  # a failed launch: the sync that follows raises its error
 
 
 class Plan:
@@ -88,6 +197,7 @@ def measure(plan):
     from gpu_timing import samples_ms, BACKENDS
     oracle, prepared, seed = plan.oracle, plan.prepared, plan.seed
     report = prepared['identity']
+    limit = deadline_seconds()
     target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_100a'})
     if json.loads(json.dumps(target.export(), default=str)) != prepared['target']:
         raise RuntimeError('Compile target differs between the prepare and measure sandboxes')
@@ -105,7 +215,9 @@ def measure(plan):
     args = [a._create_view((math.prod(spec[1]),)) if rank == 1 and len(spec[1]) != 1 else a
             for a, rank, spec in zip(arrays, prepared['candidate_parameter_ranks'], oracle.BUFFERS, strict=True)]
 
-    runs = [0]
+    runs, spans = [0], []
+    # The deadline's evidence in every report after the load: the limit and each test launch's span.
+    deadline = {} if limit is None else {'launch_deadline_seconds': limit, 'launch_span_ms': spans}
 
     def run(state):
         try:
@@ -113,7 +225,10 @@ def measure(plan):
                 array.copyfrom(state[name])
             runs[0] += 1
             phase('candidate_run', f'case {runs[0]}')
-            executable(*args)
+            if limit is None:
+                executable(*args)
+            else:
+                launch(executable, args, limit, runs[0], spans)
             dev.sync()
             phase('trusted_check', f'case {runs[0]}')
             return {name: array.numpy() for array, name in zip(arrays, parameter_names(oracle), strict=True)}
@@ -124,10 +239,10 @@ def measure(plan):
         reports, failure, tensors = run_cases(oracle, plan.cases, run, 'cuda')
     except KernelExecutionError as exc:
         return {**report, 'numerically_correct': False, 'failure_kind': 'execution',
-                'error': str(exc)[-2500:], 'input_seed': seed}
+                'error': str(exc)[-2500:], 'input_seed': seed, **deadline}
     if failure is not None:
         return {**report, 'numerically_correct': False, 'failure_kind': 'correctness', 'case': failure['case'],
-                'error': str(failure), 'correctness_cases': reports, 'input_seed': seed}
+                'error': str(failure), 'correctness_cases': reports, 'input_seed': seed, **deadline}
     phase('candidate_timing')
     measured = samples_ms(executable, args, number=50)
     phase('trusted_timing')
@@ -135,7 +250,8 @@ def measure(plan):
     return {**report, 'numerically_correct': True, 'correct': True, 'eligible': True, 'failure_kind': None,
             'correctness_cases': reports, 'input_seed': seed, 'tolerance': oracle.TOLERANCE,
             'latency_ms': float(np.median(measured)), 'baseline_ms': float(np.median(timing)),
-            'timing_backends': list(BACKENDS), 'candidate_samples_ms': measured, 'baseline_samples_ms': timing}
+            'timing_backends': list(BACKENDS), 'candidate_samples_ms': measured, 'baseline_samples_ms': timing,
+            **deadline}
 
 
 def planned(oracle_name):

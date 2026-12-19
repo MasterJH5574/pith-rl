@@ -146,7 +146,7 @@ class Box:
 def stub_launch(stub, seed, budget):
     """A remote_executor._sandbox_launch without bubblewrap: the trusted files in a directory, the
     /opt paths pointed at it, the stub modules on the path and the seed forced."""
-    def launch(files, program, *, gpu, large_compile, artifacts=None, seconds=None, wall=None):
+    def launch(files, program, *, gpu, large_compile, artifacts=None, seconds=None, wall=None, env_extra=None):
         root = Path(tempfile.mkdtemp(prefix='stub-sandbox-'))
         trusted = root / 'trusted'
         trusted.mkdir()
@@ -159,7 +159,7 @@ def stub_launch(stub, seed, budget):
         if prlimit:
             command = [prlimit, f'--cpu={budget}:{budget + 5}', '--', *command]
         env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'PYTHONPATH': str(stub), 'TIRX_STUB_GPU': '1',
-               'TIRX_STUB_SEED': str(seed), 'OMP_NUM_THREADS': '2', 'OPENBLAS_NUM_THREADS': '2'}
+               'TIRX_STUB_SEED': str(seed), 'OMP_NUM_THREADS': '2', 'OPENBLAS_NUM_THREADS': '2', **(env_extra or {})}
         return Box(root), command, env, [str(trusted)]
     return launch
 

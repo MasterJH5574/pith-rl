@@ -442,6 +442,13 @@ async def generate(args, sample, sampling_params, evaluation=False):
     gpu_run_limit = config.get('gpu_run_limit', gpu_run.DEFAULT_LIMIT)
     if isinstance(gpu_run_limit, bool) or not isinstance(gpu_run_limit, int) or gpu_run_limit < 0:
         raise ValueError('gpu_run_limit must be a non-negative integer')
+    # "launch_deadline" (default true): a test launch of the judge's measure, and the checked launch of a
+    # GPU run, that the GPU has had unfinished for 10 s ends there (kcoral_evaluator.LAUNCH_DEADLINE_SECONDS,
+    # remote_runner.RUN_LAUNCH_DEADLINE_SECONDS) instead of at the 90 s CPU-time limit. False sends no
+    # deadline, so the judge measures and runs exactly as before it.
+    launch_deadline = config.get('launch_deadline', True)
+    if not isinstance(launch_deadline, bool):
+        raise ValueError('launch_deadline must be true or false')
     if limits == 'v11':
         instructions = budget_instructions(instructions, config['episode_turns'], context,
                                            config['episode_generated_tokens'])
@@ -507,7 +514,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
         return output
 
     checked = CheckedEvaluator(directory / 'evaluations', image, config['judge_url'], size=shape, task=task,
-                               execution_runtime=execution_runtime)
+                               execution_runtime=execution_runtime, launch_deadline=launch_deadline)
 
     tracker = SandboxTracker()
 
@@ -785,9 +792,10 @@ async def generate(args, sample, sampling_params, evaluation=False):
             if bootstrap['exit_code'] or bootstrap['timed_out']:
                 raise RuntimeError('Empty-workspace bootstrap failed: ' + str(bootstrap))
             if runner:
-                await run_tool.seed(env)
+                await run_tool.seed(env, launch_deadline=launch_deadline)
                 env = gpu_run.RunnerEnvironment(env, gpu_run.GpuRunner(config['judge_url'], directory / 'gpu-runs',
-                                                                       limit=gpu_run_limit))
+                                                                       limit=gpu_run_limit,
+                                                                       launch_deadline=launch_deadline))
             if stub is not None:
                 await kernel_stub.seed(env, stub)
                 (directory / 'kernel-stub.py').write_text(stub)

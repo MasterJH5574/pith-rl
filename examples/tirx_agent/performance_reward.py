@@ -72,7 +72,9 @@ RECHECK_RETRY = contextvars.ContextVar('recheck_retry', default=False)
 # runtime_crash: the measure crashed by a signal while the candidate's code ran (remote_executor
 # phase lines), e.g. its host code writing through a GPU pointer.
 # kernel_timeout: the measure reached its CPU-time or wall limit while the candidate's kernel ran or
-# was timed (its phase line), in two attempts (kcoral_evaluator.hang_phase). The same limits reached
+# was timed (its phase line), in two attempts (kcoral_evaluator.hang_phase); or a test launch ran past
+# its launch deadline on a GPU that then passed its check (kcoral_evaluator.deadline_confirmed; an
+# unconfirmed one, kernel_deadline, is not graded). The same limits reached
 # during our own work (test cases, reference, copies, checks, Torch timing) or in an unknown phase
 # stay gpu_worker_cpu_limit or gpu_timeout: not graded.
 INVALID = {'source_contract', 'trace_error', 'compile_error', 'correctness',

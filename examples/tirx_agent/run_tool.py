@@ -64,12 +64,25 @@ with tarfile.open(fileobj=io.BytesIO(gzip.decompress(data))) as tar:
 '''
 
 
-def archive():
-    """The seeded files as a deterministic gzipped tar."""
+# run_kernel.py's help sentence on the checked launch's deadline (remote_runner.RUN_LAUNCH_DEADLINE_SECONDS).
+# With the RL config's "launch_deadline" off, GPU runs have no such limit, so the seeded copy leaves it out.
+DEADLINE_HELP = """; the
+checked launch may run for up to 10 s on the GPU, the --bench and --profile launches only to the run's
+limit"""
+
+
+def archive(launch_deadline=True):
+    """The seeded files as a deterministic gzipped tar; without ``launch_deadline``, run_kernel.py's help
+    leaves out the launch deadline (DEADLINE_HELP)."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode='w') as tar:
         for name, source in sorted(tool_files().items()):
             data = source.read_bytes()
+            if name == 'run_kernel.py' and not launch_deadline:
+                text = data.decode()
+                if text.count(DEADLINE_HELP) != 1:
+                    raise RuntimeError('run_kernel.py help has no launch-deadline sentence to leave out')
+                data = text.replace(DEADLINE_HELP, '').encode()
             info = tarfile.TarInfo(name)
             info.size, info.mode, info.mtime = len(data), 0o444, 0
             tar.addfile(info, io.BytesIO(data))
@@ -84,15 +97,15 @@ def configure(config, instructions):
     return enabled, (instructions + '\n\n' + INSTRUCTIONS if enabled else instructions)
 
 
-def write_command(root=DIRECTORY):
-    data = archive()
+def write_command(root=DIRECTORY, launch_deadline=True):
+    data = archive(launch_deadline)
     return (f'/usr/bin/python3 -I -c {shlex.quote(SCRIPT)} {shlex.quote(root)} '
             f'{base64.b64encode(data).decode()} {hashlib.sha256(data).hexdigest()}')
 
 
-async def seed(environment):
+async def seed(environment, launch_deadline=True):
     """Write the tools into the episode's workspace; raises when the sandbox did not."""
-    result = await environment.run(write_command())
+    result = await environment.run(write_command(launch_deadline=launch_deadline))
     if result.get('exit_code') or result.get('timed_out'):
         raise RuntimeError('GPU tools write failed: ' + str(result))
     return result

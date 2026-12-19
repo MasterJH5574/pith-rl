@@ -237,7 +237,7 @@ def check_passed(item):
 
 class CheckedEvaluator:
     """Recheck immutable bytes in a separate CPU sandbox before the GPU worker."""
-    def __init__(self, directory, image, url, *, size=None, task='gemm', execution_runtime=None):
+    def __init__(self, directory, image, url, *, size=None, task='gemm', execution_runtime=None, launch_deadline=True):
         self.directory = directory
         self.image = image
         self.count = 0
@@ -251,7 +251,8 @@ class CheckedEvaluator:
         self.execution_runtime = execution_runtime if execution_runtime is not None else sandbox_runtime()
         # The judge's prepare step runs in this backend's sandbox from the same pinned image.
         self.gpu = KcoralEvaluator(directory / 'gpu', url=url, size=size, task=task,
-                                   execution_runtime=self.execution_runtime, image=image)
+                                   execution_runtime=self.execution_runtime, image=image,
+                                   launch_deadline=launch_deadline)
 
     async def _evaluate_clean(self, source, metadata, checks):
         if any(item.get('report', {}).get('analysis_normalization', {}).get('verified_refolded_loops')
