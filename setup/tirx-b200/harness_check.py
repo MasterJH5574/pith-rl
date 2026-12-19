@@ -797,6 +797,11 @@ FACTORY_ONLY_CALL = ' {name}(...) is accepted only in the factory form.'
 FACTORY_ONLY_PACKED = (' The tensor-map host encode T.call_packed("runtime.cuTensorMapEncodeTiled", ...) is accepted '
                        'only in the factory form.')
 FUNCTIONS_SHOWN = 8
+DSL_NAME = ('{name} is not one of the T and txl names kernel source may use: DSL_NAMES in '
+            '/opt/exploration_contract.py lists them (built from SCRIPT_NAMES, DTYPES, CUDA_NAMES and TXL_NAMES), '
+            'and every instruction under txl.ptx or T.ptx is accepted. Host calls, IR constructors and the '
+            "libraries' Python modules are not part of kernel source.")
+BARE_DSL = '{name} is used here as a value; kernel source uses T and txl only through their names (T.<name>, txl.<name>).'
 MODULE_CONSTANT = ('a module-level constant must be a literal, a tuple/list of constants, arithmetic on literals and '
                    'earlier module-level constants (such as 16384 // MB), or a txl.SwizzleMode member; calls and '
                    'other expressions are allowed inside {entry} and helpers.')
@@ -839,7 +844,7 @@ def explain_contract(source, entry, parameters, message, line=None):
     lines = source.splitlines()
     signature = f"{entry}({', '.join(parameters)})"
     imports = '; '.join(sorted(IMPORTS))
-    calls = ('T.* and txl.* calls (txl.ptx.* included), helpers defined in this file, '
+    calls = ('T.* and txl.* calls of the accepted DSL names (txl.ptx.* included), helpers defined in this file, '
              'range/min/max/int/float/len, and the methods .' + ', .'.join(sorted(METHODS)))
 
     def at(node, text):
@@ -1004,6 +1009,21 @@ def explain_contract(source, entry, parameters, message, line=None):
                              f'reserved (T, txl, mma_shared_layout, SMEMPool, {entry} and the parameters are)') + '.')
             seen.add(n.name)
         return None
+    match = re.match(r'Unsupported DSL name: (.+)$', message)
+    if match:
+        from exploration_contract import dsl_aliases, dsl_chain
+        aliases = dsl_aliases(tree)
+        node = first(lambda n: isinstance(n, (ast.Attribute, ast.Subscript))
+                     and dsl_chain(n, aliases, spelled=True) == match.group(1))
+        return node and at(node, DSL_NAME.format(name=match.group(1)))
+    match = re.match(r'Unsupported use of (\w+): ', message)
+    if match:
+        node = first(lambda n: isinstance(n, ast.Name) and n.id == match.group(1))
+        return node and at(node, BARE_DSL.format(name=match.group(1)))
+    if message.startswith('Unsupported Python syntax: keyword unpacking'):
+        node = first(lambda n: isinstance(n, ast.keyword) and n.arg is None)
+        return node and at(node, 'keyword unpacking (**mapping) in a call is not supported in kernel source; '
+                                 'pass each keyword by name.')
     if message.startswith('Use @T.function or @txl.kernel') and fn:
         return at(fn, f'{entry} must be decorated with exactly one of @txl.kernel() or @T.function.')
     if message.startswith('Expected exactly') and fn:

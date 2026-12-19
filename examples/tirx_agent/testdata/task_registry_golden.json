@@ -552,8 +552,8 @@
    "hashes": {
     "attention_reference.py": "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17",
     "attention_worker.py": "081a4f8c8382437bcce62fcc3e6e315fc21879eaffc9eed63d11bba00e1beca8",
-    "exploration_contract.py": "13d3d0fd484ab46a92f297c634dae03a7bddafdcdc8d677fdebbcde3f321bc1b",
-    "factory_contract.py": "a0aed7e072f726f77735cc89780e88a72c4324829ca749c3fe222fa0c3ca1a42",
+    "exploration_contract.py": "c51f2020ab8488126c202c0276b9f01b9ca6f03601af66902e037579703482f5",
+    "factory_contract.py": "b8b82f75b5b3e9b64ab69e364fe549660eb312427f2110ab7edc86a6363c4d0e",
     "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
     "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
     "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
@@ -577,8 +577,8 @@
   "gemm/1024": {
    "hashes": {
     "b200_worker.py": "aa2adf5c0efefe3ef90e39a423416421e0c722a14bda4c847c6fa29f67d1f931",
-    "exploration_contract.py": "13d3d0fd484ab46a92f297c634dae03a7bddafdcdc8d677fdebbcde3f321bc1b",
-    "factory_contract.py": "a0aed7e072f726f77735cc89780e88a72c4324829ca749c3fe222fa0c3ca1a42",
+    "exploration_contract.py": "c51f2020ab8488126c202c0276b9f01b9ca6f03601af66902e037579703482f5",
+    "factory_contract.py": "b8b82f75b5b3e9b64ab69e364fe549660eb312427f2110ab7edc86a6363c4d0e",
     "factory_worker.py": "ce6e73b22227254082aade752b6782f192398c40155f016ea1dc530c05e11f0e",
     "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
     "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
@@ -605,8 +605,8 @@
   "gemm/128": {
    "hashes": {
     "b200_worker.py": "aa2adf5c0efefe3ef90e39a423416421e0c722a14bda4c847c6fa29f67d1f931",
-    "exploration_contract.py": "13d3d0fd484ab46a92f297c634dae03a7bddafdcdc8d677fdebbcde3f321bc1b",
-    "factory_contract.py": "a0aed7e072f726f77735cc89780e88a72c4324829ca749c3fe222fa0c3ca1a42",
+    "exploration_contract.py": "c51f2020ab8488126c202c0276b9f01b9ca6f03601af66902e037579703482f5",
+    "factory_contract.py": "b8b82f75b5b3e9b64ab69e364fe549660eb312427f2110ab7edc86a6363c4d0e",
     "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
     "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
     "native_reference.py": "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce",
@@ -680,8 +680,8 @@
    "files": {
     "attention_reference.py": "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17",
     "attention_worker.py": "081a4f8c8382437bcce62fcc3e6e315fc21879eaffc9eed63d11bba00e1beca8",
-    "exploration_contract.py": "13d3d0fd484ab46a92f297c634dae03a7bddafdcdc8d677fdebbcde3f321bc1b",
-    "factory_contract.py": "a0aed7e072f726f77735cc89780e88a72c4324829ca749c3fe222fa0c3ca1a42",
+    "exploration_contract.py": "c51f2020ab8488126c202c0276b9f01b9ca6f03601af66902e037579703482f5",
+    "factory_contract.py": "b8b82f75b5b3e9b64ab69e364fe549660eb312427f2110ab7edc86a6363c4d0e",
     "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
     "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
     "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14"
@@ -702,8 +702,8 @@
   "gemm/1024": {
    "files": {
     "b200_worker.py": "aa2adf5c0efefe3ef90e39a423416421e0c722a14bda4c847c6fa29f67d1f931",
-    "exploration_contract.py": "13d3d0fd484ab46a92f297c634dae03a7bddafdcdc8d677fdebbcde3f321bc1b",
-    "factory_contract.py": "a0aed7e072f726f77735cc89780e88a72c4324829ca749c3fe222fa0c3ca1a42",
+    "exploration_contract.py": "c51f2020ab8488126c202c0276b9f01b9ca6f03601af66902e037579703482f5",
+    "factory_contract.py": "b8b82f75b5b3e9b64ab69e364fe549660eb312427f2110ab7edc86a6363c4d0e",
     "factory_worker.py": "ce6e73b22227254082aade752b6782f192398c40155f016ea1dc530c05e11f0e",
     "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
     "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
@@ -727,8 +727,8 @@
   "gemm/128": {
    "files": {
     "b200_worker.py": "aa2adf5c0efefe3ef90e39a423416421e0c722a14bda4c847c6fa29f67d1f931",
-    "exploration_contract.py": "13d3d0fd484ab46a92f297c634dae03a7bddafdcdc8d677fdebbcde3f321bc1b",
-    "factory_contract.py": "a0aed7e072f726f77735cc89780e88a72c4324829ca749c3fe222fa0c3ca1a42",
+    "exploration_contract.py": "c51f2020ab8488126c202c0276b9f01b9ca6f03601af66902e037579703482f5",
+    "factory_contract.py": "b8b82f75b5b3e9b64ab69e364fe549660eb312427f2110ab7edc86a6363c4d0e",
     "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
     "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
     "native_reference.py": "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce",
