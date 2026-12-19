@@ -39,9 +39,9 @@ from pathlib import Path
 
 from . import episode_clock
 from .kcoral_evaluator import (KCORAL_HEADERS, EvaluationInfrastructureError, JUDGE_BUSY, JUDGE_DISCONNECTED,
-                               check_judge, execute_or_busy, judge_wait_seconds, kcoral_slot,
-                               precheck_judge)
+                               check_judge, execute_or_busy, judge_wait_seconds, kcoral_slot)
 from . import run_tool
+from .kcoral_evaluator import precheck_judge
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 TRUSTED = {'run_kernel.py': BASE / 'run_kernel.py', 'gpu_timing.py': BASE / 'gpu_timing.py',
