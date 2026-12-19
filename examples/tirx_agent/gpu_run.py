@@ -40,6 +40,7 @@ from pathlib import Path
 from . import episode_clock
 from .kcoral_evaluator import (KCORAL_HEADERS, EvaluationInfrastructureError, JUDGE_BUSY, JUDGE_DISCONNECTED,
                                check_judge, execute_or_busy, judge_wait_seconds, kcoral_slot)
+from . import api_hints
 from . import run_tool
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
@@ -429,6 +430,11 @@ class GpuRunner:
             return self.refused('run_kernel: the GPU service was unavailable (the GPU did not start the launch); '
                                 'nothing ran and the run was not counted. Try again later.', code=1), []
         text, code = self.describe(envelope, service, number)
+        # API feedback (api_hints): a trace or load that failed on a T/txl name that does not exist names the
+        # closest existing ones, right after the header, so the output's cut keeps it.
+        source = files.get(file) if file and file.endswith('.py') else files.get(WORKSPACE + '/kernel.py')
+        text = with_name_hint(text, (envelope or {}).get('stdout', '') + (envelope or {}).get('stderr', '')
+                              if isinstance(envelope, dict) else '', source)
         # Paths as the model wrote them: the GPU machine's /work is this workspace.
         text = text.replace(SAVED, save).replace(JUDGE_WORK + '/', WORKSPACE + '/')
         writes = []
@@ -508,6 +514,9 @@ class GpuRunner:
             lines.append(f'{tool}: the GPU request failed: {message[:500]}')
             return {'exit_code': 1, 'timed_out': False, 'truncated': False, 'output': '\n'.join(lines)}, []
         stdout, stderr = outcome.get('stdout', ''), outcome.get('stderr', '')
+        found = api_hints.hint(stdout + stderr, archive_kernel(archive))
+        if found:
+            lines.append(found)
         if stdout.strip():
             lines.append(_tail(stdout, SHOWN_BYTES // 2))
         if stderr.strip():
@@ -754,6 +763,27 @@ class RunnerEnvironment:
         if tool == 'run_kernel':
             return await self.runner(self._environment, absolute_arguments(argv, cwd))
         return await self.runner.tool(self._environment, tool, argv, cwd=cwd)
+
+
+def archive_kernel(archive):
+    """The text of the workspace's kernel.py in a request's inputs archive, or None."""
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            member = next((m for m in tar.getmembers() if m.isfile() and m.name.rsplit('/', 1)[-1] == 'kernel.py'), None)
+            return tar.extractfile(member).read().decode(errors='replace') if member else None
+    except Exception:  # an unreadable archive: no hint
+        return None
+
+
+def with_name_hint(text, output, source):
+    """text with api_hints' line for output's failure inserted after its first line (the runs header)."""
+    if isinstance(source, bytes):
+        source = source.decode(errors='replace')
+    found = api_hints.hint(output, source) if source else ''
+    if not found:
+        return text
+    head, _, rest = text.partition('\n')
+    return f'{head}\n{found}\n{rest}' if rest else f'{head}\n{found}'
 
 
 def _tail(text, keep):

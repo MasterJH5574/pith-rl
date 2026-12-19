@@ -12,6 +12,7 @@ from copy import deepcopy
 from .episode_clock import WaitCapExceeded
 from .performance_reward import CALIBRATION, VERSION, final_evaluation, no_incumbent_score, recheck_record
 from .deferred_remeasure import Deferral, remaining_horizon
+from . import api_hints
 from . import finding_feedback as feedback
 
 
@@ -211,7 +212,9 @@ def kernel_probe_result(result):
     if parsed.get('status') == 'passed':
         return KERNEL_PROBE_PASSED, parsed
     stage = KERNEL_PROBE_STAGES.get(parsed.get('stage'))
-    error = next((line.strip() for line in str(parsed.get('error', '')).splitlines() if line.strip()), '')
+    lines = [line.strip() for line in str(parsed.get('error', '')).splitlines() if line.strip()]
+    # The error's first line, after harness_check's name hint (NAME_HINT) when one leads it.
+    error = ' '.join(lines[:2] if lines and 'did you mean' in lines[0] else lines[:1])
     if parsed.get('status') != 'failed' or stage is None or not error:
         return KERNEL_PROBE_INCOMPLETE, parsed
     return KERNEL_PROBE_FAILED.format(stage=stage, error=_clip(error, KERNEL_PROBE_ERROR_CHARS)), parsed
@@ -651,6 +654,10 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             elif STAGES.get(kind) == 'gpu_run':
                 shown['message'] = _cuda_error(error)
             else:
+                # API feedback: a trace that failed on a T/txl name that does not exist names the closest existing
+                # ones first (api_hints), so the cut of a long error keeps them. It changes no verdict.
+                if kind == 'trace_error' and error:
+                    error = api_hints.with_hint(error, source)
                 shown['message'] = _clip(error or kind)
                 if report.get('case'):
                     details['case'] = report['case']

@@ -501,11 +501,69 @@ def explain(source, entry, parameters, stage, exc, path=None):
             if len(violations) > 1:
                 return explain_violations(source, entry, tuple(parameters), violations)
             return explain_contract(source, entry, tuple(parameters), message, violations[0][1]) or message
-        if stage == 'trace_error' and path is not None:
-            return explain_trace(source, exc, path) or message
+        if stage == 'trace_error':
+            text = (explain_trace(source, exc, path) if path is not None else None) or message
+            found = name_hint(source, exc) if isinstance(exc, (AttributeError, NameError)) else ''
+            return f'{found}\n{text}' if found else text
     except Exception:
         pass
     return message
+
+
+# API feedback for a trace that failed on a T/txl name that does not exist: the closest existing names, first
+# in the error text so that no cut of a long message drops it. It changes no verdict. The names are the live
+# libraries' public ones under T, T.cuda, txl, txl.smem and txl.idioms (txl forwards T's), less the routes the
+# source contract denies; examples/tirx_agent/api_hints.py does the same from the API index for evaluate and
+# the GPU tools.
+NAME_HINT = '{name} does not exist; did you mean {names}?'
+
+
+def live_dsl_names():
+    from tvm_tirx.script import tirx as T
+    import tirx_kernels.tirx_lite as txl
+    import exploration_contract as contract
+    namespaces = {'T': T, 'T.cuda': T.cuda, 'txl': txl, 'txl.smem': txl.smem, 'txl.idioms': txl.idioms}
+    names = {f'{prefix}.{a}' for prefix, obj in namespaces.items() for a in dir(obj) if not a.startswith('_')}
+    names |= {'txl.' + n[2:] for n in names if n.startswith('T.')}
+    return {n for n in names if not any(n == m or n.startswith(m + '.') for m in contract.MODULE_CHAINS)
+            and not any(contract.denied_name(part) for part in n.split('.')[1:])}
+
+
+def name_hint(source, exc, existing=None):
+    """One line naming up to three existing names (difflib, cutoff 0.75, same root) for each missing T/txl name
+    a trace's AttributeError or NameError reports, or ''."""
+    import difflib
+    import re
+    text = f'{type(exc).__name__}: {exc}'
+    existing = live_dsl_names() if existing is None else existing
+    missing = set(re.findall(r"has no attribute '(\w+)'|does not expose '(\w+)'", text))
+    missing = {m for pair in missing for m in pair if m}
+
+    def phrase(found):
+        return found[0] if len(found) == 1 else ', '.join(found[:-1]) + ' or ' + found[-1]
+
+    def closest(name):
+        root = name.split('.', 1)[0]
+        return [n for n in difflib.get_close_matches(name, sorted(e for e in existing if e.split('.', 1)[0] == root),
+                                                     3, 0.75) if n != name]
+    lines = []
+    chains = set(re.findall(r'\b(?:T|txl)(?:\.\w+)+', source or ''))
+    for chain in sorted(c for c in chains if c.rsplit('.', 1)[-1] in missing and c not in existing):
+        parts = chain.split('.')
+        name = next(('.'.join(parts[:i]) for i in range(2, len(parts) + 1)
+                     if '.'.join(parts[:i]) not in existing and parts[i - 1] in missing), chain)
+        found = closest(name)
+        line = found and NAME_HINT.format(name=name, names=phrase(found))
+        if line and line not in lines:
+            lines.append(line)
+    for name in re.findall(r"NameError: name '(\w+)' is not defined", text):
+        leaves = {}
+        for e in existing:
+            leaves.setdefault(e.rsplit('.', 1)[-1], []).append(e)
+        found = [full for leaf in difflib.get_close_matches(name, sorted(leaves), 3, 0.75) for full in sorted(leaves[leaf])][:3]
+        if found:
+            lines.append(NAME_HINT.format(name=name, names=phrase(found)))
+    return ' '.join(lines)
 
 
 # Several violations of one file (exploration_contract.ContractViolations): the first explained in
@@ -1279,8 +1337,12 @@ def failure(identity, stage, exc, message=None):
     # A reworded source_contract error already names the line and rule; the contract's own traceback
     # (ast internals such as "malformed node or string ... <ast.BinOp>") would only repeat it.
     reworded = stage == 'source_contract' and message is not None and message != str(exc)
+    error = message or str(exc)
+    # A name hint (explain, NAME_HINT) leads the error; a long error keeps it and its last characters.
+    head = error.split('\n', 1)[0] if 'did you mean' in error.split('\n', 1)[0] else ''
+    error = error if len(error) <= 4000 else (head + '\n' + error[-(3999 - len(head)):] if head else error[-4000:])
     result = {**identity, 'stage': stage, 'failure_kind': 'checker_unsupported' if isinstance(exc, CheckerUnsupportedError) else stage,
-              'error': (message or str(exc))[-4000:]}
+              'error': error}
     if not reworded:
         result['traceback'] = traceback.format_exc()[-5000:]
     # Native NumSim exposes unsupported semantics as a typed exception.
