@@ -155,8 +155,8 @@ The guarantee rests on four properties, each checkable:
    the rest of each request is the model's `--send` files).
 2. **No overlap on the GPU.** Every GPU instruction in kcoral holds its exclusive GPU lease, the
    same mechanism that already separates concurrent evaluations (`check_judge`'s docstring). A
-   run's GPU work never overlaps an evaluation's correctness cases or timing. The judge host has
-   one B200, so this is total separation in time.
+   run's GPU work never overlaps an evaluation's correctness cases or timing. The judge serves one
+   B200 today, so this is total separation in time; with several, the lease is per GPU.
 3. **No shared state.** Each run is a fresh bwrap: uid 65534, unshared PID/network/IPC/mount,
    read-only runtime, a private `/work` that kcoral empties between requests, and prlimit on CPU,
    address space and file size. The CUDA context dies with the process, and with it any device
@@ -214,9 +214,12 @@ safety is:
   `remote_runner.run_user` and covers our requests only; kcoral is unchanged. After a run that
   timed out, ended by a signal or printed a CUDA error, `run_user` runs a tiny GPU computation
   with a known result (`run_kernel.py --stage canary`) in a fresh sandbox, still under the same
-  lease. If that fails, it writes a marker on the judge host (`$TMPDIR/tirx-run-gpu-unhealthy.json`).
-  Every later run request first repeats the check: while it fails, the request does no GPU work
-  and the model is told "nothing ran, not counted". When it passes, the marker is removed. The
+  lease. If that fails, it writes a marker on the judge host (`$TMPDIR/tirx-run-gpu-unhealthy.json`;
+  on a judge with several GPUs, one per GPU, `tirx-run-gpu-unhealthy-<uuid>.json`).
+  Every later run request on that GPU first repeats the check: while it fails, the request does no
+  GPU work and the model is told "nothing ran, not counted". When it passes, that GPU's marker is
+  removed. On a judge with several GPUs, a marker without a UUID (an older runner's) holds for every
+  GPU and only the operator removes it. The
   controller logs every failed check. An evaluation on a broken GPU fails on its own as an
   infrastructure error, never as a wrong verdict.
 

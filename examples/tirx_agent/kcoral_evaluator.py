@@ -1027,6 +1027,10 @@ class KcoralEvaluator:
         report['isolation']=envelope['isolation']
         report['trusted_source_hashes']=envelope.get('source_hashes',{})
         report['device_uuid']=envelope.get('device_uuid')
+        # NVML clocks, temperature and throttle reasons of that GPU around the measure, when the
+        # executor could read them (remote_executor._gpu_telemetry); observation only.
+        if envelope.get('gpu_telemetry') is not None:
+            report['gpu_telemetry']=envelope['gpu_telemetry']
         report.setdefault('worker_cpu_seconds', cpu)
         # Per step: exit code, user/system CPU and wall seconds; and the request's GPU lease.
         report['worker_steps']={'prepare': prepare_step,

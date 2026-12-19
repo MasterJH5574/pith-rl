@@ -418,7 +418,7 @@ def _sandbox_launch(files, program, *, gpu, large_compile, artifacts=None, secon
         for name, source in files.items():
             (trusted / name).write_text(source)
         cpu_budget = '--cpu=%d:%d' % _cpu_limits(large_compile, seconds, wall)
-        cmd = box.command(0 if gpu else None, program=('/usr/bin/prlimit', '--as=34359738368', cpu_budget, '--fsize=1073741824', '--', sys.executable, *program))
+        cmd = box.command(_own_gpu_index() if gpu else None, program=('/usr/bin/prlimit', '--as=34359738368', cpu_budget, '--fsize=1073741824', '--', sys.executable, *program))
         cmd[1:1] = ['--uid', '65534', '--gid', '65534']
         # Mount trusted programs and immutable input separately from writable /work.
         end = len(cmd) - 1 - cmd[::-1].index('--remount-ro')
@@ -462,6 +462,70 @@ def _source_hashes(files):
 def _device_uuid():
     import torch
     return str(torch.cuda.get_device_properties(0).uuid)
+
+
+def _nvml_library():
+    """libnvidia-ml after nvmlInit_v2 (reference-counted, as kcoral's own), or None without it."""
+    import ctypes
+    for name in ('libnvidia-ml.so.1', 'libnvidia-ml.so'):
+        try:
+            library = ctypes.CDLL(name)
+            if library.nvmlInit_v2() == 0:
+                return library
+        except (AttributeError, OSError):
+            continue
+    return None
+
+
+def _own_gpu_index():
+    """The NVML index of this worker's GPU, which kcoral's Sandbox.command binds as /dev/nvidia<minor>.
+
+    kcoral starts a GPU worker with CUDA_VISIBLE_DEVICES set to its GPU's UUID; NVML indices count
+    every GPU the server sees. When it sees one GPU (or NVML cannot count them), index 0, as before.
+    A worker whose GPU is not exactly one of several is refused rather than given another GPU's node.
+    """
+    import ctypes
+    import os
+    library = _nvml_library()
+    count = ctypes.c_uint(0)
+    if library is None or library.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0 or count.value <= 1:
+        return 0
+    from kcoral.support import cuda as nvml
+    visible = os.environ.get('CUDA_VISIBLE_DEVICES', '')
+    wanted = nvml.uuid_key(visible) if ',' not in visible else None
+    found = [i for i in range(count.value) if wanted is not None and nvml.uuid_key(nvml.device_uuid(i)) == wanted]
+    if len(found) != 1:
+        raise RuntimeError(f'This worker\'s GPU (CUDA_VISIBLE_DEVICES={visible!r}) is not one of the '
+                           f'{count.value} GPUs NVML lists')
+    return found[0]
+
+
+def _gpu_telemetry():
+    """Unprivileged NVML readings of this worker's GPU: clocks (MHz), temperature (C), power (mW) and
+    the clock event (throttle) reason bits; None where NVML cannot give them. Never raises."""
+    try:
+        import ctypes
+        library = _nvml_library()
+        handle = ctypes.c_void_p()
+        if library is None or library.nvmlDeviceGetHandleByIndex_v2(
+                ctypes.c_uint(_own_gpu_index()), ctypes.byref(handle)) != 0:
+            return None
+        value, reasons, uuid = ctypes.c_uint(), ctypes.c_ulonglong(), ctypes.create_string_buffer(96)
+        reading = {'at': _time.time()}
+        reading['nvml_uuid'] = uuid.value.decode() if library.nvmlDeviceGetUUID(handle, uuid, 96) == 0 else None
+        for key, clock in (('sm_clock_mhz', 1), ('memory_clock_mhz', 2)):  # NVML_CLOCK_SM, NVML_CLOCK_MEM
+            ok = library.nvmlDeviceGetClockInfo(handle, ctypes.c_int(clock), ctypes.byref(value)) == 0
+            reading[key] = value.value if ok else None
+        ok = library.nvmlDeviceGetTemperature(handle, ctypes.c_int(0), ctypes.byref(value)) == 0  # NVML_TEMPERATURE_GPU
+        reading['temperature_c'] = value.value if ok else None
+        reading['power_mw'] = value.value if library.nvmlDeviceGetPowerUsage(handle, ctypes.byref(value)) == 0 else None
+        get = (getattr(library, 'nvmlDeviceGetCurrentClocksEventReasons', None)
+               or getattr(library, 'nvmlDeviceGetCurrentClocksThrottleReasons', None))
+        reading['clocks_event_reasons'] = (reasons.value if get is not None and get(handle, ctypes.byref(reasons)) == 0
+                                           else None)
+        return reading
+    except Exception:
+        return None
 
 
 def execute_isolated(files, entry, gpu=True, large_compile=False):
@@ -629,7 +693,10 @@ def crash_signal(exit_code):
     return None
 
 
-def _measure_envelope(files, digests, result, device_uuid, marks):
+_UNREAD = object()  # measure_prepared: no telemetry read (the prepare step already has its verdict)
+
+
+def _measure_envelope(files, digests, result, device_uuid, marks, telemetry=None):
     # The phase lines leave stderr as it was without them. A crash signal while the candidate's code
     # ran (a candidate_* phase last) is the candidate's: failure_kind runtime_crash. A crash anywhere
     # else, or with no phase line, stays what it was (the client's infrastructure error).
@@ -638,6 +705,9 @@ def _measure_envelope(files, digests, result, device_uuid, marks):
                 'artifact_sha256':digests, 'worker_step':'measure', 'exit_code':result['exit_code'],
                 'stdout':result['stdout'], 'stderr':stderr, 'worker_cpu_seconds':result['worker_cpu_seconds'],
                 'wall_seconds':result['wall_seconds'], 'device_uuid':device_uuid, 'marks':marks}
+    # NVML readings of the measuring GPU just before and after the measure (_gpu_telemetry).
+    if telemetry is not None:
+        envelope['gpu_telemetry'] = telemetry
     # The sandbox's CPU-time limits as launched ([soft, hard], _cpu_limits) and its memory-pressure
     # evidence; a fake or older sandboxed result without them leaves them out.
     for key in ('cpu_limits', 'memory_pressure'):
@@ -665,6 +735,7 @@ def measure_isolated(files, entry, manifest):
     _check(files, entry)
     seconds = _measure_seconds(manifest, manifest.get('large_compile') is True)
     artifacts, digests, large_compile = _stage_artifacts(entry, manifest)
+    before = _gpu_telemetry()
     try:
         result, box = _sandboxed(files, entry, ('measure',), gpu=True, large_compile=large_compile,
                                  timeout=seconds, artifacts=artifacts, wall=seconds,
@@ -672,9 +743,10 @@ def measure_isolated(files, entry, manifest):
         box.close()
     finally:
         shutil.rmtree(artifacts, ignore_errors=True)
+    telemetry = {'before':before, 'after':_gpu_telemetry()}
     device_uuid = _device_uuid()
     return _measure_envelope(files, digests, result, device_uuid,
-                             {'module':LOADED, 'measure':[started, _time.monotonic()]})
+                             {'module':LOADED, 'measure':[started, _time.monotonic()]}, telemetry)
 
 
 def _text(data):
@@ -879,6 +951,7 @@ def measure_prepared(prepared):
     import subprocess
     started = _time.monotonic()
     fallback = None
+    before = _UNREAD
     try:
         if prepared.result is None and (prepared.closed or prepared.proc.poll() is not None):
             out = err = b''
@@ -889,6 +962,7 @@ def measure_prepared(prepared):
                         'launcher_stdout':_text(prepared.stdout + out)[-2000:],
                         'launcher_stderr':_text(prepared.stderr + err)[-2000:]}
         elif prepared.result is None:
+            before = _gpu_telemetry()
             prepared.window.start()
             go = _time.monotonic()
             try:
@@ -916,6 +990,7 @@ def measure_prepared(prepared):
                                                                         if prepared.raised else {})})
         envelope['marks'] = {**prepared.marks, 'fallback':fallback, 'measure':[started, _time.monotonic()]}
         return envelope
+    telemetry = {'before':before, 'after':_gpu_telemetry()} if before is not _UNREAD else None
     device_uuid = _device_uuid()
     return _measure_envelope(prepared.files, prepared.digests, prepared.result, device_uuid,
-                             {**prepared.marks, 'measure':[started, _time.monotonic()]})
+                             {**prepared.marks, 'measure':[started, _time.monotonic()]}, telemetry)

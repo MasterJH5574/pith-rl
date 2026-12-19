@@ -16,8 +16,8 @@ returns from ``run_user`` before any GPU work. The launch is killed at RUN_SECON
 
 Canary: after a run that timed out or ended by a signal or a CUDA error, ``run_user`` runs a
 tiny GPU computation with a known result in a fresh sandbox. If it fails, a marker on this host
-makes later run requests check the GPU first and refuse while it still fails; evaluations are not
-affected by the marker.
+makes later run requests on that GPU check it first and refuse while it still fails; evaluations
+are not affected by the marker. Each GPU has its own marker (_unhealthy_paths).
 """
 
 import time as _time
@@ -210,7 +210,7 @@ def _command(trusted, files, args, *, gpu, artifacts=None, program=None, env_ext
             target.write_bytes(data)
         program = ('/usr/bin/prlimit', '--as=34359738368', '--cpu=90:95', '--fsize=1073741824', '--',
                    *(program or (sys.executable, '/opt/trusted/run_kernel.py', *args)))
-        cmd = box.command(0 if gpu else None, program=program)
+        cmd = box.command(_gpu_identity()[0] if gpu else None, program=program)
         cmd[1:1] = ['--uid', '65534', '--gid', '65534']
         end = len(cmd) - 1 - cmd[::-1].index('--remount-ro')
         mounts = ['--ro-bind', str(directory), '/opt/trusted']
@@ -316,10 +316,60 @@ def _device_uuid():
     return str(torch.cuda.get_device_properties(0).uuid)
 
 
-def _unhealthy_path():
+def _nvml_library():
+    """libnvidia-ml after nvmlInit_v2 (reference-counted, as kcoral's own), or None without it."""
+    import ctypes
+    for name in ('libnvidia-ml.so.1', 'libnvidia-ml.so'):
+        try:
+            library = ctypes.CDLL(name)
+            if library.nvmlInit_v2() == 0:
+                return library
+        except (AttributeError, OSError):
+            continue
+    return None
+
+
+def _gpu_identity():
+    """(NVML index, number of GPUs NVML lists, UUID key) of this worker's GPU, as remote_executor's
+    _own_gpu_index: kcoral's Sandbox.command binds /dev/nvidia<minor of that index>, and kcoral starts a
+    GPU worker with CUDA_VISIBLE_DEVICES set to its GPU's UUID. With one GPU listed (or none countable)
+    it is (0, count, None), as before. A worker whose GPU is not exactly one of several is refused."""
+    import ctypes
+    import os
+    library = _nvml_library()
+    count = ctypes.c_uint(0)
+    if library is None or library.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0 or count.value <= 1:
+        return 0, count.value, None
+    from kcoral.support import cuda as nvml
+    visible = os.environ.get('CUDA_VISIBLE_DEVICES', '')
+    wanted = nvml.uuid_key(visible) if ',' not in visible else None
+    found = [i for i in range(count.value) if wanted is not None and nvml.uuid_key(nvml.device_uuid(i)) == wanted]
+    if len(found) != 1:
+        raise RuntimeError(f'This worker\'s GPU (CUDA_VISIBLE_DEVICES={visible!r}) is not one of the '
+                           f'{count.value} GPUs NVML lists')
+    return found[0], count.value, wanted
+
+
+def _unhealthy_paths():
+    """(this GPU's marker, other markers that also hold for it).
+
+    With one GPU it is UNHEALTHY, the name every checkout used, so older and newer runners share it.
+    With several, each GPU has its own (UNHEALTHY with its UUID): a passing canary on one GPU clears
+    only that GPU's marker. An UNHEALTHY marker there (from an older runner) cannot name its GPU, so
+    it holds for every GPU and no canary clears it; the operator removes it.
+    """
     import pathlib
     import tempfile
-    return pathlib.Path(tempfile.gettempdir()) / UNHEALTHY
+    root = pathlib.Path(tempfile.gettempdir())
+    _, count, uuid = _gpu_identity()
+    if count <= 1:
+        return root / UNHEALTHY, ()
+    return root / UNHEALTHY.replace('.json', f'-{uuid}.json'), (root / UNHEALTHY,)
+
+
+def _marked(paths):
+    own, others = paths
+    return own.exists() or any(path.exists() for path in others)
 
 
 def _canary(trusted):
@@ -346,8 +396,9 @@ def run_user(prepared, trusted, manifest, args):
     started = _time.monotonic()
     marks = {'module': LOADED}
     try:
-        marker = _unhealthy_path()
-        if marker.exists():
+        markers = _unhealthy_paths()
+        marker = markers[0]
+        if _marked(markers):
             check = _canary(trusted)
             if not check['ok']:
                 return {'step': 'unavailable', 'error': 'the GPU failed its check after an earlier run',
@@ -442,13 +493,13 @@ def _executable(name, *fallbacks):
 
 def _check_gpu(trusted):
     """None when GPU runs may go ahead, else the 'unavailable' outcome (the GPU failed its check)."""
-    marker = _unhealthy_path()
-    if marker.exists():
+    markers = _unhealthy_paths()
+    if _marked(markers):
         check = _canary(trusted)
         if not check['ok']:
             return {'step': 'unavailable', 'error': 'the GPU failed its check after an earlier run',
                     'canary': check, 'returncode': 1, 'stdout': '', 'stderr': ''}
-        marker.unlink(missing_ok=True)
+        markers[0].unlink(missing_ok=True)
     return None
 
 
@@ -458,7 +509,7 @@ def _after(trusted, result):
     if _suspect(result):
         result['canary'] = _canary(trusted)
         if not result['canary']['ok']:
-            _unhealthy_path().write_text(json.dumps({'at': _time.time(), 'canary': result['canary']}))
+            _unhealthy_paths()[0].write_text(json.dumps({'at': _time.time(), 'canary': result['canary']}))
     return result
 
 

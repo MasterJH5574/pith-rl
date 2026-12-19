@@ -38,6 +38,30 @@ def execute_profile(files, metrics):
     import tvm_tirx as tvm
     import tvm_tirx.base
 
+    def own_gpu_index():
+        # The NVML index of this worker's GPU (kcoral binds /dev/nvidia<its minor>), as
+        # remote_executor._own_gpu_index: 0 when NVML lists one GPU or cannot count them.
+        import ctypes
+        library = None
+        for name in ('libnvidia-ml.so.1', 'libnvidia-ml.so'):
+            try:
+                library = ctypes.CDLL(name)
+                if library.nvmlInit_v2() == 0:
+                    break
+            except (AttributeError, OSError):
+                pass
+            library = None
+        count = ctypes.c_uint(0)
+        if library is None or library.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0 or count.value <= 1:
+            return 0
+        from kcoral.support import cuda as nvml
+        visible = os.environ.get('CUDA_VISIBLE_DEVICES', '')
+        wanted = nvml.uuid_key(visible) if ',' not in visible else None
+        found = [i for i in range(count.value) if wanted is not None and nvml.uuid_key(nvml.device_uuid(i)) == wanted]
+        if len(found) != 1:
+            raise RuntimeError(f'The profiled GPU (CUDA_VISIBLE_DEVICES={visible!r}) is not one of '
+                               f'the {count.value} GPUs NVML lists')
+        return found[0]
     from kcoral.support.sandbox import Sandbox
     allowed = {'profile_worker.py', 'kernel.py', 'factory_contract.py',
                'exploration_contract.py', 'zoo_reference.py'}
@@ -57,7 +81,7 @@ def execute_profile(files, metrics):
                    ncu, '--csv', '--page', 'raw', '--profile-from-start', 'off',
                    '--launch-count', '1', '--metrics', ','.join(metrics),
                    sys.executable, '/opt/trusted/profile_worker.py')
-        command = box.command(0, program=program)
+        command = box.command(own_gpu_index(), program=program)
         command[1:1] = ['--uid', '65534', '--gid', '65534']
         end = len(command) - 1 - command[::-1].index('--remount-ro')
         command[end:end] = ['--ro-bind', str(trusted), '/opt/trusted']

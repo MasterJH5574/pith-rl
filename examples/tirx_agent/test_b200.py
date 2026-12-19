@@ -1728,7 +1728,9 @@ class SplitMeasureTests(unittest.TestCase):
   self.assertEqual((envelope['worker_step'],envelope['device_uuid'],envelope['artifact_sha256']),('measure','uuid',DIGESTS))
   self.assertEqual(set(envelope),{'isolation','trusted_paths','source_hashes','artifact_sha256','worker_step','exit_code',
                                   'stdout','stderr','worker_cpu_seconds','wall_seconds','device_uuid','marks',
-                                  'cpu_limits','memory_pressure'})
+                                  'cpu_limits','memory_pressure','gpu_telemetry'})
+  # NVML readings of the measuring GPU around the measure; None on a host without NVML.
+  self.assertEqual(set(envelope['gpu_telemetry']),{'before','after'})
   # The launched limits (the kernel's 90 s budget; the hard one at least 95 s, the wall budget being
   # patched to 1 s here) and the sandbox's faults with the memory counters over its working time.
   self.assertEqual(envelope['cpu_limits'],[90,95])
@@ -1785,7 +1787,8 @@ class SplitMeasureTests(unittest.TestCase):
     self.assertEqual((envelope['exit_code'],envelope['stdout'],envelope['worker_step']),(0,'{"single": true}\n','measure'))
     self.assertEqual(set(envelope),{'isolation','trusted_paths','source_hashes','artifact_sha256','worker_step','exit_code',
                                     'stdout','stderr','worker_cpu_seconds','wall_seconds','device_uuid','marks',
-                                    'cpu_limits','memory_pressure'})
+                                    'cpu_limits','memory_pressure','gpu_telemetry'})
+    self.assertEqual(set(envelope['gpu_telemetry']),{'before','after'})
     self.assertEqual((envelope['device_uuid'],envelope['artifact_sha256']),('uuid',DIGESTS))
     marks=envelope['marks'];fallback=marks['fallback']
     self.assertEqual((fallback['launcher_exit_code'],fallback['launcher_stderr']),(code,stderr))
