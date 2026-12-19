@@ -20,8 +20,8 @@ from pathlib import Path
 import sys
 import time
 
-from .compaction import (COMPACTION_REASONING, OBSERVATION_TOKENS, REATTACH_MODES, REATTACH_TOKENS, STATE_RECORDS,
-                         SUMMARY_REFERENCES, Checkpoint, prompt_version)
+from .compaction import (COMPACTION_REASONING, OBSERVATION_TOKENS, PROMPT_NUMBERS, REATTACH_MODES, REATTACH_TOKENS,
+                         STATE_RECORDS, SUMMARY_REFERENCES, Checkpoint, prompt_version)
 from .finding_feedback import finding_feedback_setting
 from .core import (CUT_TURN_CLOSES, OBSERVATION_ELISIONS, THINK_CLOSES, ContextOverflow, budget_instructions,
                    budget_prompt, episode_messages, evaluate_messages, next_step_setting, run_episode, tool_result,
@@ -73,6 +73,31 @@ def compaction_limits(config):
     if limits and not config['compaction']:
         raise ValueError(f'{", ".join(limits)} requires compaction')
     return limits
+
+
+# The numbers the summary request names (compaction.PROMPT_NUMBERS: "summary_target_tokens",
+# "summary_verified_names", "summary_read_facts_limit", "summary_reference_paths", "summary_fact_lines"),
+# each a positive integer the selected request must name; absent, the request names the number it
+# always has. "summary_think_tokens" (summary_thinking only; compaction.THINK_TOKENS, 1024, when
+# absent) bounds the summary call's thinking.
+def summary_options(config, thinking):
+    """The Checkpoint keyword arguments for the summary request numbers and thinking budget the config
+    sets; empty when it sets none."""
+    options = {}
+    numbers = {key: config[key] for key in PROMPT_NUMBERS if key in config}
+    if numbers:
+        options['prompt_numbers'] = numbers
+    if 'summary_think_tokens' in config:
+        value = config['summary_think_tokens']
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError('summary_think_tokens must be a positive integer')
+        if not thinking:
+            raise ValueError('summary_think_tokens requires summary_thinking')
+        options['think_tokens'] = value
+    if options and not config['compaction']:
+        raise ValueError(f'{", ".join(key for key in (*PROMPT_NUMBERS, "summary_think_tokens") if key in config)} '
+                         'requires compaction')
+    return options
 
 
 def validate_sampling(params):
@@ -585,8 +610,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # asks for a fact-only note of about 500 tokens capped at 1024; "resume_wording": "window"
     # numbers the context windows of the one episode; "summary_overflow": "shorten" rewrites a summary
     # that reaches its cap instead of cutting it; "summary_thinking" lets the summary call think (at
-    # most 1024 tokens) before the note; "fact_ledger" (facts template) checks [ran] tags against the
-    # tool history and carries fixed errors and dead ends across compactions (compaction.py, core.py);
+    # most summary_think_tokens, 1024 by default) before the note; "fact_ledger" (facts template)
+    # checks [ran] tags against the tool history and carries fixed errors and dead ends across
+    # compactions (compaction.py, core.py);
     # "environment_facts" (v3 prompt) asks the note for the paths, names and commands learned and, with
     # state_block, adds the workspace paths and missing names the controller observed;
     # "summary_read_facts" (summary_order state_first) keeps facts read in docs or source, with their
@@ -669,6 +695,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     summary_prompt = prompt_version(config)
     # "trigger_fraction", "summary_tokens", "tail_tokens", "last_exchange_tokens": compaction_limits.
     limit_options = compaction_limits(config)
+    limit_options.update(summary_options(config, switches['summary_thinking']))
     checkpoint = (Checkpoint(**limit_options, prompt=summary_prompt, edit_tool=edit_tool,
                              max_compactions=config.get('max_compactions', 2),
                              report_windows=config.get('report_windows', False),
