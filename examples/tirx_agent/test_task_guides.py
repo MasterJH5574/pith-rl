@@ -102,12 +102,14 @@ class TaskGuideTests(unittest.TestCase):
                 abi = text.split('## Submission ABI', 1)[1].split('## ', 1)[0]
                 for name in imports:
                     self.assertIn(f'`{name}`', abi)
-                for name in methods | extra:
-                    self.assertIn(f'`.{name}`', abi)
+                # The factory ABI lists the methods as plain text (.alloc .arrive ...), the offset function
+                # `.encode` returns, and a list's `.append`/`.extend`.
+                accepted = abi.split('Refused:')[0]
+                listed = set(re.findall(r'(?<![\w`])\.(\w+)', accepted.split('and the methods ', 1)[1]))
+                listed |= set(re.findall(r'`\.(\w+)`', accepted))
+                self.assertEqual(listed, methods | extra | {'append', 'extend'})
                 for name in forbidden:
                     self.assertIn(f'`{name}`', abi)
-                listed = set(re.findall(r'`\.(\w+)`', abi.split('Refused:')[0]))
-                self.assertEqual(listed, methods | extra)
 
     def test_inline_guides_list_the_methods_the_contract_accepts(self):
         """The guides without guide_factory (the v12i guide, guide_layout, the legacy GEMM and attention
@@ -121,7 +123,8 @@ class TaskGuideTests(unittest.TestCase):
             text = ' '.join(text.split())
             listed = text.split('and the methods ', 1)[1].split('; other methods', 1)[0]
             self.assertEqual(set(re.findall(r'`\.(\w+)`', listed)), methods, key)
-            self.assertIn("other methods, such as a list's `.append`, are refused.", text, key)
+            self.assertIn("other methods are refused, but for a list's `.append` and `.extend` on a name every "
+                          'assignment of which is a list display or comprehension.', text, key)
             self.assertIn('The source is at most 100 KB.', text, key)
             self.assertIn('Each command starts with an empty `/tmp`; only `/workspace` persists.', text, key)
             self.assertIn('Module-level assignments must bind names, not tuples (`M, N = 1, 2` is refused), to '

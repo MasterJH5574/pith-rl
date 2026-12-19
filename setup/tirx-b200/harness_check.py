@@ -841,6 +841,17 @@ DENIED_BUILTIN = ('{name} is not accepted in kernel source: it reaches the host 
                   'reflection. Kernel source may not use {names}; other builtins are fine.')
 INTROSPECTION = ('attribute .{name} is not accepted: frame, code and function introspection attributes ({names} and '
                  'co_*) are not part of kernel source.')
+NARROWED = {
+    'T.meta_var': 'T.meta_var is accepted only as T.meta_var(x), with one argument and its result not called.',
+    'T.constexpr': ('T.constexpr is accepted only as T.constexpr(x), with one argument and its result not called, or '
+                    'bare as the annotation of a parameter.'),
+    'txl.constexpr': ('txl.constexpr is accepted only as txl.constexpr(x), with one argument and its result not called, '
+                      'or bare as the annotation of a parameter.'),
+    'T.let': ('T.let is accepted only as an annotation: bare (x: T.let = ...) or with a DSL type '
+              '(x: T.let[T.int32] = ...); the parser calls what T.let[...] holds.'),
+    'T.gpu_storage_sync': 'T.gpu_storage_sync is accepted only as T.gpu_storage_sync("shared") or ("warp").',
+    'txl.gpu_storage_sync': 'txl.gpu_storage_sync is accepted only as txl.gpu_storage_sync("shared") or ("warp").',
+}
 PARSER_NAME = ('{name} is not defined in this file. Inside a @T.function a name the file does not define would resolve '
                "in the parser's namespace, where {name} is a library module; kernel source uses T and txl instead.")
 MODULE_CONSTANT = ('a module-level constant must be a literal, a tuple/list of constants, arithmetic on literals and '
@@ -880,13 +891,14 @@ def explain_contract(source, entry, parameters, message, line=None):
     """The rule behind one contract message, at its line (`line`, the line the contract recorded,
     else the first node it can apply to); None when it is not recognized or cannot be located."""
     import re
-    from exploration_contract import FORBIDDEN, IMPORTS, METHODS
+    from exploration_contract import BUILTIN_CALLS, FORBIDDEN, IMPORTS, METHODS
     tree = ast.parse(source)
     lines = source.splitlines()
     signature = f"{entry}({', '.join(parameters)})"
     imports = '; '.join(sorted(IMPORTS))
     calls = ('T.* and txl.* calls of the accepted DSL names (txl.ptx.* included), helpers defined in this file, '
-             'range/min/max/int/float/len, and the methods .' + ', .'.join(sorted(METHODS)))
+             + '/'.join(sorted(BUILTIN_CALLS)) + ', the methods .' + ', .'.join(sorted(METHODS))
+             + ', and .append/.extend of a name assigned only lists ([...] or a list comprehension)')
 
     def at(node, text):
         code = lines[node.lineno - 1].strip() if 0 < node.lineno <= len(lines) else ''
@@ -1061,6 +1073,12 @@ def explain_contract(source, entry, parameters, message, line=None):
     if match:
         node = first(lambda n: isinstance(n, ast.Name) and n.id == match.group(1))
         return node and at(node, BARE_DSL.format(name=match.group(1)))
+    match = re.match(r'Unsupported use of ((?:T|txl)\.\w+): ', message)
+    if match and match.group(1) in NARROWED:
+        from exploration_contract import dsl_aliases, dsl_chain
+        aliases = dsl_aliases(tree)
+        node = first(lambda n: isinstance(n, ast.Attribute) and dsl_chain(n, aliases) == match.group(1))
+        return node and at(node, NARROWED[match.group(1)])
     match = re.match(r'Unsupported annotation: (.+)$', message, re.S)
     if match:
         node = first(lambda n: isinstance(n, ast.expr) and ast.unparse(n)[:80] == match.group(1))

@@ -444,13 +444,14 @@ class TaskMountTests(unittest.TestCase):
         # members as module-level constants, one method list for both forms; and the DSL-name allowlist
         # (exploration_contract.DSL_NAMES); and factory_contract's checks of the compiled candidate; and the
         # documented layout names and re-exports added to DSL_NAMES; and the deny rules for values that reach
-        # a call without a call node (exploration_contract.host_value_violations).
+        # a call without a call node (exploration_contract.host_value_violations); and the over-rejection
+        # audit's names, methods, builtins and narrowed forms (narrowed_violations).
         # A contract change must update these digests deliberately.
         pins = task_registry.gate_file_pins()
         self.assertEqual(pins['/opt/factory_contract.py']['sha256'],
-                         '3eb13274721d6deb2bde43f514caba1562b02f948607590f968803b8788b9435')
+                         'fe034207cdbf0fc53779bd9bd3463498dea78345e1f6dd777e710f2eca793ff1')
         self.assertEqual(pins['/opt/exploration_contract.py']['sha256'],
-                         '53ae7289801d84f070cbdd788da58f6a18b5497683ebc06cd8fddf0bcc6f7e20')
+                         'd2c72f032508b08361157badc110d1b81d722296c15435f4099fc265cc959d38')
 
     def test_worker_refuses_tampered_or_incomplete_gate_pins(self):
         worker = self.worker()

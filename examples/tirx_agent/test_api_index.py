@@ -74,7 +74,7 @@ class ApiIndexTests(unittest.TestCase):
         real = index.contract_filter()
         for name in ('txl.kernel', 'T.TileLayout', 'txl.smem.KDesc', 'txl.ptx', 'T.cuda', 'txl.smem', 'T.S'):
             self.assertTrue(real(name), name)
-        for name in ('T.call_extern', 'T.ir', 'txl.entry', 'T.external_kernel', 'T.cuda.printf', 'T.cuda.iket',
+        for name in ('T.call_extern', 'T.ir', 'txl.entry', 'T.external_kernel', 'T.cuda.printf', 'T.cuda.iket.official_event',
                      'txl.smem.warnings', 'T.ir_builder'):
             self.assertFalse(real(name), name)
 

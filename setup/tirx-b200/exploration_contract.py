@@ -14,7 +14,7 @@ IMPORTS = {
     'import tirx_kernels.tirx_lite as txl',
 }
 FORBIDDEN = {'call_extern', 'call_packed', 'call_cpacked', 'call_intrin',
-             'llvm_intrin', 'extern', 'evaluate', 'macro', 'compile', 'jit'}
+             'llvm_intrin', 'extern', 'macro', 'compile', 'jit'}
 # The methods a kernel may call, in both submission forms: the tensor, pool, descriptor and barrier
 # methods the TIRx-lite README documents (.offset_of, .permute, .rearrange and .scope among them),
 # and the warp-role, pipeline-state and scheduler methods (txl.specialize roles, txl.RingState,
@@ -23,7 +23,14 @@ METHODS = {'ptr_to', 'alloc', 'move_base_to', 'commit', 'mma_desc', 'encode',
            'init', 'slice', 'view', 'reinterpret', 'reshape', 'wait', 'arrive',
            'offset_of', 'permute', 'rearrange', 'scope',
            'role', 'register_scope', 'worker', 'remote_view', 'emit', 'advance', 'run_scheduler',
-           'advance_coords', 'consume', 'consume_wg', 'mark_done_if_drained', 'valid', 'reset'}
+           'advance_coords', 'consume', 'consume_wg', 'mark_done_if_drained', 'valid', 'reset',
+           'astype', 'equal', 'same_as', 'm8n8', 'm8n8x4', 'add_16B_offset', 'make_lo_uniform', 'of', 'warpgroup',
+           'next_tile', 'next_tile_stride', 'update_current_m_n_idx', 'alloc_tcgen05_mma_AB'}
+# The builtins each form calls by name (the factory form also tuple, list, str and bool).
+BUILTIN_CALLS = {'range', 'min', 'max', 'int', 'float', 'len', 'enumerate', 'zip', 'reversed', 'abs', 'divmod',
+                 'any', 'all', 'sum', 'round'}
+# A list's .append and .extend, accepted on a name whose every binding is a list display or comprehension.
+LIST_METHODS = {'append', 'extend'}
 # Enum classes whose members a module-level constant may name (the README spells swizzles as
 # txl.SwizzleMode.SWIZZLE_128B_ATOM).
 CONSTANT_ENUMS = {'txl.SwizzleMode', 'txl.smem.SwizzleMode'}
@@ -42,9 +49,12 @@ CONSTANT_ENUMS = {'txl.SwizzleMode', 'txl.smem.SwizzleMode'}
 # examples and reference kernels spell): the layout constructors (TileLayout, ComposeLayout, Iter and the
 # S[...]/R[...] spec builders, FFI data objects that emit nothing), handle_add_byte_offset (one fixed
 # pointer-offset intrinsic, as ptr_byte_offset) and txl.smem's and txl.idioms' re-exports of names already
-# listed. Not added: meta_var (the identity: T.meta_var(f)(...) calls any host callable f), the let
-# annotation (T.let[f] calls f at trace time) and the constexpr marker (the parser strips it, leaving the
-# call of its argument).
+# listed. Added after an over-rejection audit of the recorded episodes: tile.apply, tile.ewise,
+# runtime_instr_desc, ThreadScope and the IKET markers under T.cuda/txl.cuda, and gpu_dp4a, dynamic, undef,
+# MemoryScope, Range, TensorRegion (both roots) and Let, Layout, evaluate, stack_alloca (T only).
+# Accepted in a narrowed form only (narrowed_violations): meta_var (the identity, so T.meta_var(f)(...)
+# would call f), the let annotation (T.let[f] calls f at trace time), the constexpr marker (the parser strips
+# it, leaving the call of its argument) and gpu_storage_sync (a scope string).
 INSTRUCTION_TABLES = ('T.ptx', 'txl.ptx')
 DTYPE_SCALARS = ('bool', 'boolean', 'void', 'bfloat16', 'bf16', 'f16', 'f32', 'f64',
                  'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64')
@@ -79,10 +89,12 @@ SCRIPT_NAMES = {
     'local_scalar', 'shared_scalar', 'decl_scalar', 'alloc_scalar', 'alloc_local', 'alloc_shared',
     'alloc_tensor', 'decl_tensor', 'tensor_store',
     'handle_add_byte_offset', 'Iter', 'R[]',
+    'gpu_dp4a', 'dynamic', 'undef', 'MemoryScope', 'Range', 'TensorRegion', 'constexpr', 'gpu_storage_sync',
 }
 # Names of T that tirx-lite deliberately does not forward (txl.<name> raises AttributeError), so they are
 # accepted as T.<name> only.
-T_NAMES = {'TileLayout', 'TileLayout.from_iters', 'ComposeLayout', 'S[]'}
+T_NAMES = {'TileLayout', 'TileLayout.from_iters', 'ComposeLayout', 'S[]', 'Let', 'Layout', 'evaluate', 'stack_alloca',
+           'meta_var', 'let', 'let[]'}
 TXL_NAMES = {
     'kernel', 'device_entry', 'cta_id', 'thread_id', 'warp_id', 'lane_id', 'specialize',
     'warp_id_in_role', 'tid_in_role', 'smem_pool', 'smem_desc_add_16B_offset', 'local_scalar',
@@ -122,6 +134,8 @@ CUDA_NAMES = {
     'warp_max', 'warp_min', 'warp_reduce', 'warp_sum', 'warp_sync', 'warpgroup_id', 'warpgroup_sync',
     'wgmma_encode_matrix_descriptor', 'wgmma_noop_barrier', 'wgmma.encode_matrix_descriptor',
     'wgmma.noop_barrier',
+    'tile.apply', 'tile.ewise', 'runtime_instr_desc', 'ThreadScope', 'iket.mark', 'iket.range_start',
+    'iket.range_end', 'iket.range_push', 'iket.range_pop', 'iket.sentinel_token',
 }
 DSL_NAMES = frozenset({
     *(f'{root}.{name}' for root in ('T', 'txl') for name in SCRIPT_NAMES | DTYPES),
@@ -203,10 +217,10 @@ def dsl_name(func):
     """Whether a call's callee names the DSL itself: an attribute or subscript chain rooted at T or txl
     with no call inside it (txl.ptx.ld.global_.f32, txl.ptx["and.b32"], T.cuda.cta_sync). A method of a
     value the DSL returned (txl.smem_pool().offset_of, txl.thread_id().astype) is a method call, which
-    only the METHODS list allows, as it would be on a named variable. Calling a DSL call's result directly
-    (a decorator factory, txl.kernel(...)(device)) stays a DSL call."""
+    only the METHODS list allows, as it would be on a named variable. Calling a DSL call's result directly is
+    a DSL call only for the kernel constructors (txl.kernel(...)(device)); T.meta_var(f)(...) would call f."""
     if isinstance(func, ast.Call):
-        return dsl_name(func.func)
+        return dsl_chain(func.func) in KERNEL_CONSTRUCTORS
     node = func
     while isinstance(node, (ast.Attribute, ast.Subscript)):
         node = node.value
@@ -269,6 +283,89 @@ def dsl_violations(tree, accepted=frozenset()):
                 found.append(('Unsupported Python syntax: keyword unpacking (**)', n.value))
 
     return found
+
+
+def list_names(tree):
+    """The names every binding of which in the file is a plain assignment of a list display or comprehension."""
+    lists, other, plain = set(), set(), set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) for t in n.targets):
+            for t in n.targets:
+                plain.add(id(t))
+                (lists if isinstance(n.value, (ast.List, ast.ListComp)) else other).add(t.id)
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)) and id(n) not in plain:
+            other.add(n.id)
+        elif isinstance(n, ast.arg):
+            other.add(n.arg)
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            other.add(n.name)
+        elif isinstance(n, ast.alias):
+            other.add((n.asname or n.name).split('.')[0])
+    return lists - other
+
+
+def list_call(call, lists):
+    """Whether a call is .append or .extend of a name in list_names."""
+    func = call.func
+    return (isinstance(func, ast.Attribute) and func.attr in LIST_METHODS and isinstance(func.value, ast.Name)
+            and func.value.id in lists)
+
+
+def narrowed_violations(tree, aliases):
+    """[(message, node)] for the DSL names accepted only in a narrowed form:
+    - T.meta_var: called with exactly one positional argument, and that call not itself called;
+    - T.constexpr / txl.constexpr: called with exactly one positional argument (that call not itself called),
+      or bare as the annotation of a helper's parameter;
+    - T.let: an annotation, bare or T.let[t] with t a DSL type or a dtype string;
+    - T.gpu_storage_sync / txl.gpu_storage_sync: called with the one literal "shared" or "warp"."""
+    parent = {id(c): n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+    parameter_annotations = {id(a.annotation) for a in ast.walk(tree) if isinstance(a, ast.arg) and a.annotation}
+    annotation_nodes = parameter_annotations | {id(n.annotation) for n in ast.walk(tree) if isinstance(n, ast.AnnAssign)} | {
+        id(n.returns) for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.returns is not None}
+    found = []
+
+    def single_call(node):
+        call = parent.get(id(node))
+        return (isinstance(call, ast.Call) and call.func is node and len(call.args) == 1 and not call.keywords
+                and not isinstance(call.args[0], ast.Starred)
+                and not (isinstance(parent.get(id(call)), ast.Call) and parent[id(call)].func is call))
+
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.Attribute):
+            continue
+        name = dsl_chain(n, aliases)
+        up = parent.get(id(n))
+        if name == 'T.meta_var':
+            if not single_call(n):
+                found.append(('Unsupported use of T.meta_var: only T.meta_var(x), not called', n))
+        elif name in ('T.constexpr', 'txl.constexpr'):
+            if not (single_call(n) or id(n) in parameter_annotations):
+                found.append((f'Unsupported use of {name}: only {name}(x), not called, or a parameter annotation', n))
+        elif name == 'T.let':
+            subscript = isinstance(up, ast.Subscript) and up.value is n
+            node = up if subscript else n
+            ok = id(node) in annotation_nodes and (not subscript or let_type(up.slice, aliases))
+            if not ok:
+                found.append(('Unsupported use of T.let: only as an annotation, T.let or T.let[<DSL type>]', n))
+        elif name in ('T.gpu_storage_sync', 'txl.gpu_storage_sync'):
+            call = up
+            if not (single_call(n) and isinstance(call.args[0], ast.Constant) and call.args[0].value in ('shared', 'warp')):
+                found.append((f'Unsupported use of {name}: only {name}("shared") or {name}("warp")', n))
+    return found
+
+
+LET_TYPES = {'Tensor', 'TensorMap', 'Ptr', 'ptr', 'handle', *DTYPES}
+
+
+def let_type(node, aliases):
+    """Whether T.let's subscript is a DSL type: a T/txl dtype or type name, bare or called, or a dtype string."""
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str)
+    if isinstance(node, ast.Call):
+        node = node.func
+    name = dsl_chain(node, aliases)
+    return name is not None and '.' in name and name.split('.', 1)[1] in LET_TYPES
 
 
 def is_builtin(name):
@@ -409,6 +506,7 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names
             continue
         refuse('Only documented imports, literal constants, gemm and DSL helpers are allowed', n)
     protected = reserved | helper_names
+    lists = list_names(tree)
     descriptor_offsets = set()
     for node in ast.walk(fn):
         if (isinstance(node, ast.Assign) and len(node.targets) == 1
@@ -436,7 +534,8 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names
             refuse('Unsupported attribute: ' + n.attr, n)
         if isinstance(n, ast.Call):
             name = ast.unparse(n.func)
-            allowed = name in {'mma_shared_layout', 'SMEMPool', 'range', 'min', 'max', 'int', 'float', 'len'} | helper_names
+            allowed = name in {'mma_shared_layout', 'SMEMPool', *BUILTIN_CALLS} | helper_names
+            allowed |= list_call(n, lists)
             allowed |= name in descriptor_offsets
             allowed |= dsl_name(n.func)
             allowed |= isinstance(n.func, ast.Attribute) and n.func.attr in METHODS
@@ -462,7 +561,7 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names
     for message, node in dsl_violations(tree):
         if id(node) not in decorators:
             refuse(message, node)
-    for message, node in host_value_violations(tree, dsl_aliases(tree)):
+    for message, node in host_value_violations(tree, dsl_aliases(tree)) + narrowed_violations(tree, dsl_aliases(tree)):
         refuse(message, node)
     raise_violations(violations)
     return tree

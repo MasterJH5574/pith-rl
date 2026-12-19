@@ -22,25 +22,25 @@ Export `gqa_causal_prefill` from `/workspace/kernel.py` in one of two forms. Its
   `@txl.kernel()` or `@T.function` kernel with the parameters above and returns that Kernel or Function,
   which the evaluator compiles.
 
-Both forms accept only these imports, at module level: `from tvm_tirx.script import tirx as T`,
+Both forms accept only the imports `from tvm_tirx.script import tirx as T`,
 `import tirx_kernels.tirx_lite as txl`, `from tvm_tirx.backend.cuda.layout import mma_shared_layout` and
-`from tvm_tirx.backend.cuda.lang import SMEMPool`. Calls are limited to `T.*` and `txl.*` (including
-`txl.ptx[...]`), functions defined in the file, `mma_shared_layout`, `SMEMPool`, `range`, `min`, `max`,
-`int`, `float`, `len`, the offset function returned by `.encode`, and the methods `.alloc`, `.arrive`,
-`.commit`, `.encode`, `.init`, `.mma_desc`, `.move_base_to`, `.offset_of`, `.permute`, `.ptr_to`,
-`.rearrange`, `.reinterpret`, `.reshape`, `.scope`, `.slice`, `.view`, `.wait`, `.role`,
-`.register_scope`, `.worker`, `.remote_view`, `.emit`, `.advance`, `.run_scheduler`, `.advance_coords`,
-`.consume`, `.consume_wg`, `.mark_done_if_drained`, `.valid` and `.reset`. The factory form also accepts
-`tuple`, `list`, `str`, `bool`, assignments to a defined function's `__annotations__`, and one host
-call, `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (or `txl.call_packed`) with that literal
-first argument (a tensor-map encode). Refused: other methods (`.append`, ...), `while`, `lambda`,
-`class`, `try`/`raise`, `del`, `global`/`nonlocal`, `async`, set or dict comprehensions, generator
-expressions, names starting with `__`, attributes starting with `_`, other attribute assignments,
-rebinding an import, and the attributes `evaluate`, `macro`, `compile`, `jit`, `extern`, `call_extern`,
-`call_intrin`, `llvm_intrin`, `call_cpacked` and `call_packed` otherwise. In the inline form, other
-assignments target new local names, tuples of them, or subscripts of `O` or of local buffers;
-parameters, imports, the entry and helpers cannot be rebound, and helper names are distinct from each
-other and from those names. The source is at most 100 KB; a literal `__all__` is accepted.
+`from tvm_tirx.backend.cuda.lang import SMEMPool`, at module level. Calls are limited to `T.*` and
+`txl.*`, file functions, `mma_shared_layout`, `SMEMPool`, the builtins range, min, max, int, float, len,
+enumerate, zip, reversed, abs, divmod, any, all, sum and round, the offset function `.encode` returns,
+and the methods .alloc .arrive .commit .encode .init .mma_desc .move_base_to .offset_of .permute .ptr_to
+.rearrange .reinterpret .reshape .scope .slice .view .wait .role .register_scope .worker .remote_view
+.emit .advance .run_scheduler .advance_coords .consume .consume_wg .mark_done_if_drained .valid .reset
+.astype .equal .same_as .m8n8 .m8n8x4 .add_16B_offset .make_lo_uniform .of .warpgroup .next_tile
+.next_tile_stride .update_current_m_n_idx .alloc_tcgen05_mma_AB, and `.append`/`.extend` on names bound
+only to lists. The factory form also accepts `tuple`, `list`, `str`, `bool`, assignments to a function's
+`__annotations__`, and one host call, `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (or
+`txl.call_packed`) with that literal first argument. Refused: `while`, `lambda`, `class`, `try`/`raise`,
+`del`, `global`/`nonlocal`, `async`, set/dict comprehensions, generator expressions, names starting with
+`__` and attributes with `_`, rebinding an import, and the attributes `macro`, `compile`, `jit`,
+`extern`, `call_extern`, `call_intrin`, `llvm_intrin`, `call_cpacked` and `call_packed`. In the inline
+form, other assignments target new local names, tuples of them, or subscripts of `O` or of local
+buffers; parameters, imports, the entry and helpers cannot be rebound; helper names are distinct and
+unreserved. The source is at most 100 KB, a literal `__all__` is accepted.
 
 ## Checking tools
 

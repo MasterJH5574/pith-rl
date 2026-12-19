@@ -60,14 +60,16 @@ CASES = [
      'if ROWS > 1:', ['not allowed at module level', 'mxfp8_quantize']),
     ('decorated helper', lambda s: s.replace('def helper(x):', '@txl.kernel()\ndef helper(x):'),
      '@txl.kernel()', ['helper helper is decorated', 'only mxfp8_quantize may be decorated']),
-    ('list append', lambda s: s.replace(BODY, '    xs = [v]\n    xs.append(v)\n' + BODY),
-     'xs.append(v)', ['call xs.append(...) is not allowed', 'Allowed: T.* and txl.* calls']),
-    ('astype', lambda s: s.replace(BODY, '    w = X[0, 1].astype("float32")\n' + BODY),
-     'w = X[0, 1].astype("float32")', ['call X[0, 1].astype(...) is not allowed']),
+    ('list insert', lambda s: s.replace(BODY, '    xs = [v]\n    xs.insert(v)\n' + BODY),
+     'xs.insert(v)', ['call xs.insert(...) is not allowed', 'Allowed: T.* and txl.* calls']),
+    ('tolist', lambda s: s.replace(BODY, '    w = X[0, 1].tolist("float32")\n' + BODY),
+     'w = X[0, 1].tolist("float32")', ['call X[0, 1].tolist(...) is not allowed']),
+    ('list append', lambda s: s.replace(BODY, '    xs = [v]\n    xs.append(v)\n    ys = (v,)\n    ys.append(v)\n' + BODY),
+     'ys.append(v)', ['call ys.append(...) is not allowed', '.append/.extend of a name assigned only lists']),
     ('method of a txl call result', lambda s: s.replace(BODY, '    w = txl.smem_pool().append(v)\n' + BODY),
      'w = txl.smem_pool().append(v)', ['call txl.smem_pool().append(...) is not allowed']),
-    ('astype on a txl call result', lambda s: s.replace(BODY, '    w = txl.thread_id().astype("int32")\n' + BODY),
-     'w = txl.thread_id().astype("int32")', ['call txl.thread_id().astype(...) is not allowed']),
+    ('tolist on a txl call result', lambda s: s.replace(BODY, '    w = txl.thread_id().tolist("int32")\n' + BODY),
+     'w = txl.thread_id().tolist("int32")', ['call txl.thread_id().tolist(...) is not allowed']),
     ('private attribute', lambda s: s.replace(BODY, '    w = txl._secret\n' + BODY),
      'w = txl._secret', ['attribute ._secret is not allowed']),
     ('private name', lambda s: s.replace(BODY, '    __w = v\n' + BODY),
@@ -971,7 +973,7 @@ class ContractTests(unittest.TestCase):
                    '    def kernel(X, Q):\n' + body.replace('    ', '        ') + '        Q[0] = v\n'
                    '    return kernel\n\n\nmxfp8_quantize = make()\n')
         self.validate(factory)
-        for method in ('append', 'warpgroup', 'astype'):
+        for method in ('append', 'finalize', 'tolist'):
             with self.subTest(method=method):
                 self.refused(inline.replace('pool.offset_of(v)', f'pool.{method}(v)'))
                 self.refused(factory.replace('pool.offset_of(v)', f'pool.{method}(v)'))
@@ -979,19 +981,19 @@ class ContractTests(unittest.TestCase):
 
     def test_every_violation_is_reported_with_its_line(self):
         source = GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nX2 = float(2)\n').replace(
-            BODY, '    xs = [v]\n    xs.append(v)\n    f = lambda y: y\n' + BODY)
+            BODY, '    xs = [v]\n    xs.insert(v)\n    f = lambda y: y\n' + BODY)
         caught = self.refused(source)
         self.assertEqual(caught.violations, [('Unsupported module-level constant: X2', 4),
-                                             ('Unsupported authoring call: xs.append', 16),
+                                             ('Unsupported authoring call: xs.insert', 16),
                                              ('Unsupported Python syntax: Lambda', 17)])
         self.assertEqual(str(caught), 'Unsupported module-level constant: X2')
         # A single violation is raised as before: its message alone.
         self.assertEqual(self.refused(source.replace('X2 = float(2)\n', '').replace(
-            '    f = lambda y: y\n', '')).violations, [('Unsupported authoring call: xs.append', 15)])
+            '    f = lambda y: y\n', '')).violations, [('Unsupported authoring call: xs.insert', 15)])
 
     def test_lines_are_those_of_the_original_file_with_all(self):
-        source = '__all__ = ["mxfp8_quantize"]\n' + GOOD.replace(BODY, '    xs = [v]\n    xs.append(v)\n' + BODY)
-        self.assertEqual(self.refused(source).violations, [('Unsupported authoring call: xs.append', 16)])
+        source = '__all__ = ["mxfp8_quantize"]\n' + GOOD.replace(BODY, '    xs = [v]\n    xs.insert(v)\n' + BODY)
+        self.assertEqual(self.refused(source).violations, [('Unsupported authoring call: xs.insert', 16)])
 
 
 class ExplainedContractTests(HarnessTool):
@@ -1008,13 +1010,13 @@ class ExplainedContractTests(HarnessTool):
 
     def test_several_violations_are_listed_once_each_in_line_order(self):
         source = GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nX2 = float(2)\n').replace(
-            BODY, '    xs = [v]\n    xs.append(v)\n    xs.append(v)\n    f = lambda y: y\n' + BODY)
+            BODY, '    xs = [v]\n    xs.insert(v)\n    xs.insert(v)\n    f = lambda y: y\n' + BODY)
         lines = self.explain(source).split('\n')
         self.assertEqual(len(lines), 4)
         self.assertTrue(lines[0].startswith('line 4: `X2 = float(2)`: a module-level constant must be'), lines[0])
         self.assertTrue(lines[0].endswith(' (4 source-rule violations in the file; each is listed on its own line)'))
-        self.assertTrue(lines[1].startswith('line 16: `xs.append(v)`: call xs.append(...) is not allowed. Allowed: '))
-        self.assertEqual(lines[2], 'line 17: `xs.append(v)`: call xs.append(...) is not allowed.')
+        self.assertTrue(lines[1].startswith('line 16: `xs.insert(v)`: call xs.insert(...) is not allowed. Allowed: '))
+        self.assertEqual(lines[2], 'line 17: `xs.insert(v)`: call xs.insert(...) is not allowed.')
         self.assertEqual(lines[3], 'line 18: `f = lambda y: y`: Lambda is not supported in kernel source.')
 
     def test_an_undefined_name_is_named(self):

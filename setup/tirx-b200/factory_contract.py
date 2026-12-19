@@ -32,8 +32,9 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     # pointer annotations and encode tensor maps. They return IR, not a Python
     # callback invoked with the judge's arrays. No compilation or allocation
     # through host libraries is allowed in candidate Python.
-    from exploration_contract import (IMPORTS, FORBIDDEN, METHODS, dsl_aliases, dsl_name, dsl_violations,
-                                      host_value_violations, raise_violations)
+    from exploration_contract import (BUILTIN_CALLS, IMPORTS, FORBIDDEN, METHODS, dsl_aliases, dsl_name,
+                                      dsl_violations, host_value_violations, list_call, list_names,
+                                      narrowed_violations, raise_violations)
     functions = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
     if not functions or functions & {'T', 'txl', 'mma_shared_layout', 'SMEMPool'}:
         raise ValueError('Factory requires native DSL functions')
@@ -55,7 +56,8 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
         if isinstance(node, (ast.Import, ast.ImportFrom)) and ast.unparse(node) in IMPORTS:
             continue
         refuse('Factory permits documented DSL imports, functions and constants only', node)
-    safe_names = functions | {'SMEMPool', 'mma_shared_layout', 'range', 'min', 'max', 'int', 'float', 'len', 'tuple', 'list', 'str', 'bool'}
+    safe_names = functions | {'SMEMPool', 'mma_shared_layout', 'tuple', 'list', 'str', 'bool', *BUILTIN_CALLS}
+    lists = list_names(tree)
     offsets = set()
     for node in ast.walk(tree):
         if (isinstance(node, ast.Assign) and len(node.targets) == 1 and
@@ -87,7 +89,7 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
             if name in {'T.call_packed', 'txl.call_packed'}:
                 if not node.args or not isinstance(node.args[0], ast.Constant) or node.args[0].value != 'runtime.cuTensorMapEncodeTiled':
                     refuse('Only native tensor-map host encoding is allowed', node)
-            elif not (name in safe_names | offsets or dsl_name(node.func) or
+            elif not (name in safe_names | offsets or dsl_name(node.func) or list_call(node, lists) or
                       isinstance(node.func, ast.Attribute) and node.func.attr in METHODS):
                 refuse('Unsupported factory call: ' + name, node)
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.For, ast.comprehension)):
@@ -103,7 +105,7 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     # The tensor-map encode's call_packed, checked above, is the one DSL name only this form accepts.
     for message, node in dsl_violations(tree, accepted={'T.call_packed', 'txl.call_packed'}):
         refuse(message, node)
-    for message, node in host_value_violations(tree, dsl_aliases(tree)):
+    for message, node in host_value_violations(tree, dsl_aliases(tree)) + narrowed_violations(tree, dsl_aliases(tree)):
         refuse(message, node)
     raise_violations(violations)
     return tree

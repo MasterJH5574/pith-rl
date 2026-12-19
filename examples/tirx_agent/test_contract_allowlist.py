@@ -119,7 +119,8 @@ gemm = make()
                       'T.S', 'T.Axis', 'txl.TileLayout', 'T.meta_var', 'T.let', 'T.constexpr', 'txl.constexpr'):
             with self.subTest(chain=chain):
                 found = self.violations(f'    x = {chain}\n')
-                self.assertTrue(found and found[0].startswith(('Unsupported DSL name: ', 'Unsupported attribute: ')),
+                self.assertTrue(found and found[0].startswith(('Unsupported DSL name: ', 'Unsupported attribute: ',
+                                                               'Unsupported use of ')),
                                 found)
 
     def test_host_value_passthroughs_stay_refused(self):
@@ -191,13 +192,55 @@ gemm = make(0)
         self.assertIn('Unsupported decorator: print', self.found(decorated))
         self.assertIn('Unsupported decorator: o.same_as()', self.found(decorated.replace('@print', '@o.same_as()')))
 
+    def test_audited_names_and_narrowed_forms(self):
+        # Names recorded episodes used that gate3 refused, now accepted; and the forms accepted only narrowed.
+        entry = '@T.function\ndef gemm(A: T.handle, B: T.handle, C: T.handle):\n'
+        kernel = '@txl.kernel()\ndef gemm(A: T.handle, B: T.handle, C: T.handle):\n'
+        accepted = (
+            kernel + '    w = A.astype("int32")\n    e = A.equal(B)\n    s = A.same_as(B)\n',
+            kernel + '    xs = [A]\n    xs.append(B)\n    ys = [i for i in range(2)]\n    ys.extend(xs)\n',
+            kernel + '    for i, (a, b) in enumerate(zip([A], [B])):\n        w = abs(sum([1, 2])) + round(1.5)\n'
+                     '    q, r = divmod(7, 2)\n    w = any([A]) or all([B])\n    w = list(reversed([A]))\n'.replace(
+                         'list(reversed', '(reversed'),
+            kernel + '    txl.cuda.iket.mark(0)\n    T.cuda.iket.range_push(0)\n    w = T.cuda.ThreadScope\n',
+            kernel + '    w = T.gpu_dp4a(A, B, C)\n    T.evaluate(0)\n    w = T.meta_var(A)\n',
+            kernel + '    w = T.constexpr(4)\n    T.gpu_storage_sync("shared")\n    x: T.let[T.int32] = 0\n    y: T.let = 0\n',
+            'def h(n: T.constexpr):\n    return n\n\n' + kernel + '    pass\n',
+            # Rebinding the parser's names stays accepted (only their unbound reads in a T.function are refused).
+            kernel + '    ir = 1\n    Tx = ir + 1\n',
+            entry + '    Tx = 128\n    w = Tx\n',
+        )
+        for body in accepted:
+            with self.subTest(body=body):
+                self.assertEqual(self.found(body, self.contract.validate), [])
+        refused = {
+            kernel + '    ys = (A,)\n    ys.append(B)\n': 'Unsupported authoring call: ys.append',
+            kernel + '    xs = [A]\n    xs = A\n    xs.append(B)\n': 'Unsupported authoring call: xs.append',
+            kernel + '    w = T.meta_var(A)(B)\n': 'Unsupported use of T.meta_var: only T.meta_var(x), not called',
+            kernel + '    w = T.meta_var\n': 'Unsupported use of T.meta_var: only T.meta_var(x), not called',
+            kernel + '    w = T.meta_var(A, B)\n': 'Unsupported use of T.meta_var: only T.meta_var(x), not called',
+            kernel + '    w = T.constexpr(A)(B)\n':
+                'Unsupported use of T.constexpr: only T.constexpr(x), not called, or a parameter annotation',
+            kernel + '    w = txl.constexpr\n':
+                'Unsupported use of txl.constexpr: only txl.constexpr(x), not called, or a parameter annotation',
+            kernel + '    x: T.let[A.same_as] = 0\n': 'Unsupported use of T.let: only as an annotation, T.let or T.let[<DSL type>]',
+            kernel + '    w = T.let\n': 'Unsupported use of T.let: only as an annotation, T.let or T.let[<DSL type>]',
+            kernel + '    T.gpu_storage_sync(A)\n':
+                'Unsupported use of T.gpu_storage_sync: only T.gpu_storage_sync("shared") or T.gpu_storage_sync("warp")',
+            kernel + '    w = T.cuda.iket.official_event\n': 'Unsupported DSL name: T.cuda.iket.official_event',
+            kernel + '    w = T.cuda.cta_sync()(A)\n': 'Unsupported authoring call: T.cuda.cta_sync()',
+        }
+        for body, message in refused.items():
+            with self.subTest(body=body):
+                self.assertIn(message, self.found(body, self.contract.validate))
+
     def test_allowlist_has_no_escape(self):
         names = self.contract.DSL_NAMES
         for root in ('T', 'txl'):
             for name in ('call_extern', 'call_pure_extern', 'call_packed', 'call_cpacked', 'call_packed_lowered',
                          'call_cpacked_lowered', 'call_intrin', 'call_llvm_intrin', 'call_llvm_pure_intrin',
                          'call_ffi_kernel', 'call_kernel', 'Call', 'Op', 'make_node', 'pyfunc', 'setattr_',
-                         'func_attr', 'evaluate', 'macro', 'jit', 'ir', 'external_kernel', 'entry', 'IRBuilder',
+                         'func_attr', 'macro', 'jit', 'ir', 'external_kernel', 'entry', 'IRBuilder',
                          'cuda.printf', 'cuda.func_call', 'cuda.timer_init', 'cuda.iket_mark', 'cuda.layout'):
                 self.assertNotIn(f'{root}.{name}', names)
         self.assertTrue(all(name.startswith(('T.', 'txl.')) and '_' != name.split('.')[1][:1] for name in names))

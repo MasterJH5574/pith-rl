@@ -37,8 +37,7 @@ NOTES = {
         "kernels live inside a skill directory. There is no local GPU and no `ncu`:\n"
         "`/workspace/.tirx/kcoral_ncu.py` takes its place and runs on the remote B200, with the\n"
         "tirx-harness CLI's arguments less `--remote`, and `/workspace/.tirx/kcoral_python.py` runs a\n"
-        "Python script there. IKET annotations (`txl.cuda.iket.*`) are not accepted in kernel source:\n"
-        "evaluate and the CPU checks refuse a kernel that uses them.\n"),
+        "Python script there.\n"),
 }
 
 

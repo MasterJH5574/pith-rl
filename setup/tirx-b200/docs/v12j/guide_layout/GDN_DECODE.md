@@ -22,16 +22,20 @@ operators on constants, earlier module-level constants and `txl.SwizzleMode` mem
 not use `while` statements, `lambda`, `class`, `try`/`raise`, `del`, `global`/`nonlocal`, set or dict
 comprehensions, generator expressions, names starting with `__` or attributes starting with `_`. Calls
 are limited to `T.*` and `txl.*` (including `txl.ptx[...]`), helpers defined in the file,
-`mma_shared_layout`, `SMEMPool`, `range`, `min`, `max`, `int`, `float`, `len`, the offset function
-returned by `.encode`, and the methods `.alloc`, `.arrive`, `.commit`, `.encode`, `.init`, `.mma_desc`,
-`.move_base_to`, `.offset_of`, `.permute`, `.ptr_to`, `.rearrange`, `.reinterpret`, `.reshape`,
-`.scope`, `.slice`, `.view`, `.wait`, `.role`, `.register_scope`, `.worker`, `.remote_view`, `.emit`,
-`.advance`, `.run_scheduler`, `.advance_coords`, `.consume`, `.consume_wg`, `.mark_done_if_drained`,
-`.valid` and `.reset`; other methods, such as a list's `.append`, are refused. Assignments may target
-new local names, tuples of them, and subscripts of the output or of local buffers: imports, parameters,
-the entry and helpers cannot be rebound, inputs cannot be written, and attributes cannot be assigned.
-The source is at most 100 KB. For custom inline kernels, host I/O, arbitrary imports and external/packed
-calls are unsupported. Native factory submissions use the separate ABI below.
+`mma_shared_layout`, `SMEMPool`, `range`, `min`, `max`, `int`, `float`, `len`, `enumerate`, `zip`,
+`reversed`, `abs`, `divmod`, `any`, `all`, `sum`, `round`, the offset function returned by `.encode`,
+and the methods `.alloc`, `.arrive`, `.commit`, `.encode`, `.init`, `.mma_desc`, `.move_base_to`,
+`.offset_of`, `.permute`, `.ptr_to`, `.rearrange`, `.reinterpret`, `.reshape`, `.scope`, `.slice`,
+`.view`, `.wait`, `.role`, `.register_scope`, `.worker`, `.remote_view`, `.emit`, `.advance`,
+`.run_scheduler`, `.advance_coords`, `.consume`, `.consume_wg`, `.mark_done_if_drained`, `.valid`,
+`.reset`, `.astype`, `.equal`, `.same_as`, `.m8n8`, `.m8n8x4`, `.add_16B_offset`, `.make_lo_uniform`,
+`.of`, `.warpgroup`, `.next_tile`, `.next_tile_stride`, `.update_current_m_n_idx` and
+`.alloc_tcgen05_mma_AB`; other methods are refused, but for a list's `.append` and `.extend` on a name
+every assignment of which is a list display or comprehension. Assignments may target new local names,
+tuples of them, and subscripts of the output or of local buffers: imports, parameters, the entry and
+helpers cannot be rebound, inputs cannot be written, and attributes cannot be assigned. The source is at
+most 100 KB. For custom inline kernels, host I/O, arbitrary imports and external/packed calls are
+unsupported. Native factory submissions use the separate ABI below.
 
 Export a native `gdn_decode(Q,K,V,A,B,A_LOG,DT_BIAS,S)` or `gdn_decode = native_factory(...)`. Supported
 imports are `from tvm_tirx.script import tirx as T`, `import tirx_kernels.tirx_lite as txl`, and the

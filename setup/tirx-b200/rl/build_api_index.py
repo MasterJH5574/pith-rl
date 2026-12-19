@@ -40,9 +40,8 @@ It lists only the names kernel source may use: those the source contract accepts
 namespace such as `txl.cuda` is listed for the names under it. The factory form's
 tensor-map encode, `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)`, is described in
 the task guide. The reference kernels and notes elsewhere under /opt/tirx-docs also use
-names outside this list, such as host calls (`txl.cuda.func_call`), `txl.cuda.printf`, the
-`txl.cuda.iket` profiling markers and `txl.nvshmem`; evaluate and the CPU checks refuse
-them in kernel source.
+names outside this list, such as host calls (`txl.cuda.func_call`), `txl.cuda.printf` and
+`txl.nvshmem`; evaluate and the CPU checks refuse them in kernel source.
 """
 # --literal (knowledge-base option api_index_literal) lists, under each txl.ptx form, its literal
 # spellings: every combination of its required slots' choices, alone and with one choice of one optional
