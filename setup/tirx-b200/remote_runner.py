@@ -859,32 +859,87 @@ def ncu(trusted, archive, ncu_args, application, overrides):
     return outcome
 
 
+# The workspace's own path of run_kernel.py: a sanitizer's or IKET's application `python <this> FILE ...`
+# runs the trusted copy, compiled first as for a profiler (the workspace shim gives other paths to it,
+# such as .tirx/run_kernel.py, as this one).
+RUN_KERNEL_PATH = '/workspace/.tirx/run_kernel.py'
+
+
+def _trusted_application(trusted, files, arguments, start):
+    """(arguments with the application at ``start`` run as the trusted run_kernel.py when it is
+    `python /workspace/.tirx/run_kernel.py ...`, the compiled kernel's directory, the compile outcome
+    when it failed)."""
+    import re
+    application = arguments[start:]
+    if (len(application) < 2 or not re.fullmatch(r'(\S*/)?python3?(\.\d+)?', application[0])
+            or application[1] != RUN_KERNEL_PATH):
+        return arguments, None, None
+    program, artifacts, failed = _run_kernel_application(trusted, files, application)
+    if failed is not None:
+        return None, None, failed
+    return [*arguments[:start], *program], artifacts, None
+
+
+def _python_start(arguments):
+    """Index of the first Python interpreter followed by something to run, or None."""
+    import re
+    for index, token in enumerate(arguments[:-1]):
+        if re.fullmatch(r'(\S*/)?python3?(\.\d+)?', token):
+            return index
+    return None
+
+
 def compute_sanitizer(trusted, archive, arguments, fetch, overrides):
-    """Under the GPU lease: Compute Sanitizer; ``fetch`` names files under /work to return."""
+    """Under the GPU lease: Compute Sanitizer; ``fetch`` names files under /work to return. An
+    application that is the workspace's run_kernel.py checks that kernel's launch, compiled first (without
+    the GPU) as for a run."""
     tool = _executable('compute-sanitizer', '/usr/local/cuda/bin/compute-sanitizer')
+    files = _archive_files(archive)
+    start = _python_start(arguments)
+    artifacts = None
+    if start is not None:
+        arguments, artifacts, failed = _trusted_application(trusted, files, arguments, start)
+        if failed is not None:
+            return {**failed, 'files': {}, 'missing': [], 'device_uuid': _device_uuid(), 'isolation': ISOLATION}
 
     def collect(workspace):
-        files, missing = _collect(workspace, fetch, FETCH_LIMIT)
-        return {'files': files, 'missing': missing}
+        found, missing = _collect(workspace, fetch, FETCH_LIMIT)
+        return {'files': found, 'missing': missing}
 
-    return _tool_run(trusted, archive, [tool, *arguments], overrides, collect=collect)
+    try:
+        return _tool_run(trusted, archive, [tool, *arguments], overrides, collect=collect, files=files,
+                         artifacts=artifacts)
+    finally:
+        if artifacts is not None:
+            __import__('shutil').rmtree(artifacts, ignore_errors=True)
 
 
 def iket(trusted, archive, arguments, overrides):
-    """Under the GPU lease: an IKET profile; its output directory comes back as files."""
+    """Under the GPU lease: an IKET profile; its output directory comes back as files. An application
+    that is the workspace's run_kernel.py profiles that kernel's launch, compiled first as for a run."""
     import sys
     tool = _executable('run-iket', str(__import__('pathlib').Path(sys.executable).with_name('run-iket')))
+    files = _archive_files(archive)
     boundary = arguments.index('--')
-    arguments = [*arguments[:boundary + 1], *_application(arguments[boundary + 1:])]
+    arguments, artifacts, failed = _trusted_application(trusted, files, arguments, boundary + 1)
+    if failed is not None:
+        return {**failed, 'files': {}, 'missing': [], 'device_uuid': _device_uuid(), 'isolation': ISOLATION}
+    if artifacts is None:
+        arguments = [*arguments[:boundary + 1], *_application(arguments[boundary + 1:])]
     overrides = {'TVM_IKET_OFFICIAL_PROFILE': 'cutlass-4.6.0', **(overrides or {})}
 
     def collect(workspace):
         root = workspace / '.kcoral' / 'tmp' / 'iket-output'
         names = [p.name for p in sorted(root.iterdir())] if root.is_dir() else []
-        files, _ = _collect(root, names, FETCH_LIMIT)
-        return {'files': files, 'missing': [] if files else ['IKET output']}
+        found, _ = _collect(root, names, FETCH_LIMIT)
+        return {'files': found, 'missing': [] if found else ['IKET output']}
 
-    return _tool_run(trusted, archive, [tool, '--output-dir', IKET_OUTPUT, *arguments], overrides, collect=collect)
+    try:
+        return _tool_run(trusted, archive, [tool, '--output-dir', IKET_OUTPUT, *arguments], overrides,
+                         collect=collect, files=files, artifacts=artifacts)
+    finally:
+        if artifacts is not None:
+            __import__('shutil').rmtree(artifacts, ignore_errors=True)
 
 
 NSYS_REPORT = '/tmp/capture'            # nsys adds .nsys-rep
