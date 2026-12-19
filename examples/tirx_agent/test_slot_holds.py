@@ -136,13 +136,33 @@ class HoldLogTests(unittest.TestCase):
             calls.append(('write', data))
             return real_write(descriptor, data)
 
-        with patch.object(module.os, 'open', spy_open), patch.object(module.os, 'write', spy_write):
+        with patch.object(module.os, 'open', spy_open), patch.object(module.os, 'write', spy_write), \
+                patch.object(module, 'mark_slot_acquired'):  # its own file, from another thread
             with module.kcoral_slot(.01):
                 pass
         [(_, flags), (_, data)] = calls
         self.assertTrue(flags & os.O_APPEND and flags & os.O_CREAT)
         self.assertEqual(data.count(b'\n'), 1)
         self.assertTrue(data.endswith(b'\n'))
+
+    def test_an_acquisition_is_noted_off_the_holders_path(self):
+        from . import kcoral_evaluator as module
+        writers = []
+        real = module.mark_slot_acquired
+        with patch.object(module, 'mark_slot_acquired', side_effect=lambda *a: writers.append(real(*a))):
+            with module.kcoral_slot(.01, kind='evaluate') as index:
+                writers[0].join(5)
+                [marker] = [json.loads(line) for path in Path(self.runtime.name, 'kcoral-slot-holds').glob('*.acquired')
+                            for line in path.read_text().splitlines()]
+        self.assertEqual((marker['slot'], marker['kind'], marker['released'], marker['outcome']),
+                         (index, 'evaluate', None, 'held'))
+        [record] = self.records()
+        self.assertEqual((record['acquired'], record['pid'], record['host']),
+                         (marker['acquired'], marker['pid'], marker['host']))
+        # A marker that cannot be written never reaches the holder.
+        with patch.object(module.threading, 'Thread', side_effect=RuntimeError('no threads')):
+            with module.kcoral_slot(.01):
+                pass
 
     def test_kind_comes_from_the_process_then_the_caller_then_timing(self):
         from .kcoral_evaluator import kcoral_slot
@@ -420,6 +440,34 @@ class ReaderTests(unittest.TestCase):
         report = summarise([self.record(0, 0, 100, 0)], 50, 150, slots=1)
         self.assertAlmostEqual(report['occupancy']['utilisation'], .5)
         self.assertAlmostEqual(report['occupancy']['all_held_fraction'], .5)
+
+    def test_acquisitions_without_a_hold_line_are_flagged(self):
+        from .slot_holds import unreleased
+        def marker(slot, acquired, pid, host='h'):
+            return {**self.record(acquired - 1, acquired, None, slot, outcome='held'), 'pid': pid, 'host': host}
+        markers = [marker(0, 10, 1), marker(1, 20, 2), marker(2, 30, 3), marker(3, 40, 4, host='other')]
+        records = [{**self.record(9, 10, 15, 0), 'pid': 1},  # released with its line
+                   {**self.record(24, 25, 28, 1), 'pid': 9}]  # slot 1 taken again: pid 2 died holding it
+        alive = {('h', 3): True}
+        found = unreleased(markers, records, alive=lambda host, pid: alive.get((host, pid), None if host == 'other' else False))
+        self.assertEqual([(u['slot'], u['pid'], u['status'], u['pid_alive']) for u in found],
+                         [(1, 2, 'released without a line', False), (2, 3, 'may still be held', True),
+                          (3, 4, 'may still be held', None)])
+        self.assertEqual(found[0]['slot_taken_again'], 25)
+        self.assertEqual([u['slot'] for u in unreleased(markers, records, until=25, alive=lambda *a: None)], [1])
+
+    def test_the_command_reports_a_live_unreleased_holder(self):
+        import contextlib
+        import io
+        import socket
+        from .slot_holds import main
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, '2026-12-19.acquired').write_text(json.dumps(
+                {**self.record(0, 1, None, 4, outcome='held'), 'host': socket.gethostname(), 'pid': os.getpid()}) + '\n')
+            with contextlib.redirect_stdout(io.StringIO()) as text:
+                self.assertEqual(main([directory]), 0)
+            self.assertIn(f'slot 4 {socket.gethostname()} pid {os.getpid()} (alive)', text.getvalue())
+            self.assertIn('may still be held', text.getvalue())
 
     def test_the_command_reads_a_log_directory_and_skips_malformed_lines(self):
         import contextlib

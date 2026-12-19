@@ -572,7 +572,8 @@ HEAD_POLL_SECONDS = 0.05
 # including those that leave no evaluation file. A wait that never got a slot (e.g. the episode cap)
 # is recorded with acquired and slot null, and released when the wait ended. Observability only: a
 # record that cannot be written (full quota, a missing directory) is dropped, and the slot's
-# behaviour does not depend on it.
+# behaviour does not depend on it. Each acquisition is also noted in <day>.acquired
+# (mark_slot_acquired), so a slot acquired and never released shows.
 SLOT_HOLD_DIRECTORY = 'kcoral-slot-holds'
 SLOT_POOL = 'kcoral'
 # A line is one write() of at most this many bytes, so concurrent appends from any host never interleave.
@@ -613,20 +614,44 @@ def slot_hold_line(record):
     return json.dumps(record, separators=(',', ':'), default=str) + '\n'
 
 
-def log_slot_hold(directory, timing, kind, released, outcome, error=None):
-    """Append one wait's record to the hold log with a single O_APPEND write; never raise."""
+def _append_hold_line(directory, moment, suffix, record):
+    """Append one record to <directory>/kcoral-slot-holds/<UTC day of moment><suffix> with a single
+    O_APPEND write; never raise."""
     try:
-        line = slot_hold_line(slot_hold_record(timing, kind, released, outcome, error)).encode()
-        day = time.strftime('%Y-%m-%d', time.gmtime(released))
+        line = slot_hold_line(record).encode()
+        day = time.strftime('%Y-%m-%d', time.gmtime(moment))
         holds = os.path.join(directory, SLOT_HOLD_DIRECTORY)
         os.makedirs(holds, exist_ok=True)
-        descriptor = os.open(os.path.join(holds, f'{day}.log'), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o664)
+        descriptor = os.open(os.path.join(holds, day + suffix), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o664)
         try:
             os.write(descriptor, line)
         finally:
             os.close(descriptor)
     except Exception:  # noqa: BLE001 - observability only: no failure here may reach the holder
         pass
+
+
+def log_slot_hold(directory, timing, kind, released, outcome, error=None):
+    """Append one wait's record to the hold log (<day>.log); never raise."""
+    try:
+        record = slot_hold_record(timing, kind, released, outcome, error)
+    except Exception:  # noqa: BLE001 - observability only
+        return
+    _append_hold_line(directory, released, '.log', record)
+
+
+def mark_slot_acquired(directory, timing, kind):
+    """Note an acquired slot in <day>.acquired from a background thread, off the holder's path, so a
+    hold that never logs its release (a killed process, a hang) is still visible (slot_holds.py
+    flags it). Returns the thread, or None; never raises."""
+    try:
+        record = {**slot_hold_record(timing, kind, None, 'held'), 'released': None}
+        writer = threading.Thread(target=_append_hold_line, args=(directory, timing['slot_acquired'], '.acquired', record),
+                                  daemon=True, name='kcoral-slot-acquired')
+        writer.start()
+        return writer
+    except Exception:  # noqa: BLE001 - observability only
+        return None
 
 
 @contextmanager
@@ -696,11 +721,14 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
         timing['slot_index'] = index
         # The slots are shared by every episode of the run: waiting for one is not the model's time.
         episode_clock.exclude('judge_slot', timing['slot_acquired'] - timing['slot_wait_start'])
+        writer = mark_slot_acquired(directory, timing, kind)
         try:
             yield index
         finally:
             handle.close()  # closing the descriptor releases the lock
             released = time.time()
+            if writer is not None:
+                writer.join(5)  # after the release: the note is written before the hold's line
     except BaseException as error:
         outcome, failure = type(error).__name__, error
         raise

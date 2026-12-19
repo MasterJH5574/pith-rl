@@ -11,7 +11,11 @@ unless it names a zone); the window defaults to the span of the records read. Re
 - holders by kind (and by program for 'other'): holds, held seconds, mean hold, wait p50/p90, and the
   outcomes that were not 'ok';
 - handover gaps: on one slot, from a release to the next acquire while some waiter was already
-  queued (its wait began before the release): slot time no one used although someone wanted it.
+  queued (its wait began before the release): slot time no one used although someone wanted it;
+- unreleased: acquisitions noted in <day>.acquired (kcoral_evaluator.mark_slot_acquired) with no
+  hold line, with their host, pid and start. One whose slot was acquired again since was released
+  without a line (its process was killed); the others may still be held. On this host the pid is
+  checked for life. Report only.
 
 Waits that never got a slot (acquired null; released is when the wait ended) count as abandoned and
 hold nothing. Pure stdlib, so it
@@ -24,6 +28,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 
 SLOTS = 6  # kcoral_evaluator.KCORAL_MAX_IN_FLIGHT
@@ -39,18 +44,18 @@ def parse_time(text):
         return moment.timestamp()
 
 
-def log_files(paths):
+def log_files(paths, suffix='.log'):
     for path in map(Path, paths):
         if path.is_dir():
-            yield from sorted(path.glob('*.log'))
-        else:
+            yield from sorted(path.glob('*' + suffix))
+        elif path.suffix == suffix:
             yield path
 
 
-def read_records(paths):
-    """(records, malformed line count) from the given logs."""
+def read_records(paths, suffix='.log'):
+    """(records, malformed line count) from the given logs (suffix '.acquired': the acquisition notes)."""
     records, malformed = [], 0
-    for path in log_files(paths):
+    for path in log_files(paths, suffix):
         with open(path, encoding='utf-8', errors='replace') as handle:
             for line in handle:
                 try:
@@ -159,10 +164,59 @@ def summarise(records, since=None, until=None, slots=SLOTS):
     }
 
 
-def show(report, malformed):
-    def stamp(t):
-        return datetime.fromtimestamp(t, timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+def pid_alive(host, pid):
+    """True or False for a pid of this host; None for another host's."""
+    if host != socket.gethostname() or not isinstance(pid, int):
+        return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # exists, owned by someone else
+    return True
 
+
+def unreleased(markers, records, until=None, alive=pid_alive):
+    """The acquisitions noted in markers with no hold line in records, oldest first."""
+    def key(r):
+        return (r.get('host'), r.get('pid'), r.get('slot'), r.get('acquired'))
+
+    released = {key(r) for r in records if held(r)}
+    taken = defaultdict(list)  # slot -> acquisition times, from either source
+    for r in [*markers, *records]:
+        if r.get('acquired') is not None:
+            taken[r.get('slot')].append(r['acquired'])
+    found = []
+    for marker in sorted(markers, key=lambda r: r['acquired']):
+        if key(marker) in released or (until is not None and marker['acquired'] > until):
+            continue
+        later = min((t for t in taken[marker.get('slot')] if t > marker['acquired']), default=None)
+        found.append({'slot': marker.get('slot'), 'host': marker.get('host'), 'pid': marker.get('pid'),
+                      'acquired': marker['acquired'], 'kind': marker.get('kind'), 'run': marker.get('run'),
+                      'program': marker.get('program'),
+                      'status': 'released without a line' if later is not None else 'may still be held',
+                      'slot_taken_again': later, 'pid_alive': alive(marker.get('host'), marker.get('pid'))})
+    return found
+
+
+def stamp(t):
+    return datetime.fromtimestamp(t, timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+
+
+def show_unreleased(report):
+    if not report.get('unreleased'):
+        return 'acquired, never released: none'
+    lines = ['acquired, never released (no hold line):']
+    now = datetime.now(timezone.utc).timestamp()
+    for u in report['unreleased']:
+        alive = {True: 'alive', False: 'dead', None: 'pid not checked (another host)'}[u['pid_alive']]
+        lines.append(f"  slot {u['slot']} {u['host']} pid {u['pid']} ({alive}) {u['kind']} {u['program'] or ''} "
+                     f"since {stamp(u['acquired'])} UTC ({now - u['acquired']:.0f} s ago): {u['status']}")
+    return '\n'.join(lines)
+
+
+def show(report, malformed):
     def num(value, digits=1):
         return '-' if value is None else f'{value:.{digits}f}'
 
@@ -180,7 +234,7 @@ def show(report, malformed):
                      f"  {', '.join(f'{n} {c}' for n, c in k['not_ok'].items()) or '-'}")
     lines += ['', f"handover gaps with a waiter queued: {g['count']}, total {g['total_seconds']:.1f} s, "
                   f"p50 {num(g['p50_seconds'], 2)} s, p90 {num(g['p90_seconds'], 2)} s, max {num(g['max_seconds'], 2)} s",
-              'hosts: ' + (', '.join(report['hosts']) or '-')]
+              'hosts: ' + (', '.join(report['hosts']) or '-'), '', show_unreleased(report)]
     return '\n'.join(lines)
 
 
@@ -205,12 +259,22 @@ def main(argv=None):
         args.until = args.until if args.until is not None else datetime.now(timezone.utc).timestamp()
         args.since = args.until - args.hours * 3600
     records, malformed = read_records(paths)
-    records = [r for r in records if (args.run is None or r.get('run') == args.run)
-               and (args.kind is None or r.get('kind') == args.kind)]
-    if not records:
+    markers, _ = read_records(paths, '.acquired')
+
+    def chosen(r):
+        return (args.run is None or r.get('run') == args.run) and (args.kind is None or r.get('kind') == args.kind)
+
+    open_holds = [u for u in unreleased(markers, records, args.until) if chosen(u)]
+    records = [r for r in records if chosen(r)]
+    if not records and not open_holds:
         print('no records', file=sys.stderr)
         return 1
+    if not records:
+        report = {'holds': 0, 'unreleased': open_holds}
+        print(json.dumps(report, indent=2) if args.json else show_unreleased(report))
+        return 0
     report = summarise(records, args.since, args.until, args.slots)
+    report['unreleased'] = open_holds
     print(json.dumps({**report, 'malformed_lines': malformed}, indent=2) if args.json else show(report, malformed))
     return 0
 
