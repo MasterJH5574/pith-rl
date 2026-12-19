@@ -1,10 +1,10 @@
 """Validate the per-launch deadline on the real B200 judge (operator diagnostic, not grading).
 
 The staged measure gives each test launch of bytes not yet measured correct a deadline
-(kcoral_evaluator.launch_deadline, 10 s; staged_measure.launch), and run_kernel's GPU run gives its
+(kcoral_evaluator.LAUNCH_DEADLINE_SECONDS, 10 s; staged_measure.launch), and run_kernel's GPU run gives its
 checked launch one (remote_runner.RUN_LAUNCH_DEADLINE_SECONDS, 10 s). A breach ends the measure at once;
-the judge then runs a GPU check (remote_executor._gpu_canary), and the client grades a breach on a GPU
-that passed it as kernel_timeout in one attempt. Each case below states what it must show; results.json
+the judge then runs a GPU check (remote_executor._gpu_canary), and the client grades two attempts that
+each breached on a GPU that passed it as kernel_timeout. Each case below states what it must show; results.json
 has every case's evidence and verdict, and the exit status is 1 when any case is not as expected.
 
   (a) correct kernels pass with no breach: every active task's control, and the slowest correct kernel
@@ -12,20 +12,25 @@ has every case's evidence and verdict, and the exit status is 1 when any case is
       build, module load and first launch); then the first control again in the same evaluator (proven
       bytes: no deadline in the request, as before this change).
   (b) kernels that never finish are stopped at the deadline: the four recorded kernel_timeout kernels and
-      silu_hang (rl/launch_deadline), each kernel_timeout with limit_kind kernel_deadline in ONE judge
-      request, the GPU check passed, and the request's lease held well under the old ~92 s.
-  (c) slow but correct kernels near the limit (silu_delay_{2,5,8}s: a busy wait in every test launch)
+      silu_hang (rl/launch_deadline), each kernel_timeout with limit_kind kernel_deadline in two judge
+      requests, each a breach after 10-11 s with the GPU check passed and the lease held well under the
+      old ~92 s; then silu_hang --hang-repeats more times (default 5), to measure how often the
+      deadline's verdict agrees.
+  (c) slow but correct kernels near the limit (silu_delay_{2,5,8}s: a busy wait of %globaltimer
+      nanoseconds in every test launch)
       pass, with launch spans showing the wait; silu_delay_15s is stopped at the deadline.
   (d) run_kernel: the silu control as a plain run and with --bench; silu_delay_5s with --fill nan
       (a 5 s launch) finishes; silu_hang and silu_delay_15s with --fill nan stop at the deadline with
       the run's usual time-limit line.
   (e) a breach whose GPU check fails is never graded: silu_hang with the uploaded executor's canary made
       to report a wrong result (this client only); kernel_deadline, ungraded, after three requests.
+      (The executor then also leaves remote_runner's unhealthy marker on the judge host, so the next
+      model GPU run checks the GPU first; the real canary passes and removes it.)
 
 --build-only runs our sandboxed build of every evaluated kernel (compile, no judge request) and checks
 that each one compiles; run it first on a CPU node. --only a,c limits the cases.
 
-usage: validate_launch_deadline.py <output_dir> [--build-only] [--only a,b,c,d,e]
+usage: validate_launch_deadline.py <output_dir> [--build-only] [--only a,b,c,d,e] [--hang-repeats 5]
 """
 import argparse
 import asyncio
@@ -149,6 +154,10 @@ def evidence(report, directory):
             'canary': {k: (report.get('canary') or {}).get(k) for k in ('ok', 'wall_seconds', 'exit_code')}
                       if report.get('canary') else None,
             'kernel_deadline_retries': len(report.get('kernel_deadline_retries') or []),
+            'attempts': [{'phase': a.get('phase'), 'failure_kind': a.get('failure_kind'),
+                          'deadline': a.get('deadline'), 'canary_ok': (a.get('canary') or {}).get('ok')}
+                         for a in report.get('kernel_timeout_attempts') or []],
+            'unconfirmed_limits': len(report.get('kernel_phase_limits') or []),
             'latency_ms': report.get('latency_ms'), 'judge_requests': len(judge_requests(directory)),
             'lease_held_seconds': lease_held(directory)}
 
@@ -158,12 +167,14 @@ def passed_without_breach(seen, slowest_ms=1000):
             and seen['launch_spans'] > 0 and seen['launch_span_ms_max'] < slowest_ms)
 
 
-def stopped_at_deadline(seen, requests=1):
-    waited = (seen['deadline'] or {}).get('waited_seconds') or 0
+def stopped_at_deadline(seen, requests=2):
+    def breached(attempt):
+        waited = (attempt.get('deadline') or {}).get('waited_seconds') or 0
+        return (attempt.get('failure_kind') == 'kernel_deadline' and attempt['deadline'].get('outcome') == 'exceeded'
+                and LAUNCH_DEADLINE_SECONDS <= waited < LAUNCH_DEADLINE_SECONDS + 1 and attempt.get('canary_ok') is True)
     return (seen['failure_kind'] == 'kernel_timeout' and seen['limit_kind'] == 'kernel_deadline'
             and seen['graded'] == -1.0 and seen['judge_requests'] == requests
-            and LAUNCH_DEADLINE_SECONDS <= waited < LAUNCH_DEADLINE_SECONDS + 1
-            and (seen['canary'] or {}).get('ok') is True
+            and len(seen['attempts']) == 2 and all(breached(a) for a in seen['attempts'])
             and all(held < 60 for held in seen['lease_held_seconds']))
 
 
@@ -208,6 +219,7 @@ async def main():
     parser.add_argument('output')
     parser.add_argument('--build-only', action='store_true')
     parser.add_argument('--only', default='a,b,c,d,e')
+    parser.add_argument('--hang-repeats', type=int, default=5)
     options = parser.parse_args()
     output = Path(options.output).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -240,8 +252,8 @@ async def main():
         return passed_without_breach(seen)
 
     def hang_check(seen):
-        """kernel_timeout (limit_kind kernel_deadline), -1, one judge request, waited 10-11 s, GPU check
-        passed, each request's lease under 60 s"""
+        """kernel_timeout (limit_kind kernel_deadline), -1, two judge requests, each a breach after 10-11 s
+        with the GPU check passed, each request's lease under 60 s"""
         return stopped_at_deadline(seen)
 
     def unstaged_check(seen):
@@ -271,6 +283,17 @@ async def main():
     if 'b' in only:
         for name, task, source in [*hangs, ('silu_hang', 'silu_and_mul', silu['silu_hang'])]:
             await case('b', name, task, source, hang_check)
+        # The same hang again, each in a fresh evaluator: how often the deadline's verdict agrees.
+        before = len(results.cases)
+        for repeat in range(options.hang_repeats):
+            await case('b', f'silu_hang repeat {repeat + 1}', 'silu_and_mul', silu['silu_hang'], hang_check)
+        repeats = results.cases[before:]
+        agreed = sum(c['ok'] for c in repeats)
+        waits = [a['deadline']['waited_seconds'] for c in repeats for a in c['observed'].get('attempts', [])
+                 if a.get('deadline')]
+        results.add('(b) silu_hang verdict agreement', agreed == len(repeats),
+                    'every repeat kernel_timeout by the deadline in both attempts',
+                    {'repeats': len(repeats), 'agreed': agreed, 'attempt_waits_seconds': waits})
     if 'c' in only:
         for seconds in (2, 5, 8):
             def slow_check(seen, seconds=seconds):

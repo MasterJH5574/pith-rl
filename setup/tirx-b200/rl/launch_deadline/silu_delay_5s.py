@@ -1,10 +1,10 @@
 """Launch-deadline GPU test kernel (operator-only, never a submission): silu_delay_5s.
 
 The silu_and_mul control (rl/controls/silu_and_mul.py), unchanged, plus a busy wait in thread 0 of
-CTA 0 of DELAY_CYCLES SM clock cycles (about 5 s at the B200's ~1.9-2.0 GHz; longer at a lower clock)
-whenever Y[0, 0] holds a BF16 NaN when the launch begins: every test case of an evaluation (the
-output prefill) and a run_kernel run with --fill nan, never a timing launch. Its outputs are the
-control's, so a launch that finishes is correct.
+CTA 0 of DELAY_NS nanoseconds of %globaltimer (5 s) whenever Y[0, 0] holds a BF16 NaN when the
+launch begins: every test case of an evaluation (the output prefill) and a run_kernel run with
+--fill nan, never a timing launch. Its outputs are the control's, so a launch that finishes is
+correct.
 """
 import tirx_kernels.tirx_lite as txl
 
@@ -12,7 +12,7 @@ ROWS = 768
 D = 8192
 VEC = 8
 NEG_LOG2E = -1.4426950408889634
-DELAY_CYCLES = 10000000000
+DELAY_NS = 5000000000
 
 
 def low_half(word):
@@ -47,18 +47,16 @@ def silu_and_mul(X: txl.Tensor((ROWS, 2 * D), "bfloat16"), Y: txl.Tensor((ROWS, 
     out = txl.alloc_local([4], "uint32")
     # The test's busy wait: thread 0 of CTA 0, while Y's first element still holds a BF16 NaN (the
     # evaluation's prefill of every test case; run_kernel's --fill nan), and never in the timing launches,
-    # which find the previous launch's output there.
+    # which find the previous launch's output there. Timed by %globaltimer (nanoseconds).
     with txl.if_(token == 0), txl.then_():
         with txl.if_(txl.thread_id() == 0), txl.then_():
             first = txl.alloc_local([4], "uint32")
             txl.ptx.ld.global_.nc.v4.b32(first[0], first[1], first[2], first[3], Y.ptr_to([0, 0]))
             with txl.if_(txl.bitwise_and(first[0], txl.uint32(0x7FFF)) > txl.uint32(0x7F80)), txl.then_():
-                start = txl.local_scalar("uint64")
-                txl.assign(start, txl.cuda.clock64())
-                spins = txl.local_scalar("uint32")
-                txl.assign(spins, txl.uint32(0))
-                with txl.while_(txl.cuda.clock64() - start < txl.uint64(DELAY_CYCLES)):
-                    txl.assign(spins, spins + txl.uint32(1))
+                start = txl.local_scalar("int64", init=txl.cuda.mov_sreg(64, "globaltimer"))
+                now = txl.local_scalar("int64", init=txl.cuda.mov_sreg(64, "globaltimer"))
+                with txl.while_(now - start < txl.int64(DELAY_NS)):
+                    txl.assign(now, txl.cuda.mov_sreg(64, "globaltimer"))
     txl.ptx.ld.global_.nc.v4.b32(gate[0], gate[1], gate[2], gate[3], X.ptr_to([token, col]))
     txl.ptx.ld.global_.nc.v4.b32(up[0], up[1], up[2], up[3], X.ptr_to([token, col + D]))
     for p in range(4):
