@@ -500,9 +500,23 @@ def _own_gpu_index():
     return found[0]
 
 
+TELEMETRY_SECONDS = 2.0
+
+
 def _gpu_telemetry():
     """Unprivileged NVML readings of this worker's GPU: clocks (MHz), temperature (C), power (mW) and
-    the clock event (throttle) reason bits; None where NVML cannot give them. Never raises."""
+    the clock event (throttle) reason bits; None where NVML cannot give them within TELEMETRY_SECONDS
+    (a faulty GPU can stall NVML: the reads run in a daemon thread the measure does not wait out).
+    Never raises."""
+    import threading
+    out = []
+    reader = threading.Thread(target=lambda: out.append(_read_telemetry()), daemon=True)
+    reader.start()
+    reader.join(TELEMETRY_SECONDS)
+    return out[0] if out else None
+
+
+def _read_telemetry():
     try:
         import ctypes
         library = _nvml_library()

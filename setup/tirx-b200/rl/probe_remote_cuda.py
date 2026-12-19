@@ -1,7 +1,8 @@
 """Operator-only CUDA liveness check in the service and its isolated worker.
 
 One request to each judge server (machine.json evaluation_gpus: one server per GPU, the reward GPU's
-at TIRX_KCORAL_URL), each of which must run on its own GPU in the service and in our sandbox.
+at TIRX_KCORAL_URL), each of which must run on its own GPU in the service and in our sandbox. The
+output also records how many GPUs NVML lists to each (nvml_device_count).
 """
 from dataclasses import asdict
 import json
@@ -36,6 +37,13 @@ def probe_cuda():
         result['passed'] = result['value'] == 1
     except Exception as error:
         result.update(passed=False, error=repr(error))
+    try:  # the GPUs NVML lists to this process (the sandbox binds one by its index)
+        import ctypes
+        nvml, count = ctypes.CDLL('libnvidia-ml.so.1'), ctypes.c_uint(0)
+        ok = nvml.nvmlInit_v2() == 0 and nvml.nvmlDeviceGetCount_v2(ctypes.byref(count)) == 0
+        result['nvml_device_count'] = count.value if ok else None
+    except (AttributeError, OSError):
+        result['nvml_device_count'] = None
     return result
 '''
 

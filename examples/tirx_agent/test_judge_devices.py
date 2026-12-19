@@ -523,6 +523,14 @@ class TelemetryTests(unittest.TestCase):
                 mock.patch.object(module, '_own_gpu_index', return_value=0):
             self.assertIsNone(module._gpu_telemetry())
 
+    def test_a_stalled_nvml_read_does_not_hold_the_measure(self):
+        module = executor()
+        module.TELEMETRY_SECONDS = .1
+        with mock.patch.object(module, '_read_telemetry', side_effect=lambda: time.sleep(2) or {'late': True}):
+            started = time.monotonic()
+            self.assertIsNone(module._gpu_telemetry())
+            self.assertLess(time.monotonic() - started, 1)
+
     def test_the_envelope_carries_it_only_when_read(self):
         module = executor()
         result = {'trusted_paths': [], 'exit_code': 0, 'stdout': '', 'stderr': '', 'worker_cpu_seconds': {},
@@ -602,7 +610,7 @@ class ProbeResult:
 
 def probe_result(outer, inner=None, passed=True):
     def side(uuid):
-        return {'uuid': uuid, 'passed': passed}
+        return {'uuid': uuid, 'passed': passed, 'nvml_device_count': 1}
     return ProbeResult('COMPLETED', {'outer': side(outer),
                                      'inner': {'stdout': json.dumps(side(outer if inner is None else inner))}})
 
@@ -639,10 +647,12 @@ class LivenessProbeTests(unittest.TestCase):
     def test_one_gpu_is_one_request_as_before(self):
         sent, record, error = self.run_probe({URL: probe_result(DEVICE)})
         self.assertEqual((sent, sorted(record), error), ([URL], ['health', 'result'], None))
+        self.assertEqual(record['result']['results']['outer']['nvml_device_count'], 1)
         _, _, error = self.run_probe({URL: probe_result(OTHER)})
         self.assertEqual(error, 'Unexpected physical GPU')
         _, _, error = self.run_probe({URL: probe_result(DEVICE, passed=False)})
         self.assertEqual(error, 'B200 CUDA unavailable; see outer/isolated-worker evidence')
+        self.assertIn("result['nvml_device_count']", (BASE / 'rl/probe_remote_cuda.py').read_text())
 
     def test_several_gpus_probe_each_server_on_its_own_gpu(self):
         second = 'http://127.0.0.1:18902'
