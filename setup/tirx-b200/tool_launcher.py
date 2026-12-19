@@ -8,6 +8,12 @@ Arguments with an interpreter option it does not handle are run by a new interpr
 (without the head start). Nothing here may touch the GPU before `go`; tvm_ffi's Torch bridge would
 call cuInit on import, so its setup is deferred to `go`.
 
+On `go`, before any of the request's code runs, it initialises the CUDA driver (device_check) and
+prints one line, `tirx-device-check ok` or `tirx-device-check failed ERROR`, as the first stdout line
+after `go`; on a failure it exits DEVICE_FAILED without running anything else. remote_runner reads
+that line (device_failure): the GPU machine failing to initialise its device is the service's fault,
+never the model's. The request's code runs only after the line, so it cannot write it first.
+
 usage: tool_launcher.py PYTHON_ARGS...
 """
 import os
@@ -18,6 +24,8 @@ PRELOAD = ('numpy', 'ml_dtypes', 'torch', 'tvm_ffi', 'tvm_tirx', 'tvm_tirx.tirx'
 DEFER_BRIDGE = 'TVM_FFI_DISABLE_TORCH_C_DLPACK'
 GO_TIMEOUT = 7200
 NOT_READY, TIMED_OUT = 75, 124
+DEVICE_LINE = 'tirx-device-check'
+DEVICE_FAILED = 88
 # Interpreter options that need no handling here (they only matter for a fresh interpreter).
 IGNORED = {'-B', '-s', '-E', '-q', '-d', '-v', '-b', '-bb', '-R', '-P'}
 
@@ -40,9 +48,46 @@ def gpu_touched():
     return found
 
 
+def device_check():
+    """None when the CUDA driver initialises (cuInit) and has a device, else what failed."""
+    import ctypes
+    try:
+        cuda = ctypes.CDLL('libcuda.so.1')
+    except OSError as error:
+        return f'libcuda.so.1 could not be loaded: {error}'
+
+    def failed(call, code):
+        name = ctypes.c_char_p()
+        if cuda.cuGetErrorName(code, ctypes.byref(name)) == 0 and name.value:
+            return f'{call} returned {name.value.decode(errors="replace")} ({code})'
+        return f'{call} returned {code}'
+
+    code = cuda.cuInit(0)
+    if code != 0:
+        return failed('cuInit', code)
+    count = ctypes.c_int(0)
+    code = cuda.cuDeviceGetCount(ctypes.byref(count))
+    if code != 0:
+        return failed('cuDeviceGetCount', code)
+    if count.value < 1:
+        return 'cuDeviceGetCount found no device'
+    return None
+
+
+def checked_device(check=device_check):
+    """After go: print the device line; None when the request may run, else DEVICE_FAILED."""
+    error = check()
+    if error is None:
+        print(f'{DEVICE_LINE} ok', flush=True)
+        return None
+    print(f'{DEVICE_LINE} failed {" ".join(str(error).split())}', flush=True)
+    return DEVICE_FAILED
+
+
 def wait_for_go(preload=PRELOAD):
     """Import `preload` without touching the GPU, print `ready`, block until `go` on stdin.
-    Returns None on go, else the exit code to leave with (0 when the request ended before go)."""
+    Returns None on go with a working device, else the exit code to leave with (0 when the request
+    ended before go, DEVICE_FAILED when the device did not initialise)."""
     import importlib
     import json
     import select
@@ -79,6 +124,9 @@ def wait_for_go(preload=PRELOAD):
         return TIMED_OUT
     if line.strip() != 'go':
         return 0  # EOF: the request ended before its GPU step
+    code = checked_device()
+    if code is not None:
+        return code
     if deferred:
         bridge = sys.modules.get('tvm_ffi._optional_torch_c_dlpack')
         if bridge is not None:

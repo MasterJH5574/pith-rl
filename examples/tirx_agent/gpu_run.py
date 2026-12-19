@@ -67,6 +67,17 @@ REQUEST_SECONDS = 600
 GPU_RUN_LEASE_SECONDS = {'run_kernel': 2.0, 'kcoral_python': 5.0, 'profiler': 5.0}
 PYTHONS = ('python', 'python3', '/opt/venv/bin/python', '/opt/venv/bin/python3', '/usr/bin/python3')
 SHELL_SYNTAX = set('|&;<>()')
+# A request whose GPU did not initialise before any of the request's code ran (remote_runner.device_failure):
+# the service's failure, retried once, then refused and not counted.
+DEVICE_UNAVAILABLE = 'device_unavailable'
+DEVICE_FAILED = ('{tool}: the GPU service failed before running your command; this run was not counted. '
+                 'Try again later.')
+# The compile step runs in a sandbox without a GPU device (remote_runner.compile_user), where importing
+# Torch warns that cudaGetDeviceCount failed (Error 304). The warning says nothing about the kernel, and
+# shown beside a compile error it reads as a broken GPU (r ep7 gpu-run-012, -020), so it is left out.
+COMPILE_CUDA_WARNING = re.compile(
+    r'^\S*torch/cuda/__init__\.py:\d+: UserWarning: CUDA initialization: .*cudaGetDeviceCount.*\n'
+    r'(?:  return torch\._C\._cuda_getDeviceCount\(\) > 0\n?)?', re.MULTILINE)
 CRASH_SIGNALS = {4: 'SIGILL', 5: 'SIGTRAP', 6: 'SIGABRT', 7: 'SIGBUS', 8: 'SIGFPE', 9: 'SIGKILL',
                  11: 'SIGSEGV', 24: 'SIGXCPU', 31: 'SIGSYS'}
 
@@ -398,7 +409,7 @@ class GpuRunner:
         clock = episode_clock.CLOCK.get()
         mark = clock.mark() if clock is not None else None
         try:
-            envelope, service = await asyncio.to_thread(self.request, relative, args, stem)
+            envelope, service = await self._attempts(lambda: self.request(relative, args, stem), record)
         except episode_clock.WaitCapExceeded:
             self.used -= cost  # the cap ended the wait: nothing ran, so the run is not counted
             raise
@@ -421,6 +432,12 @@ class GpuRunner:
             print(f'{self.directory}: GPU runs unavailable: {envelope.get("error")}', flush=True)
             return self.refused('run_kernel: the GPU is not available for runs right now; nothing ran and the run '
                                 'was not counted. Try again later.', code=1), []
+        if device_unavailable(envelope):
+            self.used -= cost
+            if mark is not None:
+                clock.exclude_since('judge_infra_failure', mark)
+            print(f'{self.directory}: GPU device failed before run {number}: {envelope.get("error")}', flush=True)
+            return self.refused(DEVICE_FAILED.format(tool='run_kernel'), code=1), []
         if isinstance(envelope, dict) and (envelope.get('launch_deadline') or {}).get('outcome') == 'not_started':
             # The GPU never began the launch (remote_runner.launch_deadline): the service's fault, as above.
             self.used -= cost
@@ -477,8 +494,10 @@ class GpuRunner:
         self.directory.mkdir(parents=True, exist_ok=True)
         record = {'tool': tool, 'argv': argv, 'request': request, 'inputs_sha256': hashlib.sha256(archive).hexdigest(),
                   'started': time.time()}
+        clock = episode_clock.CLOCK.get()
+        mark = clock.mark() if clock is not None else None
         try:
-            outcome, service = await asyncio.to_thread(self.tool_request, request, archive)
+            outcome, service = await self._attempts(lambda: self.tool_request(request, archive), record)
         except episode_clock.WaitCapExceeded:
             self.used -= cost  # the cap ended the wait: nothing ran, so the run is not counted
             raise
@@ -495,6 +514,12 @@ class GpuRunner:
         stem.with_suffix('.json').write_text(json.dumps(record, indent=1, default=str))
         if isinstance(outcome, dict) and isinstance(outcome.get('canary'), dict) and not outcome['canary'].get('ok'):
             print(f'{self.directory}: GPU canary failed after run {number}: {outcome["canary"]}', flush=True)
+        if device_unavailable(outcome):
+            self.used -= cost
+            if mark is not None:
+                clock.exclude_since('judge_infra_failure', mark)
+            print(f'{self.directory}: GPU device failed before run {number}: {outcome.get("error")}', flush=True)
+            return self.refused(DEVICE_FAILED.format(tool=tool), code=1), []
         if isinstance(outcome, dict) and outcome.get('step') == 'unavailable':
             self.used -= cost
             print(f'{self.directory}: GPU runs unavailable: {outcome.get("error")}', flush=True)
@@ -582,6 +607,19 @@ class GpuRunner:
         return {'exit_code': result['exit_code'], 'output': result['output'],
                 'files': [{**write, 'data': base64.b64encode(write['data']).decode()} for write in writes]}
 
+    async def _attempts(self, call, record):
+        """(outcome, service) of call() run in a thread, sent once more when the GPU did not initialise
+        before the request ran (device_unavailable); each such failure is kept in the run's record."""
+        clock = episode_clock.CLOCK.get()
+        mark = clock.mark() if clock is not None else None
+        outcome, service = await asyncio.to_thread(call)
+        if device_unavailable(outcome):
+            if mark is not None:
+                clock.exclude_since('judge_infra_failure', mark)  # the failed attempt is the service's time
+            record['device_failures'] = [{'outcome': outcome, 'service': service}]
+            outcome, service = await asyncio.to_thread(call)
+        return outcome, service
+
     def describe(self, envelope, service, number):
         """(tool output, exit code) of a finished request."""
         left = self.limit - number
@@ -606,6 +644,8 @@ class GpuRunner:
             lines.append(f'run_kernel: the {what} was stopped at its time limit; the kernel may not terminate.')
         elif signal in CRASH_SIGNALS:
             lines.append(f'run_kernel: the {what} process ended with {CRASH_SIGNALS[signal]}.')
+        if envelope.get('step') == 'compile':
+            stderr = COMPILE_CUDA_WARNING.sub('', stderr)
         if code not in (0, 2) and stderr.strip():
             lines.append('stderr (last lines):\n' + '\n'.join(stderr.strip().splitlines()[-15:]))
         return '\n'.join(filter(None, lines)), (code if isinstance(code, int) and 0 <= code < 128 else 1)
@@ -754,6 +794,11 @@ class RunnerEnvironment:
         if tool == 'run_kernel':
             return await self.runner(self._environment, absolute_arguments(argv, cwd))
         return await self.runner.tool(self._environment, tool, argv, cwd=cwd)
+
+
+def device_unavailable(outcome):
+    """Whether the GPU did not initialise before the request's code ran (remote_runner.device_failure)."""
+    return isinstance(outcome, dict) and outcome.get('step') == DEVICE_UNAVAILABLE
 
 
 def _tail(text, keep):

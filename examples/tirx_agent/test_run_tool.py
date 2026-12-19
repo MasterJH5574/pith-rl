@@ -668,6 +668,153 @@ int main(int argc, char **argv) {
 '''
 
 
+class DeviceInitTest(unittest.TestCase):
+    """A GPU that does not initialise before the request's code runs is the service's failure: the launcher
+    reports it as the first line after go, remote_runner ends the request as device_unavailable, and the
+    controller sends it once more and, failing again, refunds it with its own message. The compile step's
+    Torch warning about cudaGetDeviceCount (Error 304; that sandbox has no GPU by design) is left out of a
+    compile error, where r ep7 read it as a broken GPU (gpu-run-012, -020)."""
+
+    WARNING = ('/home/benchsrv/projects/kcoral/.venv/lib/python3.12/site-packages/torch/cuda/__init__.py:241: '
+               'UserWarning: CUDA initialization: Unexpected error from cudaGetDeviceCount(). Did you run some '
+               'cuda functions before calling NumCudaDevices() that might have already set an error? Error 304: '
+               'OS call failed or operation not supported on this OS (Triggered internally at '
+               '/__w/pytorch/pytorch/c10/cuda/CUDAFunctions.cpp:119.)\n'
+               '  return torch._C._cuda_getDeviceCount() > 0\n')
+
+    def test_the_launcher_reports_the_device_before_the_request_runs(self):
+        import contextlib
+        import io
+        launcher, runner = _module('tool_launcher'), _module('remote_runner')
+        self.assertEqual((launcher.DEVICE_LINE, launcher.DEVICE_FAILED), (runner.DEVICE_LINE, runner.DEVICE_FAILED))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertIsNone(launcher.checked_device(lambda: None))
+            code = launcher.checked_device(lambda: 'cuInit returned CUDA_ERROR_OPERATING_SYSTEM (304)')
+        self.assertEqual(code, launcher.DEVICE_FAILED)
+        self.assertEqual(out.getvalue(), 'tirx-device-check ok\n'
+                         'tirx-device-check failed cuInit returned CUDA_ERROR_OPERATING_SYSTEM (304)\n')
+        # wait_for_go runs the check after go, before it returns to run the request.
+        import inspect
+        source = inspect.getsource(launcher.wait_for_go)
+        self.assertLess(source.index("line.strip() != 'go'"), source.index('checked_device()'))
+
+    def test_only_the_first_line_with_the_launchers_exit_is_a_device_failure(self):
+        runner = _module('remote_runner')
+        failed = b'tirx-device-check failed cuInit returned CUDA_ERROR_OPERATING_SYSTEM (304)\n'
+        self.assertEqual(runner.device_failure(88, failed),
+                         ('cuInit returned CUDA_ERROR_OPERATING_SYSTEM (304)', b''))
+        self.assertEqual(runner.device_failure(0, b'tirx-device-check ok\nran k once\n'), (None, b'ran k once\n'))
+        # The request's own output cannot claim it: it never comes first, and the exit code must match.
+        self.assertEqual(runner.device_failure(88, b'tirx-device-check ok\n' + failed), (None, failed))
+        self.assertEqual(runner.device_failure(1, failed)[0], None)
+        self.assertEqual(runner.device_failure(88, b'no check line\n'), (None, b'no check line\n'))
+
+    def test_run_user_ends_a_device_failure_before_any_gpu_work(self):
+        from unittest import mock
+        runner = _module('remote_runner')
+
+        class Proc:
+            def __init__(self, out, code):
+                self.out, self.returncode = out, code
+                self.stdin = mock.Mock()
+
+            def communicate(self, timeout=None):
+                return self.out, b'warning\n'
+
+            def poll(self):
+                return self.returncode
+
+        for out, code, step in ((b'tirx-device-check failed cuInit returned 304\n', 88, 'device_unavailable'),
+                                (b'tirx-device-check ok\nran k once\n', 0, 'run')):
+            prepared = runner._Prepared()
+            prepared.proc, prepared.compile = Proc(out, code), {'exit_code': 0}
+            with self.subTest(step=step), tempfile.TemporaryDirectory() as directory, \
+                    mock.patch.object(tempfile, 'gettempdir', return_value=directory), \
+                    mock.patch.object(runner, '_device_uuid', return_value='u'), \
+                    mock.patch.object(runner, '_canary', side_effect=AssertionError('no canary')):
+                prepared.box = mock.Mock(workspace=Path(directory) / 'box')
+                result = runner.run_user(prepared, {}, {}, [])
+                self.assertEqual(result['step'], step)
+                if step == 'run':
+                    self.assertEqual(result['stdout'], 'ran k once\n')
+                else:
+                    self.assertEqual(result['error'], 'the GPU did not initialise before the run: cuInit returned 304')
+                    self.assertNotIn('stdout', result)
+
+    def runner(self, outcomes):
+        try:
+            from examples.tirx_agent import gpu_run
+        except ImportError as error:  # the controller environment (kcoral) is not installed here
+            self.skipTest(str(error))
+        calls = []
+
+        class Runner(gpu_run.GpuRunner):
+            def request(self, files, args, stem):
+                calls.append('run_kernel')
+                return outcomes.pop(0), {'status': 'COMPLETED'}
+
+            def tool_request(self, request, archive):
+                calls.append(request['tool'])
+                outcome = outcomes.pop(0)
+                return {**outcome, 'returncode': outcome.get('returncode', 0)}, {'status': 'COMPLETED'}
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return gpu_run, Runner('http://127.0.0.1:1', Path(directory.name) / 'runs', limit=5), calls
+
+    def test_a_device_failure_is_retried_once_then_not_counted(self):
+        failed = {'step': 'device_unavailable', 'error': 'the GPU did not initialise before the run: cuInit'}
+        ran = {'stdout': 'ran k once\n', 'stderr': '', 'exit_code': 0, 'step': 'run'}
+        gpu_run, runner, calls = self.runner([failed, dict(failed)])
+        result, writes = asyncio.run(runner._run(['/workspace/k.py'], {'/workspace/k.py': b'k'}, '/workspace/k.py',
+                                                 None, '/workspace/run-output.npz'))
+        self.assertEqual((calls, runner.used, writes), (['run_kernel', 'run_kernel'], 0, []))
+        self.assertEqual(result['output'], 'run_kernel: the GPU service failed before running your command; this '
+                                           'run was not counted. Try again later.')
+        self.assertEqual(result['exit_code'], 1)
+        record = json.loads((runner.directory / 'gpu-run-001.json').read_text())
+        self.assertEqual(len(record['device_failures']), 1)
+        gpu_run, runner, calls = self.runner([dict(failed), ran])
+        result, _ = asyncio.run(runner._run(['/workspace/k.py'], {'/workspace/k.py': b'k'}, '/workspace/k.py',
+                                            None, '/workspace/run-output.npz'))
+        self.assertEqual((len(calls), runner.used), (2, 1))
+        self.assertIn('ran k once', result['output'])
+        # A harness tool request the same way.
+        gpu_run, runner, calls = self.runner([dict(failed), dict(failed)])
+        result, _ = asyncio.run(runner._tool('kcoral_python', ['--', 'a.py'], {'tool': 'kcoral_python'}, b''))
+        self.assertEqual((calls, runner.used), (['kcoral_python'] * 2, 0))
+        self.assertTrue(result['output'].startswith('kcoral_python: the GPU service failed before running'))
+
+    def test_kernel_errors_stay_the_models(self):
+        # A launch failure after the device initialised is the kernel's: counted, its error shown.
+        launch = {'stdout': 'run_kernel: CUDA error: an illegal memory access was encountered\n',
+                  'stderr': 'CUDA_ERROR_ILLEGAL_ADDRESS\n', 'exit_code': 1, 'step': 'run'}
+        gpu_run, runner, calls = self.runner([launch])
+        result, _ = asyncio.run(runner._run(['/workspace/k.py'], {'/workspace/k.py': b'k'}, '/workspace/k.py',
+                                            None, '/workspace/run-output.npz'))
+        self.assertEqual((calls, runner.used, result['exit_code']), (['run_kernel'], 1, 1))
+        self.assertIn('CUDA_ERROR_ILLEGAL_ADDRESS', result['output'])
+
+    def test_the_compile_steps_cuda_warning_is_left_out(self):
+        compile_error = {'exit_code': 1, 'step': 'compile', 'timed_out': False,
+                         'stdout': 'run_kernel: ValueError: no ptx instruction matches these operands\n',
+                         'stderr': self.WARNING}
+        gpu_run, runner, _ = self.runner([])
+        text, code = runner.describe(compile_error, {'status': 'COMPLETED'}, 1)
+        self.assertEqual(code, 1)
+        self.assertIn('no ptx instruction matches', text)
+        self.assertNotIn('304', text)
+        self.assertNotIn('stderr', text)
+        # Other compile stderr stays, and so does the warning in a run with the GPU.
+        text, _ = runner.describe({**compile_error, 'stderr': self.WARNING + 'Traceback: boom\n'},
+                                  {'status': 'COMPLETED'}, 1)
+        self.assertIn('stderr (last lines):\nTraceback: boom', text)
+        self.assertNotIn('304', text)
+        text, _ = runner.describe({**compile_error, 'step': 'run'}, {'status': 'COMPLETED'}, 1)
+        self.assertIn('Error 304', text)
+
+
 class LaunchShimTest(unittest.TestCase):
     """run_kernel.LAUNCH_SHIM preloaded (LD_PRELOAD, as under the profiler) into a program linked to a
     stand-in driver: it moves only the shared-memory opt-in (sharedMemoryMode == 2) to the function

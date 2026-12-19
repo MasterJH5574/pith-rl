@@ -15,6 +15,11 @@ this request's private /work, prlimit on CPU time, address space and file size. 
 returns from ``run_user`` before any GPU work. The launch is killed at RUN_SECONDS; before that, a
 launch the GPU has had unfinished for RUN_LAUNCH_DEADLINE_SECONDS ends the run (run_kernel.launch).
 
+Device check: on ``go`` the launcher (tool_launcher.wait_for_go) initialises the CUDA driver before any of
+the request's code runs and reports it as its first stdout line. A device that does not initialise ends
+the request as ``device_unavailable`` (device_failure): the service's failure, which the controller
+retries once and never counts as the model's run.
+
 Canary: after a run that timed out, reached its launch deadline or ended by a signal or a CUDA error,
 ``run_user`` runs a tiny GPU computation with a known result in a fresh sandbox. If it fails, a marker on this host
 makes later run requests check the GPU first and refuse while it still fails; evaluations are not
@@ -137,6 +142,11 @@ def _user_files(manifest):
 READY_SECONDS = 120
 CANARY_SECONDS = 60
 UNHEALTHY = 'tirx-run-gpu-unhealthy.json'
+# The launcher's device check after go (tool_launcher.DEVICE_LINE, DEVICE_FAILED; spelled out here,
+# test_run_tool requires them to match): the first stdout line after go, before any of the request's
+# code runs.
+DEVICE_LINE = 'tirx-device-check'
+DEVICE_FAILED = 88
 CUDA_ERRORS = ('CUDA_ERROR', 'cudaError', 'illegal memory access', 'illegal instruction', 'misaligned address',
                'unspecified launch failure', 'an illegal', 'Xid')
 
@@ -369,6 +379,37 @@ def launch_deadline(result, deadline, seconds):
     return found
 
 
+def device_check(out):
+    """(outcome, stdout without the line) of the launcher's stdout after go (bytes): outcome is 'ok',
+    the failure's text, or None when the first line is not the device check's."""
+    line, newline, rest = out.partition(b'\n')
+    prefix = DEVICE_LINE.encode() + b' '
+    if not newline or not line.startswith(prefix):
+        return None, out
+    word = line[len(prefix):].decode(errors='replace')
+    if word == 'ok':
+        return 'ok', rest
+    if word.startswith('failed'):
+        return word[len('failed'):].strip() or 'failed', rest
+    return None, out
+
+
+def device_failure(code, out):
+    """(the device's failure before any of the request's code ran, or None; stdout without the check's
+    line). Only the launcher writes the first line after go, and on a failure it exits DEVICE_FAILED
+    without running anything else."""
+    check, out = device_check(out)
+    if check not in (None, 'ok') and code == DEVICE_FAILED:
+        return check, out
+    return None, out
+
+
+def _device_unavailable(error, err):
+    """The outcome of a request whose GPU did not initialise: nothing of the request ran there."""
+    return {'step': 'device_unavailable', 'error': f'the GPU did not initialise before the run: {error}',
+            'stderr': _text(err, 4000)}
+
+
 def _suspect(result):
     """Whether a run's end could have left the GPU unusable: a timeout, a launch deadline, a signal or a
     CUDA error."""
@@ -407,6 +448,12 @@ def run_user(prepared, trusted, manifest, args):
             prepared.proc.kill()
             out, err = prepared.proc.communicate()
             result = {'exit_code': None, 'timed_out': True}
+        failure, out = device_failure(result['exit_code'], out)
+        if failure is not None:
+            prepared.close()
+            marks['run'] = [started, _time.monotonic()]
+            return {**_device_unavailable(failure, prepared.stderr + err), 'compile': _brief(prepared.compile),
+                    'marks': marks}
         result.update(stdout=_text(prepared.stdout + out), stderr=_text(prepared.stderr + err), step='run',
                       wall_seconds=round(_time.monotonic() - started, 3), ready=prepared.ready)
         deadline = launch_deadline(result, prepared.deadline, _time.monotonic() - go)
@@ -613,6 +660,11 @@ def run_python(prepared, trusted):
                 prepared.proc.kill()
                 out, err = prepared.proc.communicate()
                 result = {'exit_code': None, 'timed_out': True}
+            failure, out = device_failure(result['exit_code'], out)
+            if failure is not None:
+                prepared.close()
+                return {**_device_unavailable(failure, prepared.stderr + err), 'returncode': 1, 'stdout': '',
+                        'files': {}, 'missing': []}
             result.update(stdout=_tool_text(prepared.stdout + out), stderr=_tool_text(prepared.stderr + err),
                           wall_seconds=round(_time.monotonic() - started, 3), ready=prepared.ready)
             prepared.close()
