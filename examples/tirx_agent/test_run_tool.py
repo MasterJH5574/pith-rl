@@ -121,18 +121,19 @@ class RunToolTest(unittest.TestCase):
                 request = prepare('kcoral_ncu', '-o', 'r', '-f', *selection, '--', *app, '--bench')
                 self.assertEqual(request['application'], [*app, '--bench'], selection)
                 self.assertEqual(request['notes'], [], selection)
-            # Other applications and nsys are untouched.
-            request = prepare('kcoral_ncu', '-o', 'r', '-f', '--', 'python', 'k.py', '--bench')
+            # Other applications and nsys are untouched (k.py is sent: the GPU-tool pre-check answers a
+            # script that would not reach /work).
+            request = prepare('kcoral_ncu', '--send', 'k.py', '-o', 'r', '-f', '--', 'python', 'k.py', '--bench')
             self.assertEqual((request['application'], request['notes']), (['python', 'k.py', '--bench'], []))
             request = prepare('kcoral_nsys', '-o', 'r.nsys-rep', '-f', '--', *app, '--bench')
             self.assertEqual((request['application'], request['notes']), ([*app, '--bench'], []))
             # A --timeout past a run's limit is accepted, and the result says it does not extend the run.
             note = 'kcoral_python: --timeout 1500 does not extend the run: each run is stopped after 90 s on the GPU.'
-            self.assertEqual(prepare('kcoral_python', '--timeout', '1500', '--', 'k.py')['notes'], [note])
-            self.assertEqual(prepare('kcoral_python', '--timeout=1500', '--', 'k.py')['notes'], [note])
-            self.assertEqual(prepare('kcoral_python', '--timeout', '60', '--', 'k.py')['notes'], [])
-            self.assertEqual(prepare('kcoral_python', '--', 'k.py')['notes'], [])  # the default 300
-            self.assertEqual(prepare('kcoral_ncu', '--timeout', '600', '-o', 'r', '-f', '--', 'python', 'k.py')['notes'],
+            self.assertEqual(prepare('kcoral_python', '--send', 'k.py', '--timeout', '1500', '--', 'k.py')['notes'], [note])
+            self.assertEqual(prepare('kcoral_python', '--send', 'k.py', '--timeout=1500', '--', 'k.py')['notes'], [note])
+            self.assertEqual(prepare('kcoral_python', '--send', 'k.py', '--timeout', '60', '--', 'k.py')['notes'], [])
+            self.assertEqual(prepare('kcoral_python', '--send', 'k.py', '--', 'k.py')['notes'], [])  # the default 300
+            self.assertEqual(prepare('kcoral_ncu', '--send', 'k.py', '--timeout', '600', '-o', 'r', '-f', '--', 'python', 'k.py')['notes'],
                              ['kcoral_ncu: --timeout 600 does not extend the run: each run is stopped after 90 s on '
                               'the GPU.'])
             # The help describes --timeout as it works here, with argparse's own layout.

@@ -841,10 +841,10 @@ class RunnerTests(unittest.TestCase):
             with tarfile.open(fileobj=io.BytesIO(gzip.decompress(run_tool.archive(launch_deadline)))) as tar:
                 return ' '.join(tar.extractfile('run_kernel.py').read().decode().split('"""')[1].split())
         on, off = seeded_help(True), seeded_help(False)
-        self.assertIn('each GPU run has a time limit of about a minute on the GPU and its compile has its own; the '
+        self.assertIn('each GPU run has a time limit of 90 s on the GPU and its compile has its own; the '
                       'checked launch may run for up to 10 s on the GPU, the --bench and --profile launches only to '
                       "the run's limit; an episode has a limited number of GPU runs", on)
-        self.assertIn('each GPU run has a time limit of about a minute on the GPU and its compile has its own; an '
+        self.assertIn('each GPU run has a time limit of 90 s on the GPU and its compile has its own; an '
                       'episode has a limited number of GPU runs', off)
         self.assertNotIn('10 s', off)
         self.assertEqual(run_tool.archive(), run_tool.archive(True))
