@@ -5,9 +5,10 @@ python3 -m unittest examples.tirx_agent.test_launch_deadline -v
 A test launch is bracketed by two CUDA events and its end polled with sleeps (staged_measure.wait_launch,
 copied in run_kernel.py). The clock starts once the launch call has returned and the start event is seen
 complete; a breach ends the process with a distinct exit code and a line naming it. remote_executor
-reads that as kernel_deadline and checks the GPU; the client grades a confirmed breach (the GPU began the
-launch and passed the check) as kernel_timeout in one attempt, and repeats anything else, ungraded.
-Bytes already measured correct get no deadline. These tests drive the waiting with a fake clock and
+accepts that as kernel_deadline only for a deadline it set, after at least that long, and checks the GPU;
+the client grades two confirmed breaches (the GPU began the launch and passed the check) as
+kernel_timeout, and repeats anything else, ungraded. Bytes already measured correct, and every request
+with the RL config's "launch_deadline" off, get no deadline. These tests drive the waiting with a fake clock and
 fake events, the executor with stub GPU modules (test_staged_measure's), and the client with a mocked
 judge.
 """
@@ -263,7 +264,7 @@ class LaunchTests(unittest.TestCase):
         code, text, spans = self.launch('staged_measure', fake)
         self.assertEqual((code, fake.launched, spans), (86, 1, []))
         executor = module('remote_executor')
-        breach = executor.deadline_breach(code, executor._phases(text)[1])
+        breach = executor.deadline_breach(code, executor._phases(text)[1], 0.05, 1.0)
         self.assertEqual((breach['case'], breach['outcome'], breach['limit_seconds']), (3, 'exceeded', 0.05))
         self.assertGreater(breach['waited_seconds'], 0.05)
         # The line leaves stderr with the other phase lines.
@@ -272,7 +273,7 @@ class LaunchTests(unittest.TestCase):
     def test_a_launch_the_gpu_never_began_is_not_started(self):
         code, text, _ = self.launch('staged_measure', FakeTorch(hung=True, starts=False))
         executor = module('remote_executor')
-        self.assertEqual((code, executor.deadline_breach(code, executor._phases(text)[1])['outcome']),
+        self.assertEqual((code, executor.deadline_breach(code, executor._phases(text)[1], 0.05, 1.0)['outcome']),
                          (87, 'not_started'))
 
     def test_a_hung_gpu_run_ends_with_the_runner_line(self):
@@ -280,7 +281,7 @@ class LaunchTests(unittest.TestCase):
             with self.subTest(starts=starts):
                 got, text, _ = self.launch('run_kernel', FakeTorch(hung=True, starts=starts))
                 runner = module('remote_runner')
-                found = runner.launch_deadline({'exit_code': got, 'stderr': 'other output\n' + text})
+                found = runner.launch_deadline({'exit_code': got, 'stderr': 'other output\n' + text}, 0.05, 1.0)
                 self.assertEqual((got, found['outcome'], found['limit_seconds']), (code, outcome, 0.05))
                 self.assertTrue(runner._suspect({'exit_code': got, 'stderr': text, 'launch_deadline': found}))
 
@@ -306,9 +307,21 @@ class LaunchTests(unittest.TestCase):
                         found.deadline_seconds()
 
     def test_the_profiled_child_of_a_run_gets_no_deadline(self):
-        import inspect
-        source = inspect.getsource(module('run_kernel').profile)
-        self.assertIn('env.pop(DEADLINE_ENV, None)', source)
+        # --profile reruns the launch under Nsight Compute in a child process: without the deadline.
+        import shutil
+        import subprocess
+        kernel = module('run_kernel')
+        seen = {}
+
+        def run(command, **kwargs):
+            seen['env'] = kwargs['env']
+            return subprocess.CompletedProcess(command, 0, stdout='', stderr='')
+        printer = types.SimpleNamespace(add=lambda line: None)
+        with patch.dict(os.environ, {kernel.DEADLINE_ENV: '10'}), patch.object(shutil, 'which', return_value='/x/ncu'), \
+                patch.object(subprocess, 'run', run), patch.object(kernel, 'launch_shim', return_value=None):
+            kernel.profile(printer, None)
+        self.assertNotIn(kernel.DEADLINE_ENV, seen['env'])
+        self.assertEqual(os.environ.get('PATH'), seen['env'].get('PATH'))
 
 
 class ExecutorTests(unittest.TestCase):
@@ -316,7 +329,7 @@ class ExecutorTests(unittest.TestCase):
         self.executor = module('remote_executor')
 
     def test_a_breach_needs_its_exit_code_and_its_line(self):
-        breach = self.executor.deadline_breach
+        breach = lambda code, last: self.executor.deadline_breach(code, last, 10, 12.5)
         line = ('kernel_deadline', 'case=2 outcome=exceeded waited=10.004 limit=10')
         self.assertEqual(breach(86, line), {'case': 2, 'outcome': 'exceeded', 'waited_seconds': 10.004,
                                             'limit_seconds': 10.0})
@@ -331,6 +344,20 @@ class ExecutorTests(unittest.TestCase):
             with self.subTest(code=code, last=last):
                 self.assertIsNone(breach(code, last))
 
+    def test_a_breach_the_executor_cannot_vouch_for_is_none(self):
+        # The exit code and the line come from the process that runs the candidate's code: they count
+        # only with a deadline this executor set, the same limit, and at least that long since go.
+        breach = self.executor.deadline_breach
+        line = ('kernel_deadline', 'case=1 outcome=not_started waited=10.000 limit=10')
+        self.assertIsNotNone(breach(87, line, 10, 10.0))
+        for deadline, seconds in ((None, 30.0),     # no deadline was set: no breach can be
+                                  (10, 0.28),       # an instant exit (the forged case)
+                                  (10, 9.99),
+                                  (5, 30.0),        # the line names another limit
+                                  (20, 30.0)):
+            with self.subTest(deadline=deadline, seconds=seconds):
+                self.assertIsNone(breach(87, line, deadline, seconds))
+
     def test_the_manifest_deadline_is_checked(self):
         deadline = self.executor._launch_deadline
         self.assertIsNone(deadline({'staged': True}))
@@ -344,20 +371,28 @@ class ExecutorTests(unittest.TestCase):
             with self.subTest(manifest=manifest), self.assertRaises(ValueError):
                 deadline(manifest)
 
-    def test_the_envelope_names_the_breach_and_the_gpu_check(self):
+    def test_the_envelope_names_only_the_breach_measure_prepared_accepted(self):
+        breach = {'case': 1, 'outcome': 'exceeded', 'waited_seconds': 10.002, 'limit_seconds': 10.0}
         result = {'exit_code': 86, 'stdout': '', 'trusted_paths': [], 'worker_cpu_seconds': {'user': 1., 'system': 1.},
-                  'wall_seconds': 12., 'canary': {'ok': True},
+                  'wall_seconds': 12., 'canary': {'ok': True}, 'deadline_breach': breach,
                   'stderr': 'tirx-measure-phase candidate_run case 1\nnoise\n'
                             'tirx-measure-phase kernel_deadline case=1 outcome=exceeded waited=10.002 limit=10\n'}
         envelope = self.executor._measure_envelope({}, {}, result, 'gpu', {})
-        self.assertEqual((envelope['failure_kind'], envelope['deadline']['outcome'], envelope['canary']),
-                         ('kernel_deadline', 'exceeded', {'ok': True}))
+        self.assertEqual((envelope['failure_kind'], envelope['deadline'], envelope['canary']),
+                         ('kernel_deadline', breach, {'ok': True}))
         self.assertEqual(envelope['stderr'], 'noise\n')
-        # A crash or a limit kill is what it was.
-        for code in (152, -11, 1):
-            with self.subTest(code=code):
-                self.assertNotEqual(self.executor._measure_envelope({}, {}, {**result, 'exit_code': code}, 'gpu', {})
-                                    .get('failure_kind'), 'kernel_deadline')
+        # The same exit code and line without measure_prepared's acceptance (measure_isolated, a forged
+        # exit) are what they were before the deadline: no failure_kind, an infrastructure error.
+        unaccepted = {k: v for k, v in result.items() if k not in ('deadline_breach', 'canary')}
+        self.assertNotIn('failure_kind', self.executor._measure_envelope({}, {}, unaccepted, 'gpu', {}))
+
+    def test_a_failed_canary_marks_the_gpu_unhealthy_for_gpu_runs(self):
+        import tempfile
+        runner = module('remote_runner')
+        self.assertEqual(self.executor.UNHEALTHY, runner.UNHEALTHY)
+        with tempfile.TemporaryDirectory() as directory, patch.object(tempfile, 'tempdir', directory):
+            self.executor._mark_unhealthy({'ok': False})
+            self.assertTrue(runner._unhealthy_path().exists())
 
     def test_the_canary_reports_a_failure_to_run_as_failed(self):
         def broken(*args, **kwargs):
@@ -403,12 +438,18 @@ def main(*arrays):
         stub_gpu.HUNG = True
     if action == 'gpu_never_starts':
         stub_gpu.NEVER_STARTS = True
+    if action == 'forge_breach':  # the candidate's host code imitating a breach at once
+        import os, sys
+        sys.stderr.write('tirx-measure-phase kernel_deadline case=1 outcome=exceeded waited=10.000 limit=10\n')
+        sys.stderr.flush()
+        os._exit(86)
     return _main(*arrays)
 '''
 
 
-def staged(behaviour, deadline, task='silu_and_mul'):
-    """(envelope, canary calls) of one staged stub measure with the launch deadline ``deadline``."""
+def staged(behaviour, deadline, task='silu_and_mul', canary_ok=True, unhealthy=None):
+    """(envelope, canary calls) of one staged stub measure with the launch deadline ``deadline``; the GPU
+    check returns ``canary_ok``, and a list ``unhealthy`` receives each marking of the GPU unhealthy."""
     from . import test_staged_measure as stub
     worker, oracle, files = stub.judge_files(task)
     sys.path.insert(0, str(BASE))
@@ -430,7 +471,8 @@ def staged(behaviour, deadline, task='silu_and_mul'):
         executor._sandbox_launch = stub.stub_launch(root, 1234, 60)
         executor._device_uuid = lambda: 'uuid'
         executor._budget = lambda large: 30
-        executor._gpu_canary = lambda: canaries.append(1) or {'ok': True, 'stub': True}
+        executor._gpu_canary = lambda: canaries.append(1) or {'ok': canary_ok, 'stub': True}
+        executor._mark_unhealthy = (unhealthy if unhealthy is not None else []).append
         executor.READY_TIMEOUT, executor.PLAN_TIMEOUT = 20, 30
         (Path(request) / 'prepared').mkdir()
         for name, data in artifacts.items():
@@ -476,6 +518,26 @@ class StagedDeadlineTests(unittest.TestCase):
         envelope, canaries = staged({'1': 'gpu_never_starts'}, 1)
         self.assertEqual((envelope['exit_code'], envelope['deadline']['outcome'], canaries), (87, 'not_started', 1))
 
+    def test_a_failed_gpu_check_marks_the_gpu_unhealthy(self):
+        unhealthy = []
+        envelope, canaries = staged({'1': 'gpu_hang'}, 1, canary_ok=False, unhealthy=unhealthy)
+        self.assertEqual((envelope['failure_kind'], envelope['canary']['ok'], canaries), ('kernel_deadline', False, 1))
+        self.assertEqual(unhealthy, [{'ok': False, 'stub': True}])
+        unhealthy = []
+        staged({'1': 'gpu_hang'}, 1, unhealthy=unhealthy)
+        self.assertEqual(unhealthy, [])
+
+    def test_a_breach_the_candidate_forges_is_not_one(self):
+        # Exit 86 and the deadline's line from the candidate's own code, at once: the executor sees less
+        # than the limit since go (or no deadline at all), so the result is what it was before the deadline,
+        # an exit the client treats as an infrastructure error, and no GPU check runs.
+        for deadline in (10, None):
+            with self.subTest(deadline=deadline):
+                envelope, canaries = staged({'1': 'forge_breach'}, deadline)
+                self.assertEqual((envelope['exit_code'], canaries), (86, 0))
+                self.assertNotIn('failure_kind', envelope)
+                self.assertNotIn('deadline', envelope)
+
     def test_without_a_deadline_nothing_changes(self):
         # No manifest deadline (an older client, or proven bytes): the sync waits as before, and the stub
         # GPU's hang is invisible to it (the stub sync returns), so the kernel's own verdict stands.
@@ -492,7 +554,8 @@ REGISTRY_ARTIFACTS = {'prepare.json': b'{"identity": {}}', 'candidate.so': b'can
 
 class Judge:
     """A mocked judge for a registry task's staged measure, answering each request with the next outcome:
-    ('deadline', canary_ok), ('not_started', canary_ok), ('kill', phase), ('pass', seconds)."""
+    ('deadline', canary_ok), ('not_started', canary_ok), ('kill', phase), ('pass', seconds), ('execution',
+    error): a CUDA error the client cannot attribute without a rerun."""
 
     def __init__(self, evaluator, source, outcomes):
         from dataclasses import make_dataclass
@@ -522,6 +585,10 @@ class Judge:
                                 canary={'ok': value, 'exit_code': 0 if value else 1})
             elif what == 'kill':
                 envelope.update(exit_code=152, worker_cpu_seconds={'user': 87.0, 'system': 3.0}, phase=value)
+            elif what == 'execution':
+                failed = {**passed, 'numerically_correct': False, 'correct': False, 'eligible': False,
+                          'failure_kind': 'execution', 'error': value}
+                envelope.update(exit_code=0, stdout=json.dumps(failed))
             else:
                 envelope.update(exit_code=0, stdout=json.dumps(passed), marks={'go': 100.0, 'measure': [100.0, 100.0 + value]})
             return Result('COMPLETED', {'evaluation': envelope}, f'r{i}')
@@ -545,37 +612,58 @@ class Judge:
         return self.client.execute.call_count
 
 
-def judged(outcomes, earlier=()):
-    """(report, judge requests, the judge) of one evaluation of 'candidate' after ``earlier`` ones."""
+def judged(outcomes, earlier=(), clock=None, **options):
+    """(report, judge requests, the judge) of one evaluation of 'candidate' after ``earlier`` ones, with
+    the episode clock ``clock`` and these KcoralEvaluator ``options``."""
+    from . import episode_clock
     from .test_b200 import evaluate, make_evaluator, ready_build
     root = tempfile.mkdtemp()
-    evaluator = make_evaluator(root, task=TASK)
+    evaluator = make_evaluator(root, task=TASK, **options)
     judge = Judge(evaluator, 'candidate', [*earlier, *outcomes])
     build = lambda files: ready_build(files, REGISTRY_ARTIFACTS)
     with patch.dict('os.environ', {'TIRX_RL_RUNTIME': root}), \
             patch('examples.tirx_agent.kcoral_evaluator.Client', return_value=judge.client):
         for i, _ in enumerate(earlier):
             evaluate(evaluator, 'candidate', Path(root) / f'evaluation-{i:03d}', build=build)
-        report = evaluate(evaluator, 'candidate', Path(root) / 'evaluation', build=build)
+        token = episode_clock.CLOCK.set(clock)
+        try:
+            report = evaluate(evaluator, 'candidate', Path(root) / 'evaluation', build=build)
+        finally:
+            episode_clock.CLOCK.reset(token)
     judge.root = Path(root)
     return report, judge.calls - len(earlier), judge
 
 
 class ClientTests(unittest.TestCase):
-    def test_a_confirmed_breach_is_a_kernel_timeout_in_one_attempt(self):
+    def test_two_confirmed_breaches_are_a_kernel_timeout(self):
         from .core import tool_result
         from .performance_reward import failure_credit
-        report, calls, judge = judged([('deadline', True), ('pass', 5.0)])
+        report, calls, judge = judged([('deadline', True)] * 2 + [('pass', 5.0)])
         self.assertEqual((report['failure_kind'], report['limit_kind'], report['phase'], calls),
-                         ('kernel_timeout', 'kernel_deadline', 'candidate_run case 1', 1))
+                         ('kernel_timeout', 'kernel_deadline', 'candidate_run case 1', 2))
         self.assertEqual((failure_credit(report), report['numerically_correct']), (-1., None))
-        self.assertEqual(report['deadline']['outcome'], 'exceeded')
+        self.assertEqual([a['deadline']['outcome'] for a in report['kernel_timeout_attempts']], ['exceeded'] * 2)
+        self.assertEqual([a['canary']['ok'] for a in report['kernel_timeout_attempts']], [True, True])
+        self.assertEqual(len(report['kernel_timeout_retries']), 1)
         shown = tool_result(report, 1, None)
         self.assertEqual((shown['status'], shown['stage']), ('failed', 'gpu_run'))
+        # The kernel_timeout text as before the deadline.
         self.assertEqual(shown['message'], 'The kernel did not finish within the time limit while running test '
-                                           'case 1. No result was produced.')
-        self.assertEqual(judge.manifests[0]['launch_deadline_seconds'], 10)
+                                           'case 1, in 2 separate runs. No result was produced.')
+        self.assertEqual([m['launch_deadline_seconds'] for m in judge.manifests], [10, 10])
         self.assertEqual(json.loads((judge.root / 'evaluation.json').read_text())['failure_kind'], 'kernel_timeout')
+
+    def test_one_confirmed_breach_then_a_verdict_keeps_the_verdict_and_records_both(self):
+        report, calls, _ = judged([('deadline', True), ('pass', 5.0)])
+        self.assertEqual((report['correct'], calls), (True, 2))
+        self.assertEqual(report['kernel_phase_limits'][0]['deadline']['outcome'], 'exceeded')
+        report, calls, _ = judged([('deadline', True), ('not_started', True), ('deadline', False)])
+        self.assertEqual((report['failure_kind'], calls, report['numerically_correct']), ('kernel_deadline', 3, None))
+        self.assertEqual(len(report['kernel_phase_limits']), 1)
+
+    def test_a_confirmed_breach_and_a_cpu_limit_hang_agree(self):
+        report, calls, _ = judged([('kill', 'candidate_run case 1'), ('deadline', True)])
+        self.assertEqual((report['failure_kind'], report['limit_kind'], calls), ('kernel_timeout', 'kernel_deadline', 2))
 
     def test_a_breach_on_a_gpu_that_fails_its_check_is_ungraded_and_repeated(self):
         from .core import tool_result
@@ -585,7 +673,8 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(len(report['kernel_deadline_retries']), 2)
         shown = tool_result(report, 1, None)
         self.assertEqual((shown['status'], shown['stage']), ('not_graded', 'gpu_run'))
-        self.assertTrue(shown['message'].startswith('The GPU or its driver failed during the run.'))
+        self.assertTrue(shown['message'].startswith('The GPU did not start the kernel, or failed a health check '
+                                                    'after the run.'))
 
     def test_a_launch_the_gpu_never_began_is_never_graded(self):
         from .performance_reward import failure_credit
@@ -594,11 +683,21 @@ class ClientTests(unittest.TestCase):
                 report, calls, _ = judged([('not_started', canary)] * 3)
                 self.assertEqual((report['failure_kind'], calls, failure_credit(report)), ('kernel_deadline', 3, None))
 
-    def test_an_unconfirmed_breach_then_a_verdict_keeps_the_verdict(self):
-        report, calls, _ = judged([('not_started', True), ('pass', 5.0)])
-        self.assertEqual((report['correct'], calls), (True, 2))
-        report, calls, _ = judged([('deadline', False), ('deadline', True)])
-        self.assertEqual((report['failure_kind'], calls), ('kernel_timeout', 2))
+    def test_an_unconfirmed_breach_is_ours_on_the_episode_clock(self):
+        from .deferred_remeasure import infra_failure
+        for outcome, excluded in ((('not_started', True), 3), (('deadline', False), 3), (('deadline', True), 0)):
+            with self.subTest(outcome=outcome):
+                clock = MagicMock()
+                clock.mark.return_value = 'mark'
+                judged([outcome] * 3, clock=clock)
+                calls = [c for c in clock.exclude_since.call_args_list if c.args == ('judge_infra_failure', 'mark')]
+                self.assertEqual(len(calls), excluded)
+        self.assertTrue(infra_failure({'failure_kind': 'kernel_deadline', 'deadline': {'outcome': 'not_started'},
+                                       'canary': {'ok': True}}))
+        self.assertTrue(infra_failure({'failure_kind': 'kernel_deadline', 'deadline': {'outcome': 'exceeded'},
+                                       'canary': {'ok': False}}))
+        self.assertFalse(infra_failure({'failure_kind': 'kernel_deadline', 'deadline': {'outcome': 'exceeded'},
+                                        'canary': {'ok': True}}))
 
     def test_the_cpu_limit_backstop_still_needs_two_attempts(self):
         report, calls, judge = judged([('kill', 'candidate_run case 1')] * 2)
@@ -618,37 +717,79 @@ class ClientTests(unittest.TestCase):
         report, calls, _ = judged([('deadline', True), ('pass', 5.0)], earlier=[('pass', 5.0)])
         self.assertEqual((report['correct'], calls), (True, 2))
 
-    def test_the_deadline_is_the_floor_unless_the_reference_is_slow(self):
-        from . import kcoral_evaluator as evaluator
-        from . import task_registry
-        calibration = {'reference_ms': 0.03}
-        with patch.object(task_registry, 'calibration', side_effect=lambda task_id: calibration):
-            for reference, expected in ((0.03, 10), (3.07, 10), (10.0, 10), (12.5, 13), (40.0, 40), (500.0, 60)):
-                calibration['reference_ms'] = reference
-                with self.subTest(reference=reference):
-                    self.assertEqual(evaluator.launch_deadline('task'), expected)
-        with patch.object(task_registry, 'calibration', side_effect=task_registry.UncalibratedTask('none')):
-            self.assertEqual(evaluator.launch_deadline('task'), 10)
+    def test_a_deadline_in_the_execution_rerun_is_no_verdict(self):
+        # An execution error only a rerun can attribute; the rerun ends at the deadline. Same as any other
+        # outcome of the rerun: not the same error, so gpu_execution_unconfirmed, ungraded. The rerun has
+        # the deadline (unproven bytes).
+        from .performance_reward import failure_credit
+        error = 'CUDA error: cudaErrorUnknown: unknown error'
+        report, calls, judge = judged([('execution', error), ('deadline', True)])
+        self.assertEqual((report['failure_kind'], calls, failure_credit(report)), ('gpu_execution_unconfirmed', 2, None))
+        self.assertEqual(report['execution_rerun']['failure_kind'], 'kernel_deadline')
+        self.assertEqual([m.get('launch_deadline_seconds') for m in judge.manifests], [10, 10])
 
-    def test_every_calibrated_task_gets_the_floor(self):
-        # A task whose reference is so slow that 1000 x it passes the floor changes its deadline: this
-        # names it, so the change is a decision, not a side effect of a new task.
+    def test_the_deadline_is_a_fixed_floor_within_the_executor_bounds(self):
         from . import kcoral_evaluator as evaluator
-        data = json.loads((BASE / 'harness-calibration.json').read_text())
-        for task_id in data['tasks']:
-            with self.subTest(task_id=task_id):
-                self.assertEqual(evaluator.launch_deadline(task_id), evaluator.LAUNCH_DEADLINE_SECONDS)
         executor = module('remote_executor')
-        self.assertLessEqual(evaluator.LAUNCH_DEADLINE_MAX_SECONDS, executor.DEADLINE_MAX_SECONDS)
-        self.assertGreaterEqual(evaluator.LAUNCH_DEADLINE_SECONDS, executor.DEADLINE_MIN_SECONDS)
+        self.assertEqual(evaluator.LAUNCH_DEADLINE_SECONDS, 10)
+        self.assertTrue(executor.DEADLINE_MIN_SECONDS <= evaluator.LAUNCH_DEADLINE_SECONDS
+                        <= executor.DEADLINE_MAX_SECONDS)
+        # Every calibrated reference kernel takes under 1/1000 of it (ms against s): a task slow enough to
+        # break that needs the deadline revisited.
+        data = json.loads((BASE / 'harness-calibration.json').read_text())
+        self.assertLess(max(t['reference_ms'] for t in data['tasks'].values()), evaluator.LAUNCH_DEADLINE_SECONDS)
+
+    def test_with_the_switch_off_the_request_is_the_base_one(self):
+        report, calls, judge = judged([('kill', 'candidate_run case 1')] * 2, launch_deadline=False)
+        self.assertEqual((report['failure_kind'], calls), ('kernel_timeout', 2))
+        self.assertTrue(all('launch_deadline_seconds' not in m for m in judge.manifests))
 
 
 class RunnerTests(unittest.TestCase):
-    def test_a_plain_gpu_run_gets_the_deadline_and_the_model_reads_the_timeout_text(self):
-        import inspect
+    def compile_command(self, manifest):
+        """compile_user's run-sandbox command arguments for ``manifest``, with the compile stubbed."""
         runner = module('remote_runner')
-        self.assertIn('env_extra={DEADLINE_ENV: str(RUN_LAUNCH_DEADLINE_SECONDS)}', inspect.getsource(runner.compile_user))
-        self.assertEqual(runner.RUN_LAUNCH_DEADLINE_SECONDS, 10)
+        seen = {}
+
+        class Stop(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as workspace:
+            (Path(workspace) / '.compiled').mkdir()
+            for name in ('kernel.so', 'kernel.json'):
+                (Path(workspace) / '.compiled' / name).write_bytes(b'x')
+            box = types.SimpleNamespace(workspace=Path(workspace), close=lambda: None)
+
+            def command(trusted, files, args, **kwargs):
+                seen.update(kwargs)
+                raise Stop()
+            with patch.object(runner, '_user_files', return_value={}), \
+                    patch.object(runner, '_launch', return_value=({'exit_code': 0}, box)), \
+                    patch.object(runner, '_command', command), self.assertRaises(Stop):
+                runner.compile_user({}, manifest, [])
+        return seen
+
+    def test_the_run_sandbox_gets_the_deadline_only_when_asked(self):
+        runner = module('remote_runner')
+        self.assertEqual(self.compile_command({'files': {}, 'launch_deadline': True})['env_extra'],
+                         {runner.DEADLINE_ENV: '10'})
+        self.assertIsNone(self.compile_command({'files': {}})['env_extra'])
+        with self.assertRaises(ValueError):
+            runner.compile_user({}, {'files': {}, 'launch_deadline': 10}, [])
+
+    def test_the_client_asks_for_the_deadline_unless_the_switch_is_off(self):
+        from .gpu_run import GpuRunner
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as directory:
+                runner = GpuRunner('http://judge', directory, launch_deadline=enabled)
+                seen = {}
+                with patch.object(runner, 'execute', lambda p, *a, **k: seen.update(p=p) or ({}, {})):
+                    runner.request({'k.py': b''}, [], Path(directory) / 'stem')
+                manifest = next(i['args'][1] for i in seen['p'].instructions
+                                if i.get('op') == 'run' and len(i.get('args') or []) == 3)
+                self.assertEqual(manifest.get('launch_deadline'), True if enabled else None)
+
+    def test_a_hung_launch_reads_as_the_time_limit(self):
         from .gpu_run import GpuRunner
         stub = types.SimpleNamespace(limit=40)
         service = {'status': 'COMPLETED'}
@@ -662,13 +803,37 @@ class RunnerTests(unittest.TestCase):
             with self.subTest(envelope=envelope):
                 self.assertEqual(GpuRunner.describe(stub, envelope, service, 1), expected)
 
-    def test_a_deadline_line_alone_or_a_code_alone_is_not_a_breach(self):
+    def test_a_launch_the_gpu_never_began_is_not_counted(self):
+        import asyncio
+        from .gpu_run import GpuRunner
+        envelope = {'exit_code': 87, 'stdout': '', 'stderr': '', 'step': 'run',
+                    'launch_deadline': {'outcome': 'not_started', 'waited_seconds': 10.0, 'limit_seconds': 10.0}}
+        with tempfile.TemporaryDirectory() as directory:
+            runner = GpuRunner('http://judge', directory)
+            with patch.object(runner, 'request', return_value=(envelope, {'status': 'COMPLETED'})):
+                result, writes = asyncio.run(runner._run(['/workspace/k.py'], {'/workspace/k.py': b''},
+                                                         '/workspace/k.py', None, '/workspace/run-output.npz'))
+        self.assertEqual((result['exit_code'], runner.used, writes), (1, 0, []))
+        self.assertEqual(result['output'], 'run_kernel: the GPU service was unavailable (the GPU did not start the '
+                                           'launch); nothing ran and the run was not counted. Try again later.')
+
+    def test_a_breach_the_runner_cannot_vouch_for_is_none(self):
         runner = module('remote_runner')
         line = 'tirx-run-launch-deadline outcome=exceeded waited=10.0 limit=10\n'
-        self.assertIsNone(runner.launch_deadline({'exit_code': 1, 'stderr': line}))
-        self.assertIsNone(runner.launch_deadline({'exit_code': 86, 'stderr': 'no line\n'}))
-        self.assertIsNone(runner.launch_deadline({'exit_code': 87, 'stderr': line}))
+        self.assertIsNotNone(runner.launch_deadline({'exit_code': 86, 'stderr': line}, 10, 10.5))
+        for result, deadline, seconds in (({'exit_code': 1, 'stderr': line}, 10, 30),
+                                          ({'exit_code': 86, 'stderr': 'no line\n'}, 10, 30),
+                                          ({'exit_code': 87, 'stderr': line}, 10, 30),
+                                          ({'exit_code': 86, 'stderr': line}, None, 30),    # no deadline set
+                                          ({'exit_code': 86, 'stderr': line}, 10, 0.3),     # at once: forged
+                                          ({'exit_code': 86, 'stderr': line}, 20, 30)):     # another limit
+            with self.subTest(result=result, deadline=deadline, seconds=seconds):
+                self.assertIsNone(runner.launch_deadline(result, deadline, seconds))
         self.assertFalse(runner._suspect({'exit_code': 0, 'stdout': 'ok', 'stderr': ''}))
+
+    def test_the_help_states_both_limits(self):
+        text = module('run_kernel').__doc__
+        self.assertIn('a launch may run for up to 10 s on the GPU and a GPU run for about a minute', ' '.join(text.split()))
 
 
 if __name__ == '__main__':

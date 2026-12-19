@@ -30,9 +30,10 @@ ISOLATION = 'fresh bubblewrap: unshared PID/network/user/mount; readonly runtime
 COMPILE_SECONDS = 120
 RUN_SECONDS = 90
 # The per-launch deadline of a plain GPU run's checked launch (run_kernel.py: DEADLINE_ENV, its exit codes
-# and stderr line; spelled out here, test_launch_deadline requires them to match). Fixed, since the
-# model's inputs have any size: about 280 times the slowest correct evaluated launch seen (35.9 ms).
-# Profiled and sanitized runs (the tools' applications, --profile's child) get no deadline.
+# and stderr line; spelled out here, test_launch_deadline requires them to match), when the client asks
+# for it (manifest launch_deadline: the RL config's "launch_deadline"). Fixed, since the model's inputs have
+# any size: about 280 times the slowest correct evaluated launch seen (35.9 ms). Profiled and sanitized runs
+# (the tools' applications, --profile's child) get no deadline.
 RUN_LAUNCH_DEADLINE_SECONDS = 10
 DEADLINE_ENV = 'TIRX_LAUNCH_DEADLINE_SECONDS'
 DEADLINE_EXITS = {86: 'exceeded', 87: 'not_started'}
@@ -177,6 +178,7 @@ class _Prepared:
         self.proc = self.box = self.tree = self.artifacts = None
         self.stdout = self.stderr = b''
         self.ready = None
+        self.deadline = None    # the checked launch's deadline (seconds) this run was started with
 
     def close(self):
         import shutil
@@ -275,6 +277,8 @@ def compile_user(trusted, manifest, args):
     started = _time.monotonic()
     prepared = _Prepared()
     try:
+        if manifest.get('launch_deadline', False) not in (True, False):
+            raise ValueError('launch_deadline must be true or false')
         files = _user_files(manifest)
         result, box = _launch(trusted, files, ['--stage', 'compile', '--out', '/work/.compiled', *args],
                               gpu=False, timeout=COMPILE_SECONDS)
@@ -293,7 +297,10 @@ def compile_user(trusted, manifest, args):
         prepared.box, cmd, env = _command(trusted, files,
                                           ['--stage', 'run', '--wait-go', '--compiled', '/opt/artifacts', *args],
                                           gpu=True, artifacts=prepared.artifacts,
-                                          env_extra={DEADLINE_ENV: str(RUN_LAUNCH_DEADLINE_SECONDS)})
+                                          env_extra={DEADLINE_ENV: str(RUN_LAUNCH_DEADLINE_SECONDS)}
+                                          if manifest.get('launch_deadline') else None)
+        if manifest.get('launch_deadline'):
+            prepared.deadline = RUN_LAUNCH_DEADLINE_SECONDS
         prepared.tree = _Reaped().__enter__()
         launched = _time.monotonic()
         prepared.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -338,11 +345,15 @@ def _canary(trusted):
     return {**result, 'ok': result['exit_code'] == 0 and 'canary ok' in result['stdout']}
 
 
-def launch_deadline(result):
-    """{'outcome', 'waited_seconds', 'limit_seconds'} when the run ended at its launch deadline: a deadline
-    exit code and, as the last such line on stderr, run_kernel's deadline line with the same outcome."""
+def launch_deadline(result, deadline, seconds):
+    """{'outcome', 'waited_seconds', 'limit_seconds'} when the run ended at its launch deadline. The exit
+    code and the line come from the run's own process, which runs the model's code, so this trusts them
+    only as far as this side can check: the run was started with a deadline (``deadline`` seconds, else
+    None), the line names that limit, and the process ran at least that long after go (``seconds``, our
+    clock). That takes a deadline exit code and, as the last such line on stderr, run_kernel's deadline line
+    with the same outcome."""
     code = result.get('exit_code')
-    if code not in DEADLINE_EXITS:
+    if deadline is None or code not in DEADLINE_EXITS or seconds < deadline:
         return None
     lines = [line for line in str(result.get('stderr') or '').splitlines() if line.startswith(DEADLINE_LINE + ' ')]
     if not lines:
@@ -353,7 +364,9 @@ def launch_deadline(result):
                  'limit_seconds': float(fields['limit'])}
     except (KeyError, ValueError):
         return None
-    return found if found['outcome'] == DEADLINE_EXITS[code] else None
+    if found['outcome'] != DEADLINE_EXITS[code] or abs(found['limit_seconds'] - deadline) > 1e-6:
+        return None
+    return found
 
 
 def _suspect(result):
@@ -386,6 +399,7 @@ def run_user(prepared, trusted, manifest, args):
             return {**prepared.result, 'compile': _brief(prepared.compile), 'marks': marks}
         prepared.proc.stdin.write(b'go\n')
         prepared.proc.stdin.flush()
+        go = _time.monotonic()
         try:
             out, err = prepared.proc.communicate(timeout=RUN_SECONDS)
             result = {'exit_code': prepared.proc.returncode, 'timed_out': False}
@@ -395,7 +409,7 @@ def run_user(prepared, trusted, manifest, args):
             result = {'exit_code': None, 'timed_out': True}
         result.update(stdout=_text(prepared.stdout + out), stderr=_text(prepared.stderr + err), step='run',
                       wall_seconds=round(_time.monotonic() - started, 3), ready=prepared.ready)
-        deadline = launch_deadline(result)
+        deadline = launch_deadline(result, prepared.deadline, _time.monotonic() - go)
         if deadline is not None:
             result['launch_deadline'] = deadline
         arrays = prepared.box.workspace / ARRAYS

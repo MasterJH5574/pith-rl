@@ -634,7 +634,7 @@ def crash_signal(exit_code):
 # The per-launch deadline of a staged measure's test runs (staged_measure: its environment variable,
 # exit codes and phase line; this file imports nothing of ours, so they are spelled out and
 # test_launch_deadline requires them to match). The client asks for it with the manifest's
-# launch_deadline_seconds (kcoral_evaluator.launch_deadline).
+# launch_deadline_seconds (kcoral_evaluator.LAUNCH_DEADLINE_SECONDS).
 DEADLINE_ENV = 'TIRX_LAUNCH_DEADLINE_SECONDS'
 DEADLINE_EXITS = {86: 'exceeded', 87: 'not_started'}
 DEADLINE_PHASE = 'kernel_deadline'
@@ -656,11 +656,16 @@ def _launch_deadline(manifest):
     return seconds
 
 
-def deadline_breach(exit_code, last):
-    """{'case', 'outcome', 'waited_seconds', 'limit_seconds'} when a measure ended at its launch deadline:
-    a deadline exit code and, as its last phase line, the deadline's line with the same outcome.
-    Else None (an exit code alone, or a line alone, is not a breach)."""
-    if exit_code not in DEADLINE_EXITS or last is None or last[0] != DEADLINE_PHASE:
+def deadline_breach(exit_code, last, deadline, seconds):
+    """{'case', 'outcome', 'waited_seconds', 'limit_seconds'} when a measure ended at its launch deadline,
+    else None. The exit code and the phase line come from the measure's process, which also runs the
+    candidate's code, so they are trusted only as far as this side can check them: the measure was started
+    with a deadline (``deadline`` seconds, else None), the line names that limit, and the process ran at
+    least that long after go (``seconds``, by this executor's clock). Then a deadline exit code and, as the
+    last phase line, the deadline's line with the same outcome make a breach; anything else is the result
+    it was before the deadline existed (an exit code alone, or a line alone, is not a breach)."""
+    if (deadline is None or seconds < deadline or exit_code not in DEADLINE_EXITS or last is None
+            or last[0] != DEADLINE_PHASE):
         return None
     fields = dict(part.partition('=')[::2] for part in last[1].split())
     try:
@@ -668,12 +673,16 @@ def deadline_breach(exit_code, last):
                  'waited_seconds': float(fields['waited']), 'limit_seconds': float(fields['limit'])}
     except (KeyError, ValueError):
         return None
-    return found if found['outcome'] == DEADLINE_EXITS[exit_code] else None
+    if found['outcome'] != DEADLINE_EXITS[exit_code] or abs(found['limit_seconds'] - deadline) > 1e-6:
+        return None
+    return found
 
 
 # The GPU check after a deadline breach, under the same lease and in a fresh sandbox: a tiny computation
 # with a known result (run_kernel.py's canary). A breach counts against the kernel only when the GPU
-# then passes it (kcoral_evaluator.deadline_confirmed).
+# then passes it (kcoral_evaluator.deadline_confirmed). A failed check marks the GPU unhealthy for the
+# model's GPU runs, as remote_runner does after its own canary (its UNHEALTHY marker, spelled out here;
+# test_launch_deadline requires it to match): they check the GPU first while it is there.
 CANARY = ("import torch\n"
           "n = 1 << 20\n"
           "x = torch.arange(n, device='cuda', dtype=torch.int64)\n"
@@ -681,6 +690,19 @@ CANARY = ("import torch\n"
           "torch.cuda.synchronize()\n"
           "print('canary ' + ('ok' if total == n * (n - 1) else f'wrong result {total}'))\n")
 CANARY_SECONDS = 60
+UNHEALTHY = 'tirx-run-gpu-unhealthy.json'
+
+
+def _mark_unhealthy(canary):
+    """remote_runner's marker of a GPU that failed its check; never raises."""
+    import json
+    import pathlib
+    import tempfile
+    try:
+        (pathlib.Path(tempfile.gettempdir()) / UNHEALTHY).write_text(
+            json.dumps({'at': _time.time(), 'canary': canary, 'by': 'measure launch deadline'}, default=str))
+    except OSError:
+        pass
 
 
 def _gpu_canary():
@@ -724,10 +746,10 @@ def _measure_envelope(files, digests, result, device_uuid, marks):
         envelope['phase'] = ' '.join(part for part in last if part)
     if signal and last is not None and last[0].startswith('candidate_'):
         envelope.update(failure_kind='runtime_crash', signal=signal)
-    # A test launch past its deadline (staged_measure.breach), with the GPU check that followed it.
-    breach = deadline_breach(result['exit_code'], last)
-    if breach is not None:
-        envelope.update(failure_kind=DEADLINE_PHASE, deadline=breach, canary=result.get('canary'))
+    # A test launch past its deadline (staged_measure.breach) as measure_prepared accepted it
+    # (deadline_breach), with the GPU check that followed it.
+    if result.get('deadline_breach') is not None:
+        envelope.update(failure_kind=DEADLINE_PHASE, deadline=result['deadline_breach'], canary=result.get('canary'))
     return envelope
 
 
@@ -806,6 +828,7 @@ class _PreparedMeasure:
         self.cpu_before = self.launcher = self.trusted_paths = None
         self.large_compile, self.wall, self.marks = False, 0.0, {}
         self.seconds = None  # the measure's wall budget (_measure_seconds)
+        self.deadline = None  # the test launches' deadline it was started with (_launch_deadline), or None
         self.raised = False  # whether the client set it (and so the CPU limit, _raised_cpu)
         self.stdout, self.stderr = b'', b''
         self.result = None  # set when the launcher exited before go
@@ -895,6 +918,7 @@ def prepare_measure(files, entry, manifest):
     artifacts, digests, large_compile = _stage_artifacts(entry, manifest)
     prepared = _PreparedMeasure(files, entry, digests)
     prepared.artifacts, prepared.large_compile, prepared.seconds = artifacts, large_compile, seconds
+    prepared.deadline = deadline
     prepared.raised = manifest.get('measure_seconds') is not None
     try:
         prepared.box, cmd, env, prepared.trusted_paths = _sandbox_launch(
@@ -989,11 +1013,16 @@ def measure_prepared(prepared):
             prepared.result = prepared.outcome(prepared.proc.returncode, _text(prepared.stdout + out),
                                                _text(prepared.stderr + err), prepared.wall + ended - go)
             prepared.marks['go'] = go
-            if deadline_breach(prepared.result['exit_code'], _phases(prepared.result['stderr'])[1]) is not None:
+            breach = deadline_breach(prepared.result['exit_code'], _phases(prepared.result['stderr'])[1],
+                                     prepared.deadline, ended - go)
+            if breach is not None:
                 # The measure's sandbox is gone (and its CUDA context with it): check the GPU, still
                 # under this lease, before the breach can count against the kernel.
+                prepared.result['deadline_breach'] = breach
                 prepared.result['canary'] = _gpu_canary()
                 prepared.marks['canary'] = [ended, _time.monotonic()]
+                if not prepared.result['canary']['ok']:
+                    _mark_unhealthy(prepared.result['canary'])
     finally:
         prepared.close()
     if fallback is not None:

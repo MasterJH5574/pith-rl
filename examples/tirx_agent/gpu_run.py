@@ -333,10 +333,13 @@ class GpuRunner:
     `directory`. Reached by a whole command (__call__, tool) or from inside any command through the
     request channel (serve)."""
 
-    def __init__(self, url, directory, *, limit=DEFAULT_LIMIT):
+    def __init__(self, url, directory, *, limit=DEFAULT_LIMIT, launch_deadline=True):
         self.url = url
         self.directory = Path(directory)
         self.limit = limit
+        # The checked launch's deadline (remote_runner.RUN_LAUNCH_DEADLINE_SECONDS); False sends none, so the
+        # run is exactly as before it (the RL config's "launch_deadline").
+        self.launch_deadline = launch_deadline
         self.used = 0
         self.trusted = {name: path.read_text() for name, path in TRUSTED.items()}
         self.module = (BASE / 'remote_runner.py').read_text()
@@ -412,6 +415,11 @@ class GpuRunner:
             print(f'{self.directory}: GPU runs unavailable: {envelope.get("error")}', flush=True)
             return self.refused('run_kernel: the GPU is not available for runs right now; nothing ran and the run '
                                 'was not counted. Try again later.', code=1), []
+        if isinstance(envelope, dict) and (envelope.get('launch_deadline') or {}).get('outcome') == 'not_started':
+            # The GPU never began the launch (remote_runner.launch_deadline): the service's fault, as above.
+            self.used -= cost
+            return self.refused('run_kernel: the GPU service was unavailable (the GPU did not start the launch); '
+                                'nothing ran and the run was not counted. Try again later.', code=1), []
         text, code = self.describe(envelope, service, number)
         # Paths as the model wrote them: the GPU machine's /work is this workspace.
         text = text.replace(SAVED, save).replace(JUDGE_WORK + '/', WORKSPACE + '/')
@@ -598,6 +606,8 @@ class GpuRunner:
         """One kcoral program (blocking; run in a thread): upload, compile, launch."""
         from kcoral.client import Program
         manifest = {'files': {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}}
+        if self.launch_deadline:
+            manifest['launch_deadline'] = True  # remote_runner.compile_user
         p = Program()
         for name, data in sorted(files.items()):
             p.upload_file(blob=data, path='user/' + name)

@@ -283,54 +283,36 @@ def own_phase_timeout(report):
             and str(report.get('phase') or '').startswith('trusted_'))
 
 
-def kernel_timeout_message(phase, attempts=KERNEL_TIMEOUT_ATTEMPTS):
-    """The error of a kernel_timeout report: where the kernel was when the limit was reached, and in how
-    many runs when more than one (a launch deadline is one run: deadline_confirmed)."""
+def kernel_timeout_message(phase):
+    """The error of a kernel_timeout report: where the kernel was when the limit was reached."""
     name, _, detail = str(phase or '').partition(' ')
     where = CRASH_WHERE.get(name, 'while running')
     if name == 'candidate_run' and detail:
         where += f' test {detail}'
-    runs = f', in {attempts} separate runs' if attempts > 1 else ''
-    return f'The kernel did not finish within the time limit {where}{runs}. No result was produced.'
+    return (f'The kernel did not finish within the time limit {where}, in {KERNEL_TIMEOUT_ATTEMPTS} separate '
+            'runs. No result was produced.')
 
 
 # The per-launch deadline of the candidate's test runs (staged_measure.launch; remote_executor
-# _launch_deadline): seconds a test launch may stay unfinished on the GPU, counted from when the GPU
-# has begun it. A breach ends the measure at once, where a kernel that never finishes used to hold the
-# lease until the 90 s CPU-time limit (about 92 s per attempt, twice: KERNEL_TIMEOUT_ATTEMPTS).
-# LAUNCH_DEADLINE_SECONDS for every task, or LAUNCH_DEADLINE_RATIO x the task's calibrated reference
-# time when that is longer (no current task: the slowest, 3.07 ms, gives 3.07 s), at most
-# remote_executor's DEADLINE_MAX_SECONDS. Margin (2026-12-18 judge-timeout study, 72 lc128 runs): the
-# slowest correct launch of 3,335 correct measures took 35.9 ms per launch (gemm_mlp), 1/278 of 10 s;
-# the Torch references take 0.02-5.4 ms. Bytes already measured correct (PROVEN_K) get no deadline.
+# _launch_deadline): seconds a test launch may stay unfinished on the GPU, counted from when the GPU has
+# begun it. A breach ends the measure at once, where a kernel that never finishes used to hold the lease
+# until the 90 s CPU-time limit (about 92 s per attempt). A fixed 10 s for every task, whatever its
+# reference time: margin (2026-12-18 judge-timeout study, 72 lc128 runs), the slowest correct launch of
+# 3,335 correct measures took 35.9 ms (gemm_mlp), 1/279 of it, and the Torch references take 0.02-5.4 ms.
+# Bytes already measured correct (PROVEN_K) get no deadline, and the RL config's "launch_deadline": false
+# turns it off (the measure is then the base's: no deadline in the request).
 LAUNCH_DEADLINE_SECONDS = 10
-LAUNCH_DEADLINE_RATIO = 1000
-LAUNCH_DEADLINE_MAX_SECONDS = 60
-# The failure_kind of a measure that ended at the deadline (remote_executor._measure_envelope), until
-# _evaluate decides it: the kernel's kernel_timeout (deadline_confirmed), or else an ungraded outcome
-# repeated as a worker kill (WORKER_RETRIED).
+# The failure_kind of a measure that ended at the deadline (remote_executor._measure_envelope). A
+# confirmed one (deadline_confirmed) counts as a limit in a kernel phase (hang_phase), so two attempts
+# make the kernel's kernel_timeout (KERNEL_TIMEOUT_ATTEMPTS); any other stays ungraded and is repeated as
+# a worker kill (WORKER_RETRIED).
 DEADLINE_KIND = 'kernel_deadline'
 
 
-def launch_deadline(task_id):
-    """The per-launch deadline (seconds) of a task's test runs."""
-    try:
-        reference_ms = task_registry.calibration(task_id)['reference_ms']
-    except task_registry.UncalibratedTask:
-        return LAUNCH_DEADLINE_SECONDS
-    return min(LAUNCH_DEADLINE_MAX_SECONDS, max(LAUNCH_DEADLINE_SECONDS,
-                                                math.ceil(LAUNCH_DEADLINE_RATIO * reference_ms / 1000)))
-
-
 def deadline_confirmed(report):
-    """Whether a measure that ended at its launch deadline is the kernel's: the GPU had begun the launch
-    (outcome 'exceeded', not 'not_started') and the GPU check after it passed. One such attempt is
-    enough. The second attempt KERNEL_TIMEOUT_ATTEMPTS asks of a CPU-time or wall limit guards against
-    the host: a judge stall inside the NVIDIA driver can burn the CPU budget in a kernel phase. The
-    deadline counts no host time (staged_measure.wait_launch: the clock starts once the GPU has begun the
-    launch and the end event is queried again before a breach), so such a stall cannot reach it, and the
-    canary rules out a GPU that no longer runs work. In the 2026-12-18 study no second attempt changed a
-    verdict (0 of 29 hangs)."""
+    """Whether a measure that ended at its launch deadline counts against the kernel: the GPU had begun the
+    launch (outcome 'exceeded', not 'not_started') and passed its check (the canary) afterwards. Like a
+    CPU-time or wall limit in a kernel phase, it takes KERNEL_TIMEOUT_ATTEMPTS such attempts to grade it."""
     breach = report.get('deadline') or {}
     canary = report.get('canary') or {}
     return (report.get('failure_kind') == DEADLINE_KIND and breach.get('outcome') == 'exceeded'
@@ -672,7 +654,7 @@ def trusted_files(task, size=None):
 
 class KcoralEvaluator:
     def __init__(self, output_dir, *, url='http://127.0.0.1:8901', expected_device_uuid=DEVICE, size=None, task='gemm',
-                 execution_runtime=None, image=None):
+                 execution_runtime=None, image=None, launch_deadline=True):
         self.directory = Path(output_dir)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.url = url
@@ -687,8 +669,8 @@ class KcoralEvaluator:
         self.task_id, self.worker, self.reference_name, self.files = trusted_files(task, size)
         # Registry tasks (task_worker.py entries) have the staged measure; GEMM and attention do not.
         self.staged = (BASE/STAGED).read_text() if 'task_worker.py' in self.files else None
-        # The staged measure's per-launch deadline for bytes not yet measured correct.
-        self.launch_deadline = launch_deadline(self.task_id)
+        # The staged measure's per-launch deadline for bytes not yet measured correct (None: off).
+        self.launch_deadline = LAUNCH_DEADLINE_SECONDS if launch_deadline else None
         trusted = self.directory/'trusted'
         trusted.mkdir()
         judge_only = {'remote_executor.py':self.wrapper, LAUNCHER:self.launcher, **({STAGED:self.staged} if self.staged else {})}
@@ -763,18 +745,20 @@ class KcoralEvaluator:
                 # The attempt failed for a reason of ours: its time is not the model's.
                 clock.exclude_since('judge_infra_failure', mark)
             kind = report.get('failure_kind')
-            if proof is None and deadline_confirmed(report):
-                report = self._deadline_timeout(report)
-                break
             # A limit reached while the kernel ran or was timed (hang_phase) is repeated to confirm it
             # (KERNEL_TIMEOUT_ATTEMPTS). Not for proven bytes: they finished on the GPU before, so a
             # limit is the host's, and they are repeated as above.
+            # A launch deadline the GPU check confirmed (deadline_confirmed) is such a limit too.
             hang = hang_phase(report) if proof is None else None
+            if proof is None and deadline_confirmed(report):
+                hang = f"candidate_run case {report['deadline']['case']}"
             if hang is not None:
                 hangs.append({'attempt': attempt_stem.name, 'failure_kind': kind, 'phase': hang,
                               'exit_code': report.get('exit_code'),
                               'worker_cpu_seconds': report.get('worker_cpu_seconds'),
                               'timeout_detail': report.get('timeout_detail'),
+                              **({'deadline': report.get('deadline'), 'canary': report.get('canary')}
+                                 if kind == DEADLINE_KIND else {}),
                               'service_request_id': report.get('service_request_id')})
                 if len(hangs) == KERNEL_TIMEOUT_ATTEMPTS:
                     report = self._kernel_timeout(report, hangs)
@@ -807,7 +791,7 @@ class KcoralEvaluator:
             report['kernel_phase_limits'] = hangs  # unconfirmed: the report keeps its own outcome
         if proof:
             report['proven_budget'] = {'measure_seconds': budget, 'k': PROVEN_K, **proof}
-        if retried or proof or hangs or report.get('limit_kind') == DEADLINE_KIND:
+        if retried or proof or hangs:
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         if report.get('failure_kind') == 'execution':
             report = await self._execution_verdict(report, source, stem, large_compile)
@@ -817,16 +801,9 @@ class KcoralEvaluator:
                 self.proven[digest] = {'slowest_seconds': round(seconds, 3), 'measured_in': stem.name}
         return report
 
-    def _deadline_timeout(self, report):
-        """The failed report of bytes whose test launch ran past its deadline (deadline_confirmed)."""
-        phase = f"candidate_run case {report['deadline']['case']}"
-        return {**report, 'failure_kind': 'kernel_timeout', 'stage': 'gpu_execution',
-                'numerically_correct': None, 'limit_kind': DEADLINE_KIND, 'phase': phase,
-                'error': kernel_timeout_message(phase, attempts=1)}
-
     def _kernel_timeout(self, report, hangs):
         """The failed report of bytes whose measure reached its CPU-time or wall limit in a kernel phase
-        in KERNEL_TIMEOUT_ATTEMPTS attempts (hang_phase)."""
+        in KERNEL_TIMEOUT_ATTEMPTS attempts (hang_phase), or ran past its launch deadline (deadline_confirmed)."""
         return {**report, 'failure_kind': 'kernel_timeout', 'stage': 'gpu_execution',
                 'numerically_correct': None, 'limit_kind': report.get('failure_kind'),
                 'phase': hangs[-1]['phase'], 'kernel_timeout_attempts': hangs,
