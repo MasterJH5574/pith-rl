@@ -24,8 +24,8 @@ has every case's evidence and verdict, and the exit status is 1 when any case is
       the run's usual time-limit line.
   (e) a breach whose GPU check fails is never graded: silu_hang with the uploaded executor's canary made
       to report a wrong result (this client only); kernel_deadline, ungraded, after three requests.
-      (The executor then also leaves remote_runner's unhealthy marker on the judge host, so the next
-      model GPU run checks the GPU first; the real canary passes and removes it.)
+      The same copy renames the executor's unhealthy marker to a validation-only file, so the shared
+      marker other clients' GPU runs read is never written.
 
 --build-only runs our sandboxed build of every evaluated kernel (compile, no judge request) and checks
 that each one compiles; run it first on a CPU node. --only a,c limits the cases.
@@ -85,6 +85,10 @@ ACTIVE = sorted(name for name in controls() if get_task(name).status == 'active'
 # Only this client's copy of the executor: CANARY then prints a wrong result (case e).
 CANARY_OK = "'ok' if total == n * (n - 1) else"
 CANARY_FORCED = "'forced-failure' if total == n * (n - 1) else"
+# ... and its unhealthy marker renamed, so the forced failure never marks the shared judge GPU unhealthy
+# for other clients' GPU runs (remote_executor._mark_unhealthy writes this name in the judge's tmp).
+UNHEALTHY = "UNHEALTHY = 'tirx-run-gpu-unhealthy.json'"
+UNHEALTHY_PRIVATE = "UNHEALTHY = 'tirx-launch-deadline-validation-unhealthy.json'"
 TIMEOUT_TEXT = 'run_kernel: the GPU launch was stopped at its time limit; the kernel may not terminate.'
 
 
@@ -130,7 +134,9 @@ async def evaluate(directory, task, source, url, runtime, *, evaluator=None, can
         if canary_fails:
             if evaluator.wrapper.count(CANARY_OK) != 1:
                 raise RuntimeError('The executor canary to break was not found')
-            evaluator.wrapper = evaluator.wrapper.replace(CANARY_OK, CANARY_FORCED)
+            if evaluator.wrapper.count(UNHEALTHY) != 1:
+                raise RuntimeError('The executor unhealthy marker to rename was not found')
+            evaluator.wrapper = evaluator.wrapper.replace(CANARY_OK, CANARY_FORCED).replace(UNHEALTHY, UNHEALTHY_PRIVATE)
     started, deadline = time.monotonic(), time.monotonic() + 1800
     while True:
         try:

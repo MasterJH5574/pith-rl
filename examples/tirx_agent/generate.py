@@ -792,7 +792,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
             if bootstrap['exit_code'] or bootstrap['timed_out']:
                 raise RuntimeError('Empty-workspace bootstrap failed: ' + str(bootstrap))
             if runner:
-                await run_tool.seed(env)
+                await run_tool.seed(env, launch_deadline=launch_deadline)
                 env = gpu_run.RunnerEnvironment(env, gpu_run.GpuRunner(config['judge_url'], directory / 'gpu-runs',
                                                                        limit=gpu_run_limit,
                                                                        launch_deadline=launch_deadline))

@@ -393,6 +393,10 @@ class GpuRunner:
         args = judge_arguments(argv, save)
         record = {'argv': argv, 'judge_args': args, 'files': {k: hashlib.sha256(v).hexdigest() for k, v in relative.items()},
                   'started': time.time()}
+        # A run refunded below for a reason of ours (the GPU unavailable, or never starting the launch):
+        # its time is not the model's either (episode_clock 'judge_infra_failure').
+        clock = episode_clock.CLOCK.get()
+        mark = clock.mark() if clock is not None else None
         try:
             envelope, service = await asyncio.to_thread(self.request, relative, args, stem)
         except episode_clock.WaitCapExceeded:
@@ -412,12 +416,16 @@ class GpuRunner:
             print(f'{self.directory}: GPU canary failed after run {number}: {envelope["canary"]}', flush=True)
         if isinstance(envelope, dict) and envelope.get('step') == 'unavailable':
             self.used -= cost
+            if mark is not None:
+                clock.exclude_since('judge_infra_failure', mark)
             print(f'{self.directory}: GPU runs unavailable: {envelope.get("error")}', flush=True)
             return self.refused('run_kernel: the GPU is not available for runs right now; nothing ran and the run '
                                 'was not counted. Try again later.', code=1), []
         if isinstance(envelope, dict) and (envelope.get('launch_deadline') or {}).get('outcome') == 'not_started':
             # The GPU never began the launch (remote_runner.launch_deadline): the service's fault, as above.
             self.used -= cost
+            if mark is not None:
+                clock.exclude_since('judge_infra_failure', mark)
             return self.refused('run_kernel: the GPU service was unavailable (the GPU did not start the launch); '
                                 'nothing ran and the run was not counted. Try again later.', code=1), []
         text, code = self.describe(envelope, service, number)

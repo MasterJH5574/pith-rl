@@ -831,10 +831,46 @@ class RunnerTests(unittest.TestCase):
                 self.assertIsNone(runner.launch_deadline(result, deadline, seconds))
         self.assertFalse(runner._suspect({'exit_code': 0, 'stdout': 'ok', 'stderr': ''}))
 
-    def test_the_help_states_both_limits(self):
-        text = module('run_kernel').__doc__
-        self.assertIn('a launch may run for up to 10 s on the GPU and a GPU run for about a minute', ' '.join(text.split()))
+    def test_the_help_is_true_with_the_switch_on_or_off(self):
+        import gzip
+        import io
+        import tarfile
+        from . import run_tool
 
+        def seeded_help(launch_deadline):
+            with tarfile.open(fileobj=io.BytesIO(gzip.decompress(run_tool.archive(launch_deadline)))) as tar:
+                return ' '.join(tar.extractfile('run_kernel.py').read().decode().split('"""')[1].split())
+        on, off = seeded_help(True), seeded_help(False)
+        self.assertIn('each GPU run has a time limit of about a minute on the GPU and its compile has its own; the '
+                      'checked launch may run for up to 10 s on the GPU, the --bench and --profile launches only to '
+                      "the run's limit; an episode has a limited number of GPU runs", on)
+        self.assertIn('each GPU run has a time limit of about a minute on the GPU and its compile has its own; an '
+                      'episode has a limited number of GPU runs', off)
+        self.assertNotIn('10 s', off)
+        self.assertEqual(run_tool.archive(), run_tool.archive(True))
+
+    def test_a_refunded_run_is_ours_on_the_episode_clock(self):
+        import asyncio
+        from . import episode_clock
+        from .gpu_run import GpuRunner
+        envelopes = {'not_started': {'exit_code': 87, 'stdout': '', 'stderr': '', 'step': 'run',
+                                     'launch_deadline': {'outcome': 'not_started'}},
+                     'unavailable': {'step': 'unavailable', 'error': 'the GPU failed its check after an earlier run'},
+                     'ran': {'exit_code': 0, 'stdout': 'ran k once', 'stderr': '', 'step': 'run'}}
+        for name, envelope in envelopes.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                runner = GpuRunner('http://judge', directory)
+                clock = MagicMock()
+                clock.mark.return_value = 'mark'
+                token = episode_clock.CLOCK.set(clock)
+                try:
+                    with patch.object(runner, 'request', return_value=(envelope, {'status': 'COMPLETED'})):
+                        asyncio.run(runner._run(['/workspace/k.py'], {'/workspace/k.py': b''}, '/workspace/k.py',
+                                                None, '/workspace/run-output.npz'))
+                finally:
+                    episode_clock.CLOCK.reset(token)
+                excluded = [c for c in clock.exclude_since.call_args_list if c.args == ('judge_infra_failure', 'mark')]
+                self.assertEqual((len(excluded), runner.used), (0, 1) if name == 'ran' else (1, 0))
 
 if __name__ == '__main__':
     unittest.main()
