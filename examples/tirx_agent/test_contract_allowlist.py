@@ -3,6 +3,7 @@ symbol reader (factory_contract.undefined_symbols). Pure ast and ELF parsing: no
 import importlib.util
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
@@ -122,8 +123,77 @@ class LibrarySymbols(unittest.TestCase):
         symbols = module.undefined_symbols(_ctypes.__file__)
         self.assertIn('ffi_call', symbols)
         self.assertFalse(symbols & {'PyInit__ctypes'})  # defined, not imported
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(module.UnreadableLibrary):
             module.undefined_symbols(__file__)
+        # A truncated or corrupted library is refused, never a parse crash in the trusted prepare step.
+        library = Path(_ctypes.__file__).read_bytes()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'candidate.so'
+            for cut in (0, 16, 64, 1024, len(library) // 2, len(library) - 1):
+                with self.subTest(cut=cut):
+                    path.write_bytes(library[:cut])
+                    try:
+                        found = module.library_violations(path)
+                    except Exception as exc:  # pragma: no cover - the failure being tested
+                        self.fail(f'library_violations raised {exc!r}')
+                    self.assertTrue(found == [] or found[0].startswith(('The compiled kernel library could not be read',
+                                                                         'Unsupported host call')), found)
+            # Section headers pointing past the end of the file.
+            corrupt = bytearray(library)
+            corrupt[0x28:0x30] = (len(library) + 4096).to_bytes(8, 'little')
+            path.write_bytes(bytes(corrupt))
+            self.assertEqual(module.library_violations(path),
+                             ['The compiled kernel library could not be read to check its host calls'])
+            self.assertEqual(module.library_violations(Path(directory) / 'missing.so'),
+                             ['The compiled kernel library could not be read to check its host calls'])
+
+
+
+class CompiledModuleChecks(unittest.TestCase):
+    """factory_contract.module_violations on a stand-in of tvm.compile's result."""
+    DEFAULT = {'arch': 'sm_100a', 'compiler': 'nvrtc', 'nvcc': ['--use_fast_math'], 'nvrtc': ['--use_fast_math'],
+               'ptxas': ['-v']}
+
+    def setUp(self):
+        import json
+        import types
+        from unittest import mock
+        backend = types.ModuleType('tvm_tirx.backend.cuda.backend_config')
+        backend.resolve_backend_config = lambda config, target: dict(self.DEFAULT)
+        stubs = {name: types.ModuleType(name) for name in ('tvm_tirx', 'tvm_tirx.backend', 'tvm_tirx.backend.cuda')}
+        stubs['tvm_tirx.backend.cuda.backend_config'] = backend
+        patcher = mock.patch.dict(sys.modules, stubs)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        spec = importlib.util.spec_from_file_location('factory_contract_modules', BASE / 'factory_contract.py')
+        self.contract = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.contract)
+        self.json = json
+
+    def executable(self, lookups, kernels, source, config=None):
+        import types
+        cuda = types.SimpleNamespace(
+            kind='cuda', get_function=lambda name: lambda: (b'', 'cuda', kernels),
+            inspect_source=lambda fmt='': self.json.dumps({'cuda': config or self.DEFAULT}) if fmt == 'backend_config' else source)
+        ll = ''.join(f'@.tvm_func.{name} = internal global ptr null\n' for name in lookups)
+        host = types.SimpleNamespace(inspect_source=lambda fmt: ll, imports=[cuda])
+        return types.SimpleNamespace(mod=host)
+
+    def test_own_kernels_come_from_the_module_function_table(self):
+        source = '// __global__ void write(int x)\nextern "C" __global__ void __maxnreg__(255) k_kernel(float* A) {}'
+        ok = self.executable(['k_kernel', 'runtime.cuTensorMapEncodeTiled'], ('k_kernel',), source)
+        self.assertEqual(self.contract.module_violations(ok), [])
+        # A name the CUDA text mentions but the module does not implement is not one of its kernels.
+        refused = self.executable(['write'], ('k_kernel',), source)
+        self.assertEqual(self.contract.module_violations(refused),
+                         ['Unsupported host function call in the compiled kernel: write'])
+
+    def test_compiler_arguments_must_be_the_defaults(self):
+        self.assertEqual(self.contract.module_violations(self.executable(
+            [], (), '', {**self.DEFAULT, 'compiler': 'nvcc', 'arch': 'sm_100f'})), [])
+        self.assertEqual(self.contract.module_violations(self.executable(
+            [], (), '', {**self.DEFAULT, 'nvcc': ['-Xcompiler', '-x']})),
+            ['Unsupported CUDA backend_config: nvcc=["-Xcompiler", "-x"]'])
 
 
 if __name__ == '__main__':

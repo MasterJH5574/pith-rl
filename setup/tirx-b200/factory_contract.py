@@ -131,25 +131,46 @@ HOST_SYMBOLS = frozenset({
 HOST_FUNCTIONS = frozenset({'runtime.cuTensorMapEncodeTiled'})
 
 
+class UnreadableLibrary(ValueError):
+    """A library undefined_symbols cannot parse as a 64-bit little-endian ELF file."""
+
+
 def undefined_symbols(path):
-    """The names of the undefined dynamic symbols (.dynsym) of a 64-bit little-endian ELF library."""
+    """The names of the undefined dynamic symbols (.dynsym) of a 64-bit little-endian ELF library.
+    Raises UnreadableLibrary when the file is not one, or a header, section or name lies outside it."""
     import struct
     data = Path(path).read_bytes()
-    if data[:4] != b'\x7fELF' or data[4] != 2 or data[5] != 1:
-        raise RuntimeError(f'{path} is not a 64-bit little-endian ELF file')
-    shoff, = struct.unpack_from('<Q', data, 0x28)
-    shentsize, shnum = struct.unpack_from('<HH', data, 0x3A)
-    sections = [struct.unpack_from('<IIQQQQIIQQ', data, shoff + i * shentsize) for i in range(shnum)]
+
+    def unpack(layout, at):
+        if at < 0 or at + struct.calcsize(layout) > len(data):
+            raise UnreadableLibrary(f'{path}: a structure at byte {at} lies outside the file')
+        return struct.unpack_from(layout, data, at)
+
+    if len(data) < 64 or data[:4] != b'\x7fELF' or data[4] != 2 or data[5] != 1:
+        raise UnreadableLibrary(f'{path} is not a 64-bit little-endian ELF file')
+    shoff, = unpack('<Q', 0x28)
+    shentsize, shnum = unpack('<HH', 0x3A)
+    if shentsize < 64:
+        raise UnreadableLibrary(f'{path}: section headers of {shentsize} bytes')
+    sections = [unpack('<IIQQQQIIQQ', shoff + i * shentsize) for i in range(shnum)]
     names = set()
     for _, kind, _, _, offset, size, link, _, _, entsize in sections:
         if kind != 11:  # SHT_DYNSYM
             continue
-        strtab = sections[link][4]
+        if entsize < 24 or link >= len(sections):
+            raise UnreadableLibrary(f'{path}: a malformed dynamic symbol table')
+        strtab, strsize = sections[link][4], sections[link][5]
         for at in range(offset, offset + size, entsize):
-            name, _, _, shndx = struct.unpack_from('<IBBH', data, at)
+            name, _, _, shndx = unpack('<IBBH', at)
             if name and shndx == 0:  # SHN_UNDEF
-                end = data.index(b'\0', strtab + name)
-                names.add(data[strtab + name:end].decode())
+                start = strtab + name
+                end = data.find(b'\0', start, strtab + strsize)
+                if name >= strsize or end < 0:
+                    raise UnreadableLibrary(f'{path}: a symbol name outside its string table')
+                try:
+                    names.add(data[start:end].decode())
+                except UnicodeDecodeError:
+                    raise UnreadableLibrary(f'{path}: a symbol name that is not text') from None
     return names
 
 
@@ -158,7 +179,11 @@ def module_violations(executable):
     CUDA module whose resolved backend_config passes the compilers other arguments than the target's
     default (the load-time CUDA compile runs NVRTC or nvcc with them; arch, target_format and the choice
     of compiler may differ), and a host lookup of a function by name other than HOST_FUNCTIONS and its
-    own kernels."""
+    own kernels.
+
+    tvm.compile resolves the backend_config but leaves the CUDA source uncompiled (the loader compiles it:
+    task_worker.compile_device_source in prepare, the library load in the measure), so the workers call
+    this right after tvm.compile, before any CUDA compiler runs."""
     import json
     import re
     from tvm_tirx.backend.cuda.backend_config import resolve_backend_config
@@ -172,11 +197,12 @@ def module_violations(executable):
         if changed:
             found.append('Unsupported CUDA backend_config: ' + ', '.join(
                 f'{key}={json.dumps(config.get(key))}' for key in changed))
-    # The host code caches each function it looks up by name in a global .tvm_func.<name>; its own kernels
-    # are the __global__ functions of its CUDA source.
+    # The host code caches each function it looks up by name in a global .tvm_func.<name>. Its own kernels
+    # are the function table of each CUDA module: the names __tvm_cuda_binary returns with the code, the
+    # ones the module registers when it is loaded (compile_device_source reads the same accessor). A
+    # module's function lookup itself needs the CUDA runtime, which this CPU sandbox does not have.
     looked_up = set(re.findall(r'^@"?\.tvm_func\.([^"\s]+)"? = ', executable.mod.inspect_source('ll'), re.M))
-    kernels = {name for m in cuda for name in re.findall(
-        r'__global__\s+void\s+(?:__\w+__\([^)]*\)\s+)*(\w+)\s*\(', m.inspect_source())}
+    kernels = {str(name) for m in cuda for name in m.get_function('__tvm_cuda_binary')()[2]}
     calls = sorted(looked_up - HOST_FUNCTIONS - kernels)
     if calls:
         found.append('Unsupported host function call in the compiled kernel: ' + ', '.join(calls))
@@ -184,6 +210,10 @@ def module_violations(executable):
 
 
 def library_violations(library):
-    """[message] for the library export_library wrote: undefined dynamic symbols outside HOST_SYMBOLS."""
-    symbols = sorted(undefined_symbols(library) - HOST_SYMBOLS)
+    """[message] for the library export_library wrote: undefined dynamic symbols outside HOST_SYMBOLS,
+    or a library whose symbols cannot be read."""
+    try:
+        symbols = sorted(undefined_symbols(library) - HOST_SYMBOLS)
+    except (UnreadableLibrary, OSError):
+        return ['The compiled kernel library could not be read to check its host calls']
     return ['Unsupported host call in the compiled kernel: ' + ', '.join(symbols)] if symbols else []
