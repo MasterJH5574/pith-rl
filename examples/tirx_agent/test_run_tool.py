@@ -234,6 +234,31 @@ class GpuRunTest(unittest.TestCase):
             self.assertIn('this run needs 2', refused['output'])
             self.assertEqual(runner.used, 2)
 
+    def test_profiler_programs_prepare_off_the_gpu(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as directory:
+            runner = self.gpu_run.GpuRunner('http://127.0.0.1:1', directory)
+            for tool, key in (('kcoral_ncu', 'ncu_args'), ('kcoral_nsys', 'nsys_args')):
+                request = {'tool': tool, key: ['--x'], 'application': ['python', 'a.py'], 'env': {'A': '1'},
+                           'timeout': 300}
+                with mock.patch.object(runner, 'execute', return_value=({}, {})) as execute:
+                    runner.tool_request(request, b'tar')
+                ops = execute.call_args.args[0].instructions
+                functions = {op['id']: op for op in ops if op['op'] == 'get_function'}
+                runs = [op for op in ops if op['op'] == 'run']
+                self.assertEqual(len(runs), 2, tool)
+                prepare, capture = (functions[run['fn']['$ref']] for run in runs)
+                self.assertEqual((prepare['name'], prepare.get('cpu_only')), ('prepare_profile', True))
+                self.assertEqual((capture['name'], capture.get('cpu_only', False)), (tool.split('_')[1], False))
+                self.assertEqual(runs[0]['args'][2:], [['python', 'a.py'], tool == 'kcoral_ncu'])
+                # The capture gets the request's arguments and the prepared handle, by reference.
+                self.assertEqual(runs[1]['args'][2:], [['--x'], ['python', 'a.py'], {'A': '1'}, {'$ref': runs[0]['id']}])
+                self.assertEqual(runs[0]['args'][1], runs[1]['args'][1])  # the same uploaded inputs
+                self.assertEqual(ops[-1]['value'], {'$ref': runs[1]['id']})
+                # Both functions are in the uploaded runner module.
+                self.assertTrue(all(f'\ndef {name}(' in runner.module for name in ('prepare_profile', capture['name'])))
+
     def test_selected_files(self):
         import io
         import tarfile
@@ -367,6 +392,63 @@ class RemoteRunnerTest(unittest.TestCase):
         # The shim changes a launch only when it carries the shared-memory opt-in (mode 2).
         self.assertIn('sharedMemoryMode == 2', kernel.LAUNCH_SHIM)
         self.assertIn('CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES', kernel.LAUNCH_SHIM)
+
+    def test_profilers_compile_before_the_lease(self):
+        from unittest import mock
+        runner = _module('remote_runner')
+        with tempfile.TemporaryDirectory() as directory:
+            compiled = Path(directory) / 'compiled'
+            compiled.mkdir()
+            argv = ['/usr/bin/python3', '/opt/trusted/run_kernel.py', '--stage', 'run']
+            # The cpu_only run compiles the application and builds the shim.
+            with mock.patch.object(runner, '_run_kernel_application', return_value=(argv, compiled, None)) as built, \
+                    mock.patch.object(runner, '_launch_shim', return_value=b'ELF'), \
+                    mock.patch.object(runner, '_archive_files', return_value={'k.py': b''}):
+                prepared = runner.prepare_profile({}, b'', ['python', 'run_kernel.py', 'k.py'], True)
+                self.assertEqual(built.call_args.args[1:], ({'k.py': b''}, ['python', 'run_kernel.py', 'k.py']))
+            self.assertEqual({k: v for k, v in prepared.items() if k != 'shim_seconds'},
+                             {'program': argv, 'artifacts': str(compiled), 'failed': None, 'shim': b'ELF'})
+            # The capture under the lease uses them and compiles nothing itself.
+            captured = []
+
+            def tool_run(trusted, archive, program, overrides, **kwargs):
+                captured.append((program, kwargs['artifacts'], kwargs['files']))
+                return {'returncode': 0, 'report': None}
+
+            unexpected = mock.Mock(side_effect=AssertionError('ran under the lease'))
+            with mock.patch.object(runner, '_tool_run', tool_run), \
+                    mock.patch.object(runner, '_run_kernel_application', unexpected), \
+                    mock.patch.object(runner, '_launch_shim', unexpected), \
+                    mock.patch.object(runner, '_archive_files', return_value={'k.py': b''}), \
+                    mock.patch.object(runner, '_executable', return_value='/x/ncu'), \
+                    mock.patch.object(runner, '_install_root', return_value=None), \
+                    mock.patch.object(runner, '_version', return_value='v'):
+                outcome = runner.ncu({}, b'', ['--set', 'full'], ['python', 'run_kernel.py', 'k.py'], {}, prepared)
+                self.assertEqual(captured[-1][0][-4:], argv)
+                self.assertEqual((captured[-1][1], captured[-1][2][runner.SHIM]), (compiled, b'ELF'))
+                self.assertTrue(outcome['launch_shim'])
+                self.assertFalse(compiled.exists())  # removed after the capture, as before
+                compiled.mkdir()
+                runner.nsys({}, b'', [], ['python', 'run_kernel.py', 'k.py'], {}, {**prepared, 'shim': None})
+                self.assertEqual((captured[-1][0][-4:], captured[-1][1]), (argv, compiled))
+                self.assertNotIn(runner.SHIM, captured[-1][2])
+                self.assertFalse(compiled.exists())
+                # A compile that failed in the cpu_only run is the outcome, with no capture.
+                failed = {'step': 'compile', 'returncode': 2, 'stdout': 'bad', 'stderr': ''}
+                with mock.patch.object(runner, '_device_uuid', return_value='gpu'):
+                    outcome = runner.ncu({}, b'', [], ['python', 'run_kernel.py', 'k.py'], {},
+                                         {'program': None, 'artifacts': None, 'failed': failed, 'shim': None,
+                                          'shim_seconds': 0.0})
+                self.assertEqual((outcome['step'], outcome['report'], len(captured)), ('compile', None, 2))
+        # Without the cpu_only run's handle (an older client's request) the capture compiles as before.
+        with mock.patch.object(runner, '_run_kernel_application', return_value=(None, None, None)) as built, \
+                mock.patch.object(runner, '_launch_shim', return_value=None), \
+                mock.patch.object(runner, '_tool_run', return_value={'returncode': 0, 'report': None}), \
+                mock.patch.object(runner, '_archive_files', return_value={'a.py': b''}), \
+                mock.patch.object(runner, '_executable', return_value='/x/ncu'), \
+                mock.patch.object(runner, '_version', return_value='v'):
+            runner.ncu({}, b'', [], ['python', 'a.py'], {})
+            self.assertEqual(built.call_count, 1)
 
     def test_the_launch_shim_is_built_once_per_runner_source(self):
         from unittest import mock

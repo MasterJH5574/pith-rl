@@ -391,7 +391,9 @@ def _brief(compiled):
 # workspace shims build with the harness's own code; but each command runs in a fresh kcoral bwrap
 # (uid 65534, no network, the request's files only in /work) under RUN_SECONDS, never as the server's
 # user in a host temporary directory. A Python request is split like run_kernel's: its sandbox starts
-# and imports in the cpu_only prepare_python, and run_python runs it under the lease.
+# and imports in the cpu_only prepare_python, and run_python runs it under the lease. A profiler
+# request (ncu, nsys) compiles a run_kernel.py application, and builds ncu's launch shim, in the
+# cpu_only prepare_profile; only the capture runs under the lease.
 
 TOOL_TEXT_LIMIT = 64 * 1024
 REPORT_LIMIT = 32 * 1024**2
@@ -758,18 +760,46 @@ def _ncu_summary(details):
     return '\n'.join(lines)
 
 
-def ncu(trusted, archive, ncu_args, application, overrides):
+def prepare_profile(trusted, archive, application, shim=False):
+    """cpu_only: the profilers' work that needs no GPU, done before their run takes the lease: a
+    run_kernel.py application's compile (_run_kernel_application) and, with ``shim``, the launch
+    shim. Returns the handle ncu or nsys takes as ``prepared``. (In the 128K rollouts of 2026-12, that
+    compile inside the profiler's run held the lease a median 6.6 s per run_kernel.py capture.)"""
+    program, artifacts, failed = _run_kernel_application(trusted, _archive_files(archive), application)
+    prepared = {'program': program, 'artifacts': str(artifacts) if artifacts is not None else None,
+                'failed': failed, 'shim': None, 'shim_seconds': 0.0}
+    if shim and failed is None:
+        built = _time.monotonic()
+        prepared['shim'] = _launch_shim(trusted)
+        prepared['shim_seconds'] = round(_time.monotonic() - built, 3)
+    return prepared
+
+
+def _prepared_application(trusted, files, application, prepared, shim=False):
+    """(program, artifacts, failed, shim, shim seconds) of prepare_profile's handle; without one (a
+    request built before prepare_profile existed), the same steps run here, under the lease."""
+    import pathlib
+    if prepared is None:
+        program, artifacts, failed = _run_kernel_application(trusted, files, application)
+        prepared = {'program': program, 'artifacts': artifacts, 'failed': failed, 'shim': None, 'shim_seconds': 0.0}
+        if shim and failed is None:
+            built = _time.monotonic()
+            prepared['shim'] = _launch_shim(trusted)
+            prepared['shim_seconds'] = round(_time.monotonic() - built, 3)
+    artifacts = pathlib.Path(prepared['artifacts']) if prepared['artifacts'] is not None else None
+    return prepared['program'], artifacts, prepared['failed'], prepared['shim'], prepared['shim_seconds']
+
+
+def ncu(trusted, archive, ncu_args, application, overrides, prepared=None):
     """Under the GPU lease: an Nsight Compute capture; the report comes back as bytes, with its details
     page as text and a short summary of each profiled launch. An application that is run_kernel.py
-    profiles that kernel's launch: it is compiled first (without the GPU) as for a run."""
+    profiles that kernel's launch: it is compiled first (without the GPU) as for a run, in
+    prepare_profile's cpu_only run when ``prepared`` is its handle."""
     tool = _executable('ncu', '/opt/nvidia/nsight-compute/*/ncu', '/usr/local/cuda/bin/ncu')
     files = _archive_files(archive)
-    program, artifacts, failed = _run_kernel_application(trusted, files, application)
+    program, artifacts, failed, shim, built = _prepared_application(trusted, files, application, prepared, shim=True)
     if failed is not None:
         return {**failed, 'report': None, 'device_uuid': _device_uuid(), 'isolation': ISOLATION}
-    built = _time.monotonic()
-    shim = _launch_shim(trusted)
-    built = round(_time.monotonic() - built, 3)
     preload = []
     if shim is not None:  # set inside the sandbox (bwrap itself runs on the host, without /work)
         files = {**files, SHIM: shim}
@@ -875,10 +905,10 @@ def _nsys_summary(stats):
     return '\n'.join(table)
 
 
-def nsys(trusted, archive, nsys_args, application, overrides):
+def nsys(trusted, archive, nsys_args, application, overrides, prepared=None):
     """Under the GPU lease: an Nsight Systems profile; the report comes back as bytes, with a text
     summary of its CUDA tables (nsys stats, rendered without the GPU). An application that is
-    run_kernel.py is compiled first, as for ncu."""
+    run_kernel.py is compiled first, as for ncu (in prepare_profile when ``prepared`` is its handle)."""
     import glob
     import pathlib
     # The install tree itself, not CUDA's `nsys` wrapper script, which looks for that tree in /opt/nvidia
@@ -896,7 +926,7 @@ def nsys(trusted, archive, nsys_args, application, overrides):
     if not any(o.split('=', 1)[0] == '--cpuctxsw' for o in options):
         options += ['--cpuctxsw=none']
     files = _archive_files(archive)
-    program, artifacts, failed = _run_kernel_application(trusted, files, application)
+    program, artifacts, failed, _, _ = _prepared_application(trusted, files, application, prepared)
     if failed is not None:
         return {**failed, 'report': None, 'device_uuid': _device_uuid(), 'isolation': ISOLATION}
 

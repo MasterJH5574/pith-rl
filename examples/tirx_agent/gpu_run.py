@@ -618,12 +618,14 @@ class GpuRunner:
             run = p.get_function(module=m, name='run_python')
             r = p.run(fn=run, args=[p.run(fn=prepare, args=[self.trusted, inputs, request['arguments'], env]),
                                     self.trusted])
-        elif tool == 'kcoral_ncu':
-            r = p.run(fn=p.get_function(module=m, name='ncu'),
-                      args=[self.trusted, inputs, request['ncu_args'], request['application'], env])
-        elif tool == 'kcoral_nsys':
-            r = p.run(fn=p.get_function(module=m, name='nsys'),
-                      args=[self.trusted, inputs, request['nsys_args'], request['application'], env])
+        elif tool in ('kcoral_ncu', 'kcoral_nsys'):
+            # A run_kernel.py application's compile (and ncu's launch shim) need no GPU: they run in a
+            # cpu_only run first, so the lease is held for the capture only.
+            prepare = p.get_function(module=m, name='prepare_profile', cpu_only=True)
+            prepared = p.run(fn=prepare, args=[self.trusted, inputs, request['application'], tool == 'kcoral_ncu'])
+            name, options = ('ncu', request['ncu_args']) if tool == 'kcoral_ncu' else ('nsys', request['nsys_args'])
+            r = p.run(fn=p.get_function(module=m, name=name),
+                      args=[self.trusted, inputs, options, request['application'], env, prepared])
         elif tool == 'kcoral_compute_sanitizer':
             r = p.run(fn=p.get_function(module=m, name='compute_sanitizer'),
                       args=[self.trusted, inputs, request['arguments'], request['fetch'], env])
