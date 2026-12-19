@@ -43,7 +43,7 @@ the other narrow types through ml_dtypes). In the saved .npz and in --show/--exp
 types are widened to float32 (packed 4-bit types stay raw uint8 bytes). Parameters keep their
 declared shapes, so an array must have exactly that shape.
 
-Limits: each GPU run has a time limit of about a minute on the GPU and its compile has its own; an
+Limits: each GPU run has a time limit of 90 s on the GPU and its compile has its own; an
 episode has a limited number of GPU runs (a --profile run counts as two), and each result says how
 many remain. The files sent are
 FILE, the Python files beside it and --inputs (32 MiB in all); --set expressions run on the GPU

@@ -91,6 +91,60 @@ class RunToolTest(unittest.TestCase):
             done = subprocess.run(['python3', str(root / 'kcoral_ncu.py'), '--help'], capture_output=True, text=True)
             self.assertIn('Example:\n  python /workspace/.tirx/kcoral_ncu.py', done.stdout)
 
+    def test_profiled_bench_and_timeout_are_what_runs(self):
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / '.tirx'
+            subprocess.run(run_tool.write_command(root=str(root)), shell=True, check=True)
+            (Path(directory) / 'k.py').write_text('k = 1')
+            dropped = ('kcoral_ncu: --bench was dropped from the run_kernel.py application, so ncu profiles its one '
+                       'checked launch. With --bench, ncu also replays and profiles every timed launch, which '
+                       'usually runs past the 90 s limit. To keep --bench, give ncu a launch count (-c N).')
+
+            def prepare(tool, *argv):
+                done = subprocess.run(['python3', str(root / f'{tool}.py'), '--prepare-request', *argv],
+                                      capture_output=True, text=True, cwd=directory)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return json.loads((root / 'request/request.json').read_text())
+
+            app = ['python', '/workspace/.tirx/run_kernel.py', 'k.py']
+            # Without a launch selection ncu profiles the checked launch: --bench and its --reps are dropped.
+            request = prepare('kcoral_ncu', '-o', 'r', '-f', '--', *app, '--bench', '--fill', '1', '--reps', '5')
+            self.assertEqual(request['application'], [*app, '--fill', '1'])
+            self.assertEqual(request['notes'], [dropped])
+            request = prepare('kcoral_ncu', '-o', 'r', '-f', '--', 'ncu', '--set', 'full', *app, '--reps=5', '--bench')
+            self.assertEqual(request['application'], app)
+            # With one, the model chose the launches: the application is kept.
+            for selection in (['-c', '3'], ['--launch-count=3'], ['-s', '2'], ['-c3']):
+                request = prepare('kcoral_ncu', '-o', 'r', '-f', *selection, '--', *app, '--bench')
+                self.assertEqual(request['application'], [*app, '--bench'], selection)
+                self.assertEqual(request['notes'], [], selection)
+            # Other applications and nsys are untouched.
+            request = prepare('kcoral_ncu', '-o', 'r', '-f', '--', 'python', 'k.py', '--bench')
+            self.assertEqual((request['application'], request['notes']), (['python', 'k.py', '--bench'], []))
+            request = prepare('kcoral_nsys', '-o', 'r.nsys-rep', '-f', '--', *app, '--bench')
+            self.assertEqual((request['application'], request['notes']), ([*app, '--bench'], []))
+            # A --timeout past a run's limit is accepted, and the result says it does not extend the run.
+            note = 'kcoral_python: --timeout 1500 does not extend the run: each run is stopped after 90 s on the GPU.'
+            self.assertEqual(prepare('kcoral_python', '--timeout', '1500', '--', 'k.py')['notes'], [note])
+            self.assertEqual(prepare('kcoral_python', '--timeout=1500', '--', 'k.py')['notes'], [note])
+            self.assertEqual(prepare('kcoral_python', '--timeout', '60', '--', 'k.py')['notes'], [])
+            self.assertEqual(prepare('kcoral_python', '--', 'k.py')['notes'], [])  # the default 300
+            self.assertEqual(prepare('kcoral_ncu', '--timeout', '600', '-o', 'r', '-f', '--', 'python', 'k.py')['notes'],
+                             ['kcoral_ncu: --timeout 600 does not extend the run: each run is stopped after 90 s on '
+                              'the GPU.'])
+            # The help describes --timeout as it works here, with argparse's own layout.
+            for tool in run_tool.TOOLS:
+                done = subprocess.run(['python3', str(root / f'{tool}.py'), '--help'], capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                text = ' '.join(done.stdout.split())
+                self.assertIn('--timeout TIMEOUT accepted, 1-3600 (default: 300); it does not extend a run: each run '
+                              'is stopped after 90 s on the GPU', text, tool)
+                self.assertNotIn('increase only', text, tool)
+            # The limit the notes state is the runner's.
+            shim = (root / 'tool_shim.py').read_text()
+            self.assertIn(f"\nRUN_SECONDS = {_module('remote_runner').RUN_SECONDS}\n", shim)
+
     def test_seed_raises_when_the_write_fails(self):
         class Failing:
             async def run(self, command):

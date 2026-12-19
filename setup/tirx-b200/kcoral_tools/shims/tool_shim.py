@@ -46,6 +46,16 @@ WHOLE_COMMAND = ('{tool}: a GPU tool runs on the GPU only as the last command of
                  'run from a script). Nothing ran. Run it as:\n  {command}')
 PROFILERS = {'kcoral_ncu': 'ncu', 'kcoral_nsys': 'nsys'}
 PYTHON = re.compile(r'(\S*/)?python3?(\.\d+)?')  # python, python3, /opt/venv/bin/python, ...
+# A run's limit on the GPU (remote_runner.RUN_SECONDS). The harness's --timeout is the kcoral request's
+# limit and never extends it.
+RUN_SECONDS = 90
+TIMEOUT_HELP = f'accepted, 1-3600 (default: 300); it does not extend a run: each run is stopped after {RUN_SECONDS} s on the GPU'
+TIMEOUT_NOTE = '{tool}: --timeout {value} does not extend the run: each run is stopped after ' + f'{RUN_SECONDS} s on the GPU.'
+# ncu options that choose which launches to profile: with one of them, the model chose the launches.
+NCU_LAUNCH_OPTIONS = ('-c', '--launch-count', '-s', '--launch-skip', '--launch-skip-before-match')
+BENCH_DROPPED = ('kcoral_ncu: --bench was dropped from the run_kernel.py application, so ncu profiles its one '
+                 'checked launch. With --bench, ncu also replays and profiles every timed launch, which usually '
+                 f'runs past the {RUN_SECONDS} s limit. To keep --bench, give ncu a launch count (-c N).')
 
 
 def module(tool):
@@ -59,12 +69,26 @@ def with_remote(argv):
 
 
 def help_text(tool):
+    tool_module = module(tool)
+    harness_wrapper_args = tool_module.add_wrapper_args
+
+    def wrapper_args(parser):
+        # The harness's own options, with --timeout described as it works here.
+        harness_wrapper_args(parser)
+        for action in parser._actions:
+            if '--timeout' in action.option_strings:
+                action.help = TIMEOUT_HELP
+
     out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        try:
-            module(tool).parse_args(['--help'])
-        except SystemExit:
-            pass
+    tool_module.add_wrapper_args = wrapper_args
+    try:
+        with contextlib.redirect_stdout(out):
+            try:
+                tool_module.parse_args(['--help'])
+            except SystemExit:
+                pass
+    finally:
+        tool_module.add_wrapper_args = harness_wrapper_args
     lines = []
     skip = False
     for line in out.getvalue().splitlines():
@@ -156,6 +180,32 @@ def kernel_name_prefix(ncu_args, notes):
     return out
 
 
+def without_bench(application, ncu_args, notes):
+    """A profiled run_kernel.py application without --bench (and its --reps N) when ncu was given no
+    launch selection: ncu then profiles the checked launch, as run_kernel.py --profile does, instead
+    of replaying every timed launch (in the 128K rollouts of 2026-12, 70 of the 74 such captures that
+    reached the profiler ran into the run's limit and returned no report)."""
+    tokens = list(application)
+    start = 1 if tokens[:1] and PYTHON.fullmatch(tokens[0]) else 0
+    if len(tokens) <= start or posixpath.basename(tokens[start]) != 'run_kernel.py' or '--bench' not in tokens:
+        return application
+    if any(token in NCU_LAUNCH_OPTIONS or token.split('=', 1)[0] in NCU_LAUNCH_OPTIONS
+           or re.fullmatch(r'-[cs]\d+', token) for token in ncu_args):
+        return application
+    kept, skip = tokens[:start + 1], False
+    for token in tokens[start + 1:]:
+        if skip:
+            skip = False
+        elif token == '--bench' or token.startswith('--reps='):
+            pass
+        elif token == '--reps':
+            skip = True
+        else:
+            kept.append(token)
+    notes.append(BENCH_DROPPED)
+    return kept
+
+
 RUN_KERNEL_VALUED = {'--entry', '--set', '--inputs', '--fill', '--raw', '--show', '--expect', '--atol', '--rtol',
                      '--save', '--reps', '--ctas'}
 
@@ -204,6 +254,7 @@ def request_for(tool, argv, cwd):
         output = _absolute(args.export if tool == 'kcoral_ncu' else args.output, cwd)
         if tool == 'kcoral_ncu':
             request.update(ncu_args=kernel_name_prefix(profiler_args, notes))
+            application = without_bench(application, request['ncu_args'], notes)
         else:
             request.update(nsys_args=profiler_args)
         request.update(application=application, export=output, force_overwrite=args.force_overwrite)
@@ -215,6 +266,9 @@ def request_for(tool, argv, cwd):
         args, forwarded = parsed
         request.update(arguments=forwarded, output_dir=_absolute(args.output_dir, cwd),
                        force_overwrite=args.force_overwrite)
+    wrapper = argv[:argv.index('--')] if '--' in argv else argv
+    if args.timeout > RUN_SECONDS and any(token.split('=', 1)[0] == '--timeout' for token in wrapper):
+        notes.append(TIMEOUT_NOTE.format(tool=tool, value=args.timeout))
     request.update(env=args.env, timeout=args.timeout, notes=notes)
     return request, list(args.send), notes
 
