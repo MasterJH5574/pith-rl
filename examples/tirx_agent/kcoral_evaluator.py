@@ -559,6 +559,13 @@ def _older_live_ticket(tickets, name):
     return False
 
 
+# The waiter at the head of our queue (no older live ticket) polls for a free slot this often; the
+# others poll every poll_seconds. The slots are ~96% busy, so the head's poll is the handover gap
+# between a release and the next acquire: a replay of the real holds of 2026-12 (slots-investigation/
+# replay_check.py) put the 0.25 s mean gap of a 0.5 s poll at 97 s -> 114 s of mean wait.
+HEAD_POLL_SECONDS = 0.05
+
+
 # The hold log: one JSON line per kcoral_slot wait, appended after the slot is released, to
 # $TIRX_RL_RUNTIME/kcoral-slot-holds/<UTC day of the release>.log (read by slot_holds.py). It records
 # every holder of ours (evaluations, rechecks, gpu_run, profiles, calibration, audits, probes),
@@ -590,6 +597,7 @@ def slot_hold_record(timing, kind, released, outcome):
             'queue_position': timing.get('queue_position'), 'queue': timing.get('queue'),
             'kind': os.environ.get('TIRX_SLOT_KIND') or kind or timing.get('kind') or 'other',
             'retry': timing.get('retry'), 'expected_lease_seconds': timing.get('expected_lease_seconds'),
+            'poll_seconds': timing.get('poll_seconds'), 'head_at': timing.get('queue_head_at'),
             'host': socket.gethostname(), 'pid': os.getpid(), 'run': _run_name(), 'job': job,
             'program': os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else None,
             'outcome': outcome}
@@ -633,8 +641,12 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
     If the ticket cannot be created (for example ENOSPC/EDQUOT on a full quota), the waiter
     falls back to unordered polling for a slot rather than failing the evaluation.
 
+    The head of the queue (no older live ticket, checked on every poll) polls for a free slot
+    every HEAD_POLL_SECONDS; every other waiter, and the unordered fallback, every poll_seconds.
+
     `timing`, when given, receives wall-clock (epoch) slot_wait_start and slot_acquired, the
-    slot index, the number of tickets ahead at enqueue, the queue mode and the key's shift.
+    slot index, the number of tickets ahead at enqueue, the queue mode and the key's shift, when
+    the waiter first became the head (queue_head_at) and its last poll interval (poll_seconds).
 
     Every wait appends one record to the hold log (log_slot_hold) after the slot is released,
     with `kind` naming the holder (SLOT_KINDS; else timing['kind'], else 'other'). TIRX_SLOT_KIND,
@@ -660,12 +672,17 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
                                            if not other.startswith('.') and other < name)
         try:
             while True:
-                if ticket is None or not _older_live_ticket(tickets, name):
+                head = ticket is not None and not _older_live_ticket(tickets, name)
+                if head:
+                    timing.setdefault('queue_head_at', time.time())
+                interval = min(HEAD_POLL_SECONDS, poll_seconds) if head else poll_seconds
+                timing['poll_seconds'] = interval
+                if ticket is None or head:
                     taken = _try_slot(directory)
                     if taken:
                         break
                 episode_clock.check_cap()  # a judge that never frees a slot cannot hold the episode forever
-                time.sleep(poll_seconds)
+                time.sleep(interval)
         finally:
             if ticket is not None:
                 try:

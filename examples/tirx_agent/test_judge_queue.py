@@ -42,14 +42,14 @@ class QueueOrderTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.addCleanup(self.runtime.cleanup)
 
-    def served_order(self, waiters, old_style=()):
+    def served_order(self, waiters, old_style=(), poll=.01):
         """Hold every slot, queue waiters [(name, lease_seconds, retry)] in that order (plus
         old-style FIFO tickets of older clients), then free one slot: the names in service order."""
         from .kcoral_evaluator import KCORAL_MAX_IN_FLIGHT, kcoral_slot
         order, lock = [], threading.Lock()
 
         def wait(name, lease, retry):
-            with kcoral_slot(.01, lease_seconds=lease, retry=retry):
+            with kcoral_slot(poll, lease_seconds=lease, retry=retry):
                 with lock:
                     order.append(name)
                 time.sleep(.05)
@@ -82,11 +82,81 @@ class QueueOrderTests(unittest.TestCase):
         order = self.served_order([('long', 30.0, False), ('short', 2.0, False), ('retry', 30.0, True)])
         self.assertEqual(order, ['retry', 'short', 'long'])
 
+    def test_head_polling_keeps_the_order_at_the_default_poll(self):
+        # The head polls every HEAD_POLL_SECONDS and the rest every 0.5 s: the same service order.
+        order = self.served_order([('long', 30.0, False), ('short', 2.0, False), ('retry', 30.0, True)], poll=.5)
+        self.assertEqual(order, ['retry', 'short', 'long'])
+
     def test_an_arrival_time_ticket_sorts_among_shifted_ones(self):
         # Queued last with no shift, an older client's request still goes before a long one queued
         # earlier: their keys differ by the long one's shift.
         order = self.served_order([('long', 30.0, False)], old_style=['fifo'])
         self.assertEqual(order, ['fifo', 'long'])
+
+
+class HeadPollTests(unittest.TestCase):
+    """Only the waiter at the head of the queue polls fast (HEAD_POLL_SECONDS)."""
+
+    def setUp(self):
+        self.runtime = tempfile.TemporaryDirectory()
+        patcher = patch.dict(os.environ, {'TIRX_RL_RUNTIME': self.runtime.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.runtime.cleanup)
+
+    def sleeps(self, older, free, enqueue=None):
+        """The poll intervals of one wait: _older_live_ticket answers `older` in turn, _try_slot
+        `free` (None: all slots held) in turn."""
+        from . import kcoral_evaluator as module
+        slept, timing = [], {}
+        real = module._try_slot
+        answers = iter(free)
+
+        def try_slot(directory):
+            return real(directory) if next(answers) else None
+
+        patches = [patch.object(module, '_older_live_ticket', side_effect=list(older)),
+                   patch.object(module, '_try_slot', side_effect=try_slot),
+                   patch.object(module.time, 'sleep', side_effect=slept.append)]
+        if enqueue is not None:
+            patches.append(patch.object(module, '_enqueue', side_effect=enqueue))
+        with ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
+            with module.kcoral_slot(timing=timing):
+                pass
+        return slept, timing
+
+    def test_only_the_head_polls_fast(self):
+        from .kcoral_evaluator import HEAD_POLL_SECONDS
+        self.assertEqual(HEAD_POLL_SECONDS, 0.05)
+        # Behind two polls, then the head: no slot free on its first poll, one on its second.
+        slept, timing = self.sleeps(older=[True, True, False, False], free=[False, True])
+        self.assertEqual(slept, [0.5, 0.5, HEAD_POLL_SECONDS])
+        self.assertEqual(timing['poll_seconds'], HEAD_POLL_SECONDS)
+        self.assertLessEqual(timing['queue_head_at'], timing['slot_acquired'])
+
+    def test_a_waiter_that_loses_the_head_slows_down(self):
+        # Head first; then an older ticket appears (e.g. a retry keyed to the front); then head again.
+        slept, timing = self.sleeps(older=[False, True, True, False], free=[False, True])
+        self.assertEqual(slept, [0.05, 0.5, 0.5])
+
+    def test_the_unordered_fallback_keeps_its_poll(self):
+        import errno
+        full = OSError(errno.EDQUOT, 'Disk quota exceeded')
+        slept, timing = self.sleeps(older=[], free=[False, False, True], enqueue=full)
+        self.assertEqual(slept, [0.5, 0.5])
+        self.assertEqual((timing['queue'], timing['poll_seconds']), ('unordered (EDQUOT)', 0.5))
+        self.assertNotIn('queue_head_at', timing)
+
+    def test_the_hold_log_records_the_poll(self):
+        import json
+        from pathlib import Path
+        self.sleeps(older=[False], free=[True])
+        [line] = Path(self.runtime.name, 'kcoral-slot-holds').glob('*.log')
+        record = json.loads(line.read_text())
+        self.assertEqual(record['poll_seconds'], 0.05)
+        self.assertIsNotNone(record['head_at'])
 
 
 if __name__ == '__main__':
