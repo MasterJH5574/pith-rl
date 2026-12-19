@@ -775,8 +775,254 @@ def canary_stage(stdout):
     return 0 if ok else 1
 
 
-def main(argv=None, stdout=None):
-    stdout = stdout or sys.stdout
+# ---- the check before a GPU run: in the workspace, on the CPU ---------------------------------------
+#
+# A GPU run whose arguments are certain to fail there (a --set, --expect or --show expression that
+# raises, a parameter name or shape that does not match, an option the GPU run refuses) is answered
+# here with the message the GPU run would print, and nothing goes to the GPU. The check follows the GPU
+# stages' own steps in their order, on CPU arrays of the declared shapes, and refuses only at a step
+# that fails whatever the kernel computes. At anything it cannot decide (an expression that may read
+# files, the environment or the clock; a kernel file that does not load here; a step whose outcome
+# depends on the values the kernel writes) it stops, and the run goes to the GPU.
+
+CHECKED = 'run_kernel: checked before the GPU run: nothing ran on the GPU and the run was not counted.'
+CHECK_SECONDS = 20
+GPU_PYTHON = (3, 12)  # the GPU machine's Python: syntax errors are certain only under the same version
+# The check child's address-space limit (RLIMIT_AS). It runs inside the episode's sandbox, whose
+# Slurm step memory cgroup is 16 GiB (generate.py: make_environment(..., memory='16g'); the v12r
+# arms set no other value) and is shared with the model's own processes, so the child gets
+# min(8 GiB, a quarter of 16 GiB) = 4 GiB. The interpreter with NumPy, tvm_tirx and a loaded kernel
+# reserves about 1 GiB of it (1,025 MiB measured in the v12r image). A check that needs more is
+# undecided and the run goes to the GPU, which has its own 32 GiB limit.
+CHECK_MEMORY = 4 * 1024**3
+CHECK_BYTES = 256 * 1024**2  # parameters larger than this go to the GPU unchecked
+OUTSIDE = re.compile(r'\b(load|loadtxt|genfromtxt|fromfile|fromregex|memmap|open|import|__import__|exec|eval|'
+                     r'compile|globals|locals|vars|os|sys|subprocess|shutil|pathlib|Path|glob|environ|getenv|'
+                     r'input|breakpoint|time|datetime)\b')
+
+
+class _Undecided(Exception):
+    """The check cannot tell whether the GPU run fails here: the run goes to the GPU."""
+
+
+class _Fails(Exception):
+    """A step that fails on the GPU with an error other than RunError; args[0] is (text, exit code)."""
+
+
+def _check_expression(expression, values, what):
+    """evaluate(), where anything that could differ on the GPU machine is undecided rather than failed."""
+    try:
+        compile(expression.lstrip(' \t'), '<string>', 'eval')  # as eval() compiles it (it drops leading blanks)
+    except SyntaxError as error:
+        if sys.version_info[:2] != GPU_PYTHON:
+            raise _Undecided('another Python than the GPU machine\'s') from None
+        raise RunError(f'{what} {expression!r}: {type(error).__name__}: {error}') from None
+    except (ValueError, MemoryError, RecursionError):
+        raise _Undecided('expression does not compile here') from None
+    if OUTSIDE.search(expression):
+        raise _Undecided('expression may read files, the environment or the clock')
+    try:
+        return eval(expression, {**namespace(values), '__builtins__': __builtins__})
+    except (MemoryError, RecursionError):
+        raise _Undecided('memory or recursion') from None
+    except Exception as error:
+        raise RunError(f'{what} {expression!r}: {type(error).__name__}: {error}') from None
+
+
+def _output_variants(params, host):
+    """Outputs as the GPU run may leave them, for the steps that read outputs: the values copied in
+    (the kernel wrote nothing), all ones, and random values, each in the parameter's declared dtype."""
+    np = _numpy()
+    rng = np.random.default_rng(0)
+    variants = []
+    for kind in ('unchanged', 'ones', 'random'):
+        outputs = {}
+        for name, shape, dtype in params:
+            if shape is None:
+                continue
+            storage, logical = storage_dtype(dtype), logical_dtype(dtype)
+            if kind == 'unchanged':
+                data = np.ascontiguousarray(host[name]).view(storage)
+            elif logical is not None and logical.kind in 'fciubV':
+                source = np.ones(shape) if kind == 'ones' else rng.standard_normal(shape) * 4
+                data = np.ascontiguousarray(source.astype(logical)).view(storage)
+            else:
+                data = (np.ones(shape) if kind == 'ones' else rng.integers(0, 255, size=shape)).astype(storage)
+            outputs[name] = from_storage(shape, dtype, data)
+        variants.append(outputs)
+    return variants
+
+
+def _check_steps(options, signature=None):
+    """The GPU run's steps in order: raises RunError or _Fails at the first certain failure. `signature`:
+    (entry, parameters) instead of loading FILE (for tests and replays)."""
+    np = _numpy()
+    if options.check or options.ctas is not None:
+        raise RunError('--check and --ctas apply to --cpu runs only')
+    if not 1 <= options.reps <= 1000:
+        raise RunError('--reps must be between 1 and 1000')
+    try:
+        fill = float(options.fill)
+    except ValueError:
+        raise RunError(f'--fill takes a number, got {options.fill!r}') from None
+    values = {}
+    if options.inputs:
+        try:
+            with np.load(options.inputs) as archive:
+                values.update({key: archive[key] for key in archive.files})
+        except (OSError, ValueError) as error:
+            raise RunError(f'--inputs {options.inputs}: {error}') from None
+    for text in options.assignments:
+        name, expression = assignment(text, '--set')
+        values[name] = _check_expression(expression, values, f'--set {name}=')
+    if not values and not options.expect and not options.show:
+        return  # every parameter filled with --fill: nothing here can fail whatever the kernel
+    try:
+        given = {name: widened(np.asarray(v)) if hasattr(v, 'dtype') else v for name, v in values.items()}
+    except (MemoryError, RecursionError):
+        raise _Undecided('memory or recursion') from None
+    except Exception as error:
+        raise _Fails((f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS], 1)) from None
+    try:
+        if signature is not None:
+            entry, params = signature
+        else:
+            entry, func = load(options.file, options.entry)
+            params = parameters(func)
+    except Exception:
+        raise _Undecided('the kernel does not load here') from None  # the GPU machine reports what is wrong
+    except SystemExit:
+        raise _Undecided('the kernel does not load here') from None
+    # gpu_stage: the parameters, then each value as it is copied to the GPU.
+    names = [name for name, _, _ in params]
+    unknown = sorted(set(values) - set(names))
+    if unknown:
+        raise RunError(f'{entry} has no parameter {", ".join(unknown)}; its parameters: {", ".join(names)}')
+    total = sum(storage_dtype(dtype).itemsize * int(np.prod(shape)) for _, shape, dtype in params if shape)
+    if total > MAX_BYTES:
+        raise RunError(f'The parameters take {total / 1024**2:.0f} MiB; the limit is {MAX_BYTES // 1024**2} MiB')
+    if total > CHECK_BYTES:
+        raise _Undecided('parameters too large to check here')
+    host = {}
+    for name, shape, dtype in params:
+        value = values.get(name, fill)
+        if name not in values and not np.isfinite(fill) and (logical_dtype(dtype) is None
+                                                             or logical_dtype(dtype).kind in 'iub'):
+            value = 0
+        try:
+            host[name] = device_value(name, shape, dtype, value, name in options.raw and name in values)
+        except RunError:
+            raise
+        except (MemoryError, RecursionError):
+            raise _Undecided('memory or recursion') from None
+        except Exception as error:
+            raise _Fails((f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS], 1)) from None
+    # After the launch the outputs hold what the kernel wrote: a step that reads them fails for certain
+    # only when it fails for every filling tried here, with the same message.
+    variants = _output_variants(params, host)
+    outputs = variants[0]
+    for text in options.expect:
+        name, expression = assignment(text, '--expect')
+        if name not in outputs:
+            raise RunError(f'--expect {name}: not a tensor parameter; they are: {", ".join(outputs) or "none"}')
+        expected = _check_expression(expression, given, f'--expect {name}=')
+        try:
+            compare(Printer(), name, outputs[name], expected, options.atol, options.rtol)
+        except RunError:
+            raise
+        except (MemoryError, RecursionError):
+            raise _Undecided('memory or recursion') from None
+        except Exception as error:
+            raise _Fails((f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS], 1)) from None
+    for expression in options.show:
+        failures, works = set(), False
+        for outputs in variants:
+            shown = {**given, **{name: widened(value) for name, value in outputs.items()}}
+            try:
+                value = _check_expression(expression, shown, '--show')
+            except RunError as error:
+                failures.add((RunError, str(error)))
+                continue
+            try:
+                formatted(value)  # printing the value can fail too (main's generic error)
+                works = True
+            except (MemoryError, RecursionError):
+                raise _Undecided('memory or recursion') from None
+            except Exception as error:
+                failures.add((_Fails, f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS]))
+        if failures and (works or len(failures) > 1):
+            raise _Undecided('--show depends on the values the kernel writes')
+        if failures:
+            kind, text = failures.pop()
+            raise RunError(text) if kind is RunError else _Fails((text, 1))
+
+
+def _check_result(options, signature):
+    """check_arguments' answer, computed in this process."""
+    try:
+        _check_steps(options, signature)
+    except RunError as error:
+        return f'run_kernel: {error}', 2
+    except _Fails as failed:
+        return failed.args[0]
+    except Exception:  # _Undecided, and anything unexpected here
+        return None
+    return None
+
+
+def check_arguments(options, seconds=CHECK_SECONDS, signature=None):
+    """None when a GPU run with these options may go ahead; else (text, exit code) of a run certain to
+    fail on the GPU, as the GPU run prints it. The check runs in a child process with the GPU run's
+    memory limit, and one that has not answered within `seconds` is undecided: the run goes ahead."""
+    import json
+    import select
+    import signal
+    try:
+        reader, writer = os.pipe()
+        pid = os.fork()
+    except (AttributeError, OSError):
+        return None
+    if pid == 0:  # the child: answer on the pipe, then leave without running anything of the parent's
+        answer = None
+        try:
+            os.close(reader)
+            import resource
+            resource.setrlimit(resource.RLIMIT_AS, (CHECK_MEMORY, CHECK_MEMORY))
+            answer = _check_result(options, signature)
+        except BaseException:
+            answer = None
+        finally:
+            try:
+                os.write(writer, json.dumps(answer).encode())
+            finally:
+                os._exit(0)
+    os.close(writer)
+    data, deadline = b'', time.monotonic() + seconds
+    try:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([reader], [], [], left)[0]:
+                os.kill(pid, signal.SIGKILL)
+                return None
+            chunk = os.read(reader, 65536)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        os.close(reader)
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+    try:
+        answer = json.loads(data.decode()) if data else None
+    except ValueError:
+        return None
+    return (answer[0], answer[1]) if isinstance(answer, list) and len(answer) == 2 else None
+
+
+def command_line():
+    """run_kernel.py's argument parser (the GPU stages parse their arguments with the same one)."""
     parser = argparse.ArgumentParser(prog='run_kernel.py', description=__doc__.split('\n\n')[0],
                                      formatter_class=argparse.RawDescriptionHelpFormatter,
                                      epilog='\n\n'.join(__doc__.split('\n\n')[1:]), add_help=True)
@@ -803,7 +1049,21 @@ def main(argv=None, stdout=None):
     parser.add_argument('--out', help=argparse.SUPPRESS)
     parser.add_argument('--compiled', help=argparse.SUPPRESS)
     parser.add_argument('--profiled', action='store_true', help=argparse.SUPPRESS)
-    options = parser.parse_args(argv)
+    # Set only by the controller: check the arguments here (check_arguments) without a GPU run.
+    parser.add_argument('--check-args', action='store_true', help=argparse.SUPPRESS)
+    return parser
+
+
+def main(argv=None, stdout=None):
+    stdout = stdout or sys.stdout
+    parser = command_line()
+    arguments = sys.argv[1:] if argv is None else argv
+    try:
+        options = parser.parse_args(argv)
+    except SystemExit as error:
+        if error.code == 2 and '--check-args' in arguments:  # the GPU run's parser refuses the same way
+            print(CHECKED, file=sys.stderr)
+        raise
     printer = Printer()
     report = {}
     try:
@@ -812,7 +1072,13 @@ def main(argv=None, stdout=None):
         if options.stage == 'canary':
             return canary_stage(stdout)
         if options.stage is None and not options.cpu:
-            code = channel_run(sys.argv[1:] if argv is None else argv, options)
+            refused = check_arguments(options)
+            if refused is not None:
+                print(refused[0] + '\n' + CHECKED, file=stdout)
+                return refused[1]
+            if options.check_args:
+                return 0
+            code = channel_run([arg for arg in arguments if arg != '--check-args'], options)
             if code is not None:
                 return code
             import shlex

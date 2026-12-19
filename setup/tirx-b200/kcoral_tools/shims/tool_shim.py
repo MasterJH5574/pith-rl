@@ -9,7 +9,10 @@ command, redirected, inside a script) this only checks the arguments and prints 
 under .tirx/request/ for the controller to send. For kcoral_ncu and kcoral_nsys it first applies a
 profiler's own command line given after '--' (`-- ncu OPTIONS APP`) as capture options, matches a
 plain `-k NAME` as a kernel-name prefix, and sends run_kernel.py's FILE when the application is
-run_kernel.py.
+run_kernel.py. A Python interpreter named first after kcoral_python's '--' is left out (the arguments
+after '--' are Python's own), and a profiled run_kernel.py given by another path ending in
+.tirx/run_kernel.py or tk/run_kernel.py runs as /workspace/.tirx/run_kernel.py. Before a request
+goes to the GPU, gpu_precheck.py answers here one that is certain to fail there.
 """
 import contextlib
 import io
@@ -46,6 +49,8 @@ WHOLE_COMMAND = ('{tool}: a GPU tool runs on the GPU only as the last command of
                  'run from a script). Nothing ran. Run it as:\n  {command}')
 PROFILERS = {'kcoral_ncu': 'ncu', 'kcoral_nsys': 'nsys'}
 PYTHON = re.compile(r'(\S*/)?python3?(\.\d+)?')  # python, python3, /opt/venv/bin/python, ...
+RUN_KERNEL = '/workspace/.tirx/run_kernel.py'
+RUN_KERNEL_PATHS = ('.tirx/run_kernel.py', 'tk/run_kernel.py')  # other paths the model gives it by
 
 
 def module(tool):
@@ -108,18 +113,27 @@ def profiler_command_line(tool, argv, notes):
         return argv
     boundary = argv.index('--')
     application = argv[boundary + 1:]
-    if not application or posixpath.basename(application[0]) != PROFILERS[tool]:
+    if application and posixpath.basename(application[0]) == PROFILERS[tool]:
+        inner = application[1:]
+    elif application and application[0].startswith('-') and application[0] != '--':
+        inner = application  # the profiler's options right after '--', without its name
+    else:
         return argv
-    inner = application[1:]
     if tool == 'kcoral_nsys' and inner[:1] == ['profile']:
         inner = inner[1:]
     start = _application_start(inner)
+    if start is None and inner is application:
+        return argv  # options and an application ncu or nsys itself tells apart, as before
     if start is None:
         sys.exit(f'{tool}: put {PROFILERS[tool]} options before \'--\' and the application after it, e.g.\n'
                  f'  python /workspace/.tirx/{tool}.py {EXAMPLES[tool]}')
+    if '--' in inner[:start]:  # `OPTIONS -- APPLICATION`: the '--' ends the profiler's options
+        start = inner.index('--') + 1
     options, skip = [], False
     managed = {'-o', '--export', '--output', '-f', '--force-overwrite'}
     for token in inner[:start]:
+        if token == '--':
+            continue
         if skip:
             skip = False
             continue
@@ -160,6 +174,62 @@ RUN_KERNEL_VALUED = {'--entry', '--set', '--inputs', '--fill', '--raw', '--show'
                      '--save', '--reps', '--ctas'}
 
 
+def python_arguments(argv, notes):
+    """kcoral_python's argv with a Python interpreter named first after '--' left out: the arguments
+    after '--' are Python's own, so `-- python3 test.py` runs test.py."""
+    if '--' not in argv:
+        return argv
+    boundary = argv.index('--')
+    after = argv[boundary + 1:]
+    if len(after) < 2 or not PYTHON.fullmatch(after[0]):
+        return argv
+    notes.append(f"kcoral_python: the arguments after '--' are Python's own: {after[0]} is left out and "
+                 f'they run as `python {shlex.join(after[1:])}`')
+    return [*argv[:boundary + 1], *after[1:]]
+
+
+def _python_at(tokens):
+    """Index of the first Python interpreter followed by something to run, or None."""
+    for index, token in enumerate(tokens[:-1]):
+        if PYTHON.fullmatch(token):
+            return index
+    return None
+
+
+def application_start(tool, arguments):
+    """Index in a sanitizer's or IKET's arguments where a Python application starts, or None."""
+    if tool == 'kcoral_iket':
+        if '--' not in arguments:
+            return None
+        start = arguments.index('--') + 1
+        return start if start < len(arguments) - 1 and PYTHON.fullmatch(arguments[start]) else None
+    return _python_at(arguments)
+
+
+def trusted_run_kernel(tool, arguments, notes):
+    """The sanitizer's or IKET's arguments with a run_kernel.py path ending in .tirx/run_kernel.py or
+    tk/run_kernel.py given as /workspace/.tirx/run_kernel.py, which the GPU machine runs as its own."""
+    start = application_start(tool, arguments)
+    if start is None:
+        return arguments
+    path = arguments[start + 1]
+    if path == RUN_KERNEL or not any(path == end or path.endswith('/' + end) for end in RUN_KERNEL_PATHS):
+        return arguments
+    notes.append(f'{tool}: {path} runs as {RUN_KERNEL}')
+    return [*arguments[:start + 1], RUN_KERNEL, *arguments[start + 2:]]
+
+
+def run_kernel_application(tool, request):
+    """The profiled application when it is run_kernel.py (python run_kernel.py FILE ...), else None."""
+    if tool in PROFILERS:
+        return request['application']
+    if tool in ('kcoral_compute_sanitizer', 'kcoral_iket'):
+        start = application_start(tool, request['arguments'])
+        if start is not None and request['arguments'][start + 1] == RUN_KERNEL:
+            return request['arguments'][start:]
+    return None
+
+
 def run_kernel_inputs(application):
     """The local files run_kernel.py reads (FILE, --inputs) when it is the profiled application."""
     tokens = list(application)
@@ -193,6 +263,8 @@ def request_for(tool, argv, cwd):
     directory the tool sent, so a request is never more than this command line allows. Argument
     errors exit (SystemExit) as argparse does."""
     notes = []
+    if tool == 'kcoral_python':
+        argv = python_arguments(argv, notes)
     argv = profiler_command_line(tool, argv, notes)
     parsed = module(tool).parse_args(with_remote(argv))
     request = {'tool': tool}
@@ -209,10 +281,12 @@ def request_for(tool, argv, cwd):
         request.update(application=application, export=output, force_overwrite=args.force_overwrite)
     elif tool == 'kcoral_compute_sanitizer':
         args, forwarded = parsed
+        forwarded = trusted_run_kernel(tool, forwarded, notes)
         request.update(arguments=forwarded, fetch=args.fetch, force_overwrite=args.force_overwrite,
                        output_dir=_absolute(args.output_dir, cwd) if args.output_dir else None)
     else:  # kcoral_iket
         args, forwarded = parsed
+        forwarded = trusted_run_kernel(tool, forwarded, notes)
         request.update(arguments=forwarded, output_dir=_absolute(args.output_dir, cwd),
                        force_overwrite=args.force_overwrite)
     request.update(env=args.env, timeout=args.timeout, notes=notes)
@@ -248,10 +322,11 @@ def pack(tool, request, send):
     """The inputs archive: the --send paths and, for a profiled run_kernel.py, its FILE and --inputs."""
     from evolution.remote.kcoral_tool import pack_inputs
     send = [Path(path) for path in send]
-    if tool in PROFILERS:  # run_kernel.py's FILE and --inputs travel with it, as for a run
+    application = run_kernel_application(tool, request)
+    if application is not None:  # run_kernel.py's FILE and --inputs travel with it, as for a run
         sent = {path.resolve() for path in send if path.exists()}
         names = {path.name for path in send}
-        for path in run_kernel_inputs(request['application']):
+        for path in run_kernel_inputs(application):
             if path.resolve() not in sent and path.name not in names:
                 send.append(path)
                 names.add(path.name)
@@ -263,6 +338,48 @@ def pack(tool, request, send):
         sys.exit(f'{tool}: the --send inputs take {len(archive) / 1024**2:.1f} MiB; the limit is '
                  f'{INPUT_LIMIT // 1024**2} MiB')
     return archive
+
+
+def sent_paths(tool, request, send):
+    """{archive name: workspace path} of the packed inputs (as pack_inputs names them)."""
+    send = [Path(path) for path in send]
+    application = run_kernel_application(tool, request)
+    if application is not None:
+        names = {path.name for path in send}
+        send += [path for path in run_kernel_inputs(application) if path.name not in names]
+    found = {}
+    for path in send:
+        if path.is_dir():
+            for entry in sorted(path.rglob('*')):
+                if entry.is_file() and '__pycache__' not in entry.parts:
+                    found[entry.relative_to(path).as_posix()] = str(entry.absolute())
+        elif path.is_file():
+            found[path.name] = str(path.absolute())
+    return found
+
+
+def refusal(tool, request, send, archive):
+    """The text and exit code of a request certain to fail on the GPU (gpu_precheck.py), or None."""
+    try:
+        import gpu_precheck
+        local = sent_paths(tool, request, send)
+        refused = gpu_precheck.check(tool, request, archive, local=local, cwd=os.getcwd())
+    except Exception:  # the check itself failed: the request goes to the GPU as before
+        return None
+    if refused is None:
+        return None
+    text, code = refused.args
+    lines = [*request.get('notes', []), text]
+    if 'No such file or directory' in text:
+        names = ', '.join(sorted(local)) if local else None
+        lines.append(f'{tool}: the files sent with --send are in /work, the directory the command runs in, under '
+                     f'their own names: {names}' if names else f'{tool}: no files were sent with --send')
+        if tool == 'kcoral_python' and 'run_kernel.py' in text:
+            lines.append(f'{tool}: run_kernel.py runs on the GPU as its own command: python {RUN_KERNEL} FILE ...')
+    elif text.startswith('ModuleNotFoundError'):
+        lines.append(f'{tool}: a module in the workspace reaches the GPU only when it is sent with --send')
+    lines.append(f'{tool}: {gpu_precheck.NOT_RUN}')
+    return '\n'.join(lines), code
 
 
 def check_output(tool, request):
@@ -281,6 +398,10 @@ def prepare(tool, argv):
     request, send, _ = request_for(tool, argv, os.getcwd())
     check_output(tool, request)
     archive = pack(tool, request, send)
+    refused = refusal(tool, request, send, archive)
+    if refused is not None:
+        print(refused[0], file=sys.stderr)
+        return refused[1]
     REQUEST.mkdir(exist_ok=True)
     (REQUEST / 'inputs.tar').write_bytes(archive)
     (REQUEST / 'request.json').write_text(json.dumps(request))
@@ -301,6 +422,10 @@ def main(tool):
         request, send, _ = request_for(tool, argv, os.getcwd())  # the harness's own argument errors
         check_output(tool, request)
         archive = pack(tool, request, send)
+        refused = refusal(tool, request, send, archive)
+        if refused is not None:
+            print(refused[0], file=sys.stderr)
+            return refused[1]
     except SystemExit as error:
         if error.code == 2:  # an argument error: show a command that works
             print(f'Example:\n  python /workspace/.tirx/{tool}.py {EXAMPLES[tool]}', file=sys.stderr)
