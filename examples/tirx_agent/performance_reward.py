@@ -59,6 +59,9 @@ RECHECK_TIMEOUT_RETRIES = 1
 # True while final_evaluation repeats a recheck slot: the judge client puts that request at the front
 # of its queue as a retry (kcoral_evaluator.queue_key).
 RECHECK_RETRY = contextvars.ContextVar('recheck_retry', default=False)
+# True while final_evaluation measures a recheck slot: the judge client logs its hold as a recheck
+# (kcoral_evaluator.log_slot_hold).
+RECHECK = contextvars.ContextVar('recheck', default=False)
 # A recheck slot still without a verdict for a reason of ours (recheck_failure_ours) after its quick
 # repeats is measured again after each of these waits, before any deferred re-measure
 # (deferred_remeasure.py): one judge request each (deferred_remeasure.DEFERRED), at most
@@ -386,6 +389,7 @@ async def final_evaluation(evaluate, source, metadata, earlier=(), deferral=None
 
     async def measure(repeat):
         token=RECHECK_RETRY.set(repeat)  # a repeat of a slot: the front of our client queue
+        recheck=RECHECK.set(True)
         try:
             return await evaluate(source,deepcopy(metadata))
         except Exception as error:
@@ -395,6 +399,7 @@ async def final_evaluation(evaluate, source, metadata, earlier=(), deferral=None
             return {'correct':False,'eligible':False,'numerically_correct':None,
                     'failure_kind':JUDGE_UNANSWERED,'error':str(error)}
         finally:
+            RECHECK.reset(recheck)
             RECHECK_RETRY.reset(token)
 
     reports,retried,ours=[],[],[]

@@ -125,7 +125,7 @@ class GPUProfiler:
         started = time.monotonic()
         timing = {'request_written': time.time(), 'busy_retries': BUSY_RETRIES.get()}
         # kcoral's exclusive GPU lease isolates the profiled launch; the server queues it.
-        with kcoral_slot(timing=timing), Client(self.url, headers=KCORAL_HEADERS) as client:
+        with kcoral_slot(timing=timing, kind='profile'), Client(self.url, headers=KCORAL_HEADERS) as client:
             try:
                 result = client.execute(program, timeout_seconds=240, gpu_count=1, output_limit_bytes=2000000)
             except KCoralError as error:

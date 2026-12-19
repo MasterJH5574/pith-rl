@@ -1,0 +1,246 @@
+"""The kcoral slot hold log (kcoral_evaluator.log_slot_hold) and its reader (slot_holds). CPU-only.
+
+python3 -m unittest examples.tirx_agent.test_slot_holds -v
+"""
+import errno
+import json
+import multiprocessing
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+FIELDS = {'wait_start', 'acquired', 'released', 'slot', 'pool', 'queue_position', 'queue', 'kind', 'retry',
+          'expected_lease_seconds', 'host', 'pid', 'run', 'job', 'program', 'outcome'}
+
+
+def _hold_many(runtime, count):
+    os.environ['TIRX_RL_RUNTIME'] = runtime
+    from .kcoral_evaluator import kcoral_slot
+    for _ in range(count):
+        with kcoral_slot(.01, kind='evaluate'):
+            pass
+
+
+class HoldLogTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime = tempfile.TemporaryDirectory()
+        patcher = patch.dict(os.environ, {'TIRX_RL_RUNTIME': self.runtime.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.runtime.cleanup)
+        for name in ('TIRX_SLOT_KIND', 'TIRX_RL_OUTPUT'):
+            os.environ.pop(name, None)
+
+    def lines(self):
+        holds = Path(self.runtime.name, 'kcoral-slot-holds')
+        if not holds.exists():
+            return []
+        return [line for path in sorted(holds.glob('*.log')) for line in path.read_text().splitlines(keepends=True)]
+
+    def records(self):
+        lines = self.lines()
+        for line in lines:
+            self.assertTrue(line.endswith('\n'))
+            self.assertLess(len(line.encode()), 4096)
+        return [json.loads(line) for line in lines]
+
+    def test_a_hold_writes_one_well_formed_line_after_its_release(self):
+        from .kcoral_evaluator import kcoral_slot
+        timing = {}
+        with patch.dict(os.environ, {'TIRX_RL_OUTPUT': '/weka/runs/v12r-arm/', 'SLURM_JOB_ID': '7',
+                                     'SLURM_STEP_ID': '3'}):
+            with kcoral_slot(.01, timing=timing, lease_seconds=2.0, kind='gpu_run') as index:
+                self.assertEqual(self.lines(), [])  # nothing is written while the slot is held
+        [record] = self.records()
+        self.assertEqual(set(record), FIELDS)
+        self.assertEqual(record['slot'], index)
+        self.assertEqual((record['pool'], record['kind'], record['outcome']), ('kcoral', 'gpu_run', 'ok'))
+        self.assertEqual((record['queue'], record['queue_position']), ('fifo', 0))
+        self.assertEqual((record['run'], record['job'], record['pid']), ('v12r-arm', '7.3', os.getpid()))
+        self.assertEqual(record['expected_lease_seconds'], 2.0)
+        self.assertEqual((record['wait_start'], record['acquired']), (timing['slot_wait_start'], timing['slot_acquired']))
+        self.assertLessEqual(record['wait_start'], record['acquired'])
+        self.assertLessEqual(record['acquired'], record['released'])
+        self.assertLessEqual(record['released'], time.time())
+        day = time.strftime('%Y-%m-%d', time.gmtime(record['released']))
+        self.assertTrue(Path(self.runtime.name, 'kcoral-slot-holds', f'{day}.log').exists())
+
+    def test_a_body_that_raises_still_writes_one_line_and_frees_the_slot(self):
+        from .kcoral_evaluator import kcoral_slot
+        with self.assertRaises(KeyError):
+            with kcoral_slot(.01, kind='recheck') as index:
+                raise KeyError('judge')
+        [record] = self.records()
+        self.assertEqual((record['slot'], record['kind'], record['outcome']), (index, 'recheck', 'KeyError'))
+        self.assertIsNotNone(record['released'])
+        with kcoral_slot(.01) as again:
+            self.assertEqual(again, index)  # released
+        self.assertEqual([r['outcome'] for r in self.records()], ['KeyError', 'ok'])
+
+    def test_a_wait_that_never_gets_a_slot_is_recorded_as_abandoned(self):
+        from . import kcoral_evaluator as module
+
+        class Cap(Exception):
+            pass
+
+        with patch.object(module, '_try_slot', return_value=None), \
+                patch.object(module.episode_clock, 'check_cap', side_effect=Cap()):
+            with self.assertRaises(Cap):
+                with module.kcoral_slot(.01, kind='evaluate'):
+                    self.fail('no slot was taken')
+        [record] = self.records()
+        self.assertEqual((record['acquired'], record['slot'], record['outcome']), (None, None, 'Cap'))
+        self.assertGreaterEqual(record['released'], record['wait_start'])
+
+    def test_a_logging_failure_never_reaches_the_holder(self):
+        from . import kcoral_evaluator as module
+        quota = OSError(errno.EDQUOT, 'Disk quota exceeded')
+        for target in ('open', 'write', 'makedirs'):
+            with self.subTest(target=target), patch.object(module.os, target, side_effect=quota):
+                timing = {}
+                with module.kcoral_slot(.01, timing=timing, kind='profile') as index:
+                    pass
+                self.assertEqual(timing['slot_index'], index)
+        # The body's own exception is still the one raised.
+        with patch.object(module.os, 'write', side_effect=quota), self.assertRaises(ValueError):
+            with module.kcoral_slot(.01):
+                raise ValueError('body')
+        # A record that cannot be built (e.g. an unserialisable timing value) is dropped too.
+        with patch.object(module, 'slot_hold_record', side_effect=TypeError('bad')):
+            with module.kcoral_slot(.01):
+                pass
+        self.assertEqual(self.lines(), [])
+        # A path that cannot become the log directory.
+        holds = Path(self.runtime.name, 'kcoral-slot-holds')
+        shutil.rmtree(holds, ignore_errors=True)
+        holds.write_text('')
+        with module.kcoral_slot(.01):
+            pass
+
+    def test_the_line_is_one_append_write(self):
+        from . import kcoral_evaluator as module
+        calls = []
+        real_open, real_write = os.open, os.write
+
+        def spy_open(path, flags, *args):
+            if 'kcoral-slot-holds' in str(path):
+                calls.append(('open', flags))
+            return real_open(path, flags, *args)
+
+        def spy_write(descriptor, data):
+            calls.append(('write', data))
+            return real_write(descriptor, data)
+
+        with patch.object(module.os, 'open', spy_open), patch.object(module.os, 'write', spy_write):
+            with module.kcoral_slot(.01):
+                pass
+        [(_, flags), (_, data)] = calls
+        self.assertTrue(flags & os.O_APPEND and flags & os.O_CREAT)
+        self.assertEqual(data.count(b'\n'), 1)
+        self.assertTrue(data.endswith(b'\n'))
+
+    def test_kind_comes_from_the_process_then_the_caller_then_timing(self):
+        from .kcoral_evaluator import kcoral_slot
+        with kcoral_slot(.01, timing={'kind': 'calibrate'}):
+            pass
+        with kcoral_slot(.01):
+            pass
+        with patch.dict(os.environ, {'TIRX_SLOT_KIND': 'calibrate'}), kcoral_slot(.01, kind='evaluate'):
+            pass
+        self.assertEqual([r['kind'] for r in self.records()], ['calibrate', 'other', 'calibrate'])
+
+    def test_long_values_are_cut_to_keep_the_line_under_4_kb(self):
+        from .kcoral_evaluator import kcoral_slot
+        with patch.dict(os.environ, {'TIRX_RL_OUTPUT': '/x/' + 'r' * 10000}), kcoral_slot(.01):
+            pass
+        [record] = self.records()
+        self.assertEqual(record['run'], 'r' * 200)
+
+    def test_concurrent_writers_never_interleave(self):
+        context = multiprocessing.get_context('fork')
+        workers = [context.Process(target=_hold_many, args=(self.runtime.name, 25)) for _ in range(4)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(60)
+        self.assertEqual([w.exitcode for w in workers], [0] * 4)
+        records = self.records()
+        self.assertEqual(len(records), 100)
+        self.assertEqual({r['pid'] for r in records}, {w.pid for w in workers})
+
+
+class RecheckKindTests(unittest.IsolatedAsyncioTestCase):
+    async def test_final_evaluation_marks_its_measures_as_rechecks(self):
+        from .performance_reward import RECHECK, final_evaluation
+        seen = []
+
+        async def evaluate(source, metadata):
+            seen.append(RECHECK.get())
+            return {'correct': False, 'eligible': False, 'numerically_correct': False, 'failure_kind': 'numerics'}
+
+        try:
+            await final_evaluation(evaluate, 'source', {'task_id': 'gemm'})
+        except Exception:  # noqa: BLE001 - only the measures' context matters here
+            pass
+        self.assertTrue(seen)
+        self.assertTrue(all(seen))
+        self.assertFalse(RECHECK.get())
+
+
+class ReaderTests(unittest.TestCase):
+    def record(self, wait_start, acquired, released, slot, kind='evaluate', outcome='ok', **extra):
+        return {'wait_start': wait_start, 'acquired': acquired, 'released': released, 'slot': slot,
+                'pool': 'kcoral', 'kind': kind, 'outcome': outcome, 'host': 'h', **extra}
+
+    def test_occupancy_kinds_and_handover_gaps(self):
+        from .slot_holds import summarise
+        records = [
+            self.record(0, 0, 10, 0),
+            self.record(5, 11, 20, 0, kind='recheck'),  # queued at 10: a 1 s handover gap
+            self.record(0, 0, 20, 1, kind='gpu_run', outcome='KCoralError'),
+            self.record(30, 30, 40, 1),  # nobody waited at 20: an idle gap, not a handover
+            self.record(12, None, 15, None, outcome='EpisodeCap'),
+            self.record(1, 1, 2, 2, kind='other', program='audit.py'),
+        ]
+        report = summarise(records, 0, 40, slots=3)
+        self.assertEqual(report['holds'], 5)
+        self.assertEqual(report['abandoned'], 1)
+        held = 10 + 9 + 20 + 10 + 1
+        self.assertAlmostEqual(report['occupancy']['utilisation'], round(held / 120, 4))
+        self.assertEqual(report['kinds']['recheck']['wait_p50_seconds'], 6)
+        self.assertEqual(report['kinds']['gpu_run']['not_ok'], {'KCoralError': 1})
+        self.assertEqual(report['kinds']['evaluate']['abandoned'], 1)
+        self.assertIn('other:audit.py', report['kinds'])
+        self.assertEqual(report['handover_gaps']['count'], 1)
+        self.assertEqual(report['handover_gaps']['max_seconds'], 1)
+
+    def test_holds_are_clipped_to_the_window(self):
+        from .slot_holds import summarise
+        report = summarise([self.record(0, 0, 100, 0)], 50, 150, slots=1)
+        self.assertAlmostEqual(report['occupancy']['utilisation'], .5)
+        self.assertAlmostEqual(report['occupancy']['all_held_fraction'], .5)
+
+    def test_the_command_reads_a_log_directory_and_skips_malformed_lines(self):
+        import contextlib
+        import io
+        from .slot_holds import main
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory, '2026-12-19.log')
+            log.write_text(json.dumps(self.record(0, 1, 5, 0, run='a')) + '\n{"broken\n'
+                           + json.dumps(self.record(0, 2, 6, 1, run='b')) + '\n')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main([directory, '--json', '--run', 'a']), 0)
+            report = json.loads(out.getvalue())
+            self.assertEqual((report['holds'], report['malformed_lines']), (1, 1))
+            with contextlib.redirect_stdout(io.StringIO()) as text:
+                self.assertEqual(main([str(log), '--since', '1970-01-01T00:00:00', '--until', '10']), 0)
+            self.assertIn('handover gaps', text.getvalue())
+
+
+if __name__ == '__main__':
+    unittest.main()

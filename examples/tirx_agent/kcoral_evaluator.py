@@ -19,6 +19,7 @@ import math
 import os
 import re
 import socket
+import sys
 import threading
 import time
 from dataclasses import asdict
@@ -32,7 +33,7 @@ from . import episode_clock
 from .deferred_remeasure import DEFERRED, cpu_limit_unconfirmed, infra_failure
 from .environment import sandbox_runtime
 from .judge_build import build_judge_artifacts, describe
-from .performance_reward import COMPILER, DEVICE, RECHECK_RETRY
+from .performance_reward import COMPILER, DEVICE, RECHECK, RECHECK_RETRY
 from . import task_registry
 from .task_registry import get_task
 
@@ -558,8 +559,69 @@ def _older_live_ticket(tickets, name):
     return False
 
 
+# The hold log: one JSON line per kcoral_slot wait, appended after the slot is released, to
+# $TIRX_RL_RUNTIME/kcoral-slot-holds/<UTC day of the release>.log (read by slot_holds.py). It records
+# every holder of ours (evaluations, rechecks, gpu_run, profiles, calibration, audits, probes),
+# including those that leave no evaluation file. A wait that never got a slot (e.g. the episode cap)
+# is recorded with acquired and slot null, and released when the wait ended. Observability only: a
+# record that cannot be written (full quota, a missing directory) is dropped, and the slot's
+# behaviour does not depend on it.
+SLOT_HOLD_DIRECTORY = 'kcoral-slot-holds'
+SLOT_POOL = 'kcoral'
+# A line is one write() of at most this many bytes, so concurrent appends from any host never interleave.
+SLOT_HOLD_LINE_BYTES = 4000
+# The holder kinds a caller passes; a process may name its own (TIRX_SLOT_KIND, e.g. calibrate).
+SLOT_KINDS = ('evaluate', 'recheck', 'gpu_run', 'profile', 'calibrate', 'other')
+
+
+def _run_name():
+    """This process's run, if the environment names one: the experiment directory's name."""
+    output = os.environ.get('TIRX_RL_OUTPUT')
+    return os.path.basename(os.path.normpath(output)) if output else None
+
+
+def slot_hold_record(timing, kind, released, outcome):
+    """The hold log's record of one kcoral_slot wait (see SLOT_HOLD_DIRECTORY)."""
+    job = os.environ.get('SLURM_JOB_ID')
+    if job and os.environ.get('SLURM_STEP_ID'):
+        job = f"{job}.{os.environ['SLURM_STEP_ID']}"
+    return {'wait_start': timing.get('slot_wait_start'), 'acquired': timing.get('slot_acquired'),
+            'released': released, 'slot': timing.get('slot_index'), 'pool': SLOT_POOL,
+            'queue_position': timing.get('queue_position'), 'queue': timing.get('queue'),
+            'kind': os.environ.get('TIRX_SLOT_KIND') or kind or timing.get('kind') or 'other',
+            'retry': timing.get('retry'), 'expected_lease_seconds': timing.get('expected_lease_seconds'),
+            'host': socket.gethostname(), 'pid': os.getpid(), 'run': _run_name(), 'job': job,
+            'program': os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else None,
+            'outcome': outcome}
+
+
+def slot_hold_line(record):
+    """One newline-terminated JSON line of at most SLOT_HOLD_LINE_BYTES; long strings are cut."""
+    line = json.dumps(record, separators=(',', ':'), default=str) + '\n'
+    if len(line.encode()) <= SLOT_HOLD_LINE_BYTES:
+        return line
+    record = {k: v[:200] if isinstance(v, str) else v for k, v in record.items()}
+    return json.dumps(record, separators=(',', ':'), default=str) + '\n'
+
+
+def log_slot_hold(directory, timing, kind, released, outcome):
+    """Append one wait's record to the hold log with a single O_APPEND write; never raise."""
+    try:
+        line = slot_hold_line(slot_hold_record(timing, kind, released, outcome)).encode()
+        day = time.strftime('%Y-%m-%d', time.gmtime(released))
+        holds = os.path.join(directory, SLOT_HOLD_DIRECTORY)
+        os.makedirs(holds, exist_ok=True)
+        descriptor = os.open(os.path.join(holds, f'{day}.log'), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o664)
+        try:
+            os.write(descriptor, line)
+        finally:
+            os.close(descriptor)
+    except Exception:  # noqa: BLE001 - observability only: no failure here may reach the holder
+        pass
+
+
 @contextmanager
-def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=False):
+def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=False, kind=None):
     """Hold one of KCORAL_MAX_IN_FLIGHT cross-process slots around one kcoral request.
 
     The slots are flock'd files $TIRX_RL_RUNTIME/kcoral-slot-{0..5}.lock (required), shared by
@@ -573,6 +635,10 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
 
     `timing`, when given, receives wall-clock (epoch) slot_wait_start and slot_acquired, the
     slot index, the number of tickets ahead at enqueue, the queue mode and the key's shift.
+
+    Every wait appends one record to the hold log (log_slot_hold) after the slot is released,
+    with `kind` naming the holder (SLOT_KINDS; else timing['kind'], else 'other'). TIRX_SLOT_KIND,
+    when set, names every hold of the process (e.g. calibrate).
     """
     timing = {} if timing is None else timing
     directory = os.environ['TIRX_RL_RUNTIME']
@@ -582,38 +648,47 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
     key = queue_key(now, lease_seconds, retry)
     timing.update(queue_shift_seconds=(key - now) / 1e9, expected_lease_seconds=lease_seconds, retry=retry)
     ticket = None
+    outcome, released = 'ok', None
     try:
-        name, ticket = _enqueue(tickets, key)
-    except OSError as error:
-        timing['queue'] = f'unordered ({errno.errorcode.get(error.errno, error.errno)})'
-    else:
-        timing['queue'] = 'fifo'
-        timing['queue_position'] = sum(1 for other in os.listdir(tickets)
-                                       if not other.startswith('.') and other < name)
-    try:
-        while True:
-            if ticket is None or not _older_live_ticket(tickets, name):
-                taken = _try_slot(directory)
-                if taken:
-                    break
-            episode_clock.check_cap()  # a judge that never frees a slot cannot hold the episode forever
-            time.sleep(poll_seconds)
+        try:
+            name, ticket = _enqueue(tickets, key)
+        except OSError as error:
+            timing['queue'] = f'unordered ({errno.errorcode.get(error.errno, error.errno)})'
+        else:
+            timing['queue'] = 'fifo'
+            timing['queue_position'] = sum(1 for other in os.listdir(tickets)
+                                           if not other.startswith('.') and other < name)
+        try:
+            while True:
+                if ticket is None or not _older_live_ticket(tickets, name):
+                    taken = _try_slot(directory)
+                    if taken:
+                        break
+                episode_clock.check_cap()  # a judge that never frees a slot cannot hold the episode forever
+                time.sleep(poll_seconds)
+        finally:
+            if ticket is not None:
+                try:
+                    os.unlink(os.path.join(tickets, name))
+                except OSError:
+                    pass
+                ticket.close()
+        index, handle = taken
+        timing['slot_acquired'] = time.time()
+        timing['slot_index'] = index
+        # The slots are shared by every episode of the run: waiting for one is not the model's time.
+        episode_clock.exclude('judge_slot', timing['slot_acquired'] - timing['slot_wait_start'])
+        try:
+            yield index
+        finally:
+            handle.close()  # closing the descriptor releases the lock
+            released = time.time()
+    except BaseException as error:
+        outcome = type(error).__name__
+        raise
     finally:
-        if ticket is not None:
-            try:
-                os.unlink(os.path.join(tickets, name))
-            except OSError:
-                pass
-            ticket.close()
-    index, handle = taken
-    timing['slot_acquired'] = time.time()
-    timing['slot_index'] = index
-    # The slots are shared by every episode of the run: waiting for one is not the model's time.
-    episode_clock.exclude('judge_slot', timing['slot_acquired'] - timing['slot_wait_start'])
-    try:
-        yield index
-    finally:
-        handle.close()  # closing the descriptor releases the lock
+        # After the release, so the record never delays a peer's slot.
+        log_slot_hold(directory, timing, kind, time.time() if released is None else released, outcome)
 
 
 def judge_wait_seconds():
@@ -937,7 +1012,8 @@ class KcoralEvaluator:
         # Wall-clock (epoch) client timestamps; the slot wait is otherwise invisible in traces.
         timing = {'request_written': time.time(), 'busy_retries': BUSY_RETRIES.get()}
         lease = self.expected_lease(hashlib.sha256(source.encode()).hexdigest())
-        with kcoral_slot(timing=timing, lease_seconds=lease, retry=retry or BUSY_RETRIES.get() > 0), \
+        with kcoral_slot(timing=timing, lease_seconds=lease, retry=retry or BUSY_RETRIES.get() > 0,
+                         kind='recheck' if RECHECK.get() else 'evaluate'), \
                 Client(self.url, headers=KCORAL_HEADERS) as client:
             submitted = time.monotonic()  # left the slot queue: the judge retry window counts from here
             try:

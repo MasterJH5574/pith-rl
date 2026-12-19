@@ -624,7 +624,8 @@ class GpuRunner:
         run = p.get_function(module=m, name='run_user')
         r = p.run(fn=run, args=[p.run(fn=compile_, args=[self.trusted, manifest, args]), self.trusted, manifest, args])
         p.return_(key='run', value=r)
-        return self.execute(p, REQUEST_SECONDS, GPU_RUN_LEASE_SECONDS['run_kernel'])
+        return self.execute(p, REQUEST_SECONDS, GPU_RUN_LEASE_SECONDS['run_kernel'],
+                            'profile' if '--profile' in args else 'gpu_run')
 
     def tool_request(self, request, archive):
         """One kcoral program for a harness tool request (blocking; run in a thread)."""
@@ -652,9 +653,11 @@ class GpuRunner:
                       args=[self.trusted, inputs, request['arguments'], env])
         p.return_(key='run', value=r)
         timeout = max(120, min(int(request.get('timeout') or 300), REQUEST_SECONDS))
-        return self.execute(p, timeout, GPU_RUN_LEASE_SECONDS['kcoral_python' if tool == 'kcoral_python' else 'profiler'])
+        python = tool == 'kcoral_python'
+        return self.execute(p, timeout, GPU_RUN_LEASE_SECONDS['kcoral_python' if python else 'profiler'],
+                            'gpu_run' if python else 'profile')
 
-    def execute(self, p, timeout, lease_seconds=None):
+    def execute(self, p, timeout, lease_seconds=None, kind='gpu_run'):
         from kcoral.client import Client
         from kcoral.errors import TransportError
         deadline = time.monotonic() + judge_wait_seconds()
@@ -663,7 +666,7 @@ class GpuRunner:
             timing = {'request_written': time.time()}
             try:
                 # A resubmission after a busy refusal is a retry: the front of our client queue.
-                with kcoral_slot(timing=timing, lease_seconds=lease_seconds, retry=retry), \
+                with kcoral_slot(timing=timing, lease_seconds=lease_seconds, retry=retry, kind=kind), \
                         Client(self.url, headers=KCORAL_HEADERS) as client:
                     health = check_judge(client)
                     result = execute_or_busy(client, p, timeout_seconds=timeout, timing=timing)
