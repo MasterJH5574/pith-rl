@@ -39,7 +39,8 @@ from pathlib import Path
 
 from . import episode_clock
 from .kcoral_evaluator import (KCORAL_HEADERS, EvaluationInfrastructureError, JUDGE_BUSY, JUDGE_DISCONNECTED,
-                               check_judge, execute_or_busy, judge_wait_seconds, kcoral_slot)
+                               check_judge, execute_or_busy, judge_wait_seconds, kcoral_slot,
+                               precheck_judge)
 from . import run_tool
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
@@ -669,6 +670,7 @@ class GpuRunner:
             timing = {'request_written': time.time(), 'busy_retries': len(attempts)}
             attempts.append(timing)
             try:
+                precheck_judge(self.url, kind, timing)  # an unreachable judge never holds a slot
                 # A resubmission after a busy refusal is a retry: the front of our client queue.
                 with kcoral_slot(timing=timing, lease_seconds=lease_seconds, retry=retry, kind=kind), \
                         Client(self.url, headers=KCORAL_HEADERS) as client:
@@ -685,7 +687,8 @@ class GpuRunner:
                     # Dropped before any answer (the judge or our tunnel reset it): nothing ran for the
                     # model, so the attempt is the judge's time. The model still sees the service as
                     # unavailable and the run as not counted.
-                    episode_clock.exclude('judge_busy', time.time() - timing.get('slot_acquired', time.time()))
+                    since = timing.get('slot_acquired', timing.get('judge_silent_since', time.time()))
+                    episode_clock.exclude('judge_busy', time.time() - since)
                 if str(error) != JUDGE_BUSY or time.monotonic() > deadline:
                     raise
                 # Refused as busy: nothing ran. The attempt and the pause are the judge's time.

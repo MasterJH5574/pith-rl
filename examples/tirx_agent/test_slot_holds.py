@@ -267,6 +267,109 @@ class HolderTests(unittest.TestCase):
         self.assertTrue(records[1]['retry'])
 
 
+class PrecheckTests(unittest.TestCase):
+    """A judge that does not answer /health in time is refused before any slot is taken."""
+
+    def setUp(self):
+        self.runtime = tempfile.TemporaryDirectory()
+        patcher = patch.dict(os.environ, {'TIRX_RL_RUNTIME': self.runtime.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.runtime.cleanup)
+
+    def records(self):
+        holds = Path(self.runtime.name, 'kcoral-slot-holds')
+        return [json.loads(line) for path in sorted(holds.glob('*.log')) for line in path.read_text().splitlines()]
+
+    def test_only_a_judge_that_never_answers_is_silent(self):
+        import http.server
+        import socket
+        import threading
+        from .kcoral_evaluator import judge_silent
+        try:
+            import httpx  # noqa: F401
+        except ImportError:
+            self.skipTest('httpx is not installed')
+        stalled = socket.socket()
+        stalled.bind(('127.0.0.1', 0))
+        stalled.listen(4)  # accepts (as a stalled tunnel does) and never answers
+        self.addCleanup(stalled.close)
+
+        class Health(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(503)  # an answer, even an error, is not silence
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(('127.0.0.1', 0), Health)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        refused = socket.socket()
+        refused.bind(('127.0.0.1', 0))
+        port = refused.getsockname()[1]
+        refused.close()
+        started = time.monotonic()
+        self.assertTrue(judge_silent(f'http://127.0.0.1:{stalled.getsockname()[1]}', .3))
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertFalse(judge_silent(f'http://127.0.0.1:{server.server_address[1]}', 5))
+        self.assertFalse(judge_silent(f'http://127.0.0.1:{port}', 5))
+
+    def test_evaluate_refuses_a_silent_judge_without_a_slot(self):
+        from . import kcoral_evaluator as module
+        from .test_b200 import KcoralQueueTests, evaluate
+        with tempfile.TemporaryDirectory() as root:
+            evaluator, client, src = KcoralQueueTests.evaluator_and_client(None, root)
+            with patch.object(module, 'judge_silent', return_value=True), \
+                    patch.object(module, 'Client', return_value=client) as factory, \
+                    patch.object(module, '_try_slot', wraps=module._try_slot) as slots:
+                before = time.monotonic()
+                with self.assertRaises(module.EvaluationInfrastructureError) as caught:
+                    evaluate(evaluator, src, Path(root) / 'evaluation')
+        self.assertEqual(str(caught.exception), module.JUDGE_DISCONNECTED)
+        self.assertIn(str(caught.exception), module.RETRYABLE_JUDGE_ERRORS)  # generate() retries it
+        self.assertGreaterEqual(caught.exception.submitted_at, before)  # JudgeWindow counts the check
+        self.assertEqual((factory.call_count, slots.call_count), (0, 0))
+        [record] = self.records()
+        self.assertEqual((record['acquired'], record['slot'], record['outcome'], record['kind']),
+                         (None, None, 'JudgeSilent', 'evaluate'))
+
+    def test_an_answering_judge_takes_the_usual_path(self):
+        from . import kcoral_evaluator as module
+        from .test_b200 import KcoralQueueTests, evaluate
+        with tempfile.TemporaryDirectory() as root:
+            evaluator, client, src = KcoralQueueTests.evaluator_and_client(None, root)
+            with patch.object(module, 'judge_silent', return_value=False), \
+                    patch.object(module, 'Client', return_value=client):
+                evaluate(evaluator, src, Path(root) / 'evaluation')
+        client.health.assert_called()  # the in-slot check stays
+        self.assertEqual([r['outcome'] for r in self.records()], ['ok'])
+
+    def test_a_gpu_run_against_a_silent_judge_is_off_the_clock_and_takes_no_slot(self):
+        from . import episode_clock, gpu_run
+        from . import kcoral_evaluator as module
+        from .episode_clock import EpisodeClock
+
+        def silent(url, seconds=None):
+            time.sleep(.2)  # the check's wait
+            return True
+
+        clock = EpisodeClock(100, 200)
+        token = episode_clock.CLOCK.set(clock)
+        try:
+            with tempfile.TemporaryDirectory() as directory, patch.object(module, 'judge_silent', silent), \
+                    patch.object(module, '_try_slot') as slots:
+                with self.assertRaises(module.EvaluationInfrastructureError) as caught:
+                    gpu_run.GpuRunner('http://127.0.0.1:1', directory, limit=3).execute(None, 60)
+        finally:
+            episode_clock.CLOCK.reset(token)
+        self.assertEqual(str(caught.exception), module.JUDGE_DISCONNECTED)
+        slots.assert_not_called()
+        self.assertGreaterEqual(clock.waits['judge_busy'], .2)
+        self.assertIn('judge_silent_since', caught.exception.client_timing[0])
+
+
 class RecheckKindTests(unittest.IsolatedAsyncioTestCase):
     async def test_final_evaluation_marks_its_measures_as_rechecks(self):
         from .performance_reward import RECHECK, final_evaluation

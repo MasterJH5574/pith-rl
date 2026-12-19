@@ -709,6 +709,46 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
         log_slot_hold(directory, timing, kind, time.time() if released is None else released, outcome, failure)
 
 
+# Before queueing for a slot the judge must answer /health within this many seconds. A judge we
+# cannot reach (a VPN outage, a stalled tunnel that accepts the connection and never answers) would
+# otherwise be found only inside a slot, whose health check has no read limit: one such hold lasted
+# 34 min. The in-slot check stays.
+JUDGE_PRECHECK_SECONDS = 30
+
+
+def judge_silent(url, seconds=None):
+    """Whether the judge's /health gave no answer within `seconds`. Any answer, and an immediate
+    failure (refused, an HTTP error), is not silence: the in-slot check handles those as before."""
+    try:
+        import httpx  # kcoral's own HTTP client
+    except ImportError:
+        return False
+    try:
+        httpx.get(url.rstrip('/') + '/health', headers=KCORAL_HEADERS,
+                  timeout=JUDGE_PRECHECK_SECONDS if seconds is None else seconds)
+    except httpx.TimeoutException:
+        return True
+    except Exception:  # noqa: BLE001 - only a timeout is silence
+        return False
+    return False
+
+
+def precheck_judge(url, kind=None, timing=None):
+    """Raise the disconnected-judge infrastructure error, without taking a slot, if the judge is silent
+    (judge_silent). Its submitted_at is when the check began (JudgeWindow); timing, when given,
+    receives judge_silent_since (epoch). The hold log records it as a wait that got no slot."""
+    started, start = time.monotonic(), time.time()
+    if not judge_silent(url):
+        return
+    if timing is not None:
+        timing['judge_silent_since'] = start
+    log_slot_hold(os.environ.get('TIRX_RL_RUNTIME'), {'slot_wait_start': start, 'queue': 'not queued: judge silent'},
+                  kind, time.time(), 'JudgeSilent', f'no /health answer in {JUDGE_PRECHECK_SECONDS} s')
+    error = EvaluationInfrastructureError(JUDGE_DISCONNECTED)
+    error.submitted_at = started
+    raise error
+
+
 def judge_wait_seconds():
     """Bounded retry window for a busy-rejected submission; PITH_TIRX_JUDGE_WAIT_SECONDS overrides 900."""
     value = int(os.environ.get('PITH_TIRX_JUDGE_WAIT_SECONDS', '900'))
@@ -1030,8 +1070,10 @@ class KcoralEvaluator:
         # Wall-clock (epoch) client timestamps; the slot wait is otherwise invisible in traces.
         timing = {'request_written': time.time(), 'busy_retries': BUSY_RETRIES.get()}
         lease = self.expected_lease(hashlib.sha256(source.encode()).hexdigest())
+        kind = 'recheck' if RECHECK.get() else 'evaluate'
+        precheck_judge(self.url, kind, timing)  # an unreachable judge never holds a slot
         with kcoral_slot(timing=timing, lease_seconds=lease, retry=retry or BUSY_RETRIES.get() > 0,
-                         kind='recheck' if RECHECK.get() else 'evaluate'), \
+                         kind=kind), \
                 Client(self.url, headers=KCORAL_HEADERS) as client:
             submitted = time.monotonic()  # left the slot queue: the judge retry window counts from here
             try:

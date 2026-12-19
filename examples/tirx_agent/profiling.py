@@ -11,7 +11,8 @@ from pathlib import Path
 
 from kcoral.client import Client, Program
 from kcoral.errors import KCoralError
-from .kcoral_evaluator import BASE, BUSY_RETRIES, DEVICE, KCORAL_HEADERS, EvaluationInfrastructureError, kcoral_slot, record_busy
+from .kcoral_evaluator import (BASE, BUSY_RETRIES, DEVICE, KCORAL_HEADERS, EvaluationInfrastructureError, kcoral_slot,
+                               precheck_judge, record_busy)
 
 
 METRICS = (
@@ -124,6 +125,7 @@ class GPUProfiler:
         stem.with_suffix('.request.json').write_text(json.dumps(program.instructions))
         started = time.monotonic()
         timing = {'request_written': time.time(), 'busy_retries': BUSY_RETRIES.get()}
+        precheck_judge(self.url, 'profile', timing)  # an unreachable judge never holds a slot
         # kcoral's exclusive GPU lease isolates the profiled launch; the server queues it.
         with kcoral_slot(timing=timing, kind='profile'), Client(self.url, headers=KCORAL_HEADERS) as client:
             try:
