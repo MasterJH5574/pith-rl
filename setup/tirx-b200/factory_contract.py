@@ -32,7 +32,9 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     # pointer annotations and encode tensor maps. They return IR, not a Python
     # callback invoked with the judge's arrays. No compilation or allocation
     # through host libraries is allowed in candidate Python.
-    from exploration_contract import IMPORTS, FORBIDDEN, METHODS, dsl_name, dsl_violations, raise_violations
+    from exploration_contract import (DATA_ATTRIBUTES, FACTORY_CALLS, FORBIDDEN, IMPORTS, METHODS, AnnotationTypes,
+                                      Bindings, binding_violations, dsl_aliases, dsl_chain, dsl_name, dsl_violations,
+                                      host_value_violations, named_call, offset_sites, raise_violations)
     functions = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
     if not functions or functions & {'T', 'txl', 'mma_shared_layout', 'SMEMPool'}:
         raise ValueError('Factory requires native DSL functions')
@@ -54,14 +56,24 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
         if isinstance(node, (ast.Import, ast.ImportFrom)) and ast.unparse(node) in IMPORTS:
             continue
         refuse('Factory permits documented DSL imports, functions and constants only', node)
-    safe_names = functions | {'SMEMPool', 'mma_shared_layout', 'range', 'min', 'max', 'int', 'float', 'len', 'tuple', 'list', 'str', 'bool'}
-    offsets = set()
-    for node in ast.walk(tree):
-        if (isinstance(node, ast.Assign) and len(node.targets) == 1 and
-                isinstance(node.targets[0], ast.Tuple) and len(node.targets[0].elts) == 2 and
-                isinstance(node.targets[0].elts[1], ast.Name) and isinstance(node.value, ast.Call) and
-                isinstance(node.value.func, ast.Attribute) and node.value.func.attr == 'encode'):
-            offsets.add(node.targets[0].elts[1].id)
+    bindings = Bindings(tree)
+    aliases = dsl_aliases(tree, bindings)
+    offsets = offset_sites(tree)
+    # A function's annotations are set by assigning a dict to its __annotations__ (f.__annotations__ = {...});
+    # txl.kernel reads them as its parameters' annotations, which the parser calls, so each value is checked
+    # as an annotation (exploration_contract.AnnotationTypes) and __annotations__ is accepted nowhere else.
+    annotation_assigns = [n for n in ast.walk(tree) if isinstance(n, ast.Assign) and any(
+        isinstance(t, ast.Attribute) and t.attr == '__annotations__' for t in n.targets)]
+    annotation_targets = {id(t) for n in annotation_assigns for t in n.targets if isinstance(t, ast.Attribute)
+                          and isinstance(t.value, ast.Name) and bindings.functions(t.value.id, t.value)}
+    is_type = AnnotationTypes(tree, bindings, aliases)
+    for node in annotation_assigns:
+        values = node.value.values if isinstance(node.value, ast.Dict) and None not in node.value.keys else [node.value]
+        for value in values:
+            if value is node.value or not is_type(value):
+                refuse('Unsupported annotation: ' + ast.unparse(value)[:80], value)
+    # A called attribute is left to the call rule (METHODS); every other one read is checked against the list.
+    callees = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
     packed_calls = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)
                     and ast.unparse(n.func) in {'T.call_packed', 'txl.call_packed'}}
     for node in ast.walk(tree):
@@ -78,22 +90,24 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
         if isinstance(node, ast.Attribute):
             if node.attr == 'call_packed' and id(node) not in packed_calls:
                 refuse('Tensor-map host encoding must be a direct, literal call', node)
-            annotation = node.attr == '__annotations__' and isinstance(node.value, ast.Name) and node.value.id in functions
-            if not annotation and (node.attr.startswith('_') or node.attr in FORBIDDEN - {'call_packed'}):
+            annotation = id(node) in annotation_targets
+            if not annotation and (node.attr.startswith('_') or node.attr in FORBIDDEN - {'call_packed'} or (
+                    node.attr not in METHODS | DATA_ATTRIBUTES and dsl_chain(node, aliases) is None
+                    and id(node) not in callees)):
                 refuse('Unsupported factory attribute: ' + node.attr, node)
         if isinstance(node, ast.Call):
             name = ast.unparse(node.func)
             if name in {'T.call_packed', 'txl.call_packed'}:
                 if not node.args or not isinstance(node.args[0], ast.Constant) or node.args[0].value != 'runtime.cuTensorMapEncodeTiled':
                     refuse('Only native tensor-map host encoding is allowed', node)
-            elif not (name in safe_names | offsets or dsl_name(node.func) or
-                      isinstance(node.func, ast.Attribute) and node.func.attr in METHODS):
+            elif not (isinstance(node.func, ast.Name) and named_call(node, bindings, offsets, FACTORY_CALLS)
+                      or dsl_name(node.func) or isinstance(node.func, ast.Attribute) and node.func.attr in METHODS):
                 refuse('Unsupported factory call: ' + name, node)
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.For, ast.comprehension)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
                 if isinstance(target, ast.Attribute):
-                    if not (target.attr == '__annotations__' and isinstance(target.value, ast.Name) and target.value.id in functions):
+                    if id(target) not in annotation_targets:
                         refuse('Only function pointer annotations may be assigned', target)
                 else:
                     for part in ast.walk(target):
@@ -101,6 +115,8 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
                             refuse('Cannot mutate or rebind DSL imports', target)
     # The tensor-map encode's call_packed, checked above, is the one DSL name only this form accepts.
     for message, node in dsl_violations(tree, accepted={'T.call_packed', 'txl.call_packed'}):
+        refuse(message, node)
+    for message, node in host_value_violations(tree, bindings, aliases) + binding_violations(tree, bindings, aliases):
         refuse(message, node)
     raise_violations(violations)
     return tree

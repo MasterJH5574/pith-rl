@@ -830,6 +830,27 @@ DSL_NAME = ('{name} is not one of the T and txl names kernel source may use: DSL
             'TXL_NAMES), and every instruction under txl.ptx or T.ptx is accepted. Host calls, IR constructors and the '
             "libraries' Python modules are not part of kernel source.")
 BARE_DSL = '{name} is used here as a value; kernel source uses T and txl only through their names (T.<name>, txl.<name>).'
+ANNOTATION = ('the annotation {annotation} is not accepted. The parser calls a callable annotation while it '
+              'traces the kernel, so an annotation must name a type: T.<dtype> or txl.<dtype> (T.int32), '
+              'T.Tensor(...) or txl.Tensor(...), T.TensorMap, T.Ptr(...), T.ptr or T.handle; a dtype string '
+              '("int32"); int, float, bool or str; a name assigned only such types (q_t = txl.Tensor(...)) and '
+              'nothing else, or an element of a list or tuple of them read only by index (types[0]); or a call of '
+              'a function of this file whose body is one `return <such a type>`.')
+BUILTIN_NAME = '{name} is a Python builtin that kernel source cannot use; the builtins it may name are {names}.'
+UNDEFINED_NAME = ('{name} is not defined in this file. Inside a @T.function a name the file does not define would '
+                  'resolve in the parser\'s namespace, so every name read there must be defined in the file (an '
+                  'import, constant, function, parameter or local variable) or be one of the builtins {names}.')
+PROTECTED_NAME = ('{name} is reserved: the imports (T, txl, mma_shared_layout, SMEMPool), every Python builtin and '
+                  "the parser's names (tvm, tvm_tirx, tirx, ir, script, Axis, Tx) cannot be rebound by an assignment, "
+                  'loop, with, :=, parameter, def or import; use another name.')
+FUNCTION_NAME = ('{name} is a function of this file and is bound here another way too; a function name is bound only '
+                 'by its def in each scope (use a different name for the value).')
+ALIAS_NAME = '{name} is assigned T or txl and is bound another way too; an alias of T or txl is assigned only that.'
+DECORATOR = 'the decorator {decorator} is not accepted; a function may be decorated only with @T.function or @txl.kernel(...).'
+KERNEL_OPTION = ('the option {option} is not accepted: @txl.kernel accepts only check_ir=True (its default), and '
+                 '@T.function no options.')
+KERNEL_ARGUMENT = ('{constructor} is applied here to {argument}; it calls the function it is given, so it may be '
+                   'applied only to a function defined in this file (txl.kernel()(gemm)).')
 MODULE_CONSTANT = ('a module-level constant must be a literal, a tuple/list of constants, arithmetic on literals and '
                    'earlier module-level constants (such as 16384 // MB), or a txl.SwizzleMode member; calls and '
                    'other expressions are allowed inside {entry} and helpers.')
@@ -861,6 +882,17 @@ def file_end(tree, lines):
         inside = FILE_ENDS_INSIDE.format(kind='class' if isinstance(node, ast.ClassDef) else 'def',
                                          name=node.name + ('' if isinstance(node, ast.ClassDef) else '(...)'))
     return FILE_ENDS.format(line=last, inside=inside)
+
+
+def attribute_rule(name, forbidden):
+    """Why an attribute is refused: a private or FORBIDDEN name, or one outside the accepted attributes."""
+    from exploration_contract import DATA_ATTRIBUTES, METHODS
+    if name.startswith('_') or name in forbidden:
+        return (f'attribute .{name} is not allowed: attributes starting with _ and '
+                f'{", ".join(sorted(forbidden))} are refused.')
+    return (f'attribute .{name} is not one kernel source may read. Outside T.<name> and txl.<name> chains the '
+            f'accepted attributes are the methods .{", .".join(sorted(METHODS))} and the attributes '
+            f'.{", .".join(sorted(DATA_ATTRIBUTES))}.')
 
 
 def explain_contract(source, entry, parameters, message, line=None):
@@ -926,8 +958,7 @@ def explain_contract(source, entry, parameters, message, line=None):
                 rule = (NOT_DEFINED.format(name=name) if undefined(name)
                         else f'call {name}(...) is not allowed. Allowed: {calls}.' + FACTORY_CALLS)
             elif kind == 'attribute':
-                rule = (f'attribute .{name} is not allowed: attributes starting with _ and '
-                        f'{", ".join(sorted(FORBIDDEN - {"call_packed"}))} are refused.')
+                rule = attribute_rule(name, FORBIDDEN - {'call_packed'})
             else:
                 rule = f'{name} is not supported in kernel source.'
             return at(node, rule) + ' ' + preamble
@@ -978,8 +1009,7 @@ def explain_contract(source, entry, parameters, message, line=None):
     if match:
         node = first(lambda n: isinstance(n, ast.Attribute) and n.attr == match.group(1))
         only = FACTORY_ONLY_PACKED if match.group(1) == 'call_packed' else ''
-        return node and at(node, f'attribute .{match.group(1)} is not allowed: attributes starting with _ and '
-                           f'{", ".join(sorted(FORBIDDEN))} are refused.' + only)
+        return node and at(node, attribute_rule(match.group(1), FORBIDDEN) + only)
     if message.startswith('Private names are unsupported'):
         node = first(lambda n: isinstance(n, ast.Name) and n.id.startswith('__'))
         return node and at(node, f'names starting with __ (here {node.id}) are not allowed.')
@@ -1048,6 +1078,40 @@ def explain_contract(source, entry, parameters, message, line=None):
     if match:
         node = first(lambda n: isinstance(n, ast.Name) and n.id == match.group(1))
         return node and at(node, BARE_DSL.format(name=match.group(1)))
+    match = re.match(r'Unsupported annotation: (.+)$', message, re.S)
+    if match:
+        node = first(lambda n: isinstance(n, ast.expr) and ast.unparse(n)[:80] == match.group(1))
+        return node and at(node, ANNOTATION.format(annotation=match.group(1)))
+    match = re.match(r'Unsupported builtin name: (\w+)$', message)
+    if match:
+        from exploration_contract import BUILTIN_NAMES
+        node = first(lambda n: isinstance(n, ast.Name) and n.id == match.group(1))
+        return node and at(node, BUILTIN_NAME.format(name=match.group(1), names=', '.join(sorted(BUILTIN_NAMES))))
+    match = re.match(r'Unsupported name: (\w+)$', message)
+    if match:
+        from exploration_contract import BUILTIN_NAMES
+        node = first(lambda n: isinstance(n, ast.Name) and n.id == match.group(1))
+        return node and at(node, UNDEFINED_NAME.format(name=match.group(1), names=', '.join(sorted(BUILTIN_NAMES))))
+    match = re.match(r'Cannot rebind (a protected name|a function name|an alias of T or txl): (\w+)$', message)
+    if match:
+        from exploration_contract import BUILTIN_NAMES
+        kind, name = match.groups()
+        node = first(lambda n: isinstance(n, ast.AST) and name in (
+            getattr(n, 'id', None), getattr(n, 'arg', None), getattr(n, 'name', None), getattr(n, 'asname', None)))
+        text = {'a protected name': PROTECTED_NAME, 'a function name': FUNCTION_NAME,
+                'an alias of T or txl': ALIAS_NAME}[kind]
+        return node and at(node, text.format(name=name, names=', '.join(sorted(BUILTIN_NAMES))))
+    match = re.match(r'Unsupported (T\.function|txl\.kernel) (option|argument): (.+)$', message, re.S)
+    if match:
+        constructor, kind, text = match.groups()
+        node = first(lambda n: isinstance(n, (ast.keyword, ast.expr)) and ast.unparse(n)[:80] == text)
+        return node and at(node, KERNEL_OPTION.format(option=text) if kind == 'option'
+                           else KERNEL_ARGUMENT.format(constructor=constructor, argument=text))
+    match = re.match(r'Unsupported decorator: (.+)$', message, re.S)
+    if match:
+        node = first(lambda n: isinstance(n, ast.expr) and ast.unparse(n)[:80] == match.group(1)
+                     and any(n in getattr(p, 'decorator_list', ()) for p in ast.walk(tree)))
+        return node and at(node, DECORATOR.format(decorator=match.group(1)))
     if message.startswith('Unsupported Python syntax: keyword unpacking'):
         node = first(lambda n: isinstance(n, ast.keyword) and n.arg is None)
         return node and at(node, 'keyword unpacking (**mapping) in a call is not supported in kernel source; '

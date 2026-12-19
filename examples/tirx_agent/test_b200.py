@@ -82,7 +82,7 @@ def make_kernel():
     def device(A, B, C, *, host):
         txl.ptx.tcgen05.wait__ld.sync.aligned()
     device.__annotations__ = {'A': txl.Tensor((128, 128), "bfloat16")}
-    return txl.kernel(warps=4, host_prelude=host_prelude)(device)
+    return txl.kernel()(device)
 gemm = make_kernel()
 """
   with patch.dict(sys.modules, {'exploration_contract': exploration}):
@@ -111,7 +111,7 @@ gemm = make_kernel()
   # Missing synchronization is a harness finding, not a hardcoded AST schedule.
   exploration.validate(REFERENCE.replace('        T.cuda.mbarrier_wait(bar.ptr_to([0]), ko % 2)\n',''))
   exploration.validate('''import tirx_kernels.tirx_lite as txl
-@txl.kernel(warps=4, arch="sm_100a", grid=1)
+@txl.kernel()
 def gemm(A: txl.Tensor((128, 128), "bfloat16"), B: txl.Tensor((128, 128), "bfloat16"), C: txl.Tensor((128, 128), "bfloat16")):
     a_desc, a_off = tile.encode(major="k", mma_k=16)
     _offset = a_off(0)
@@ -127,7 +127,7 @@ def gemm(A: txl.Tensor((128, 128), "bfloat16"), B: txl.Tensor((128, 128), "bfloa
   source='''import tirx_kernels.tirx_lite as txl
 def elected():
     return txl.cuda.elect_sync() != txl.uint32(0)
-@txl.kernel(warps=4, arch="sm_100a", grid=1)
+@txl.kernel()
 def gemm(A: txl.Tensor((128, 128), "bfloat16"), B: txl.Tensor((128, 128), "bfloat16"), C: txl.Tensor((128, 128), "bfloat16")):
     def wait_for_load():
         txl.ptx.tcgen05.wait__ld.sync.aligned()

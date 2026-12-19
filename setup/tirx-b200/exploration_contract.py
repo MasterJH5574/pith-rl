@@ -5,6 +5,8 @@ Unlike the guided contract, it does not prescribe identifiers, loops, launch
 geometry, barriers, or a change relative to the trusted timing reference.
 """
 import ast
+import builtins
+import re
 
 IMPORTS = {
     'from tvm_tirx.script import tirx as T',
@@ -23,6 +25,14 @@ METHODS = {'ptr_to', 'alloc', 'move_base_to', 'commit', 'mma_desc', 'encode',
            'offset_of', 'permute', 'rearrange', 'scope',
            'role', 'register_scope', 'worker', 'remote_view', 'emit', 'advance', 'run_scheduler',
            'advance_coords', 'consume', 'consume_wg', 'mark_done_if_drained', 'valid', 'reset'}
+# The attributes kernel source may read outside a T or txl chain (those are checked against DSL_NAMES): the
+# METHODS and the data attributes of DSL values (tensors and buffers: data, shape, dtype, ty; txl's pipeline,
+# ring and scheduler states, pools, descriptors and tiles: stage, phase, full, empty, pool, buf, desc, bytes,
+# k_step, m_idx, n_idx; a txl Kernel's func; an enum member's or immediate's value; a dtype's bits). Every
+# attribute the recorded correct candidates read is one of them; none reaches a frame, code object, function
+# or module (gi_*, f_*, co_*, cr_*, ag_*, tb_*, func_globals, ...).
+DATA_ATTRIBUTES = frozenset({'data', 'shape', 'dtype', 'ty', 'stage', 'phase', 'full', 'empty', 'pool', 'buf',
+                             'desc', 'bytes', 'k_step', 'm_idx', 'n_idx', 'func', 'value', 'bits'})
 # Enum classes whose members a module-level constant may name (the README spells swizzles as
 # txl.SwizzleMode.SWIZZLE_128B_ATOM).
 CONSTANT_ENUMS = {'txl.SwizzleMode', 'txl.smem.SwizzleMode'}
@@ -132,7 +142,69 @@ DSL_NAMES = frozenset({
 CONSTANT_OPERATORS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow,
                       ast.LShift, ast.RShift, ast.BitOr, ast.BitXor, ast.BitAnd,
                       ast.UAdd, ast.USub, ast.Invert, ast.Not)
-
+# Names, not only calls and attributes, are checked: every name read must resolve to a binding of the file or
+# be one of BUILTIN_NAMES (Bindings). A free name would otherwise reach whatever namespace the code runs in:
+# the TIRx parser runs a T.function body in its own namespace (tvm, tvm_tirx, tirx, script, ir, ...), and
+# Python adds the builtins (exit, print, open, getattr, ...). The Python builtins kernel source may read: the
+# ones the two forms call (tuple, list, str and bool in the factory form).
+BUILTIN_NAMES = frozenset({'range', 'min', 'max', 'int', 'float', 'len', 'tuple', 'list', 'str', 'bool'})
+# The names the site module adds to builtins, refused even where this check runs without it (python -S).
+SITE_BUILTINS = frozenset({'exit', 'quit', 'help', 'copyright', 'credits', 'license'})
+# The builtins of the image's Python (3.12.3, dir(builtins) without dunders), so the check does not depend on the
+# Python it runs under; the running interpreter's are added.
+IMAGE_BUILTINS = frozenset('''
+    ArithmeticError AssertionError AttributeError BaseException BaseExceptionGroup BlockingIOError
+    BrokenPipeError BufferError BytesWarning ChildProcessError ConnectionAbortedError ConnectionError
+    ConnectionRefusedError ConnectionResetError DeprecationWarning EOFError Ellipsis EncodingWarning
+    EnvironmentError Exception ExceptionGroup False FileExistsError FileNotFoundError FloatingPointError
+    FutureWarning GeneratorExit IOError ImportError ImportWarning IndentationError IndexError
+    InterruptedError IsADirectoryError KeyError KeyboardInterrupt LookupError MemoryError
+    ModuleNotFoundError NameError None NotADirectoryError NotImplemented NotImplementedError OSError
+    OverflowError PendingDeprecationWarning PermissionError ProcessLookupError RecursionError ReferenceError
+    ResourceWarning RuntimeError RuntimeWarning StopAsyncIteration StopIteration SyntaxError SyntaxWarning
+    SystemError SystemExit TabError TimeoutError True TypeError UnboundLocalError UnicodeDecodeError
+    UnicodeEncodeError UnicodeError UnicodeTranslateError UnicodeWarning UserWarning ValueError Warning
+    ZeroDivisionError abs aiter all anext any ascii bin bool breakpoint bytearray bytes callable chr
+    classmethod compile complex copyright credits delattr dict dir divmod enumerate eval exec exit filter
+    float format frozenset getattr globals hasattr hash help hex id input int isinstance issubclass iter len
+    license list locals map max memoryview min next object oct open ord pow print property quit range repr
+    reversed round set setattr slice sorted staticmethod str sum super tuple type vars zip
+'''.split())
+ALL_BUILTINS = IMAGE_BUILTINS | SITE_BUILTINS | {name for name in dir(builtins) if not name.startswith('__')}
+# The names the TIRx parser puts in a T.function's namespace besides the file's own (script/parser/entry.py
+# _prepare_transpiler: tvm, tvm_tirx and the registered namespaces and their aliases).
+PARSER_NAMES = frozenset({'tvm', 'tvm_tirx', 'tirx', 'ir', 'script', 'Axis', 'Tx'})
+# The names no binding may rebind (an assignment, loop, with or match target, :=, a parameter, a def, an
+# import other than the allowed one): the imports, every builtin and the parser's names. A function defined in the file, an alias
+# of T or txl (I = T) and a descriptor offset (desc, offset = ....encode(...)) are bound only that way.
+IMPORT_NAMES = frozenset({'T', 'txl', 'mma_shared_layout', 'SMEMPool'})
+# The builtins each form calls by name (the factory form also tuple, list, str and bool).
+INLINE_CALLS = frozenset({'range', 'min', 'max', 'int', 'float', 'len'})
+FACTORY_CALLS = INLINE_CALLS | {'tuple', 'list', 'str', 'bool'}
+# Every builtin and parser name is protected, so a read the analysis resolves wrongly can only fail: it can
+# never reach one of them through a binding of the file.
+PROTECTED = IMPORT_NAMES | ALL_BUILTINS | PARSER_NAMES
+# A value can reach a call without a call node: the TIRx parser calls a callable annotation of a parameter,
+# return or annotated assignment (arg_, func_ret_type_, bind_, decl_mutable_cell_; txl.kernel's parameters
+# through arg_). What an annotation may be: a DSL type (T.<name> or txl.<name> of ANNOTATION_TYPES, bare or
+# called: T.int32, txl.Tensor((n,), "float32")); a dtype string; None; one of ANNOTATION_BUILTINS (helper
+# signatures; called, they make a zero literal); a name every binding of which is a plain assignment of one of
+# these (q_t = txl.Tensor(...)), or an element of a list or tuple of them such a name holds and nothing stores
+# into (types[0]); or a call of a function defined in the file whose body is one `return <one of these>`.
+ANNOTATION_TYPES = frozenset({'Tensor', 'TensorMap', 'Ptr', 'ptr', 'handle', *DTYPES})
+ANNOTATION_BUILTINS = frozenset({'int', 'float', 'bool', 'str'})
+# The kernel constructors. Python calls a decorator, and a constructor calls its function's annotations and
+# then the function: it may decorate or be applied (txl.kernel()(f)) only to a function defined in the file.
+# The keyword options each accepts, with the one value accepted: check_ir=True is txl.kernel's default;
+# check_ir=False and allowed_func_calls would relax the low-level IR check.
+DECORATORS = frozenset({'T.function', 'txl.kernel'})
+KERNEL_OPTIONS = {'T.function': {}, 'txl.kernel': {'check_ir': True}}
+# Python syntax with host semantics the forms do not need: type parameters and aliases (lazily evaluated
+# expressions), match statements (capture patterns bind names), except* (try is refused), and yield and await
+# (a generator's or coroutine's frame reaches its globals and builtins).
+UNSUPPORTED_SYNTAX = tuple(getattr(ast, name) for name in ('TypeAlias', 'TypeVar', 'ParamSpec', 'TypeVarTuple',
+                                                           'Match', 'TryStar', 'Yield', 'YieldFrom', 'Await')
+                           if hasattr(ast, name))
 
 class ContractViolations(ValueError):
     """Every source-rule violation found in one file, as [(message, line or None)] in the order the
@@ -208,11 +280,18 @@ def accepted_dsl_name(name, accepted=frozenset()):
             or any(name.startswith(table + sep) for table in INSTRUCTION_TABLES for sep in ('.', '[')))
 
 
-def dsl_aliases(tree):
-    """{name: 'T' or 'txl'} for each name a plain assignment binds to T or txl (I = T)."""
-    return {t.id: n.value.id for n in ast.walk(tree) if isinstance(n, ast.Assign)
-            and isinstance(n.value, ast.Name) and n.value.id in ('T', 'txl')
-            for t in n.targets if isinstance(t, ast.Name)}
+def dsl_aliases(tree, bindings=None):
+    """{name: 'T' or 'txl'} for each name whose every binding in the file is a plain assignment of that root
+    (I = T). A name also bound any other way is no alias (binding_violations refuses it)."""
+    bindings = bindings or Bindings(tree)
+    roots = {}
+    for name, sites in bindings.by_name().items():
+        values = {bindings.assigned.get(id(site)) for site in sites}
+        if len(values) == 1:
+            value = next(iter(values))
+            if isinstance(value, ast.Name) and value.id in ('T', 'txl') and name not in IMPORT_NAMES:
+                roots[name] = value.id
+    return roots
 
 
 def dsl_violations(tree, accepted=frozenset()):
@@ -242,6 +321,331 @@ def dsl_violations(tree, accepted=frozenset()):
             if n.arg is None:
                 found.append(('Unsupported Python syntax: keyword unpacking (**)', n.value))
 
+    return found
+
+
+class Branch:
+    """The scope of one if or else body of a T.function: the parser runs each in its own nested def
+    (transpile.py visit_If, _rewrite_branch), so a name bound there is local to it."""
+
+    def __init__(self, node, part):
+        self.node, self.part = node, part
+
+
+COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+class Bindings:
+    """Every name binding of a file, by scope, and the resolution of each name read, as the code runs. A scope
+    is the module, a function, a lambda, a comprehension, or (inside a T.function) an if or else body (Branch).
+    A function's name, decorators, defaults and annotations belong to the scope around it, its parameters and
+    body to its own; a comprehension's first iterable to the scope around it, and a := target to the nearest
+    scope that is not a comprehension. A binding site is the node that binds: a Name stored or deleted
+    (assignment, augmented or annotated assignment, loop, with, :=, comprehension target, del), an ast.arg, a
+    def or class, an import alias, an except handler, or a match capture pattern.
+
+    The T.functions are found on a first pass (transpiled_roots); the second pass gives their branches their
+    own scopes."""
+
+    def __init__(self, tree, *, branch_roots=None):
+        self.scope_of = {}      # id(node) -> its scope
+        self.parent = {}        # scope -> the scope around it
+        self.sites = {}         # scope -> {name: [site]}
+        self.assigned = {}      # id(Name target of a plain name assignment) -> the assigned value
+        self.imports = set()    # id(alias) of a module-level import
+        self.module = tree
+        self.branch_roots = branch_roots or set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) for t in n.targets):
+                self.assigned.update((id(t), n.value) for t in n.targets)
+        for n in getattr(tree, 'body', ()):
+            if isinstance(n, (ast.Import, ast.ImportFrom)):
+                self.imports.update(id(a) for a in n.names)
+        self._visit(tree, tree, None)
+        if branch_roots is None:
+            roots = transpiled_roots(tree, self, dsl_aliases(tree, self))
+            if roots:
+                self.__init__(tree, branch_roots={id(r) for r in roots})
+            self.roots = roots
+
+    def _bind(self, scope, name, site):
+        self.sites.setdefault(scope, {}).setdefault(name, []).append(site)
+
+    def _function_scope(self, scope):
+        while isinstance(scope, COMPREHENSIONS):
+            scope = self.parent[scope]
+        return scope
+
+    def _visit(self, node, scope, function):
+        self.scope_of[id(node)] = scope
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            if not isinstance(node, ast.Lambda):
+                self._bind(scope, node.name, node)
+            self.parent[node] = scope
+            args = node.args
+            outer = [*getattr(node, 'decorator_list', ()), *args.defaults, *(d for d in args.kw_defaults if d),
+                     *getattr(node, 'type_params', ()), *([node.returns] if getattr(node, 'returns', None) else [])]
+            parameters = [*args.posonlyargs, *args.args, *args.kwonlyargs,
+                          *(a for a in (args.vararg, args.kwarg) if a)]
+            for child in outer:
+                self._visit(child, scope, function)
+            self.scope_of[id(args)] = node
+            for parameter in parameters:
+                self.scope_of[id(parameter)] = node
+                self._bind(node, parameter.arg, parameter)
+                if parameter.annotation is not None:
+                    self._visit(parameter.annotation, scope, function)
+            for child in (node.body if isinstance(node.body, list) else [node.body]):
+                self._visit(child, node, node)
+            return
+        if isinstance(node, COMPREHENSIONS):
+            self.parent[node] = scope
+            for i, generator in enumerate(node.generators):
+                self.scope_of[id(generator)] = node
+                self._visit(generator.iter, scope if i == 0 else node, function)
+                self._visit(generator.target, node, function)
+                for condition in generator.ifs:
+                    self._visit(condition, node, function)
+            for part in ('elt', 'key', 'value'):
+                if getattr(node, part, None) is not None:
+                    self._visit(getattr(node, part), node, function)
+            return
+        if isinstance(node, ast.NamedExpr):
+            self._visit(node.value, scope, function)
+            self.scope_of[id(node.target)] = scope
+            self._bind(self._function_scope(scope), node.target.id, node.target)
+            return
+        if isinstance(node, ast.If) and function is not None and id(function) in self.branch_roots:
+            self._visit(node.test, scope, function)
+            for part in ('body', 'orelse'):
+                if getattr(node, part):
+                    branch = Branch(node, part)
+                    self.parent[branch] = scope
+                    for child in getattr(node, part):
+                        self._visit(child, branch, function)
+            return
+        if isinstance(node, ast.ClassDef):
+            self._bind(scope, node.name, node)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            self._bind(scope, node.id, node)
+        elif isinstance(node, ast.alias):
+            self._bind(scope, (node.asname or node.name).split('.')[0], node)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            self._bind(scope, node.name, node)
+        elif type(node).__name__ in ('MatchAs', 'MatchStar') and node.name:
+            self._bind(scope, node.name, node)
+        elif type(node).__name__ == 'MatchMapping' and node.rest:
+            self._bind(scope, node.rest, node)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            for name in node.names:
+                self._bind(scope, name, node)
+        for child in ast.iter_child_nodes(node):
+            self._visit(child, scope, function)
+
+    def resolve(self, name, node):
+        """The binding sites a read of name at node refers to: those of the innermost scope around node that
+        binds it; [] for a free name."""
+        scope = self.scope_of.get(id(node), self.module)
+        while scope is not None:
+            sites = self.sites.get(scope, {}).get(name)
+            if sites:
+                return sites
+            scope = self.parent.get(scope)
+        return []
+
+    def by_name(self):
+        """{name: [every binding site of the name, in any scope]}."""
+        found = {}
+        for names in self.sites.values():
+            for name, sites in names.items():
+                found.setdefault(name, []).extend(sites)
+        return found
+
+    def functions(self, name, node):
+        """The defs a read of name at node refers to, when every site it resolves to is a def; else []."""
+        sites = self.resolve(name, node)
+        return sites if sites and all(isinstance(s, ast.FunctionDef) for s in sites) else []
+
+    def is_import(self, name, node):
+        sites = self.resolve(name, node)
+        return bool(sites) and all(id(s) in self.imports for s in sites)
+
+
+def transpiled_roots(tree, bindings, aliases):
+    """The functions decorated with, or passed to, T.function: the TIRx parser rewrites their bodies and runs
+    them in its own namespace."""
+    roots = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.FunctionDef) and any(
+                dsl_chain(d.func if isinstance(d, ast.Call) else d, aliases) == 'T.function' for d in n.decorator_list):
+            roots.append(n)
+        if isinstance(n, ast.Call) and 'T.function' in (dsl_chain(n.func, aliases), isinstance(n.func, ast.Call)
+                                                        and dsl_chain(n.func.func, aliases)):
+            roots += [d for a in n.args if isinstance(a, ast.Name) for d in bindings.functions(a.id, a)]
+    return roots
+
+
+def transpiled(bindings):
+    """id() of each node of a T.function's annotations, return and body (everything nested in them)."""
+    inside = set()
+    for root in bindings.roots:
+        parts = [*root.body, root.args, *([root.returns] if root.returns else [])]
+        inside.update(id(n) for part in parts for n in ast.walk(part))
+    return inside
+
+
+def binding_violations(tree, bindings, aliases):
+    """[(message, node)] for the names of a file: a read of a builtin outside BUILTIN_NAMES that the file does
+    not bind; inside a T.function (transpiled), a read of any name the file does not bind (it would resolve in
+    the parser's namespace: tvm, tvm_tirx, tirx, ...); elsewhere such a name is a NameError when run, as in a
+    branch not taken. Also a binding of a PROTECTED name other than its allowed import, a name bound both as a
+    def and another way in one scope, and an alias of T or txl also bound another way."""
+    found = []
+    parser_scope = transpiled(bindings)
+    for n in ast.walk(tree):
+        if (isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and not n.id.startswith('__')
+                and n.id not in BUILTIN_NAMES and not bindings.resolve(n.id, n)):
+            if n.id in ALL_BUILTINS:
+                found.append(('Unsupported builtin name: ' + n.id, n))
+            elif id(n) in parser_scope:
+                found.append(('Unsupported name: ' + n.id, n))
+    for scope, names in bindings.sites.items():
+        for name, sites in names.items():
+            if name in PROTECTED:
+                found += [('Cannot rebind a protected name: ' + name, s) for s in sites if id(s) not in bindings.imports]
+            elif any(isinstance(s, ast.FunctionDef) for s in sites) and not all(
+                    isinstance(s, ast.FunctionDef) for s in sites):
+                found += [('Cannot rebind a function name: ' + name, s) for s in sites
+                          if not isinstance(s, ast.FunctionDef)]
+    for name, sites in bindings.by_name().items():
+        if name not in aliases and name not in IMPORT_NAMES and any(
+                isinstance(bindings.assigned.get(id(s)), ast.Name) and bindings.assigned[id(s)].id in ('T', 'txl')
+                for s in sites):
+            found += [('Cannot rebind an alias of T or txl: ' + name, s) for s in sites]
+    return found
+
+
+def offset_sites(tree):
+    """id(Name) of each descriptor offset bound by `desc, offset = <x>.encode(...)`."""
+    return {id(n.targets[0].elts[1]) for n in ast.walk(tree)
+            if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Tuple)
+            and len(n.targets[0].elts) == 2 and isinstance(n.targets[0].elts[1], ast.Name)
+            and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Attribute)
+            and n.value.func.attr == 'encode'}
+
+
+def named_call(call, bindings, offsets, builtin_calls):
+    """For a call of a bare name, what the name is: 'builtin' (one of builtin_calls, not bound in the file),
+    'import' (mma_shared_layout or SMEMPool), 'function' (only defs of the file), 'offset' (bound only as a
+    descriptor offset) or None."""
+    name, func = call.func.id, call.func
+    sites = bindings.resolve(name, func)
+    if not sites:
+        return 'builtin' if name in builtin_calls else None
+    if bindings.is_import(name, func) and name in ('mma_shared_layout', 'SMEMPool'):
+        return 'import'
+    if bindings.functions(name, func):
+        return 'function'
+    if all(id(s) in offsets for s in sites):
+        return 'offset'
+    return None
+
+
+def annotations(tree):
+    """Every annotation expression of the file: each parameter's (of every kind), each return's and each
+    annotated assignment's."""
+    for n in ast.walk(tree):
+        if isinstance(n, ast.arg) and n.annotation is not None:
+            yield n.annotation
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.returns is not None:
+            yield n.returns
+        elif isinstance(n, ast.AnnAssign):
+            yield n.annotation
+
+
+class AnnotationTypes:
+    """Whether an annotation expression is one the ANNOTATION_TYPES comment accepts."""
+
+    def __init__(self, tree, bindings, aliases):
+        self.bindings, self.aliases = bindings, aliases
+        self.names = bindings.by_name()
+        # Names read other than as name[...] (stored into, passed, aliased); their elements are not types.
+        parent = {id(c): n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+        self.shared = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and not (
+            isinstance(parent.get(id(n)), ast.Subscript) and parent[id(n)].value is n
+            and isinstance(parent[id(n)].ctx, ast.Load))}
+
+    def values(self, name):
+        """The values of name when every binding of it in the file is a plain assignment; else None."""
+        sites = self.names.get(name)
+        if not sites or any(id(s) not in self.bindings.assigned for s in sites):
+            return None
+        return [self.bindings.assigned[id(s)] for s in sites]
+
+    def __call__(self, node, seen=()):
+        if isinstance(node, ast.Constant):
+            return node.value is None or isinstance(node.value, str) and re.fullmatch(r'[a-z][a-z0-9_]*', node.value)
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id not in seen:
+                defs = self.bindings.functions(node.func.id, node.func)
+                return bool(defs) and all(self.returns_type(d, (*seen, node.func.id)) for d in defs)
+            node = node.func
+        name = dsl_chain(node, self.aliases)
+        if name is not None:
+            return '.' in name and name.split('.', 1)[1] in ANNOTATION_TYPES
+        if isinstance(node, ast.Name):
+            if node.id in ANNOTATION_BUILTINS:
+                return not self.bindings.resolve(node.id, node)
+            values = self.values(node.id) if node.id not in seen else None
+            return values is not None and all(self(v, (*seen, node.id)) for v in values)
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+            name = node.value.id
+            values = self.values(name) if name not in seen and name not in self.shared else None
+            return values is not None and all(isinstance(v, (ast.List, ast.Tuple)) and all(
+                self(e, (*seen, name)) for e in v.elts) for v in values)
+        return False
+
+    def returns_type(self, function, seen):
+        body = function.body
+        if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+            body = body[1:]
+        return (len(body) == 1 and isinstance(body[0], ast.Return) and body[0].value is not None
+                and not function.decorator_list and self(body[0].value, seen))
+
+
+def host_value_violations(tree, bindings, aliases, *, decorators=True):
+    """[(message, node)] for the values that can reach a call without a call node: an annotation that is not
+    a type (AnnotationTypes); a kernel constructor (DECORATORS) decorating, or applied to, anything but a
+    function of the file, or given an option KERNEL_OPTIONS does not accept; a decorator other than a
+    constructor (when decorators; the inline form has its own decorator rules); and the UNSUPPORTED_SYNTAX."""
+    is_type = AnnotationTypes(tree, bindings, aliases)
+    found = []
+    for node in annotations(tree):
+        if not is_type(node):
+            found.append(('Unsupported annotation: ' + ast.unparse(node)[:80], node))
+    for n in ast.walk(tree):
+        if isinstance(n, UNSUPPORTED_SYNTAX):
+            found.append(('Unsupported Python syntax: ' + type(n).__name__, n))
+        if decorators and isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for d in n.decorator_list:
+                if dsl_chain(d.func if isinstance(d, ast.Call) else d, aliases) not in DECORATORS:
+                    found.append(('Unsupported decorator: ' + ast.unparse(d)[:80], d))
+        if not isinstance(n, ast.Call):
+            continue
+        constructor = dsl_chain(n.func, aliases)
+        if constructor in DECORATORS:
+            accepted = KERNEL_OPTIONS[constructor]
+            for keyword in n.keywords:
+                if keyword.arg not in accepted or not (isinstance(keyword.value, ast.Constant)
+                                                      and keyword.value.value is accepted[keyword.arg]):
+                    found.append((f'Unsupported {constructor} option: ' + ast.unparse(keyword)[:80], keyword))
+        elif isinstance(n.func, ast.Call) and dsl_chain(n.func.func, aliases) in DECORATORS:
+            constructor = dsl_chain(n.func.func, aliases)
+        else:
+            continue
+        for argument in n.args:
+            if not (isinstance(argument, ast.Name) and bindings.functions(argument.id, argument)):
+                found.append((f'Unsupported {constructor} argument: ' + ast.unparse(argument)[:80], argument))
     return found
 
 
@@ -299,14 +703,11 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names
             continue
         refuse('Only documented imports, literal constants, gemm and DSL helpers are allowed', n)
     protected = reserved | helper_names
-    descriptor_offsets = set()
-    for node in ast.walk(fn):
-        if (isinstance(node, ast.Assign) and len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Tuple) and len(node.targets[0].elts) == 2
-                and isinstance(node.targets[0].elts[1], ast.Name)
-                and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
-                and node.value.func.attr == 'encode'):
-            descriptor_offsets.add(node.targets[0].elts[1].id)
+    bindings = Bindings(tree)
+    aliases = dsl_aliases(tree, bindings)
+    offsets = offset_sites(tree)
+    # A called attribute is left to the call rule (METHODS); every other one read is checked against the list.
+    callees = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
     for n in ast.walk(tree):
         if isinstance(n, (ast.Import, ast.ImportFrom)) and n not in tree.body:
             refuse('Imports must be module-level and allowlisted', n)
@@ -322,12 +723,14 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names
             refuse('Async comprehensions are unsupported', n.target)
         if isinstance(n, ast.Name) and n.id.startswith('__'):
             refuse('Private names are unsupported', n)
-        if isinstance(n, ast.Attribute) and (n.attr.startswith('_') or n.attr in FORBIDDEN):
+        if isinstance(n, ast.Attribute) and (n.attr.startswith('_') or n.attr in FORBIDDEN or (
+                n.attr not in METHODS | DATA_ATTRIBUTES and dsl_chain(n, aliases) is None and id(n) not in callees)):
             refuse('Unsupported attribute: ' + n.attr, n)
         if isinstance(n, ast.Call):
             name = ast.unparse(n.func)
-            allowed = name in {'mma_shared_layout', 'SMEMPool', 'range', 'min', 'max', 'int', 'float', 'len'} | helper_names
-            allowed |= name in descriptor_offsets
+            # A bare name is called by what it is bound to (named_call), never by its spelling alone.
+            kind = isinstance(n.func, ast.Name) and named_call(n, bindings, offsets, INLINE_CALLS)
+            allowed = kind in ('builtin', 'import', 'offset') or kind == 'function' and name in helper_names
             allowed |= dsl_name(n.func)
             allowed |= isinstance(n.func, ast.Attribute) and n.func.attr in METHODS
             if not allowed:
@@ -352,5 +755,8 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names
     for message, node in dsl_violations(tree):
         if id(node) not in decorators:
             refuse(message, node)
+    for message, node in binding_violations(tree, bindings, aliases) + host_value_violations(
+            tree, bindings, aliases, decorators=False):
+        refuse(message, node)
     raise_violations(violations)
     return tree

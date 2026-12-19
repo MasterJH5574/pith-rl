@@ -100,6 +100,19 @@ CASES = [
      'w = helper(txl)', ['txl is used here as a value']),
     ('keyword unpacking', lambda s: s.replace(BODY, '    w = helper(**{"x": v})\n' + BODY),
      'w = helper(**{"x": v})', ['keyword unpacking (**mapping)']),
+    ('builtin annotation', lambda s: s.replace(BODY, '    x: exit = 0\n' + BODY),
+     'x: exit = 0', ['the annotation exit is not accepted', 'The parser calls a callable annotation',
+                     'exit is a Python builtin']),
+    ('DSL call as an annotation', lambda s: s.replace(BODY, '    x: txl.cuda.cta_sync = 0\n' + BODY),
+     'x: txl.cuda.cta_sync = 0', ['the annotation txl.cuda.cta_sync is not accepted', 'txl.Tensor(...)']),
+    ('builtin value', lambda s: s.replace(BODY, '    w = helper(print)\n' + BODY),
+     'w = helper(print)', ['print is a Python builtin', 'bool, float, int, len, list, max, min, range, str, tuple']),
+    ('rebound builtin', lambda s: s.replace(BODY, '    len = v\n' + BODY),
+     'len = v', ['len is reserved', 'cannot be rebound']),
+    ('attribute outside the list', lambda s: s.replace(BODY, '    w = v.gi_frame\n' + BODY),
+     'w = v.gi_frame', ['attribute .gi_frame is not one kernel source may read', '.data, .desc']),
+    ('kernel option', lambda s: s.replace(ENTRY, '@txl.kernel(check_ir=False)\ndef mxfp8_quantize('),
+     '@txl.kernel(check_ir=False)', ['the option check_ir=False is not accepted']),
 ]
 
 
@@ -246,6 +259,19 @@ class MessageTests(HarnessTool):
                     self.assertIn(text, result['error'])
                 self.assertNotIn('gemm', result['error'])
                 self.assertNotEqual(result['error'], plain['error'])
+
+    def test_factory_decorator_names_the_rule(self):
+        source = GOOD.replace(ENTRY, 'def make():\n    @print\n    def inner(').replace(
+            '    v = helper(X[0, 0])\n    Q[0] = v\n', '        Q[0] = helper(X[0, 0])\n    return inner\n\n\n'
+            'mxfp8_quantize = make()\n').replace(
+            '\n    txl.device_entry(', '\n        txl.device_entry(')
+        result, plain = self.run_check(source)
+        self.assert_same_verdict(result, plain)
+        self.assertEqual(result['failure_kind'], 'source_contract')
+        line = source.splitlines().index('    @print') + 1
+        self.assertTrue(result['error'].startswith(f'line {line}: `@print`: the decorator print is not accepted'),
+                        result['error'])
+        self.assertIn('@T.function or @txl.kernel(...)', result['error'])
 
     def test_missing_entry_explains_the_factory_path(self):
         source = GOOD.replace('def mxfp8_quantize(', 'def quantize(')

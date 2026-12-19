@@ -129,6 +129,220 @@ gemm = make()
             with self.subTest(source=source):
                 self.assertTrue(self.violations(source), source)
 
+    def factory_violations(self, source):
+        try:
+            self.validate(HEADER + source)
+        except ValueError as exc:
+            return [message for message, _ in getattr(exc, 'violations', [(str(exc), None)])]
+        return []
+
+    def test_annotations_name_dsl_types(self):
+        # The parser calls a callable annotation (a parameter's, a return's, an annotated assignment's) while
+        # tracing, so an annotation is checked as a DSL type, not left to the call rule.
+        accepted = ('    x: T.int32 = 0\n',
+                    '    x: txl.float32\n',
+                    '    x: "int32" = 0\n',
+                    '    q_t = txl.Tensor((32,), "float32")\n    def h(v: q_t, n: int, s: str) -> None:\n        pass\n',
+                    '    ts = [T.Tensor((32,), "float32")]\n    def h(v: ts[0]) -> int:\n        return 0\n')
+        for body in accepted:
+            with self.subTest(body=body):
+                self.assertEqual(self.violations(body), [])
+        refused = {
+            '    x: exit = 0\n': 'exit',
+            '    x: T.cuda.cta_sync = 0\n': 'T.cuda.cta_sync',
+            '    x: [T.int32] = 0\n': '[T.int32]',
+            '    x: (T.int32, T.int32) = 0\n': '(T.int32, T.int32)',
+            '    f = T.cuda.cta_sync\n    x: f = 0\n': 'f',
+            '    for f in [T.int32]:\n        x: f = 0\n': 'f',
+            '    def h(*v: A) -> None:\n        pass\n': 'A',
+            '    def h(v) -> t:\n        pass\n': 't',
+        }
+        for body, annotation in refused.items():
+            with self.subTest(body=body):
+                self.assertIn('Unsupported annotation: ' + annotation, self.violations(body))
+        signature = KERNEL.format(body='', config='')
+        for old, new in (('C: txl.Tensor((32,), "float32")', 'C: exit'),
+                         ('"float32")):', '"float32")) -> exit:')):
+            with self.subTest(new=new):
+                try:
+                    self.validate(signature.replace(old, new))
+                    found = []
+                except ValueError as exc:
+                    found = [m for m, _ in exc.violations]
+                self.assertIn('Unsupported annotation: exit', found)
+
+    def test_builtins_outside_the_list_are_refused(self):
+        # x: exit = 0 called exit() while tracing. Every builtin outside BUILTIN_NAMES is refused wherever it
+        # is read, in an annotation or as a value.
+        for name in ('exit', 'quit', 'breakpoint', 'help', 'credits', 'copyright', 'license', 'print'):
+            with self.subTest(name=name):
+                found = self.violations(f'    x: {name} = 0\n')
+                self.assertIn('Unsupported annotation: ' + name, found)
+                self.assertIn('Unsupported builtin name: ' + name, found)
+                self.assertIn('Unsupported builtin name: ' + name, self.violations(f'    w = [{name}]\n'))
+        self.assertIn('Unsupported builtin name: exit',
+                      self.violations('    x: T.Tensor((32,), "float32", exit) = 0\n'))
+        self.assertEqual(self.violations('    w = [range, min, max, int, float, len, tuple, list, str, bool]\n'), [])
+
+    def test_factory_annotations_and_decorators(self):
+        source = '''def make():
+    q_t = txl.Tensor((32,), "float32")
+    types = [q_t, txl.Tensor((32,), "float32")]
+
+    def gemm(A, B, C):
+        txl.device_entry(launch=txl.cuda.LaunchConfig(grid=1, block=32))
+    gemm.__annotations__ = {"A": q_t, "B": types[1], "C": txl.Tensor((32,), "float32")}
+    return txl.kernel()(gemm)
+
+
+gemm = make()
+'''
+        self.assertEqual(self.factory_violations(source), [])
+        self.assertIn('Unsupported annotation: exit',
+                      self.factory_violations(source.replace('"A": q_t', '"A": exit')))
+        self.assertIn('Unsupported annotation: annotations',
+                      self.factory_violations(source.replace('    gemm.__annotations__ = {',
+                                                             '    annotations = {"A": q_t}\n'
+                                                             '    gemm.__annotations__ = annotations\n    x = {')))
+        self.assertIn('Unsupported factory attribute: __annotations__',
+                      self.factory_violations(source.replace('gemm.__annotations__ = {', 'gemm.__annotations__["A"] = {')))
+        self.assertIn('Unsupported factory attribute: __annotations__',
+                      self.factory_violations(source.replace('gemm.__annotations__ = {', 'gemm.__annotations__ |= {')))
+        decorated = source.replace('    def gemm(A, B, C):', '    @txl.kernel()\n    def inner(A, B, C):')
+        self.assertEqual(self.factory_violations(decorated.replace('    @txl.kernel()\n', '    @T.function\n')
+                                                 .replace('def inner(A, B, C)', 'def inner()')
+                                                 .replace('gemm.__annotations__', 'inner.__annotations__')
+                                                 .replace('return txl.kernel()(gemm)', 'return inner')), [])
+        for decorator in ('print', 'exit', 'T.cuda.cta_sync', 'txl.kernel().__call__'):
+            with self.subTest(decorator=decorator):
+                found = self.factory_violations(decorated.replace('@txl.kernel()', '@' + decorator))
+                self.assertIn('Unsupported decorator: ' + decorator, found)
+
+    @unittest.skipUnless(hasattr(__import__('ast'), 'TypeVar'), 'type parameters need Python 3.12')
+    def test_type_parameter_syntax_is_refused(self):
+        self.assertIn('Unsupported Python syntax: TryStar',
+                      self.violations('    try:\n        pass\n    except* T.int32:\n        pass\n'))
+        self.assertIn('Unsupported Python syntax: TypeVar',
+                      self.violations('    def h[X: T.int32](v: T.int32) -> None:\n        pass\n'))
+        self.assertIn('Unsupported Python syntax: TypeAlias', self.violations('    type X = T.int32\n'))
+
+    def test_names_resolve_to_file_bindings(self):
+        # Each case is a shape an independent review found accepted; validate() only, nothing runs.
+        entry = '@T.function\ndef gemm(A: T.handle, B: T.handle, C: T.handle):\n'
+        helper = 'def h(a):\n    return a\n\n'
+        cases = {
+            # Free names in a T.function body resolve in the parser's namespace.
+            entry + '    m = tvm_tirx.libinfo\n': 'Unsupported name: tvm_tirx',
+            entry + '    m = script.parser\n': 'Unsupported name: script',
+            # Rebinding an accepted call name, an import, a builtin or a helper, by any binding form.
+            entry + '    len = A.same_as\n    len(B)\n': 'Unsupported authoring call: len',
+            entry + '    int = A.same_as\n    x: int = 0\n': 'Cannot rebind a protected name: int',
+            entry + '    (T := A)\n': 'Cannot rebind a protected name: T',
+            helper + entry + '    (h := A.same_as)\n    h(B)\n': 'Unsupported authoring call: h',
+            helper + entry + '    with A as h:\n        h(B)\n': 'Unsupported authoring call: h',
+            helper + entry + '    h, w = A, B\n    h(B)\n': 'Unsupported authoring call: h',
+            entry + '    d, off = A.encode(1)\n    off = A.same_as\n    off(B)\n': 'Unsupported authoring call: off',
+            # An alias of T, or a list of types, that is rebound or stored into is neither.
+            entry + '    I = T\n    I = A\n    x: I.int32 = 0\n': 'Cannot rebind an alias of T or txl: I',
+            entry + '    ts = [T.int32]\n    ts[0] = A.same_as\n    x: ts[0] = 0\n': 'Unsupported annotation: ts[0]',
+            entry + '    ts = [T.int32]\n    us = ts\n    x: ts[0] = 0\n': 'Unsupported annotation: ts[0]',
+            # A helper call as an annotation: its result is called, so its body must return a type.
+            'def h(a):\n    return a.same_as\n\n' + entry + '    x: h(A) = 0\n': 'Unsupported annotation: h(A)',
+            entry + '    x: "__import__(\'os\')" = 0\n': 'Unsupported annotation: "__import__(\'os\')"',
+            # Match captures and except* bind names.
+            entry + '    t = T.int32\n    match A:\n        case t:\n            pass\n':
+                'Unsupported Python syntax: Match',
+        }
+        for body, message in cases.items():
+            with self.subTest(body=body):
+                try:
+                    self.contract.validate(HEADER + body)
+                    found = []
+                except ValueError as exc:
+                    found = [m for m, _ in getattr(exc, 'violations', [(str(exc), None)])]
+                self.assertIn(message, found)
+        accepted = ('def h(n):\n    return T.Tensor((n,), "float32")\n\n' + entry + '    x: h(4) = 0\n',
+                    entry + '    d, off = A.encode(1)\n    d, off = B.encode(1)\n    w = off(1)\n',
+                    entry + '    I = T\n    x: I.int32 = 0\n')
+        for body in accepted:
+            with self.subTest(body=body):
+                self.contract.validate(HEADER + body)
+
+    def test_scopes_follow_the_parser_and_python(self):
+        # Shapes a second review found accepted; validate() only. The parser runs each if/else body of a
+        # T.function in its own nested def, and a comprehension has its own scope, so a name bound there is
+        # not bound after it.
+        entry = '@T.function\ndef gemm(A: T.handle, B: T.handle, C: T.handle):\n'
+        kernel = '@txl.kernel()\ndef gemm(A: T.handle, B: T.handle, C: T.handle):\n'
+        generator = 'def g():\n    yield 0\n\n'
+        cases = {
+            entry + '    if A == B:\n        w = A\n    m = w\n': 'Unsupported name: w',
+            entry + '    if A == B:\n        tvm_tirx = 0\n    m = tvm_tirx\n': 'Cannot rebind a protected name: tvm_tirx',
+            entry + '    if A == B:\n        open = 0\n    o = open\n': 'Cannot rebind a protected name: open',
+            entry + '    if A == B:\n        d, abs = A.encode(1)\n    abs(0)\n': 'Unsupported authoring call: abs',
+            entry + '    if A == B:\n        def abs(x):\n            return x\n    abs(0)\n':
+                'Cannot rebind a protected name: abs',
+            entry + '    if A == B:\n        pass\n    else:\n        def h(x):\n            return x\n    h(0)\n':
+                'Unsupported authoring call: h',
+            entry + '    xs = [w for w in range(1)]\n    m = w\n': 'Unsupported name: w',
+            kernel + '    xs = [open for open in range(1)]\n    o = open\n': 'Cannot rebind a protected name: open',
+            kernel + '    xs = [w for w in range(1)]\n    o = [w]\n': '',
+            # A generator's frame reaches its globals and builtins; frame attributes are not on the list.
+            generator + kernel + '    it = g()\n': 'Unsupported Python syntax: Yield',
+            kernel + '    fr = A.gi_frame\n': 'Unsupported attribute: gi_frame',
+            kernel + '    gl = A.f_globals\n': 'Unsupported attribute: f_globals',
+            kernel + '    w = A.ptr_to([0]).func_globals\n': 'Unsupported attribute: func_globals',
+            # Parser names and every builtin are protected, in every binding form.
+            kernel + '    ir = 0\n': 'Cannot rebind a protected name: ir',
+            kernel + '    for sum in range(2):\n        pass\n': 'Cannot rebind a protected name: sum',
+        }
+        for body, message in cases.items():
+            with self.subTest(body=body):
+                try:
+                    self.contract.validate(HEADER + body)
+                    found = []
+                except ValueError as exc:
+                    found = [m for m, _ in getattr(exc, 'violations', [(str(exc), None)])]
+                if message:
+                    self.assertIn(message, found)
+                else:
+                    self.assertEqual(found, [])
+        # A name bound in a branch is still read inside it, and txl.kernel bodies are plain Python.
+        self.contract.validate(HEADER + entry + '    if A == B:\n        w = A\n        m = w\n')
+        self.contract.validate(HEADER + kernel + '    if A == B:\n        w = A\n    m = w\n')
+        self.assertIn('Unsupported factory attribute: gi_frame', self.factory_violations(
+            'def make(o):\n    w = o.gi_frame\n    @txl.kernel()\n    def k(A: T.handle):\n        pass\n'
+            '    return k\n\n\ngemm = make(0)\n'))
+
+    def test_kernel_constructors_take_functions_of_the_file(self):
+        source = """def make(o):
+    def k(A, B, C):
+        txl.device_entry(launch=txl.cuda.LaunchConfig(grid=1, block=32))
+    k.__annotations__ = {"A": txl.Tensor((32,), "float32"), "B": txl.Tensor((32,), "float32"),
+                         "C": txl.Tensor((32,), "float32")}
+    return txl.kernel()(k)
+
+
+gemm = make(0)
+"""
+        self.assertEqual(self.factory_violations(source), [])
+        self.assertEqual(self.factory_violations(source.replace('txl.kernel()', 'txl.kernel(check_ir=True)')), [])
+        refused = {
+            'txl.kernel()(o.same_as)': 'Unsupported txl.kernel argument: o.same_as',
+            'txl.kernel(check_ir=False)(k)': 'Unsupported txl.kernel option: check_ir=False',
+            'txl.kernel(allowed_func_calls=("f",))(k)': "Unsupported txl.kernel option: allowed_func_calls=('f',)",
+            'T.function(o)': 'Unsupported T.function argument: o',
+        }
+        for call, message in refused.items():
+            with self.subTest(call=call):
+                self.assertIn(message, self.factory_violations(source.replace('txl.kernel()(k)', call)))
+        self.assertIn('Cannot rebind a function name: k',
+                      self.factory_violations(source.replace('    return txl.kernel()(k)',
+                                                             '    k = txl.kernel()(k)\n    return k')))
+        self.assertIn('Cannot rebind an alias of T or txl: I',
+                      self.factory_violations(source.replace('    return txl.kernel()(k)',
+                                                             '    I = txl\n    I = o\n    return I.kernel()(k)')))
+
     def test_allowlist_has_no_escape(self):
         names = self.contract.DSL_NAMES
         for root in ('T', 'txl'):

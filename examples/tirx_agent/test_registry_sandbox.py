@@ -443,13 +443,15 @@ class TaskMountTests(unittest.TestCase):
         # friction-study change: every violation reported, constant arithmetic and txl.SwizzleMode
         # members as module-level constants, one method list for both forms; and the DSL-name allowlist
         # (exploration_contract.DSL_NAMES); and factory_contract's checks of the compiled candidate; and the
-        # documented layout names and re-exports added to DSL_NAMES.
+        # documented layout names and re-exports added to DSL_NAMES; and the name-binding analysis, the
+        # annotation and kernel-constructor checks and the attribute list (exploration_contract.Bindings,
+        # binding_violations, host_value_violations, DATA_ATTRIBUTES).
         # A contract change must update these digests deliberately.
         pins = task_registry.gate_file_pins()
         self.assertEqual(pins['/opt/factory_contract.py']['sha256'],
-                         '8854b3a36b3b58b6c0bdd1a4fa9e392475fa790a47917dbd6bf0032ae2197131')
+                         '2af99065131103d25e55d8e86ea99690dfa4d0b019a076784810c0fc442e3131')
         self.assertEqual(pins['/opt/exploration_contract.py']['sha256'],
-                         'd695a1f88e8c291d1b592c6671e6e9a7d287cf3112240866050bdd0c17a720aa')
+                         '6cb16c4a3af1c300bfbb23e2335cec507e3030a55c6f051c17c5c4365400c18e')
 
     def test_worker_refuses_tampered_or_incomplete_gate_pins(self):
         worker = self.worker()
