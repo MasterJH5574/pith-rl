@@ -30,10 +30,10 @@ of its docstring, and the file that defines it (under the venv's site-packages).
 module-level public names and every `txl.ptx` call form; members of classes and deeper
 attributes are not listed. Search with `rg -n 'NAME' /opt/tirx-docs/TIRX_API_INDEX.md`.
 
-The libraries' Python modules that the source contract denies (`T.ir`, `T.ir_builder`, `T.op`,
-`txl.entry`, ...; deny_violations in /opt/exploration_contract.py) are left out. The contract also
-refuses some names listed here: host-call builders and channels (the call_* builders, `T.Call`,
-`T.Op`, `func_call`, `printf`, `external_kernel`).
+The host routes the source contract denies (HOST_LEAVES in /opt/exploration_contract.py: host
+modules such as `os` and `sys`, and the like) are left out, with the names under them. The contract
+also refuses some names listed here: host-call builders and channels (the call_* builders, `T.Call`,
+`T.Op`, `func_call`, `printf`, `external_kernel`, `macro`, `jit`, `compile`).
 """
 # --literal (knowledge-base option api_index_literal) lists, under each txl.ptx form, its literal
 # spellings: every combination of its required slots' choices, alone and with one choice of one optional
@@ -99,20 +99,20 @@ def public(obj):
 
 
 def denied_module(name):
-    """Whether a name is, or is under, a library-module chain the source contract denies (MODULE_CHAINS of this
-    checkout's exploration_contract.py)."""
+    """Whether a name passes through an attribute the source contract denies wherever it is read (DENIED_NAMES and
+    HOST_LEAVES of this checkout's exploration_contract.py)."""
     from pathlib import Path
-    global _MODULE_CHAINS
-    if _MODULE_CHAINS is None:
+    global _CONTRACT
+    if _CONTRACT is None:
         spec = importlib.util.spec_from_file_location(
             'exploration_contract_for_index', Path(__file__).resolve().parents[1] / 'exploration_contract.py')
-        contract = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(contract)
-        _MODULE_CHAINS = contract.MODULE_CHAINS
-    return any(name == m or name.startswith(m + '.') for m in _MODULE_CHAINS)
+        _CONTRACT = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_CONTRACT)
+    parts = name.split('.')[1:]
+    return any(part in _CONTRACT.HOST_LEAVES for part in parts) or any(map(_CONTRACT.denied_name, parts[:-1]))
 
 
-_MODULE_CHAINS = None
+_CONTRACT = None
 
 
 def namespace_lines(prefix, obj, roots, depth=1, seen=None):
@@ -123,7 +123,7 @@ def namespace_lines(prefix, obj, roots, depth=1, seen=None):
     package = (getattr(obj, '__name__', '') or '').split('.')[0]
     for name in public(obj):
         if denied_module(f'{prefix}.{name}'):
-            continue  # a library module the source contract denies: kernel source cannot use its names
+            continue  # a host route the source contract denies, or a name under one
         try:
             value = getattr(obj, name)
         except Exception as error:  # noqa: BLE001 - recorded, not fatal

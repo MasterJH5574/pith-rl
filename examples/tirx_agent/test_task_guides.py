@@ -27,7 +27,7 @@ def stated_routes(text, contract):
     """The contract's rules a guide's text states: its imports, the names, builtins, exceptions and launch fields
     it denies, and the place the full rules are."""
     text = ' '.join(text.split())
-    names = list(contract.IMPORTS) + list(contract.EXIT_EXCEPTIONS) + list(contract.LAUNCH_CONFIG_FIELDS)
+    names = list(contract.IMPORTS) + list(contract.EXIT_EXCEPTIONS) + list(contract.DENIED_BUILTINS)
     for name in names:
         assert f'`{name}`' in text, name
     assert '/opt/exploration_contract.py denies' in text

@@ -92,31 +92,18 @@ The authoring boundary accepts the imports
 `import tirx_kernels.tirx_lite as txl`, one decorated kda_prefill, and any other
 Python but the routes /opt/exploration_contract.py denies: other imports, and
 imports inside functions; names starting with `__` and attributes starting with
-`_`; binding `SMEMPool`, `T`, `mma_shared_layout` and `txl` again, assigning an
-attribute of one, and writing an input; the host-call and channel names `Call`,
-`Op`, `call_cpacked`, `call_extern`, `call_ffi_kernel`, `call_intrin`,
-`call_llvm_intrin`, `call_llvm_pure_intrin`, `call_packed`, `call_pure_extern`,
-`compile`, `extern`, `external_kernel`, `func_call`, `jit`, `libinfo`,
-`llvm_intrin`, `macro` and `printf`, `call_cpacked*` and `*_lowered`; the
-libraries' Python modules `T.cuda.layout`, `T.frame`, `T.ir`, `T.ir_builder`,
-`T.op`, `T.opencl`, `T.parser_protocol`, `T.tile`, `T.utils`, `txl.entry`,
-`txl.idioms.T`, `txl.ring`, `txl.scheduler`, `txl.smem.T` and
-`txl.smem.warnings` (and the same under `txl`), and `T`, `txl`, `T.cuda`,
-`txl.cuda`, `txl.smem` or `txl.idioms` used as a value; the builtins
-`__import__`, `breakpoint`, `compile`, `copyright`, `credits`, `delattr`,
-`eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `license`, `locals`,
-`open`, `quit`, `setattr` and `vars` and the exceptions `BaseException`,
-`BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the
-frame and code attributes in its INTROSPECTION_ATTRIBUTES and `co_*`; `yield`,
-`await` and `async`; calling the result of a `T`/`txl` call other than
-`txl.kernel(...)` or `T.function(...)`; `check_ir=False`, `allowed_func_calls`
-and `**` options of `txl.kernel` and `T.function`; `LaunchConfig` arguments
-other than `block`, `cluster`, `dynamic_smem_bytes`, `grid`, `preferred_cluster`
-and `programmatic_stream_serialization`; inside a `@T.function`, the names
+`_`; assigning into `SMEMPool`, `T`, `mma_shared_layout` and `txl`, and writing
+an input; the host-call, channel and parse-later names in its DENIED_NAMES,
+`call_cpacked*` and `*_lowered`; the host routes the libraries hold in its
+HOST_LEAVES, wherever read; the builtins `__import__`, `compile`, `delattr`,
+`eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`,
+`setattr` and `vars` and the exceptions `BaseException`, `BaseExceptionGroup`,
+`GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the generator and
+coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`, `gi_code` and
+`gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names
 `Axis`, `Tx`, `script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines
-them; a `T.let[...]` type other than a `T`/`txl` name, a dtype string, a
-module-level string constant or a value's `.dtype`. The source is at most 100
-KB. Native factory submissions use the separate ABI below.
+them. The source is at most 100 KB. Native factory submissions use the separate
+ABI below.
 
 
 ## Submission ABI

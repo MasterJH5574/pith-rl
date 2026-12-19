@@ -47,8 +47,8 @@ def names(index=INDEX):
         elif name.startswith('T.') and name.count('.') == 1 and name[2:] not in TXL_REFUSED:
             listed.add('txl.' + name[2:])
     contract = _contract()
-    return frozenset(n for n in listed if not any(n == m or n.startswith(m + '.') for m in contract.MODULE_CHAINS)
-                     and not any(contract.denied_name(part) for part in n.split('.')[1:]))
+    return frozenset(n for n in listed if not any(contract.denied_name(part) or part in contract.HOST_LEAVES
+                                                  for part in n.split('.')[1:]))
 
 
 def _chains(source):

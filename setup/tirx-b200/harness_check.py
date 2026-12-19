@@ -533,8 +533,8 @@ def live_dsl_names():
             return False
     names |= {f'txl.{a}' for a in dir(T) if not a.startswith('_') and forwarded(txl, a)}
     names |= {f'txl.cuda.{a}' for a in dir(T.cuda) if not a.startswith('_') and forwarded(txl.cuda, a)}
-    return {n for n in names if not any(n == m or n.startswith(m + '.') for m in contract.MODULE_CHAINS)
-            and not any(contract.denied_name(part) for part in n.split('.')[1:])}
+    return {n for n in names if not any(contract.denied_name(part) or part in contract.HOST_LEAVES
+                                        for part in n.split('.')[1:])}
 
 
 def name_hint(source, exc, existing=None):
@@ -897,60 +897,33 @@ FACTORY_FORM = ('There is no module-level `def {entry}(...)` (functions defined:
                 'checked as a factory-form export ({entry} = make(...)).')
 NOT_DEFINED = '`{name}` is not defined in this file, so it cannot be called.'
 FACTORY_CALLS = ' The factory form also accepts tuple/list/str/bool and the one host call T.call_packed("runtime.cuTensorMapEncodeTiled", ...).'
-FACTORY_ONLY_CALL = ' {name}(...) is accepted only in the factory form.'
 FACTORY_ONLY_PACKED = (' The tensor-map host encode T.call_packed("runtime.cuTensorMapEncodeTiled", ...) is accepted '
                        'only in the factory form.')
 FUNCTIONS_SHOWN = 8
 # The deny rules of the source contract (exploration_contract.deny_violations): each text names the route.
 DENIED = {
-    'Denied name': ('{name} is not accepted in kernel source: it builds a host call or a host channel (the call_* '
-                    'and extern builders, T.Call, T.Op, func_call, printf, external kernels).'),
-    'Denied library module': ("{name} is a Python module of the libraries, from which host modules (sys, os, ...) "
-                              'are reachable; kernel source uses the T and txl names instead.'),
+    'Denied name': ('{name} is not accepted in kernel source: it builds a host call or a host channel, or parses later '
+                    'outside these checks (the call_* builders, T.Call, T.Op, func_call, printf, external_kernel, '
+                    'macro, jit, compile).'),
+    'Denied host route': '.{name} is not accepted in kernel source: it is {route}.',
     'Denied builtin': ('{name} is not accepted in kernel source: it reaches dynamic code, files, reflection or the '
                        'host process. The source contract refuses eval, exec, compile, open, __import__, getattr, '
-                       'setattr, delattr, globals, locals, vars, exit, quit, breakpoint, help, credits, copyright '
-                       'and license wherever they are read.'),
-    'Denied introspection attribute': ("attribute .{name} is not accepted: frame, code and function internals reach "
-                                       "other code's globals and builtins."),
-    'Denied Python syntax': ('{name} is not accepted in kernel source: a generator or coroutine frame reaches its '
-                             'globals and builtins.'),
+                       'setattr, delattr, globals, locals, vars, exit, quit and help wherever they are read.'),
+    'Denied introspection attribute': ('attribute .{name} is not accepted: the frame or code of a generator or '
+                                       'coroutine reaches the globals and builtins of other code.'),
     'Denied parser name': ("{name} is not defined in this file. Inside a @T.function it would resolve in the parser's "
                            'namespace, where it is a library module.'),
-    'Denied T.let type': ('T.let[{name}] is not accepted: the parser calls the type T.let holds while it traces, so it '
-                          "must be a T or txl type, a dtype string, a module-level string constant or a value's "
-                          '.dtype.'),
-    'Denied txl.kernel option': ("{name} is not accepted: check_ir=False and allowed_func_calls disable the kernel's "
-                                 'low-level IR check.'),
-    'Denied T.function option': ("{name} is not accepted: check_ir=False and allowed_func_calls disable the kernel's "
-                                 'low-level IR check.'),
     'Denied exception': ('{name} is not accepted in kernel source: it is not an Exception, so raised while the '
                          'kernel is traced it would end the evaluation without a result.'),
-    'Denied call of a T/txl call result': ('calling the result of {name} is not accepted: only txl.kernel(...) and '
-                                           'T.function(...) return a function to call; T.meta_var(f) and '
-                                           'T.constexpr(f) would hand back f itself.'),
-    'Denied LaunchConfig argument': ('the LaunchConfig argument {name} is not accepted: kernel source may set only '
-                                     'grid, block, cluster, preferred_cluster, dynamic_smem_bytes and '
-                                     'programmatic_stream_serialization. The evaluator launches and times the kernel '
-                                     'on its own stream, with the other launch attributes at their defaults.'),
+    'Denied launch stream': ('{name} is not accepted: the evaluator times the kernel on the current stream, so the '
+                             'launch must use it (leave stream unset).'),
 }
 BINDING_RULES = {
-    'rebind an import': ('{name} is one of the imports (T, txl, mma_shared_layout, SMEMPool) and cannot be bound '
-                         'again (assigned, used as a parameter or loop variable, or defined); the source checks '
-                         'read these names as the libraries.'),
-    'assign an attribute of an import': ('{name} assigns an attribute of an imported library, which would change '
-                                         'library code for the rest of the evaluation; assign local names instead.'),
+    'assign an attribute of an import': ('{name} assigns into an imported library, which would change library code '
+                                         'for the rest of the evaluation; assign local names instead.'),
     'write an input': ('{name} is an input of the kernel and read-only here; write only the output and local '
                        'buffers.'),
 }
-SMEM_CALL = 'txl.smem is a module, not a function; a shared-memory pool is txl.smem_pool().'
-MODULE_EQUIVALENT = ' Use {name}, the same name outside the module.'
-DENIED_VALUE = ('{name} is used here as a value; kernel source uses it only through its names ({name}.<name>) or a '
-                'plain alias (I = {name}), since as a value it would carry a library module past these checks.')
-MODULE_CONSTANT = ('a module-level constant must be a literal, a tuple/list of constants, arithmetic on literals and '
-                   'earlier module-level constants (such as 16384 // MB), or a txl.SwizzleMode member; calls and '
-                   'other expressions are allowed inside {entry} and helpers.')
-
 
 def defined_names(tree):
     """Every name a file binds anywhere: functions, classes, assignment and loop targets, arguments
@@ -980,41 +953,11 @@ def file_end(tree, lines):
     return FILE_ENDS.format(line=last, inside=inside)
 
 
-def module_equivalent(tree, module, node):
-    """' Use <name>, ...' when the name a denied library-module chain reaches (txl.ring.RingState) also exists
-    outside the module (txl.RingState, T.<name>, T.cuda.<name>); '' otherwise or outside the sandbox."""
-    from exploration_contract import MODULE_CHAINS, dsl_aliases, dsl_chain
-    parents = {id(c): p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
-    outer = node
-    while isinstance(parents.get(id(outer)), ast.Attribute) and parents[id(outer)].value is outer:
-        outer = parents[id(outer)]
-    chain = dsl_chain(outer, dsl_aliases(tree)) or ''
-    rest = chain[len(module) + 1:].split('.')[0] if chain.startswith(module + '.') else ''
-    if not rest:
-        return ''
-    try:
-        from tvm_tirx.script import tirx as T
-        import tirx_kernels.tirx_lite as txl
-    except Exception:
-        return ''
-    roots = {'T': T, 'txl': txl}
-    for candidate in (f"{module.split('.')[0]}.{rest}", f'txl.{rest}', f'T.{rest}', f'T.cuda.{rest}'):
-        try:
-            obj = roots[candidate.split('.')[0]]
-            for part in candidate.split('.')[1:]:
-                obj = getattr(obj, part)
-        except Exception:
-            continue
-        if not any(candidate == m or candidate.startswith(m + '.') for m in MODULE_CHAINS):
-            return MODULE_EQUIVALENT.format(name=candidate)
-    return ''
-
-
 def explain_contract(source, entry, parameters, message, line=None):
     """The rule behind one contract message, at its line (`line`, the line the contract recorded,
     else the first node it can apply to); None when it is not recognized or cannot be located."""
     import re
-    from exploration_contract import FORBIDDEN, IMPORTS
+    from exploration_contract import IMPORTS
     tree = ast.parse(source)
     lines = source.splitlines()
     signature = f"{entry}({', '.join(parameters)})"
@@ -1072,8 +1015,7 @@ def explain_contract(source, entry, parameters, message, line=None):
                 rule = (NOT_DEFINED.format(name=name) if undefined(name)
                         else f'call {name}(...) is not allowed. Allowed: {calls}.' + FACTORY_CALLS)
             elif kind == 'attribute':
-                rule = (f'attribute .{name} is not allowed: attributes starting with _ and '
-                        f'{", ".join(sorted(FORBIDDEN - {"call_packed"}))} are refused.')
+                rule = f"attribute .{name} is not allowed: attributes starting with _ reach the libraries' internals."
             else:
                 rule = f'{name} is not supported in kernel source.'
             return at(node, rule) + ' ' + preamble
@@ -1086,104 +1028,20 @@ def explain_contract(source, entry, parameters, message, line=None):
                                 'docstrings, assignments and functions.') + ' ' + preamble
             return at(node, message + '.') + ' ' + preamble
         return f'{preamble} It failed: {message}.'
-    match = re.match(r'Unsupported module-level constant: (.+)$', message)
-    if match:
-        names = match.group(1).split(', ')
-        node = first(lambda n: n in tree.body and isinstance(n, ast.Assign) and [
-            t.id for t in n.targets if isinstance(t, ast.Name)] == names)
-        return node and at(node, MODULE_CONSTANT.format(entry=entry))
-    if message.startswith('Only documented imports, literal constants'):
-        for n in located(tree.body):
-            if (isinstance(n, ast.FunctionDef)
-                    or isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)
-                    or isinstance(n, (ast.Import, ast.ImportFrom)) and ast.unparse(n) in IMPORTS
-                    or isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) for t in n.targets)):
-                continue
-            if isinstance(n, (ast.Import, ast.ImportFrom)):
-                return at(n, f'this import is not allowed. The only allowed imports are: {imports}. Helper '
-                             'functions must be defined in this file.')
-            return at(n, f'not allowed at module level. Module level may hold only the allowed imports, '
-                         f'docstrings, NAME = constant assignments, the decorated {entry} and undecorated helper '
-                         'functions; host code (dispatch, checks, globals) is not supported.')
-        return None
-    if message.startswith('Only the gemm entry may be decorated'):
-        node = first(lambda n: isinstance(n, ast.FunctionDef) and n is not fn and n.decorator_list)
-        return node and at(node.decorator_list[0], f'helper {node.name} is decorated; only {entry} may be '
-                           f'decorated. Helpers are plain Python functions that run while {entry} is traced.')
-    match = re.match(r'Unsupported authoring call: (.+)$', message)
-    if match:
-        name = match.group(1)
-        node = first(lambda n: isinstance(n, ast.Call) and ast.unparse(n.func) == name)
-        if node is None:
-            return None
-        if undefined(name):
-            return at(node, NOT_DEFINED.format(name=name))
-        only = FACTORY_ONLY_CALL.format(name=name) if name in ('tuple', 'list', 'str', 'bool') else ''
-        return at(node, f'call {name}(...) is not allowed. Allowed: {calls}.' + only)
     match = re.match(r'Unsupported attribute: (.+)$', message)
     if match:
         node = first(lambda n: isinstance(n, ast.Attribute) and n.attr == match.group(1))
         only = FACTORY_ONLY_PACKED if match.group(1) == 'call_packed' else ''
-        return node and at(node, f'attribute .{match.group(1)} is not allowed: attributes starting with _ and '
-                           f'{", ".join(sorted(FORBIDDEN))} are refused.' + only)
+        return node and at(node, f'attribute .{match.group(1)} is not allowed: attributes starting with _ reach the '
+                           "libraries' internals." + only)
     if message.startswith('Private names are unsupported'):
         node = first(lambda n: isinstance(n, ast.Name) and n.id.startswith('__'))
-        return node and at(node, f'names starting with __ (here {node.id}) are not allowed.')
-    match = re.match(r'Unsupported Python syntax: (\w+)$', message)
-    if match:
-        kind = match.group(1)
-        node = first(lambda n: type(n).__name__ == kind)
-        return node and at(node, f'{kind} is not supported in kernel source.')
+        return node and at(node, f'names starting with __ (here {node.id}) are not allowed: they reach the module\'s '
+                           '__builtins__ and the like.')
     if message.startswith('Imports must be module-level'):
         node = first(lambda n: isinstance(n, (ast.Import, ast.ImportFrom))
                      and (n not in tree.body or ast.unparse(n) not in IMPORTS))
         return node and at(node, f'this import is not allowed: imports must be at module level and one of: {imports}.')
-    if message.startswith('Cannot shadow an import, entry or helper'):
-        node = first(lambda n: isinstance(n, ast.arg) and n.arg in (reserved | helpers) - set(parameters))
-        return node and at(node, f'argument {node.arg} reuses a reserved name (an import, {entry} or a helper).')
-    if message.startswith('Cannot rebind a protected name in a loop'):
-        node = first(lambda n: isinstance(n, (ast.For, ast.comprehension)) and any(
-            isinstance(t, ast.Name) and t.id in reserved | helpers for t in ast.walk(n.target)))
-        if node is not None and isinstance(node, ast.comprehension):
-            node = node.target
-        return node and at(node, f'a loop variable reuses a reserved name (an import, {entry}, a parameter of '
-                           f'{signature} or a helper).')
-    if message.startswith('Cannot rebind imports, mutate inputs or assign attributes'):
-        protected = reserved | helpers
-        inputs = set(parameters[:-1])
-        for n in located(n for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign))):
-            for target in n.targets if isinstance(n, ast.Assign) else [n.target]:
-                if isinstance(target, (ast.Tuple, ast.List)) and all(
-                        isinstance(t, ast.Name) and t.id not in protected for t in target.elts):
-                    continue
-                if isinstance(target, ast.Name) and target.id not in protected:
-                    continue
-                root = target
-                while isinstance(root, ast.Subscript):
-                    root = root.value
-                if isinstance(target, ast.Subscript) and isinstance(root, ast.Name) and root.id not in {*inputs, 'T', 'txl'}:
-                    continue
-                if isinstance(target, ast.Subscript) and isinstance(root, ast.Name):
-                    why = (f'{root.id} is an input and read-only; only {parameters[-1]} and local buffers may be written'
-                           if root.id in inputs else f'{root.id} cannot be written')
-                elif isinstance(target, ast.Attribute):
-                    why = 'attributes cannot be assigned'
-                elif isinstance(target, ast.Name):
-                    why = f'{target.id} is reserved (an import, {entry}, a parameter or a helper)'
-                else:
-                    why = (f'only names, tuples of names and subscripts of {parameters[-1]} or local buffers '
-                           'may be assigned')
-                return at(n, why + '.')
-        return None
-    if message.startswith('DSL helpers must have distinct, non-reserved names'):
-        seen = set()
-        for n in sorted((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n is not fn),
-                        key=lambda n: n.lineno):
-            if (n.name in reserved or n.name in seen) and (line is None or on_line(n)):
-                return at(n, f'helper name {n.name} is ' + ('defined twice' if n.name in seen else
-                             f'reserved (T, txl, mma_shared_layout, SMEMPool, {entry} and the parameters are)') + '.')
-            seen.add(n.name)
-        return None
     if message.startswith('Use @T.function or @txl.kernel') and fn:
         return at(fn, f'{entry} must be decorated with exactly one of @txl.kernel() or @T.function.')
     match = re.match(r'(Denied [\w. ]+?): (.+)$', message, re.S)
@@ -1192,26 +1050,18 @@ def explain_contract(source, entry, parameters, message, line=None):
         node = first(lambda n: (isinstance(n, ast.keyword) or isinstance(n, ast.expr)) and (
             ast.unparse(n)[:80] == name or getattr(n, 'attr', None) == name or getattr(n, 'id', None) == name
             or type(n).__name__ == name))
-        text = DENIED[kind].format(name=name)
-        if node is not None and kind == 'Denied library module':
-            text += module_equivalent(tree, name, node)
+        if kind == 'Denied host route':
+            from exploration_contract import HOST_LEAVES
+            text = DENIED[kind].format(name=name, route=HOST_LEAVES.get(name, 'a host route'))
+        else:
+            text = DENIED[kind].format(name=name)
         return node and at(node, text)
-    match = re.match(r'Cannot (rebind an import|assign an attribute of an import|write an input): (.+)$', message, re.S)
+    match = re.match(r'Cannot (assign an attribute of an import|write an input): (.+)$', message, re.S)
     if match:
         kind, name = match.groups()
         node = first(lambda n: (isinstance(n, ast.expr) and ast.unparse(n)[:80] == name) or getattr(n, 'arg', None) == name
                      or getattr(n, 'id', None) == name or getattr(n, 'name', None) == name)
         return node and at(node, BINDING_RULES[kind].format(name=name))
-    match = re.match(r'Denied use of ([\w.]+) as a value$', message)
-    if match:
-        from exploration_contract import dsl_aliases, dsl_chain
-        aliases = dsl_aliases(tree)
-        node = first(lambda n: isinstance(n, (ast.Name, ast.Attribute)) and dsl_chain(n, aliases) == match.group(1))
-        parents = {id(c): p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
-        called = node is not None and isinstance(parents.get(id(node)), ast.Call) and parents[id(node)].func is node
-        if called and match.group(1) == 'txl.smem':
-            return at(node, SMEM_CALL)
-        return node and at(node, DENIED_VALUE.format(name=match.group(1)))
     if message.startswith('Expected exactly') and fn:
         return at(fn, f'the entry must be def {signature}: exactly these parameters, in this order, with no '
                       'defaults, *args or **kwargs.')

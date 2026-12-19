@@ -56,7 +56,7 @@ CASES = [
     ('exit exception', lambda s: s.replace(BODY, '    raise SystemExit(0)\n' + BODY),
      'raise SystemExit(0)', ['SystemExit is not accepted in kernel source', 'without a result']),
     ('monkeypatch', lambda s: s.replace(BODY, '    txl.cuda.cta_sync = helper\n' + BODY),
-     'txl.cuda.cta_sync = helper', ['assigns an attribute of an imported library']),
+     'txl.cuda.cta_sync = helper', ['assigns into an imported library']),
     ('private attribute', lambda s: s.replace(BODY, '    w = txl._secret\n' + BODY),
      'w = txl._secret', ['attribute ._secret is not allowed']),
     ('private name', lambda s: s.replace(BODY, '    __w = v\n' + BODY),
@@ -72,14 +72,12 @@ CASES = [
      'def mxfp8_quantize(', ['exactly one of @txl.kernel() or @T.function']),
     ('denied builtin annotation', lambda s: s.replace(BODY, '    x: exit = 0\n' + BODY),
      'x: exit = 0', ['exit is not accepted in kernel source', 'reaches dynamic code, files, reflection']),
-    ('library module', lambda s: s.replace(BODY, '    w = txl.entry.sys\n' + BODY),
-     'w = txl.entry.sys', ['txl.entry is a Python module of the libraries']),
+    ('host route', lambda s: s.replace(BODY, '    w = txl.entry.sys\n' + BODY),
+     'w = txl.entry.sys', ['.sys is not accepted in kernel source: it is the sys module']),
     ('device printf', lambda s: s.replace(BODY, '    txl.cuda.printf("x")\n' + BODY),
      'txl.cuda.printf("x")', ['printf is not accepted in kernel source', 'host channel']),
     ('launch stream', lambda s: s.replace('LaunchConfig(grid=2048, block=128)', 'LaunchConfig(grid=2048, block=128, stream=0)'),
-     'txl.device_entry(', ['the LaunchConfig argument stream=0 is not accepted', 'on its own stream']),
-    ('namespace as a value', lambda s: s.replace(BODY, '    w = [txl]\n' + BODY),
-     'w = [txl]', ['txl is used here as a value']),
+     'txl.device_entry(', ['stream=0 is not accepted', 'times the kernel on the current stream']),
 ]
 
 
@@ -960,20 +958,13 @@ class ExplainedContractTests(HarnessTool):
                 return tool.explain(source, 'mxfp8_quantize', ('X', 'Q'), 'source_contract', exc)
         raise AssertionError('accepted')
 
-    def test_a_denied_module_names_its_equivalent_and_txl_smem_called_names_the_pool(self):
-        source = GOOD.replace(BODY, '    st = txl.ring.RingState(2)\n' + BODY)
-        txl = types.ModuleType('tirx_kernels.tirx_lite')
-        txl.RingState = object
-        script = types.ModuleType('tvm_tirx.script')
-        script.tirx = types.ModuleType('tvm_tirx.script.tirx')
-        stubs = {'tirx_kernels': types.ModuleType('tirx_kernels'), 'tirx_kernels.tirx_lite': txl,
-                 'tvm_tirx': types.ModuleType('tvm_tirx'), 'tvm_tirx.script': script}
-        with mock.patch.dict(sys.modules, stubs):
-            text = self.explain(source)
-        self.assertIn('txl.ring is a Python module of the libraries', text)
-        self.assertIn('Use txl.RingState, the same name outside the module.', text)
-        text = self.explain(GOOD.replace(BODY, '    pool = txl.smem()\n' + BODY))
-        self.assertIn('txl.smem is a module, not a function; a shared-memory pool is txl.smem_pool().', text)
+    def test_library_paths_pass_and_a_host_route_names_what_it_is(self):
+        with self.tool() as tool:
+            tool.validate(GOOD.replace(BODY, '    st = txl.ring.RingState\n    ad = T.op.address_of\n' + BODY),
+                          entry='mxfp8_quantize', parameters=('X', 'Q'))
+        text = self.explain(GOOD.replace(BODY, '    w = txl.ring.os\n' + BODY))
+        self.assertIn('.os is not accepted in kernel source: it is the os module: os.system and os.exec* run '
+                      'processes', text)
 
     def test_several_violations_are_listed_once_each_in_line_order(self):
         # Nine refusals of one rule, then one of another: the first eight, the other rule, and the count left.

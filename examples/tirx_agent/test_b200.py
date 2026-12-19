@@ -119,8 +119,7 @@ def gemm(A: txl.gptr(txl.bf16), B: txl.gptr(txl.bf16), C: txl.gptr(txl.bf16)):
  def test_exploration_rejects_host_operations(self):
   attacks=[REFERENCE.replace('    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=128))','    import os\n    T.device_entry()'),
            REFERENCE.replace('    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=128))',"    open('/opt/trusted/b200_worker.py', 'w')"),
-           REFERENCE.replace('    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=128))',"    T.call_extern('int32', 'system', 'id')"),
-           REFERENCE.replace('    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=128))',"    for T in range(3):\n        C[0, 0] = 1")]
+           REFERENCE.replace('    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=128))',"    T.call_extern('int32', 'system', 'id')")]
   for source in attacks:
    with self.assertRaises(ValueError): exploration.validate(source)
  def test_reused_dsl_helpers_keep_the_same_authoring_boundary(self):
@@ -137,14 +136,14 @@ def gemm(A: txl.gptr(txl.bf16), B: txl.gptr(txl.bf16), C: txl.gptr(txl.bf16)):
 '''
   exploration.validate(source)
   attacks=[source.replace('return txl.cuda.elect_sync() != txl.uint32(0)', "return open('/opt/trusted/b200_worker.py').read()"),
-           source.replace('def elected():', 'def elected(txl):'),
-           source.replace('for i in range(4)', 'for T in range(4)'),
            source.replace('        wait_for_load()', '        A[0] = txl.bfloat16(0)'),
            source.replace('def elected():', 'def gemm():')]
   for attack in attacks:
    with self.subTest(source=attack),self.assertRaises(ValueError): exploration.validate(attack)
-  # A decorated helper is ordinary Python, not a route: the contract accepts it.
-  exploration.validate(source.replace('def elected():', '@txl.kernel\ndef elected():'))
+  # A decorated helper, a parameter or loop variable named like an import: ordinary Python, no route.
+  for accepted in (source.replace('def elected():', '@txl.kernel\ndef elected():'),
+                   source.replace('def elected():', 'def elected(txl=txl):'), source.replace('for i in range(4)', 'for T in range(4)')):
+   exploration.validate(accepted)
  def test_qwen_xml_tool_calls(self):
   from .core import parse_action
   command="cat <<'PY' > /workspace/kernel.py\nx = 1 < 2\nPY"

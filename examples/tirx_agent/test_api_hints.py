@@ -47,9 +47,11 @@ class NameHints(unittest.TestCase):
         self.assertNotIn('txl.meta_var', api_hints.names())
         self.assertNotIn('txl.cuda.ballot_sync', api_hints.names())
         self.assertIn('T.cuda.ballot_sync', api_hints.names())
-        # A denied route is never suggested.
-        self.assertNotIn('T.ir_builder', api_hints.hint(
+        # A library module path is suggested; a denied route never is.
+        self.assertIn('T.ir_builder', api_hints.hint(
             "AttributeError: module 'x' has no attribute 'ir_buildr'", 'w = T.ir_buildr.x\n'))
+        self.assertNotIn('T.call_extern', api_hints.hint(
+            "AttributeError: module 'x' has no attribute 'call_extrn'", 'w = T.call_extrn\n'))
 
     def test_evaluate_tool_result_leads_with_the_hint(self):
         # core.tool_result is what the episode returns for an evaluate call; the error ends a long traceback.

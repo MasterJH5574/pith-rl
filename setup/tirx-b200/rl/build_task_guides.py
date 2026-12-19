@@ -201,27 +201,20 @@ def denied_routes(compact=False):
     """The routes the source contract denies, one clause each, rendered from its rules (exploration_contract);
     compact names the contract's lists instead of spelling them out."""
     c = _contract()
-    modules = sorted(m for m in c.MODULE_CHAINS if m.startswith('T.') or not m.replace('txl.', 'T.', 1) in c.MODULE_CHAINS)
 
     def listed(names, constant):
         return f'in its {constant}' if compact else _code(names)
     return [
         'other imports, and imports inside functions',
         'names starting with `__` and attributes starting with `_`',
-        'binding ' + _code(c.IMPORT_NAMES) + ' again, assigning an attribute of one, and writing an input',
-        'the host-call and channel names ' + listed(c.DENIED_NAMES, 'DENIED_NAMES') + ', `call_cpacked*` and `*_lowered`',
-        "the libraries' Python modules " + listed(modules, 'MODULE_CHAINS') + ' (and the same under `txl`), and '
-        '`T`, `txl`, `T.cuda`, `txl.cuda`, `txl.smem` or `txl.idioms` used as a value',
-        'the builtins ' + listed(c.DENIED_BUILTINS, 'DENIED_BUILTINS') + ' and the exceptions '
-        + _code(c.EXIT_EXCEPTIONS),
-        'the frame and code attributes in its INTROSPECTION_ATTRIBUTES and `co_*`',
-        '`yield`, `await` and `async`',
-        'calling the result of a `T`/`txl` call other than `txl.kernel(...)` or `T.function(...)`',
-        '`check_ir=False`, `allowed_func_calls` and `**` options of `txl.kernel` and `T.function`',
-        '`LaunchConfig` arguments other than ' + _code(c.LAUNCH_CONFIG_FIELDS),
+        'assigning into ' + _code(c.IMPORT_NAMES) + ', and writing an input',
+        'the host-call, channel and parse-later names ' + listed(c.DENIED_NAMES, 'DENIED_NAMES')
+        + ', `call_cpacked*` and `*_lowered`',
+        'the host routes the libraries hold ' + listed(c.HOST_LEAVES, 'HOST_LEAVES') + ', wherever read',
+        'the builtins ' + _code(c.DENIED_BUILTINS) + ' and the exceptions ' + _code(c.EXIT_EXCEPTIONS),
+        'the generator and coroutine attributes ' + _code(c.INTROSPECTION_ATTRIBUTES),
+        'a `stream=` other than `None`',
         'inside a `@T.function`, the names ' + _code(c.PARSER_NAMES) + ' unless the file defines them',
-        "a `T.let[...]` type other than a `T`/`txl` name, a dtype string, a module-level string constant or "
-        "a value's `.dtype`",
     ]
 
 def _wrap(text, width):
@@ -239,7 +232,7 @@ def _wrap(text, width):
 def render_boundary():
     imports = _code(_contract().IMPORTS)
     return _wrap(f'The authoring boundary accepts the imports {imports}, one decorated <ENTRY>, and any other '
-                 'Python but the routes /opt/exploration_contract.py denies: ' + '; '.join(denied_routes())
+                 'Python but the routes /opt/exploration_contract.py denies: ' + '; '.join(denied_routes(compact=True))
                  + '. The source is at most 100 KB. Native factory submissions use the separate ABI below.', 80) + '\n'
 
 

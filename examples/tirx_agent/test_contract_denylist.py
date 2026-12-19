@@ -1,5 +1,8 @@
-"""The source contract's deny rules (exploration_contract.deny_violations) and the compiled-library checks
-(factory_contract.undefined_symbols, module_violations, library_violations). validate() only: nothing runs."""
+"""The source contract's deny rules (exploration_contract.deny_violations), the evidence that each plain-Python
+route is reachable from a candidate imported as the prepare step imports it (RouteReachability: it resolves names,
+it uses nothing it reaches), the pinned host leaves (HOST_LEAVES, checked against the libraries where they are
+installed), and the compiled-library checks (factory_contract.undefined_symbols, module_violations,
+library_violations)."""
 import importlib.util
 from pathlib import Path
 import sys
@@ -68,10 +71,18 @@ class DenyRules(unittest.TestCase):
                 '    g = sum(i for i in range(2))\n    del s\n    w = t.astype("int32")\n    C[0] = t\n')
         self.assertEqual(self.found(KERNEL.replace('\n\n@txl', '\nX = float(2)\nif X > 1:\n    X = 1\n\n@txl', 1)
                                     .format(body=body, config='')), [])
-        # A local or parameter named like a builtin (input), and the T.let types the parser calls safely.
-        self.assertEqual(self.found(KERNEL.format(body='    def h(input):\n        return input\n', config='')), [])
+        # A local or parameter named like a builtin (input), T.let types, library modules by their paths or as
+        # values, generators and coroutines, rebinding an import, calling a DSL call's result, kernel options and
+        # launch fields: ordinary Python or DSL that reaches no route.
         let = ('    x: T.let[DT] = 0\n    y: T.let[A.dtype] = 0\n    z: T.let[T.int32] = 0\n    w: T.let["int32"] = 0\n')
-        self.assertEqual(self.found(KERNEL.replace('\n\n@txl', '\nDT = "float32"\n\n@txl', 1).format(body=let, config='')), [])
+        ordinary = ('    def h(input):\n        return input\n' + let
+                    + '    st = txl.ring.RingState\n    sc = txl.scheduler.ClusterPersistentScheduler2D\n'
+                    '    ad = T.op.address_of\n    m = [T, txl.smem]\n    g = (i for i in range(2))\n'
+                    '    w = T.meta_var(t)\n    stream = None\n')
+        source = (KERNEL.replace('\n\n@txl', '\nDT = "float32"\n\n\nasync def co():\n    return 0\n\n\n'
+                                 'def gen():\n    yield 0\n\n@txl', 1)
+                  .replace('@txl.kernel()', '@txl.kernel(check_ir=False)').format(body=ordinary, config=', cooperative=True'))
+        self.assertEqual(self.found(source), [])
 
     def test_each_route_is_refused(self):
         kernel = lambda body: KERNEL.format(body=body, config='')
@@ -85,45 +96,29 @@ class DenyRules(unittest.TestCase):
             kernel('    w = txl.cuda.func_call\n'): 'Denied name: func_call',
             kernel('    w = txl.cuda.printf\n'): 'Denied name: printf',
             kernel('    w = T.external_kernel\n'): 'Denied name: external_kernel',
-            kernel('    w = A.libinfo\n'): 'Denied name: libinfo',
-            # library modules, directly or through a namespace value
-            kernel('    w = T.ir_builder\n'): 'Denied library module: T.ir_builder',
-            kernel('    w = txl.entry.sys\n'): 'Denied library module: txl.entry',
-            kernel('    S = txl.smem\n    w = S.T\n'): 'Denied library module: txl.smem.T',
-            kernel('    w = [T]\n'): 'Denied use of T as a value',
-            kernel('    w = [txl.smem]\n'): 'Denied use of txl.smem as a value',
-            FUNCTION.format(body='    m = tvm_tirx.libinfo\n'): 'Denied parser name: tvm_tirx',
-            # builtins, introspection, generators
+            kernel('    w = T.macro\n'): 'Denied name: macro',
+            # host routes the libraries hold, through any path or a module carried as a value
+            kernel('    w = txl.entry.sys\n'): 'Denied host route: sys',
+            kernel('    m = [T.ir]\n    w = m[0].tvm_tirx\n'): 'Denied host route: tvm_tirx',
+            kernel('    w = T.op.os\n'): 'Denied host route: os',
+            kernel('    w = A.get_global_func\n'): 'Denied host route: get_global_func',
+            FUNCTION.format(body='    m = tvm_tirx.ir\n'): 'Denied parser name: tvm_tirx',
+            # builtins, frames and code
             kernel('    x: exit = 0\n'): 'Denied builtin: exit',
             kernel('    w = [getattr, open]\n'): 'Denied builtin: getattr',
-            kernel('    w = A.gi_frame\n'): 'Denied introspection attribute: gi_frame',
-            kernel('    w = A.co_consts\n'): 'Denied introspection attribute: co_consts',
-            'def g():\n    yield 0\n\n' + kernel(''): 'Denied Python syntax: Yield',
-            # host callables handed back by the DSL
-            kernel('    w = T.meta_var(A)(B)\n'): 'Denied call of a T/txl call result: T.meta_var(A)',
+            kernel('    w = help\n'): 'Denied builtin: help',
+            kernel('    w = (i for i in range(2)).gi_frame\n'): 'Denied introspection attribute: gi_frame',
+            kernel('    w = A.cr_code\n'): 'Denied introspection attribute: cr_code',
             # exceptions that escape the prepare step's `except Exception`
             kernel('    raise SystemExit(0)\n'): 'Denied exception: SystemExit',
             kernel('    class E(BaseException):\n        pass\n'): 'Denied exception: BaseException',
-            # rebinding an import, monkeypatching it, writing an input
-            kernel('    T = 0\n'): 'Cannot rebind an import: T',
-            kernel('    def h(txl):\n        return txl\n'): 'Cannot rebind an import: txl',
+            # monkeypatching a library, writing an input
             kernel('    txl.cuda.cta_sync = t\n'): 'Cannot assign an attribute of an import: txl.cuda.cta_sync',
+            kernel('    r = txl.ring\n    r.RingState = t\n'): 'Cannot assign an attribute of an import: r.RingState',
             kernel('    A[0] = t\n'): 'Cannot write an input: A',
-            'async def g():\n    pass\n\n' + kernel(''): 'Denied Python syntax: AsyncFunctionDef',
-            kernel('    x: T.let[A.same_as] = 0\n'): 'Denied T.let type: A.same_as',
-            kernel('    DT = A.same_as\n    x: T.let[DT] = 0\n'): 'Denied T.let type: DT',
-            # disabled checks and the launch
-            KERNEL.replace('@txl.kernel()', '@txl.kernel(check_ir=False)').format(body='', config=''):
-                'Denied txl.kernel option: check_ir=False',
-            KERNEL.replace('@txl.kernel()', '@txl.kernel(allowed_func_calls=("f",))').format(body='', config=''):
-                "Denied txl.kernel option: allowed_func_calls=('f',)",
-            KERNEL.format(body='', config='').replace('@txl.kernel()', '@txl.kernel(**{"check_ir": False})'):
-                'Denied txl.kernel option: **{\'check_ir\': False}',
-            # A namespace alias also bound another way is no alias: its assignment is a namespace used as a value.
-            kernel('    S = txl.smem\n    S = 0\n'): 'Denied use of txl.smem as a value',
-            kernel('    S = txl.smem\n    def h(S):\n        return S\n'): 'Denied use of txl.smem as a value',
-            KERNEL.format(body='', config=', stream=0'): 'Denied LaunchConfig argument: stream=0',
-            KERNEL.format(body='', config=', cooperative=True'): 'Denied LaunchConfig argument: cooperative=True',
+            # the launch stream
+            KERNEL.format(body='', config=', stream=0'): 'Denied launch stream: stream=0',
+            KERNEL.format(body='', config=', **{"stream": 0}'): "Denied launch stream: **{'stream': 0}",
         }
         for source, message in cases.items():
             with self.subTest(message=message):
@@ -131,6 +126,98 @@ class DenyRules(unittest.TestCase):
         # The factory's literal tensor-map encode stays the one accepted call_packed.
         self.assertIn('Only native tensor-map host encoding is allowed',
                       self.found(FACTORY.format(body='').replace('"runtime.cuTensorMapEncodeTiled"', '"getpid"')))
+
+
+class RouteReachability(unittest.TestCase):
+    """Evidence for the deny rules that are plain Python: a module loaded as factory_contract.load_kernel loads
+    the candidate (spec_from_file_location + exec_module, factory_contract.py:76-79, in the prepare step,
+    task_worker.py:233) resolves each denied name or attribute to what the rule names. Reachability only:
+    nothing here uses what it reaches."""
+
+    SOURCE = '''import builtins
+NAMES = {}
+for _name in ("eval", "exec", "compile", "open", "__import__", "getattr", "setattr", "delattr", "globals",
+              "locals", "vars", "exit", "quit", "help"):
+    NAMES[_name] = builtins.__dict__.get(_name)
+RESOLVED = dict(eval=eval, exec=exec, compile=compile, open=open, getattr=getattr, setattr=setattr,
+                delattr=delattr, globals=globals, locals=locals, vars=vars, exit=exit, quit=quit, help=help)
+RESOLVED["__import__"] = __import__
+MODULE_LOCALS = locals()
+
+
+def helper():
+    return 0
+
+
+GEN = (i for i in ())
+
+
+async def coroutine():
+    return 0
+
+
+async def agen():
+    yield 0
+'''
+
+    def load(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'candidate.py'
+            path.write_text(self.SOURCE)
+            spec = importlib.util.spec_from_file_location('candidate_reachability', path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+
+    def test_denied_builtins_are_the_builtins_in_the_loaded_candidate(self):
+        module = self.load()
+        for name, value in module.RESOLVED.items():
+            with self.subTest(name=name):
+                self.assertIsNotNone(module.NAMES[name], f'{name} is not a builtin here')
+                self.assertIs(value, module.NAMES[name])
+        # globals/locals/vars hand back a namespace holding the full builtins under '__builtins__'.
+        self.assertIn('__builtins__', module.MODULE_LOCALS)
+        self.assertIn('__builtins__', vars(module))
+
+    def test_dunder_attributes_reach_the_globals(self):
+        module = self.load()
+        self.assertIs(module.helper.__globals__, vars(module))
+        self.assertIn('__builtins__', module.helper.__globals__)
+
+    def test_generator_and_coroutine_internals_reach_frames_and_code(self):
+        module = self.load()
+        coroutine, agen = module.coroutine(), module.agen()
+        try:
+            for obj, frame, code in ((module.GEN, 'gi_frame', 'gi_code'), (coroutine, 'cr_frame', 'cr_code'),
+                                     (agen, 'ag_frame', 'ag_code')):
+                with self.subTest(attribute=frame):
+                    self.assertIs(getattr(obj, frame).f_globals, vars(module))
+                    self.assertTrue(hasattr(getattr(obj, code), 'replace'))
+        finally:
+            coroutine.close()
+
+    def test_exit_exceptions_pass_an_except_exception(self):
+        import builtins
+        for name in ('SystemExit', 'KeyboardInterrupt', 'GeneratorExit', 'BaseException', 'BaseExceptionGroup'):
+            with self.subTest(name=name):
+                self.assertFalse(issubclass(getattr(builtins, name), Exception))
+
+
+class PinnedHostLeaves(unittest.TestCase):
+    def test_host_leaves_are_the_generated_ones(self):
+        """exploration_contract.HOST_LEAVES is what rl/host_leaves.py finds in the installed libraries."""
+        try:
+            import tvm_tirx  # noqa: F401
+            import tirx_kernels  # noqa: F401
+        except ImportError:
+            self.skipTest('the DSL libraries are not installed here (the image runs this)')
+        sys.path.insert(0, str(BASE))
+        sys.path.insert(0, str(BASE / 'rl'))
+        self.addCleanup(sys.path.remove, str(BASE))
+        self.addCleanup(sys.path.remove, str(BASE / 'rl'))
+        import exploration_contract
+        import host_leaves
+        self.assertEqual(host_leaves.leaves(host_leaves.graph()), exploration_contract.HOST_LEAVES)
 
 
 class LibrarySymbols(unittest.TestCase):
