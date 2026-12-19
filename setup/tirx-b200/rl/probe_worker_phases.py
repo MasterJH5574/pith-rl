@@ -78,7 +78,7 @@ for index in range(requests):
               args=[files, 'probe_worker.py', True, False])
     p.return_(key='inner', value=r)
     record = {'index': index, 'submitted_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
-    with kcoral_slot(), Client(os.environ['TIRX_KCORAL_URL'], headers=KCORAL_HEADERS) as client:
+    with kcoral_slot(kind='probe'), Client(os.environ['TIRX_KCORAL_URL'], headers=KCORAL_HEADERS) as client:
         record['health_before'] = client.health()['load']
         result = client.execute(p, timeout_seconds=600, output_limit_bytes=2000000)
         record['health_after'] = client.health()['load']

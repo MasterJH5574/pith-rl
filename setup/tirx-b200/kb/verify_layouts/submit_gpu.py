@@ -49,7 +49,7 @@ def main(output, selectors):
     (output / 'request.json').write_text(json.dumps(p.instructions, indent=1)[:200000])
     record = {}
     try:
-        with kcoral_slot(), Client(os.environ['TIRX_KCORAL_URL'], headers=KCORAL_HEADERS) as client:
+        with kcoral_slot(kind='other'), Client(os.environ['TIRX_KCORAL_URL'], headers=KCORAL_HEADERS) as client:
             record['health'] = check_judge(client)
             reply = client.execute(p, timeout_seconds=900, output_limit_bytes=4000000)
             record['result'] = asdict(reply)

@@ -75,7 +75,7 @@ def main():
         probe = p.upload(kind='module', source=PROBE)
         p.return_(key='worker', value=p.run(fn=p.get_function(module=probe, name='worker_identity'), args=[]))
         timing = {'request_written': time.time()}
-        with kcoral_slot(timing=timing), Client(args.url, headers=KCORAL_HEADERS) as client:
+        with kcoral_slot(timing=timing, kind='other'), Client(args.url, headers=KCORAL_HEADERS) as client:
             health = check_judge(client)
             result = execute_or_busy(client, p, timeout_seconds=600, timing=timing)
         record = {'index': index, 'health': health, 'result': asdict(result), 'client_timing': timing}

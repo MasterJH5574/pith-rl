@@ -42,14 +42,14 @@ class QueueOrderTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.addCleanup(self.runtime.cleanup)
 
-    def served_order(self, waiters, old_style=()):
+    def served_order(self, waiters, old_style=(), poll=.01, waiter_env=None):
         """Hold every slot, queue waiters [(name, lease_seconds, retry)] in that order (plus
         old-style FIFO tickets of older clients), then free one slot: the names in service order."""
         from .kcoral_evaluator import KCORAL_MAX_IN_FLIGHT, kcoral_slot
         order, lock = [], threading.Lock()
 
         def wait(name, lease, retry):
-            with kcoral_slot(.01, lease_seconds=lease, retry=retry):
+            with kcoral_slot(poll, lease_seconds=lease, retry=retry):
                 with lock:
                     order.append(name)
                 time.sleep(.05)
@@ -60,6 +60,7 @@ class QueueOrderTests(unittest.TestCase):
             held.enter_context(kcoral_slot(.01))
             for _ in range(KCORAL_MAX_IN_FLIGHT - 1):
                 rest.enter_context(kcoral_slot(.01))
+            rest.enter_context(patch.dict(os.environ, waiter_env or {}))  # the waiters' environment
             threads = []
             for name, lease, retry in waiters:
                 thread = threading.Thread(target=wait, args=(name, lease, retry))
@@ -82,11 +83,190 @@ class QueueOrderTests(unittest.TestCase):
         order = self.served_order([('long', 30.0, False), ('short', 2.0, False), ('retry', 30.0, True)])
         self.assertEqual(order, ['retry', 'short', 'long'])
 
+    def test_head_polling_keeps_the_order_at_the_default_poll(self):
+        # The head polls every HEAD_POLL_SECONDS and the rest every 0.5 s: the same service order.
+        order = self.served_order([('long', 30.0, False), ('short', 2.0, False), ('retry', 30.0, True)], poll=.5)
+        self.assertEqual(order, ['retry', 'short', 'long'])
+
+    def test_a_capped_class_keeps_the_queue_order(self):
+        # Training clients with a token each queue by key exactly as arms do.
+        order = self.served_order([('long', 30.0, False), ('short', 2.0, False), ('retry', 30.0, True)],
+                                  waiter_env={'TIRX_SLOT_CLASS': 'training', 'TIRX_SLOT_CLASS_CAP': '5'})
+        self.assertEqual(order, ['retry', 'short', 'long'])
+
     def test_an_arrival_time_ticket_sorts_among_shifted_ones(self):
         # Queued last with no shift, an older client's request still goes before a long one queued
         # earlier: their keys differ by the long one's shift.
         order = self.served_order([('long', 30.0, False)], old_style=['fifo'])
         self.assertEqual(order, ['fifo', 'long'])
+
+
+class HeadPollTests(unittest.TestCase):
+    """Only the waiter at the head of the queue polls fast (HEAD_POLL_SECONDS)."""
+
+    def setUp(self):
+        self.runtime = tempfile.TemporaryDirectory()
+        patcher = patch.dict(os.environ, {'TIRX_RL_RUNTIME': self.runtime.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.runtime.cleanup)
+
+    def sleeps(self, older, free, enqueue=None):
+        """The poll intervals of one wait: _older_live_ticket answers `older` in turn, _try_slot
+        `free` (None: all slots held) in turn."""
+        from . import kcoral_evaluator as module
+        slept, timing = [], {}
+        real = module._try_slot
+        answers = iter(free)
+
+        def try_slot(directory):
+            return real(directory) if next(answers) else None
+
+        patches = [patch.object(module, '_older_live_ticket', side_effect=list(older)),
+                   patch.object(module, '_try_slot', side_effect=try_slot),
+                   patch.object(module.time, 'sleep', side_effect=slept.append)]
+        if enqueue is not None:
+            patches.append(patch.object(module, '_enqueue', side_effect=enqueue))
+        with ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
+            with module.kcoral_slot(timing=timing):
+                pass
+        return slept, timing
+
+    def test_only_the_head_polls_fast(self):
+        from .kcoral_evaluator import HEAD_POLL_SECONDS
+        self.assertEqual(HEAD_POLL_SECONDS, 0.05)
+        # Behind two polls, then the head: no slot free on its first poll, one on its second.
+        slept, timing = self.sleeps(older=[True, True, False, False], free=[False, True])
+        self.assertEqual(slept, [0.5, 0.5, HEAD_POLL_SECONDS])
+        self.assertEqual(timing['poll_seconds'], HEAD_POLL_SECONDS)
+        self.assertLessEqual(timing['queue_head_at'], timing['slot_acquired'])
+
+    def test_a_waiter_that_loses_the_head_slows_down(self):
+        # Head first; then an older ticket appears (e.g. a retry keyed to the front); then head again.
+        slept, timing = self.sleeps(older=[False, True, True, False], free=[False, True])
+        self.assertEqual(slept, [0.05, 0.5, 0.5])
+
+    def test_the_unordered_fallback_keeps_its_poll(self):
+        import errno
+        full = OSError(errno.EDQUOT, 'Disk quota exceeded')
+        slept, timing = self.sleeps(older=[], free=[False, False, True], enqueue=full)
+        self.assertEqual(slept, [0.5, 0.5])
+        self.assertEqual((timing['queue'], timing['poll_seconds']), ('unordered (EDQUOT)', 0.5))
+        self.assertNotIn('queue_head_at', timing)
+
+    def test_the_hold_log_records_the_poll(self):
+        import json
+        from pathlib import Path
+        self.sleeps(older=[False], free=[True])
+        [line] = Path(self.runtime.name, 'kcoral-slot-holds').glob('*.log')
+        record = json.loads(line.read_text())
+        self.assertEqual(record['poll_seconds'], 0.05)
+        self.assertIsNotNone(record['head_at'])
+
+
+class SlotClassTests(unittest.TestCase):
+    """Non-arm clients hold at most their class's share of the slots (SLOT_CLASS_CAPS)."""
+
+    def setUp(self):
+        self.runtime = tempfile.TemporaryDirectory()
+        patcher = patch.dict(os.environ, {'TIRX_RL_RUNTIME': self.runtime.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.runtime.cleanup)
+        for name in ('TIRX_SLOT_CLASS', 'TIRX_SLOT_CLASS_CAP'):
+            os.environ.pop(name, None)
+
+    def test_classes_and_caps(self):
+        from .kcoral_evaluator import slot_class
+        self.assertEqual(slot_class(), ('arm', None))
+        cases = {('training', ''): ('training', 2), ('audit', ''): ('audit', 1), ('training', '3'): ('training', 3),
+                 ('audit', 'training=4,audit=2'): ('audit', 2), ('arm', '2'): ('arm', None),
+                 ('training', '6'): ('training', None), ('training', 'x'): ('training', 2),
+                 ('other', ''): ('other', None), ('../x', '1'): ('../x', None)}
+        for (name, cap), expected in cases.items():
+            with self.subTest(name=name, cap=cap), \
+                    patch.dict(os.environ, {'TIRX_SLOT_CLASS': name, 'TIRX_SLOT_CLASS_CAP': cap}):
+                self.assertEqual(slot_class(), expected)
+
+    def test_at_most_cap_holders_of_a_class_at_once(self):
+        from .kcoral_evaluator import kcoral_slot
+        lock, active, peak, timings = threading.Lock(), [0], [0], []
+
+        def hold():
+            timing = {}
+            with kcoral_slot(.01, timing=timing):
+                with lock:
+                    active[0] += 1
+                    peak[0] = max(peak[0], active[0])
+                time.sleep(.2)
+                with lock:
+                    active[0] -= 1
+            timings.append(timing)
+
+        with patch.dict(os.environ, {'TIRX_SLOT_CLASS': 'training'}):
+            threads = [threading.Thread(target=hold) for _ in range(5)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(10)
+        self.assertEqual((peak[0], len(timings)), (2, 5))
+        self.assertTrue(all(t['slot_class'] == 'training' for t in timings))
+        self.assertGreater(max(t['class_wait_seconds'] for t in timings), .15)
+
+    def test_arms_are_unaffected(self):
+        from .kcoral_evaluator import KCORAL_MAX_IN_FLIGHT, kcoral_slot
+        with ExitStack() as training:
+            with patch.dict(os.environ, {'TIRX_SLOT_CLASS': 'audit'}):
+                training.enter_context(kcoral_slot(.01))
+            started = time.monotonic()
+            with ExitStack() as arms:
+                timings = [{} for _ in range(KCORAL_MAX_IN_FLIGHT - 1)]
+                for timing in timings:
+                    arms.enter_context(kcoral_slot(.01, timing=timing))
+            self.assertLess(time.monotonic() - started, 1)
+        self.assertTrue(all(t['slot_class'] == 'arm' and 'class_wait_seconds' not in t for t in timings))
+        self.assertEqual([n for n in os.listdir(self.runtime.name) if n.startswith('kcoral-class-arm')], [])
+
+    def test_the_class_wait_is_off_the_models_clock(self):
+        from . import episode_clock
+        from .episode_clock import EpisodeClock
+        from .kcoral_evaluator import kcoral_slot
+        released = threading.Event()
+
+        def first():
+            with kcoral_slot(.01):
+                released.wait(5)
+
+        with patch.dict(os.environ, {'TIRX_SLOT_CLASS': 'audit'}):
+            holder = threading.Thread(target=first)
+            holder.start()
+            while not any(n.startswith('kcoral-slot-') for n in os.listdir(self.runtime.name)):
+                time.sleep(.01)
+            threading.Timer(.3, released.set).start()
+            clock = EpisodeClock(100, 200)
+            token = episode_clock.CLOCK.set(clock)
+            try:
+                timing = {}
+                with kcoral_slot(.01, timing=timing):
+                    pass
+            finally:
+                episode_clock.CLOCK.reset(token)
+            holder.join(5)
+        self.assertGreater(timing['class_wait_seconds'], .2)
+        self.assertGreater(clock.waits['judge_slot'], .2)
+
+    def test_a_class_lock_that_cannot_be_made_falls_back_to_the_queue(self):
+        import errno
+        from . import kcoral_evaluator as module
+        quota = OSError(errno.EDQUOT, 'Disk quota exceeded')
+        with patch.dict(os.environ, {'TIRX_SLOT_CLASS': 'training'}), \
+                patch.object(module, '_open_lock', side_effect=quota):
+            timing = {}
+            with module.kcoral_slot(.01, timing=timing) as index:
+                self.assertIn(index, range(module.KCORAL_MAX_IN_FLIGHT))
+        self.assertEqual((timing['slot_class_fallback'], timing['queue']), ('EDQUOT', 'fifo'))
 
 
 if __name__ == '__main__':

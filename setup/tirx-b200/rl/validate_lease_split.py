@@ -217,7 +217,7 @@ class Judge:
         if self.shared:
             for attempt in range(BUSY_ATTEMPTS):
                 try:
-                    with kcoral_slot(timing=timing), Client(self.url, headers=KCORAL_HEADERS) as client:
+                    with kcoral_slot(timing=timing, kind='other'), Client(self.url, headers=KCORAL_HEADERS) as client:
                         submitted = time.time()
                         result = execute_or_busy(client, program, timeout)
                     break

@@ -39,7 +39,8 @@ from pathlib import Path
 
 from . import episode_clock
 from .kcoral_evaluator import (KCORAL_HEADERS, EvaluationInfrastructureError, JUDGE_BUSY, JUDGE_DISCONNECTED,
-                               check_judge, execute_or_busy, judge_wait_seconds, kcoral_slot)
+                               check_judge, execute_or_busy, judge_wait_seconds, kcoral_slot,
+                               precheck_judge)
 from . import run_tool
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
@@ -405,7 +406,8 @@ class GpuRunner:
         except Exception as error:  # no result: a busy, restarting or unreachable service
             self.used -= cost
             record['infrastructure_error'] = str(error)
-            stem.with_suffix('.json').write_text(json.dumps(record, indent=1))
+            record['client_timing'] = getattr(error, 'client_timing', None)
+            stem.with_suffix('.json').write_text(json.dumps(record, indent=1, default=str))
             return self.refused(f'run_kernel: the GPU service was unavailable ({error}); nothing ran and the run '
                                 'was not counted. Try again later.', code=1), []
         record.update(service=service, finished=time.time())
@@ -485,7 +487,8 @@ class GpuRunner:
         except Exception as error:  # no result: a busy, restarting or unreachable service
             self.used -= cost
             record['infrastructure_error'] = str(error)
-            stem.with_suffix('.json').write_text(json.dumps(record, indent=1))
+            record['client_timing'] = getattr(error, 'client_timing', None)
+            stem.with_suffix('.json').write_text(json.dumps(record, indent=1, default=str))
             return self.refused(f'{tool}: the GPU service was unavailable ({error}); nothing ran and the run '
                                 'was not counted. Try again later.', code=1), []
         files = outcome.pop('files', None) if isinstance(outcome, dict) else None
@@ -624,7 +627,8 @@ class GpuRunner:
         run = p.get_function(module=m, name='run_user')
         r = p.run(fn=run, args=[p.run(fn=compile_, args=[self.trusted, manifest, args]), self.trusted, manifest, args])
         p.return_(key='run', value=r)
-        return self.execute(p, REQUEST_SECONDS, GPU_RUN_LEASE_SECONDS['run_kernel'])
+        return self.execute(p, REQUEST_SECONDS, GPU_RUN_LEASE_SECONDS['run_kernel'],
+                            'profile' if '--profile' in args else 'gpu_run')
 
     def tool_request(self, request, archive):
         """One kcoral program for a harness tool request (blocking; run in a thread)."""
@@ -652,31 +656,39 @@ class GpuRunner:
                       args=[self.trusted, inputs, request['arguments'], env])
         p.return_(key='run', value=r)
         timeout = max(120, min(int(request.get('timeout') or 300), REQUEST_SECONDS))
-        return self.execute(p, timeout, GPU_RUN_LEASE_SECONDS['kcoral_python' if tool == 'kcoral_python' else 'profiler'])
+        python = tool == 'kcoral_python'
+        return self.execute(p, timeout, GPU_RUN_LEASE_SECONDS['kcoral_python' if python else 'profiler'],
+                            'gpu_run' if python else 'profile')
 
-    def execute(self, p, timeout, lease_seconds=None):
+    def execute(self, p, timeout, lease_seconds=None, kind='gpu_run'):
         from kcoral.client import Client
         from kcoral.errors import TransportError
         deadline = time.monotonic() + judge_wait_seconds()
         retry = False
+        attempts = []  # each attempt's client timing, kept on the error of one that fails
         while True:
-            timing = {'request_written': time.time()}
+            timing = {'request_written': time.time(), 'busy_retries': len(attempts)}
+            attempts.append(timing)
             try:
+                precheck_judge(self.url, kind, timing)  # an unreachable judge never holds a slot
                 # A resubmission after a busy refusal is a retry: the front of our client queue.
-                with kcoral_slot(timing=timing, lease_seconds=lease_seconds, retry=retry), \
+                with kcoral_slot(timing=timing, lease_seconds=lease_seconds, retry=retry, kind=kind), \
                         Client(self.url, headers=KCORAL_HEADERS) as client:
                     health = check_judge(client)
                     result = execute_or_busy(client, p, timeout_seconds=timeout, timing=timing)
                 break
-            except TransportError:  # the health check lost the connection: as below
+            except TransportError as error:  # the health check lost the connection: as below
                 episode_clock.exclude('judge_busy', time.time() - timing.get('slot_acquired', time.time()))
+                error.client_timing = attempts
                 raise
             except EvaluationInfrastructureError as error:
+                error.client_timing = attempts
                 if str(error) == JUDGE_DISCONNECTED:
                     # Dropped before any answer (the judge or our tunnel reset it): nothing ran for the
                     # model, so the attempt is the judge's time. The model still sees the service as
                     # unavailable and the run as not counted.
-                    episode_clock.exclude('judge_busy', time.time() - timing.get('slot_acquired', time.time()))
+                    since = timing.get('slot_acquired', timing.get('judge_silent_since', time.time()))
+                    episode_clock.exclude('judge_busy', time.time() - since)
                 if str(error) != JUDGE_BUSY or time.monotonic() > deadline:
                     raise
                 # Refused as busy: nothing ran. The attempt and the pause are the judge's time.
@@ -684,6 +696,9 @@ class GpuRunner:
                 episode_clock.check_cap()
                 time.sleep(5)
                 retry = True
+            except Exception as error:  # any other judge error (e.g. a KCoralError other than 503)
+                error.client_timing = attempts
+                raise
         episode_clock.exclude('judge_queue', episode_clock.service_waits(result))
         service = asdict(result)
         results = service.pop('results', None) or {}
