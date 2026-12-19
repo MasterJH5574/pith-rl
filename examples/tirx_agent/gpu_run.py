@@ -67,6 +67,8 @@ REQUEST_SECONDS = 600
 GPU_RUN_LEASE_SECONDS = {'run_kernel': 2.0, 'kcoral_python': 5.0, 'profiler': 5.0}
 PYTHONS = ('python', 'python3', '/opt/venv/bin/python', '/opt/venv/bin/python3', '/usr/bin/python3')
 SHELL_SYNTAX = set('|&;<>()')
+# The line run_kernel.py --check-args ends a refused run with (run_kernel.CHECKED).
+CHECKED = 'run_kernel: checked before the GPU run: nothing ran on the GPU and the run was not counted.'
 CRASH_SIGNALS = {4: 'SIGILL', 5: 'SIGTRAP', 6: 'SIGABRT', 7: 'SIGBUS', 8: 'SIGFPE', 9: 'SIGKILL',
                  11: 'SIGSEGV', 24: 'SIGXCPU', 31: 'SIGSYS'}
 
@@ -359,6 +361,9 @@ class GpuRunner:
             return self.refused(f'run_kernel: {error}')
         if self.used + run_cost(argv) > self.limit:
             return self.refused(self.no_runs_left('run_kernel', run_cost(argv)))
+        checked = await self.check_arguments(environment, argv)
+        if checked is not None:
+            return checked
         with tempfile.TemporaryDirectory() as scratch:
             tar = Path(scratch) / 'workspace.tar'
             try:
@@ -369,6 +374,16 @@ class GpuRunner:
         async with self.lock:
             result, writes = await self._run(argv, files, file, inputs, save)
         return await finish(environment, result, writes)
+
+    async def check_arguments(self, environment, argv):
+        """run_kernel's own check of its arguments, in the sandbox before the GPU run (run_kernel.py
+        --check-args): its result when the run is certain to fail on the GPU, which then does not run and
+        is not counted; else None. A check that does not finish or ends otherwise lets the run go ahead."""
+        result = await environment.run(f'python {TOOL_DIR}/run_kernel.py {shlex.join([*argv, "--check-args"])}')
+        if result.get('timed_out') or not result.get('exit_code') or CHECKED not in str(result.get('output') or ''):
+            return None
+        return {'exit_code': result['exit_code'], 'timed_out': False, 'truncated': bool(result.get('truncated')),
+                'output': str(result['output'])}
 
     def no_runs_left(self, tool, cost):
         left = self.limit - self.used

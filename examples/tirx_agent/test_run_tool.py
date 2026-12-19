@@ -41,8 +41,9 @@ class RunToolTest(unittest.TestCase):
                                    '--', 'tool_shim.py'], capture_output=True, text=True)
             self.assertEqual(done.returncode, 2)
             self.assertIn('last command of a run_command', done.stderr)
-            done = subprocess.run(['python3', str(root / 'kcoral_ncu.py'), '-o', 'r', '--', 'python', 'x.py'],
-                                  capture_output=True, text=True, cwd=directory)
+            (Path(directory) / 'x.py').write_text('print(1)')
+            done = subprocess.run(['python3', str(root / 'kcoral_ncu.py'), '--send', 'x.py', '-o', 'r', '--', 'python',
+                                   'x.py'], capture_output=True, text=True, cwd=directory)
             self.assertIn('last command of a run_command', done.stderr)
             # A second write refuses to replace them.
             self.assertNotEqual(subprocess.run(command, shell=True, capture_output=True).returncode, 0)
@@ -71,7 +72,8 @@ class RunToolTest(unittest.TestCase):
             self.assertEqual(request['application'], ['python', 'a.py'])
             self.assertEqual(len(request['notes']), 2)
             self.assertEqual(names, ['a.py'])
-            request, _ = prepare('kcoral_ncu', '-o', 'r', '-f', '-k', 'regex:g.*', '--kernel-name=k_1', '--', 'a.py')
+            request, _ = prepare('kcoral_ncu', '--send', 'a.py', '-o', 'r', '-f', '-k', 'regex:g.*', '--kernel-name=k_1',
+                                 '--', 'a.py')
             self.assertEqual(request['ncu_args'], ['-k', 'regex:g.*', '--kernel-name=regex:^k_1'])
             # run_kernel.py as the application: its FILE travels with the request.
             request, names = prepare('kcoral_ncu', '-o', 'r', '-f', '--', 'python', '/workspace/.tirx/run_kernel.py',
