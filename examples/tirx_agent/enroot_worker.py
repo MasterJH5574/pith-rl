@@ -102,7 +102,7 @@ GATE_TIMING = 'tirx-gate-timing'
 GATE_COMMAND = (
     f't() {{ echo "{GATE_TIMING} $1 $(date +%s.%N)" >&2; }}; t registry_copy_start; '
     'mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && t registry_copy_done && '
-    't python_start && { python /opt/cpu_gate.py; s=$?; t python_done; exit $s; }')
+    't python_start && { python /opt/cpu_gate.py --gate; s=$?; t python_done; exit $s; }')
 
 
 # Tasks a sandbox may run: GEMM and attention, whose files are in the image, or a registry task whose

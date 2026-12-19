@@ -530,7 +530,7 @@ class CheckedEvaluator:
                 '-e', 'NVIDIA_VISIBLE_DEVICES=void', '-e', 'CUDA_VISIBLE_DEVICES=',
                 '--tmpfs', '/workspace:rw,exec,size=2g,mode=1777',
                 '--tmpfs', '/tmp:rw,exec,size=2g,mode=1777', '--entrypoint', '/bin/sh',
-                self.image, '-c', f'mkdir /workspace/cargo; cp -r /opt/cargo/registry /workspace/cargo/; timeout -k 2 {seconds} python /opt/cpu_gate.py']
+                self.image, '-c', f'mkdir /workspace/cargo; cp -r /opt/cargo/registry /workspace/cargo/; timeout -k 2 {seconds} python /opt/cpu_gate.py --gate']
         try:
             try:
                 if runtime['backend'] == 'enroot':
