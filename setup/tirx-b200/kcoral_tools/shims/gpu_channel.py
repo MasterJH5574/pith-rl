@@ -6,6 +6,13 @@ runs, marks it accepted and passes it to the controller, which counts the run, s
 and answers with response.json: the output, the exit code and the files to save. This module is the
 sandbox side: it writes the request, waits for the answer (with time limits, so a command never hangs
 on a controller or worker that is gone), saves the files and returns the output and exit code.
+
+While it waits it prints that the wait does not count toward the sandbox's per-command time limit
+(the worker pauses that limit while a request is out) and, when the controller reports it, the
+request's place in the queue for a GPU slot. A tool stopped by SIGTERM, SIGINT or SIGHUP while it
+waits (a `timeout` around it) writes `cancel` in its request directory: a request not yet sent to the
+GPU is withdrawn, so nothing runs and nothing is counted; one already sent runs to its end and counts,
+and its output is written to result.txt in the request directory, whose path the tool prints.
 """
 import base64
 import json
@@ -13,6 +20,8 @@ import os
 from pathlib import Path
 import posixpath
 import shutil
+import signal
+import sys
 import time
 import uuid
 
@@ -22,15 +31,93 @@ ACCEPT_SECONDS = 15      # a worker that serves requests marks a new one accepte
 ANSWER_SECONDS = 3600    # hard cap on one GPU request, queueing on the GPU included
 POLL_SECONDS = 0.1
 WORKSPACE = str(REQUESTS.parent.parent)
+# A stopped tool waits this long to learn whether its request was withdrawn (TIRX_GPU_CANCEL_SECONDS: tests).
+try:
+    CANCEL_SECONDS = min(max(float(os.environ.get('TIRX_GPU_CANCEL_SECONDS', '5')), 0.0), 5.0)
+except ValueError:
+    CANCEL_SECONDS = 5.0
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+WAITING = ("[{tool}: waiting for a GPU. Time spent waiting for or running on the GPU does not count toward "
+           "the sandbox's per-command time limit.]")
+QUEUED = '[{tool}: queued for a GPU slot, position {position}]'
+QUEUED_UNORDERED = '[{tool}: queued for a GPU slot]'
+WITHDRAWN = '{tool}: stopped by {signal} before the run reached the GPU; nothing ran and the run was not counted.'
+CONTINUES = ('{tool}: stopped by {signal} after the run was sent to the GPU. The run continues and counts; its '
+             'output will be written to {path}')
 
 
 class Unavailable(Exception):
     """No worker took the request: this command does not reach the GPU (see the tool's message)."""
 
 
-def call(request, inputs=b'', *, root=None, accept_seconds=ACCEPT_SECONDS, answer_seconds=ANSWER_SECONDS):
-    """Send one request; its response dictionary. Raises Unavailable when nobody accepts it."""
+class Stopped(BaseException):
+    """A stop signal arrived while the tool waited for its request."""
+
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def _stop(signum, frame):
+    raise Stopped(signum)
+
+
+def _show(line):
+    print(line, file=sys.stderr, flush=True)
+
+
+def _response(directory):
+    try:
+        return json.loads((directory / 'response.json').read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _status(directory, tool, shown):
+    """Print the request's queue place when the controller reported a new one; the status shown."""
+    try:
+        status = json.loads((directory / 'status.json').read_text())
+    except (OSError, ValueError):
+        return shown
+    if not isinstance(status, dict) or status.get('state') != 'queued' or status == shown:
+        return shown
+    position = status.get('position')
+    _show(QUEUED.format(tool=tool, position=position) if isinstance(position, int) and position > 0
+          else QUEUED_UNORDERED.format(tool=tool))
+    return status
+
+
+def _stopped(directory, tool, signum, cancel_seconds):
+    """After a stop signal: withdraw the request. The response when one came (withdrawn, or finished
+    meanwhile), else None (the run continues); prints which."""
+    for number in STOP_SIGNALS:  # the tool is ending: a second signal must not cut this short
+        signal.signal(number, signal.SIG_IGN)
+    name = signal.Signals(signum).name
+    try:
+        os.close(os.open(directory / 'cancel', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644))
+    except OSError:
+        pass
+    deadline = time.monotonic() + cancel_seconds
+    while time.monotonic() < deadline:
+        response = _response(directory)
+        if response is not None:
+            if response.get('cancelled'):
+                _show(WITHDRAWN.format(tool=tool, signal=name))
+            return response
+        time.sleep(POLL_SECONDS)
+    if not (directory / 'accepted').exists():  # nobody took it, and with `cancel` there no worker will
+        _show(WITHDRAWN.format(tool=tool, signal=name))
+        return {'exit_code': 1, 'cancelled': True, 'output': ''}
+    _show(CONTINUES.format(tool=tool, signal=name, path=directory / 'result.txt'))
+    return None
+
+
+def call(request, inputs=b'', *, root=None, accept_seconds=ACCEPT_SECONDS, answer_seconds=ANSWER_SECONDS,
+         cancel_seconds=CANCEL_SECONDS):
+    """Send one request; its response dictionary. Raises Unavailable when nobody accepts it, and
+    SystemExit(128 + signal) when a stop signal ends the wait (see the module docstring)."""
     root = Path(root or REQUESTS)
+    tool = request.get('tool', 'GPU tool')
     name = f'{os.getpid()}-{uuid.uuid4().hex[:12]}'
     staging, directory = root / ('.' + name), root / name
     try:
@@ -42,23 +129,47 @@ def call(request, inputs=b'', *, root=None, accept_seconds=ACCEPT_SECONDS, answe
     except OSError:
         shutil.rmtree(staging, ignore_errors=True)
         raise Unavailable() from None
+    keep = False
+    previous = {}
+    for number in STOP_SIGNALS:  # a signal ignored already (nohup's SIGHUP) stays ignored
+        try:
+            if signal.getsignal(number) is not signal.SIG_IGN:
+                previous[number] = signal.signal(number, _stop)
+        except ValueError:  # not the main thread: no handlers, as before
+            break
     try:
-        deadline = time.monotonic() + accept_seconds
-        while not (directory / 'accepted').exists():
-            if (directory / 'response.json').exists():
-                break
-            if time.monotonic() > deadline:
-                raise Unavailable()
-            time.sleep(POLL_SECONDS)
-        deadline = time.monotonic() + answer_seconds
-        while not (directory / 'response.json').exists():
-            if time.monotonic() > deadline:
-                return {'exit_code': 1, 'output': f'{request.get("tool", "GPU tool")}: no answer from the GPU service '
-                                                   f'within {answer_seconds} s; the run may still be counted.'}
-            time.sleep(POLL_SECONDS)
-        return json.loads((directory / 'response.json').read_text())
+        try:
+            deadline = time.monotonic() + accept_seconds
+            while not (directory / 'accepted').exists():
+                if (directory / 'response.json').exists():
+                    break
+                if time.monotonic() > deadline:
+                    raise Unavailable()
+                time.sleep(POLL_SECONDS)
+            if not (directory / 'response.json').exists():
+                _show(WAITING.format(tool=tool))
+            shown = None
+            deadline = time.monotonic() + answer_seconds
+            while not (directory / 'response.json').exists():
+                if time.monotonic() > deadline:
+                    keep = True
+                    return {'exit_code': 1, 'output': f'{tool}: no answer from the GPU service within '
+                                                       f'{answer_seconds} s; the run may still be counted, and its '
+                                                       f'output will be written to {directory / "result.txt"}'}
+                shown = _status(directory, tool, shown)
+                time.sleep(POLL_SECONDS)
+            return json.loads((directory / 'response.json').read_text())
+        except Stopped as stop:
+            response = _stopped(directory, tool, stop.signum, cancel_seconds)
+            keep = response is None
+            if response is not None and not response.get('cancelled'):
+                _print(response)  # it finished as the tool stopped: shown as usual
+            raise SystemExit(128 + stop.signum) from None
     finally:
-        shutil.rmtree(directory, ignore_errors=True)
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+        if not keep:
+            shutil.rmtree(directory, ignore_errors=True)
 
 
 def save(response):
@@ -86,15 +197,20 @@ def save(response):
     return lines, failed
 
 
-def run(request, inputs=b''):
-    """Send, save, print: the exit code for the tool to return. Raises Unavailable."""
-    import sys
-    response = call(request, inputs)
+def _print(response):
+    """Save the response's files and print its output; whether a required file failed to save."""
     lines, failed = save(response)
     text = '\n'.join(filter(None, [str(response.get('output') or '').rstrip('\n'), *lines]))
     if text:
         print(text, flush=True)
+    sys.stdout.flush()
+    return failed
+
+
+def run(request, inputs=b''):
+    """Send, save, print: the exit code for the tool to return. Raises Unavailable."""
+    response = call(request, inputs)
+    failed = _print(response)
     code = response.get('exit_code')
     code = code if isinstance(code, int) and 0 <= code < 256 else 1
-    sys.stdout.flush()
     return code or (1 if failed else 0)

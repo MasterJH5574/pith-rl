@@ -101,6 +101,12 @@ TIMEOUT_NOTE = ("The command reached the sandbox's per-command time limit and wa
 TIMEOUT_NOTE_LIMIT = ("The command reached the sandbox's per-command time limit of {limit} s (wall clock) and "
                       "was stopped; the output shows only what it printed before then. A longer timeout "
                       "inside the command does not extend this limit.")
+# Added to the note when the episode has the GPU tools (config "run_kernel"; gpu_run.RunnerEnvironment):
+# the worker pauses a command's limit while a GPU tool's request is out (enroot_worker.GpuChannel), so a
+# model that sees this note does not wrap the GPU tools in its own timeout, which stopped them while
+# they waited for a GPU (r ep7 t119: rc=124 read as a hung kernel).
+TIMEOUT_NOTE_GPU_TOOLS = (" Time the GPU tools in /workspace/.tirx spend waiting for or running on the GPU does not "
+                          "count toward this limit.")
 CPU_LIMIT_NOTE = ("A process of this command reached the sandbox's per-process CPU-time limit of {limit} s "
                   "(the CPU time of all its threads) and was killed; the output shows only what it printed "
                   "before then.")
@@ -1632,7 +1638,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     # The sandbox killed the command at its time limit; say so in words, since a
                     # bare exit code with partial or empty output reads like a crash. The worker's
                     # kill at that limit is never counted as a CPU-time or memory kill.
-                    notes.append(TIMEOUT_NOTE_LIMIT.format(limit=limit) if limit else TIMEOUT_NOTE)
+                    notes.append((TIMEOUT_NOTE_LIMIT.format(limit=limit) if limit else TIMEOUT_NOTE)
+                                 + (TIMEOUT_NOTE_GPU_TOOLS if getattr(environment, 'gpu_tools', False) is True else ''))
                 elif cpu_limit and (used.get('cpu_limit_kills', 0) > 0 if isinstance(used.get('cpu_limit_kills'), int)
                                     else cpu_limit_kill(observation.get('exit_code'), False, used.get('cpu_seconds'),
                                                         cpu_limit)):

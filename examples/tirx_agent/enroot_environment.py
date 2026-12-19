@@ -170,7 +170,9 @@ class EnrootEnvironment:
 
     async def _read(self, timeout):
         try:
-            line = await asyncio.wait_for(self.proc.stdout.readline(), timeout)
+            # A line already being read (by _answer, while a GPU request was out) is this read's line.
+            pending, self._pending_line = getattr(self, '_pending_line', None), None
+            line = await asyncio.wait_for(pending if pending is not None else self.proc.stdout.readline(), timeout)
             if not line:
                 detail = (self.state / 'worker.stderr').read_text(errors='replace')[-2500:]
                 raise SandboxInfrastructureError('Enroot worker exited: ' + detail)
@@ -205,16 +207,65 @@ class EnrootEnvironment:
 
     async def _answer(self, event, gpu):
         """Reply to one GPU-tool request from the running command; the reply always goes back, so the
-        worker's RPC stays in step even when the handler fails."""
-        try:
+        worker's RPC stays in step even when the handler fails. While the handler runs, the worker may
+        send the request's withdrawal (gpu_cancel: the tool was stopped), which sets the handler's
+        RequestControl, and the handler may send the request's queue place back (gpu_status)."""
+        loop, name = asyncio.get_running_loop(), event.get('id')
+
+        def status(value):  # from the request's thread
+            line = (json.dumps({'method': 'gpu_status', 'id': name, 'status': value}) + '\n').encode()
+            loop.call_soon_threadsafe(self._write_status, line)
+
+        async def handle():
             if gpu is None:
                 raise RuntimeError('GPU tools are not available in this command')
-            response = await gpu(event)
+            from .gpu_run import RequestControl
+            control.append(RequestControl(status))
+            return await gpu(event, control[0])
+
+        control = []
+        task = asyncio.ensure_future(handle())
+        try:
+            await self._serve_request(task, name, control)
+        finally:
+            if not task.done():
+                task.cancel()
+        try:
+            response = task.result()
         except Exception as error:  # the tool prints it; the command goes on
             response = {'exit_code': 1, 'output': f'GPU request failed: {type(error).__name__}: {error}'}
-        self.proc.stdin.write((json.dumps({'method': 'gpu_response', 'id': event.get('id'),
+        self.proc.stdin.write((json.dumps({'method': 'gpu_response', 'id': name,
                                            'response': response}) + '\n').encode())
         await self.proc.stdin.drain()
+
+    async def _serve_request(self, task, name, control):
+        """Until the handler `task` finishes: take the worker's lines, each the request's withdrawal."""
+        while not task.done():
+            reading = getattr(self, '_pending_line', None)
+            if reading is None:
+                reading = self._pending_line = asyncio.ensure_future(self.proc.stdout.readline())
+            await asyncio.wait({task, reading}, return_when=asyncio.FIRST_COMPLETED)
+            if not reading.done() or not reading.result():
+                if reading.done():  # the worker is gone: the reply cannot go back, as before
+                    await asyncio.wait({task})
+                continue
+            self._pending_line = None
+            try:
+                message = json.loads(reading.result())
+            except ValueError:
+                message = None
+            if not (isinstance(message, dict) and message.get('event') == 'gpu_cancel' and message.get('id') == name):
+                raise SandboxInfrastructureError('Unexpected worker message during a GPU request')
+            if control:
+                control[0].cancelled.set()
+
+    def _write_status(self, line):
+        """Send a request's status line to the worker (gpu_status); a closed pipe drops it."""
+        try:
+            if self.proc is not None and self.proc.returncode is None:
+                self.proc.stdin.write(line)
+        except (BrokenPipeError, ConnectionResetError, RuntimeError):
+            pass
 
     async def run(self, command, gpu=None):
         """Run a command; with `gpu` (an async handler of one GPU-tool request), GPU tools inside it

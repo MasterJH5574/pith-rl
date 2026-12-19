@@ -558,8 +558,12 @@ def _older_live_ticket(tickets, name):
     return False
 
 
+class RequestCancelled(Exception):
+    """The request was withdrawn while it waited for a slot (kcoral_slot's `cancelled`): nothing was sent."""
+
+
 @contextmanager
-def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=False):
+def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=False, cancelled=None, on_queued=None):
     """Hold one of KCORAL_MAX_IN_FLIGHT cross-process slots around one kcoral request.
 
     The slots are flock'd files $TIRX_RL_RUNTIME/kcoral-slot-{0..5}.lock (required), shared by
@@ -573,6 +577,10 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
 
     `timing`, when given, receives wall-clock (epoch) slot_wait_start and slot_acquired, the
     slot index, the number of tickets ahead at enqueue, the queue mode and the key's shift.
+
+    `cancelled` (a threading.Event), when set while the waiter has no slot, ends the wait with
+    RequestCancelled; `on_queued(position)` is called once when the first try finds no slot, with the
+    waiter's 1-based place in the queue at enqueue (None when the queue is unordered).
     """
     timing = {} if timing is None else timing
     directory = os.environ['TIRX_RL_RUNTIME']
@@ -591,13 +599,26 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
         timing['queue_position'] = sum(1 for other in os.listdir(tickets)
                                        if not other.startswith('.') and other < name)
     try:
+        waiting = False
         while True:
             if ticket is None or not _older_live_ticket(tickets, name):
                 taken = _try_slot(directory)
                 if taken:
                     break
+            if cancelled is not None and cancelled.is_set():
+                # Nothing was sent: the wait is no one's run, and not the model's time either.
+                episode_clock.exclude('judge_slot', time.time() - timing['slot_wait_start'])
+                raise RequestCancelled()
+            if not waiting:
+                waiting = True
+                if on_queued is not None:
+                    position = timing.get('queue_position')
+                    on_queued(None if position is None else position + 1)
             episode_clock.check_cap()  # a judge that never frees a slot cannot hold the episode forever
-            time.sleep(poll_seconds)
+            if cancelled is not None:
+                cancelled.wait(poll_seconds)
+            else:
+                time.sleep(poll_seconds)
     finally:
         if ticket is not None:
             try:
