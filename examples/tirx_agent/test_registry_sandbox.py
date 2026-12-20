@@ -447,9 +447,9 @@ class TaskMountTests(unittest.TestCase):
         # digests deliberately.
         pins = task_registry.gate_file_pins()
         self.assertEqual(pins['/opt/factory_contract.py']['sha256'],
-                         'fda72b1025bdd87743999448a46a1c762d3dd681f7c76e472d0ead24f908dd41')
+                         '1959a15ceeff2c691c0a45be97e7dfeba63b159e73f570f0fd125a7cae84c5e8')
         self.assertEqual(pins['/opt/exploration_contract.py']['sha256'],
-                         'b569bbb7d7af0156b4884716fba4175787b9f8de1465a0da5ce61ca628559373')
+                         'de7f981c52d46111b6d669f4dc0b258ac6094cfbc5f21e5e11e4bab005e156b0')
 
     def test_worker_refuses_tampered_or_incomplete_gate_pins(self):
         worker = self.worker()

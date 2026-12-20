@@ -2,7 +2,7 @@
 
 Run in the sandbox image: it walks every module reachable by attribute chains from T and txl (a module's names,
 and the names of every other module, since txl forwards names to T) and prints, as a Python literal, each public
-attribute name that resolves to one of ROUTES below. The contract pins that literal; test_contract_denylist checks
+attribute name that resolves to one of the routes below, with its evidence. The contract pins the names; test_contract_denylist checks
 it against this output in the image. A name is denied wherever it is read, so a module carried as a value does not
 get past it; each name is one specific API, and none is used by an ordinary kernel (the contract-allowlist census
 of 3,721 candidate sources uses none of them as an attribute).
@@ -129,7 +129,5 @@ if __name__ == '__main__':
         print(json.dumps(graph()))
     else:
         g = json.load(open(sys.argv[1])) if len(sys.argv) > 1 else graph()
-        print('HOST_LEAVES = {')
         for name, evidence in leaves(g).items():
-            print(f'    {name!r}: {evidence!r},')
-        print('}')
+            print(f'{name}: {evidence}')

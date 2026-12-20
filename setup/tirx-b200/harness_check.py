@@ -904,15 +904,15 @@ FUNCTIONS_SHOWN = 8
 DENIED = {
     'Denied name': ('{name} is not accepted in kernel source: it builds a host call or a host channel, or parses later '
                     'outside these checks (the call_* builders, T.Call, T.Op, func_call, printf, external_kernel, '
-                    'macro, jit, compile).'),
-    'Denied host route': '.{name} is not accepted in kernel source: it is {route}.',
+                    'jit, compile).'),
+    'Denied host route': 'attribute .{name} is refused wherever it is read; rename this attribute.',
     'Denied builtin': ('{name} is not accepted in kernel source: it reaches dynamic code, files, reflection or the '
                        'host process. The source contract refuses eval, exec, compile, open, __import__, getattr, '
                        'setattr, delattr, globals, locals, vars, exit, quit and help wherever they are read.'),
     'Denied introspection attribute': ('attribute .{name} is not accepted: the frame or code of a generator or '
                                        'coroutine reaches the globals and builtins of other code.'),
-    'Denied parser name': ("{name} is not defined in this file. Inside a @T.function it would resolve in the parser's "
-                           'namespace, where it is a library module.'),
+    'Denied parser name': ("{name} is not defined in this file. Inside a @T.function, @T.macro or @T.inline it would "
+                           "resolve in the parser's namespace, where it is a library module."),
     'Denied exception': ('{name} is not accepted in kernel source: it is not an Exception, so raised while the '
                          'kernel is traced it would end the evaluation without a result.'),
     'Denied launch stream': ('{name} is not accepted: the evaluator times the kernel on the current stream, so the '
@@ -1015,7 +1015,8 @@ def explain_contract(source, entry, parameters, message, line=None):
                 rule = (NOT_DEFINED.format(name=name) if undefined(name)
                         else f'call {name}(...) is not allowed. Allowed: {calls}.' + FACTORY_CALLS)
             elif kind == 'attribute':
-                rule = f"attribute .{name} is not allowed: attributes starting with _ reach the libraries' internals."
+                rule = (f'attribute .{name} is refused: attributes starting with _ are, except self._x in a method of '
+                        'a class defined in this file; rename this attribute.')
             else:
                 rule = f'{name} is not supported in kernel source.'
             return at(node, rule) + ' ' + preamble
@@ -1032,8 +1033,8 @@ def explain_contract(source, entry, parameters, message, line=None):
     if match:
         node = first(lambda n: isinstance(n, ast.Attribute) and n.attr == match.group(1))
         only = FACTORY_ONLY_PACKED if match.group(1) == 'call_packed' else ''
-        return node and at(node, f'attribute .{match.group(1)} is not allowed: attributes starting with _ reach the '
-                           "libraries' internals." + only)
+        return node and at(node, f'attribute .{match.group(1)} is refused: attributes starting with _ are, except '
+                           'self._x in a method of a class defined in this file; rename this attribute.' + only)
     if message.startswith('Private names are unsupported'):
         node = first(lambda n: isinstance(n, ast.Name) and n.id.startswith('__'))
         return node and at(node, f'names starting with __ (here {node.id}) are not allowed: they reach the module\'s '
@@ -1050,11 +1051,7 @@ def explain_contract(source, entry, parameters, message, line=None):
         node = first(lambda n: (isinstance(n, ast.keyword) or isinstance(n, ast.expr)) and (
             ast.unparse(n)[:80] == name or getattr(n, 'attr', None) == name or getattr(n, 'id', None) == name
             or type(n).__name__ == name))
-        if kind == 'Denied host route':
-            from exploration_contract import HOST_LEAVES
-            text = DENIED[kind].format(name=name, route=HOST_LEAVES.get(name, 'a host route'))
-        else:
-            text = DENIED[kind].format(name=name)
+        text = DENIED[kind].format(name=name)
         return node and at(node, text)
     match = re.match(r'Cannot (assign an attribute of an import|write an input): (.+)$', message, re.S)
     if match:

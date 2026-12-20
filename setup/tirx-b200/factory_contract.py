@@ -32,7 +32,8 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     # tensor maps. Any Python is accepted except the routes the inline form denies too, and here: the one
     # host call is the literal tensor-map encode, and the one attribute assignment besides other values'
     # is a function's __annotations__.
-    from exploration_contract import IMPORTS, IMPORT_NAMES, binding_violations, deny_violations, raise_violations
+    from exploration_contract import (IMPORTS, IMPORT_NAMES, binding_violations, deny_violations,
+                                      own_private_attributes, raise_violations)
     functions = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
     if not functions or functions & set(IMPORT_NAMES):
         raise ValueError('Factory requires native DSL functions')
@@ -51,6 +52,7 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     annotations = {id(t) for n in ast.walk(tree) if isinstance(n, ast.Assign) for t in n.targets
                    if isinstance(t, ast.Attribute) and t.attr == '__annotations__' and isinstance(t.value, ast.Name)
                    and t.value.id in functions}
+    own = own_private_attributes(tree)
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)) and (node not in tree.body or ast.unparse(node) not in IMPORTS):
             refuse('Factory imports must be module-level and allowlisted', node)
@@ -59,7 +61,7 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
         if isinstance(node, ast.Attribute):
             if node.attr == 'call_packed' and id(node) not in packed_calls:
                 refuse('Tensor-map host encoding must be a direct, literal call', node)
-            if node.attr.startswith('_') and id(node) not in annotations:
+            if node.attr.startswith('_') and id(node) not in annotations and id(node) not in own:
                 refuse('Unsupported factory attribute: ' + node.attr, node)
         if isinstance(node, ast.Call) and ast.unparse(node.func) in {'T.call_packed', 'txl.call_packed'}:
             if not node.args or not isinstance(node.args[0], ast.Constant) or node.args[0].value != 'runtime.cuTensorMapEncodeTiled':

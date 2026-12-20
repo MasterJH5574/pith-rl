@@ -10,31 +10,35 @@ library_violations); it is not a Python security proof.
 """
 import ast
 
-# A module imported in the prepare step runs there (factory_contract.py:79): only the DSL libraries.
+# A module imported in the prepare step runs there (factory_contract.py:79): only the DSL libraries, math and
+# the annotations future (both used by knowledge-base kernels).
 IMPORTS = {
     'from tvm_tirx.script import tirx as T',
     'from tvm_tirx.backend.cuda.lang import SMEMPool',
     'from tvm_tirx.backend.cuda.layout import mma_shared_layout',
     'import tirx_kernels.tirx_lite as txl',
+    'import math',
+    'from __future__ import annotations',
 }
-IMPORT_NAMES = ('T', 'txl', 'mma_shared_layout', 'SMEMPool')
-# The host-call builders and the parse-later front ends (also the factory form's own list).
-FORBIDDEN = {'call_extern', 'call_packed', 'call_cpacked', 'call_intrin', 'macro', 'compile', 'jit'}
+IMPORT_NAMES = ('T', 'txl', 'mma_shared_layout', 'SMEMPool', 'math')
+# The host-call builders, compile and the parse-later jit (also the factory form's own list).
+FORBIDDEN = {'call_extern', 'call_packed', 'call_cpacked', 'call_intrin', 'compile', 'jit'}
 
 # Attribute names refused wherever they are read, with the library code that shows the route (paths under the
 # image's site-packages/tvm_tirx):
 # - call_extern, call_pure_extern (tirx/op/__init__.py:464, 434): a call of any extern symbol by name;
-#   call_packed, call_cpacked, call_*_lowered (script/ir_builder/base.py:282, 363, 242, 262): any registered
-#   packed function by name; call_intrin, call_llvm_intrin, call_llvm_pure_intrin (op/__init__.py:394, 494,
-#   538): any intrinsic by name, the packed calls included; call_ffi_kernel (op/__init__.py:332): any symbol
-#   by name; Call, Op (ir/expr.py:699, ir/op.py:29): the same calls built from an operator name. Each reaches a
-#   host function when the measure step runs the compiled module.
-# - func_call (script/ir_builder/base.py:95): CUDA source text compiled into the kernel; printf
-#   (script/ir_builder/base.py:203, tirx.cuda.printf): device output to the measure step's stdout, which is its
-#   report (task_worker.main: measure is not redirected; the entry prints the report's JSON).
+#   call_packed, call_cpacked, call_packed_lowered, call_cpacked_lowered (tirx/op/__init__.py:282, 363, 242,
+#   262): any registered packed function by name; call_intrin, call_llvm_intrin, call_llvm_pure_intrin
+#   (tirx/op/__init__.py:394, 494, 538): any intrinsic by name, the packed calls included; call_ffi_kernel
+#   (tirx/op/__init__.py:332): any symbol by name; Call, Op (ir/expr.py:699, ir/op.py:29): the same calls built
+#   from an operator name. Each reaches a host function when the measure step runs the compiled module.
+# - func_call (backend/cuda/op.py:95): CUDA source text compiled into the kernel; printf (the tirx.cuda.printf
+#   op, exposed by ir/_expose_api.py:203): device output to the measure step's stdout, which is its report
+#   (task_worker.main: measure is not redirected; the entry prints the report's JSON).
 # - external_kernel (tirx/script/ir_builder/external_kernel.py): kernels from external source or binaries.
-# - macro, jit (script/parser/entry.py:480, tirx/script/jit.py:65): bodies parsed later, in the parser's
-#   namespace (script/parser/entry.py:616-627 binds tvm and tvm_tirx there), where PARSER_NAMES is not checked.
+# - jit (tirx/script/jit.py:65): a body parsed later, on .specialize(), in the parser's namespace
+#   (script/parser/entry.py:616-627 binds tvm and tvm_tirx there), where PARSER_NAMES is not checked. T.macro
+#   and T.inline (script/parser/entry.py:480) are parsed the same way and are checked like T.function instead.
 # - compile (tirx/_compile.py:164): runs the compiler in the prepare step; its Executable's export_library runs
 #   the host compiler.
 DENIED_NAMES = FORBIDDEN | {'call_pure_extern', 'call_llvm_intrin', 'call_llvm_pure_intrin', 'call_ffi_kernel',
@@ -43,50 +47,16 @@ DENIED_PREFIXES = ('call_cpacked',)
 DENIED_SUFFIXES = ('_lowered',)
 # Attribute names under which a module reachable from T or txl holds a host route (a host module, a function
 # that runs a process, loads a library or reads private attributes, or the root package), generated in the
-# image by rl/host_leaves.py from its ROUTES (the evidence of each) and pinned here; refused wherever read,
+# image by rl/host_leaves.py from its ROUTE_MODULES and ROUTE_OBJECTS (the evidence of each) and pinned here; refused wherever read,
 # so a module carried as a value does not get past them. None is an attribute in the census's 3,721 sources
 # but tvm_ffi.load_module, get_global_func, importlib.import_module and pathlib.Path on refused imports.
-HOST_LEAVES = {
-    'CodeType': 'builtins.code: CodeType builds code objects',
-    'DumpIR': 'tvm_tirx.ir.transform.instrument.DumpIR: removes its dump_dir (instrument.py:169) and writes files',
-    'FunctionType': 'builtins.function: FunctionType builds a function from a code object',
-    'Path': 'pathlib.Path: reads and writes files',
-    'atexit': 'the atexit module: atexit.register runs code after the step prints its report',
-    'builtins': 'the builtins module: holds eval, exec, open and __import__',
-    'cc': 'the tvm_tirx.support.cc module: create_shared runs the host compiler with caller-given options',
-    'from_json_graph_str': 'tvm_ffi.serialization.from_json_graph_str: builds any IR object, the denied call builders included',
-    'get_global_func': 'tvm_ffi.registry.get_global_func: returns any registered host function',
-    'getattr_static': 'inspect.getattr_static: reads private and dunder attributes',
-    'import_module': 'importlib.import_module: imports any module',
-    'importlib': 'the importlib module: importlib.import_module imports any module',
-    'inspect': 'the inspect module: inspect.getattr_static reads private and dunder attributes; inspect.currentframe returns frames',
-    'linecache': 'the linecache module: linecache.getline reads any file',
-    'linker': 'the tvm_tirx.tirx.hexagon.linker module: links with tvm_tirx.support.cc',
-    'load_lib_ctypes': 'tvm_ffi.libinfo.load_lib_ctypes: loads a shared library',
-    'load_module': 'tvm_ffi.module.load_module: loads a shared library',
-    'logging': 'the logging module: logging.FileHandler writes files',
-    'metadata': 'the importlib.metadata module: entry_points().load() imports any installed module',
-    'multiprocessing': 'the multiprocessing module: starts processes',
-    'np': 'the numpy module: numpy.load(allow_pickle=True) unpickles; numpy.ctypeslib loads libraries',
-    'nvcc': 'the tvm_tirx.support.nvcc module: compile_cuda runs nvcc with caller-given options',
-    'operator': 'the operator module: operator.attrgetter reads dunder attributes',
-    'os': 'the os module: os.system and os.exec* run processes; os.open/os.write reach files',
-    'parser': 'the tvm_tirx.script.parser module: the parser: entry.py:616-627 builds a namespace with tvm and tvm_tirx and execs into it',
-    'pathlib': 'the pathlib module: Path.read_text/write_text reach files',
-    'profile': 'tvm_tirx.backend.cuda.iket.profile: runs a caller-given command (iket.py:626, Popen at iket.py:504)',
-    'register_global_func': 'tvm_ffi.registry.register_global_func: replaces a registered function the trusted compile calls',
-    'rocm': 'the tvm_tirx.support.rocm module: rocm_link runs a caller-given linker',
-    'shutil': 'the shutil module: shutil.rmtree, copy and move change files',
-    'signal': 'the signal module: signal.raise_signal ends the step without a report',
-    'subprocess': 'the subprocess module: subprocess.run runs processes',
-    'sys': 'the sys module: sys.modules holds every loaded module; sys.exit ends the step without a report',
-    'tar': 'the tvm_tirx.support.tar module: tar/untar run tar on caller-given paths',
-    'tempfile': 'the tempfile module: creates files and directories',
-    'tvm_ffi': 'the tvm_ffi module: get_global_func, load_module: registered host functions and shared libraries',
-    'tvm_ffi_libinfo': 'the tvm_ffi.libinfo module: load_lib_ctypes loads a shared library',
-    'tvm_tirx': 'the tvm_tirx module: the root package: tvm_tirx.support runs compilers and tools (support/cc.py, nvcc.py, tar.py)',
-    'types': 'the types module: FunctionType and CodeType build functions from code objects',
-}
+HOST_LEAVES = frozenset({
+    'CodeType', 'DumpIR', 'FunctionType', 'Path', 'atexit', 'builtins', 'cc', 'from_json_graph_str',
+    'get_global_func', 'getattr_static', 'import_module', 'importlib', 'inspect', 'linecache', 'linker',
+    'load_lib_ctypes', 'load_module', 'logging', 'metadata', 'multiprocessing', 'np', 'nvcc', 'operator',
+    'os', 'parser', 'pathlib', 'profile', 'register_global_func', 'rocm', 'shutil', 'signal', 'subprocess',
+    'sys', 'tar', 'tempfile', 'tvm_ffi', 'tvm_ffi_libinfo', 'tvm_tirx', 'types',
+})
 # Builtins refused wherever read; each is the builtin in the imported candidate (test_contract_denylist.
 # RouteReachability): eval, exec, compile run code the contract never sees; open reaches files; __import__ any
 # module; getattr, setattr and delattr read and write private and dunder attributes by a string; globals, locals
@@ -103,9 +73,11 @@ EXIT_EXCEPTIONS = frozenset({'SystemExit', 'KeyboardInterrupt', 'GeneratorExit',
 # holds '__builtins__', its f_back is the caller's (trusted) frame, and a code object's replace() builds code the
 # contract never sees.
 INTROSPECTION_ATTRIBUTES = frozenset({'gi_frame', 'gi_code', 'cr_frame', 'cr_code', 'ag_frame', 'ag_code'})
-# Names the TIRx parser binds in a T.function's namespace (script/parser/entry.py:616-627: tvm, tvm_tirx and the
+# Names the TIRx parser binds in the namespace of a T.function, T.macro or T.inline (script/parser/entry.py:616-627: tvm, tvm_tirx and the
 # script modules), the root package among them; refused there unless the file binds the name.
 PARSER_NAMES = frozenset({'tvm', 'tvm_tirx', 'tirx', 'script', 'Axis', 'Tx'})
+# The decorators whose function body the parser parses in that namespace.
+PARSED = frozenset({'T.function', 'T.macro', 'T.inline', 'txl.macro'})
 # The launch stream (backend/cuda/launch/table.py:106: None is the current stream): the evaluator times the
 # kernel on the current stream (gpu_timing.samples_ms), so a launch on another stream is not timed. Refused as a
 # keyword of any call unless None, and ** in a LaunchConfig call.
@@ -161,6 +133,14 @@ def dsl_aliases(tree):
             if name not in other and len(v) == 1 and next(iter(v)) is not None and name not in ('T', 'txl')}
 
 
+def ptx_modifier(node, aliases):
+    """Whether an attribute is a modifier past the family of a txl.ptx / T.ptx instruction chain
+    (txl.ptx.fence.sc.sys: .sys is the PTX system scope). No instruction family is a module (each is an
+    instruction proxy), so no host route lies past one."""
+    chain = dsl_chain(node, aliases) or ''
+    return chain.startswith(('txl.ptx.', 'T.ptx.')) and chain.count('.') >= 3
+
+
 def denied_name(name):
     return name in DENIED_NAMES or name.startswith(DENIED_PREFIXES) or name.endswith(DENIED_SUFFIXES)
 
@@ -188,7 +168,7 @@ def deny_violations(tree, packed_calls=frozenset()):
                 found.append(('Denied introspection attribute: ' + n.attr, n))
             elif denied_name(n.attr) and id(n) not in packed_calls:
                 found.append(('Denied name: ' + n.attr, n))
-            elif n.attr in HOST_LEAVES:
+            elif n.attr in HOST_LEAVES and not ptx_modifier(n, aliases):
                 found.append(('Denied host route: ' + n.attr, n))
         if isinstance(n, ast.keyword) and n.arg == LAUNCH_STREAM and not (
                 isinstance(n.value, ast.Constant) and n.value.value is None):
@@ -197,11 +177,12 @@ def deny_violations(tree, packed_calls=frozenset()):
             for keyword in n.keywords:
                 if keyword.arg is None:
                     found.append(('Denied launch stream: ' + ast.unparse(keyword)[:80], keyword))
-    # Inside a T.function (decorated with it or passed to it), a parser name the file does not bind.
+    # Inside a function the parser parses in its namespace (decorated with T.function, T.macro or T.inline, or
+    # passed to one), a parser name the file does not bind.
     roots = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and any(
-        dsl_chain(d.func if isinstance(d, ast.Call) else d, aliases) == 'T.function' for d in n.decorator_list)]
-    applied = {a.id for n in ast.walk(tree) if isinstance(n, ast.Call) and 'T.function' in (
-        dsl_chain(n.func, aliases), isinstance(n.func, ast.Call) and dsl_chain(n.func.func, aliases))
+        dsl_chain(d.func if isinstance(d, ast.Call) else d, aliases) in PARSED for d in n.decorator_list)]
+    applied = {a.id for n in ast.walk(tree) if isinstance(n, ast.Call) and (
+        dsl_chain(n.func, aliases) in PARSED or isinstance(n.func, ast.Call) and dsl_chain(n.func.func, aliases) in PARSED)
         for a in n.args if isinstance(a, ast.Name)}
     roots += [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in applied]
     for root in roots:
@@ -212,7 +193,45 @@ def deny_violations(tree, packed_calls=frozenset()):
     return found
 
 
-def binding_violations(tree, inputs=()):
+def own_private_attributes(tree):
+    """id() of the attribute nodes self._x (one leading underscore) whose root is the first parameter of a method
+    of a class defined in the file: the model's own objects' private attributes."""
+    own = set()
+    for cls in ast.walk(tree):
+        if not isinstance(cls, ast.ClassDef):
+            continue
+        for method in cls.body:
+            if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and method.args.args:
+                first = method.args.args[0].arg
+                own |= {id(n) for n in ast.walk(method) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
+                        and n.value.id == first and n.attr.startswith('_') and not n.attr.startswith('__')}
+    return own
+
+
+def entry_input_writes(fn, inputs):
+    """[(message, node)] for subscript stores rooted at one of the entry's inputs inside the entry fn itself, not in
+    a nested function or class that binds the same name."""
+    found = []
+
+    def visit(node, shadowed):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                args = child.args
+                names = {a.arg for a in [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg] if a}
+                visit(child, shadowed | names)
+                continue
+            if isinstance(child, ast.Subscript) and isinstance(child.ctx, (ast.Store, ast.Del)):
+                root = child.value
+                while isinstance(root, (ast.Attribute, ast.Subscript)):
+                    root = root.value
+                if isinstance(root, ast.Name) and root.id in inputs and root.id not in shadowed:
+                    found.append(('Cannot write an input: ' + root.id, child))
+            visit(child, shadowed)
+    visit(fn, set())
+    return found
+
+
+def binding_violations(tree, inputs=(), entry=None):
     """[(message, node)] for assigning an attribute of an import or an alias of one (T.x = f would replace library
     code that the prepare step's own compile and checks run next, task_worker.py:238-245) and writing an input
     (a subscript store rooted at one of inputs: the evaluator times 50 launches on the same buffers without
@@ -227,8 +246,8 @@ def binding_violations(tree, inputs=()):
             name = isinstance(root, ast.Name) and root.id
             if name in IMPORT_NAMES or name in aliases:
                 found.append(('Cannot assign an attribute of an import: ' + ast.unparse(n)[:80], n))
-            elif isinstance(n, ast.Subscript) and name in inputs:
-                found.append(('Cannot write an input: ' + name, n))
+    if entry is not None:
+        found += entry_input_writes(entry, set(inputs))
     return found
 
 
@@ -258,14 +277,15 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names
     decorators = [ast.unparse(n.func if isinstance(n, ast.Call) else n) for n in fn.decorator_list]
     if decorators not in [['T.function'], ['txl.kernel']]:
         refuse('Use @T.function or @txl.kernel', fn)
+    own = own_private_attributes(tree)
     for n in ast.walk(tree):
         if isinstance(n, (ast.Import, ast.ImportFrom)) and (n not in tree.body or ast.unparse(n) not in IMPORTS):
             refuse('Imports must be module-level and allowlisted', n)
         if isinstance(n, ast.Name) and n.id.startswith('__'):
             refuse('Private names are unsupported', n)
-        if isinstance(n, ast.Attribute) and n.attr.startswith('_'):
+        if isinstance(n, ast.Attribute) and n.attr.startswith('_') and id(n) not in own:
             refuse('Unsupported attribute: ' + n.attr, n)
-    for message, node in binding_violations(tree, parameters[:-1]) + deny_violations(tree):
+    for message, node in binding_violations(tree, parameters[:-1], entry=fn) + deny_violations(tree):
         refuse(message, node)
     raise_violations(violations)
     return tree

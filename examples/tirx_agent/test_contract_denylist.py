@@ -78,10 +78,12 @@ class DenyRules(unittest.TestCase):
         ordinary = ('    def h(input):\n        return input\n' + let
                     + '    st = txl.ring.RingState\n    sc = txl.scheduler.ClusterPersistentScheduler2D\n'
                     '    ad = T.op.address_of\n    m = [T, txl.smem]\n    g = (i for i in range(2))\n'
-                    '    w = T.meta_var(t)\n    stream = None\n')
-        source = (KERNEL.replace('\n\n@txl', '\nDT = "float32"\n\n\nasync def co():\n    return 0\n\n\n'
-                                 'def gen():\n    yield 0\n\n@txl', 1)
-                  .replace('@txl.kernel()', '@txl.kernel(check_ir=False)').format(body=ordinary, config=', cooperative=True'))
+                    '    w = T.meta_var(t)\n    stream = None\n    w = T.macro\n'
+                    '    txl.ptx.atom.sys.global_.add.u32(C, t)\n    txl.ptx.fence.sc.sys()\n    w = math.pi\n')
+        head = ('from __future__ import annotations\nimport math\n' + KERNEL).replace(
+            '\n\n@txl', '\nDT = "float32"\n\n\nasync def co():\n    return 0\n\n\ndef gen():\n    yield 0\n\n\n'
+            'class Box:\n    def __init__(self, n):\n        self._n = n\n\n\ndef fill(A, v):\n    A[0] = v\n\n@txl', 1)
+        source = head.replace('@txl.kernel()', '@txl.kernel(check_ir=False)').format(body=ordinary, config=', cooperative=True')
         self.assertEqual(self.found(source), [])
 
     def test_each_route_is_refused(self):
@@ -96,7 +98,10 @@ class DenyRules(unittest.TestCase):
             kernel('    w = txl.cuda.func_call\n'): 'Denied name: func_call',
             kernel('    w = txl.cuda.printf\n'): 'Denied name: printf',
             kernel('    w = T.external_kernel\n'): 'Denied name: external_kernel',
-            kernel('    w = T.macro\n'): 'Denied name: macro',
+            kernel('    @T.macro\n    def m():\n        return tvm\n'): 'Denied parser name: tvm',
+            kernel('    w = txl.ptx.sys\n'): 'Denied host route: sys',
+            kernel('    w = A._data\n'): 'Unsupported attribute: _data',
+            'class Box:\n    def get(self, other):\n        return other._x\n\n' + kernel(''): 'Unsupported attribute: _x',
             # host routes the libraries hold, through any path or a module carried as a value
             kernel('    w = txl.entry.sys\n'): 'Denied host route: sys',
             kernel('    m = [T.ir]\n    w = m[0].tvm_tirx\n'): 'Denied host route: tvm_tirx',
@@ -217,7 +222,7 @@ class PinnedHostLeaves(unittest.TestCase):
         self.addCleanup(sys.path.remove, str(BASE / 'rl'))
         import exploration_contract
         import host_leaves
-        self.assertEqual(host_leaves.leaves(host_leaves.graph()), exploration_contract.HOST_LEAVES)
+        self.assertEqual(set(host_leaves.leaves(host_leaves.graph())), set(exploration_contract.HOST_LEAVES))
 
 
 class LibrarySymbols(unittest.TestCase):

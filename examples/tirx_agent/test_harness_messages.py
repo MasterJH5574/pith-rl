@@ -58,7 +58,7 @@ CASES = [
     ('monkeypatch', lambda s: s.replace(BODY, '    txl.cuda.cta_sync = helper\n' + BODY),
      'txl.cuda.cta_sync = helper', ['assigns into an imported library']),
     ('private attribute', lambda s: s.replace(BODY, '    w = txl._secret\n' + BODY),
-     'w = txl._secret', ['attribute ._secret is not allowed']),
+     'w = txl._secret', ['attribute ._secret is refused', 'except self._x in a method']),
     ('private name', lambda s: s.replace(BODY, '    __w = v\n' + BODY),
      '__w = v', ['names starting with __ (here __w)']),
     ('nested import', lambda s: s.replace(BODY, '    import os\n' + BODY),
@@ -73,7 +73,7 @@ CASES = [
     ('denied builtin annotation', lambda s: s.replace(BODY, '    x: exit = 0\n' + BODY),
      'x: exit = 0', ['exit is not accepted in kernel source', 'reaches dynamic code, files, reflection']),
     ('host route', lambda s: s.replace(BODY, '    w = txl.entry.sys\n' + BODY),
-     'w = txl.entry.sys', ['.sys is not accepted in kernel source: it is the sys module']),
+     'w = txl.entry.sys', ['attribute .sys is refused wherever it is read']),
     ('device printf', lambda s: s.replace(BODY, '    txl.cuda.printf("x")\n' + BODY),
      'txl.cuda.printf("x")', ['printf is not accepted in kernel source', 'host channel']),
     ('launch stream', lambda s: s.replace('LaunchConfig(grid=2048, block=128)', 'LaunchConfig(grid=2048, block=128, stream=0)'),
@@ -958,13 +958,12 @@ class ExplainedContractTests(HarnessTool):
                 return tool.explain(source, 'mxfp8_quantize', ('X', 'Q'), 'source_contract', exc)
         raise AssertionError('accepted')
 
-    def test_library_paths_pass_and_a_host_route_names_what_it_is(self):
+    def test_library_paths_pass_and_a_host_route_is_named(self):
         with self.tool() as tool:
             tool.validate(GOOD.replace(BODY, '    st = txl.ring.RingState\n    ad = T.op.address_of\n' + BODY),
                           entry='mxfp8_quantize', parameters=('X', 'Q'))
         text = self.explain(GOOD.replace(BODY, '    w = txl.ring.os\n' + BODY))
-        self.assertIn('.os is not accepted in kernel source: it is the os module: os.system and os.exec* run '
-                      'processes', text)
+        self.assertIn('attribute .os is refused wherever it is read; rename this attribute.', text)
 
     def test_several_violations_are_listed_once_each_in_line_order(self):
         # Nine refusals of one rule, then one of another: the first eight, the other rule, and the count left.

@@ -10,7 +10,7 @@ attributes are not listed. Search with `rg -n 'NAME' /opt/tirx-docs/TIRX_API_IND
 The host routes the source contract denies (HOST_LEAVES in /opt/exploration_contract.py: host
 modules such as `os` and `sys`, and the like) are left out, with the names under them. The contract
 also refuses some names listed here: host-call builders and channels (the call_* builders, `T.Call`,
-`T.Op`, `func_call`, `printf`, `external_kernel`, `macro`, `jit`, `compile`).
+`T.Op`, `func_call`, `printf`, `external_kernel`, `jit`, `compile`).
 
 ## `txl` (tirx_kernels.tirx_lite)
 
