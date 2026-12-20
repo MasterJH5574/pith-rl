@@ -800,6 +800,7 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
         index, handle = taken
         timing['slot_acquired'] = time.time()
         timing['slot_index'] = index
+        timing['slot_wait_seconds'] = round(timing['slot_acquired'] - timing['slot_wait_start'], 3)
         # The slots are shared by every episode of the run: waiting for one is not the model's time.
         episode_clock.exclude('judge_slot', timing['slot_acquired'] - timing['slot_wait_start'])
         writer = mark_slot_acquired(directory, timing, kind)
@@ -814,10 +815,23 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
         outcome, failure = type(error).__name__, error
         raise
     finally:
+        if 'slot_acquired' not in timing:
+            # A wait that ended without a slot (withdrawn, the episode's cap, an error): how long it waited.
+            timing['slot_wait_seconds'] = round(time.time() - timing['slot_wait_start'], 3)
         if token is not None:
             token.close()  # the class token, once the slot is released
         # After the release, so the record never delays a peer's slot.
         log_slot_hold(directory, timing, kind, time.time() if released is None else released, outcome, failure)
+
+
+def slot_summary(timing):
+    """The per-call record of one judge request's slot wait (kcoral_slot's timing): seconds waited for a
+    slot (with a capped class's token wait), the slot class, whether a slot was taken, and the slot. A
+    request refused before it queued (the judge silent: precheck_judge) has no wait. Logs only."""
+    timing = timing if isinstance(timing, dict) else {}
+    return {'wait_seconds': timing.get('slot_wait_seconds'), 'class': timing.get('slot_class'),
+            'acquired': 'slot_acquired' in timing, 'slot': timing.get('slot_index'),
+            **({'not_queued': 'judge silent'} if 'judge_silent_since' in timing and 'slot_wait_start' not in timing else {})}
 
 
 # Before queueing for a slot the judge must answer /health within this many seconds. A judge we
@@ -975,7 +989,7 @@ class KcoralEvaluator:
         proof = self.proven.get(digest)
         budget = proven_budget(proof['slowest_seconds'], large_compile) if proof else None
         retryable = PROVEN_RETRIED if proof else WORKER_RETRIED
-        retried, attempt, hangs = {}, 0, []
+        retried, attempt, hangs, waits = {}, 0, [], []
         while True:
             attempt_stem = stem if attempt == 0 else stem.with_name(f'{stem.name}-retry{attempt}')
             # A repeat of an attempt without a verdict (or a recheck slot's repeat) is a retry: it
@@ -988,6 +1002,8 @@ class KcoralEvaluator:
             if mark is not None and infra_failure(report):
                 # The attempt failed for a reason of ours: its time is not the model's.
                 clock.exclude_since('judge_infra_failure', mark)
+            if 'judge_slot' in report:
+                waits.append({'attempt': attempt_stem.name, **report['judge_slot']})
             kind = report.get('failure_kind')
             # A limit reached while the kernel ran or was timed (hang_phase) is repeated to confirm it
             # (KERNEL_TIMEOUT_ATTEMPTS). Not for proven bytes: they finished on the GPU before, so a
@@ -1039,6 +1055,12 @@ class KcoralEvaluator:
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         if report.get('failure_kind') == 'execution':
             report = await self._execution_verdict(report, source, stem, large_compile)
+            rerun = report.get('execution_rerun') or {}
+            if rerun.get('judge_slot'):
+                waits.append({'attempt': f'{stem.name}-rerun', **rerun['judge_slot']})
+        if waits:
+            # Every judge request of this evaluation and its slot wait (slot_summary): logs only.
+            report['judge_slot_waits'] = waits
         seconds = measured_seconds(report)
         if record_proof and report.get('numerically_correct') is True and seconds is not None:
             if proof is None or seconds > proof['slowest_seconds']:
@@ -1067,7 +1089,8 @@ class KcoralEvaluator:
             kind = 'gpu_execution_error' if same else 'gpu_execution_unconfirmed'
             report['execution_rerun'] = {'failure_kind': again.get('failure_kind'),
                                          'error': str(again.get('error') or '')[-500:],
-                                         'service_request_id': again.get('service_request_id')}
+                                         'service_request_id': again.get('service_request_id'),
+                                         **({'judge_slot': again['judge_slot']} if 'judge_slot' in again else {})}
         report.update(failure_kind=kind, stage='gpu_execution')
         stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         return report
@@ -1180,8 +1203,33 @@ class KcoralEvaluator:
         (stem.with_suffix('.request.json')).write_text(json.dumps(p.instructions,indent=2))
         # Wall-clock (epoch) client timestamps; the slot wait is otherwise invisible in traces.
         timing = {'request_written': time.time(), 'busy_retries': BUSY_RETRIES.get()}
-        lease = self.expected_lease(hashlib.sha256(source.encode()).hexdigest())
         kind = 'recheck' if RECHECK.get() else 'evaluate'
+        try:
+            report = self._measure_in_slot(source, stem, judge_files, build, prepare_step, p, large_compile,
+                                           measure_seconds, retry, timing, kind)
+        except BaseException as error:
+            # The per-call record of the slot wait, error paths too (busy, disconnected, the cap).
+            error.judge_slot = {**slot_summary(timing), 'kind': kind}
+            self._write_slot(stem, error.judge_slot, error)
+            raise
+        report['judge_slot'] = {**slot_summary(timing), 'kind': kind}
+        self._write_slot(stem, report['judge_slot'])
+        return report
+
+    @staticmethod
+    def _write_slot(stem, record, error=None):
+        """<attempt>.slot.json: the attempt's slot wait (slot_summary), and the error that ended it. Logs
+        only; a write that fails (a full quota) is dropped."""
+        try:
+            stem.with_suffix('.slot.json').write_text(json.dumps(
+                {**record, **({'error': f'{type(error).__name__}: {error}'[:500]} if error is not None else {})},
+                indent=2))
+        except OSError:
+            pass
+
+    def _measure_in_slot(self, source, stem, judge_files, build, prepare_step, p, large_compile, measure_seconds,
+                         retry, timing, kind):
+        lease = self.expected_lease(hashlib.sha256(source.encode()).hexdigest())
         precheck_judge(self.url, kind, timing)  # an unreachable judge never holds a slot
         with kcoral_slot(timing=timing, lease_seconds=lease, retry=retry or BUSY_RETRIES.get() > 0,
                          kind=kind), \

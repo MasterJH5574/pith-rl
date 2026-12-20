@@ -43,7 +43,7 @@ from .kcoral_evaluator import (KCORAL_HEADERS, EvaluationInfrastructureError, JU
                                check_judge, execute_or_busy, judge_wait_seconds, kcoral_slot)
 from . import api_hints
 from . import run_tool
-from .kcoral_evaluator import RequestCancelled, precheck_judge
+from .kcoral_evaluator import RequestCancelled, precheck_judge, slot_summary
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 TRUSTED = {'run_kernel.py': BASE / 'run_kernel.py', 'gpu_timing.py': BASE / 'gpu_timing.py',
@@ -409,10 +409,10 @@ class GpuRunner:
         return (f'{tool}: not enough GPU runs left in this episode ({left} of {self.limit}; this run needs {cost}).'
                 + (' --cpu runs still work.' if tool == 'run_kernel' else ''))
 
-    def cancelled(self, tool, record=None, stem=None):
+    def cancelled(self, tool, record=None, stem=None, error=None):
         """The reply to a request withdrawn before it was sent (RequestCancelled): nothing ran, not counted."""
         if record is not None:
-            record.update(cancelled=True, finished=time.time())
+            record.update(cancelled=True, finished=time.time(), **judge_slots(error))
             stem.with_suffix('.json').write_text(json.dumps(record, indent=1, default=str))
         return {**self.refused(CANCELLED.format(tool=tool), code=1), 'cancelled': True}
 
@@ -445,13 +445,14 @@ class GpuRunner:
         except episode_clock.WaitCapExceeded:
             self.used -= cost  # the cap ended the wait: nothing ran, so the run is not counted
             raise
-        except RequestCancelled:
+        except RequestCancelled as error:
             self.used -= cost
-            return self.cancelled('run_kernel', record, stem), []
+            return self.cancelled('run_kernel', record, stem, error), []
         except Exception as error:  # no result: a busy, restarting or unreachable service
             self.used -= cost
             record['infrastructure_error'] = str(error)
             record['client_timing'] = getattr(error, 'client_timing', None)
+            record.update(judge_slots(error))
             stem.with_suffix('.json').write_text(json.dumps(record, indent=1, default=str))
             return self.refused(f'run_kernel: the GPU service was unavailable ({error}); nothing ran and the run '
                                 'was not counted. Try again later.', code=1), []
@@ -544,13 +545,14 @@ class GpuRunner:
         except episode_clock.WaitCapExceeded:
             self.used -= cost  # the cap ended the wait: nothing ran, so the run is not counted
             raise
-        except RequestCancelled:
+        except RequestCancelled as error:
             self.used -= cost
-            return self.cancelled(tool, record, stem), []
+            return self.cancelled(tool, record, stem, error), []
         except Exception as error:  # no result: a busy, restarting or unreachable service
             self.used -= cost
             record['infrastructure_error'] = str(error)
             record['client_timing'] = getattr(error, 'client_timing', None)
+            record.update(judge_slots(error))
             stem.with_suffix('.json').write_text(json.dumps(record, indent=1, default=str))
             return self.refused(f'{tool}: the GPU service was unavailable ({error}); nothing ran and the run '
                                 'was not counted. Try again later.', code=1), []
@@ -808,8 +810,16 @@ class GpuRunner:
         episode_clock.exclude('judge_queue', episode_clock.service_waits(result))
         service = asdict(result)
         results = service.pop('results', None) or {}
-        service.update(health_instance=health.get('instance_id'), client_timing=timing)
+        service.update(health_instance=health.get('instance_id'), client_timing=timing,
+                       judge_slot=[slot_summary(attempt) for attempt in attempts])
         return results.get('run', {}), service
+
+
+def judge_slots(error):
+    """{'judge_slot': the slot wait of each attempt (kcoral_evaluator.slot_summary)} of a request that ended
+    with `error` (execute keeps the attempts' timing on it); {} without that timing. Logs only."""
+    attempts = getattr(error, 'client_timing', None)
+    return {'judge_slot': [slot_summary(attempt) for attempt in attempts]} if isinstance(attempts, list) else {}
 
 
 class RequestControl:

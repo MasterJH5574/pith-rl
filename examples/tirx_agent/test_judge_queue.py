@@ -2,6 +2,7 @@
 
 python3 -m unittest examples.tirx_agent.test_judge_queue -v
 """
+import contextlib
 import os
 import tempfile
 import threading
@@ -267,6 +268,98 @@ class SlotClassTests(unittest.TestCase):
             with module.kcoral_slot(.01, timing=timing) as index:
                 self.assertIn(index, range(module.KCORAL_MAX_IN_FLIGHT))
         self.assertEqual((timing['slot_class_fallback'], timing['queue']), ('EDQUOT', 'fifo'))
+
+
+class SlotWaitRecordTests(unittest.TestCase):
+    """Every judge request's slot wait and slot class, in its per-call record (logs only)."""
+
+    def test_the_slot_wait_is_in_the_timing_whether_or_not_a_slot_was_taken(self):
+        from .kcoral_evaluator import KCORAL_MAX_IN_FLIGHT, RequestCancelled, kcoral_slot, slot_summary
+        with tempfile.TemporaryDirectory() as runtime, patch.dict(os.environ, {'TIRX_RL_RUNTIME': runtime}):
+            timing = {}
+            with kcoral_slot(.01, timing=timing):
+                pass
+            self.assertEqual(slot_summary(timing)['acquired'], True)
+            self.assertGreaterEqual(slot_summary(timing)['wait_seconds'], 0)
+            with contextlib.ExitStack() as stack:
+                for _ in range(KCORAL_MAX_IN_FLIGHT):
+                    stack.enter_context(kcoral_slot(.01))
+                cancelled, timing = threading.Event(), {}
+                threading.Timer(.2, cancelled.set).start()
+                with self.assertRaises(RequestCancelled):
+                    with kcoral_slot(.01, timing=timing, cancelled=cancelled):
+                        pass
+            summary = slot_summary(timing)
+            self.assertEqual((summary['acquired'], summary['class'], summary['slot']), (False, 'arm', None))
+            self.assertGreaterEqual(summary['wait_seconds'], .15)
+
+    def test_gpu_runs_record_each_attempt_s_slot_wait(self):
+        from . import gpu_run
+        from .kcoral_evaluator import EvaluationInfrastructureError
+
+        class Client:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with tempfile.TemporaryDirectory() as runtime, patch.dict(os.environ, {'TIRX_RL_RUNTIME': runtime}), \
+                patch('kcoral.client.Client', Client), \
+                patch.object(gpu_run, 'precheck_judge'), \
+                patch.object(gpu_run, 'check_judge', return_value={'instance_id': 'x'}), \
+                patch.object(gpu_run, 'execute_or_busy',
+                             side_effect=EvaluationInfrastructureError('Unexpected service target')):
+            with self.assertRaises(EvaluationInfrastructureError) as caught:
+                gpu_run.GpuRunner('http://127.0.0.1:1', runtime, limit=3).execute(None, 60)
+        self.assertEqual(gpu_run.judge_slots(caught.exception)['judge_slot'][0]['acquired'], True)
+        self.assertEqual(gpu_run.judge_slots(caught.exception)['judge_slot'][0]['class'], 'arm')
+        self.assertEqual(gpu_run.judge_slots(RuntimeError('no timing')), {})
+
+    def test_an_evaluation_records_each_attempt_s_slot_wait_and_its_errors(self):
+        import asyncio
+        import hashlib
+        import json
+        from dataclasses import make_dataclass
+        from pathlib import Path
+        from unittest.mock import MagicMock
+        from . import kcoral_evaluator as module
+        from .performance_reward import COMPILER
+        from .test_b200 import judge_hashes, make_evaluator, ready_build
+        source = 'candidate'
+        with tempfile.TemporaryDirectory() as runtime, patch.dict(os.environ, {'TIRX_RL_RUNTIME': runtime}):
+            evaluator = make_evaluator(runtime)
+            report = {'sha256': hashlib.sha256(source.encode()).hexdigest(), 'task_id': evaluator.task_id,
+                      'correct': True, 'compiler_version': COMPILER,
+                      'reference_sha256': evaluator.hashes[evaluator.reference_name]}
+            envelope = {'exit_code': 0, 'stdout': json.dumps(report), 'stderr': '',
+                        'source_hashes': judge_hashes(evaluator, source), 'device_uuid': evaluator.expected_device_uuid,
+                        'isolation': 'test', 'artifact_sha256': ready_build({})['artifact_sha256']}
+            client = MagicMock()
+            client.__enter__.return_value = client
+            Result = make_dataclass('Result', ['status', 'results', 'request_id', 'error'])
+            client.execute.return_value = Result('COMPLETED', {'evaluation': envelope}, 'r', None)
+
+            async def build(runtime, image, task, files, entry, *, large_compile=False, log_dir=None):
+                return ready_build(files)
+            with patch.object(module, 'Client', return_value=client), \
+                    patch.object(module, 'check_judge', return_value={'instance_id': 'test'}), \
+                    patch.object(module, 'judge_silent', return_value=False), \
+                    patch.object(module, 'build_judge_artifacts', side_effect=build):
+                done = asyncio.run(evaluator(source, {'task_id': evaluator.task_id}))
+                client.execute.side_effect = module.EvaluationInfrastructureError(module.JUDGE_BUSY)
+                with self.assertRaises(module.EvaluationInfrastructureError) as caught:
+                    asyncio.run(evaluator(source, {'task_id': evaluator.task_id}))
+            records = [json.loads((Path(runtime) / 'gpu' / f'evaluation-00{n}.slot.json').read_text()) for n in (1, 2)]
+        self.assertEqual((done['judge_slot']['acquired'], done['judge_slot']['class'], done['judge_slot']['kind']),
+                         (True, 'arm', 'evaluate'))
+        self.assertEqual([w['attempt'] for w in done['judge_slot_waits']], ['evaluation-001'])
+        self.assertEqual(caught.exception.judge_slot['acquired'], True)
+        self.assertEqual((records[0]['acquired'], 'error' in records[0]), (True, False))
+        self.assertIn('kcoral is busy', records[1]['error'])
 
 
 if __name__ == '__main__':
