@@ -36,8 +36,8 @@ OPTIONS = ('guide_factory', 'guide_layout')
 WIDTH = 104
 MAX_LINES = 120
 
-# The v12i shared text, with <ENTRY> for the entry name. Parsing requires each guide to match it. BOUNDARY's
-# method list is exploration_contract.METHODS, as FORMS's is (test_task_guides checks both).
+# The v12i shared text, with <ENTRY> for the entry name. Parsing requires each guide to match it. BOUNDARY and
+# FORMS's rules are rendered from exploration_contract.py (denied_routes), so the guides state its rules.
 KNOWLEDGE_BASE = '''## Knowledge base
 
 - `/opt/tirx-docs/tirx-wiki/SKILL.md` and its `references/INDEX.md`.
@@ -45,7 +45,7 @@ KNOWLEDGE_BASE = '''## Knowledge base
 - TIRx-lite guide and public kernel patterns:
   `/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/`.
 - Installed, executable API source: `/opt/venv/lib/python3.12/site-packages/tirx_kernels/`.
-- API index (every accepted txl, txl.ptx and T name): `/opt/tirx-docs/TIRX_API_INDEX.md`.
+- API index (every public txl, txl.ptx and T name): `/opt/tirx-docs/TIRX_API_INDEX.md`.
 - Debug tools: `/opt/tirx-docs/tirx-debug-kernel/references/`.
 - B200 engineering articles: `/opt/tirx-docs/tirx-wiki/references/blogs/colfax/`.
 
@@ -108,32 +108,7 @@ correctness/timing worker; a defect found by a CPU check fails the kernel. Model
 separately. Submit ends the episode; it does not evaluate.
 '''
 
-BOUNDARY = '''The authoring boundary accepts the imports `from tvm_tirx.script import tirx as T`,
-`from tvm_tirx.backend.cuda.layout import mma_shared_layout`,
-`from tvm_tirx.backend.cuda.lang import SMEMPool`, or
-`import tirx_kernels.tirx_lite as txl`; one decorated <ENTRY>; module-level constants;
-declarative DSL calls, local buffer operations and undecorated DSL helpers.
-Module-level assignments must bind names, not tuples (`M, N = 1, 2` is refused),
-to constants: literals, tuples, lists, sets and dicts of constants, arithmetic
-and bitwise operators on constants, earlier module-level constants and
-`txl.SwizzleMode` members. Kernel source may not use `while` statements, `lambda`,
-`class`, `try`/`raise`, `del`, `global`/`nonlocal`, set or dict comprehensions,
-generator expressions, names starting with `__` or attributes starting with `_`.
-Calls are limited to `T.*` and `txl.*` (including `txl.ptx[...]`), helpers
-defined in the file, `mma_shared_layout`, `SMEMPool`, `range`, `min`, `max`,
-`int`, `float`, `len`, the offset function returned by `.encode`, and the methods
-`.alloc`, `.arrive`, `.commit`, `.encode`, `.init`, `.mma_desc`, `.move_base_to`,
-`.offset_of`, `.permute`, `.ptr_to`, `.rearrange`, `.reinterpret`, `.reshape`,
-`.scope`, `.slice`, `.view`, `.wait`, `.role`, `.register_scope`, `.worker`,
-`.remote_view`, `.emit`, `.advance`, `.run_scheduler`, `.advance_coords`,
-`.consume`, `.consume_wg`, `.mark_done_if_drained`, `.valid` and `.reset`; other
-methods, such as a list's `.append`, are refused. Assignments may target new
-local names, tuples of them, and subscripts of the output or of local buffers:
-imports, parameters, the entry and helpers cannot be rebound, inputs cannot be
-written, and attributes cannot be assigned. The source is at most 100 KB.
-For custom inline kernels, host I/O, arbitrary imports and external/packed calls
-are unsupported. Native factory submissions use the separate ABI below.
-'''
+BOUNDARY = None  # render_boundary(), set below the renderer
 
 ABI_FORMS = '''Supported imports are `from tvm_tirx.script import tirx as T`,
 `import tirx_kernels.tirx_lite as txl`, and the documented shared-layout helper.
@@ -198,38 +173,80 @@ FORMS = '''## Submission ABI
 Export `<ENTRY>` from `/workspace/kernel.py` in one of two forms. Its kernel takes `<PARAMETERS>`
 in this order and writes only `<OUTPUT>`.
 - Inline form: a module-level `def <SIGNATURE>` decorated with `@txl.kernel()` or `@T.function`.
-  Other functions are undecorated helpers that run while it is traced. Module-level assignments
-  bind names, not tuples, to literals, earlier constants, `txl.SwizzleMode` members, and containers
-  or arithmetic and bitwise operations of them.
+  Other functions are helpers that run while it is traced.
 - Factory form: no module-level `def <ENTRY>`, but one module-level assignment `<ENTRY> = make(...)`,
   where `make` is any function defined in the file (written `native_factory(...)` elsewhere; it is
   not a library function). It runs on import, traces a nested `@txl.kernel()` or `@T.function`
   kernel with the parameters above and returns that Kernel or Function, which the evaluator compiles.
 
-Both forms accept only these imports, at module level: `from tvm_tirx.script import tirx as T`,
-`import tirx_kernels.tirx_lite as txl`, `from tvm_tirx.backend.cuda.layout import mma_shared_layout`
-and `from tvm_tirx.backend.cuda.lang import SMEMPool`. Calls are limited to `T.*` and `txl.*`
-(including `txl.ptx[...]`), functions defined in the file, `mma_shared_layout`, `SMEMPool`, `range`,
-`min`, `max`, `int`, `float`, `len`, the offset function returned by `.encode`, and the methods
-`.alloc`, `.arrive`, `.commit`, `.encode`, `.init`, `.mma_desc`, `.move_base_to`, `.offset_of`,
-`.permute`, `.ptr_to`, `.rearrange`, `.reinterpret`, `.reshape`, `.scope`, `.slice`, `.view`,
-`.wait`, `.role`, `.register_scope`, `.worker`, `.remote_view`, `.emit`, `.advance`,
-`.run_scheduler`, `.advance_coords`, `.consume`, `.consume_wg`, `.mark_done_if_drained`, `.valid`
-and `.reset`. The factory form also accepts `tuple`, `list`, `str`, `bool`, assignments to a
-defined function's `__annotations__`, and one host call,
-`T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (or `txl.call_packed`) with that literal
-first argument (a tensor-map encode). Refused: other methods (`.append`, ...), `while`, `lambda`,
-`class`, `try`/`raise`, `del`,
-`global`/`nonlocal`, `async`, set or dict comprehensions, generator expressions, names starting with
-`__`, attributes starting with `_`, other attribute assignments, rebinding an import, and the
-attributes `evaluate`, `macro`, `compile`, `jit`, `extern`, `call_extern`, `call_intrin`,
-`llvm_intrin`, `call_cpacked` and `call_packed` otherwise. In the inline form, other assignments
-target new local names, tuples of them, or
-subscripts of `<OUTPUT>` or of local buffers; parameters,
-imports, the entry and helpers cannot be rebound, and helper names are distinct from each other and
-from those names. The source is at most 100 KB; a literal `__all__` is accepted.
+<RULES>
 '''
 
+
+def _contract():
+    """This checkout's exploration_contract.py: the guides' contract text is rendered from its rules."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('exploration_contract_for_guides', BASE / 'exploration_contract.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _code(names):
+    names = [f'`{n}`' for n in sorted(names)]
+    return names[0] if len(names) == 1 else ', '.join(names[:-1]) + ' and ' + names[-1]
+
+
+def denied_routes(compact=False):
+    """The routes the source contract denies, one clause each, rendered from its rules (exploration_contract);
+    compact names the contract's lists instead of spelling them out."""
+    c = _contract()
+
+    def listed(names, constant):
+        return f'in its {constant}' if compact else _code(names)
+    return [
+        'other imports, and imports inside functions',
+        'names starting with `__` and attributes starting with `_`',
+        'assigning into ' + _code(c.IMPORT_NAMES) + ', and writing an input',
+        'the host-call, channel and parse-later names ' + listed(c.DENIED_NAMES, 'DENIED_NAMES')
+        + ', `call_cpacked*` and `*_lowered`',
+        'the host routes the libraries hold ' + listed(c.HOST_LEAVES, 'HOST_LEAVES') + ', wherever read',
+        'the builtins ' + _code(c.DENIED_BUILTINS) + ' and the exceptions ' + _code(c.EXIT_EXCEPTIONS),
+        'the generator and coroutine attributes ' + _code(c.INTROSPECTION_ATTRIBUTES),
+        'a `stream=` other than `None`',
+        'inside a `@T.function`, the names ' + _code(c.PARSER_NAMES) + ' unless the file defines them',
+    ]
+
+def _wrap(text, width):
+    """text wrapped at width, never inside a code span."""
+    words, lines, line = re.findall(r'`[^`]*`[^ ]*|[^ ]+', text), [], ''
+    for word in words:
+        if line and len(line) + 1 + len(word) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = f'{line} {word}' if line else word
+    return '\n'.join(lines + [line])
+
+
+def render_boundary():
+    imports = _code(_contract().IMPORTS)
+    return _wrap(f'The authoring boundary accepts the imports {imports}, one decorated <ENTRY>, and any other '
+                 'Python but the routes /opt/exploration_contract.py denies: ' + '; '.join(denied_routes(compact=True))
+                 + '. The source is at most 100 KB. Native factory submissions use the separate ABI below.', 80) + '\n'
+
+
+def render_forms_rules():
+    imports = _code(_contract().IMPORTS)
+    return _wrap(f'Both forms accept only these module-level imports: {imports}. Any other Python is accepted but '
+                 'the routes /opt/exploration_contract.py denies: ' + '; '.join(denied_routes(compact=True)) + '. The factory '
+                 "form's one host call is `T.call_packed(\"runtime.cuTensorMapEncodeTiled\", ...)` (or "
+                 '`txl.call_packed`) with that literal first argument, and it may assign a function\'s '
+                 '`__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.', 100) + '\n'
+
+
+BOUNDARY = render_boundary()
+FORMS = FORMS.replace('<RULES>\n', render_forms_rules())
 
 # The first sentence of every guide's NumSim/GPU paragraph; guide_layout drops it, since the checking
 # tools section right beside it lists the same commands.

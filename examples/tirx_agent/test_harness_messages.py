@@ -50,56 +50,34 @@ ENTRY = '@txl.kernel()\ndef mxfp8_quantize('
 
 # (name, edit of GOOD, the text of the line the message must name, substrings it must contain)
 CASES = [
-    ('call in a constant', lambda s: s.replace('ROWS = 2048\n', 'ROWS = 2048\nINV448 = float(448)\n'),
-     'INV448 = float(448)', ['a module-level constant must be a literal', 'arithmetic on literals and earlier',
-                             'calls and other expressions are allowed inside mxfp8_quantize']),
     ('port helper import', lambda s: s.replace('ROWS = 2048\n', 'ROWS = 2048\nfrom tirx_kernels.ported.flashinfer.'
                                                'utils.fp_quant_tirx_lite import absmax_8\n'),
      'from tirx_kernels.ported', ['this import is not allowed', 'import tirx_kernels.tirx_lite as txl']),
-    ('host code', lambda s: s.replace('ROWS = 2048\n', 'ROWS = 2048\nif ROWS > 1:\n    ROWS = 1\n'),
-     'if ROWS > 1:', ['not allowed at module level', 'mxfp8_quantize']),
-    ('decorated helper', lambda s: s.replace('def helper(x):', '@txl.kernel()\ndef helper(x):'),
-     '@txl.kernel()', ['helper helper is decorated', 'only mxfp8_quantize may be decorated']),
-    ('list append', lambda s: s.replace(BODY, '    xs = [v]\n    xs.append(v)\n' + BODY),
-     'xs.append(v)', ['call xs.append(...) is not allowed', 'Allowed: T.* and txl.* calls']),
-    ('astype', lambda s: s.replace(BODY, '    w = X[0, 1].astype("float32")\n' + BODY),
-     'w = X[0, 1].astype("float32")', ['call X[0, 1].astype(...) is not allowed']),
-    ('method of a txl call result', lambda s: s.replace(BODY, '    w = txl.smem_pool().append(v)\n' + BODY),
-     'w = txl.smem_pool().append(v)', ['call txl.smem_pool().append(...) is not allowed']),
-    ('astype on a txl call result', lambda s: s.replace(BODY, '    w = txl.thread_id().astype("int32")\n' + BODY),
-     'w = txl.thread_id().astype("int32")', ['call txl.thread_id().astype(...) is not allowed']),
+    ('exit exception', lambda s: s.replace(BODY, '    raise SystemExit(0)\n' + BODY),
+     'raise SystemExit(0)', ['SystemExit is not accepted in kernel source', 'without a result']),
+    ('monkeypatch', lambda s: s.replace(BODY, '    txl.cuda.cta_sync = helper\n' + BODY),
+     'txl.cuda.cta_sync = helper', ['assigns into an imported library']),
     ('private attribute', lambda s: s.replace(BODY, '    w = txl._secret\n' + BODY),
-     'w = txl._secret', ['attribute ._secret is not allowed']),
+     'w = txl._secret', ['attribute ._secret is refused', 'except self._x in a method']),
     ('private name', lambda s: s.replace(BODY, '    __w = v\n' + BODY),
      '__w = v', ['names starting with __ (here __w)']),
-    ('while loop', lambda s: s.replace(BODY, '    while v:\n        v = v\n' + BODY),
-     'while v:', ['While is not supported in kernel source']),
     ('nested import', lambda s: s.replace(BODY, '    import os\n' + BODY),
      'import os', ['imports must be at module level']),
     ('write an input', lambda s: s.replace(BODY, '    X[0, 0] = v\n' + BODY),
-     'X[0, 0] = v', ['X is an input and read-only', 'only Q and local buffers']),
-    ('rebind a parameter in a loop', lambda s: s.replace(BODY, '    for Q in range(2):\n        v = v\n' + BODY),
-     'for Q in range(2):', ['a loop variable reuses a reserved name']),
-    ('reserved helper name', lambda s: s.replace('def helper(x):\n    return x', 'def X(x):\n    return x'),
-     'def X(x):', ['helper name X is reserved']),
+     'X[0, 0] = v', ['X is an input of the kernel and read-only here']),
     ('wrong parameters', lambda s: s.replace('Q: txl.Tensor((8650752,), "uint8"))',
                                              'Y: txl.Tensor((8650752,), "uint8"))'),
      'def mxfp8_quantize(', ['must be def mxfp8_quantize(X, Q)']),
     ('wrong decorator', lambda s: s.replace(ENTRY, '@T.prim_func\ndef mxfp8_quantize('),
      'def mxfp8_quantize(', ['exactly one of @txl.kernel() or @T.function']),
-    ('lambda', lambda s: s.replace(BODY, '    f = lambda y: y\n' + BODY),
-     'f = lambda y: y', ['Lambda is not supported']),
-    ('host extern call', lambda s: s.replace(BODY, '    w = txl.call_pure_extern("getpid", ty="int32")\n' + BODY),
-     'w = txl.call_pure_extern("getpid", ty="int32")',
-     ['txl.call_pure_extern is not one of the T and txl names', 'DSL_NAMES in /opt/exploration_contract.py']),
-    ('library module', lambda s: s.replace(BODY, '    w = txl.entry.tvm_tirx.base.os.getpid()\n' + BODY),
-     'w = txl.entry.tvm_tirx.base.os.getpid()', ['txl.entry.tvm_tirx.base.os.getpid is not one of']),
+    ('denied builtin annotation', lambda s: s.replace(BODY, '    x: exit = 0\n' + BODY),
+     'x: exit = 0', ['exit is not accepted in kernel source', 'reaches dynamic code, files, reflection']),
+    ('host route', lambda s: s.replace(BODY, '    w = txl.entry.sys\n' + BODY),
+     'w = txl.entry.sys', ['attribute .sys is refused wherever it is read']),
     ('device printf', lambda s: s.replace(BODY, '    txl.cuda.printf("x")\n' + BODY),
-     'txl.cuda.printf("x")', ['txl.cuda.printf is not one of']),
-    ('txl as a value', lambda s: s.replace(BODY, '    w = helper(txl)\n' + BODY),
-     'w = helper(txl)', ['txl is used here as a value']),
-    ('keyword unpacking', lambda s: s.replace(BODY, '    w = helper(**{"x": v})\n' + BODY),
-     'w = helper(**{"x": v})', ['keyword unpacking (**mapping)']),
+     'txl.cuda.printf("x")', ['printf is not accepted in kernel source', 'host channel']),
+    ('launch stream', lambda s: s.replace('LaunchConfig(grid=2048, block=128)', 'LaunchConfig(grid=2048, block=128, stream=0)'),
+     'txl.device_entry(', ['stream=0 is not accepted', 'times the kernel on the current stream']),
 ]
 
 
@@ -265,12 +243,11 @@ class MessageTests(HarnessTool):
                 self.assertEqual(result['error'], plain['error'])
 
     def test_gemm_messages_name_gemm(self):
-        source = ('import tirx_kernels.tirx_lite as txl\n\n\n@T.function\ndef helper(x):\n    return x\n\n\n'
-                  '@txl.kernel()\ndef gemm(A, B, C):\n    C[0] = helper(A[0])\n')
+        source = ('import tirx_kernels.tirx_lite as txl\n\n\n'
+                  '@txl.kernel()\ndef gemm(A, B):\n    B[0] = A[0]\n')
         result, plain = self.run_check(source, task='gemm')
         self.assert_same_verdict(result, plain)
-        self.assertTrue(result['error'].startswith('line 4: `@T.function`: helper helper is decorated; '
-                                                   'only gemm may be decorated'), result['error'])
+        self.assertIn('the entry must be def gemm(A, B, C)', result['error'])
 
     def test_keyword_attribute_parse_error_names_the_keyword_and_its_spelling(self):
         for word, body in (('and', '    txl.ptx.and.b32(v, v, v)\n'),
@@ -289,11 +266,11 @@ class MessageTests(HarnessTool):
                 self.assertNotIn('traceback', result)
 
     def test_a_reworded_contract_failure_drops_the_contract_traceback(self):
-        source = GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nNW = int(ROWS)\n')
+        source = GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nNW = eval\n')
         result, plain = self.run_check(source)
         self.assert_same_verdict(result, plain)
         self.assertNotIn('traceback', result)
-        self.assertIn('Unsupported module-level constant: NW', plain['traceback'])
+        self.assertIn('Denied builtin: eval', plain['traceback'])
         self.assertNotIn('next_step', result)
 
     def test_trace_errors_name_the_kernel_line_and_the_dsl_rule(self):
@@ -331,7 +308,7 @@ class MessageTests(HarnessTool):
                            {'tool': 'synccheck', 'report': {'verdict': 'incomplete'}},
                            {'tool': 'synccheck', 'error': 'x', 'failure_kind': 'source_contract'}):
                 self.assertEqual(set(tool.diagnostic(result)), {'status', 'stage', 'failure_kind'})
-        result, _ = self.run_check(GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nNW = int(ROWS)\n'))
+        result, _ = self.run_check(GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nNW = eval\n'))
         self.assertEqual(result['failure_kind'], 'source_contract')
         self.assertNotIn('next_step', result)
 
@@ -936,53 +913,37 @@ class ContractTests(unittest.TestCase):
             self.validate(source)
         return caught.exception
 
-    def test_constants_may_be_literal_arithmetic_and_documented_enum_members(self):
-        for constants in ('MB = 128\nGRID_M = 16384 // MB\n', 'IDESC = (1 << 7) | (1 << 10) | (16 << 17)\n',
-                          'SW = txl.SwizzleMode.SWIZZLE_128B_ATOM\n', 'INV = 1.0 / 448.0\nNEG = -INV\n',
-                          'SHAPE = (ROWS, ROWS * 2)\nNAMES = ["a", "b"]\nON = not False\n'):
+    def test_module_level_code_is_accepted(self):
+        for constants in ('MB = 128\nGRID_M = 16384 // MB\n', 'SW = txl.SwizzleMode.SWIZZLE_128B_ATOM\n',
+                          'X = float(1)\n', 'X = [i for i in range(2)]\n', 'if ROWS > 1:\n    ROWS = 1\n',
+                          'M, N = 1, 2\n'):
             with self.subTest(constants=constants):
                 self.validate(GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\n' + constants))
-        for constants, message in (('X = float(1)\n', 'Unsupported module-level constant: X'),
-                                   ('X = LATER * 2\nLATER = 1\n', 'Unsupported module-level constant: X'),
-                                   ('X = txl.thread_id\n', 'Unsupported module-level constant: X'),
-                                   ('X = txl.SwizzleMode._x\n', 'Unsupported module-level constant: X'),
-                                   ('X = [i for i in range(2)]\n', 'Unsupported module-level constant: X')):
-            with self.subTest(constants=constants):
-                self.assertEqual(str(self.refused(GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\n' + constants))),
-                                 message)
+        self.assertEqual(str(self.refused(GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nX = txl.SwizzleMode._x\n'))),
+                         'Unsupported attribute: _x')
 
-    def test_one_method_list_for_both_forms(self):
-        body = ('    pool = txl.smem_pool()\n    o = pool.offset_of(v)\n    w = Q.permute(0)\n'
-                '    w = Q.rearrange("a -> a")\n    s = Q.scope()\n    st = txl.RingState(2)\n    st.advance()\n'
-                '    roles = txl.specialize()\n    r = roles.role("producer", warps=[0])\n'
-                '    o = txl.smem_pool().offset_of(v)\n')
-        inline = GOOD.replace(BODY, body + BODY)
-        self.validate(inline)
+    def test_any_method_in_both_forms(self):
+        body = ('    pool = txl.smem_pool()\n    o = pool.offset_of(v)\n    w = Q.astype("int32")\n'
+                '    xs = []\n    xs.append(v)\n    roles = txl.specialize()\n    g = roles.warpgroup("w", warps=[0])\n')
+        self.validate(GOOD.replace(BODY, body + BODY))
         factory = ('import tirx_kernels.tirx_lite as txl\n\n\ndef make():\n    @txl.kernel()\n'
                    '    def kernel(X, Q):\n' + body.replace('    ', '        ') + '        Q[0] = v\n'
                    '    return kernel\n\n\nmxfp8_quantize = make()\n')
         self.validate(factory)
-        for method in ('append', 'warpgroup', 'astype'):
-            with self.subTest(method=method):
-                self.refused(inline.replace('pool.offset_of(v)', f'pool.{method}(v)'))
-                self.refused(factory.replace('pool.offset_of(v)', f'pool.{method}(v)'))
-        self.assertLessEqual({'role', 'advance', 'consume', 'offset_of', 'permute', 'rearrange'}, self.inline.METHODS)
 
     def test_every_violation_is_reported_with_its_line(self):
-        source = GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nX2 = float(2)\n').replace(
-            BODY, '    xs = [v]\n    xs.append(v)\n    f = lambda y: y\n' + BODY)
+        source = GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nX2 = eval\n').replace(
+            BODY, '    w = getattr\n    X[0, 0] = v\n' + BODY)
         caught = self.refused(source)
-        self.assertEqual(caught.violations, [('Unsupported module-level constant: X2', 4),
-                                             ('Unsupported authoring call: xs.append', 16),
-                                             ('Unsupported Python syntax: Lambda', 17)])
-        self.assertEqual(str(caught), 'Unsupported module-level constant: X2')
+        self.assertEqual(sorted(caught.violations, key=lambda v: v[1]), [('Denied builtin: eval', 4),
+                                                                         ('Denied builtin: getattr', 15),
+                                                                         ('Cannot write an input: X', 16)])
         # A single violation is raised as before: its message alone.
-        self.assertEqual(self.refused(source.replace('X2 = float(2)\n', '').replace(
-            '    f = lambda y: y\n', '')).violations, [('Unsupported authoring call: xs.append', 15)])
+        self.assertEqual(str(self.refused(GOOD.replace(BODY, '    w = getattr\n' + BODY))), 'Denied builtin: getattr')
 
     def test_lines_are_those_of_the_original_file_with_all(self):
-        source = '__all__ = ["mxfp8_quantize"]\n' + GOOD.replace(BODY, '    xs = [v]\n    xs.append(v)\n' + BODY)
-        self.assertEqual(self.refused(source).violations, [('Unsupported authoring call: xs.append', 16)])
+        source = '__all__ = ["mxfp8_quantize"]\n' + GOOD.replace(BODY, '    X[0, 0] = v\n' + BODY)
+        self.assertEqual(self.refused(source).violations, [('Cannot write an input: X', 15)])
 
 
 class ExplainedContractTests(HarnessTool):
@@ -997,34 +958,38 @@ class ExplainedContractTests(HarnessTool):
                 return tool.explain(source, 'mxfp8_quantize', ('X', 'Q'), 'source_contract', exc)
         raise AssertionError('accepted')
 
+    def test_library_paths_pass_and_a_host_route_is_named(self):
+        with self.tool() as tool:
+            tool.validate(GOOD.replace(BODY, '    st = txl.ring.RingState\n    ad = T.op.address_of\n' + BODY),
+                          entry='mxfp8_quantize', parameters=('X', 'Q'))
+        text = self.explain(GOOD.replace(BODY, '    w = txl.ring.os\n' + BODY))
+        self.assertIn('attribute .os is refused wherever it is read; rename this attribute.', text)
+
     def test_several_violations_are_listed_once_each_in_line_order(self):
-        source = GOOD.replace('ROWS = 2048\n', 'ROWS = 2048\nX2 = float(2)\n').replace(
-            BODY, '    xs = [v]\n    xs.append(v)\n    xs.append(v)\n    f = lambda y: y\n' + BODY)
+        # Nine refusals of one rule, then one of another: the first eight, the other rule, and the count left.
+        source = GOOD.replace(BODY, '    w = getattr\n' * 9 + '    X[0, 0] = v\n' + BODY)
         lines = self.explain(source).split('\n')
-        self.assertEqual(len(lines), 4)
-        self.assertTrue(lines[0].startswith('line 4: `X2 = float(2)`: a module-level constant must be'), lines[0])
-        self.assertTrue(lines[0].endswith(' (4 source-rule violations in the file; each is listed on its own line)'))
-        self.assertTrue(lines[1].startswith('line 16: `xs.append(v)`: call xs.append(...) is not allowed. Allowed: '))
-        self.assertEqual(lines[2], 'line 17: `xs.append(v)`: call xs.append(...) is not allowed.')
-        self.assertEqual(lines[3], 'line 18: `f = lambda y: y`: Lambda is not supported in kernel source.')
+        self.assertEqual(len(lines), 10)
+        self.assertTrue(lines[0].startswith('line 14: `w = getattr`: getattr is not accepted in kernel source'), lines[0])
+        self.assertTrue(lines[0].endswith(' (10 source-rule violations in the file; each is listed on its own line)'))
+        self.assertEqual(lines[1], 'line 15: `w = getattr`: getattr is not accepted in kernel source: it reaches '
+                                   'dynamic code, files, reflection or the host process.')
+        self.assertTrue(lines[8].startswith('line 23: `X[0, 0] = v`: X is an input'), lines[8])
+        self.assertEqual(lines[9], '... and 1 more.')
 
     def test_an_undefined_name_is_named(self):
-        factory = ('import tirx_kernels.tirx_lite as txl\n\n\ndef make():\n    @txl.kernel()\n'
-                   '    def kernel(X, Q):\n        _waitb(X)\n    return kernel\n\n\nmxfp8_quantize = make()\n')
-        self.assertEqual(self.explain(factory),
-                         'line 7: `_waitb(X)`: `_waitb` is not defined in this file, so it cannot be called. There is '
-                         'no module-level `def mxfp8_quantize(...)` (functions defined: make), so the file '
-                         'was checked as a factory-form export (mxfp8_quantize = make(...)).')
-        self.assertIn('`helper2` is not defined in this file',
-                      self.explain(GOOD.replace(BODY, '    helper2(v)\n' + BODY)))
-        self.assertIn('call getattr(...) is not allowed', self.explain(GOOD.replace(BODY, '    getattr(v, "x")\n' + BODY)))
+        # A name the file does not define is the trace's to report; a denied builtin is the contract's.
+        with self.tool() as tool:
+            tool.validate(GOOD.replace(BODY, '    helper2(v)\n' + BODY), entry='mxfp8_quantize', parameters=('X', 'Q'))
+        self.assertIn('getattr is not accepted in kernel source',
+                      self.explain(GOOD.replace(BODY, '    getattr(v, "x")\n' + BODY)))
 
     def test_a_factory_only_construct_names_its_form(self):
-        self.assertIn('call list(...) is not allowed. Allowed: ', self.explain(GOOD.replace(BODY, '    w = list(v)\n' + BODY)))
-        self.assertIn('list(...) is accepted only in the factory form.',
-                      self.explain(GOOD.replace(BODY, '    w = list(v)\n' + BODY)))
-        self.assertIn('is accepted only in the factory form.', self.explain(GOOD.replace(
+        with self.tool() as tool:
+            tool.validate(GOOD.replace(BODY, '    w = list(v)\n' + BODY), entry='mxfp8_quantize', parameters=('X', 'Q'))
+        self.assertIn('call_packed is not accepted in kernel source: it builds a host call', self.explain(GOOD.replace(
             BODY, '    T.call_packed("runtime.cuTensorMapEncodeTiled", v)\n' + BODY)))
+
 
     REJECTIONS = ('no ptx instruction matches these operands; candidates rejected it as:\n'
                   '  tcgen05_mma_lut_b_ss: tcgen05_mma_lut_b_ss: missing required modifier(s): decompress\n'

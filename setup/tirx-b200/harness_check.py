@@ -501,11 +501,77 @@ def explain(source, entry, parameters, stage, exc, path=None):
             if len(violations) > 1:
                 return explain_violations(source, entry, tuple(parameters), violations)
             return explain_contract(source, entry, tuple(parameters), message, violations[0][1]) or message
-        if stage == 'trace_error' and path is not None:
-            return explain_trace(source, exc, path) or message
+        if stage == 'trace_error':
+            text = (explain_trace(source, exc, path) if path is not None else None) or message
+            found = name_hint(source, exc) if isinstance(exc, (AttributeError, NameError)) else ''
+            return f'{found}\n{text}' if found else text
     except Exception:
         pass
     return message
+
+
+# API feedback for a trace that failed on a T/txl name that does not exist: the closest existing names, first
+# in the error text so that no cut of a long message drops it. It changes no verdict. The names are the live
+# libraries' public ones under T, T.cuda, txl, txl.smem and txl.idioms (txl forwards T's), less the routes the
+# source contract denies; examples/tirx_agent/api_hints.py does the same from the API index for evaluate and
+# the GPU tools.
+NAME_HINT = '{name} does not exist; did you mean {names}?'
+
+
+def live_dsl_names():
+    from tvm_tirx.script import tirx as T
+    import tirx_kernels.tirx_lite as txl
+    import exploration_contract as contract
+    namespaces = {'T': T, 'T.cuda': T.cuda, 'txl': txl, 'txl.smem': txl.smem, 'txl.idioms': txl.idioms}
+    names = {f'{prefix}.{a}' for prefix, obj in namespaces.items() for a in dir(obj) if not a.startswith('_')}
+
+    def forwarded(obj, name):  # txl forwards T's names but refuses or retires some (AttributeError)
+        try:
+            getattr(obj, name)
+            return True
+        except Exception:
+            return False
+    names |= {f'txl.{a}' for a in dir(T) if not a.startswith('_') and forwarded(txl, a)}
+    names |= {f'txl.cuda.{a}' for a in dir(T.cuda) if not a.startswith('_') and forwarded(txl.cuda, a)}
+    return {n for n in names if not any(contract.denied_name(part) or part in contract.HOST_LEAVES
+                                        for part in n.split('.')[1:])}
+
+
+def name_hint(source, exc, existing=None):
+    """One line naming up to three existing names (difflib, cutoff 0.75, same root) for each missing T/txl name
+    a trace's AttributeError or NameError reports, or ''."""
+    import difflib
+    import re
+    text = f'{type(exc).__name__}: {exc}'
+    existing = live_dsl_names() if existing is None else existing
+    missing = set(re.findall(r"has no attribute '(\w+)'|does not expose '(\w+)'", text))
+    missing = {m for pair in missing for m in pair if m}
+
+    def phrase(found):
+        return found[0] if len(found) == 1 else ', '.join(found[:-1]) + ' or ' + found[-1]
+
+    def closest(name):
+        root = name.split('.', 1)[0]
+        return [n for n in difflib.get_close_matches(name, sorted(e for e in existing if e.split('.', 1)[0] == root),
+                                                     3, 0.75) if n != name]
+    lines = []
+    chains = set(re.findall(r'\b(?:T|txl)(?:\.\w+)+', source or ''))
+    for chain in sorted(c for c in chains if c.rsplit('.', 1)[-1] in missing and c not in existing):
+        parts = chain.split('.')
+        name = next(('.'.join(parts[:i]) for i in range(2, len(parts) + 1)
+                     if '.'.join(parts[:i]) not in existing and parts[i - 1] in missing), chain)
+        found = closest(name)
+        line = found and NAME_HINT.format(name=name, names=phrase(found))
+        if line and line not in lines:
+            lines.append(line)
+    for name in re.findall(r"NameError: name '(\w+)' is not defined", text):
+        leaves = {}
+        for e in existing:
+            leaves.setdefault(e.rsplit('.', 1)[-1], []).append(e)
+        found = [full for leaf in difflib.get_close_matches(name, sorted(leaves), 3, 0.75) for full in sorted(leaves[leaf])][:3]
+        if found:
+            lines.append(NAME_HINT.format(name=name, names=phrase(found)))
+    return ' '.join(lines)
 
 
 # Several violations of one file (exploration_contract.ContractViolations): the first explained in
@@ -524,7 +590,7 @@ def explain_violations(source, entry, parameters, violations):
     whole = {line for message, line in violations
              if message.startswith(('Unsupported module-level constant', 'Unsupported Python syntax',
                                     'Unsupported factory syntax'))}
-    shown = []
+    shown, rules = [], []
     for message, line in violations:
         if line in whole and message.startswith(('Unsupported authoring call', 'Unsupported factory call')):
             continue
@@ -534,17 +600,27 @@ def explain_violations(source, entry, parameters, violations):
             text = f'line {line}: `{code}`: {message}' if line else message
         if (line, text) not in shown:
             shown.append((line, text))
-    shown.sort(key=lambda pair: (pair[0] is None, pair[0] or 0))
+            rules.append(message.split(':', 1)[0])
+    order = sorted(range(len(shown)), key=lambda i: (shown[i][0] is None, shown[i][0] or 0))
+    shown, rules = [shown[i] for i in order], [rules[i] for i in order]
+    # The first VIOLATIONS_SHOWN in line order, then the first of each rule not shown yet, so every rule
+    # the file breaks is named at least once.
+    selected = list(range(min(len(shown), VIOLATIONS_SHOWN)))
+    named = {rules[i] for i in selected}
+    for i, rule in enumerate(rules):
+        if rule not in named:
+            selected.append(i)
+            named.add(rule)
     said, out = set(), []
-    for _, text in shown[:VIOLATIONS_SHOWN]:
+    for _, text in [shown[i] for i in sorted(selected)]:
         sentences = SENTENCE.split(text)
         kept = [s for i, s in enumerate(sentences) if i == 0 or s not in said]
         said.update(sentences)
         out.append(' '.join(kept))
     if len(shown) > 1:
         out[0] += FIRST_OF.format(count=len(shown))
-    if len(shown) > VIOLATIONS_SHOWN:
-        out.append(MORE_VIOLATIONS.format(count=len(shown) - VIOLATIONS_SHOWN))
+    if len(shown) > len(selected):
+        out.append(MORE_VIOLATIONS.format(count=len(shown) - len(selected)))
     return '\n'.join(out)
 
 
@@ -821,19 +897,33 @@ FACTORY_FORM = ('There is no module-level `def {entry}(...)` (functions defined:
                 'checked as a factory-form export ({entry} = make(...)).')
 NOT_DEFINED = '`{name}` is not defined in this file, so it cannot be called.'
 FACTORY_CALLS = ' The factory form also accepts tuple/list/str/bool and the one host call T.call_packed("runtime.cuTensorMapEncodeTiled", ...).'
-FACTORY_ONLY_CALL = ' {name}(...) is accepted only in the factory form.'
 FACTORY_ONLY_PACKED = (' The tensor-map host encode T.call_packed("runtime.cuTensorMapEncodeTiled", ...) is accepted '
                        'only in the factory form.')
 FUNCTIONS_SHOWN = 8
-DSL_NAME = ('{name} is not one of the T and txl names kernel source may use: DSL_NAMES in '
-            '/opt/exploration_contract.py lists them (built from SCRIPT_NAMES, T_NAMES, DTYPES, CUDA_NAMES and '
-            'TXL_NAMES), and every instruction under txl.ptx or T.ptx is accepted. Host calls, IR constructors and the '
-            "libraries' Python modules are not part of kernel source.")
-BARE_DSL = '{name} is used here as a value; kernel source uses T and txl only through their names (T.<name>, txl.<name>).'
-MODULE_CONSTANT = ('a module-level constant must be a literal, a tuple/list of constants, arithmetic on literals and '
-                   'earlier module-level constants (such as 16384 // MB), or a txl.SwizzleMode member; calls and '
-                   'other expressions are allowed inside {entry} and helpers.')
-
+# The deny rules of the source contract (exploration_contract.deny_violations): each text names the route.
+DENIED = {
+    'Denied name': ('{name} is not accepted in kernel source: it builds a host call or a host channel, or parses later '
+                    'outside these checks (the call_* builders, T.Call, T.Op, func_call, printf, external_kernel, '
+                    'jit, compile).'),
+    'Denied host route': 'attribute .{name} is refused wherever it is read; rename this attribute.',
+    'Denied builtin': ('{name} is not accepted in kernel source: it reaches dynamic code, files, reflection or the '
+                       'host process. The source contract refuses eval, exec, compile, open, __import__, getattr, '
+                       'setattr, delattr, globals, locals, vars, exit, quit and help wherever they are read.'),
+    'Denied introspection attribute': ('attribute .{name} is not accepted: the frame or code of a generator or '
+                                       'coroutine reaches the globals and builtins of other code.'),
+    'Denied parser name': ("{name} is not defined in this file. Inside a @T.function, @T.macro or @T.inline it would "
+                           "resolve in the parser's namespace, where it is a library module."),
+    'Denied exception': ('{name} is not accepted in kernel source: it is not an Exception, so raised while the '
+                         'kernel is traced it would end the evaluation without a result.'),
+    'Denied launch stream': ('{name} is not accepted: the evaluator times the kernel on the current stream, so the '
+                             'launch must use it (leave stream unset).'),
+}
+BINDING_RULES = {
+    'assign an attribute of an import': ('{name} assigns into an imported library, which would change library code '
+                                         'for the rest of the evaluation; assign local names instead.'),
+    'write an input': ('{name} is an input of the kernel and read-only here; write only the output and local '
+                       'buffers.'),
+}
 
 def defined_names(tree):
     """Every name a file binds anywhere: functions, classes, assignment and loop targets, arguments
@@ -867,13 +957,12 @@ def explain_contract(source, entry, parameters, message, line=None):
     """The rule behind one contract message, at its line (`line`, the line the contract recorded,
     else the first node it can apply to); None when it is not recognized or cannot be located."""
     import re
-    from exploration_contract import FORBIDDEN, IMPORTS, METHODS
+    from exploration_contract import IMPORTS
     tree = ast.parse(source)
     lines = source.splitlines()
     signature = f"{entry}({', '.join(parameters)})"
     imports = '; '.join(sorted(IMPORTS))
-    calls = ('T.* and txl.* calls of the accepted DSL names (txl.ptx.* included), helpers defined in this file, '
-             'range/min/max/int/float/len, and the methods .' + ', .'.join(sorted(METHODS)))
+    calls = 'any call but the routes the source contract denies'
 
     def at(node, text):
         code = lines[node.lineno - 1].strip() if 0 < node.lineno <= len(lines) else ''
@@ -926,134 +1015,50 @@ def explain_contract(source, entry, parameters, message, line=None):
                 rule = (NOT_DEFINED.format(name=name) if undefined(name)
                         else f'call {name}(...) is not allowed. Allowed: {calls}.' + FACTORY_CALLS)
             elif kind == 'attribute':
-                rule = (f'attribute .{name} is not allowed: attributes starting with _ and '
-                        f'{", ".join(sorted(FORBIDDEN - {"call_packed"}))} are refused.')
+                rule = (f'attribute .{name} is refused: attributes starting with _ are, except self._x in a method of '
+                        'a class defined in this file; rename this attribute.')
             else:
                 rule = f'{name} is not supported in kernel source.'
             return at(node, rule) + ' ' + preamble
         node = first(lambda n: True) if line is not None else None
         if node is not None and on_line(node):
-            if message.startswith('Factory permits') and isinstance(node, (ast.Import, ast.ImportFrom)):
+            if message.startswith(('Factory permits', 'Factory imports')) and isinstance(node, (ast.Import, ast.ImportFrom)):
                 return at(node, f'this import is not allowed. The only allowed imports are: {imports}.') + ' ' + preamble
             if message.startswith('Factory permits'):
                 return at(node, 'not allowed at module level. Module level may hold only the allowed imports, '
                                 'docstrings, assignments and functions.') + ' ' + preamble
             return at(node, message + '.') + ' ' + preamble
         return f'{preamble} It failed: {message}.'
-    match = re.match(r'Unsupported module-level constant: (.+)$', message)
-    if match:
-        names = match.group(1).split(', ')
-        node = first(lambda n: n in tree.body and isinstance(n, ast.Assign) and [
-            t.id for t in n.targets if isinstance(t, ast.Name)] == names)
-        return node and at(node, MODULE_CONSTANT.format(entry=entry))
-    if message.startswith('Only documented imports, literal constants'):
-        for n in located(tree.body):
-            if (isinstance(n, ast.FunctionDef)
-                    or isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)
-                    or isinstance(n, (ast.Import, ast.ImportFrom)) and ast.unparse(n) in IMPORTS
-                    or isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) for t in n.targets)):
-                continue
-            if isinstance(n, (ast.Import, ast.ImportFrom)):
-                return at(n, f'this import is not allowed. The only allowed imports are: {imports}. Helper '
-                             'functions must be defined in this file.')
-            return at(n, f'not allowed at module level. Module level may hold only the allowed imports, '
-                         f'docstrings, NAME = constant assignments, the decorated {entry} and undecorated helper '
-                         'functions; host code (dispatch, checks, globals) is not supported.')
-        return None
-    if message.startswith('Only the gemm entry may be decorated'):
-        node = first(lambda n: isinstance(n, ast.FunctionDef) and n is not fn and n.decorator_list)
-        return node and at(node.decorator_list[0], f'helper {node.name} is decorated; only {entry} may be '
-                           f'decorated. Helpers are plain Python functions that run while {entry} is traced.')
-    match = re.match(r'Unsupported authoring call: (.+)$', message)
-    if match:
-        name = match.group(1)
-        node = first(lambda n: isinstance(n, ast.Call) and ast.unparse(n.func) == name)
-        if node is None:
-            return None
-        if undefined(name):
-            return at(node, NOT_DEFINED.format(name=name))
-        only = FACTORY_ONLY_CALL.format(name=name) if name in ('tuple', 'list', 'str', 'bool') else ''
-        return at(node, f'call {name}(...) is not allowed. Allowed: {calls}.' + only)
     match = re.match(r'Unsupported attribute: (.+)$', message)
     if match:
         node = first(lambda n: isinstance(n, ast.Attribute) and n.attr == match.group(1))
         only = FACTORY_ONLY_PACKED if match.group(1) == 'call_packed' else ''
-        return node and at(node, f'attribute .{match.group(1)} is not allowed: attributes starting with _ and '
-                           f'{", ".join(sorted(FORBIDDEN))} are refused.' + only)
+        return node and at(node, f'attribute .{match.group(1)} is refused: attributes starting with _ are, except '
+                           'self._x in a method of a class defined in this file; rename this attribute.' + only)
     if message.startswith('Private names are unsupported'):
         node = first(lambda n: isinstance(n, ast.Name) and n.id.startswith('__'))
-        return node and at(node, f'names starting with __ (here {node.id}) are not allowed.')
-    match = re.match(r'Unsupported Python syntax: (\w+)$', message)
-    if match:
-        kind = match.group(1)
-        node = first(lambda n: type(n).__name__ == kind)
-        return node and at(node, f'{kind} is not supported in kernel source.')
+        return node and at(node, f'names starting with __ (here {node.id}) are not allowed: they reach the module\'s '
+                           '__builtins__ and the like.')
     if message.startswith('Imports must be module-level'):
-        node = first(lambda n: isinstance(n, (ast.Import, ast.ImportFrom)) and n not in tree.body)
-        return node and at(node, f'imports must be at module level and one of: {imports}.')
-    if message.startswith('Cannot shadow an import, entry or helper'):
-        node = first(lambda n: isinstance(n, ast.arg) and n.arg in (reserved | helpers) - set(parameters))
-        return node and at(node, f'argument {node.arg} reuses a reserved name (an import, {entry} or a helper).')
-    if message.startswith('Cannot rebind a protected name in a loop'):
-        node = first(lambda n: isinstance(n, (ast.For, ast.comprehension)) and any(
-            isinstance(t, ast.Name) and t.id in reserved | helpers for t in ast.walk(n.target)))
-        if node is not None and isinstance(node, ast.comprehension):
-            node = node.target
-        return node and at(node, f'a loop variable reuses a reserved name (an import, {entry}, a parameter of '
-                           f'{signature} or a helper).')
-    if message.startswith('Cannot rebind imports, mutate inputs or assign attributes'):
-        protected = reserved | helpers
-        inputs = set(parameters[:-1])
-        for n in located(n for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign))):
-            for target in n.targets if isinstance(n, ast.Assign) else [n.target]:
-                if isinstance(target, (ast.Tuple, ast.List)) and all(
-                        isinstance(t, ast.Name) and t.id not in protected for t in target.elts):
-                    continue
-                if isinstance(target, ast.Name) and target.id not in protected:
-                    continue
-                root = target
-                while isinstance(root, ast.Subscript):
-                    root = root.value
-                if isinstance(target, ast.Subscript) and isinstance(root, ast.Name) and root.id not in {*inputs, 'T', 'txl'}:
-                    continue
-                if isinstance(target, ast.Subscript) and isinstance(root, ast.Name):
-                    why = (f'{root.id} is an input and read-only; only {parameters[-1]} and local buffers may be written'
-                           if root.id in inputs else f'{root.id} cannot be written')
-                elif isinstance(target, ast.Attribute):
-                    why = 'attributes cannot be assigned'
-                elif isinstance(target, ast.Name):
-                    why = f'{target.id} is reserved (an import, {entry}, a parameter or a helper)'
-                else:
-                    why = (f'only names, tuples of names and subscripts of {parameters[-1]} or local buffers '
-                           'may be assigned')
-                return at(n, why + '.')
-        return None
-    if message.startswith('DSL helpers must have distinct, non-reserved names'):
-        seen = set()
-        for n in sorted((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n is not fn),
-                        key=lambda n: n.lineno):
-            if (n.name in reserved or n.name in seen) and (line is None or on_line(n)):
-                return at(n, f'helper name {n.name} is ' + ('defined twice' if n.name in seen else
-                             f'reserved (T, txl, mma_shared_layout, SMEMPool, {entry} and the parameters are)') + '.')
-            seen.add(n.name)
-        return None
-    match = re.match(r'Unsupported DSL name: (.+)$', message)
-    if match:
-        from exploration_contract import dsl_aliases, dsl_chain
-        aliases = dsl_aliases(tree)
-        node = first(lambda n: isinstance(n, (ast.Attribute, ast.Subscript))
-                     and dsl_chain(n, aliases, spelled=True) == match.group(1))
-        return node and at(node, DSL_NAME.format(name=match.group(1)))
-    match = re.match(r'Unsupported use of (\w+): ', message)
-    if match:
-        node = first(lambda n: isinstance(n, ast.Name) and n.id == match.group(1))
-        return node and at(node, BARE_DSL.format(name=match.group(1)))
-    if message.startswith('Unsupported Python syntax: keyword unpacking'):
-        node = first(lambda n: isinstance(n, ast.keyword) and n.arg is None)
-        return node and at(node, 'keyword unpacking (**mapping) in a call is not supported in kernel source; '
-                                 'pass each keyword by name.')
+        node = first(lambda n: isinstance(n, (ast.Import, ast.ImportFrom))
+                     and (n not in tree.body or ast.unparse(n) not in IMPORTS))
+        return node and at(node, f'this import is not allowed: imports must be at module level and one of: {imports}.')
     if message.startswith('Use @T.function or @txl.kernel') and fn:
         return at(fn, f'{entry} must be decorated with exactly one of @txl.kernel() or @T.function.')
+    match = re.match(r'(Denied [\w. ]+?): (.+)$', message, re.S)
+    if match and match.group(1) in DENIED:
+        kind, name = match.groups()
+        node = first(lambda n: (isinstance(n, ast.keyword) or isinstance(n, ast.expr)) and (
+            ast.unparse(n)[:80] == name or getattr(n, 'attr', None) == name or getattr(n, 'id', None) == name
+            or type(n).__name__ == name))
+        text = DENIED[kind].format(name=name)
+        return node and at(node, text)
+    match = re.match(r'Cannot (assign an attribute of an import|write an input): (.+)$', message, re.S)
+    if match:
+        kind, name = match.groups()
+        node = first(lambda n: (isinstance(n, ast.expr) and ast.unparse(n)[:80] == name) or getattr(n, 'arg', None) == name
+                     or getattr(n, 'id', None) == name or getattr(n, 'name', None) == name)
+        return node and at(node, BINDING_RULES[kind].format(name=name))
     if message.startswith('Expected exactly') and fn:
         return at(fn, f'the entry must be def {signature}: exactly these parameters, in this order, with no '
                       'defaults, *args or **kwargs.')
@@ -1259,8 +1264,12 @@ def failure(identity, stage, exc, message=None):
     # A reworded source_contract error already names the line and rule; the contract's own traceback
     # (ast internals such as "malformed node or string ... <ast.BinOp>") would only repeat it.
     reworded = stage == 'source_contract' and message is not None and message != str(exc)
+    error = message or str(exc)
+    # A name hint (explain, NAME_HINT) leads the error; a long error keeps it and its last characters.
+    head = error.split('\n', 1)[0] if 'did you mean' in error.split('\n', 1)[0] else ''
+    error = error if len(error) <= 4000 else (head + '\n' + error[-(3999 - len(head)):] if head else error[-4000:])
     result = {**identity, 'stage': stage, 'failure_kind': 'checker_unsupported' if isinstance(exc, CheckerUnsupportedError) else stage,
-              'error': (message or str(exc))[-4000:]}
+              'error': error}
     if not reworded:
         result['traceback'] = traceback.format_exc()[-5000:]
     # Native NumSim exposes unsupported semantics as a typed exception.

@@ -81,7 +81,7 @@ def make_kernel():
         return descriptor
     def device(A, B, C, *, host):
         txl.ptx.tcgen05.wait__ld.sync.aligned()
-    device.__annotations__ = {'A': txl.Tensor((128, 128), "bfloat16")}
+    device.__annotations__ = {'A': txl.gptr[txl.bf16, (128,128)]}
     return txl.kernel(warps=4, host_prelude=host_prelude)(device)
 gemm = make_kernel()
 """
@@ -112,15 +112,14 @@ gemm = make_kernel()
   exploration.validate(REFERENCE.replace('        T.cuda.mbarrier_wait(bar.ptr_to([0]), ko % 2)\n',''))
   exploration.validate('''import tirx_kernels.tirx_lite as txl
 @txl.kernel(warps=4, arch="sm_100a", grid=1)
-def gemm(A: txl.Tensor((128, 128), "bfloat16"), B: txl.Tensor((128, 128), "bfloat16"), C: txl.Tensor((128, 128), "bfloat16")):
+def gemm(A: txl.gptr(txl.bf16), B: txl.gptr(txl.bf16), C: txl.gptr(txl.bf16)):
     a_desc, a_off = tile.encode(major="k", mma_k=16)
     _offset = a_off(0)
 ''')
  def test_exploration_rejects_host_operations(self):
   attacks=[REFERENCE.replace('    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=128))','    import os\n    T.device_entry()'),
            REFERENCE.replace('    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=128))',"    open('/opt/trusted/b200_worker.py', 'w')"),
-           REFERENCE.replace('    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=128))',"    T.call_extern('int32', 'system', 'id')"),
-           REFERENCE.replace('    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=128))',"    for T in range(3):\n        C[0, 0] = 1")]
+           REFERENCE.replace('    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=128))',"    T.call_extern('int32', 'system', 'id')")]
   for source in attacks:
    with self.assertRaises(ValueError): exploration.validate(source)
  def test_reused_dsl_helpers_keep_the_same_authoring_boundary(self):
@@ -128,22 +127,23 @@ def gemm(A: txl.Tensor((128, 128), "bfloat16"), B: txl.Tensor((128, 128), "bfloa
 def elected():
     return txl.cuda.elect_sync() != txl.uint32(0)
 @txl.kernel(warps=4, arch="sm_100a", grid=1)
-def gemm(A: txl.Tensor((128, 128), "bfloat16"), B: txl.Tensor((128, 128), "bfloat16"), C: txl.Tensor((128, 128), "bfloat16")):
+def gemm(A: txl.gptr(txl.bf16), B: txl.gptr(txl.bf16), C: txl.gptr(txl.bf16)):
     def wait_for_load():
         txl.ptx.tcgen05.wait__ld.sync.aligned()
     registers = [txl.uint32(i) for i in range(4)]
-    with txl.if_(elected()), txl.then_():
+    with txl.If(elected()), txl.Then():
         wait_for_load()
 '''
   exploration.validate(source)
   attacks=[source.replace('return txl.cuda.elect_sync() != txl.uint32(0)', "return open('/opt/trusted/b200_worker.py').read()"),
-           source.replace('def elected():', 'def elected(txl):'),
-           source.replace('for i in range(4)', 'for T in range(4)'),
-           source.replace('def elected():', '@txl.kernel\ndef elected():'),
            source.replace('        wait_for_load()', '        A[0] = txl.bfloat16(0)'),
            source.replace('def elected():', 'def gemm():')]
   for attack in attacks:
    with self.subTest(source=attack),self.assertRaises(ValueError): exploration.validate(attack)
+  # A decorated helper, a parameter or loop variable named like an import: ordinary Python, no route.
+  for accepted in (source.replace('def elected():', '@txl.kernel\ndef elected():'),
+                   source.replace('def elected():', 'def elected(txl=txl):'), source.replace('for i in range(4)', 'for T in range(4)')):
+   exploration.validate(accepted)
  def test_qwen_xml_tool_calls(self):
   from .core import parse_action
   command="cat <<'PY' > /workspace/kernel.py\nx = 1 < 2\nPY"

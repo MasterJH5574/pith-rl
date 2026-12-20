@@ -180,9 +180,8 @@ async def main():
                     modes=('synccheck',), expected={'synccheck': 'checker_findings'})
         await check('bounds', SOURCE.replace('s[t*2+j] =', 's[t*2+j+64] ='),
                     modes=('racecheck',), expected={'racecheck': 'checker_findings'})
-        # A name outside the kernel language: the source contract's DSL_NAMES refuses it before tracing.
         await check('bad-api', SOURCE.replace('T.cuda.cta_sync()', 'T.no_such_operation()'),
-                    modes=('synccheck',), expected={'synccheck': 'source_contract'})
+                    modes=('synccheck',), expected={'synccheck': 'trace_error'})
         await check('source-contract', 'import os\n' + SOURCE,
                     modes=('synccheck',), expected={'synccheck': 'source_contract'})
         await check('wrong-numerics', SOURCE,

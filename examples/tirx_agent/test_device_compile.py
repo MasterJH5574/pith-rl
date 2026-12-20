@@ -12,6 +12,7 @@ import ast
 import contextlib
 import importlib
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -216,6 +217,40 @@ class DeviceCompileTests(unittest.TestCase):
                      and any('load_module' in ast.dump(s) for s in n.body)]
             self.assertEqual(len(tries), 1, path)
             self.assertIn("id='load_failure'", ast.dump(tries[0].handlers[0]), path)
+
+    def test_kernel_output_while_tracing_leaves_the_report_parseable(self):
+        # The caller (kcoral_evaluator._build) parses the prepare step's whole stdout as its report: a print
+        # in kernel source while it is loaded and traced goes to stderr instead.
+        def load_kernel(*args, **kwargs):
+            print('kernel print while tracing')
+            os.write(1, b'raw fd 1 write\n')
+            return types.SimpleNamespace(params=[])
+
+        sys.modules['factory_contract'].load_kernel = load_kernel
+        out, err = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+        saved = os.dup(1), os.dup(2)
+        try:
+            sys.stdout.flush()
+            os.dup2(out.fileno(), 1)
+            os.dup2(err.fileno(), 2)
+            print(json.dumps(self.worker.main('stub_oracle', 'prepare')), flush=True)
+        finally:
+            sys.stdout.flush()
+            os.dup2(saved[0], 1)
+            os.dup2(saved[1], 2)
+            for fd in saved:
+                os.close(fd)
+        out.seek(0)
+        err.seek(0)
+        self.assertEqual(json.loads(out.read()), {'prepared': True})
+        self.assertIn(b'kernel print while tracing', err.read())
+        # The other worker entries wrap their prepare step the same way.
+        for name in ('b200_worker.py', 'attention_worker.py', 'task_worker.py'):
+            main = next(n for n in ast.parse((BASE / name).read_text()).body
+                        if isinstance(n, ast.FunctionDef) and n.name == 'main')
+            withs = [n for n in ast.walk(main) if isinstance(n, ast.With)
+                     and 'kernel_output_to_stderr' in ast.unparse(n.items[0].context_expr)]
+            self.assertTrue(withs and 'prepare(' in ast.unparse(withs[0]), name)
 
     def test_a_clean_build_compiles_the_cuda_source_and_exports(self):
         self.assertEqual(self.worker.prepare('stub_oracle'), {'prepared': True})

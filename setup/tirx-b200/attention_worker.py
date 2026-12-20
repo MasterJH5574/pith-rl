@@ -2,6 +2,7 @@
 
 ``prepare`` compiles without a GPU; ``measure`` tests and times on it.
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -123,10 +124,27 @@ def measure():
         'timing_backends':list(BACKENDS),'candidate_samples_ms':measured,'baseline_samples_ms':timing}
 
 
+@contextlib.contextmanager
+def kernel_output_to_stderr():
+    """fd 1 pointed at stderr while entered: the prepare step loads, traces and compiles the candidate, whose
+    own output (a print while tracing) would otherwise precede the step's report on stdout, which the caller
+    parses whole."""
+    sys.stdout.flush()
+    saved = os.dup(1)
+    os.dup2(2, 1)
+    try:
+        yield
+    finally:
+        sys.stdout.flush()
+        os.dup2(saved, 1)
+        os.close(saved)
+
+
 def main(step=None):
     step = step or sys.argv[1]
     if step == 'prepare':
-        return prepare()
+        with kernel_output_to_stderr():
+            return prepare()
     if step == 'measure':
         return measure()
     raise ValueError('Unknown evaluation step')

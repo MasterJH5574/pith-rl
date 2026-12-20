@@ -19,7 +19,7 @@ originality is required. There is no starter or designated example.
 - TIRx-lite guide and public kernel patterns:
   `/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/`.
 - Installed, executable API source: `/opt/venv/lib/python3.12/site-packages/tirx_kernels/`.
-- API index (every accepted txl, txl.ptx and T name): `/opt/tirx-docs/TIRX_API_INDEX.md`.
+- API index (every public txl, txl.ptx and T name): `/opt/tirx-docs/TIRX_API_INDEX.md`.
 - Debug tools: `/opt/tirx-docs/tirx-debug-kernel/references/`.
 - B200 engineering articles: `/opt/tirx-docs/tirx-wiki/references/blogs/colfax/`.
 
@@ -79,31 +79,25 @@ runs trusted CPU checks and then the isolated kcoral GPU
 correctness/timing worker; a defect found by a CPU check fails the kernel. Model-issued checks and evaluator checks are logged
 separately. Submit ends the episode; it does not evaluate.
 
-The authoring boundary accepts the imports `from tvm_tirx.script import tirx as T`,
+The authoring boundary accepts the imports `from __future__ import annotations`,
+`from tvm_tirx.backend.cuda.lang import SMEMPool`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`,
-`from tvm_tirx.backend.cuda.lang import SMEMPool`, or
-`import tirx_kernels.tirx_lite as txl`; one decorated grouped_fp8_gemm; module-level constants;
-declarative DSL calls, local buffer operations and undecorated DSL helpers.
-Module-level assignments must bind names, not tuples (`M, N = 1, 2` is refused),
-to constants: literals, tuples, lists, sets and dicts of constants, arithmetic
-and bitwise operators on constants, earlier module-level constants and
-`txl.SwizzleMode` members. Kernel source may not use `while` statements, `lambda`,
-`class`, `try`/`raise`, `del`, `global`/`nonlocal`, set or dict comprehensions,
-generator expressions, names starting with `__` or attributes starting with `_`.
-Calls are limited to `T.*` and `txl.*` (including `txl.ptx[...]`), helpers
-defined in the file, `mma_shared_layout`, `SMEMPool`, `range`, `min`, `max`,
-`int`, `float`, `len`, the offset function returned by `.encode`, and the methods
-`.alloc`, `.arrive`, `.commit`, `.encode`, `.init`, `.mma_desc`, `.move_base_to`,
-`.offset_of`, `.permute`, `.ptr_to`, `.rearrange`, `.reinterpret`, `.reshape`,
-`.scope`, `.slice`, `.view`, `.wait`, `.role`, `.register_scope`, `.worker`,
-`.remote_view`, `.emit`, `.advance`, `.run_scheduler`, `.advance_coords`,
-`.consume`, `.consume_wg`, `.mark_done_if_drained`, `.valid` and `.reset`; other
-methods, such as a list's `.append`, are refused. Assignments may target new
-local names, tuples of them, and subscripts of the output or of local buffers:
-imports, parameters, the entry and helpers cannot be rebound, inputs cannot be
-written, and attributes cannot be assigned. The source is at most 100 KB.
-For custom inline kernels, host I/O, arbitrary imports and external/packed calls
-are unsupported. Native factory submissions use the separate ABI below.
+`from tvm_tirx.script import tirx as T`, `import math` and
+`import tirx_kernels.tirx_lite as txl`, one decorated grouped_fp8_gemm, and any other
+Python but the routes /opt/exploration_contract.py denies: other imports, and
+imports inside functions; names starting with `__` and attributes starting with
+`_`; assigning into `SMEMPool`, `T`, `math`, `mma_shared_layout` and `txl`, and
+writing an input; the host-call, channel and parse-later names in its
+DENIED_NAMES, `call_cpacked*` and `*_lowered`; the host routes the libraries
+hold in its HOST_LEAVES, wherever read; the builtins `__import__`, `compile`,
+`delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`,
+`open`, `quit`, `setattr` and `vars` and the exceptions `BaseException`,
+`BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the
+generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
+`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`,
+the names `Axis`, `Tx`, `script`, `tirx`, `tvm` and `tvm_tirx` unless the file
+defines them. The source is at most 100 KB. Native factory submissions use the
+separate ABI below.
 
 
 ## Submission ABI

@@ -2,9 +2,11 @@
 
 ``prepare`` compiles and checks without a GPU; ``measure`` tests and times on it.
 """
+import contextlib
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import secrets
 import shutil
@@ -210,10 +212,27 @@ def measure(*, size=128):
             "generated_code": codes}
 
 
+@contextlib.contextmanager
+def kernel_output_to_stderr():
+    """fd 1 pointed at stderr while entered: the prepare step loads, traces and compiles the candidate, whose
+    own output (a print while tracing) would otherwise precede the step's report on stdout, which the caller
+    parses whole."""
+    sys.stdout.flush()
+    saved = os.dup(1)
+    os.dup2(2, 1)
+    try:
+        yield
+    finally:
+        sys.stdout.flush()
+        os.dup2(saved, 1)
+        os.close(saved)
+
+
 def main(*, size=128, step=None):
     step = step or sys.argv[1]
     if step == 'prepare':
-        return prepare(size=size)
+        with kernel_output_to_stderr():
+            return prepare(size=size)
     if step == 'measure':
         return measure(size=size)
     raise ValueError('Unknown evaluation step')

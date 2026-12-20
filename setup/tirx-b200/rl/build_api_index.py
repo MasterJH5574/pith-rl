@@ -13,13 +13,10 @@ mounts that file at /opt/tirx-docs/TIRX_API_INDEX.md in every registry task's sa
 the executor, so it ships with a re-promotion; rerun it whenever the image's libraries change.
 With --literal it writes the index of knowledge-base option api_index_literal, committed as
 setup/tirx-b200/docs/v12j/TIRX_API_INDEX.md.
-
-Either index lists only the names the source contract accepts in kernel source
-(exploration_contract.accepted_dsl_name, read from this checkout), and a namespace only when names
-under it are accepted, so the index never shows a name that evaluate would refuse (CONTRACT_NOTE).
 """
 import argparse
 import importlib
+import importlib.util
 import inspect
 import itertools
 import sys
@@ -32,17 +29,11 @@ Each line gives the name, its kind, its signature where Python reports one, the 
 of its docstring, and the file that defines it (under the venv's site-packages). It lists
 module-level public names and every `txl.ptx` call form; members of classes and deeper
 attributes are not listed. Search with `rg -n 'NAME' /opt/tirx-docs/TIRX_API_INDEX.md`.
-"""
-# With the contract filter (main): what the index leaves out, and where else such names appear.
-CONTRACT_NOTE = """
-It lists only the names kernel source may use: those the source contract accepts
-(`DSL_NAMES` in /opt/exploration_contract.py) and every `txl.ptx`/`T.ptx` instruction; a
-namespace such as `txl.cuda` is listed for the names under it. The factory form's
-tensor-map encode, `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)`, is described in
-the task guide. The reference kernels and notes elsewhere under /opt/tirx-docs also use
-names outside this list, such as host calls (`txl.cuda.func_call`), `txl.cuda.printf`, the
-`txl.cuda.iket` profiling markers and `txl.nvshmem`; evaluate and the CPU checks refuse
-them in kernel source.
+
+The host routes the source contract denies (HOST_LEAVES in /opt/exploration_contract.py: host
+modules such as `os` and `sys`, and the like) are left out, with the names under them. The contract
+also refuses some names listed here: host-call builders and channels (the call_* builders, `T.Call`,
+`T.Op`, `func_call`, `printf`, `external_kernel`, `jit`, `compile`).
 """
 # --literal (knowledge-base option api_index_literal) lists, under each txl.ptx form, its literal
 # spellings: every combination of its required slots' choices, alone and with one choice of one optional
@@ -107,30 +98,32 @@ def public(obj):
     return sorted(name for name in names if not name.startswith('_'))
 
 
-def contract_filter():
-    """keep(name): whether the index lists a name, by this checkout's source contract: a name kernel source
-    may use (exploration_contract.accepted_dsl_name), or a namespace with such names under it."""
+def denied_module(name):
+    """Whether a name passes through an attribute the source contract denies wherever it is read (DENIED_NAMES and
+    HOST_LEAVES of this checkout's exploration_contract.py)."""
     from pathlib import Path
-    path = Path(__file__).resolve().parents[1] / 'exploration_contract.py'
-    spec = importlib.util.spec_from_file_location('exploration_contract_for_index', path)
-    contract = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(contract)
-    names = sorted(contract.DSL_NAMES) + [table + '.' for table in contract.INSTRUCTION_TABLES]
+    global _CONTRACT
+    if _CONTRACT is None:
+        spec = importlib.util.spec_from_file_location(
+            'exploration_contract_for_index', Path(__file__).resolve().parents[1] / 'exploration_contract.py')
+        _CONTRACT = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_CONTRACT)
+    parts = name.split('.')[1:]
+    return any(part in _CONTRACT.HOST_LEAVES for part in parts) or any(map(_CONTRACT.denied_name, parts[:-1]))
 
-    def keep(name):
-        return contract.accepted_dsl_name(name) or any(n.startswith((name + '.', name + '[')) for n in names)
-    return keep
+
+_CONTRACT = None
 
 
-def namespace_lines(prefix, obj, roots, depth=1, seen=None, keep=None):
+def namespace_lines(prefix, obj, roots, depth=1, seen=None):
     """One line per public name of obj, and (to `depth` levels) of the namespaces among them that
-    belong to the same package; with keep, only the names keep(name) accepts."""
+    belong to the same package."""
     seen = set() if seen is None else seen
     lines, nested = [], []
     package = (getattr(obj, '__name__', '') or '').split('.')[0]
     for name in public(obj):
-        if keep is not None and not keep(f'{prefix}.{name}'):
-            continue
+        if denied_module(f'{prefix}.{name}'):
+            continue  # a host route the source contract denies, or a name under one
         try:
             value = getattr(obj, name)
         except Exception as error:  # noqa: BLE001 - recorded, not fatal
@@ -145,9 +138,7 @@ def namespace_lines(prefix, obj, roots, depth=1, seen=None, keep=None):
             seen.add(id(value))
             nested.append((f'{prefix}.{name}', value))
     for name, value in nested:
-        inner = namespace_lines(name, value, roots, depth - 1, seen, keep)
-        if inner:
-            lines += ['', f'### `{name}`', ''] + inner
+        lines += ['', f'### `{name}`', ''] + namespace_lines(name, value, roots, depth - 1, seen)
     return lines
 
 
@@ -194,16 +185,16 @@ def ptx_lines(prefix, table, escape=lambda token: token, literal=False):
     return lines
 
 
-def build(txl, script, table, roots, escape=lambda token: token, literal=False, keep=None):
-    lines = [HEADER + (CONTRACT_NOTE if keep is not None else ''), '## `txl` (tirx_kernels.tirx_lite)', '']
-    lines += namespace_lines('txl', txl, roots, keep=keep)
+def build(txl, script, table, roots, escape=lambda token: token, literal=False):
+    lines = [HEADER, '## `txl` (tirx_kernels.tirx_lite)', '']
+    lines += namespace_lines('txl', txl, roots)
     lines += ['', '## `txl.ptx` instruction families', '',
               'Each form is `txl.ptx.<family>.<modifier>...(<operands>)`: `.{a|b}` is one attribute chosen '
               'from a slot, in the order shown, and `?` marks an optional slot. `T.ptx` has the same '
               'families.' + (' ' + LITERAL_NOTE if literal else ''), '']
     lines += ptx_lines('txl.ptx', table, escape, literal)
     lines += ['', '## `T` (tvm_tirx.script.tirx)', '']
-    lines += namespace_lines('T', script, roots, keep=keep)
+    lines += namespace_lines('T', script, roots)
     text = '\n'.join(lines) + '\n'
     limit = LITERAL_INDEX_LIMIT if literal else INDEX_LIMIT
     if len(text.encode()) > limit:
@@ -220,7 +211,7 @@ def main(argv=None):
     ptx = importlib.import_module('tvm_tirx.backend.cuda.ptx.table')
     roots = sorted({path for path in sys.path if path.endswith('site-packages')}, key=len, reverse=True)
     sys.stdout.write(build(txl, script, ptx.TABLE, roots, getattr(ptx, 'escape_token', lambda token: token),
-                           args.literal, contract_filter()))
+                           args.literal))
 
 
 if __name__ == '__main__':

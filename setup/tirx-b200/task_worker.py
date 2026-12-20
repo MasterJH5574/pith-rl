@@ -22,6 +22,7 @@ GPU; ``measure`` tests and times on it. The oracle module supplies everything ta
 The pieces that need no GPU (buffer checks, Torch conversion, the case loop) are plain functions
 so CPU tests run them with a stand-in kernel.
 """
+import contextlib
 import hashlib
 import importlib
 import json
@@ -397,10 +398,27 @@ def measure(oracle_name):
             'timing_backends': list(BACKENDS), 'candidate_samples_ms': measured, 'baseline_samples_ms': timing}
 
 
+@contextlib.contextmanager
+def kernel_output_to_stderr():
+    """fd 1 pointed at stderr while entered: the prepare step loads, traces and compiles the candidate, whose
+    own output (a print while tracing) would otherwise precede the step's report on stdout, which the caller
+    parses whole."""
+    sys.stdout.flush()
+    saved = os.dup(1)
+    os.dup2(2, 1)
+    try:
+        yield
+    finally:
+        sys.stdout.flush()
+        os.dup2(saved, 1)
+        os.close(saved)
+
+
 def main(oracle_name, step=None):
     step = step or sys.argv[1]
     if step == 'prepare':
-        return prepare(oracle_name)
+        with kernel_output_to_stderr():
+            return prepare(oracle_name)
     if step == 'measure':
         return measure(oracle_name)
     raise ValueError('Unknown evaluation step')

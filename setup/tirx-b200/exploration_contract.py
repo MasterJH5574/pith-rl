@@ -1,137 +1,99 @@
-"""Declarative authoring boundary, without a prescribed GEMM implementation.
+"""Source contract for kernel source: any Python is accepted except the known escape routes.
 
-This complements disposable process isolation; it is not a Python security proof.
-Unlike the guided contract, it does not prescribe identifiers, loops, launch
-geometry, barriers, or a change relative to the trusted timing reference.
+Kernel source runs as Python in the trusted prepare step: factory_contract.load_kernel imports it
+(factory_contract.py:76-79, task_worker.py:233) with the full builtins, and the TIRx parser traces a T.function.
+The contract refuses only specific APIs and constructs that reach the host process, the libraries' internals or
+the timing from there (deny_violations, binding_violations), each with its evidence beside it, plus the imports
+and the entry's ABI; any other name is left to the trace, which fails on a name that does not exist. It
+complements process isolation and the checks of the compiled module (factory_contract.module_violations,
+library_violations); it is not a Python security proof.
 """
 import ast
 
+# A module imported in the prepare step runs there (factory_contract.py:79): only the DSL libraries, math and
+# the annotations future (both used by knowledge-base kernels).
 IMPORTS = {
     'from tvm_tirx.script import tirx as T',
     'from tvm_tirx.backend.cuda.lang import SMEMPool',
     'from tvm_tirx.backend.cuda.layout import mma_shared_layout',
     'import tirx_kernels.tirx_lite as txl',
+    'import math',
+    'from __future__ import annotations',
 }
-FORBIDDEN = {'call_extern', 'call_packed', 'call_cpacked', 'call_intrin',
-             'llvm_intrin', 'extern', 'evaluate', 'macro', 'compile', 'jit'}
-# The methods a kernel may call, in both submission forms: the tensor, pool, descriptor and barrier
-# methods the TIRx-lite README documents (.offset_of, .permute, .rearrange and .scope among them),
-# and the warp-role, pipeline-state and scheduler methods (txl.specialize roles, txl.RingState,
-# txl.PipelineState, the txl schedulers) that the factory form has always accepted.
-METHODS = {'ptr_to', 'alloc', 'move_base_to', 'commit', 'mma_desc', 'encode',
-           'init', 'slice', 'view', 'reinterpret', 'reshape', 'wait', 'arrive',
-           'offset_of', 'permute', 'rearrange', 'scope',
-           'role', 'register_scope', 'worker', 'remote_view', 'emit', 'advance', 'run_scheduler',
-           'advance_coords', 'consume', 'consume_wg', 'mark_done_if_drained', 'valid', 'reset'}
-# Enum classes whose members a module-level constant may name (the README spells swizzles as
-# txl.SwizzleMode.SWIZZLE_128B_ATOM).
-CONSTANT_ENUMS = {'txl.SwizzleMode', 'txl.smem.SwizzleMode'}
+IMPORT_NAMES = ('T', 'txl', 'mma_shared_layout', 'SMEMPool', 'math')
+# The host-call builders, compile and the parse-later jit (also the factory form's own list).
+FORBIDDEN = {'call_extern', 'call_packed', 'call_cpacked', 'call_intrin', 'compile', 'jit'}
 
-# The DSL names kernel source may use. A name is an attribute chain from T or txl, spelled exactly; a
-# subscript is written [] (txl.ptx[]). txl forwards the names it does not define to T, so each name of
-# SCRIPT_NAMES and DTYPES is accepted as T.<name> and txl.<name>, and each of CUDA_NAMES as
-# T.cuda.<name> and txl.cuda.<name>. A chain below an instruction table spells a PTX instruction and
-# its modifiers (txl.ptx.ld.global_.f32, txl.ptx["fence.proxy.async.shared::cta"]) and is accepted.
-# The list is the device-kernel language of the TIRx-lite README and the task guides, and every name the
-# recorded correct candidates use. Not on it: host calls (the call_* builders, T.Call, T.Op), the IR,
-# parser and Python-callback constructors (make_node, pyfunc, setattr_, func_attr, ...), the
-# libraries' Python modules (T.ir, T.external_kernel, txl.entry, ...), the CUDA debug escapes
-# (T.cuda.printf, T.cuda.func_call, timers, IKET events) and the other backends' namespaces.
-# Added after the knowledge base was checked against the list (every T/txl name its guides, API index,
-# examples and reference kernels spell): the layout constructors (TileLayout, ComposeLayout, Iter and the
-# S[...]/R[...] spec builders, FFI data objects that emit nothing), handle_add_byte_offset (one fixed
-# pointer-offset intrinsic, as ptr_byte_offset) and txl.smem's and txl.idioms' re-exports of names already
-# listed. Not added: meta_var (the identity: T.meta_var(f)(...) calls any host callable f), the let
-# annotation (T.let[f] calls f at trace time) and the constexpr marker (the parser strips it, leaving the
-# call of its argument).
-INSTRUCTION_TABLES = ('T.ptx', 'txl.ptx')
-DTYPE_SCALARS = ('bool', 'boolean', 'void', 'bfloat16', 'bf16', 'f16', 'f32', 'f64',
-                 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64')
-DTYPE_VECTORS = ('float16', 'float32', 'float64', 'float4_e2m1fn', 'float6_e2m3fn', 'float6_e3m2fn',
-                 'float8_e3m4', 'float8_e4m3', 'float8_e4m3b11fnuz', 'float8_e4m3fn', 'float8_e4m3fnuz',
-                 'float8_e5m2', 'float8_e5m2fnuz', 'float8_e8m0fnu',
-                 'int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64')
-DTYPES = {*DTYPE_SCALARS, *(base + lanes for base in DTYPE_VECTORS
-                            for lanes in ('', 'x2', 'x4', 'x8', 'x16', 'x32', 'x64'))}
-SCRIPT_NAMES = {
-    # expressions
-    'abs', 'acos', 'acosh', 'address_of', 'asin', 'asinh', 'atan', 'atan2', 'atanh', 'atomic_add',
-    'bitwise_and', 'bitwise_not', 'bitwise_or', 'bitwise_xor', 'cast', 'ceil', 'ceildiv', 'clz',
-    'copysign', 'cos', 'cosh', 'dtype', 'erf', 'exp', 'exp10', 'exp2', 'fabs', 'floor', 'floordiv',
-    'floormod', 'fma', 'fmod', 'hypot', 'if_then_else', 'infinity', 'isfinite', 'isinf', 'isnan',
-    'isnullptr', 'ldexp', 'likely', 'log', 'log10', 'log1p', 'log2', 'logical_and', 'logical_not',
-    'logical_or', 'max', 'max_value', 'min', 'min_value', 'nearbyint', 'nextafter', 'popcount', 'pow',
-    'ptr_byte_offset', 'reinterpret', 'round', 'rsqrt', 'select', 'shift_left', 'shift_right',
-    'sigmoid', 'sin', 'sinh', 'sqrt', 'tan', 'tanh', 'trunc', 'truncdiv', 'truncmod',
-    'eq_', 'ne_', 'lt_', 'le_', 'gt_', 'ge_', 'and_', 'or_', 'not_', 'if_then_else_',
-    'gpu_warp_activemask', 'gpu_warp_shuffle', 'gpu_warp_shuffle_down', 'gpu_warp_shuffle_up',
-    'gpu_warp_shuffle_xor',
-    # expression nodes and types
-    'Add', 'And', 'BitwiseAnd', 'BitwiseNot', 'BitwiseOr', 'BitwiseXor', 'Broadcast', 'Cast', 'Div',
-    'EQ', 'FloatImm', 'FloorDiv', 'FloorMod', 'GE', 'GT', 'IntImm', 'LE', 'LShift', 'LT', 'Max', 'Min',
-    'Mod', 'Mul', 'NE', 'Not', 'Or', 'RShift', 'Ramp', 'Select', 'Shuffle', 'Sub', 'Var',
-    'broadcast', 'ramp', 'Ptr', 'ptr', 'handle', 'Tensor', 'TensorMap',
-    # statements, scopes and storage
-    'function', 'device_entry', 'launch_thread', 'if_', 'then_', 'else_', 'assign', 'bind_',
-    'serial', 'unroll', 'vectorized', 'grid', 'for_', 'while_', 'break_', 'continue_', 'return_',
-    'gpu_thread_return', 'assume', 'assume_aligned', 'assume_always', 'static_assert',
-    'local_scalar', 'shared_scalar', 'decl_scalar', 'alloc_scalar', 'alloc_local', 'alloc_shared',
-    'alloc_tensor', 'decl_tensor', 'tensor_store',
-    'handle_add_byte_offset', 'Iter', 'R[]',
-}
-# Names of T that tirx-lite deliberately does not forward (txl.<name> raises AttributeError), so they are
-# accepted as T.<name> only.
-T_NAMES = {'TileLayout', 'TileLayout.from_iters', 'ComposeLayout', 'S[]'}
-TXL_NAMES = {
-    'kernel', 'device_entry', 'cta_id', 'thread_id', 'warp_id', 'lane_id', 'specialize',
-    'warp_id_in_role', 'tid_in_role', 'smem_pool', 'smem_desc_add_16B_offset', 'local_scalar',
-    'alloc_local', 'alloc_tensor', 'decl_tensor', 'stack_alloca', 'reinterpret', 'uniform',
-    'keep_alive', 'cu_tensor_map_encode_tiled', 'query_cancel_first_ctaid_x',
-    'Pipeline', 'PipelineState', 'MBarrier', 'TMABar', 'TCGen05Bar', 'RingState', 'SmemDescriptor',
-    'KDesc', 'KStep', 'KTile', 'KTileView', 'ClusterLaunchControlScheduler',
-    'ClusterPersistentScheduler2D', 'FlashAttentionLPTScheduler', 'FlashAttentionLinearScheduler',
-    'SwizzleMode', 'smem.smem_desc_add_16B_offset', 'smem.SmemDescriptor', 'smem.KTileView',
-    'idioms.FULL_MASK', 'idioms.cast_f16x2_to_f32x2', 'idioms.decode_instr_descriptor',
-    'idioms.mma_chain', 'idioms.sigmoid_tanh_approx_f32', 'idioms.warp_scan_add',
-    'idioms.KTileView', 'smem.KDesc', 'smem.KStep', 'smem.KTile', 'smem.smem_pool', 'smem.SMEMPool',
-    'smem.mma_shared_layout', 'smem.SwizzleMode', 'smem.TileLayout', 'smem.TileLayout.from_iters',
-    'smem.ComposeLayout', 'smem.S[]',
-    *(f'{enum}.{member}{value}' for enum in ('SwizzleMode', 'smem.SwizzleMode')
-      for member in ('SWIZZLE_NONE', 'SWIZZLE_32B_ATOM', 'SWIZZLE_64B_ATOM', 'SWIZZLE_128B_ATOM')
-      for value in ('', '.value')),
-}
-CUDA_NAMES = {
-    'LaunchConfig', 'KernelAttributes', 'BackendConfig', 'TCGen05InstrDescriptorAttrs',
-    'TCGen05InstrDescriptorBlockScaledAttrs', 'TensorMapEncodeTiledAttr',
-    'any_sync', 'atomic_add', 'atomic_cas', 'ballot_sync', 'bfloat1622float2', 'bfloat162float',
-    'block_dim', 'block_idx', 'bmma_sync', 'clock64', 'cluster_cta_id', 'cluster_dim', 'cluster_id',
-    'cluster_sync', 'cta_max', 'cta_min', 'cta_pair_id', 'cta_reduce', 'cta_sum', 'cta_sync',
-    'cvta_generic_to_shared', 'decl_tmem', 'elect_sync', 'fadd2_rn', 'fdividef', 'ffs_u32',
-    'float22bfloat162_rn', 'float22bfloat162_rn_from_float2', 'float22half2', 'float2_x', 'float2_y',
-    'float8tohalf8', 'float_as_uint', 'fmul2_rn', 'fp8x4_e4m3_from_float4', 'get_tmem_addr',
-    'grid_dim', 'grid_sync', 'half2float', 'half8tofloat8', 'hmax2', 'hmin2', 'lane_id',
-    'linear_thread_id', 'make_float2', 'mbarrier_wait', 'mbarrier_wait_acquire_cluster', 'mma_fill',
-    'mma_store', 'mov_sreg', 'nano_sleep', 'reduce_add_sync_u32', 'reduce_min_sync_u32',
-    'sm100_2sm_leader_smem_addr', 'smem_addr_from_uint64', 'syncthreads_and', 'syncthreads_or',
-    'tcgen05_encode_instr_descriptor', 'tcgen05_encode_instr_descriptor_block_scaled',
-    'tcgen05_encode_matrix_descriptor', 'tcgen05.encode_instr_descriptor',
-    'tcgen05.encode_instr_descriptor_block_scaled', 'tcgen05.encode_matrix_descriptor',
-    'tensormap_encode_tiled', 'thread_fence', 'thread_idx', 'thread_in_warpgroup', 'thread_rank',
-    'trap_when_assert_failed', 'uint_as_float', 'wait_until', 'warp_id', 'warp_in_warpgroup',
-    'warp_max', 'warp_min', 'warp_reduce', 'warp_sum', 'warp_sync', 'warpgroup_id', 'warpgroup_sync',
-    'wgmma_encode_matrix_descriptor', 'wgmma_noop_barrier', 'wgmma.encode_matrix_descriptor',
-    'wgmma.noop_barrier',
-}
-DSL_NAMES = frozenset({
-    *(f'{root}.{name}' for root in ('T', 'txl') for name in SCRIPT_NAMES | DTYPES),
-    *(f'T.{name}' for name in T_NAMES),
-    *(f'{root}.{name}.dtype' for root in ('T', 'txl') for name in DTYPES),
-    *(f'{root}.cuda.{name}' for root in ('T', 'txl') for name in CUDA_NAMES),
-    *(f'txl.{name}' for name in TXL_NAMES),
+# Attribute names refused wherever they are read, with the library code that shows the route (paths under the
+# image's site-packages/tvm_tirx):
+# - call_extern, call_pure_extern (tirx/op/__init__.py:464, 434): a call of any extern symbol by name;
+#   call_packed, call_cpacked, call_packed_lowered, call_cpacked_lowered (tirx/op/__init__.py:282, 363, 242,
+#   262): any registered packed function by name; call_intrin, call_llvm_intrin, call_llvm_pure_intrin
+#   (tirx/op/__init__.py:394, 494, 538): any intrinsic by name, the packed calls included; call_ffi_kernel
+#   (tirx/op/__init__.py:332): any symbol by name; Call, Op (ir/expr.py:699, ir/op.py:29): the same calls built
+#   from an operator name. Each reaches a host function when the measure step runs the compiled module.
+# - func_call (backend/cuda/op.py:95): CUDA source text compiled into the kernel; printf (the tirx.cuda.printf
+#   op, exposed by ir/_expose_api.py:203): device output to the measure step's stdout, which is its report
+#   (task_worker.main: measure is not redirected; the entry prints the report's JSON).
+# - external_kernel (tirx/script/ir_builder/external_kernel.py): kernels from external source or binaries.
+# - jit (tirx/script/jit.py:65): a body parsed later, on .specialize(), in the parser's namespace
+#   (script/parser/entry.py:616-627 binds tvm and tvm_tirx there), where PARSER_NAMES is not checked. T.macro
+#   and T.inline (script/parser/entry.py:480) are parsed the same way and are checked like T.function instead.
+# - compile (tirx/_compile.py:164): runs the compiler in the prepare step; its Executable's export_library runs
+#   the host compiler.
+DENIED_NAMES = FORBIDDEN | {'call_pure_extern', 'call_llvm_intrin', 'call_llvm_pure_intrin', 'call_ffi_kernel',
+                            'Call', 'Op', 'func_call', 'printf', 'external_kernel'}
+DENIED_PREFIXES = ('call_cpacked',)
+DENIED_SUFFIXES = ('_lowered',)
+# Attribute names under which a module reachable from T or txl holds a host route (a host module, a function
+# that runs a process, loads a library or reads private attributes, or the root package), generated in the
+# image by rl/host_leaves.py from its ROUTE_MODULES and ROUTE_OBJECTS (the evidence of each) and pinned here; refused wherever read,
+# so a module carried as a value does not get past them. None is an attribute in the census's 3,721 sources
+# but tvm_ffi.load_module, get_global_func, importlib.import_module and pathlib.Path on refused imports.
+HOST_LEAVES = frozenset({
+    'CodeType', 'DumpIR', 'FunctionType', 'Path', 'atexit', 'builtins', 'cc', 'from_json_graph_str',
+    'get_global_func', 'getattr_static', 'import_module', 'importlib', 'inspect', 'linecache', 'linker',
+    'load_lib_ctypes', 'load_module', 'logging', 'metadata', 'multiprocessing', 'np', 'nvcc', 'operator',
+    'os', 'parser', 'pathlib', 'profile', 'register_global_func', 'rocm', 'shutil', 'signal', 'subprocess',
+    'sys', 'tar', 'tempfile', 'tvm_ffi', 'tvm_ffi_libinfo', 'tvm_tirx', 'types',
 })
-CONSTANT_OPERATORS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow,
-                      ast.LShift, ast.RShift, ast.BitOr, ast.BitXor, ast.BitAnd,
-                      ast.UAdd, ast.USub, ast.Invert, ast.Not)
+# Single-underscore names under which a module reachable from T or txl holds a module (a module behind a private
+# name was never part of the public API, so HOST_LEAVES never looked inside it), a route object (iket._run_process)
+# or a loaded shared library (ctypes.CDLL), generated with HOST_LEAVES by rl/host_leaves.py (private_leaves).
+# Refused even as self._x: a method's first parameter can be any object (A.m(T) hands m the T module).
+PRIVATE_ROUTES = frozenset({
+    '_I', '_T', '_autoload_backends', '_base', '_compile', '_constant', '_cuda_op', '_entry', '_expose_api',
+    '_expr', '_ffi_api', '_ffi_instrument_api', '_ffi_transform_api', '_generated', '_impl', '_importlib',
+    '_ir', '_llvm_backend', '_math', '_metal_op', '_native', '_nvcc', '_op', '_prim_expr_overload',
+    '_prim_ffi', '_prim_ffi_api', '_python', '_re', '_rocm', '_run_process', '_shared_ffi_api',
+    '_shared_frame', '_struct', '_sys', '_tar', '_tensor', '_tensor_expr_overload', '_tensor_view', '_tir',
+    '_tir_op', '_trn_op', '_tvm_ffi', '_tvm_ffi_api', '_tvm_ffi_orcjit', '_utils', '_version',
+})
+# Builtins refused wherever read; each is the builtin in the imported candidate (test_contract_denylist.
+# RouteReachability): eval, exec, compile run code the contract never sees; open reaches files; __import__ any
+# module; getattr, setattr and delattr read and write private and dunder attributes by a string; globals, locals
+# and vars return a namespace holding '__builtins__'; exit and quit raise SystemExit; help imports any module by
+# name (pydoc.py:2146 Helper.help -> 1806 locate -> 445 safeimport).
+DENIED_BUILTINS = frozenset({'eval', 'exec', 'compile', 'open', '__import__', 'getattr', 'setattr', 'delattr',
+                             'globals', 'locals', 'vars', 'exit', 'quit', 'help'})
+# Exceptions that are not an Exception: raised from kernel source they pass every `except Exception` of the
+# prepare step (task_worker.py:233-235) and end it without a report (raise SystemExit(0) exits 0 with an empty
+# stdout, which the evaluator cannot parse).
+EXIT_EXCEPTIONS = frozenset({'SystemExit', 'KeyboardInterrupt', 'GeneratorExit', 'BaseException',
+                             'BaseExceptionGroup'})
+# The frame and code of a generator, coroutine or async generator (RouteReachability): the frame's f_globals
+# holds '__builtins__', its f_back is the caller's (trusted) frame, and a code object's replace() builds code the
+# contract never sees.
+INTROSPECTION_ATTRIBUTES = frozenset({'gi_frame', 'gi_code', 'cr_frame', 'cr_code', 'ag_frame', 'ag_code'})
+# Names the TIRx parser binds in the namespace of a T.function, T.macro or T.inline (script/parser/entry.py:616-627: tvm, tvm_tirx and the
+# script modules), the root package among them; refused there unless the file binds the name.
+PARSER_NAMES = frozenset({'tvm', 'tvm_tirx', 'tirx', 'script', 'Axis', 'Tx'})
+# The decorators whose function body the parser parses in that namespace.
+PARSED = frozenset({'T.function', 'T.macro', 'T.inline', 'txl.macro'})
+# The launch stream (backend/cuda/launch/table.py:106: None is the current stream): the evaluator times the
+# kernel on the current stream (gpu_timing.samples_ms), so a launch on another stream is not timed. Refused as a
+# keyword of any call unless None, and ** in a LaunchConfig call.
+LAUNCH_STREAM = 'stream'
 
 
 class ContractViolations(ValueError):
@@ -150,106 +112,162 @@ def raise_violations(violations):
         raise ContractViolations(distinct)
 
 
-def constant_value(node, constants):
-    """Whether a module-level value is a constant: a literal; a tuple, list, set or dict of
-    constants; arithmetic or bitwise operators on constants; an earlier module-level constant by
-    name; or a member of a CONSTANT_ENUMS class."""
-    if isinstance(node, ast.Constant):
-        return True
-    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-        return all(constant_value(e, constants) for e in node.elts)
-    if isinstance(node, ast.Dict):
-        return all(k is not None and constant_value(k, constants) for k in node.keys) and all(
-            constant_value(v, constants) for v in node.values)
-    if isinstance(node, ast.UnaryOp):
-        return isinstance(node.op, CONSTANT_OPERATORS) and constant_value(node.operand, constants)
-    if isinstance(node, ast.BinOp):
-        return (isinstance(node.op, CONSTANT_OPERATORS) and constant_value(node.left, constants)
-                and constant_value(node.right, constants))
-    if isinstance(node, ast.Name):
-        return node.id in constants
-    if isinstance(node, ast.Attribute):
-        return ast.unparse(node.value) in CONSTANT_ENUMS and not node.attr.startswith('_')
-    return False
-
-
-def dsl_name(func):
-    """Whether a call's callee names the DSL itself: an attribute or subscript chain rooted at T or txl
-    with no call inside it (txl.ptx.ld.global_.f32, txl.ptx["and.b32"], T.cuda.cta_sync). A method of a
-    value the DSL returned (txl.smem_pool().offset_of, txl.thread_id().astype) is a method call, which
-    only the METHODS list allows, as it would be on a named variable. Calling a DSL call's result directly
-    (a decorator factory, txl.kernel(...)(device)) stays a DSL call."""
-    if isinstance(func, ast.Call):
-        return dsl_name(func.func)
-    node = func
-    while isinstance(node, (ast.Attribute, ast.Subscript)):
-        node = node.value
-    return node is not func and isinstance(node, ast.Name) and node.id in ('T', 'txl')
-
-
-def dsl_chain(node, aliases=None, *, spelled=False):
-    """The DSL name an attribute/subscript chain spells, as DSL_NAMES writes it ('T.cuda.cta_sync',
-    'txl.ptx[]'), or None when it is not rooted at T, txl or a name aliasing one of them (aliases:
-    {name: 'T' or 'txl'}). spelled keeps an alias's own name as the root (I.cuda.cta_sync)."""
+def dsl_chain(node, aliases=None):
+    """The T/txl chain an attribute/subscript chain spells ('T.cuda.cta_sync', 'txl.ptx[]'), resolving a plain
+    alias of a namespace (aliases: {name: namespace}); None when it is not rooted at one."""
     parts = []
     while isinstance(node, (ast.Attribute, ast.Subscript)):
         parts.append('.' + node.attr if isinstance(node, ast.Attribute) else '[]')
         node = node.value
-    if not isinstance(node, ast.Name) or (aliases or {}).get(node.id, node.id) not in ('T', 'txl'):
+    if not isinstance(node, ast.Name):
         return None
-    root = node.id if spelled else (aliases or {}).get(node.id, node.id)
-    return root + ''.join(reversed(parts))
-
-
-def accepted_dsl_name(name, accepted=frozenset()):
-    """Whether kernel source may use this DSL name: one of DSL_NAMES (or of accepted), or a chain below an
-    instruction table."""
-    return (name in DSL_NAMES or name in accepted
-            or any(name.startswith(table + sep) for table in INSTRUCTION_TABLES for sep in ('.', '[')))
+    root = node.id if node.id in ('T', 'txl') else (aliases or {}).get(node.id)
+    return root and root + ''.join(reversed(parts))
 
 
 def dsl_aliases(tree):
-    """{name: 'T' or 'txl'} for each name a plain assignment binds to T or txl (I = T)."""
-    return {t.id: n.value.id for n in ast.walk(tree) if isinstance(n, ast.Assign)
-            and isinstance(n.value, ast.Name) and n.value.id in ('T', 'txl')
-            for t in n.targets if isinstance(t, ast.Name)}
+    """{name: chain} for each name every binding of which is a plain assignment of one T/txl chain (ring = txl.ring,
+    K = txl.kernel)."""
+    values, other, plain = {}, set(), set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) for t in n.targets):
+            for t in n.targets:
+                plain.add(id(t))
+                values.setdefault(t.id, set()).add(dsl_chain(n.value))
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)) and id(n) not in plain:
+            other.add(n.id)
+        elif isinstance(n, ast.arg):
+            other.add(n.arg)
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            other.add(n.name)
+    return {name: next(iter(v)) for name, v in values.items()
+            if name not in other and len(v) == 1 and next(iter(v)) is not None and name not in ('T', 'txl')}
 
 
-def dsl_violations(tree, accepted=frozenset()):
-    """[(message, node)] for the DSL names of one file: each chain from T, txl or an alias of them
-    (I = T) that accepted_dsl_name refuses, each other use of those names, and keyword unpacking (**) in a
-    call. A chain with a private or FORBIDDEN attribute is left to that rule. (A backend_config is checked
-    after tvm.compile, on the configuration it resolves to: factory_contract.module_violations.)"""
+def ptx_modifier(node, aliases):
+    """Whether an attribute is a modifier past the family of a txl.ptx / T.ptx instruction chain
+    (txl.ptx.fence.sc.sys: .sys is the PTX system scope). No instruction family is a module (each is an
+    instruction proxy), so no host route lies past one."""
+    chain = dsl_chain(node, aliases) or ''
+    return chain.startswith(('txl.ptx.', 'T.ptx.')) and chain.count('.') >= 3
+
+
+def denied_name(name):
+    return name in DENIED_NAMES or name.startswith(DENIED_PREFIXES) or name.endswith(DENIED_SUFFIXES)
+
+
+def deny_violations(tree, packed_calls=frozenset()):
+    """[(message, node)] for the deny rules above. packed_calls: id() of the call_packed attributes the form
+    accepts (the factory's tensor-map encode)."""
     aliases = dsl_aliases(tree)
-    roots = {'T', 'txl', *aliases}
-    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    bound = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            bound.add(n.id)
+        elif isinstance(n, ast.arg):
+            bound.add(n.arg)
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.alias)):
+            bound.add(getattr(n, 'name', None) if not isinstance(n, ast.alias) else (n.asname or n.name).split('.')[0])
     found = []
     for n in ast.walk(tree):
-        up = parent.get(n)
-        if isinstance(n, (ast.Attribute, ast.Subscript)) and not (
-                isinstance(up, (ast.Attribute, ast.Subscript)) and up.value is n):
-            name = dsl_chain(n, aliases)
-            parts = name.replace('[]', '.').split('.') if name else []
-            if name and not accepted_dsl_name(name, accepted) and not any(
-                    p.startswith('_') or p in FORBIDDEN for p in parts):
-                found.append(('Unsupported DSL name: ' + dsl_chain(n, aliases, spelled=True), n))
-        if isinstance(n, ast.Name) and n.id in roots and isinstance(n.ctx, ast.Load):
-            chain_root = isinstance(up, (ast.Attribute, ast.Subscript)) and up.value is n
-            alias = isinstance(up, ast.Assign) and up.value is n and n.id in ('T', 'txl')
-            if not (chain_root or alias):
-                found.append((f'Unsupported use of {n.id}: only {n.id}.<name> is accepted', n))
-        if isinstance(n, ast.keyword):
-            if n.arg is None:
-                found.append(('Unsupported Python syntax: keyword unpacking (**)', n.value))
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in DENIED_BUILTINS:
+            found.append(('Denied builtin: ' + n.id, n))
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in EXIT_EXCEPTIONS:
+            found.append(('Denied exception: ' + n.id, n))
+        if isinstance(n, ast.Attribute):
+            if n.attr in INTROSPECTION_ATTRIBUTES:
+                found.append(('Denied introspection attribute: ' + n.attr, n))
+            elif denied_name(n.attr) and id(n) not in packed_calls:
+                found.append(('Denied name: ' + n.attr, n))
+            elif n.attr in HOST_LEAVES and not ptx_modifier(n, aliases):
+                found.append(('Denied host route: ' + n.attr, n))
+        if isinstance(n, ast.keyword) and n.arg == LAUNCH_STREAM and not (
+                isinstance(n.value, ast.Constant) and n.value.value is None):
+            found.append(('Denied launch stream: ' + ast.unparse(n)[:80], n))
+        if isinstance(n, ast.Call) and (dsl_chain(n.func, aliases) or '').endswith('LaunchConfig'):
+            for keyword in n.keywords:
+                if keyword.arg is None:
+                    found.append(('Denied launch stream: ' + ast.unparse(keyword)[:80], keyword))
+    # Inside a function the parser parses in its namespace (decorated with T.function, T.macro or T.inline, or
+    # passed to one), a parser name the file does not bind.
+    roots = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and any(
+        dsl_chain(d.func if isinstance(d, ast.Call) else d, aliases) in PARSED for d in n.decorator_list)]
+    applied = {a.id for n in ast.walk(tree) if isinstance(n, ast.Call) and (
+        dsl_chain(n.func, aliases) in PARSED or isinstance(n.func, ast.Call) and dsl_chain(n.func.func, aliases) in PARSED)
+        for a in n.args if isinstance(a, ast.Name)}
+    roots += [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in applied]
+    for root in roots:
+        names = {id(n): n for part in [*root.body, root.args, *([root.returns] if root.returns else [])]
+                 for n in ast.walk(part)
+                 if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in PARSER_NAMES and n.id not in bound}
+        found += [('Denied parser name: ' + n.id, n) for n in names.values()]
+    return found
 
+
+def own_private_attributes(tree):
+    """id() of the attribute nodes self._x (one leading underscore, not one of PRIVATE_ROUTES) whose root is the first
+    parameter of a method of a class defined in the file: the model's own objects' private attributes."""
+    own = set()
+    for cls in ast.walk(tree):
+        if not isinstance(cls, ast.ClassDef):
+            continue
+        for method in cls.body:
+            if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and method.args.args:
+                first = method.args.args[0].arg
+                own |= {id(n) for n in ast.walk(method) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
+                        and n.value.id == first and n.attr.startswith('_') and not n.attr.startswith('__')
+                        and n.attr not in PRIVATE_ROUTES}
+    return own
+
+
+def entry_input_writes(fn, inputs):
+    """[(message, node)] for subscript stores rooted at one of the entry's inputs inside the entry fn itself, not in
+    a nested function or class that binds the same name."""
+    found = []
+
+    def visit(node, shadowed):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                args = child.args
+                names = {a.arg for a in [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg] if a}
+                visit(child, shadowed | names)
+                continue
+            if isinstance(child, ast.Subscript) and isinstance(child.ctx, (ast.Store, ast.Del)):
+                root = child.value
+                while isinstance(root, (ast.Attribute, ast.Subscript)):
+                    root = root.value
+                if isinstance(root, ast.Name) and root.id in inputs and root.id not in shadowed:
+                    found.append(('Cannot write an input: ' + root.id, child))
+            visit(child, shadowed)
+    visit(fn, set())
+    return found
+
+
+def binding_violations(tree, inputs=(), entry=None):
+    """[(message, node)] for assigning an attribute of an import or an alias of one (T.x = f would replace library
+    code that the prepare step's own compile and checks run next, task_worker.py:238-245) and writing an input
+    (a subscript store rooted at one of inputs: the evaluator times 50 launches on the same buffers without
+    restoring them, task_worker.py:392, so a kernel that changes its inputs changes the work it is timed on)."""
+    aliases = dsl_aliases(tree)
+    found = []
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Attribute, ast.Subscript)) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            root = n.value
+            while isinstance(root, (ast.Attribute, ast.Subscript)):
+                root = root.value
+            name = isinstance(root, ast.Name) and root.id
+            if name in IMPORT_NAMES or name in aliases:
+                found.append(('Cannot assign an attribute of an import: ' + ast.unparse(n)[:80], n))
+    if entry is not None:
+        found += entry_input_writes(entry, set(inputs))
     return found
 
 
 def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names=()):
-    """Check the inline form. A file without exactly one module-level def of the entry raises
-    ValueError at once; otherwise every violation found is raised together (ContractViolations).
-    Module-level assignments to metadata_names (the literal __all__ factory_contract checks) are
-    skipped."""
+    """Check the inline form. A file without exactly one module-level def of the entry raises ValueError at
+    once; otherwise every violation found is raised together (ContractViolations). Module-level assignments
+    to metadata_names (the literal __all__ factory_contract checks) are skipped."""
     if len(source) > 100000:
         raise ValueError('Source exceeds 100 KB')
     tree = ast.parse(source)
@@ -265,18 +283,6 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names
         violations.append((message, getattr(node, 'lineno', None)))
 
     fn = entries[0]
-    helpers = sorted((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n is not fn),
-                     key=lambda n: (n.lineno, n.col_offset))
-    helper_names = {n.name for n in helpers}
-    reserved = {'T', 'txl', entry, 'mma_shared_layout', 'SMEMPool', *parameters}
-    named = set()
-    for n in helpers:
-        if n.name in reserved or n.name in named:
-            refuse('DSL helpers must have distinct, non-reserved names', n)
-        named.add(n.name)
-    for n in helpers:
-        if n.decorator_list:
-            refuse('Only the gemm entry may be decorated', n.decorator_list[0])
     args = fn.args
     if ([n.arg for n in args.args] != list(parameters) or args.defaults
             or args.kw_defaults or args.vararg or args.kwarg or args.kwonlyargs or args.posonlyargs):
@@ -284,73 +290,15 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names
     decorators = [ast.unparse(n.func if isinstance(n, ast.Call) else n) for n in fn.decorator_list]
     if decorators not in [['T.function'], ['txl.kernel']]:
         refuse('Use @T.function or @txl.kernel', fn)
-    constants = set()
-    for n in tree.body:
-        if isinstance(n, ast.FunctionDef):
-            continue
-        if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str):
-            continue
-        if isinstance(n, (ast.Import, ast.ImportFrom)) and ast.unparse(n) in IMPORTS:
-            continue
-        if isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) for t in n.targets):
-            if not constant_value(n.value, constants):
-                refuse('Unsupported module-level constant: ' + ', '.join(t.id for t in n.targets), n)
-            constants.update(t.id for t in n.targets)
-            continue
-        refuse('Only documented imports, literal constants, gemm and DSL helpers are allowed', n)
-    protected = reserved | helper_names
-    descriptor_offsets = set()
-    for node in ast.walk(fn):
-        if (isinstance(node, ast.Assign) and len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Tuple) and len(node.targets[0].elts) == 2
-                and isinstance(node.targets[0].elts[1], ast.Name)
-                and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
-                and node.value.func.attr == 'encode'):
-            descriptor_offsets.add(node.targets[0].elts[1].id)
+    own = own_private_attributes(tree)
     for n in ast.walk(tree):
-        if isinstance(n, (ast.Import, ast.ImportFrom)) and n not in tree.body:
+        if isinstance(n, (ast.Import, ast.ImportFrom)) and (n not in tree.body or ast.unparse(n) not in IMPORTS):
             refuse('Imports must be module-level and allowlisted', n)
-        if isinstance(n, (ast.Lambda, ast.ClassDef, ast.Try, ast.Raise, ast.Delete,
-                          ast.Global, ast.Nonlocal, ast.While, ast.AsyncFunctionDef,
-                          ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            refuse('Unsupported Python syntax: ' + type(n).__name__, n)
-        if isinstance(n, ast.arg) and n.arg in protected - set(parameters):
-            refuse('Cannot shadow an import, entry or helper with an argument', n)
-        if isinstance(n, (ast.For, ast.comprehension)) and any(isinstance(t, ast.Name) and t.id in protected for t in ast.walk(n.target)):
-            refuse('Cannot rebind a protected name in a loop', n if isinstance(n, ast.For) else n.target)
-        if isinstance(n, ast.comprehension) and n.is_async:
-            refuse('Async comprehensions are unsupported', n.target)
         if isinstance(n, ast.Name) and n.id.startswith('__'):
             refuse('Private names are unsupported', n)
-        if isinstance(n, ast.Attribute) and (n.attr.startswith('_') or n.attr in FORBIDDEN):
+        if isinstance(n, ast.Attribute) and n.attr.startswith('_') and id(n) not in own:
             refuse('Unsupported attribute: ' + n.attr, n)
-        if isinstance(n, ast.Call):
-            name = ast.unparse(n.func)
-            allowed = name in {'mma_shared_layout', 'SMEMPool', 'range', 'min', 'max', 'int', 'float', 'len'} | helper_names
-            allowed |= name in descriptor_offsets
-            allowed |= dsl_name(n.func)
-            allowed |= isinstance(n.func, ast.Attribute) and n.func.attr in METHODS
-            if not allowed:
-                refuse('Unsupported authoring call: ' + name, n)
-        if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
-            for target in targets:
-                if isinstance(target, (ast.Tuple, ast.List)) and all(
-                        isinstance(t, ast.Name) and t.id not in protected for t in target.elts):
-                    continue
-                if isinstance(target, ast.Name) and target.id not in protected:
-                    continue
-                if isinstance(target, ast.Subscript):
-                    root = target.value
-                    while isinstance(root, ast.Subscript):
-                        root = root.value
-                    if isinstance(root, ast.Name) and root.id not in {*parameters[:-1], 'T', 'txl'}:
-                        continue
-                refuse('Cannot rebind imports, mutate inputs or assign attributes', n)
-    # The entry's decorator itself is left to the decorator rule (its arguments are checked).
-    decorators = {id(n.func if isinstance(n, ast.Call) else n) for n in fn.decorator_list}
-    for message, node in dsl_violations(tree):
-        if id(node) not in decorators:
-            refuse(message, node)
+    for message, node in binding_violations(tree, parameters[:-1], entry=fn) + deny_violations(tree):
+        refuse(message, node)
     raise_violations(violations)
     return tree

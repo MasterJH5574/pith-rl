@@ -44,10 +44,9 @@ class SplitRuntimeTests(unittest.TestCase):
         r=self.run_check(SOURCE.replace('s[t*2+j] =','s[t*2+j+64] ='),'racecheck')
         self.assertEqual(r['failure_kind'],'checker_findings',r)
 
-    def test_bad_api_is_refused_by_the_source_contract(self):
-        # A name outside the kernel language (exploration_contract.DSL_NAMES) never reaches tracing.
+    def test_bad_api_reports_trace_error(self):
         r=self.run_check(SOURCE.replace('T.cuda.cta_sync()', 'T.no_such_operation()'),'synccheck')
-        self.assertEqual(r['failure_kind'],'source_contract',r)
+        self.assertEqual(r['failure_kind'],'trace_error',r)
         self.assertIn('no_such_operation',r['error'])
 
     def test_host_execution_rejected(self):
