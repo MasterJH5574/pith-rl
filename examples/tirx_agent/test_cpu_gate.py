@@ -66,7 +66,11 @@ class CpuGateFindingsCapTests(unittest.TestCase):
         def clean(path, mode):
             return {'source_sha256': 'x', 'tool': mode, 'status': 'passed', 'report': {'verdict': 'clean'}}
         _, output = self.run_gate(clean)
-        self.assertEqual(json.loads(output), {m: clean(None, m) for m in ('synccheck', 'racecheck')})
+        checks = json.loads(output)
+        # Each check's own time (cpu_gate.timed) is added after the bound; the rest is the checker's result.
+        for name in ('synccheck', 'racecheck'):
+            self.assertEqual(set(checks[name].pop('timing')), {'wall_seconds', 'cpu_seconds'})
+        self.assertEqual(checks, {m: clean(None, m) for m in ('synccheck', 'racecheck')})
 
 
 class GateOrderTests(unittest.TestCase):
@@ -98,6 +102,27 @@ class GateOrderTests(unittest.TestCase):
             checks, calls = self.gate(race, sync_fault)
             self.assertEqual((calls, list(checks)), (['racecheck', 'synccheck'], ['synccheck', 'racecheck']))
             self.assertEqual(checks['synccheck']['failure_kind'], 'checker_findings')
+
+    def test_each_check_run_has_its_own_wall_and_cpu_time(self):
+        import time
+
+        def check(path, mode):
+            time.sleep(.2 if mode == 'racecheck' else .05)
+            sum(range(200_000))  # some CPU time of its own
+            return {'source_sha256': 'x', 'tool': mode, 'status': 'passed', 'stage': mode, 'failure_kind': None,
+                    'report': {'verdict': 'clean'}}
+        checks = load_gate(check).checks_and_diagnosis('kernel.py')
+        race, sync = checks['racecheck']['timing'], checks['synccheck']['timing']
+        self.assertGreaterEqual(race['wall_seconds'], .2)
+        self.assertLess(sync['wall_seconds'], .2)
+        self.assertGreater(race['cpu_seconds'], 0)
+        self.assertLess(race['cpu_seconds'], race['wall_seconds'])  # the sleep is not CPU time
+        # A definite racecheck fault: only racecheck ran, and only it is timed.
+        def fault(path, mode):
+            return {'source_sha256': 'x', 'tool': mode, 'status': 'failed', 'stage': mode,
+                    'failure_kind': 'source_contract', 'error': 'x'}
+        self.assertEqual(list(load_gate(fault).checks_and_diagnosis('kernel.py')['racecheck']['timing']),
+                         ['wall_seconds', 'cpu_seconds'])
 
     def test_a_blocked_racecheck_still_gets_the_compile_diagnosis(self):
         blocked = {'status': 'unsupported', 'failure_kind': 'checker_unsupported', 'report': {'verdict': 'incomplete'}}
@@ -1347,6 +1372,34 @@ class GateCommandLineTests(unittest.TestCase):
         self.assertIn('{ python /opt/cpu_gate.py --gate; s=$?', worker)
         evaluator = (Path(__file__).with_name('checked_evaluator.py')).read_text()
         self.assertIn("python /opt/cpu_gate.py --gate']", evaluator)
+
+
+class GateToolTimingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_each_check_s_time_is_in_the_gate_time_and_not_in_the_checks(self):
+        from .checked_evaluator import CheckedEvaluator
+        from .core import tool_result
+        import subprocess
+        source = 'kernel source'
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        checks = {name: {'source_sha256': digest, 'tool': name, 'status': 'passed', 'stage': name, 'failure_kind': None,
+                         'report': {'verdict': 'clean', 'findings': []}, 'timing': timing}
+                  for name, timing in (('racecheck', {'wall_seconds': 30.5, 'cpu_seconds': 120.25}),
+                                       ('synccheck', {'wall_seconds': 4.0, 'cpu_seconds': 3.5}))}
+        with tempfile.TemporaryDirectory() as directory:
+            evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused')
+            evaluator.gpu = AsyncMock(return_value={'correct': True, 'eligible': True, 'numerically_correct': True,
+                                                    'latency_ms': 1.0, 'baseline_ms': 2.0})
+            with patch('examples.tirx_agent.checked_evaluator.subprocess.run',
+                       return_value=subprocess.CompletedProcess([], 0, json.dumps(checks), '')):
+                report = await evaluator(source, {})
+        self.assertEqual(report['cpu_gate_time']['tools'],
+                         {'racecheck': {'wall_seconds': 30.5, 'cpu_seconds': 120.25},
+                          'synccheck': {'wall_seconds': 4.0, 'cpu_seconds': 3.5}})
+        self.assertFalse(any('timing' in item for item in report['cpu_checks'].values()))
+        # Logs only: the model's result is the same without them.
+        plain = {**report, 'cpu_gate_time': {k: v for k, v in report['cpu_gate_time'].items() if k != 'tools'}}
+        self.assertEqual(tool_result(report, 1, None, next_steps='v2', cpu_time=True),
+                         tool_result(plain, 1, None, next_steps='v2', cpu_time=True))
 
 
 if __name__ == '__main__':

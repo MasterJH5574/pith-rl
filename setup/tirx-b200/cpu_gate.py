@@ -5,9 +5,11 @@ import os
 from pathlib import Path
 import hashlib
 import re
+import resource
 import signal
 import sys
 import tempfile
+import time
 import traceback
 from harness_check import bound_result, check, compile_check
 
@@ -101,14 +103,39 @@ def definite_fault(result):
         kind == 'checker_findings' and (result.get('report') or {}).get('verdict') == 'error')
 
 
+def _cpu_seconds():
+    """CPU seconds (user + system) of this process's threads and of its waited-for children."""
+    own, children = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
+    return own.ru_utime + own.ru_stime + children.ru_utime + children.ru_stime
+
+
+def timed_check(path, mode, timings):
+    """check(path, mode), with its wall and CPU seconds put in timings[mode] (timed)."""
+    wall, cpu = time.monotonic(), _cpu_seconds()
+    try:
+        return check(path, mode)
+    finally:
+        timings[mode] = {'wall_seconds': round(time.monotonic() - wall, 3), 'cpu_seconds': round(_cpu_seconds() - cpu, 3)}
+
+
+def timed(checks, timings):
+    """The bounded checks with each check's own time (timed_check) as its 'timing': logs only, added after
+    the bound (a few bytes each), so no verdict or kept finding depends on it."""
+    for name, item in checks.items():
+        if name in timings and isinstance(item, dict):
+            item['timing'] = timings[name]
+    return checks
+
+
 def checks_and_diagnosis(path):
     # racecheck first: most rejected candidates fail it, and its definite fault (definite_fault) is the
     # verdict whatever synccheck would report, so synccheck is not run and its result is absent. Any
     # other racecheck result is followed by synccheck, as before; a clean kernel always gets both.
-    race = check(path, 'racecheck')
+    timings = {}
+    race = timed_check(path, 'racecheck', timings)
     if definite_fault(race):
-        return bounded({'racecheck': race})
-    checks = {'synccheck': check(path, 'synccheck'), 'racecheck': race}
+        return timed(bounded({'racecheck': race}), timings)
+    checks = {'synccheck': timed_check(path, 'synccheck', timings), 'racecheck': race}
     blocked = [c for c in checks.values() if c.get('failure_kind') in ('checker_unsupported', 'checker_execution')]
     if blocked and not any(c.get('failure_kind') in ('compile_error','checker_findings','trace_error','source_contract')
                            for c in checks.values()):
@@ -123,7 +150,7 @@ def checks_and_diagnosis(path):
             if compiler_diagnosis(compiled):
                 c.update(status='failed', stage='compile', failure_kind='compile_error',
                          error=compiled['error'])
-    return bounded(checks)
+    return timed(bounded(checks), timings)
 
 
 # A compile failure that names the build environment, not the kernel: CUDA headers, the CUDA
@@ -196,7 +223,10 @@ def main(path=Path('/workspace/kernel.py'), stdin=sys.stdin, stdout=None):
         with stderr_tail():
             os.dup2(2, 1)
             try:
-                text = json.dumps(bounded(preflight(path)), separators=(',', ':'), default=str)
+                checks = preflight(path)
+                timings = {name: item.pop('timing') for name, item in checks.items()
+                           if isinstance(item, dict) and isinstance(item.get('timing'), dict)}
+                text = json.dumps(timed(bounded(checks), timings), separators=(',', ':'), default=str)
             except ChildKilled as killed:
                 failed = killed.signum
                 print(f'cpu_gate: {killed}', file=sys.stderr)

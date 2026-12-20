@@ -435,6 +435,10 @@ class CheckedEvaluator:
                     checks[name].get('source_sha256') != source_hash or checks[name].get('tool') != name
                     for name in checks):
                 raise RuntimeError('CPU checker/source identity mismatch')
+            # Each check's own wall and CPU seconds (cpu_gate.timed) go to cpu_gate_time['tools'], beside the
+            # gate's seconds: logs only, out of the checks the model's feedback reads.
+            result.tool_times = {name: checks[name].pop('timing') for name in sorted(checks)
+                                 if isinstance(checks[name], dict) and isinstance(checks[name].get('timing'), dict)}
             for item in checks.values():
                 if 'report' in item:
                     item['report'] = {k: item['report'][k] for k in ('verdict', 'findings', 'findings_total', 'findings_truncated', 'bounded', 'summary', 'analysis_normalization') if k in item['report']}
@@ -506,13 +510,16 @@ class CheckedEvaluator:
         return cpus
 
     def _gate_time(self, run):
-        """{'cpu_gate_time': {seconds, limit_seconds}} of a gate run (its result or overflow): the
-        wall-clock seconds it measured and the gate's time limit; {} when it measured none."""
+        """{'cpu_gate_time': {seconds, limit_seconds[, tools]}} of a gate run (its result or overflow): the
+        wall-clock seconds it measured, the gate's time limit and, when the gate reported them, each check's
+        own wall and CPU seconds (tools: {racecheck, synccheck}); {} when it measured none."""
         seconds = getattr(run, 'gate_seconds', None)
         if seconds is None:
             return {}
         limit = getattr(run, 'limit_seconds', None) or self.cpu_gate_seconds
-        return {'cpu_gate_time': {'seconds': round(seconds, 1), 'limit_seconds': limit}}
+        tools = getattr(run, 'tool_times', None)
+        return {'cpu_gate_time': {'seconds': round(seconds, 1), 'limit_seconds': limit,
+                                  **({'tools': tools} if tools else {})}}
 
     async def _run_cpu_gate(self, source, stem, escalated=False):
         """One trusted CPU preflight in a fresh sandbox; a timeout is returned as exit 124. An escalated
