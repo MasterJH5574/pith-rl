@@ -481,6 +481,13 @@ async def generate(args, sample, sampling_params, evaluation=False):
     launch_deadline = config.get('launch_deadline', True)
     if not isinstance(launch_deadline, bool):
         raise ValueError('launch_deadline must be true or false')
+    # "gate_overlap" (default false): an evaluation starts its judge request beside its CPU gate instead of
+    # after it (checked_evaluator.EarlyGpu): a gate rejection withdraws the request, a decisive judge failure
+    # first is the -1 at once, and every other result follows the sequential order's rules. False keeps the
+    # sequential order.
+    gate_overlap = config.get('gate_overlap', False)
+    if not isinstance(gate_overlap, bool):
+        raise ValueError('gate_overlap must be true or false')
     if limits == 'v11':
         instructions = budget_instructions(instructions, config['episode_turns'], context,
                                            config['episode_generated_tokens'])
@@ -546,7 +553,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         return output
 
     checked = CheckedEvaluator(directory / 'evaluations', image, config['judge_url'], size=shape, task=task,
-                               execution_runtime=execution_runtime, launch_deadline=launch_deadline)
+                               execution_runtime=execution_runtime, launch_deadline=launch_deadline,
+                               gate_overlap=gate_overlap)
 
     tracker = SandboxTracker()
 
@@ -574,8 +582,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 window.spend(error)
                 if getattr(error, 'submitted_at', None) is not None and judge_retry(error, window.open()):
                     # Refused as busy or dropped unanswered: nothing ran; the attempt and the pause
-                    # before the resubmission are the judge's time, not the model's.
-                    episode_clock.exclude('judge_busy', time.monotonic() - error.submitted_at + 5)
+                    # before the resubmission are the judge's time, not the model's. An attempt made beside
+                    # the CPU gate (gate_overlap) names its part after the gate's verdict (clock_seconds).
+                    attempt = getattr(error, 'clock_seconds', None)
+                    episode_clock.exclude('judge_busy', (time.monotonic() - error.submitted_at
+                                                         if attempt is None else attempt) + 5)
                 if not judge_retry(error, window.open()):
                     if retries:
                         print(f'{directory.name}: evaluation failed after {retries} kcoral busy retries, '

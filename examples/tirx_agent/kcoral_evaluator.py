@@ -496,9 +496,10 @@ def _open_lock(path):
     return open(path, 'a')
 
 
-def _take_class_token(directory, name, cap, poll_seconds):
+def _take_class_token(directory, name, cap, poll_seconds, cancelled=None):
     """Wait for one of the class's `cap` tokens; return its locked handle. Raises OSError if a token
-    file cannot be opened (the caller then queues without one)."""
+    file cannot be opened (the caller then queues without one), RequestCancelled when `cancelled` is
+    set while it waits."""
     while True:
         for index in range(cap):
             handle = _open_lock(os.path.join(directory, f'kcoral-class-{name}-{index}.lock'))
@@ -509,7 +510,11 @@ def _take_class_token(directory, name, cap, poll_seconds):
                 continue
             return handle
         episode_clock.check_cap()
-        time.sleep(poll_seconds)
+        if cancelled is not None:
+            if cancelled.wait(poll_seconds):
+                raise RequestCancelled()
+        else:
+            time.sleep(poll_seconds)
 
 
 def _try_slot(directory):
@@ -749,7 +754,10 @@ def kcoral_slot(poll_seconds=0.5, timing=None, *, lease_seconds=None, retry=Fals
         if cap is not None:
             # A capped class's token first (SLOT_CLASS_CAPS); its wait is part of the slot wait.
             try:
-                token = _take_class_token(directory, timing['slot_class'], cap, poll_seconds)
+                token = _take_class_token(directory, timing['slot_class'], cap, poll_seconds, cancelled)
+            except RequestCancelled:
+                episode_clock.exclude('judge_slot', time.time() - timing['slot_wait_start'])
+                raise
             except OSError as error:  # e.g. a full quota: queue as before, never fail the request
                 timing['slot_class_fallback'] = errno.errorcode.get(error.errno, str(error.errno))
             timing['class_wait_seconds'] = time.time() - timing['slot_wait_start']
@@ -832,6 +840,21 @@ def slot_summary(timing):
     return {'wait_seconds': timing.get('slot_wait_seconds'), 'class': timing.get('slot_class'),
             'acquired': 'slot_acquired' in timing, 'slot': timing.get('slot_index'),
             **({'not_queued': 'judge silent'} if 'judge_silent_since' in timing and 'slot_wait_start' not in timing else {})}
+
+
+# An evaluation's judge request started before its CPU gate's verdict (checked_evaluator gate_overlap) runs
+# with a Withdrawal in this context variable. Setting `cancelled` withdraws it: a request still waiting
+# for a slot (or a class token) leaves the queue with RequestCancelled and nothing is sent; one that has
+# a slot but has not sent its program yet sends nothing either. `phase` is 'build' while the evaluation
+# is on our side (the lock, our build: the caller may cancel its task there) and 'measure' while a thread
+# runs the judge request (its task must not be cancelled: the thread would go on holding the slot).
+WITHDRAWAL = contextvars.ContextVar('kcoral_withdrawal', default=None)
+
+
+class Withdrawal:
+    def __init__(self):
+        self.cancelled = threading.Event()
+        self.phase = 'build'
 
 
 # Before queueing for a slot the judge must answer /health within this many seconds. A judge we
@@ -1061,11 +1084,20 @@ class KcoralEvaluator:
         if waits:
             # Every judge request of this evaluation and its slot wait (slot_summary): logs only.
             report['judge_slot_waits'] = waits
-        seconds = measured_seconds(report)
-        if record_proof and report.get('numerically_correct') is True and seconds is not None:
-            if proof is None or seconds > proof['slowest_seconds']:
-                self.proven[digest] = {'slowest_seconds': round(seconds, 3), 'measured_in': stem.name}
+        if record_proof:
+            self.record_proof(source, report, stem.name)
         return report
+
+    def record_proof(self, source, report, measured_in):
+        """Make these bytes proven (PROVEN_K) by a correct measure of them (report), or raise their slowest
+        correct measure. checked_evaluator calls it for an early measure (gate_overlap) once the CPU gate
+        has cleared the bytes, as _evaluate does for a measure that records its proof."""
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        proof = self.proven.get(digest)
+        seconds = measured_seconds(report)
+        if report.get('numerically_correct') is True and seconds is not None:
+            if proof is None or seconds > proof['slowest_seconds']:
+                self.proven[digest] = {'slowest_seconds': round(seconds, 3), 'measured_in': measured_in}
 
     def _kernel_timeout(self, report, hangs):
         """The failed report of bytes whose measure reached its CPU-time or wall limit in a kernel phase
@@ -1168,8 +1200,17 @@ class KcoralEvaluator:
             report.setdefault('worker_cpu_seconds', build.get('worker_cpu_seconds'))
             stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
             return report
-        report = await asyncio.to_thread(self._measure, source, stem, files, build, prepare_step, large_compile,
-                                         measure_seconds, retry, launch_deadline)
+        withdrawal = WITHDRAWAL.get()
+        if withdrawal is not None:
+            if withdrawal.cancelled.is_set():
+                raise RequestCancelled()  # withdrawn during our build: nothing is sent
+            withdrawal.phase = 'measure'  # no await between this and the thread's start
+        try:
+            report = await asyncio.to_thread(self._measure, source, stem, files, build, prepare_step, large_compile,
+                                             measure_seconds, retry, launch_deadline)
+        finally:
+            if withdrawal is not None:
+                withdrawal.phase = 'build'
         self.record_lease(expected_hashes['kernel.py'], report)
         return report
 
@@ -1208,7 +1249,7 @@ class KcoralEvaluator:
             report = self._measure_in_slot(source, stem, judge_files, build, prepare_step, p, large_compile,
                                            measure_seconds, retry, timing, kind)
         except BaseException as error:
-            # The per-call record of the slot wait, error paths too (busy, disconnected, the cap).
+            # The per-call record of the slot wait, error paths too (busy, disconnected, withdrawn, the cap).
             error.judge_slot = {**slot_summary(timing), 'kind': kind}
             self._write_slot(stem, error.judge_slot, error)
             raise
@@ -1230,10 +1271,16 @@ class KcoralEvaluator:
     def _measure_in_slot(self, source, stem, judge_files, build, prepare_step, p, large_compile, measure_seconds,
                          retry, timing, kind):
         lease = self.expected_lease(hashlib.sha256(source.encode()).hexdigest())
+        withdrawal = WITHDRAWAL.get()
+        cancelled = withdrawal.cancelled if withdrawal is not None else None
+        if cancelled is not None and cancelled.is_set():
+            raise RequestCancelled()
         precheck_judge(self.url, kind, timing)  # an unreachable judge never holds a slot
         with kcoral_slot(timing=timing, lease_seconds=lease, retry=retry or BUSY_RETRIES.get() > 0,
-                         kind=kind), \
+                         kind=kind, cancelled=cancelled), \
                 Client(self.url, headers=KCORAL_HEADERS) as client:
+            if cancelled is not None and cancelled.is_set():
+                raise RequestCancelled()  # withdrawn as the slot came free: still nothing sent
             submitted = time.monotonic()  # left the slot queue: the judge retry window counts from here
             try:
                 try:

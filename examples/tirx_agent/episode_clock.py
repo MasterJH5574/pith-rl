@@ -28,6 +28,16 @@ config's "episode_clock": "model" it does not count:
                  (checked_evaluator.ESCALATION_SECONDS): the overrun attempt and the escalated run's
                  time beyond the budget, so the two cost the model the budget at most, as an
                  overrun did before.
+- gate_overlap   an evaluation whose judge request started beside its CPU gate (checked_evaluator
+                 gate_overlap): the time spent ending the side whose result is not used, once the
+                 evaluation's verdict is known (withdrawing the slot request, waiting out a measure
+                 already sent, stopping the gate).
+
+With gate_overlap, the judge request's waits while the CPU gate still runs are not left out: that time
+is the gate's, which the model is charged for as before. The request runs on a GatedClock: its waits
+count only for their part after the gate's verdict (GatedClock.open), so a candidate is charged its
+gate's time as before plus at most the judge's own time after it, never more than in the sequential
+order, and never a moment in which only our infrastructure was working.
 
 The model's own work stays counted: generation, its commands, the CPU gate's (for an overrun, up to
 the budget) and the judge's run time on its kernels, and its GPU runs. A hard cap on real time
@@ -47,7 +57,7 @@ import threading
 import time
 
 WAIT_KINDS = ('judge_slot', 'judge_queue', 'judge_busy', 'sandbox_queue', 'cpu_gate_overrun', 'deferred_remeasure',
-              'judge_infra_failure', 'recheck_retry')
+              'judge_infra_failure', 'recheck_retry', 'gate_overlap')
 # Real time an episode may take, as a multiple of episode_seconds, however long it waited.
 DEFAULT_CAP_FACTOR = 2.0
 
@@ -134,6 +144,58 @@ class EpisodeClock:
                 'real_seconds': round(self.real_seconds(), 1), 'model_seconds': round(self.model_seconds(), 1),
                 'excluded_seconds': {k: round(v, 1) for k, v in sorted(self.waits.items())},
                 'excluded_counts': dict(sorted(self.counts.items()))}
+
+
+class GatedClock:
+    """The episode clock as a judge request started beside a CPU gate sees it (checked_evaluator
+    gate_overlap). Until open() (the gate's verdict) the request's waits are not left out: the gate is
+    running, and its time is the model's as in the sequential order. After open(), each wait is left
+    out for its part after that moment, taking a wait of `seconds` recorded now as the last `seconds`
+    before now. After freeze() (the request's result will not be used: the caller leaves out all the
+    time until it ends, kind 'gate_overlap') nothing more is left out through it. The real-time cap is
+    checked only while open, as the sequential order checks it only once the gate is done; everything
+    else is the episode's clock."""
+
+    def __init__(self, parent):
+        self.parent = parent
+        self.opened = None  # the parent's real seconds at open()
+        self.frozen = False
+        self.recorded = 0.0  # every wait recorded through this clock, as recorded (mark, exclude_since)
+        self._lock = threading.Lock()
+
+    def open(self):
+        if self.opened is None:
+            self.opened = self.parent.real_seconds()
+
+    def freeze(self):
+        self.frozen = True
+
+    def exclude(self, kind, seconds):
+        if kind not in WAIT_KINDS:
+            raise ValueError(f'Unknown wait kind {kind!r}')
+        if not seconds or seconds <= 0:
+            return
+        with self._lock:
+            self.recorded += seconds
+        if self.opened is not None and not self.frozen:
+            self.parent.exclude(kind, min(seconds, self.parent.real_seconds() - self.opened))
+
+    def excluded_seconds(self):
+        with self._lock:
+            return self.recorded
+
+    def real_seconds(self):
+        return self.parent.real_seconds()
+
+    mark = EpisodeClock.mark
+    exclude_since = EpisodeClock.exclude_since
+
+    def check_cap(self):
+        if self.opened is not None and not self.frozen:
+            self.parent.check_cap()
+
+    def __getattr__(self, name):  # seconds, cap_seconds, disarmed, model_seconds, expired, record, ...
+        return getattr(self.parent, name)
 
 
 CLOCK = contextvars.ContextVar('tirx_episode_clock', default=None)

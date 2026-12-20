@@ -1,5 +1,6 @@
 """Isolated CPU/GPU evaluation, also usable without a trainer or Slime Sample."""
 import asyncio
+import contextvars
 import copy
 import hashlib
 import json
@@ -9,8 +10,8 @@ import sys
 import time
 from . import episode_clock
 from .core import cpu_limit_kill, memory_kill
-from .kcoral_evaluator import KcoralEvaluator
-from .performance_reward import INVALID
+from .kcoral_evaluator import WITHDRAWAL, KcoralEvaluator, RequestCancelled, Withdrawal
+from .performance_reward import INVALID, failure_credit
 from .environment import SandboxInfrastructureError, make_environment, sandbox_runtime
 from .task_registry import CPU_GATE_MIN_SECONDS, get_task, sandbox_shape
 
@@ -235,10 +236,168 @@ def check_passed(item):
                                   and item.get('failure_kind') is None and item.get('status') == 'passed')
 
 
+# Gate overlap (the RL config's "gate_overlap"; off by default). In the sequential order a candidate's judge
+# request is made only after its CPU gate: on 1,100 candidates of 2026-12 an evaluate call then waited a
+# mean 391 s for a judge slot, while the gate took a median 43 s on the kernels it rejects (92% of them
+# would end before a slot is granted). With the overlap, an evaluation of bytes the gate has not cleared
+# before starts its judge request (our build, then the slot queue, then the measure) beside the gate:
+# - the gate ends first with its verdict, as in the sequential order. A rejection, or a gate outcome that
+#   never reaches the GPU, withdraws the request (kcoral_evaluator.Withdrawal: a request still queued
+#   leaves the queue with nothing sent; a measure already sent is waited out, its result unused). A
+#   clean or unfinished gate takes the request's result where the sequential order would make the
+#   request, so every rule after the gate is unchanged (CPU_UNFINISHED, record_proof, retries).
+# - the judge's result comes first: a failure of the kernel that no limit decided (decisive: wrong
+#   output, a crash, a build or compile error) is the candidate's -1 at once, with the judge's feedback;
+#   the gate is stopped, since nothing it could find changes a -1. Any other result (a pass, an
+#   ungraded outcome, kernel_timeout, an infrastructure error) waits for the gate's verdict and is then
+#   used as the sequential order would use it.
+# A tie (both verdicts known when the evaluation looks) goes to the gate, the sequential order's.
+# The early request is made with the usual limits (large_compile False); a gate that asks for
+# large_compile (verified_refolded_loops) takes the early result only when a larger limit cannot change it
+# (usable_without_large), else makes the request again as the sequential order does. The episode clock
+# is the sequential order's or less (episode_clock.GatedClock, 'gate_overlap').
+EARLY = contextvars.ContextVar('tirx_early_gpu', default=None)
+
+
+def decisive(report):
+    """Whether a judge report decides the candidate whatever its CPU gate finds: a failure of the kernel
+    (failure_credit -1) that no limit decided. kernel_timeout is a limit reached twice, and an early
+    request runs with the usual limits, which large_compile may raise, so it waits for the gate."""
+    return failure_credit(report) == -1 and report.get('failure_kind') != 'kernel_timeout'
+
+
+def usable_without_large(report):
+    """Whether an early measure (large_compile False) stands for one with large_compile: a pass (larger
+    limits only allow more) or a decisive failure."""
+    return report.get('numerically_correct') is True or decisive(report)
+
+
+class EarlyGpu:
+    """One candidate's judge request started beside its CPU gate (gate_overlap). The request runs in a
+    task of its own with a Withdrawal (kcoral_evaluator.WITHDRAWAL) and a GatedClock (episode_clock) as
+    its context's clock."""
+
+    def __init__(self, gpu, source, metadata):
+        self.gpu, self.source = gpu, source
+        self.withdrawal = Withdrawal()
+        self.parent = episode_clock.CLOCK.get()
+        self.clock = episode_clock.GatedClock(self.parent) if self.parent is not None else None
+        self.record = {'gpu_started': time.time()}
+        self.opened = None  # time.monotonic() of the gate's verdict, when the result is used
+        self.failed_at = self.measured_in = None
+        self.consumed = False
+        tokens = [WITHDRAWAL.set(self.withdrawal)]
+        if self.clock is not None:
+            tokens.append(episode_clock.CLOCK.set(self.clock))
+        try:
+            self.task = asyncio.ensure_future(self._run(metadata))  # copies the context set here
+        finally:
+            for token in reversed(tokens):
+                token.var.reset(token)
+
+    async def _run(self, metadata):
+        try:
+            report = await self.gpu(self.source, metadata, large_compile=False, record_proof=False)
+        except BaseException:
+            self.failed_at = time.monotonic()
+            raise
+        finally:
+            self.record['gpu_finished'] = time.time()
+        if isinstance(self.gpu, KcoralEvaluator):
+            self.measured_in = f'evaluation-{self.gpu.count:03d}'  # this call's stem: the lock serializes calls
+        return report
+
+    def report(self):
+        """The finished request's report, or None (not finished, withdrawn or failed)."""
+        task = self.task
+        if not task.done() or task.cancelled() or task.exception() is not None:
+            return None
+        return task.result()
+
+    def decided_first(self):
+        """Whether the request's result decides the candidate before the gate's verdict (decisive)."""
+        report = self.report()
+        return 'gate_verdict_at' not in self.record and report is not None and decisive(report)
+
+    async def result(self, large_compile, record_proof):
+        """The gate's verdict asks for the judge's result, where the sequential order would make the request:
+        that result (a copy), or None when the request must be made again (large_compile, usable_without_large).
+        An infrastructure error of the request is raised here, as it would be by the request made now."""
+        self.record['gate_verdict_at'] = time.time()
+        if self.consumed:
+            return None
+        self.consumed = True
+        if large_compile:
+            report = self.report() if self.task.done() else await self.withdraw()
+            if report is None or not usable_without_large(report):
+                self.record['gpu'] = 'repeated_large_compile'
+                return None
+            self.record['gpu'] = 'used'
+            return copy.deepcopy(report)
+        self.opened = time.monotonic()
+        if self.clock is not None:
+            self.clock.open()
+        try:
+            # Shielded: the request's thread may hold a slot, so the request is never cancelled from here.
+            report = await asyncio.shield(self.task)
+        except Exception as error:
+            self.record['gpu'] = f'raised {type(error).__name__}'
+            submitted = getattr(error, 'submitted_at', None)
+            if isinstance(submitted, (int, float)):
+                # generate.evaluate's retry window and clock read the attempt's time from submitted_at, as if it
+                # had failed now: keep the attempt's own duration, and leave out of the clock only its part
+                # after the gate's verdict (before it, the gate's time was the model's anyway).
+                failed = self.failed_at if self.failed_at is not None else time.monotonic()
+                error.clock_seconds = max(0.0, failed - max(submitted, self.opened))
+                error.submitted_at = time.monotonic() - max(0.0, failed - submitted)
+            raise
+        self.record['gpu'] = 'used'
+        if record_proof and isinstance(self.gpu, KcoralEvaluator):
+            self.gpu.record_proof(self.source, report, self.measured_in)
+        return copy.deepcopy(report)
+
+    async def withdraw(self):
+        """End a request whose result will not be used: withdraw it from the slot queue, cancel our build, or
+        wait out a measure already sent. Its time from here is not the model's (episode_clock 'gate_overlap').
+        Returns the request's report when it finished with one."""
+        if not self.task.done():
+            if self.clock is not None:
+                self.clock.freeze()
+            mark = self.parent.mark() if self.parent is not None else None
+            started = time.monotonic()
+            self.withdrawal.cancelled.set()
+            if self.withdrawal.phase == 'build':
+                self.task.cancel()  # our lock or build: no judge request is out
+            try:
+                await asyncio.wait({self.task})
+            except asyncio.CancelledError:
+                if self.withdrawal.phase == 'build':
+                    self.task.cancel()
+                raise
+            finally:
+                if mark is not None:
+                    self.parent.exclude_since('gate_overlap', mark)
+                self.record['withdraw_seconds'] = round(time.monotonic() - started, 3)
+        report = self.report()
+        if not self.task.cancelled() and self.task.exception() is not None:
+            error = self.task.exception()
+            self.record['gpu_outcome'] = ('withdrawn' if isinstance(error, RequestCancelled)
+                                          else f'raised {type(error).__name__}')
+        elif self.task.cancelled():
+            self.record['gpu_outcome'] = 'withdrawn'
+        else:
+            self.record['gpu_outcome'] = 'correct' if report.get('correct') else report.get('failure_kind')
+        self.record.setdefault('gpu', 'discarded' if report is not None else 'withdrawn')
+        return report
+
+
 class CheckedEvaluator:
     """Recheck immutable bytes in a separate CPU sandbox before the GPU worker."""
-    def __init__(self, directory, image, url, *, size=None, task='gemm', execution_runtime=None, launch_deadline=True):
+    def __init__(self, directory, image, url, *, size=None, task='gemm', execution_runtime=None, launch_deadline=True,
+                 gate_overlap=False):
         self.directory = directory
+        # Start the judge request beside the CPU gate (EarlyGpu); False keeps the sequential order.
+        self.gate_overlap = gate_overlap
         self.image = image
         self.count = 0
         self.cpu_cache = {}
@@ -255,11 +414,15 @@ class CheckedEvaluator:
                                    launch_deadline=launch_deadline)
 
     async def _evaluate_clean(self, source, metadata, checks):
-        if any(item.get('report', {}).get('analysis_normalization', {}).get('verified_refolded_loops')
-               for item in checks.values()):
-            report = await self.gpu(source, metadata, large_compile=True)
-        else:
-            report = await self.gpu(source, metadata)
+        large = any(item.get('report', {}).get('analysis_normalization', {}).get('verified_refolded_loops')
+                    for item in checks.values())
+        early = EARLY.get()
+        report = await early.result(large, record_proof=True) if early is not None else None
+        if report is None:
+            if large:
+                report = await self.gpu(source, metadata, large_compile=True)
+            else:
+                report = await self.gpu(source, metadata)
         report['evaluated_by'] = 'gpu'
         return report
 
@@ -267,7 +430,62 @@ class CheckedEvaluator:
         """The candidate's report. One the CPU gate ended (the GPU was never reached) says so in
         evaluated_by 'cpu_gate': without a verdict, that is the checker failing on these bytes, which
         training excludes whatever its kind (training.exclusion_causes). Infrastructure faults raise
-        instead (SandboxInfrastructureError, EvaluationInfrastructureError)."""
+        instead (SandboxInfrastructureError, EvaluationInfrastructureError). With gate_overlap, bytes the
+        gate has not run on before are evaluated by _overlapped."""
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        if self.gate_overlap and digest not in self.cpu_cache and digest not in self.cpu_overruns:
+            return await self._overlapped(source, metadata)
+        return await self._sequential(source, metadata)
+
+    async def _overlapped(self, source, metadata):
+        """The candidate's report with its judge request started beside its CPU gate (EarlyGpu). The report
+        is the sequential order's, but for a decisive judge failure that comes before the gate's verdict; its
+        gate_overlap records what happened (logs only)."""
+        early = EarlyGpu(self.gpu, source, metadata)
+        token = EARLY.set(early)
+        try:
+            gate = asyncio.ensure_future(self._sequential(source, metadata))
+        finally:
+            EARLY.reset(token)
+        try:
+            await asyncio.wait({gate, early.task}, return_when=asyncio.FIRST_COMPLETED)
+            if not gate.done() and early.decided_first():
+                report = await self._judge_first(source, gate, early)
+            else:
+                report = await gate
+                early.record.setdefault('gate_verdict_at', time.time())
+                early.record['decided_by'] = 'gate_order'  # the sequential order's rules on both results
+        except BaseException:
+            if not gate.done():
+                gate.cancel()
+                await asyncio.wait({gate})
+            await early.withdraw()
+            raise
+        await early.withdraw()  # a request the gate's verdict did not use (nothing to do once it was used)
+        report['gate_overlap'] = early.record
+        return report
+
+    async def _judge_first(self, source, gate, early):
+        """The report of a candidate whose judge request failed decisively before the gate's verdict: that
+        failure, -1 as in the sequential order. The gate is stopped; the time it takes to stop is not the
+        model's (episode_clock 'gate_overlap')."""
+        early.record.update(decided_by='judge_first', gpu='used')
+        mark = early.parent.mark() if early.parent is not None else None
+        started = time.monotonic()
+        gate.cancel()
+        await asyncio.wait({gate})
+        if mark is not None:
+            early.parent.exclude_since('gate_overlap', mark)
+        early.record['gate_stopped'] = not gate.done() or gate.cancelled()
+        early.record['gate_stop_seconds'] = round(time.monotonic() - started, 3)
+        report = {**copy.deepcopy(early.report()), 'evaluated_by': 'gpu',
+                  'sha256': hashlib.sha256(source.encode()).hexdigest()}
+        stem = self.directory / f'preflight-{self.count:03d}'
+        stem.with_suffix('.json').write_text(json.dumps({**report, 'gate_overlap': early.record}, indent=2))
+        return report
+
+    async def _sequential(self, source, metadata):
+        """The candidate's report in the sequential order: its CPU gate, then its judge request."""
         try:
             report = await self._check(source, metadata)
         except CheckerOutputOverflow as overflow:
@@ -291,7 +509,10 @@ class CheckedEvaluator:
         checks = cpu.get('cpu_checks') or {}
         large = any((item.get('report') or {}).get('analysis_normalization', {}).get('verified_refolded_loops')
                     for item in checks.values() if isinstance(item, dict))
-        gpu = await self.gpu(source, metadata, large_compile=large, record_proof=False)
+        early = EARLY.get()
+        gpu = await early.result(large, record_proof=False) if early is not None else None
+        if gpu is None:
+            gpu = await self.gpu(source, metadata, large_compile=large, record_proof=False)
         gpu['evaluated_by'] = 'gpu'
         if gpu.get('correct'):
             report = {**cpu, 'gpu_unchecked_pass': gpu}
