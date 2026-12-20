@@ -64,9 +64,13 @@ Do not copy a personal private key into the shared cluster account.
 
 The wrapper binds loopback only, checks health and compiler/architecture
 identity, exports `TIRX_KCORAL_URL`, and removes its own tunnel on exit.
-Since CMU requires its VPN, the tunnel goes through the relay named in
-`TIRX_KCORAL_ROUTE_FILE` (default `/mnt/weka/shrd/ci/haok/pith-rl/vpn/judge-route`,
-one line `host port`), or straight to Catalyst when that file is absent. When
+The route comes from `TIRX_KCORAL_ROUTE_FILE` (default
+`/mnt/weka/shrd/ci/haok/pith-rl/judge-route`). The line `login HOST PORT`, the
+route in use, means the judge already listens on the cluster login node HOST at
+loopback PORT (that node keeps its own link to Catalyst): the tunnel is SSH to
+HOST as the cluster user, with that user's own key and known_hosts. The line
+`host port` names an SSH relay to Catalyst's sshd; without the file, the tunnel
+goes straight to Catalyst. Both Catalyst routes use the dedicated key. When
 ssh exits, the wrapper reconnects with a 2 s to 10 s backoff, rereading the
 route each time, and logs each reconnect to stderr; the judge client resubmits
 requests that dropped meanwhile. `python3 setup/tirx-b200/rl/test_with_kcoral_tunnel.py`

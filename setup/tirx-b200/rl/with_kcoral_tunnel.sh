@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Run on each Slurm node that hosts a rollout controller, outside containers.
 #
-# Keeps an SSH tunnel to the kcoral judge on Catalyst open while the command runs. CMU requires its
-# VPN for SSH: when the route file ($TIRX_KCORAL_ROUTE_FILE, one line "host port") exists, the tunnel
-# goes through the user-space VPN relay it names (see /mnt/weka/shrd/ci/haok/pith-rl/vpn/README.md);
-# without it, straight to catalyst-fleet1.cs.cmu.edu:22. A supervisor reconnects whenever ssh exits
-# (relay restart or move, VPN drop), rereading the route each time, with a backoff that starts at
-# TIRX_KCORAL_RECONNECT_MIN_SECONDS (2) and doubles up to TIRX_KCORAL_RECONNECT_MAX_SECONDS (10).
+# Keeps an SSH tunnel to the kcoral judge open while the command runs. The route file
+# ($TIRX_KCORAL_ROUTE_FILE) holds one line:
+#   "login HOST PORT"  the judge listens on HOST's loopback PORT (a cluster login node that holds its own
+#                      link to Catalyst); the tunnel is ssh to HOST as the current cluster user, with
+#                      that user's own key and known_hosts, forwarding to 127.0.0.1:PORT there.
+#                      This is the route in use.
+#   "host port"        an SSH relay to Catalyst's sshd, with the dedicated forwarding key.
+# Without the file, straight to catalyst-fleet1.cs.cmu.edu:22 with the dedicated key.
+# A supervisor reconnects whenever ssh exits, rereading the route each time, with a backoff that starts
+# at TIRX_KCORAL_RECONNECT_MIN_SECONDS (2) and doubles up to TIRX_KCORAL_RECONNECT_MAX_SECONDS (10).
 # The judge client resubmits a request whose connection dropped, so an outage costs waiting, not the run.
 set -euo pipefail
 RL_REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)
@@ -18,7 +22,7 @@ if (( $# == 0 )); then
 fi
 TIRX_KCORAL_PORT=${TIRX_KCORAL_PORT:-18901}
 export TIRX_KCORAL_URL="http://127.0.0.1:$TIRX_KCORAL_PORT"
-route_file=${TIRX_KCORAL_ROUTE_FILE:-/mnt/weka/shrd/ci/haok/pith-rl/vpn/judge-route}
+route_file=${TIRX_KCORAL_ROUTE_FILE:-/mnt/weka/shrd/ci/haok/pith-rl/judge-route}
 min_delay=${TIRX_KCORAL_RECONNECT_MIN_SECONDS:-2}
 max_delay=${TIRX_KCORAL_RECONNECT_MAX_SECONDS:-10}
 direct_host=catalyst-fleet1.cs.cmu.edu
@@ -27,17 +31,24 @@ log() {
   printf '%s with_kcoral_tunnel[%s]: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(hostname -s)" "$*" >&2
 }
 
-# Sets ssh_host and ssh_port from the route file, or the direct route when there is none. Fails on
-# a malformed file (e.g. one being rewritten); the caller retries.
+# Sets route_mode (login or catalyst), ssh_host, ssh_port and judge_port from the route file, or the
+# direct route when there is none. Fails on a malformed file (e.g. one being rewritten); the caller
+# retries.
 read_route() {
-  local host='' port='' _
+  local first='' second='' third='' _
+  route_mode=catalyst judge_port=8901
   if [[ ! -e $route_file ]]; then
     ssh_host=$direct_host ssh_port=22
     return 0
   fi
-  read -r host port _ < "$route_file" || [[ -n $host ]] || return 1
-  [[ $host =~ ^[A-Za-z0-9.:-]+$ && $port =~ ^[0-9]+$ ]] && (( port > 0 && port < 65536 )) || return 1
-  ssh_host=$host ssh_port=$port
+  read -r first second third _ < "$route_file" || [[ -n $first ]] || return 1
+  if [[ $first == login ]]; then
+    [[ $second =~ ^[A-Za-z0-9.:-]+$ && $third =~ ^[0-9]+$ ]] && (( third > 0 && third < 65536 )) || return 1
+    route_mode=login ssh_host=$second ssh_port=22 judge_port=$third
+    return 0
+  fi
+  [[ $first =~ ^[A-Za-z0-9.:-]+$ && $second =~ ^[0-9]+$ ]] && (( second > 0 && second < 65536 )) || return 1
+  ssh_host=$first ssh_port=$second
 }
 
 # Whether something still accepts connections on the local forward port, such as an earlier tunnel
@@ -49,7 +60,8 @@ port_bound() {
 # The reconnect loop, run in a background subshell. TERM stops it with its ssh. It also stops once
 # the wrapper is gone (killed without its EXIT trap), so it never outlives it.
 supervise() {
-  local parent=$1 delay=$min_delay ssh_pid status started route last_route=''
+  local parent=$1 delay=$min_delay ssh_pid status started route last_route='' target
+  local -a identity
   trap 'trap - TERM; kill $(jobs -p) 2>/dev/null || true; wait 2>/dev/null || true; exit 0' TERM
   while kill -0 "$parent" 2>/dev/null; do
     if ! read_route; then
@@ -58,16 +70,22 @@ supervise() {
       log "local port $TIRX_KCORAL_PORT is still bound; retrying in ${delay}s"
     else
       route="$ssh_host:$ssh_port"
+      [[ $route_mode == catalyst ]] || route="login node $ssh_host (judge port $judge_port)"
       [[ $route == "$last_route" ]] || log "connecting to the judge through $route"
       last_route=$route
       started=$SECONDS
-      ssh -NT -i "$TIRX_KCORAL_KEY" -p "$ssh_port" -o "HostKeyAlias=$direct_host" \
-        -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
-        -o "UserKnownHostsFile=$TIRX_KCORAL_KNOWN_HOSTS" \
+      if [[ $route_mode == login ]]; then
+        identity=() target=$ssh_host
+      else
+        identity=(-i "$TIRX_KCORAL_KEY" -o "HostKeyAlias=$direct_host" -o IdentitiesOnly=yes
+                  -o "UserKnownHostsFile=$TIRX_KCORAL_KNOWN_HOSTS")
+        target=ruihangl@$ssh_host
+      fi
+      ssh -NT "${identity[@]}" -p "$ssh_port" -o BatchMode=yes -o StrictHostKeyChecking=yes \
         -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=10 \
         -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
-        -L "127.0.0.1:$TIRX_KCORAL_PORT:127.0.0.1:8901" \
-        "ruihangl@$ssh_host" &
+        -L "127.0.0.1:$TIRX_KCORAL_PORT:127.0.0.1:$judge_port" \
+        "$target" &
       ssh_pid=$!
       # Poll rather than block in wait, to notice a wrapper that died without its trap.
       while kill -0 "$ssh_pid" 2>/dev/null && kill -0 "$parent" 2>/dev/null; do

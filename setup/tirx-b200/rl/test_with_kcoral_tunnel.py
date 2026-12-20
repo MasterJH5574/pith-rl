@@ -56,10 +56,18 @@ sys.path.insert(0, os.environ['STUB_DIR'])
 import judge
 args = sys.argv[1:]
 options = {args[i + 1] for i, a in enumerate(args) if a == '-o'}
-required = {'IdentitiesOnly=yes', 'BatchMode=yes', 'StrictHostKeyChecking=yes', 'ExitOnForwardFailure=yes',
-            'HostKeyAlias=catalyst-fleet1.cs.cmu.edu', 'ServerAliveInterval=10', 'ServerAliveCountMax=3',
-            'ControlMaster=no', 'ControlPath=none', 'UserKnownHostsFile=' + os.environ['TIRX_KCORAL_KNOWN_HOSTS']}
-if not required <= options or args[0] != '-NT' or args[args.index('-i') + 1] != os.environ['TIRX_KCORAL_KEY']:
+required = {'BatchMode=yes', 'StrictHostKeyChecking=yes', 'ExitOnForwardFailure=yes',
+            'ServerAliveInterval=10', 'ServerAliveCountMax=3', 'ControlMaster=no', 'ControlPath=none'}
+catalyst = {'IdentitiesOnly=yes', 'HostKeyAlias=catalyst-fleet1.cs.cmu.edu',
+            'UserKnownHostsFile=' + os.environ['TIRX_KCORAL_KNOWN_HOSTS']}
+if not required <= options or args[0] != '-NT':
+    sys.exit(99)
+if '@' in args[-1]:
+    # Catalyst (direct or through a relay): the dedicated forwarding key and pinned host key.
+    if not catalyst <= options or args[args.index('-i') + 1] != os.environ['TIRX_KCORAL_KEY']:
+        sys.exit(99)
+elif '-i' in args or options & catalyst:
+    # A login node: the cluster user's own key and known_hosts, never the Catalyst key.
     sys.exit(99)
 port = args[args.index('-p') + 1]
 local = args[args.index('-L') + 1]
@@ -246,6 +254,30 @@ class StubTunnelTests(TunnelTestBase):
         self.assertEqual(proc.returncode, 0)
         self.assertEqual([(c['host'], c['port']) for c in self.connections()],
                          [('ruihangl@relay.example', '2022'), ('ruihangl@catalyst-fleet1.cs.cmu.edu', '22')])
+        self.assert_clean()
+
+    def test_login_node_route(self):
+        self.route.write_text('login login-node-1 28901\n')
+        proc = self.start('bash', '-c', 'echo "url=$TIRX_KCORAL_URL"')
+        out, _ = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn(f'url=http://127.0.0.1:{self.port}', out)
+        self.assertEqual([(c['host'], c['port']) for c in self.connections()], [('login-node-1', '22')])
+        self.assertEqual(self.connections()[0]['forward'], f'127.0.0.1:{self.port}:127.0.0.1:28901')
+        err = (self.dir / 'wrapper.err').read_text()
+        self.assertIn('connecting to the judge through login node login-node-1 (judge port 28901)', err)
+        self.assert_clean()
+
+    def test_malformed_login_route_is_retried(self):
+        self.route.write_text('login login-node-1\n')
+        proc = self.start_poller()
+        time.sleep(2)
+        self.assertEqual(self.connections(), [])
+        self.route.write_text('login login-node-1 28901\n')
+        self.assertTrue(wait_for(lambda: len(self.connections()) >= 1, 15))
+        code, err = self.finish(proc)
+        self.assertEqual(code, 0, err)
+        self.assertIn('is malformed', err)
         self.assert_clean()
 
     def test_reconnects_after_the_tunnel_exits_and_rereads_the_route(self):
