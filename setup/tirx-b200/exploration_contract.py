@@ -57,6 +57,18 @@ HOST_LEAVES = frozenset({
     'os', 'parser', 'pathlib', 'profile', 'register_global_func', 'rocm', 'shutil', 'signal', 'subprocess',
     'sys', 'tar', 'tempfile', 'tvm_ffi', 'tvm_ffi_libinfo', 'tvm_tirx', 'types',
 })
+# Single-underscore names under which a module reachable from T or txl holds a module (a module behind a private
+# name was never part of the public API, so HOST_LEAVES never looked inside it), a route object (iket._run_process)
+# or a loaded shared library (ctypes.CDLL), generated with HOST_LEAVES by rl/host_leaves.py (private_leaves).
+# Refused even as self._x: a method's first parameter can be any object (A.m(T) hands m the T module).
+PRIVATE_ROUTES = frozenset({
+    '_I', '_T', '_autoload_backends', '_base', '_compile', '_constant', '_cuda_op', '_entry', '_expose_api',
+    '_expr', '_ffi_api', '_ffi_instrument_api', '_ffi_transform_api', '_generated', '_impl', '_importlib',
+    '_ir', '_llvm_backend', '_math', '_metal_op', '_native', '_nvcc', '_op', '_prim_expr_overload',
+    '_prim_ffi', '_prim_ffi_api', '_python', '_re', '_rocm', '_run_process', '_shared_ffi_api',
+    '_shared_frame', '_struct', '_sys', '_tar', '_tensor', '_tensor_expr_overload', '_tensor_view', '_tir',
+    '_tir_op', '_trn_op', '_tvm_ffi', '_tvm_ffi_api', '_tvm_ffi_orcjit', '_utils', '_version',
+})
 # Builtins refused wherever read; each is the builtin in the imported candidate (test_contract_denylist.
 # RouteReachability): eval, exec, compile run code the contract never sees; open reaches files; __import__ any
 # module; getattr, setattr and delattr read and write private and dunder attributes by a string; globals, locals
@@ -194,8 +206,8 @@ def deny_violations(tree, packed_calls=frozenset()):
 
 
 def own_private_attributes(tree):
-    """id() of the attribute nodes self._x (one leading underscore) whose root is the first parameter of a method
-    of a class defined in the file: the model's own objects' private attributes."""
+    """id() of the attribute nodes self._x (one leading underscore, not one of PRIVATE_ROUTES) whose root is the first
+    parameter of a method of a class defined in the file: the model's own objects' private attributes."""
     own = set()
     for cls in ast.walk(tree):
         if not isinstance(cls, ast.ClassDef):
@@ -204,7 +216,8 @@ def own_private_attributes(tree):
             if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and method.args.args:
                 first = method.args.args[0].arg
                 own |= {id(n) for n in ast.walk(method) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
-                        and n.value.id == first and n.attr.startswith('_') and not n.attr.startswith('__')}
+                        and n.value.id == first and n.attr.startswith('_') and not n.attr.startswith('__')
+                        and n.attr not in PRIVATE_ROUTES}
     return own
 
 

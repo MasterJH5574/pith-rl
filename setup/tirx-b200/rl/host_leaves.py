@@ -59,7 +59,10 @@ ROUTE_OBJECTS = {
     ('tvm_tirx.backend.cuda.iket', 'profile'): 'runs a caller-given command (iket.py:626, Popen at iket.py:504)',
     # Wrapped by a generic class: matched by its name.
     ('tvm_tirx.ir.transform.instrument', 'DumpIR'): 'removes its dump_dir (instrument.py:169) and writes files',
+    ('tvm_tirx.backend.cuda.iket', '_run_process'): 'runs a caller-given command (subprocess.Popen, iket.py:504)',
 }
+# Private values that are routes by their type: a loaded shared library calls any of its C symbols.
+ROUTE_TYPES = {('ctypes', 'CDLL'): 'a loaded shared library (any of its C functions)'}
 
 
 def graph():
@@ -90,7 +93,19 @@ def graph():
                 v = _get(module, n)
                 if isinstance(v, types.ModuleType) and v.__name__.startswith(DSL) and add(v):
                     changed = True
-    out = {}
+    out, private = {}, {}
+    hidden = {n for module in seen.values() for n in dir(module) if n.startswith('_') and not n.startswith('__')}
+    for name, module in seen.items():
+        attrs = {}
+        for n in sorted(hidden):
+            v = _get(module, n)
+            if isinstance(v, types.ModuleType):
+                attrs[n] = ['module', v.__name__, '']
+            elif v is not None and (callable(v) or inspect.isclass(v)) and isinstance(getattr(v, '__module__', None), str):
+                attrs[n] = ['class' if inspect.isclass(v) else 'callable', v.__module__, getattr(v, '__qualname__', '')]
+            elif v is not None:
+                attrs[n] = ['value', type(v).__module__, type(v).__qualname__]
+        private[name] = attrs
     for name, module in seen.items():
         attrs = {}
         for n in sorted(vocab | {n for n in dir(module) if not n.startswith('_')}):
@@ -100,7 +115,7 @@ def graph():
             elif v is not None and (callable(v) or inspect.isclass(v)) and isinstance(getattr(v, '__module__', None), str):
                 attrs[n] = ['class' if inspect.isclass(v) else 'callable', v.__module__, getattr(v, '__qualname__', '')]
         out[name] = attrs
-    return {'roots': {'T': T.__name__, 'txl': txl.__name__}, 'modules': out}
+    return {'roots': {'T': T.__name__, 'txl': txl.__name__}, 'modules': out, 'private': private}
 
 
 def _get(obj, name):
@@ -124,6 +139,26 @@ def leaves(g):
     return dict(sorted(found.items()))
 
 
+
+def private_leaves(g):
+    """{name: evidence} for every single-underscore attribute of a reachable module that resolves to a module (a module
+    behind a private name was never part of the public API, so HOST_LEAVES never looked inside it), a route object
+    or a route type. The contract refuses these even as self._x (exploration_contract.PRIVATE_ROUTES): a method's
+    first parameter can be any object, a library module among them."""
+    found = {}
+    for attrs in g.get('private', {}).values():
+        for name, entry in attrs.items():
+            kind, module, qualname = (entry + ['', ''])[:3]
+            if kind == 'module':
+                found[name] = f'the {module} module'
+            elif kind == 'value' and (module, qualname) in ROUTE_TYPES:
+                found[name] = ROUTE_TYPES[(module, qualname)]
+            elif kind in ('callable', 'class') and ((module, qualname) in ROUTE_OBJECTS or (module, name) in ROUTE_OBJECTS):
+                key = (module, qualname) if (module, qualname) in ROUTE_OBJECTS else (module, name)
+                found[name] = f'{module}.{key[1].split(".")[-1]}: ' + ROUTE_OBJECTS[key]
+    return dict(sorted(found.items()))
+
+
 if __name__ == '__main__':
     if len(sys.argv) > 1 and sys.argv[1] == '--graph':
         print(json.dumps(graph()))
@@ -131,3 +166,5 @@ if __name__ == '__main__':
         g = json.load(open(sys.argv[1])) if len(sys.argv) > 1 else graph()
         for name, evidence in leaves(g).items():
             print(f'{name}: {evidence}')
+        for name, evidence in private_leaves(g).items():
+            print(f'private {name}: {evidence}')

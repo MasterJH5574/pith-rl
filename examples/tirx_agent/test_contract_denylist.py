@@ -82,7 +82,7 @@ class DenyRules(unittest.TestCase):
                     '    txl.ptx.atom.sys.global_.add.u32(C, t)\n    txl.ptx.fence.sc.sys()\n    w = math.pi\n')
         head = ('from __future__ import annotations\nimport math\n' + KERNEL).replace(
             '\n\n@txl', '\nDT = "float32"\n\n\nasync def co():\n    return 0\n\n\ndef gen():\n    yield 0\n\n\n'
-            'class Box:\n    def __init__(self, n):\n        self._n = n\n\n\ndef fill(A, v):\n    A[0] = v\n\n@txl', 1)
+            'class Box:\n    def __init__(self, n):\n        self._n = n\n        self._buf = [n]\n\n\ndef fill(A, v):\n    A[0] = v\n\n@txl', 1)
         source = head.replace('@txl.kernel()', '@txl.kernel(check_ir=False)').format(body=ordinary, config=', cooperative=True')
         self.assertEqual(self.found(source), [])
 
@@ -102,6 +102,8 @@ class DenyRules(unittest.TestCase):
             kernel('    w = txl.ptx.sys\n'): 'Denied host route: sys',
             kernel('    w = A._data\n'): 'Unsupported attribute: _data',
             'class Box:\n    def get(self, other):\n        return other._x\n\n' + kernel(''): 'Unsupported attribute: _x',
+            'class A:\n    def m(self):\n        return self._sys\n\n' + kernel('    w = A.m(T)\n'): 'Unsupported attribute: _sys',
+            'class A:\n    @staticmethod\n    def f(x):\n        return x._importlib\n\n' + kernel(''): 'Unsupported attribute: _importlib',
             # host routes the libraries hold, through any path or a module carried as a value
             kernel('    w = txl.entry.sys\n'): 'Denied host route: sys',
             kernel('    m = [T.ir]\n    w = m[0].tvm_tirx\n'): 'Denied host route: tvm_tirx',
@@ -222,7 +224,9 @@ class PinnedHostLeaves(unittest.TestCase):
         self.addCleanup(sys.path.remove, str(BASE / 'rl'))
         import exploration_contract
         import host_leaves
-        self.assertEqual(set(host_leaves.leaves(host_leaves.graph())), set(exploration_contract.HOST_LEAVES))
+        graph = host_leaves.graph()
+        self.assertEqual(set(host_leaves.leaves(graph)), set(exploration_contract.HOST_LEAVES))
+        self.assertEqual(set(host_leaves.private_leaves(graph)), set(exploration_contract.PRIVATE_ROUTES))
 
 
 class LibrarySymbols(unittest.TestCase):
