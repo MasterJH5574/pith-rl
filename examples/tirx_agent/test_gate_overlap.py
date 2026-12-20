@@ -88,6 +88,22 @@ class Judge:
         return json.loads(json.dumps(self.report))
 
 
+class Sequence:
+    """CheckedEvaluator.gpu answering each call with the next outcome (a report, or an exception raised)."""
+
+    def __init__(self, outcomes):
+        self.outcomes, self.calls = list(outcomes), []
+        self.go = asyncio.Event()  # DecisionTests.run_case sets it; the answers do not wait for it
+
+    async def __call__(self, source, metadata, **kwargs):
+        self.calls.append(kwargs)
+        await asyncio.sleep(0)
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return json.loads(json.dumps(outcome))
+
+
 def checked(directory, overlap=True):
     from .checked_evaluator import CheckedEvaluator
     return CheckedEvaluator(Path(directory), 'img', 'http://unused', execution_runtime={'backend': 'docker'},
@@ -259,29 +275,45 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
         report = await self.run_case(Gate('reject'), Judge(error=error), 'judge')
         self.assertEqual(report['failure_kind'], 'checker_findings')
         self.assertEqual(report['gate_overlap']['gpu_outcome'], 'raised EvaluationInfrastructureError')
-        # Cleared: raised for generate.evaluate's retry, whose repeat finds the gate's verdict cached.
-        error = EvaluationInfrastructureError(JUDGE_BUSY)
-        with tempfile.TemporaryDirectory() as directory:
-            evaluator = checked(directory)
-            gate, judge = Gate('clean'), Judge(error=error)
-            evaluator._run_cpu_gate, evaluator.gpu = gate, judge
-            call = asyncio.ensure_future(evaluator(SOURCE, {}))
-            await settle()
-            error.submitted_at = time.monotonic()
-            judge.go.set()
-            await asyncio.sleep(.2)  # the attempt failed 0.2 s before the gate's verdict
-            gate.go.set()
-            with self.assertRaises(EvaluationInfrastructureError) as caught:
-                await call
-            # The attempt keeps its own duration for the retry window; none of it is after the verdict.
-            self.assertLess(time.monotonic() - caught.exception.submitted_at, .1)
-            self.assertEqual(caught.exception.clock_seconds, 0.0)
-            again = Judge(PASS)
-            again.go.set()
-            evaluator.gpu = again
-            report = await evaluator(SOURCE, {})
-            self.assertEqual((report['correct'], again.calls), (True, [{}]))
-            self.assertNotIn('gate_overlap', report)  # the sequential path of cleared bytes
+        # Cleared, or unfinished: the early error is stale; the request is made afresh after the gate's
+        # verdict, as the sequential order makes it then, and that request's own outcome is the answer.
+        for outcome, fresh_calls in (('clean', [{}]), ('unfinished', [{'large_compile': False, 'record_proof': False}])):
+            for fresh in (PASS, 'error'):
+                with self.subTest(outcome=outcome, fresh=fresh if fresh == 'error' else 'pass'):
+                    early_error = EvaluationInfrastructureError('judge silent')
+                    later_error = EvaluationInfrastructureError(JUDGE_BUSY)
+                    judge = Sequence([early_error, later_error if fresh == 'error' else PASS])
+                    clock = EpisodeClock(1000, 2000)
+                    token = episode_clock.CLOCK.set(clock)
+                    try:
+                        with tempfile.TemporaryDirectory() as directory:
+                            evaluator = checked(directory)
+                            gate = Gate(outcome)
+                            evaluator._run_cpu_gate, evaluator.gpu = gate, judge
+                            call = asyncio.ensure_future(evaluator(SOURCE, {}))
+                            await settle()
+                            gate.go.set()
+                            if fresh == 'error':
+                                with self.assertRaises(EvaluationInfrastructureError) as caught:
+                                    await call
+                                self.assertIs(caught.exception, later_error)  # the fresh request's error
+                                continue
+                            report = await call
+                    finally:
+                        episode_clock.CLOCK.reset(token)
+                    self.assertEqual(judge.calls, [{'large_compile': False, 'record_proof': False}, *fresh_calls])
+                    self.assertEqual((report['gate_overlap']['gpu'], report['gate_overlap']['gpu_outcome']),
+                                     ('repeated_after_error', 'raised EvaluationInfrastructureError'))
+                    if outcome == 'clean':
+                        self.assertTrue(report['correct'])
+                    else:
+                        self.assertEqual((report['correct'], report['gpu_unchecked_pass']['correct']), (False, True))
+
+    async def test_the_episode_cap_reached_by_the_early_request_is_raised(self):
+        judge = Sequence([episode_clock.WaitCapExceeded('cap'), PASS])
+        with self.assertRaises(episode_clock.WaitCapExceeded):
+            await self.run_case(Gate('clean'), judge, 'gate')
+        self.assertEqual(len(judge.calls), 1)
 
     async def test_a_gate_infrastructure_error_raises_and_withdraws_the_request(self):
         from .environment import SandboxInfrastructureError
@@ -576,6 +608,123 @@ class JudgeQueueTests(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(report['correct'])
                         # The gate cleared the bytes after the measure: they are proven as in the sequential order.
                         self.assertIn(DIGEST, evaluator.gpu.proven)
+
+
+    async def test_an_early_pass_used_under_large_compile_proves_the_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            evaluator = checked(directory)
+            gate = Gate('large')
+            evaluator._run_cpu_gate = gate
+            stack, client, _ = self.service(evaluator.gpu, PASS)
+            self.release.set()
+            with stack:
+                call = asyncio.ensure_future(evaluator(SOURCE, {'task_id': evaluator.gpu.task_id}))
+                await self.wait_for(lambda: evaluator.gpu.count and client.execute.call_count, call)
+                await asyncio.sleep(.2)  # the early pass is back before the gate asks for large_compile
+                gate.go.set()
+                report = await call
+        self.assertTrue(report['correct'])
+        self.assertEqual(report['gate_overlap']['gpu'], 'used')
+        self.assertEqual(client.execute.call_count, 1)
+        # As the sequential order's large_compile request would: the bytes are proven (PROVEN_K).
+        self.assertEqual(evaluator.gpu.proven[DIGEST]['measured_in'], 'evaluation-001')
+
+    def free(self):
+        """Whether every slot (and, with the audit class, its token) can be taken now."""
+        from .kcoral_evaluator import KCORAL_MAX_IN_FLIGHT
+        handles = []
+        try:
+            for name in [f'kcoral-slot-{i}.lock' for i in range(KCORAL_MAX_IN_FLIGHT)] + ['kcoral-class-audit-0.lock']:
+                handle = open(os.path.join(self.runtime.name, name), 'a')
+                handles.append(handle)
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+        finally:
+            for handle in handles:
+                handle.close()
+
+    def leftover_tasks(self):
+        return [t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()]
+
+    async def test_cancelling_the_evaluation_mid_overlap_leaks_no_slot_token_or_task(self):
+        with mock.patch.dict(os.environ, {'TIRX_SLOT_CLASS': 'audit'}):
+            # Queued for a slot (holding the audit class's token) while the gate runs.
+            with tempfile.TemporaryDirectory() as directory:
+                evaluator = checked(directory)
+                gate = Gate('clean')
+                evaluator._run_cpu_gate = gate
+                stack, client, Client = self.service(evaluator.gpu, PASS)
+                with stack, self.slots_held():
+                    call = asyncio.ensure_future(evaluator(SOURCE, {'task_id': evaluator.gpu.task_id}))
+                    await self.wait_for(self.queued, call)
+                    call.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await call
+                    self.assertTrue(gate.stopped)
+                    self.assertFalse(self.queued())
+                    Client.assert_not_called()
+                self.assertTrue(self.free())
+                self.assertEqual(self.leftover_tasks(), [])
+            # A measure already sent: it is waited out, then its slot and token are free.
+            self.sent.clear()
+            self.release.clear()
+            with tempfile.TemporaryDirectory() as directory:
+                evaluator = checked(directory)
+                gate = Gate('clean')
+                evaluator._run_cpu_gate = gate
+                stack, client, _ = self.service(evaluator.gpu, PASS)
+                with stack:
+                    call = asyncio.ensure_future(evaluator(SOURCE, {'task_id': evaluator.gpu.task_id}))
+                    await self.wait_for(self.sent.is_set, call)
+                    call.cancel()
+                    await asyncio.sleep(.2)
+                    self.assertFalse(call.done())  # the measure's thread holds the slot: waited out
+                    self.release.set()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await call
+                self.assertTrue(gate.stopped)
+                self.assertTrue(self.free())
+                self.assertEqual(self.leftover_tasks(), [])
+
+
+class SandboxQueueCancelTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_sandbox_cancelled_while_srun_waits_leaves_its_wait_out_of_the_clock(self):
+        # A gate stopped by a judge verdict that came first, while its step still waited for the allocation's
+        # CPUs: the wait was recorded nowhere before (the worker's ready line never came).
+        from .enroot_environment import EnrootEnvironment
+
+        class Pending:
+            returncode = None
+
+            def __init__(self):
+                self.stdin = mock.Mock()
+                self.stdin.drain = mock.AsyncMock()
+                self.stdout = mock.Mock()
+                self.stdout.readline = lambda: asyncio.Event().wait()  # srun pending: no ready line
+
+            async def wait(self):
+                self.returncode = 0
+                return 0
+
+        clock = EpisodeClock(1000, 2000)
+        token = episode_clock.CLOCK.set(clock)
+        try:
+            with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {'SLURM_JOB_ID': '1'}), \
+                    mock.patch('asyncio.create_subprocess_exec', new=mock.AsyncMock(return_value=Pending())):
+                runtime = {'validated': True, 'runtime_id': 'test', 'python': 'python', 'state_directory': directory,
+                           'tasks': {'gemm': {'source_image': 'img', 'rootfs': '/rootfs'}}}
+                entering = asyncio.ensure_future(EnrootEnvironment('img', task='gemm', runtime=runtime).__aenter__())
+                await asyncio.sleep(.3)
+                entering.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await entering
+        finally:
+            episode_clock.CLOCK.reset(token)
+        self.assertAlmostEqual(clock.waits['sandbox_queue'], clock.real_seconds(), delta=.05)
+        self.assertGreaterEqual(clock.waits['sandbox_queue'], .3)
+        self.assertLess(clock.model_seconds(), .05)
 
 
 class ClassTokenWithdrawalTests(unittest.TestCase):

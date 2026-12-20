@@ -164,6 +164,13 @@ class EnrootEnvironment:
                 # srun --exact pending for free CPUs of the shared allocation: not the model's time.
                 episode_clock.exclude('sandbox_queue', ready['started'] - self.timing['sandbox_enter_start'])
             return self
+        except asyncio.CancelledError:
+            # Cancelled while srun still waited for the allocation's CPUs (e.g. a CPU gate stopped by a judge
+            # verdict that came first: checked_evaluator gate_overlap). That wait, and ending the step, were
+            # never the model's time; without the worker's ready line it is recorded nowhere else.
+            await self.__aexit__(None, None, None)
+            episode_clock.exclude('sandbox_queue', time.time() - self.timing['sandbox_enter_start'])
+            raise
         except BaseException:
             await self.__aexit__(None, None, None)
             raise

@@ -582,11 +582,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 window.spend(error)
                 if getattr(error, 'submitted_at', None) is not None and judge_retry(error, window.open()):
                     # Refused as busy or dropped unanswered: nothing ran; the attempt and the pause
-                    # before the resubmission are the judge's time, not the model's. An attempt made beside
-                    # the CPU gate (gate_overlap) names its part after the gate's verdict (clock_seconds).
-                    attempt = getattr(error, 'clock_seconds', None)
-                    episode_clock.exclude('judge_busy', (time.monotonic() - error.submitted_at
-                                                         if attempt is None else attempt) + 5)
+                    # before the resubmission are the judge's time, not the model's.
+                    episode_clock.exclude('judge_busy', time.monotonic() - error.submitted_at + 5)
                 if not judge_retry(error, window.open()):
                     if retries:
                         print(f'{directory.name}: evaluation failed after {retries} kcoral busy retries, '

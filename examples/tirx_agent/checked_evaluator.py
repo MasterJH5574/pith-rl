@@ -249,8 +249,9 @@ def check_passed(item):
 # - the judge's result comes first: a failure of the kernel that no limit decided (decisive: wrong
 #   output, a crash, a build or compile error) is the candidate's -1 at once, with the judge's feedback;
 #   the gate is stopped, since nothing it could find changes a -1. Any other result (a pass, an
-#   ungraded outcome, kernel_timeout, an infrastructure error) waits for the gate's verdict and is then
-#   used as the sequential order would use it.
+#   ungraded outcome, kernel_timeout) waits for the gate's verdict and is then used as the sequential
+#   order would use it. An early request that ended with an error (an infrastructure error) is made
+#   again after the gate's verdict, as the sequential order would make it then.
 # A tie (both verdicts known when the evaluation looks) goes to the gate, the sequential order's.
 # The early request is made with the usual limits (large_compile False); a gate that asks for
 # large_compile (verified_refolded_loops) takes the early result only when a larger limit cannot change it
@@ -284,7 +285,7 @@ class EarlyGpu:
         self.clock = episode_clock.GatedClock(self.parent) if self.parent is not None else None
         self.record = {'gpu_started': time.time()}
         self.opened = None  # time.monotonic() of the gate's verdict, when the result is used
-        self.failed_at = self.measured_in = None
+        self.measured_in = None
         self.consumed = False
         tokens = [WITHDRAWAL.set(self.withdrawal)]
         if self.clock is not None:
@@ -298,9 +299,6 @@ class EarlyGpu:
     async def _run(self, metadata):
         try:
             report = await self.gpu(self.source, metadata, large_compile=False, record_proof=False)
-        except BaseException:
-            self.failed_at = time.monotonic()
-            raise
         finally:
             self.record['gpu_finished'] = time.time()
         if isinstance(self.gpu, KcoralEvaluator):
@@ -321,8 +319,10 @@ class EarlyGpu:
 
     async def result(self, large_compile, record_proof):
         """The gate's verdict asks for the judge's result, where the sequential order would make the request:
-        that result (a copy), or None when the request must be made again (large_compile, usable_without_large).
-        An infrastructure error of the request is raised here, as it would be by the request made now."""
+        that result (a copy), or None when the request must be made now as in the sequential order: a result a
+        larger limit could change (large_compile, usable_without_large), or an early request that ended with an
+        error (an infrastructure error is then the fresh request's, not a stale one's). The episode's cap
+        (WaitCapExceeded) is raised: it ends the episode as the request made now would."""
         self.record['gate_verdict_at'] = time.time()
         if self.consumed:
             return None
@@ -332,25 +332,28 @@ class EarlyGpu:
             if report is None or not usable_without_large(report):
                 self.record['gpu'] = 'repeated_large_compile'
                 return None
-            self.record['gpu'] = 'used'
-            return copy.deepcopy(report)
+            return self._use(report, record_proof)
         self.opened = time.monotonic()
+        mark = self.parent.mark() if self.parent is not None else None
         if self.clock is not None:
             self.clock.open()
         try:
             # Shielded: the request's thread may hold a slot, so the request is never cancelled from here.
             report = await asyncio.shield(self.task)
-        except Exception as error:
-            self.record['gpu'] = f'raised {type(error).__name__}'
-            submitted = getattr(error, 'submitted_at', None)
-            if isinstance(submitted, (int, float)):
-                # generate.evaluate's retry window and clock read the attempt's time from submitted_at, as if it
-                # had failed now: keep the attempt's own duration, and leave out of the clock only its part
-                # after the gate's verdict (before it, the gate's time was the model's anyway).
-                failed = self.failed_at if self.failed_at is not None else time.monotonic()
-                error.clock_seconds = max(0.0, failed - max(submitted, self.opened))
-                error.submitted_at = time.monotonic() - max(0.0, failed - submitted)
+        except episode_clock.WaitCapExceeded:
+            self.record['gpu'] = 'raised WaitCapExceeded'
             raise
+        except Exception as error:
+            self.record['gpu'] = 'repeated_after_error'
+            self.record['gpu_outcome'] = f'raised {type(error).__name__}'
+            if mark is not None:
+                # The failed attempt's time after the verdict was ours (before it, the gate's anyway).
+                self.parent.exclude_since('judge_infra_failure', mark)
+            return None
+        return self._use(report, record_proof)
+
+    def _use(self, report, record_proof):
+        """The early report, used: a copy, with its proof recorded when the sequential order would record it."""
         self.record['gpu'] = 'used'
         if record_proof and isinstance(self.gpu, KcoralEvaluator):
             self.gpu.record_proof(self.source, report, self.measured_in)
