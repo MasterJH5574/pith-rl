@@ -130,10 +130,13 @@ def cases(seed):
     # Every operand saturated at +-448 (0x7E / 0xFE): the largest products and sums (exact in FP32).
     signs = np.array([0x7E, 0xFE] * 128, dtype='uint8')
     yield 'saturated_operands', _case(common.draw(rng, signs, (M, K)), unit(M), common.draw(rng, signs, (N, K)), unit(N))
-    # Only E4M3 subnormal codes (0x01-0x07, both signs) in A: decoding them as zero fails.
-    subnormal = np.resize([*range(0x01, 0x08), *range(0x81, 0x88)], 256).astype('uint8')
-    yield 'e4m3_subnormal_codes', _case(common.draw(rng, subnormal, (M, K)), unit(M),
-                                        common.draw(rng, normal, (N, K)), _exponents(rng, N, -8, -6))
+    # Only E4M3 subnormal codes (0x01-0x07) in A: decoding them as zero fails. Every row of A and of B has
+    # one sign, so |D| is sum|products| and the allowance is little more than half a BF16 ULP: a D that is
+    # truncated instead of rounded to nearest fails too.
+    subnormal = np.resize(np.arange(1, 8), 256).astype('uint8')
+    sa, sb = (rng.integers(0, 2, size=(rows, 1), dtype='uint8') << 7 for rows in (M, N))
+    yield 'e4m3_subnormal_codes', _case(common.draw(rng, subnormal, (M, K)) | sa, unit(M),
+                                        (common.draw(rng, normal, (N, K)) & 0x7F) | sb, _exponents(rng, N, -8, -6))
     # Exact cancellation: A rows [x, x] against B rows [w, -w], x, w >= 0, each half with its own scales:
     # D is exactly 0 after a partial sum of half of sum|products|; a narrower accumulator leaves residue.
     x, w = (common.draw(rng, normal, (rows, K // 2)) & 0x7F for rows in (M, N))

@@ -144,9 +144,11 @@ def cases(seed):
     top = lambda rows: np.full((rows, KB), MAX_SCALE, dtype='uint8')
     yield 'saturated_operands', _case(codes(six, M), top(M), 2.0**-30, codes(six, N), top(N), 2.0**-30)
     # Only E4M3 subnormal scales (2^-9 .. 7 * 2^-9) in A and the largest global scales: reading such a
-    # scale as zero fails.
-    yield 'e4m3_subnormal_scales', _case(codes(normal, M), _scales(rng, M, 1, 7), 2.0**30,
-                                         codes(normal, N), _scales(rng, N, 0x6E, 0x7E), 2.0**30)
+    # scale as zero fails. Every row of A and of B has one sign, so |D| is sum|products| and the allowance is
+    # little more than half a BF16 ULP: a D that is truncated instead of rounded to nearest fails too.
+    sa, sb = (rng.integers(0, 2, size=(rows, 1), dtype='uint8') * np.uint8(SIGNS) for rows in (M, N))
+    yield 'e4m3_subnormal_scales', _case(codes(normal, M) & (0xFF ^ SIGNS) | sa, _scales(rng, M, 1, 7), 2.0**30,
+                                         codes(normal, N) & (0xFF ^ SIGNS) | sb, _scales(rng, N, 0x6E, 0x7E), 2.0**30)
     # Exact cancellation: A rows [x, x] against B rows [w, -w], x, w >= 0, each half with its own scales:
     # D is exactly 0 after a partial sum of half of sum|products|; a narrower accumulator leaves residue.
     x, w = (common.draw(rng, normal, (rows, K // 4)) & (0xFF ^ SIGNS) for rows in (M, N))
