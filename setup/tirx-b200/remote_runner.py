@@ -725,7 +725,10 @@ def _precompile(trusted, files, arguments, overrides, options, directory):
             for name in sorted(os.listdir(root)):
                 if not re.fullmatch(PRECOMPILED_NAME, name):
                     continue
-                fd = os.open(root / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                try:
+                    fd = os.open(root / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                except OSError:  # a link, or gone
+                    continue
                 with os.fdopen(fd, 'rb') as handle:
                     info = os.fstat(fd)
                     if not stat.S_ISREG(info.st_mode):

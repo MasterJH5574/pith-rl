@@ -201,6 +201,7 @@ class Nvrtc:
             blobs.append(bytes(data))
         _write(self.store.directory, key + '.nvrtc', {'kinds': kinds, 'seconds': round(seconds, 4),
                'source': _digest(program.source), 'options': _digest(*options)}, blobs)
+        self.store.event('nvrtc', prepared=key[:16], compile=seconds)
 
     def really(self, prog):
         """Let NVRTC itself compile a program that was served a stored result, for a use that has none."""
@@ -294,13 +295,15 @@ class Compiles:
         self.inside = False         # a compile the prepare step runs itself
         self.started = None
         self.context = tvm_tirx.transform.PassContext.current()
-        self.state = None if store.record else self.library_state()
+        self.state = None           # the library as installed, before any of the request's code
 
     def install(self):
         library = self.library
         code = hooked(library.compile, '__tirx_before_compile__', '__tirx_after_compile__')
         library.__tirx_before_compile__, library.__tirx_after_compile__ = self.before, self.after
         library.compile.__code__ = code
+        if not self.store.record:
+            self.state = self.library_state()
 
     def library_state(self):
         """The compiler's Python functions and pipeline tables: a script that changed any of them gets its own
@@ -666,6 +669,7 @@ def main(argv):
     prepare_files(compiles, os.getcwd(), script, deadline)
     if mode == 'script' and chosen is not None and time.monotonic() < deadline:
         started = time.monotonic()
+        compiles.store.event('script')
         try:
             tool_launcher.run(arguments)
             ended = 'finished'
