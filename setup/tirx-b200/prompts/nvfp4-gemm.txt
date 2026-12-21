@@ -1,0 +1,23 @@
+Implement a dense NVFP4 GEMM on B200 (sm_100a), D = A @ B.T with M=2048, N=4096,
+K=4096. Inputs (contiguous, row-major): A uint8 [2048,2048], FP4 E2M1 codes packed
+two per byte, A[m,2j] in the low nibble and A[m,2j+1] in the high nibble of byte j;
+SFA uint8 [2048,256], FP8 E4M3 scale codes, SFA[m,j] for the 16 elements
+A[m,16j:16j+16]; GA float32 [1], the global scale of A; B uint8 [4096,2048], SFB
+uint8 [4096,256] and GB float32 [1], the same for B [N,K] (K contiguous). Both scale
+matrices are plain row-major (linear, not swizzled). A decoded element is
+code * block scale / global scale. Write BF16 D [2048,4096]:
+  D[m,n] = bf16( sum_k e2m1(A[m,k])*e4m3(SFA[m,k/16])
+                     * e2m1(B[n,k])*e4m3(SFB[n,k/16]) / (GA*GB) )
+E2M1 codes are sign<<3 | index of |value| in (0,0.5,1,1.5,2,3,4,6). Scale codes lie
+in [0x00,0x7E]: finite and non-negative, with subnormals and zero. GA and GB lie in
+[2^-30,2^30]. Accumulate in FP32 (any order).
+The independent evaluator accepts |D - ref| <= 0.5 BF16 ULP(|ref|+E) + E, with
+E = 2 gamma_(K+8) sum_k|products| / (GA*GB) (gamma_n = n u/(1-n u), u = 2^-24,
+K = 4096), against a float64 reference. Preserve the inputs and write every element
+of D. Choose instructions freely.
+
+Write /workspace/kernel.py exporting nvfp4_gemm(A,SFA,GA,B,SFB,GB,D) in one of the accepted forms described in
+/opt/tirx-docs/NVFP4_GEMM.md. That guide also describes the knowledge base and the checking
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+
+Budget: {max_turns} turns, {max_context} context tokens.

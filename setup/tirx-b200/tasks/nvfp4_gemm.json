@@ -1,0 +1,40 @@
+{
+  "name": "nvfp4_gemm",
+  "status": "cpu_only",
+  "summary": "Dense NVFP4 GEMM: packed E2M1 A [2048, 4096] times E2M1 B [4096, 4096], each with E4M3 scale codes per row and 16 K in plain row-major order and a float32 global scale, BF16 out [2048, 4096].",
+  "entry": "nvfp4_gemm",
+  "parameters": ["A", "SFA", "GA", "B", "SFB", "GB", "D"],
+  "prompt": "nvfp4-gemm.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "nvfp4_gemm", "docs": "NVFP4_GEMM.md",
+    "mask": [
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/gemm/nvfp4_gemm.py",
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/cudnn/amax/dense_blockscaled_gemm_persistent_amax.py",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/gemm/nvfp4_gemm.py",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/cudnn/amax/dense_blockscaled_gemm_persistent_amax.py"
+    ]},
+  "cpu_gate": {
+    "seconds": 600,
+    "reference_seconds": null,
+    "reference_evidence": null,
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "nvfp4_gemm_reference.numsim_case (random), assessed by nvfp4_gemm_reference.assess"
+  },
+  "oracle": {
+    "module": "nvfp4_gemm_reference.py",
+    "cases": ["random", "scaled_rows_and_zero_blocks", "independent_scales", "k_block_scales", "saturated_operands", "e4m3_subnormal_scales", "cancellation"],
+    "tolerance": "abs(D - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_(K+8) sum|products| / (GA GB) (u = 2^-24, K = 4096)"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "block_scaled_gemm.py", "nvfp4_gemm_reference.py"],
+  "default_shape": "m2048_n4096_k4096",
+  "shapes": {
+    "m2048_n4096_k4096": {
+      "task_id": "nvfp4_gemm_e2m1_b200_2048_4096_4096_v1",
+      "prompt_fields": {},
+      "worker": "nvfp4_gemm_worker.py",
+      "reference": "nvfp4_gemm_reference.py",
+      "generated_files": {"nvfp4_gemm_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('nvfp4_gemm_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

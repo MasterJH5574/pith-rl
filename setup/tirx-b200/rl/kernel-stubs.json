@@ -107,6 +107,17 @@
       "parameters": [["Q", [16, 16, 256], "bfloat16"], ["K_CACHE", [576, 64, 4, 256], "bfloat16"],
                      ["V_CACHE", [576, 64, 4, 256], "bfloat16"], ["PAGE_TABLE", [16, 64], "int32"],
                      ["KV_LEN", [16], "int32"], ["O", [16, 16, 256], "bfloat16"]]
+    },
+    "mxfp8_gemm": {
+      "task_id": "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1",
+      "parameters": [["A", [2048, 2048], "uint8"], ["SFA", [2048, 64], "uint8"], ["B", [4096, 2048], "uint8"],
+                     ["SFB", [4096, 64], "uint8"], ["D", [2048, 4096], "bfloat16"]]
+    },
+    "nvfp4_gemm": {
+      "task_id": "nvfp4_gemm_e2m1_b200_2048_4096_4096_v1",
+      "parameters": [["A", [2048, 2048], "uint8"], ["SFA", [2048, 256], "uint8"], ["GA", [1], "float32"],
+                     ["B", [4096, 2048], "uint8"], ["SFB", [4096, 256], "uint8"], ["GB", [1], "float32"],
+                     ["D", [2048, 4096], "bfloat16"]]
     }
   }
 }

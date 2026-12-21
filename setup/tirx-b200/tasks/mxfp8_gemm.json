@@ -1,0 +1,38 @@
+{
+  "name": "mxfp8_gemm",
+  "status": "cpu_only",
+  "summary": "Dense MXFP8 GEMM: E4M3 A [2048, 2048] times E4M3 B [4096, 2048], each with UE8M0 scale codes per row and 32 K in plain row-major order, BF16 out [2048, 4096].",
+  "entry": "mxfp8_gemm",
+  "parameters": ["A", "SFA", "B", "SFB", "D"],
+  "prompt": "mxfp8-gemm.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "mxfp8_gemm", "docs": "MXFP8_GEMM.md",
+    "mask": [
+      "/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/ported/cudnn/amax/dense_blockscaled_gemm_persistent_amax.py",
+      "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/cudnn/amax/dense_blockscaled_gemm_persistent_amax.py"
+    ]},
+  "cpu_gate": {
+    "seconds": 600,
+    "reference_seconds": null,
+    "reference_evidence": null,
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "mxfp8_gemm_reference.numsim_case (random), assessed by mxfp8_gemm_reference.assess"
+  },
+  "oracle": {
+    "module": "mxfp8_gemm_reference.py",
+    "cases": ["random", "scaled_rows_and_zero_blocks", "independent_scales", "k_block_scales", "saturated_operands", "e4m3_subnormal_codes", "cancellation"],
+    "tolerance": "abs(D - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_K sum|products| (u = 2^-24, K = 2048)"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "block_scaled_gemm.py", "mxfp8_gemm_reference.py"],
+  "default_shape": "m2048_n4096_k2048",
+  "shapes": {
+    "m2048_n4096_k2048": {
+      "task_id": "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1",
+      "prompt_fields": {},
+      "worker": "mxfp8_gemm_worker.py",
+      "reference": "mxfp8_gemm_reference.py",
+      "generated_files": {"mxfp8_gemm_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('mxfp8_gemm_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

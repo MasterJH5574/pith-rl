@@ -1,0 +1,106 @@
+# B200 NVFP4 GEMM
+
+Write `/workspace/kernel.py` exporting `nvfp4_gemm(A, SFA, GA, B, SFB, GB, D)` as a native Function or
+TIRx-lite Kernel, including supported native factory construction. A is uint8 [2048,2048] and B uint8
+[4096,2048]: FP4 E2M1 codes packed two per byte (K = 4096 contiguous, the even element in the low
+nibble), with FP8 E4M3 scale codes SFA uint8 [2048,256] and SFB uint8 [4096,256], one per row and 16 K,
+in plain row-major order (linear, not swizzled), and float32 [1] global scales GA and GB. D is BF16
+[2048,4096], D = A @ B.T after scaling, accumulated in FP32. Your task prompt states the exact semantics
+and the accepted error. Preserve inputs and write every output element. No instruction family or
+originality is required. There is no starter or designated example.
+
+## Submission ABI
+
+The authoring boundary accepts the imports `from __future__ import annotations`,
+`from tvm_tirx.backend.cuda.lang import SMEMPool`,
+`from tvm_tirx.backend.cuda.layout import mma_shared_layout`, `from tvm_tirx.script import tirx as T`,
+`import math` and `import tirx_kernels.tirx_lite as txl`, one decorated nvfp4_gemm, and any other Python
+but the routes /opt/exploration_contract.py denies: other imports, and imports inside functions; names
+starting with `__` and attributes starting with `_`; assigning into `SMEMPool`, `T`, `math`,
+`mma_shared_layout` and `txl`, and writing an input; the host-call, channel and parse-later names in its
+DENIED_NAMES, `call_cpacked*` and `*_lowered`; the host routes the libraries hold in its HOST_LEAVES,
+wherever read; the builtins `__import__`, `compile`, `delattr`, `eval`, `exec`, `exit`, `getattr`,
+`globals`, `help`, `locals`, `open`, `quit`, `setattr` and `vars` and the exceptions `BaseException`,
+`BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the generator and coroutine
+attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`, `gi_code` and `gi_frame`; a `stream=` other
+than `None`; inside a `@T.function`, the names `Axis`, `Tx`, `script`, `tirx`, `tvm` and `tvm_tirx`
+unless the file defines them. The source is at most 100 KB. Native factory submissions use the separate
+ABI below.
+
+Export a native `nvfp4_gemm(A,SFA,GA,B,SFB,GB,D)` or `nvfp4_gemm = native_factory(...)`. Supported
+imports are `from tvm_tirx.script import tirx as T`, `import tirx_kernels.tirx_lite as txl`, and the
+documented shared-layout helper. Literal constants and native DSL helpers are supported. The evaluator
+compiles one native kernel; production Python tensor computation and arbitrary host callbacks are
+unsupported. CPU Torch is available for diagnostic prototypes.
+
+## Checking tools
+
+Use `run_command` to invoke any of:
+
+```
+python /opt/harness_check.py probe /workspace/kernel.py
+python /opt/harness_check.py synccheck /workspace/kernel.py
+python /opt/harness_check.py racecheck /workspace/kernel.py
+python /opt/harness_check.py dump /workspace/kernel.py
+python /opt/harness_check.py numsim /workspace/kernel.py
+```
+
+Read the returned findings and repair errors. `incomplete` is not `clean`. Dump writes
+`/workspace/kernel.cuda` and `/workspace/kernel.ptx`; inspect narrow sections with rg/sed. These
+commands have no GPU access. `evaluate` separately runs trusted CPU checks and then the isolated kcoral
+GPU correctness/timing worker; a defect found by a CPU check fails the kernel. Model-issued checks and
+evaluator checks are logged separately. Submit ends the episode; it does not evaluate.
+
+`python /opt/harness_check.py probe /workspace/kernel.py` runs dump/compilation, synccheck, racecheck,
+then one NumSim case, stopping at the first failure. It prints one JSON object, also saved as
+`/workspace/probe-report.json`: `status`, `stage` and `failure_kind` at the top level, and each step's
+own result under `report.steps` (`dump`, `synccheck`, `racecheck`, `numsim`); the steps after the first
+failure are absent. A single check prints its result with `report` when it ran, or with `error` when it
+stopped. Use a small standalone candidate to isolate an API or layout question. A passing probe is CPU
+evidence only; `evaluate` remains the full task GPU test.
+
+NumSim checks one random case; GPU evaluation independently tests random, extreme, boundary and changed
+inputs. CPU checks must be clean before GPU evaluation. The numerical tolerance is the one your task
+prompt states, against an independent float64 CPU reference.
+
+## Knowledge base
+
+- `/opt/tirx-docs/tirx-wiki/SKILL.md` and its `references/INDEX.md`.
+- Actual PTX ISA: `/opt/tirx-docs/tirx-wiki/references/manuals/ptx_isa.rst`.
+- TIRx-lite guide and public kernel patterns: `/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/`.
+- Installed, executable API source: `/opt/venv/lib/python3.12/site-packages/tirx_kernels/`.
+- API index (every public txl, txl.ptx and T name): `/opt/tirx-docs/TIRX_API_INDEX.md`.
+- API version and CPU checker notes: `/opt/tirx-docs/CHECKER_NOTES.md`.
+- Debug tools: `/opt/tirx-docs/tirx-debug-kernel/references/`.
+- B200 engineering articles: `/opt/tirx-docs/tirx-wiki/references/blogs/colfax/`.
+
+The TIRx-lite README
+(`/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/tirx_lite/README.md`) is the API
+reference for `txl`; import it in `run_command` Python as kernel source does
+(`import tirx_kernels.tirx_lite as txl`). `txl.ptx` instructions are built on attribute access and have
+no Python source for `inspect` to show. The debug skill (`/opt/tirx-docs/tirx-debug-kernel/SKILL.md`)
+describes the check tools: synccheck, racecheck, NumSim and dump. The PTX ISA manual documents every PTX
+instruction, including the conversions between number formats. Installed kernels call a PTX instruction
+as `txl.ptx.<family>.<modifiers>`, one attribute per dot-separated part: a mnemonic of several words is
+one family joined by underscores (`st.bulk` is `st_bulk`), a Python keyword takes a trailing underscore
+(`and_`), and `::` is written `__` (`shared__cta`). The subscript form takes the PTX spelling after the
+family name: `txl.ptx["fence.proxy.async.shared::cta"]`, `txl.ptx["shfl_sync.bfly.b32"]` (not
+`txl.ptx["shfl.sync.bfly.b32"]`).
+
+Search the actual source tree before following a module name from a benchmark result.
+`tirx_kernels/bench_suite/baseline.json` is historical performance data; its `tirx_kernels.basic.*`
+names are not importable modules in this checkout.
+
+If you use public source, record its path and your changes in source comments.
+
+## Explore and develop
+
+Choose your implementation approach. The public indexes and source are searchable. When using code from
+elsewhere, verify its dtype, physical layouts, supported shapes, entry interface and dependencies
+against the actual task. Successful importing or tracing at a different shape is not evidence of
+correctness for this task. Make targeted edits to existing files, for example with a short Python
+script, rather than regenerating hundreds of unchanged lines inside a JSON tool argument. Inspect
+changed lines and run a trace/compile check immediately after editing, before making further changes.
+CPU-only Torch is installed: use it in `run_command` for reference imports and small numerical models.
+There is no GPU in this development container. Do not install packages or substitute fake modules;
+report dependency failures. Each command starts with an empty `/tmp`; only `/workspace` persists.
