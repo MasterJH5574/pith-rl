@@ -251,7 +251,7 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(names, [good, 'precompile.py'] if good < 'precompile.py' else ['precompile.py', good])
         record = marks['precompile']['prepare']
         self.assertEqual((record['files'], record['events'], record.get('error')), (1, [{'step': 'end'}], None))
-        self.assertEqual(launches[0]['timeout'], 50)
+        self.assertEqual(launches[0]['timeout'], 60)
         self.assertEqual(launches[0]['program'][1:], ('/opt/artifacts/precompile.py', '/work/.prepared', '40', 'files',
                                                       '/opt/trusted/tool_launcher.py', 'a.py'))
 
@@ -405,7 +405,7 @@ print(len(first.source()))
 """)
         events = self.prepare()
         self.assertEqual([e['kernels'] for e in events if e['step'] == 'load'], [2])
-        self.assertEqual((self.stored(), self.stored('nvrtc')), (4, 2))
+        self.assertEqual((self.stored(), self.stored('nvrtc')), (2, 2))
         self.assertFalse([e for e in events if 'unprepared' in e])
         code, _, _, compiles = self.both((self.work / 's.py').read_text())
         self.assertEqual((code, len(compiles), all('hit' in e for e in compiles)), (0, 6, True), compiles)
@@ -465,7 +465,7 @@ print(len(first.source()))
                          {'a_raises.py': 'RuntimeError', 'b_exits.py': 'SystemExit', 'd_prints.py': 2, 'kernel.py': 2})
         self.assertIsInstance(loaded['c_cuda.py'], str)  # Torch refuses: there is no device
         self.assertEqual(next(e['file'] for e in events if e['step'] == 'load'), 'd_prints.py')  # the script's own first
-        self.assertEqual(self.stored(), 8)
+        self.assertEqual(self.stored(), 4)
         self.assertEqual((events[-1]['step'], events[-1]['gpu']), ('end', '{}'))
 
     def test_a_file_whose_kernel_cannot_be_traced_prepares_nothing(self):

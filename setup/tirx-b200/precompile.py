@@ -2,8 +2,7 @@
 "precompile_python"; off by default). One trusted file, run in two sandboxes of the same request:
 
 - ``prepare`` (this file as a program, cpu_only step, a sandbox without a GPU device): loads the request's
-  Python files that define kernels, compiles each kernel for sm_100a with the "tirx" and "default" pipelines
-  and, when asked, then runs the request's own script until it needs the GPU. What each compile made is
+  Python files that define kernels, compiles each kernel for sm_100a and, when asked, then runs the request's own script until it needs the GPU. What each compile made is
   written to a directory. The files' own output and effects are discarded with the sandbox.
 - ``install`` (tool_launcher, in the sandbox that runs the script): the library's compile functions look
   there first. The files are read only here, in the script's own sandbox.
@@ -34,7 +33,6 @@ import sys
 import time
 
 ARCH = 'sm_100a'
-PIPELINES = ('tirx', 'default')
 FORMAT = 1
 MAX_FILES = 8                       # sent files loaded, and kernels compiled, by one prepare step
 MAX_KERNELS = 8
@@ -357,6 +355,16 @@ class Compiles:
             'llvm' if self.tvm.runtime.enabled('llvm') else 'c')
         return mod, target.with_host(host)
 
+    @staticmethod
+    def stages(pipeline):
+        """The name of the stages a pipeline argument selects. The library's "default" is its "tirx" pipeline
+        (default_tir_pipeline) unless a dialect registered a selector; changed() tells a replaced one."""
+        from tvm_tirx.tirx import compilation_pipeline as pipelines
+        pipeline = pipeline or 'default'
+        if pipeline == 'default' and pipelines._DEFAULT_PIPELINE_SELECTORS:
+            return 'selected'
+        return 'tirx' if pipeline == 'default' else pipeline
+
     def before(self, mod, target, pipeline):
         """compile's first statement: the stored Executable, or None to compile."""
         if self.inside:
@@ -375,10 +383,9 @@ class Compiles:
                 else:
                     reason = self.changed()
             if reason is None:
-                pipeline = pipeline or 'default'
                 content = self.tvm.ir.save_json(module)
                 parts = {'ir': _digest(content), 'target': json.dumps(_plain(resolved.export()), sort_keys=True),
-                         'pipeline': pipeline}
+                         'pipeline': self.stages(pipeline)}
                 key = _digest('compile', FORMAT, self.store.versions, self.store.environment(), *parts.values())
                 found = _read(self.store.directory, key + '.compile')
                 if found is not None:
@@ -633,15 +640,13 @@ def prepare_files(compiles, root, script, deadline):
         for function in found:
             if any(function is other for other in seen) or len(seen) >= MAX_KERNELS:
                 continue
+            if time.monotonic() > deadline:
+                break
             seen.append(function)
-            for pipeline in PIPELINES:
-                if time.monotonic() > deadline:
-                    break
-                try:
-                    compiles.library.compile(tvm.IRModule({'main': function}), target=target, pipeline=pipeline)
-                except Exception as error:
-                    compiles.store.event('compile', failed=type(error).__name__)
-                    break
+            try:
+                compiles.library.compile(tvm.IRModule({'main': function}), target=target)
+            except Exception as error:
+                compiles.store.event('compile', failed=type(error).__name__)
 
 
 def main(argv):

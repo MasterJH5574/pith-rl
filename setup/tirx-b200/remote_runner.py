@@ -668,7 +668,7 @@ PRECOMPILED = '.prepared'               # in the prepare sandbox's /work
 PRECOMPILED_NAME = r'[0-9a-f]{64}\.(compile|nvrtc)'
 PRECOMPILED_FILES = 64
 PRECOMPILED_BYTES = 256 * 1024**2
-PRECOMPILE_GRACE = 10                   # past its own deadline, the time a last compile may finish in
+PRECOMPILE_GRACE = 20                   # past its own deadline, the time a last compile may finish in
 EVENTS = ('.kcoral', 'tirx-compiles')   # in the sandbox's /work: precompile.EVENTS
 EVENTS_BYTES = 64 * 1024
 
