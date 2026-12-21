@@ -1218,7 +1218,12 @@ class LocalBuildJudgeTests(unittest.TestCase):
      reports[split]=evaluate(evaluator,'source',Path(directory)/'evaluation')
   launcher=reports[True]['trusted_source_hashes'].pop('measure_launcher.py')
   self.assertEqual(launcher,__import__('hashlib').sha256((BASE/'measure_launcher.py').read_bytes()).hexdigest())
-  for report in reports.values(): report.pop('service_request_id')
+  for report in reports.values():
+   report.pop('service_request_id')
+   # The slot waits are measured wall-clock seconds (c3da3ed2): keep their shape, not their value.
+   for wait in report.get('judge_slot_waits') or []:
+    if isinstance(wait,dict) and 'wait_seconds' in wait: wait['wait_seconds']=0.
+   if isinstance(report.get('judge_slot'),dict) and 'wait_seconds' in report['judge_slot']: report['judge_slot']['wait_seconds']=0.
   self.assertEqual(reports[True],reports[False])
 
  def test_build_verdict_is_the_answer_without_a_judge_request(self):
