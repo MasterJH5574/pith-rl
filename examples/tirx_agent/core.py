@@ -1695,7 +1695,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 hint = hint.replace('Use exactly one supplied native function', 'Use the supplied native functions'
                                     ).replace(' or multiple calls', '')
             if cut:
-                hint = 'Keep reasoning short: decide the next single step and call one tool.'
+                hint = 'Keep reasoning short: decide the next step and make the tool call for it.'
             return {"error": str(exc), "hint": hint}
 
         try:
