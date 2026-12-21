@@ -167,6 +167,8 @@ def make_environment(image, *, task, runtime=None, shape=None, **kwargs):
     runtime = runtime if runtime is not None else sandbox_runtime()
     if runtime['backend'] == 'docker':
         kwargs.pop('step_seconds', None)  # a Docker container has no Slurm step
+        if kwargs.pop('start_guide', False):
+            raise SandboxInfrastructureError('Start-kernel episodes need the Enroot backend')
         if shape is not None:
             raise SandboxInfrastructureError('Non-default task shapes need the Enroot backend')
         return DockerEnvironment(image, **kwargs)

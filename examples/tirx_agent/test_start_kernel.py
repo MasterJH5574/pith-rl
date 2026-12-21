@@ -10,7 +10,7 @@ import tempfile
 import tokenize
 import unittest
 
-from . import kernel_stub, start_kernel, task_registry
+from . import enroot_worker, kernel_stub, start_kernel, task_registry
 from .core import (FORECAST_EVALUATE, FORECAST_NONE_CORRECT, FORECAST_NONE_EVALUATED, FORECAST_START_COPY,
                    FORECAST_WRITE, run_episode)
 from .test_core import Sample, Tokenizer
@@ -184,6 +184,34 @@ class PromptTests(unittest.TestCase):
         prompt = start_kernel.prompt('gemm_swiglu__start_best_2948674e', 180, 131072)
         with self.assertRaisesRegex(ValueError, 'workspace starts empty'):
             kernel_stub.stub_prompt(prompt)
+
+
+class GuideTests(unittest.TestCase):
+    def test_every_guide_has_a_start_variant_that_differs_only_in_the_starter_wording(self):
+        docs = task_registry.BASE / 'docs'
+        for directory in (docs, *sorted((docs / 'v12j').glob('guide_*'))):
+            for name, task in task_registry.tasks().items():
+                if name in task_registry.LEGACY_TASKS:
+                    continue
+                with self.subTest(guide=f'{directory.name}/{task.sandbox["docs"]}'):
+                    path, before = '/opt/tirx-docs/GUIDE.md', (directory / task.sandbox['docs']).read_text()
+                    files = {path: before.encode(), '/opt/other.py': b'x'}
+                    shown = enroot_worker.start_guide(files, path)
+                    after = shown[path].decode()
+                    self.assertEqual(shown['/opt/other.py'], b'x')
+                    self.assertEqual(files[path], before.encode())
+                    self.assertNotIn('starter', after)
+                    self.assertEqual(after.count(enroot_worker.START_GUIDE), 1)
+                    restored = after.replace(enroot_worker.START_GUIDE, 'There is no starter or designated example.')
+                    words = before.replace('No designated starter is preloaded in the workspace.', '').split()
+                    self.assertEqual(restored.split(), words)
+
+    def test_a_guide_without_the_sentence_is_refused(self):
+        for text in ('No such sentence.', 'There is no starter or designated example. ' * 2):
+            with self.assertRaisesRegex(RuntimeError, 'does not state once'):
+                enroot_worker.start_guide({'/g': text.encode()}, '/g')
+        with self.assertRaisesRegex(RuntimeError, 'does not state once'):
+            enroot_worker.start_guide({}, '/g')
 
 
 class SeedingTests(unittest.IsolatedAsyncioTestCase):

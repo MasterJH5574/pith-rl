@@ -819,7 +819,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
         async with open_sandbox(lambda: make_environment(image, task=task, runtime=execution_runtime,
                                     log_dir=directory / 'commands', memory='16g', workspace_size='4g',
                                     command_timeout=command_timeout(task, shape),
-                                    shape=sandbox_shape(task, shape),
+                                    shape=sandbox_shape(task, shape), start_guide=start is not None,
                                     step_seconds=episode_step_seconds(config, deferred_remeasure)),
                                 directory / 'commands', tracker, retries=SANDBOX_RETRIES) as env:
             bootstrap = await env.run('mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && test -x /usr/local/bin/apply_patch && test ! -e /workspace/kernel.py')
