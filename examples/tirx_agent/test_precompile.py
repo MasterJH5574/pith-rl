@@ -244,7 +244,9 @@ class RunnerTest(unittest.TestCase):
             os.mkfifo(root / pipe)
             for name in ('x.compile', 'precompile.py', '%064x.py' % 4):
                 (root / name).write_bytes(b'no')
-            (root / 'events').write_text('{"step": "end"}\nnot json\n[1]\n{"step": {"a": 1}}\n')
+            # The last two (a lone surrogate, NaN) would fail the server's encoding of the whole response.
+            (root / 'events').write_text('{"step": "end"}\nnot json\n[1]\n{"step": {"a": 1}}\n'
+                                         '{"step": "\\ud800"}\n{"step": NaN}\n')
             return {'exit_code': 0, 'timed_out': False}, box
 
         _, launches, names, marks = self.prepare({'source': 'pass', 'seconds': 40, 'mode': 'files'}, launch)

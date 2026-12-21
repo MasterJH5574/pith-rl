@@ -692,6 +692,8 @@ def _events(box, directory, name):
             for line in handle.read(EVENTS_BYTES).splitlines():
                 try:
                     event = json.loads(line)
+                    # As the server encodes the response: a lone surrogate or NaN would fail the whole request.
+                    json.dumps(event, ensure_ascii=False, allow_nan=False).encode()
                 except (ValueError, RecursionError):
                     continue
                 if isinstance(event, dict) and all(isinstance(v, (str, int, float, bool)) for v in event.values()):
