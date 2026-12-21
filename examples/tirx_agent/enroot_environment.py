@@ -194,6 +194,8 @@ class EnrootEnvironment:
             self.timing['request_sent'] = time.time()
             while True:
                 result = await self._read(self.timeout + 30)
+                if result.get('event') == 'gpu_cancel':
+                    continue  # its request was answered as the tool was stopped: nothing to withdraw
                 if result.get('event') != 'gpu_request':
                     break
                 await self._answer(result, gpu)
