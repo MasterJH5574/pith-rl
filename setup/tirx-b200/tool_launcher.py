@@ -18,6 +18,7 @@ usage: tool_launcher.py PYTHON_ARGS...
 """
 import os
 import sys
+import time
 
 PRELOAD = ('numpy', 'ml_dtypes', 'torch', 'tvm_ffi', 'tvm_tirx', 'tvm_tirx.tirx', 'tvm_tirx.codegen',
            'tirx_kernels', 'tirx_kernels.tirx_lite')
@@ -28,6 +29,20 @@ DEVICE_LINE = 'tirx-device-check'
 DEVICE_FAILED = 88
 # Interpreter options that need no handling here (they only matter for a fresh interpreter).
 IGNORED = {'-B', '-s', '-E', '-q', '-d', '-v', '-b', '-bb', '-R', '-P'}
+
+# Phase times for the request's record only (remote_runner._sandbox_marks reads the file once the
+# process has ended). Nothing here or there decides anything by them.
+MARKS = '/work/.kcoral/tirx-marks'
+
+
+def mark(name):
+    """Append this moment to MARKS; nothing happens where that directory does not exist."""
+    try:
+        fd = os.open(MARKS, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(fd, 'w') as handle:
+            handle.write(f'{name} {time.monotonic():.4f}\n')
+    except Exception:  # never the run's failure, whatever its code has done to this process
+        pass
 
 
 def gpu_touched():
@@ -91,7 +106,6 @@ def wait_for_go(preload=PRELOAD):
     import importlib
     import json
     import select
-    import time
     started = time.monotonic()
     deferred = DEFER_BRIDGE not in os.environ
     if deferred:
@@ -124,14 +138,17 @@ def wait_for_go(preload=PRELOAD):
         return TIMED_OUT
     if line.strip() != 'go':
         return 0  # EOF: the request ended before its GPU step
+    mark('go')
     code = checked_device()
     if code is not None:
         return code
+    mark('device_ready')
     if deferred:
         bridge = sys.modules.get('tvm_ffi._optional_torch_c_dlpack')
         if bridge is not None:
             bridge._LIB = bridge.load_torch_c_dlpack_extension()
             bridge.patch_torch_cuda_stream_protocol()
+    mark('bridge_ready')
     return None
 
 
@@ -189,7 +206,10 @@ def main(argv):
     code = wait_for_go()
     if code is not None:
         return code
-    return run(argv)
+    try:
+        return run(argv)
+    finally:
+        mark('app_end')
 
 
 if __name__ == '__main__':

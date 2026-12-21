@@ -727,6 +727,36 @@ def _gpu_canary():
         box.close()
 
 
+# Phase times, for the records only: the sandbox's trusted code appends "NAME MONOTONIC_SECONDS" lines to
+# MARKS (staged_measure.mark). The candidate's or the model's code runs beside it and could write there
+# too, so nothing may decide anything by them.
+MARKS = ('.kcoral', 'tirx-marks')       # in the sandbox's /work
+MARKS_LIMIT = 16 * 1024
+
+
+def _sandbox_marks(box, since):
+    """[[name, monotonic seconds]] of the sandbox's MARKS file from ``since`` to now, in its order; lines
+    that are not marks are left out, and [] when there is no such regular file. Never raises."""
+    import os
+    import re
+    import stat
+    try:
+        directory = os.open(box.workspace / MARKS[0], os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+        try:
+            fd = os.open(MARKS[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
+        with os.fdopen(fd, 'rb') as handle:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return []
+            lines = handle.read(MARKS_LIMIT).decode('ascii', 'replace').splitlines()
+        found = [re.fullmatch(r'([a-z_]{1,24}(?: \d{1,3})?) (\d{1,12}\.\d{1,6})', line) for line in lines]
+        return [[m[1], float(m[2])] for m in found
+                if m and since - 0.001 <= float(m[2]) <= _time.monotonic() + 0.001]
+    except Exception:
+        return []
+
+
 def _measure_envelope(files, digests, result, device_uuid, marks):
     # The phase lines leave stderr as it was without them. A crash signal while the candidate's code
     # ran (a candidate_* phase last) is the candidate's: failure_kind runtime_crash. A crash anywhere
@@ -1010,6 +1040,7 @@ def measure_prepared(prepared):
                     prepared.seconds) from None
             ended = _time.monotonic()
             prepared.reap()
+            prepared.marks.update(exit=ended, reaped=_time.monotonic(), phases=_sandbox_marks(prepared.box, go))
             prepared.result = prepared.outcome(prepared.proc.returncode, _text(prepared.stdout + out),
                                                _text(prepared.stderr + err), prepared.wall + ended - go)
             prepared.marks['go'] = go
@@ -1021,6 +1052,7 @@ def measure_prepared(prepared):
                 prepared.result['deadline_breach'] = breach
                 prepared.result['canary'] = _gpu_canary()
                 prepared.marks['canary'] = [ended, _time.monotonic()]
+                prepared.marks['canary_reason'] = 'launch deadline'
                 if not prepared.result['canary']['ok']:
                     _mark_unhealthy(prepared.result['canary'])
     finally:

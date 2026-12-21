@@ -48,6 +48,20 @@ DEADLINE_PHASE = 'kernel_deadline'
 # Poll interval: the first look is immediate, then the sleep doubles up to the cap.
 POLL_FIRST, POLL_MAX = 0.0002, 0.005
 
+# Phase times for the request's record only (remote_executor._sandbox_marks reads the file once the
+# process has ended). Nothing here or there decides anything by them.
+MARKS = '/work/.kcoral/tirx-marks'
+
+
+def mark(name):
+    """Append this moment to MARKS; nothing happens where that directory does not exist."""
+    try:
+        fd = os.open(MARKS, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(fd, 'w') as handle:
+            handle.write(f'{name} {time.monotonic():.4f}\n')
+    except Exception:  # never the run's failure, whatever its code has done to this process
+        pass
+
 
 class _QueryFailed(Exception):
     """An event query raised (a CUDA error); the caller's dev.sync() then raises it as before."""
@@ -173,15 +187,18 @@ def run_cases(oracle, cases, run, device):
     candidate run and assess per case, in order, stopping at the first failing case."""
     reports, tensors = [], None
     dtypes = {name: dtype for name, _, dtype, _ in oracle.BUFFERS}
-    for name, state, expected in cases:
+    for number, (name, state, expected) in enumerate(cases, 1):
+        mark(f'case {number}')
         tensors = [to_torch(state[buffer], device) for buffer in parameter_names(oracle)]
         baseline = {**state, **{buffer: from_torch(value, dtypes[buffer])
                                 for buffer, value in oracle.torch_reference(*tensors).items()}}
         check = oracle.assess(state, baseline, expected)
         if not check['ok']:
             raise RuntimeError(f'Trusted Torch/CPU oracle disagreement in {name}: {check}')
+        mark('cross_checked')
         after = run({buffer: array.copy() for buffer, array in state.items()})
         check = {**oracle.assess(state, after, expected), 'case': name}
+        mark('assessed')
         reports.append(check)
         if not check['ok']:
             return reports, check, tensors
@@ -210,10 +227,12 @@ def measure(plan):
         if failed is None:
             raise
         return failed
+    mark('loaded')
     phase('trusted_setup')
     arrays = [tvm.runtime.empty(shape, dtype, dev) for _, shape, dtype, _ in oracle.BUFFERS]
     args = [a._create_view((math.prod(spec[1]),)) if rank == 1 and len(spec[1]) != 1 else a
             for a, rank, spec in zip(arrays, prepared['candidate_parameter_ranks'], oracle.BUFFERS, strict=True)]
+    mark('buffers_ready')
 
     runs, spans = [0], []
     # The deadline's evidence in every report after the load: the limit and each test launch's span.
@@ -223,6 +242,7 @@ def measure(plan):
         try:
             for array, name in zip(arrays, parameter_names(oracle), strict=True):
                 array.copyfrom(state[name])
+            mark('copied_in')
             runs[0] += 1
             phase('candidate_run', f'case {runs[0]}')
             if limit is None:
@@ -230,8 +250,11 @@ def measure(plan):
             else:
                 launch(executable, args, limit, runs[0], spans)
             dev.sync()
+            mark('launched')
             phase('trusted_check', f'case {runs[0]}')
-            return {name: array.numpy() for array, name in zip(arrays, parameter_names(oracle), strict=True)}
+            after = {name: array.numpy() for array, name in zip(arrays, parameter_names(oracle), strict=True)}
+            mark('copied_out')
+            return after
         except Exception as exc:
             raise KernelExecutionError(str(exc)) from exc
 
@@ -243,10 +266,13 @@ def measure(plan):
     if failure is not None:
         return {**report, 'numerically_correct': False, 'failure_kind': 'correctness', 'case': failure['case'],
                 'error': str(failure), 'correctness_cases': reports, 'input_seed': seed, **deadline}
+    mark('timing')
     phase('candidate_timing')
     measured = samples_ms(executable, args, number=50)
+    mark('candidate_timed')
     phase('trusted_timing')
     timing = samples_ms(oracle.torch_reference, tensors, number=50)
+    mark('baseline_timed')
     return {**report, 'numerically_correct': True, 'correct': True, 'eligible': True, 'failure_kind': None,
             'correctness_cases': reports, 'input_seed': seed, 'tolerance': oracle.TOLERANCE,
             'latency_ms': float(np.median(measured)), 'baseline_ms': float(np.median(timing)),

@@ -349,9 +349,13 @@ def _unhealthy_path():
     return pathlib.Path(tempfile.gettempdir()) / UNHEALTHY
 
 
-def _canary(trusted):
+def _canary(trusted, marks, reason):
+    """The GPU check; its start, end and ``reason`` are recorded in ``marks``."""
+    span = {'reason': reason, 'start': _time.monotonic()}
+    marks.setdefault('canaries', []).append(span)
     result, box = _launch(trusted, {}, ['--stage', 'canary', '-'], gpu=True, timeout=CANARY_SECONDS)
     box.close()
+    span['end'] = _time.monotonic()
     return {**result, 'ok': result['exit_code'] == 0 and 'canary ok' in result['stdout']}
 
 
@@ -404,6 +408,36 @@ def device_failure(code, out):
     return None, out
 
 
+# Phase times, for the records only: the sandbox's trusted code appends "NAME MONOTONIC_SECONDS" lines to
+# MARKS (tool_launcher.mark). The candidate's or the model's code runs beside it and could write there
+# too, so nothing may decide anything by them.
+MARKS = ('.kcoral', 'tirx-marks')       # in the sandbox's /work
+MARKS_LIMIT = 16 * 1024
+
+
+def _sandbox_marks(box, since):
+    """[[name, monotonic seconds]] of the sandbox's MARKS file from ``since`` to now, in its order; lines
+    that are not marks are left out, and [] when there is no such regular file. Never raises."""
+    import os
+    import re
+    import stat
+    try:
+        directory = os.open(box.workspace / MARKS[0], os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+        try:
+            fd = os.open(MARKS[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
+        with os.fdopen(fd, 'rb') as handle:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return []
+            lines = handle.read(MARKS_LIMIT).decode('ascii', 'replace').splitlines()
+        found = [re.fullmatch(r'([a-z_]{1,24}(?: \d{1,3})?) (\d{1,12}\.\d{1,6})', line) for line in lines]
+        return [[m[1], float(m[2])] for m in found
+                if m and since - 0.001 <= float(m[2]) <= _time.monotonic() + 0.001]
+    except Exception:
+        return []
+
+
 def _device_unavailable(error, err):
     """The outcome of a request whose GPU did not initialise: nothing of the request ran there."""
     return {'step': 'device_unavailable', 'error': f'the GPU did not initialise before the run: {error}',
@@ -411,13 +445,19 @@ def _device_unavailable(error, err):
 
 
 def _suspect(result):
-    """Whether a run's end could have left the GPU unusable: a timeout, a launch deadline, a signal or a
-    CUDA error."""
+    """Why a run's end could have left the GPU unusable (a timeout, a launch deadline, a signal or a CUDA
+    error), or None when it could not."""
     code = result.get('exit_code')
-    if result.get('timed_out') or result.get('launch_deadline') or not isinstance(code, int) or code < 0 or code > 128:
-        return True
-    return code not in (0, 2, 3) and any(word in result.get('stderr', '') + result.get('stdout', '')
-                                         for word in CUDA_ERRORS)
+    if result.get('timed_out'):
+        return 'timeout'
+    if result.get('launch_deadline'):
+        return 'launch deadline'
+    if not isinstance(code, int) or code < 0 or code > 128:
+        return f'exit {code}'
+    if code not in (0, 2, 3):
+        text = result.get('stderr', '') + result.get('stdout', '')
+        return next((f'exit {code} with {word!r}' for word in CUDA_ERRORS if word in text), None)
+    return None
 
 
 def run_user(prepared, trusted, manifest, args):
@@ -431,7 +471,7 @@ def run_user(prepared, trusted, manifest, args):
     try:
         marker = _unhealthy_path()
         if marker.exists():
-            check = _canary(trusted)
+            check = _canary(trusted, marks, 'marked unhealthy')
             if not check['ok']:
                 return {'step': 'unavailable', 'error': 'the GPU failed its check after an earlier run',
                         'canary': check, 'marks': marks}
@@ -440,7 +480,7 @@ def run_user(prepared, trusted, manifest, args):
             return {**prepared.result, 'compile': _brief(prepared.compile), 'marks': marks}
         prepared.proc.stdin.write(b'go\n')
         prepared.proc.stdin.flush()
-        go = _time.monotonic()
+        marks['go'] = go = _time.monotonic()
         try:
             out, err = prepared.proc.communicate(timeout=RUN_SECONDS)
             result = {'exit_code': prepared.proc.returncode, 'timed_out': False}
@@ -448,6 +488,7 @@ def run_user(prepared, trusted, manifest, args):
             prepared.proc.kill()
             out, err = prepared.proc.communicate()
             result = {'exit_code': None, 'timed_out': True}
+        marks.update(exit=_time.monotonic(), phases=_sandbox_marks(prepared.box, started))
         failure, out = device_failure(result['exit_code'], out)
         if failure is not None:
             prepared.close()
@@ -463,8 +504,10 @@ def run_user(prepared, trusted, manifest, args):
         if arrays.is_file() and not arrays.is_symlink() and arrays.stat().st_size <= ARRAY_LIMIT:
             result['arrays'] = base64.b64encode(arrays.read_bytes()).decode()
         prepared.close()
-        if _suspect(result):
-            result['canary'] = _canary(trusted)
+        marks['reaped'] = _time.monotonic()
+        reason = _suspect(result)
+        if reason:
+            result['canary'] = _canary(trusted, marks, reason)
             if not result['canary']['ok']:
                 marker.write_text(json.dumps({'at': _time.time(), 'canary': result['canary']}))
         marks['run'] = [started, _time.monotonic()]
@@ -536,23 +579,24 @@ def _executable(name, *fallbacks):
     return os.path.abspath(found)
 
 
-def _check_gpu(trusted):
+def _check_gpu(trusted, marks):
     """None when GPU runs may go ahead, else the 'unavailable' outcome (the GPU failed its check)."""
     marker = _unhealthy_path()
     if marker.exists():
-        check = _canary(trusted)
+        check = _canary(trusted, marks, 'marked unhealthy')
         if not check['ok']:
             return {'step': 'unavailable', 'error': 'the GPU failed its check after an earlier run',
-                    'canary': check, 'returncode': 1, 'stdout': '', 'stderr': ''}
+                    'canary': check, 'returncode': 1, 'stdout': '', 'stderr': '', 'marks': marks}
         marker.unlink(missing_ok=True)
     return None
 
 
-def _after(trusted, result):
+def _after(trusted, result, marks):
     """The GPU check after a suspect end; marks the GPU unhealthy when it fails."""
     import json
-    if _suspect(result):
-        result['canary'] = _canary(trusted)
+    reason = _suspect(result)
+    if reason:
+        result['canary'] = _canary(trusted, marks, reason)
         if not result['canary']['ok']:
             _unhealthy_path().write_text(json.dumps({'at': _time.time(), 'canary': result['canary']}))
     return result
@@ -564,27 +608,35 @@ def _tool_run(trusted, archive, program, overrides, *, collect, binds=(), files=
     workspace -> dict) gathers its artifacts. Returns the outcome."""
     import subprocess
     started = _time.monotonic()
-    unavailable = _check_gpu(trusted)
+    marks = {'module': LOADED, 'run': [started]}
+    unavailable = _check_gpu(trusted, marks)
     if unavailable:
         return unavailable
     box, cmd, env = _command(trusted, _archive_files(archive) if files is None else files, (), gpu=True,
                              program=program, env_extra=_tool_env(overrides), binds=binds, artifacts=artifacts)
     try:
         try:
+            marks['go'] = _time.monotonic()  # the tool starts; its application's own marks are in 'phases'
             with _Reaped():
-                proc = subprocess.run(cmd, env=env, capture_output=True, timeout=RUN_SECONDS)
+                try:
+                    proc = subprocess.run(cmd, env=env, capture_output=True, timeout=RUN_SECONDS)
+                finally:
+                    marks['exit'] = _time.monotonic()
             result = {'exit_code': proc.returncode, 'timed_out': False, 'stdout': _tool_text(proc.stdout),
                       'stderr': _tool_text(proc.stderr)}
         except subprocess.TimeoutExpired as expired:
             result = {'exit_code': None, 'timed_out': True, 'stdout': _tool_text(expired.stdout or b''),
                       'stderr': _tool_text(expired.stderr or b'')}
+        marks.update(reaped=_time.monotonic(), phases=_sandbox_marks(box, marks['go']))
         result.update(collect(box.workspace))
+        marks['collected'] = _time.monotonic()
     finally:
         box.close()
     result['wall_seconds'] = round(_time.monotonic() - started, 3)
-    _after(trusted, result)
+    _after(trusted, result, marks)
     result['returncode'] = 124 if result['timed_out'] else result['exit_code']
-    return {**result, 'device_uuid': _device_uuid(), 'isolation': ISOLATION}
+    marks['run'].append(_time.monotonic())
+    return {**result, 'device_uuid': _device_uuid(), 'isolation': ISOLATION, 'marks': marks}
 
 
 def _collect(root, names, limit):
@@ -647,8 +699,9 @@ def run_python(prepared, trusted):
     """Under the GPU lease: run the prepared Python request; harness outcome plus stdout/stderr."""
     import subprocess
     started = _time.monotonic()
+    marks = {'module': LOADED, 'run': [started]}
     try:
-        unavailable = _check_gpu(trusted)
+        unavailable = _check_gpu(trusted, marks)
         if unavailable:
             return unavailable
         if prepared.result is not None:
@@ -656,6 +709,7 @@ def run_python(prepared, trusted):
         else:
             prepared.proc.stdin.write(b'go\n')
             prepared.proc.stdin.flush()
+            marks['go'] = _time.monotonic()
             try:
                 out, err = prepared.proc.communicate(timeout=RUN_SECONDS)
                 result = {'exit_code': prepared.proc.returncode, 'timed_out': False}
@@ -663,17 +717,21 @@ def run_python(prepared, trusted):
                 prepared.proc.kill()
                 out, err = prepared.proc.communicate()
                 result = {'exit_code': None, 'timed_out': True}
+            marks.update(exit=_time.monotonic(), phases=_sandbox_marks(prepared.box, started))
             failure, out = device_failure(result['exit_code'], out)
             if failure is not None:
                 prepared.close()
                 return {**_device_unavailable(failure, prepared.stderr + err), 'returncode': 1, 'stdout': '',
-                        'files': {}, 'missing': []}
+                        'files': {}, 'missing': [], 'marks': marks}
             result.update(stdout=_tool_text(prepared.stdout + out), stderr=_tool_text(prepared.stderr + err),
                           wall_seconds=round(_time.monotonic() - started, 3), ready=prepared.ready)
             prepared.close()
-            _after(trusted, result)
+            marks['reaped'] = _time.monotonic()
+            _after(trusted, result, marks)
         result['returncode'] = 124 if result['timed_out'] else result['exit_code']
-        return {**result, 'files': {}, 'missing': [], 'device_uuid': _device_uuid(), 'isolation': ISOLATION}
+        marks['run'].append(_time.monotonic())
+        return {**result, 'files': {}, 'missing': [], 'device_uuid': _device_uuid(), 'isolation': ISOLATION,
+                'marks': marks}
     finally:
         prepared.close()
 
@@ -901,6 +959,13 @@ def render_profile(trusted, prepared):
     render = prepared.pop('render', None)
     if render is None:
         return {}
+    started = _time.monotonic()
+    rendered = _rendered(trusted, render)
+    return {**rendered, 'render_marks': [started, _time.monotonic()]}
+
+
+def _rendered(trusted, render):
+    """render_profile's text form and summary, or the 'render_error' that left them out."""
     try:
         if render['kind'] == 'ncu':
             name, seconds, summarize = 'capture.ncu-rep', 60, _ncu_summary

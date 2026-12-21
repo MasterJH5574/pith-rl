@@ -166,11 +166,16 @@ def main(argv):
     if command != 'go':
         print('measure_launcher: unexpected command ' + repr(command[:80]), file=sys.stderr)
         return BAD_USAGE
+    if oracle is not None:
+        mark = sys.modules[STAGED].mark  # phase times, for the records only
+        mark('go')
     if deferred:
         _restore_bridge()
     if oracle is not None:
+        mark('bridge_ready')
         report = sys.modules[STAGED].measure(plan)
         print(json.dumps(report))
+        mark('printed')
         return 0
     import runpy
     path = os.path.join(TRUSTED, entry)

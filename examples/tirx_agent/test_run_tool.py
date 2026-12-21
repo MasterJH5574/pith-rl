@@ -1186,6 +1186,86 @@ class DeviceInitTest(unittest.TestCase):
                     self.assertEqual(result['error'], 'the GPU did not initialise before the run: cuInit returned 304')
                     self.assertNotIn('stdout', result)
 
+    def test_phase_marks_are_recorded_and_decide_nothing(self):
+        import shutil
+        import sys
+        from unittest import mock
+        launcher = _module('tool_launcher')
+        for name in ('remote_runner', 'remote_executor'):  # each uploaded alone, so each has its copy
+            reader = _module(name)
+            self.assertEqual('/work/' + '/'.join(reader.MARKS), launcher.MARKS)
+            with tempfile.TemporaryDirectory() as directory:
+                box = mock.Mock(workspace=Path(directory))
+                private = Path(directory) / '.kcoral'
+                now = time.monotonic()
+                self.assertEqual(reader._sandbox_marks(box, now), [])  # no file
+                self.assertEqual(reader._sandbox_marks(None, now), [])
+                private.mkdir()
+                with mock.patch.object(launcher, 'MARKS', str(private / 'tirx-marks')):
+                    launcher.mark('go')
+                    launcher.mark('case 2')
+                self.assertEqual([n for n, _ in reader._sandbox_marks(box, now)], ['go', 'case 2'])
+                good = (private / 'tirx-marks').read_text()
+                (private / 'tirx-marks').write_bytes(b'\xff\x00junk\ngo nan\ngo -1.0\ngo 5\nGO 1.0\ngo 1.0\n'
+                                                     b'go 99999999999.0\n' + good.encode() + b'x' * 100000)
+                self.assertEqual([n for n, _ in reader._sandbox_marks(box, now)], ['go', 'case 2'])
+                # Not a regular file, or a way out of the sandbox's directory: nothing, and no wait.
+                (private / 'tirx-marks').rename(Path(directory) / 'elsewhere')
+                (private / 'tirx-marks').symlink_to(Path(directory) / 'elsewhere')
+                self.assertEqual(reader._sandbox_marks(box, now), [])
+                (private / 'tirx-marks').unlink()
+                os.mkfifo(private / 'tirx-marks')
+                self.assertEqual(reader._sandbox_marks(box, now), [])
+                with mock.patch.object(launcher, 'MARKS', str(private / 'tirx-marks')):
+                    launcher.mark('go')  # returns
+                shutil.rmtree(private)
+                (Path(directory) / 'outside').mkdir()
+                (Path(directory) / 'outside/tirx-marks').write_text(good)
+                private.symlink_to(Path(directory) / 'outside')
+                self.assertEqual(reader._sandbox_marks(box, now), [])
+        launcher.mark('go')  # no /work here: nothing happens
+
+        # The same tool run with marks, garbage and none: the outcomes differ in their marks only.
+        runner = _module('remote_runner')
+        program = [sys.executable, '-c', 'import sys; print("ran"); sys.exit(1)']
+        outcomes = []
+        for text in ('app_start %.4f\n', 'garbage! %.4f\n', None):
+            with tempfile.TemporaryDirectory() as directory:
+                (Path(directory) / '.kcoral').mkdir()
+                if text:
+                    (Path(directory) / '.kcoral/tirx-marks').write_text(text % (time.monotonic() + 0.0005))
+                box = mock.Mock(workspace=Path(directory))
+                with mock.patch.object(runner, '_command', return_value=(box, program, dict(os.environ))), \
+                        mock.patch.object(runner, '_check_gpu', return_value=None), \
+                        mock.patch.object(runner, '_device_uuid', return_value='u'):
+                    outcome = runner._tool_run({}, b'', program, {}, collect=lambda workspace: {'files': {}}, files={})
+            marks = outcome.pop('marks')
+            outcome.pop('wall_seconds')
+            outcomes.append(outcome)
+            self.assertLessEqual(marks['run'][0], marks['go'])
+            self.assertTrue(marks['go'] <= marks['exit'] <= marks['reaped'] <= marks['collected'] <= marks['run'][1])
+            self.assertNotIn('canaries', marks)
+            self.assertEqual([name for name, _ in marks['phases']], ['app_start'] if text and text.startswith('app_start') else [])
+        self.assertEqual(outcomes[0], outcomes[1])
+        self.assertEqual(outcomes[0], outcomes[2])
+
+    def test_every_gpu_check_is_marked_with_its_reason(self):
+        from unittest import mock
+        runner = _module('remote_runner')
+        passed = {'exit_code': 0, 'stdout': 'canary ok\n', 'stderr': '', 'timed_out': False}
+        for end, reason in (({'exit_code': None, 'timed_out': True}, 'timeout'),
+                            ({'exit_code': 86, 'launch_deadline': {'outcome': 'exceeded'}}, 'launch deadline'),
+                            ({'exit_code': -11}, 'exit -11'), ({'exit_code': 255}, 'exit 255'),
+                            ({'exit_code': 1, 'stdout': 'x', 'stderr': 'CUDA_ERROR_LAUNCH_FAILED'},
+                             "exit 1 with 'CUDA_ERROR'"),
+                            ({'exit_code': 1, 'stdout': 'x', 'stderr': ''}, None), ({'exit_code': 0}, None)):
+            marks = {}
+            with self.subTest(end=end), mock.patch.object(runner, '_launch', return_value=(passed, mock.Mock())):
+                result = runner._after({}, dict(end), marks)
+            self.assertEqual('canary' in result, reason is not None)
+            self.assertEqual([c['reason'] for c in marks.get('canaries', [])], [reason] if reason else [])
+            self.assertTrue(all(c['start'] <= c['end'] for c in marks.get('canaries', [])))
+
     def runner(self, outcomes):
         try:
             from examples.tirx_agent import gpu_run

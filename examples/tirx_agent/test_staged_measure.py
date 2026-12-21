@@ -21,6 +21,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 FAKE_VERSION = '0.0.0-stub'
@@ -139,7 +140,7 @@ def executor():
 
 
 class Box:
-    def __init__(self, root): self.root = root
+    def __init__(self, root): self.root, self.workspace = root, root / 'work'
     def close(self): shutil.rmtree(self.root, ignore_errors=True)
 
 
@@ -150,7 +151,9 @@ def stub_launch(stub, seed, budget):
         root = Path(tempfile.mkdtemp(prefix='stub-sandbox-'))
         trusted = root / 'trusted'
         trusted.mkdir()
+        (root / 'work' / '.kcoral').mkdir(parents=True)
         for name, source in files.items():
+            source = source.replace("'/work/.kcoral/", f"'{root}/work/.kcoral/")
             source = source.replace("'/opt/trusted'", repr(str(trusted))).replace("'/opt/artifacts'", repr(str(artifacts)))
             (trusted / name).write_text(source)
         (trusted / 'gpu_timing.py').write_text(STUB_TIMING)
@@ -298,6 +301,42 @@ class StagedMeasureParityTests(unittest.TestCase):
         self.assertGreater(launcher['staged']['cases'], 0)
         self.assertGreaterEqual(launcher['staged']['plan_seconds'], 0)
         self.assertNotIn('staged', measure(self.TASKS[0], {}, False)['marks']['launcher'])
+
+
+class PhaseMarksTest(unittest.TestCase):
+    """The phase times of a staged measure: in the envelope's marks, and nothing else reads them."""
+
+    def test_a_correct_measure_marks_every_phase_in_order(self):
+        envelope = measure('silu_and_mul', {}, True)
+        marks, cases = envelope['marks'], len(json.loads(envelope['stdout'])['correctness_cases'])
+        each = ['cross_checked', 'copied_in', 'launched', 'copied_out', 'assessed']
+        self.assertEqual([name for name, _ in marks['phases']],
+                         ['go', 'bridge_ready', 'loaded', 'buffers_ready',
+                          *(name for i in range(cases) for name in (f'case {i + 1}', *each)),
+                          'timing', 'candidate_timed', 'baseline_timed', 'printed'])
+        times = [at for _, at in marks['phases']]
+        self.assertEqual(times, sorted(times))
+        self.assertLessEqual(marks['go'] - 0.001, times[0])
+        self.assertLessEqual(times[-1], marks['exit'] + 0.001)
+        self.assertLessEqual(marks['exit'], marks['reaped'])
+
+    def test_a_crash_keeps_the_marks_up_to_it(self):
+        envelope = measure('silu_and_mul', {'2': 'crash'}, True)
+        self.assertEqual(envelope['marks']['phases'][-1][0], 'copied_in')
+        self.assertEqual(envelope['failure_kind'], 'runtime_crash')
+
+    def test_missing_or_garbage_marks_change_nothing_else(self):
+        import copy
+        plain = measure('silu_and_mul', {'2': 'wrong'}, True)
+        real = executor
+        for found in (lambda box, since: [], lambda box, since: [['go', 1.0]]):
+            def patched(found=found):
+                module = real()
+                module._sandbox_marks = found
+                return module
+            with mock.patch.object(sys.modules[__name__], 'executor', patched):
+                other = measure('silu_and_mul', {'2': 'wrong'}, True)
+            self.assertEqual(verdict(copy.deepcopy(plain)), verdict(other))
 
 
 def run_seconds(envelope):

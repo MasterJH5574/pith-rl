@@ -574,6 +574,16 @@ def device_value(name, shape, dtype, value, raw):
     return np.ascontiguousarray(stored)
 
 
+def _mark(name):
+    """A phase time of a GPU run, for its record only (tool_launcher.mark, beside this file on the GPU
+    machine)."""
+    try:
+        from tool_launcher import mark
+    except ImportError:
+        return
+    mark(name)
+
+
 def gpu_stage(options, values, fill, printer):
     """Launch the compiled kernel once on the GPU, then optionally time and profile it."""
     import json
@@ -610,13 +620,16 @@ def gpu_stage(options, values, fill, printer):
             array.copyfrom(np.ascontiguousarray(host[name]).view(storage_dtype(dtype)))
         arrays[name] = array
         args.append(array)
+    _mark('buffers_ready')
     executable = Executable(tvm_ffi.load_module(str(compiled / 'kernel.so')))
+    _mark('loaded')
     limit = deadline_seconds()
     if limit is None:
         executable(*args)
     else:
         launch(executable, args, limit)
     dev.sync()
+    _mark('launched')
     after = {}
     for name, array in arrays.items():
         shape, dtype = next((s, d) for n, s, d in params if n == name)
@@ -626,6 +639,7 @@ def gpu_stage(options, values, fill, printer):
             data = np.empty(shape, storage_dtype(dtype))
             array.copyto(data)
         after[name] = from_storage(shape, dtype, data)
+    _mark('copied_out')
     changed = [name for name in arrays
                if np.ascontiguousarray(after[name]).tobytes() != np.ascontiguousarray(host[name]).tobytes()]
     printer.add(f'ran {entry} once on {dev.device_name or "the GPU"}')
@@ -1117,6 +1131,7 @@ def main(argv=None, stdout=None):
                 code = wait_for_go((*PRELOAD, 'harness_benchmark_common', 'gpu_timing'))
                 if code is not None:
                     return code
+            _mark('app_start')
             entry, executable, args, outputs, changed = gpu_stage(options, values, fill, printer)
             if options.profiled:
                 return 0
@@ -1172,10 +1187,16 @@ def main(argv=None, stdout=None):
             for finding in findings[:3]:
                 printer.add(f'  {str(finding.get("message") or finding)[:400]}')
         if options.stage == 'run' and options.bench:
+            _mark('bench_start')
             bench(printer, executable, args, options.reps)
+            _mark('bench_end')
         if options.stage == 'run' and options.profile:
+            _mark('profile_start')
             profile(printer, options)
+            _mark('profile_end')
         print(printer.text(), file=stdout)
+        if options.stage == 'run':
+            _mark('printed')
         return 0
     except RunError as error:
         print(printer.text() + '\n' if printer.lines else '', end='', file=stdout)
