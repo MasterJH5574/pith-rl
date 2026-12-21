@@ -302,6 +302,50 @@ class GpuRunTest(unittest.TestCase):
             self.assertIn('this run needs 2', refused['output'])
             self.assertEqual(runner.used, 2)
 
+    def program(self, request, directory):
+        """[(function name, cpu_only)] of the runs of a tool request's program, its runs and its returns."""
+        from unittest import mock
+        runner = self.gpu_run.GpuRunner('http://127.0.0.1:1', directory)
+        with mock.patch.object(runner, 'execute', return_value=({}, {})) as execute:
+            runner.tool_request(request, b'tar')
+        ops = execute.call_args.args[0].instructions
+        functions = {op['id']: op for op in ops if op['op'] == 'get_function'}
+        runs = [op for op in ops if op['op'] == 'run']
+        placed = [(functions[run['fn']['$ref']]['name'], functions[run['fn']['$ref']].get('cpu_only', False))
+                  for run in runs]
+        self.assertTrue(all(f'\ndef {name}(' in runner.module for name, _ in placed), placed)
+        return placed, runs, ops
+
+    def test_a_profile_is_rendered_off_the_gpu_after_its_capture_is_returned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for tool, key in (('kcoral_ncu', 'ncu_args'), ('kcoral_nsys', 'nsys_args')):
+                placed, runs, ops = self.program({'tool': tool, key: [], 'application': ['python', 'a.py']}, directory)
+                self.assertEqual(placed, [('prepare_profile', True), (tool.split('_')[1], False), ('render_profile', True)])
+                self.assertEqual(runs[2]['args'][1], {'$ref': runs[0]['id']})  # the handle the capture filled
+                # Nothing takes the lease again between the capture's return and the rendering.
+                self.assertEqual(ops[-4:], [runs[1], {'op': 'return', 'key': 'run', 'value': {'$ref': runs[1]['id']}},
+                                            runs[2], {'op': 'return', 'key': 'rendered', 'value': {'$ref': runs[2]['id']}}])
+
+    def test_a_rendering_kcoral_stopped_leaves_the_capture(self):
+        merge = self.gpu_run.rendered_outcome
+        run = {'report': b'R', 'returncode': 0, 'tool_version': 'v'}
+        done = {'status': 'COMPLETED', 'error': None}
+        self.assertEqual(merge({'run': run, 'rendered': {'details': 'd', 'summary': 's'}}, done),
+                         {**run, 'details': 'd', 'summary': 's'})
+        for kind in ('gpu_access', 'unavailable'):
+            service = {'status': 'FAILED', 'error': {'kind': kind, 'message': 'x', 'instruction_op': 'run'}}
+            self.assertEqual(merge({'run': run}, service), run)
+            self.assertEqual((service['status'], service['error'], service['render_error']['kind']),
+                             ('COMPLETED', None, kind))
+        # A GPU error, a failure before the capture's return, or one at another instruction fails the request.
+        for results, error in (({'run': run}, {'kind': 'engine', 'instruction_op': 'run'}),
+                               ({'run': run}, {'kind': 'runtime', 'instruction_op': 'run'}),
+                               ({'run': run}, {'kind': 'gpu_access', 'instruction_op': 'return'}),
+                               ({}, {'kind': 'gpu_access', 'instruction_op': 'run'})):
+            service = {'status': 'FAILED', 'error': error}
+            self.assertEqual(merge(results, service), results.get('run', {}))
+            self.assertEqual((service['status'], service['error']), ('FAILED', error))
+
     def test_profiler_programs_prepare_off_the_gpu(self):
         import tempfile
         from unittest import mock
@@ -315,15 +359,14 @@ class GpuRunTest(unittest.TestCase):
                 ops = execute.call_args.args[0].instructions
                 functions = {op['id']: op for op in ops if op['op'] == 'get_function'}
                 runs = [op for op in ops if op['op'] == 'run']
-                self.assertEqual(len(runs), 2, tool)
-                prepare, capture = (functions[run['fn']['$ref']] for run in runs)
+                self.assertEqual(len(runs), 3, tool)
+                prepare, capture, _ = (functions[run['fn']['$ref']] for run in runs)
                 self.assertEqual((prepare['name'], prepare.get('cpu_only')), ('prepare_profile', True))
                 self.assertEqual((capture['name'], capture.get('cpu_only', False)), (tool.split('_')[1], False))
                 self.assertEqual(runs[0]['args'][2:], [['python', 'a.py'], tool == 'kcoral_ncu'])
                 # The capture gets the request's arguments and the prepared handle, by reference.
                 self.assertEqual(runs[1]['args'][2:], [['--x'], ['python', 'a.py'], {'A': '1'}, {'$ref': runs[0]['id']}])
                 self.assertEqual(runs[0]['args'][1], runs[1]['args'][1])  # the same uploaded inputs
-                self.assertEqual(ops[-1]['value'], {'$ref': runs[1]['id']})
                 # Both functions are in the uploaded runner module.
                 self.assertTrue(all(f'\ndef {name}(' in runner.module for name in ('prepare_profile', capture['name'])))
 
@@ -451,7 +494,8 @@ class RemoteRunnerTest(unittest.TestCase):
                 mock.patch.object(runner, '_archive_files', return_value={'a.py': b''}), \
                 mock.patch.object(runner, '_executable', return_value='/x/ncu'), \
                 mock.patch.object(runner, '_version', return_value='v'):
-            outcome = runner.ncu({}, b'', ['--set', 'full'], ['python', 'a.py'], {'X': '1'})
+            prepared = runner.prepare_profile({}, b'', ['python', 'a.py'], True)
+            outcome = runner.ncu({}, b'', ['--set', 'full'], ['python', 'a.py'], {'X': '1'}, prepared)
         self.assertEqual(captured['program'][:2], ['/usr/bin/env', 'LD_PRELOAD=/work/' + runner.SHIM])
         self.assertEqual(captured['program'][2:5], ['/x/ncu', '--config-file', '0'])
         self.assertEqual(captured['files'][runner.SHIM], b'ELF')
@@ -471,11 +515,14 @@ class RemoteRunnerTest(unittest.TestCase):
             # The cpu_only run compiles the application and builds the shim.
             with mock.patch.object(runner, '_run_kernel_application', return_value=(argv, compiled, None)) as built, \
                     mock.patch.object(runner, '_launch_shim', return_value=b'ELF'), \
+                    mock.patch.object(runner, '_executable', return_value='/x/ncu'), \
+                    mock.patch.object(runner, '_version', return_value='v'), \
                     mock.patch.object(runner, '_archive_files', return_value={'k.py': b''}):
                 prepared = runner.prepare_profile({}, b'', ['python', 'run_kernel.py', 'k.py'], True)
                 self.assertEqual(built.call_args.args[1:], ({'k.py': b''}, ['python', 'run_kernel.py', 'k.py']))
             self.assertEqual({k: v for k, v in prepared.items() if k != 'shim_seconds'},
-                             {'program': argv, 'artifacts': str(compiled), 'failed': None, 'shim': b'ELF'})
+                             {'program': argv, 'artifacts': str(compiled), 'failed': None, 'shim': b'ELF',
+                              'tool_version': 'v'})
             # The capture under the lease uses them and compiles nothing itself.
             captured = []
 
@@ -490,15 +537,16 @@ class RemoteRunnerTest(unittest.TestCase):
                     mock.patch.object(runner, '_archive_files', return_value={'k.py': b''}), \
                     mock.patch.object(runner, '_executable', return_value='/x/ncu'), \
                     mock.patch.object(runner, '_install_root', return_value=None), \
-                    mock.patch.object(runner, '_version', return_value='v'):
+                    mock.patch.object(runner, '_version', unexpected):
                 outcome = runner.ncu({}, b'', ['--set', 'full'], ['python', 'run_kernel.py', 'k.py'], {}, prepared)
                 self.assertEqual(captured[-1][0][-4:], argv)
-                self.assertEqual((captured[-1][1], captured[-1][2][runner.SHIM]), (compiled, b'ELF'))
+                self.assertEqual((captured[-1][1], captured[-1][2][runner.SHIM]), (str(compiled), b'ELF'))
+                self.assertEqual(outcome['tool_version'], 'v')
                 self.assertTrue(outcome['launch_shim'])
                 self.assertFalse(compiled.exists())  # removed after the capture, as before
                 compiled.mkdir()
                 runner.nsys({}, b'', [], ['python', 'run_kernel.py', 'k.py'], {}, {**prepared, 'shim': None})
-                self.assertEqual((captured[-1][0][-4:], captured[-1][1]), (argv, compiled))
+                self.assertEqual((captured[-1][0][-4:], captured[-1][1]), (argv, str(compiled)))
                 self.assertNotIn(runner.SHIM, captured[-1][2])
                 self.assertFalse(compiled.exists())
                 # A compile that failed in the cpu_only run is the outcome, with no capture.
@@ -508,15 +556,68 @@ class RemoteRunnerTest(unittest.TestCase):
                                          {'program': None, 'artifacts': None, 'failed': failed, 'shim': None,
                                           'shim_seconds': 0.0})
                 self.assertEqual((outcome['step'], outcome['report'], len(captured)), ('compile', None, 2))
-        # Without the cpu_only run's handle (an older client's request) the capture compiles as before.
-        with mock.patch.object(runner, '_run_kernel_application', return_value=(None, None, None)) as built, \
-                mock.patch.object(runner, '_launch_shim', return_value=None), \
-                mock.patch.object(runner, '_tool_run', return_value={'returncode': 0, 'report': None}), \
-                mock.patch.object(runner, '_archive_files', return_value={'a.py': b''}), \
+
+    def test_the_report_is_rendered_after_the_capture(self):
+        from unittest import mock
+        runner = _module('remote_runner')
+        handle = {'program': None, 'artifacts': None, 'failed': None, 'shim': None, 'shim_seconds': 0.0,
+                  'tool_version': 'v'}
+        box = mock.Mock()
+        unexpected = mock.Mock(side_effect=AssertionError('rendered under the lease'))
+        for kind, capture, text, summary, argument in (
+                ('ncu', runner.ncu, DETAILS, runner._ncu_summary(DETAILS), '--import'),
+                ('nsys', runner.nsys, NSYS_STATS, runner._nsys_summary(NSYS_STATS), 'stats')):
+            with self.subTest(kind), mock.patch.object(runner, '_archive_files', return_value={}), \
+                    mock.patch.object(runner, '_profiler', return_value=('/x/' + kind, ('/tree',))):
+                def captured():
+                    prepared = dict(handle)
+                    with mock.patch.object(runner, '_launch', unexpected), mock.patch.object(
+                            runner, '_tool_run', return_value={'returncode': 0, 'report': b'REPORT', 'stdout': ''}):
+                        outcome = capture({}, b'', [], ['python', 'a.py'], {}, prepared)
+                    self.assertEqual((outcome['report'], outcome['tool_version']), (b'REPORT', 'v'))
+                    self.assertNotIn('details', outcome)
+                    return prepared
+                done = {'exit_code': 0, 'timed_out': False, 'stdout': text, 'stderr': ''}
+                with mock.patch.object(runner, '_launch', return_value=(done, box)) as launch:
+                    rendered = runner.render_profile({}, captured())
+                self.assertEqual((rendered['details'], rendered['summary']), (text, summary))
+                self.assertIs(launch.call_args.kwargs['gpu'], False)
+                self.assertEqual(launch.call_args.kwargs['binds'], ('/tree',))
+                self.assertEqual(launch.call_args.kwargs['program'][:2], ['/x/' + kind, argument])
+                self.assertEqual(launch.call_args.args[1], {f'capture.{kind}-rep': b'REPORT'})
+                # A rendering that times out, fails or raises returns no text form, and never raises.
+                for result in ({'return_value': ({**done, 'exit_code': None, 'timed_out': True}, box)},
+                               {'return_value': ({**done, 'exit_code': 1}, box)},
+                               {'side_effect': OSError('No space left on device')}):
+                    with mock.patch.object(runner, '_launch', **result):
+                        rendered = runner.render_profile({}, captured())
+                    self.assertFalse({'details', 'summary'} & set(rendered))
+                    self.assertIn('render_error', rendered)
+        self.assertFalse({'details', 'render_error'} & set(runner.render_profile({}, dict(handle))))  # no report
+
+    def test_an_oversized_ncu_report_is_rendered_but_not_returned(self):
+        from unittest import mock
+        runner = _module('remote_runner')
+        runner.REPORT_LIMIT = 4
+        prepared = {'program': None, 'artifacts': None, 'failed': None, 'shim': None, 'shim_seconds': 0.0,
+                    'tool_version': 'v'}
+        with mock.patch.object(runner, '_archive_files', return_value={}), \
                 mock.patch.object(runner, '_executable', return_value='/x/ncu'), \
-                mock.patch.object(runner, '_version', return_value='v'):
-            runner.ncu({}, b'', [], ['python', 'a.py'], {})
-            self.assertEqual(built.call_count, 1)
+                mock.patch.object(runner, '_tool_run', return_value={'returncode': 0, 'report': b'REPORT'}):
+            outcome = runner.ncu({}, b'', [], ['python', 'a.py'], {}, prepared)
+        self.assertIsNone(outcome['report'])
+        self.assertIn('the report exceeds', outcome['report_error'])
+        self.assertEqual(prepared['render']['report'], b'REPORT')
+
+    def test_the_version_is_asked_without_the_gpu(self):
+        from unittest import mock
+        runner = _module('remote_runner')
+        done = {'exit_code': 0, 'timed_out': False, 'stdout': 'NVIDIA (R) Nsight\nVersion 1\n', 'stderr': ''}
+        with mock.patch.object(runner, '_launch', return_value=(done, mock.Mock())) as launch:
+            self.assertEqual(runner._version({}, '/x/ncu'), 'NVIDIA (R) Nsight Version 1')
+        self.assertIs(launch.call_args.kwargs['gpu'], False)
+        with mock.patch.object(runner, '_launch', side_effect=OSError('x')):
+            self.assertEqual(runner._version({}, '/x/ncu'), 'unknown (OSError)')
 
     def test_the_launch_shim_is_built_once_per_runner_source(self):
         from unittest import mock

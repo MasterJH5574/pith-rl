@@ -486,7 +486,8 @@ def _brief(compiled):
 # user in a host temporary directory. A Python request is split like run_kernel's: its sandbox starts
 # and imports in the cpu_only prepare_python, and run_python runs it under the lease. A profiler
 # request (ncu, nsys) compiles a run_kernel.py application, and builds ncu's launch shim, in the
-# cpu_only prepare_profile; only the capture runs under the lease.
+# cpu_only prepare_profile, and renders its report in the cpu_only render_profile; only the capture runs
+# under the lease.
 
 TOOL_TEXT_LIMIT = 64 * 1024
 REPORT_LIMIT = 32 * 1024**2
@@ -858,46 +859,75 @@ def _ncu_summary(details):
     return '\n'.join(lines)
 
 
+def _profiler(kind):
+    """(the profiler's executable, the paths its sandbox must bind) of 'ncu' or 'nsys'."""
+    import glob
+    import pathlib
+    if kind == 'ncu':
+        return _executable('ncu', '/opt/nvidia/nsight-compute/*/ncu', '/usr/local/cuda/bin/ncu'), ()
+    # The install tree itself, not CUDA's `nsys` wrapper script, which looks for that tree in /opt/nvidia
+    # (a directory kcoral's sandbox does not bind); the tree is bound read-only.
+    installed = sorted(glob.glob('/opt/nvidia/nsight-systems/*/bin/nsys'))
+    tool = installed[-1] if installed else _executable('nsys', '/usr/local/cuda/bin/nsys')
+    root = _install_root(tool, 'nsight-systems')
+    if root is None and pathlib.Path('/opt/nvidia/nsight-systems').is_dir():
+        root = pathlib.Path('/opt/nvidia/nsight-systems')
+    return tool, (root,) if root is not None else ()
+
+
 def prepare_profile(trusted, archive, application, shim=False):
     """cpu_only: the profilers' work that needs no GPU, done before their run takes the lease: a
-    run_kernel.py application's compile (_run_kernel_application) and, with ``shim``, the launch
-    shim. Returns the handle ncu or nsys takes as ``prepared``. (In the 128K rollouts of 2026-12, that
-    compile inside the profiler's run held the lease a median 6.6 s per run_kernel.py capture.)"""
+    run_kernel.py application's compile (_run_kernel_application), the profiler's version line and,
+    for ncu (``shim``), the launch shim. Returns the handle ncu or nsys takes as ``prepared``, which then
+    carries the captured report to render_profile. (In the 128K rollouts of 2026-12, that compile inside
+    the profiler's run held the lease a median 6.6 s per run_kernel.py capture.)"""
+    tool, binds = _profiler('ncu' if shim else 'nsys')
     program, artifacts, failed = _run_kernel_application(trusted, _archive_files(archive), application)
     prepared = {'program': program, 'artifacts': str(artifacts) if artifacts is not None else None,
                 'failed': failed, 'shim': None, 'shim_seconds': 0.0}
-    if shim and failed is None:
-        built = _time.monotonic()
-        prepared['shim'] = _launch_shim(trusted)
-        prepared['shim_seconds'] = round(_time.monotonic() - built, 3)
-    return prepared
-
-
-def _prepared_application(trusted, files, application, prepared, shim=False):
-    """(program, artifacts, failed, shim, shim seconds) of prepare_profile's handle; without one (a
-    request built before prepare_profile existed), the same steps run here, under the lease."""
-    import pathlib
-    if prepared is None:
-        program, artifacts, failed = _run_kernel_application(trusted, files, application)
-        prepared = {'program': program, 'artifacts': artifacts, 'failed': failed, 'shim': None, 'shim_seconds': 0.0}
-        if shim and failed is None:
+    if failed is None:
+        prepared['tool_version'] = _version(trusted, tool, binds)
+        if shim:
             built = _time.monotonic()
             prepared['shim'] = _launch_shim(trusted)
             prepared['shim_seconds'] = round(_time.monotonic() - built, 3)
-    artifacts = pathlib.Path(prepared['artifacts']) if prepared['artifacts'] is not None else None
-    return prepared['program'], artifacts, prepared['failed'], prepared['shim'], prepared['shim_seconds']
+    return prepared
 
 
-def ncu(trusted, archive, ncu_args, application, overrides, prepared=None):
-    """Under the GPU lease: an Nsight Compute capture; the report comes back as bytes, with its details
-    page as text and a short summary of each profiled launch. An application that is run_kernel.py
-    profiles that kernel's launch: it is compiled first (without the GPU) as for a run, in
-    prepare_profile's cpu_only run when ``prepared`` is its handle."""
-    tool = _executable('ncu', '/opt/nvidia/nsight-compute/*/ncu', '/usr/local/cuda/bin/ncu')
-    files = _archive_files(archive)
-    program, artifacts, failed, shim, built = _prepared_application(trusted, files, application, prepared, shim=True)
-    if failed is not None:
-        return {**failed, 'report': None, 'device_uuid': _device_uuid(), 'isolation': ISOLATION}
+def render_profile(trusted, prepared):
+    """cpu_only, after the capture and once its outcome is returned: the captured report's text form
+    ('details') and short summary, rendered in a sandbox without the GPU, since the report is the model's
+    data. Never raises: a report that does not render comes back without them."""
+    render = prepared.pop('render', None)
+    if render is None:
+        return {}
+    try:
+        if render['kind'] == 'ncu':
+            name, seconds, summarize = 'capture.ncu-rep', 60, _ncu_summary
+            arguments = ['--import', '/work/' + name, '--page', 'details']
+        else:
+            name, seconds, summarize = 'capture.nsys-rep', 90, _nsys_summary
+            arguments = ['stats', '--report', ','.join(NSYS_SUMMARY), '--format', 'column', '--force-export', 'true',
+                         '/work/' + name]
+        tool, binds = _profiler(render['kind'])
+        details, box = _launch(trusted, {name: render['report']}, (), gpu=False, timeout=seconds, binds=binds,
+                               text_limit=DETAILS_LIMIT, program=[tool, *arguments])
+        box.close()
+        if details['exit_code'] == 0:
+            return {'details': details['stdout'], 'summary': summarize(details['stdout'])}
+        return {'render_error': f"exit {details['exit_code']}, timed out {details['timed_out']}"}
+    except Exception as error:
+        return {'render_error': f'{type(error).__name__}: {error}'[:500]}
+
+
+def ncu(trusted, archive, ncu_args, application, overrides, prepared):
+    """Under the GPU lease: an Nsight Compute capture; the report comes back as bytes. ``prepared`` is
+    prepare_profile's handle: an application that is run_kernel.py profiles that kernel's launch, compiled
+    there (without the GPU) as for a run. render_profile then makes the report's details page and summary."""
+    tool, binds = _profiler('ncu')
+    files, shim, artifacts = _archive_files(archive), prepared['shim'], prepared['artifacts']
+    if prepared['failed'] is not None:
+        return {**prepared['failed'], 'report': None, 'device_uuid': _device_uuid(), 'isolation': ISOLATION}
     preload = []
     if shim is not None:  # set inside the sandbox (bwrap itself runs on the host, without /work)
         files = {**files, SHIM: shim}
@@ -914,26 +944,18 @@ def ncu(trusted, archive, ncu_args, application, overrides, prepared=None):
 
     try:
         outcome = _tool_run(trusted, archive, [*preload, tool, '--config-file', '0', '--export', REPORT, *ncu_args,
-                                               *(program or _application(application))],
-                            overrides, collect=collect, files=files, artifacts=artifacts)
+                                               *(prepared['program'] or _application(application))],
+                            overrides, collect=collect, binds=binds, files=files, artifacts=artifacts)
     finally:
         if artifacts is not None:
             __import__('shutil').rmtree(artifacts, ignore_errors=True)
-    outcome['tool_version'] = _version(tool)
+    outcome['tool_version'] = prepared['tool_version']
     outcome['launch_shim'] = shim is not None
-    outcome['launch_shim_seconds'] = built
+    outcome['launch_shim_seconds'] = prepared['shim_seconds']
     if not outcome.get('log'):
         outcome.pop('log', None)
     if outcome.get('report'):
-        # The details page (saved as text beside the report, and summarized) is rendered in a
-        # sandbox without the GPU: the report is the model's data.
-        report = {'capture.ncu-rep': outcome['report']}
-        details, box = _launch(trusted, report, (), gpu=False, timeout=60, text_limit=DETAILS_LIMIT,
-                               program=[tool, '--import', '/work/capture.ncu-rep', '--page', 'details'])
-        box.close()
-        if details['exit_code'] == 0:
-            outcome['details'] = details['stdout']
-            outcome['summary'] = _ncu_summary(details['stdout'])
+        prepared['render'] = {'kind': 'ncu', 'report': outcome['report']}
         if len(outcome['report']) > REPORT_LIMIT:
             outcome['report'] = None
             outcome['report_error'] = (f'the report exceeds {REPORT_LIMIT // 1024**2} MiB; profile fewer launches '
@@ -1058,30 +1080,20 @@ def _nsys_summary(stats):
     return '\n'.join(table)
 
 
-def nsys(trusted, archive, nsys_args, application, overrides, prepared=None):
-    """Under the GPU lease: an Nsight Systems profile; the report comes back as bytes, with a text
-    summary of its CUDA tables (nsys stats, rendered without the GPU). An application that is
-    run_kernel.py is compiled first, as for ncu (in prepare_profile when ``prepared`` is its handle)."""
-    import glob
-    import pathlib
-    # The install tree itself, not CUDA's `nsys` wrapper script, which looks for that tree in /opt/nvidia
-    # (a directory kcoral's sandbox does not bind); the tree is bound read-only below.
-    installed = sorted(glob.glob('/opt/nvidia/nsight-systems/*/bin/nsys'))
-    tool = installed[-1] if installed else _executable('nsys', '/usr/local/cuda/bin/nsys')
-    root = _install_root(tool, 'nsight-systems')
-    if root is None and pathlib.Path('/opt/nvidia/nsight-systems').is_dir():
-        root = pathlib.Path('/opt/nvidia/nsight-systems')
-    binds = (root,) if root is not None else ()
+def nsys(trusted, archive, nsys_args, application, overrides, prepared):
+    """Under the GPU lease: an Nsight Systems profile; the report comes back as bytes. ``prepared`` is
+    prepare_profile's handle, as for ncu; render_profile then makes the text form and summary of the
+    report's CUDA tables (nsys stats)."""
+    tool, binds = _profiler('nsys')
     options = list(nsys_args)
     # CPU sampling and context switches need host perf privileges the sandbox does not have.
     if not any(o.split('=', 1)[0] in ('-s', '--sample') for o in options):
         options += ['--sample=none']
     if not any(o.split('=', 1)[0] == '--cpuctxsw' for o in options):
         options += ['--cpuctxsw=none']
-    files = _archive_files(archive)
-    program, artifacts, failed, _, _ = _prepared_application(trusted, files, application, prepared)
-    if failed is not None:
-        return {**failed, 'report': None, 'device_uuid': _device_uuid(), 'isolation': ISOLATION}
+    files, artifacts = _archive_files(archive), prepared['artifacts']
+    if prepared['failed'] is not None:
+        return {**prepared['failed'], 'report': None, 'device_uuid': _device_uuid(), 'isolation': ISOLATION}
 
     def collect(workspace):
         path = workspace / '.kcoral' / 'tmp' / 'capture.nsys-rep'
@@ -1093,34 +1105,29 @@ def nsys(trusted, archive, nsys_args, application, overrides, prepared=None):
 
     try:
         outcome = _tool_run(trusted, archive, [tool, 'profile', '--output', NSYS_REPORT, '--force-overwrite', 'true',
-                                               *options, *(program or _application(application))],
+                                               *options, *(prepared['program'] or _application(application))],
                             overrides, collect=collect, binds=binds, files=files, artifacts=artifacts)
     finally:
         if artifacts is not None:
             __import__('shutil').rmtree(artifacts, ignore_errors=True)
-    outcome['tool_version'] = _version(tool)
+    outcome['tool_version'] = prepared['tool_version']
     # nsys redraws a progress bar with carriage returns while it writes the report; keep its last state.
     for stream in ('stdout', 'stderr'):
         if isinstance(outcome.get(stream), str):
             outcome[stream] = '\n'.join(line.rsplit('\r', 1)[-1] if '\r' in line else line
                                         for line in outcome[stream].split('\n'))
     if outcome.get('report'):
-        details, box = _launch(trusted, {'capture.nsys-rep': outcome['report']}, (), gpu=False, timeout=90,
-                               program=[tool, 'stats', '--report', ','.join(NSYS_SUMMARY), '--format', 'column',
-                                        '--force-export', 'true', '/work/capture.nsys-rep'], binds=binds,
-                               text_limit=DETAILS_LIMIT)
-        box.close()
-        if details['exit_code'] == 0:
-            outcome['details'] = details['stdout']
-            outcome['summary'] = _nsys_summary(details['stdout'])
+        prepared['render'] = {'kind': 'nsys', 'report': outcome['report']}
     return outcome
 
 
-def _version(tool):
-    """The tool's own version line (the trusted binary, run on this host)."""
-    import subprocess
+def _version(trusted, tool, binds=()):
+    """The tool's own version line, asked in a sandbox without the GPU (prepare_profile is cpu_only)."""
     try:
-        done = subprocess.run([tool, '--version'], capture_output=True, text=True, timeout=30)
-        return ' '.join((done.stdout or done.stderr).split())[-200:]
+        done, box = _launch(trusted, {}, (), gpu=False, timeout=30, binds=binds, program=[tool, '--version'])
+        box.close()
+        if done['timed_out']:
+            return 'unknown (TimeoutExpired)'
+        return ' '.join((done['stdout'] or done['stderr']).split())[-200:]
     except Exception as error:  # informational only
         return f'unknown ({type(error).__name__})'

@@ -739,13 +739,15 @@ class GpuRunner:
             r = p.run(fn=run, args=[p.run(fn=prepare, args=[self.trusted, inputs, request['arguments'], env]),
                                     self.trusted])
         elif tool in ('kcoral_ncu', 'kcoral_nsys'):
-            # A run_kernel.py application's compile (and ncu's launch shim) need no GPU: they run in a
-            # cpu_only run first, so the lease is held for the capture only.
+            # A run_kernel.py application's compile (and ncu's launch shim) need no GPU, nor does
+            # rendering the report: they run in cpu_only runs before and after, so the lease is held for
+            # the capture only. The capture is returned before the rendering, which then cannot lose it.
             prepare = p.get_function(module=m, name='prepare_profile', cpu_only=True)
             prepared = p.run(fn=prepare, args=[self.trusted, inputs, request['application'], tool == 'kcoral_ncu'])
             name, options = ('ncu', request['ncu_args']) if tool == 'kcoral_ncu' else ('nsys', request['nsys_args'])
-            r = p.run(fn=p.get_function(module=m, name=name),
-                      args=[self.trusted, inputs, options, request['application'], env, prepared])
+            capture = p.get_function(module=m, name=name)
+            render = p.get_function(module=m, name='render_profile', cpu_only=True)
+            r = p.run(fn=capture, args=[self.trusted, inputs, options, request['application'], env, prepared])
         elif tool == 'kcoral_compute_sanitizer':
             r = p.run(fn=p.get_function(module=m, name='compute_sanitizer'),
                       args=[self.trusted, inputs, request['arguments'], request['fetch'], env])
@@ -753,6 +755,8 @@ class GpuRunner:
             r = p.run(fn=p.get_function(module=m, name='iket'),
                       args=[self.trusted, inputs, request['arguments'], env])
         p.return_(key='run', value=r)
+        if tool in ('kcoral_ncu', 'kcoral_nsys'):
+            p.return_(key='rendered', value=p.run(fn=render, args=[self.trusted, prepared]))
         timeout = max(120, min(int(request.get('timeout') or 300), REQUEST_SECONDS))
         python = tool == 'kcoral_python'
         return self.execute(p, timeout, GPU_RUN_LEASE_SECONDS['kcoral_python' if python else 'profiler'],
@@ -809,7 +813,21 @@ class GpuRunner:
         service = asdict(result)
         results = service.pop('results', None) or {}
         service.update(health_instance=health.get('instance_id'), client_timing=timing)
-        return results.get('run', {}), service
+        return rendered_outcome(results, service), service
+
+
+def rendered_outcome(results, service):
+    """The request's outcome: the 'run' result with what the cpu_only rendering after it returned
+    (remote_runner.render_profile). When kcoral stopped that rendering itself (it saw a CUDA call, or could
+    not watch for one), the capture stands without its text form: the request completed, and `service`
+    keeps the error as render_error. Any other failure, such as a GPU error found while the lease was
+    given up, stays the request's."""
+    outcome, error = results.get('run', {}), service.get('error')
+    if ('run' in results and service.get('status') == 'FAILED' and isinstance(error, dict)
+            and error.get('instruction_op') == 'run' and error.get('kind') in ('gpu_access', 'unavailable')):
+        service.update(status='COMPLETED', error=None, render_error=error)
+    rendered = results.get('rendered')
+    return {**outcome, **rendered} if isinstance(outcome, dict) and isinstance(rendered, dict) else outcome
 
 
 class RequestControl:
