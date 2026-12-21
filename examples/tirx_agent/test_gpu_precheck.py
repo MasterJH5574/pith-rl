@@ -134,7 +134,11 @@ class RemoteRunKernelApplicationTest(unittest.TestCase):
                 mock.patch.object(self.runner, '_archive_files', return_value={'k.py': b''}), \
                 mock.patch.object(self.runner, '_executable', return_value='/x/tool'), \
                 mock.patch.object(self.runner, '_run_kernel_application', return_value=compiled) as application:
-            getattr(self.runner, function)({}, b'', *args)
+            prepare = {'compute_sanitizer': 'prepare_sanitizer', 'iket': 'prepare_iket'}[function]
+            prepared = getattr(self.runner, prepare)({}, b'', args[0])  # the cpu_only run compiles
+            compiles = application.call_count
+            getattr(self.runner, function)({}, b'', *args[1:], prepared)
+            self.assertEqual(application.call_count, compiles)  # nothing compiles under the lease
         return captured, application
 
     def test_the_trusted_runner_under_the_sanitizer_and_iket(self):
@@ -156,15 +160,18 @@ class RemoteRunKernelApplicationTest(unittest.TestCase):
     def test_a_kernel_that_does_not_compile_is_reported(self):
         failed = {'step': 'compile', 'returncode': 3, 'exit_code': 3, 'stdout': 'run_kernel: k did not compile',
                   'stderr': ''}
+        python = ['python', '/workspace/.tirx/run_kernel.py', 'k.py']
         with mock.patch.object(self.runner, '_archive_files', return_value={}), \
                 mock.patch.object(self.runner, '_executable', return_value='/x/tool'), \
                 mock.patch.object(self.runner, '_device_uuid', return_value='u'), \
                 mock.patch.object(self.runner, '_tool_run') as tool_run, \
                 mock.patch.object(self.runner, '_run_kernel_application', return_value=(None, None, failed)):
-            outcome = self.runner.compute_sanitizer({}, b'', ['python', '/workspace/.tirx/run_kernel.py', 'k.py'], [], {})
+            sanitizer = self.runner.compute_sanitizer({}, b'', [], {}, self.runner.prepare_sanitizer({}, b'', python))
+            iket = self.runner.iket({}, b'', {}, self.runner.prepare_iket({}, b'', ['profile', '--', *python]))
         tool_run.assert_not_called()
-        self.assertEqual((outcome['step'], outcome['returncode'], outcome['files'], outcome['missing']),
-                         ('compile', 3, {}, []))
+        for outcome in (sanitizer, iket):
+            self.assertEqual((outcome['step'], outcome['returncode'], outcome['files'], outcome['missing']),
+                             ('compile', 3, {}, []))
 
 
 class ShimPrecheckTest(unittest.TestCase):

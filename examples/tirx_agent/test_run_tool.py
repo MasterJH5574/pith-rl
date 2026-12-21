@@ -316,6 +316,21 @@ class GpuRunTest(unittest.TestCase):
         self.assertTrue(all(f'\ndef {name}(' in runner.module for name, _ in placed), placed)
         return placed, runs, ops
 
+    def test_sanitizer_and_iket_programs_compile_off_the_gpu(self):
+        arguments = ['--', 'python', '/workspace/.tirx/run_kernel.py', 'k.py']
+        with tempfile.TemporaryDirectory() as directory:
+            for tool, name, prepare, rest in (
+                    ('kcoral_compute_sanitizer', 'compute_sanitizer', 'prepare_sanitizer', [['log'], {'A': '1'}]),
+                    ('kcoral_iket', 'iket', 'prepare_iket', [{'A': '1'}])):
+                placed, runs, ops = self.program({'tool': tool, 'arguments': arguments, 'fetch': ['log'],
+                                                  'env': {'A': '1'}, 'timeout': 300}, directory)
+                self.assertEqual(placed, [(prepare, True), (name, False)])
+                self.assertEqual(runs[0]['args'][2:], [arguments])
+                self.assertEqual(runs[1]['args'][2:], [*rest, {'$ref': runs[0]['id']}])
+                self.assertEqual(runs[0]['args'][1], runs[1]['args'][1])  # the same uploaded inputs
+                self.assertEqual([(op['key'], op['value']) for op in ops if op['op'] == 'return'],
+                                 [('run', {'$ref': runs[1]['id']})])
+
     def test_a_profile_is_rendered_off_the_gpu_after_its_capture_is_returned(self):
         with tempfile.TemporaryDirectory() as directory:
             for tool, key in (('kcoral_ncu', 'ncu_args'), ('kcoral_nsys', 'nsys_args')):

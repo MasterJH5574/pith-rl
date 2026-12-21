@@ -748,12 +748,15 @@ class GpuRunner:
             capture = p.get_function(module=m, name=name)
             render = p.get_function(module=m, name='render_profile', cpu_only=True)
             r = p.run(fn=capture, args=[self.trusted, inputs, options, request['application'], env, prepared])
-        elif tool == 'kcoral_compute_sanitizer':
-            r = p.run(fn=p.get_function(module=m, name='compute_sanitizer'),
-                      args=[self.trusted, inputs, request['arguments'], request['fetch'], env])
         else:
-            r = p.run(fn=p.get_function(module=m, name='iket'),
-                      args=[self.trusted, inputs, request['arguments'], env])
+            name = 'sanitizer' if tool == 'kcoral_compute_sanitizer' else 'iket'
+            prepare = p.get_function(module=m, name='prepare_' + name, cpu_only=True)
+            prepared = p.run(fn=prepare, args=[self.trusted, inputs, request['arguments']])
+            if name == 'sanitizer':
+                r = p.run(fn=p.get_function(module=m, name='compute_sanitizer'),
+                          args=[self.trusted, inputs, request['fetch'], env, prepared])
+            else:
+                r = p.run(fn=p.get_function(module=m, name='iket'), args=[self.trusted, inputs, env, prepared])
         p.return_(key='run', value=r)
         if tool in ('kcoral_ncu', 'kcoral_nsys'):
             p.return_(key='rendered', value=p.run(fn=render, args=[self.trusted, prepared]))

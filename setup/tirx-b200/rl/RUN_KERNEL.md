@@ -97,7 +97,7 @@ model: run_command "python /workspace/.tirx/kcoral_python.py --send k.py --send 
              python: prepare_python (cpu_only: sandbox up to `ready`) -> run_python (lease: go)
              ncu / nsys: prepare_profile (cpu_only: compile, shim, version) -> the capture (lease)
                          -> render_profile (cpu_only: the report's text form and summary)
-             compute_sanitizer / iket: one run under the lease
+             compute_sanitizer / iket: prepare_* (cpu_only: compile) -> one run under the lease
            -> "[GPU runs used: k of N; m left]" + stdout/stderr tails + saved artifacts
   run_kernel.py: as before (FILE + .py beside it + --inputs from the snapshot; compile_user
                  cpu_only without a GPU device, then run_user under the lease)

@@ -487,7 +487,7 @@ def _brief(compiled):
 # and imports in the cpu_only prepare_python, and run_python runs it under the lease. A profiler
 # request (ncu, nsys) compiles a run_kernel.py application, and builds ncu's launch shim, in the
 # cpu_only prepare_profile, and renders its report in the cpu_only render_profile; only the capture runs
-# under the lease.
+# under the lease. The sanitizer and IKET compile theirs in prepare_sanitizer and prepare_iket.
 
 TOOL_TEXT_LIMIT = 64 * 1024
 REPORT_LIMIT = 32 * 1024**2
@@ -993,18 +993,33 @@ def _python_start(arguments):
     return None
 
 
-def compute_sanitizer(trusted, archive, arguments, fetch, overrides):
-    """Under the GPU lease: Compute Sanitizer; ``fetch`` names files under /work to return. An
-    application that is the workspace's run_kernel.py checks that kernel's launch, compiled first (without
-    the GPU) as for a run."""
-    tool = _executable('compute-sanitizer', '/usr/local/cuda/bin/compute-sanitizer')
-    files = _archive_files(archive)
-    start = _python_start(arguments)
-    artifacts = None
+def prepare_sanitizer(trusted, archive, arguments):
+    """cpu_only: the compile of a sanitizer's run_kernel.py application, before its run takes the lease.
+    Returns the handle compute_sanitizer takes as ``prepared``."""
+    return _prepare_trusted(trusted, archive, arguments, _python_start(arguments))
+
+
+def prepare_iket(trusted, archive, arguments):
+    """cpu_only: prepare_sanitizer for an IKET request, whose application follows `--`."""
+    return _prepare_trusted(trusted, archive, arguments, arguments.index('--') + 1)
+
+
+def _prepare_trusted(trusted, archive, arguments, start):
+    artifacts = failed = None
     if start is not None:
-        arguments, artifacts, failed = _trusted_application(trusted, files, arguments, start)
-        if failed is not None:
-            return {**failed, 'files': {}, 'missing': [], 'device_uuid': _device_uuid(), 'isolation': ISOLATION}
+        arguments, artifacts, failed = _trusted_application(trusted, _archive_files(archive), arguments, start)
+    return {'arguments': arguments, 'artifacts': str(artifacts) if artifacts is not None else None, 'failed': failed}
+
+
+def compute_sanitizer(trusted, archive, fetch, overrides, prepared):
+    """Under the GPU lease: Compute Sanitizer with the arguments of ``prepared`` (prepare_sanitizer's
+    handle); ``fetch`` names files under /work to return. An application that is the workspace's
+    run_kernel.py checks that kernel's launch, compiled in prepare_sanitizer (without the GPU) as for a run."""
+    tool = _executable('compute-sanitizer', '/usr/local/cuda/bin/compute-sanitizer')
+    files, arguments, artifacts = _archive_files(archive), prepared['arguments'], prepared['artifacts']
+    if prepared['failed'] is not None:
+        return {**prepared['failed'], 'files': {}, 'missing': [], 'device_uuid': _device_uuid(),
+                'isolation': ISOLATION}
 
     def collect(workspace):
         found, missing = _collect(workspace, fetch, FETCH_LIMIT)
@@ -1018,17 +1033,18 @@ def compute_sanitizer(trusted, archive, arguments, fetch, overrides):
             __import__('shutil').rmtree(artifacts, ignore_errors=True)
 
 
-def iket(trusted, archive, arguments, overrides):
-    """Under the GPU lease: an IKET profile; its output directory comes back as files. An application
-    that is the workspace's run_kernel.py profiles that kernel's launch, compiled first as for a run."""
+def iket(trusted, archive, overrides, prepared):
+    """Under the GPU lease: an IKET profile with the arguments of ``prepared`` (prepare_iket's handle); its
+    output directory comes back as files. An application that is the workspace's run_kernel.py profiles
+    that kernel's launch, compiled in prepare_iket as for a run."""
     import sys
     tool = _executable('run-iket', str(__import__('pathlib').Path(sys.executable).with_name('run-iket')))
-    files = _archive_files(archive)
-    boundary = arguments.index('--')
-    arguments, artifacts, failed = _trusted_application(trusted, files, arguments, boundary + 1)
-    if failed is not None:
-        return {**failed, 'files': {}, 'missing': [], 'device_uuid': _device_uuid(), 'isolation': ISOLATION}
+    files, arguments, artifacts = _archive_files(archive), prepared['arguments'], prepared['artifacts']
+    if prepared['failed'] is not None:
+        return {**prepared['failed'], 'files': {}, 'missing': [], 'device_uuid': _device_uuid(),
+                'isolation': ISOLATION}
     if artifacts is None:
+        boundary = arguments.index('--')
         arguments = [*arguments[:boundary + 1], *_application(arguments[boundary + 1:])]
     overrides = {'TVM_IKET_OFFICIAL_PROFILE': 'cutlass-4.6.0', **(overrides or {})}
 
