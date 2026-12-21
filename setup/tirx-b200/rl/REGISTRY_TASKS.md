@@ -221,6 +221,18 @@ gqa_window_attention (5079295.0) held the lease 71 s; both reruns (5087824-5.0) 
 `paged_gqa_decode` (still `cpu_only`, entry pending): control median 231.4 µs, spread 28.6%, Torch 3.25 ms (16.2%),
 negative rejected.
 
+Paged decode timing (December 21). The spread is the timed input, not the timer: in the 18 requests above
+(4508912.0 and 5079297.0) the three samples of a request agree within 0.2%, and the control's time is
+4.076 µs x (pages of the longest sequence) + 15.8 µs with r = 0.9993 and residuals of at most 1.7 µs
+(lengths rebuilt from each report's `input_seed` with the oracle it hashed). The seed drew a longest sequence of
+48 to 64 pages at a constant token total, and the control gives each (sequence, KV head) one CTA. Torch's
+time does not follow the longest sequence (r = 0.10). Any kernel that does not split long sequences would be
+timed by the luck of the seed too, so the oracle now times fixed lengths (`TIMED_LENGTHS`, 57 pages at most,
+the same token total); values, page order and the other cases' lengths stay seeded, and the control, prompt,
+tolerance and task ID are unchanged (nothing was ever normalized against v1). The fit predicts 248 µs for
+the control. Still `cpu_only`: calibrate it, then activate it and pin its timed case in
+`test_oracle_timed_case.py` (`RETIMED`).
+
 v11 budget re-measurement (November 29): `measure_cpu_gate_budget.sh` over the staged v11 runtime
 `v11-budget-dbbc160aebd3` (source 91e46566) on fs-mbz-gpu-103, 4 sandbox CPUs, three warm runs per
 control, evidence `/mnt/weka/home/hao.kang/pith-rl/tasks-v11-budget/repo/workspace/cpu-gate-budget/`

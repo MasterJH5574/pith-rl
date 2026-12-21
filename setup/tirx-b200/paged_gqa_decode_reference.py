@@ -31,6 +31,10 @@ GROUP = HQ // HKV
 MAXP = 64
 P = 576
 MIN_LEN, MAX_LEN, TOKENS = 256, 4096, 32768
+# KV_LEN of the timed case (cases() yields it last), the same for every seed, so every timing is of the
+# same work: the 16 mid-quantiles of the uniform draw _lengths('random') scales to the same token total,
+# in a fixed mixed order.
+TIMED_LENGTHS = (364, 1444, 2524, 3604, 1012, 2092, 3172, 580, 1660, 2740, 796, 1876, 2956, 1228, 2308, 3388)
 SCALE = D ** -0.5
 TASK_ID = 'paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1'
 ENTRY = 'paged_gqa_decode'
@@ -153,9 +157,9 @@ def cases(seed):
     yield 'head_scales', _case(rng, _lengths(rng, 'random'), normal(B, HQ, D) * q_scales,
                                lambda n: (normal(n, HKV, D) * kv_scales, normal(n, HKV, D) * kv_scales * 4))
     # Every score near -16 sqrt(D): a running maximum that starts at 0 instead of -inf underflows.
-    # The workers time the candidate on the last case, so this one (drawn here to keep the random
-    # stream) is yielded last: the calibrated reference_ms were measured on it.
-    negative_scores = _case(rng, _lengths(rng, 'random'), 4 + normal(B, HQ, D, scale=0.5),
+    # The workers time the candidate on the last case, so this one is yielded last, and its lengths
+    # are TIMED_LENGTHS: only its values and page order are seeded.
+    negative_scores = _case(rng, TIMED_LENGTHS, 4 + normal(B, HQ, D, scale=0.5),
                             lambda n: (-4 - normal(n, HKV, D, scale=0.5), normal(n, HKV, D)))
 
     # One key per sequence scores 12 above the rest (weight >= 0.97): position 0, the first or last row

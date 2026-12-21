@@ -27,6 +27,10 @@ MODULES = ('gdn_prefill_reference', 'gdn_verify_reference', 'kda_prefill_referen
            'paged_gqa_decode_reference')
 # Original cases changed on purpose after CALIBRATED (not the timed one): compared with CASES_ADDED.
 CHANGED = {('paged_gqa_decode_reference', 'newest_key_dominates')}
+# Timed cases changed on purpose since, before the task had a reference_ms: {module: the cases that
+# differ from both commits}. Paged decode now times fixed lengths (PagedGqaDecodeTests checks them),
+# which also moves the random stream of the case drawn after the timed one.
+RETIMED = {'paged_gqa_decode_reference': {'negative_scores', 'page_edge_peaks'}}
 
 # Run in a fresh interpreter per tree, so modules of different trees never share sys.modules.
 DIGEST = r'''
@@ -92,14 +96,26 @@ class TimedCaseTests(unittest.TestCase):
                 old, added, now = (case_digests(self.trees[t], module) for t in (CALIBRATED, CASES_ADDED, 'current'))
                 for seed in SEEDS:
                     old_cases, added_cases, cases = dict(old[seed]), dict(added[seed]), dict(now[seed])
+                    retimed = RETIMED.get(module, set())
                     # The timed case: same name and inputs as when reference_ms was calibrated.
-                    self.assertEqual(now[seed][-1], old[seed][-1], (module, seed))
+                    self.assertEqual(now[seed][-1][0], old[seed][-1][0], (module, seed))
+                    if not retimed:
+                        self.assertEqual(now[seed][-1], old[seed][-1], (module, seed))
                     self.assertEqual(sorted(cases), sorted(added_cases), (module, seed))
                     for name, digest in cases.items():
+                        if name in retimed:
+                            continue
                         if name in old_cases and (module, name) not in CHANGED:
                             self.assertEqual(digest, old_cases[name], (module, seed, name))
                         else:
                             self.assertEqual(digest, added_cases[name], (module, seed, name))
+
+    def test_a_retimed_task_has_no_reference_yet(self):
+        """Once such a task is calibrated, pin its timed case to that commit instead of exempting it."""
+        calibrated = json.loads((REPO / BASE / 'harness-calibration.json').read_text())['tasks'].values()
+        for module in RETIMED:
+            worker = module.replace('_reference', '_worker') + '.py'
+            self.assertFalse([entry for entry in calibrated if entry['worker'] == worker], module)
 
     def test_task_case_lists_end_with_the_timed_case(self):
         def oracles(spec):
