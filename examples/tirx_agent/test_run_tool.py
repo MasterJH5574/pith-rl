@@ -996,6 +996,43 @@ class CancelTest(unittest.TestCase):
                                'arrived: /workspace/p.ncu-rep\n')
 
 
+class LateWithdrawalTest(unittest.TestCase):
+    def test_a_withdrawal_that_crosses_the_reply_is_not_the_commands_result(self):
+        # The tool is stopped as its reply goes out: the worker's gpu_cancel then follows the handler's
+        # end, and the command's own result comes after it.
+        import base64
+        import types
+        from examples.tirx_agent.enroot_environment import EnrootEnvironment
+        sent = []
+
+        async def request():
+            reader = asyncio.StreamReader()
+
+            def write(data):
+                message = json.loads(data)
+                sent.append(message['method'])
+                lines = {'run': [{'event': 'gpu_request', 'id': '1-a'}],
+                         'gpu_response': [{'event': 'gpu_cancel', 'id': '1-a'},
+                                          {'exit_code': 0, 'stdout': base64.b64encode(b'done').decode()}]}
+                for line in lines[message['method']]:
+                    reader.feed_data((json.dumps(line) + '\n').encode())
+
+            async def drain():
+                pass
+
+            async def gpu(event, control):
+                return {'exit_code': 0, 'output': ''}
+
+            sandbox = EnrootEnvironment.__new__(EnrootEnvironment)
+            sandbox.timing, sandbox.timeout = {}, 5
+            sandbox.proc = types.SimpleNamespace(stdout=reader, returncode=None,
+                                                 stdin=types.SimpleNamespace(write=write, drain=drain))
+            return await sandbox.request('run', gpu=gpu, command='true')
+
+        self.assertEqual(asyncio.run(request()), {'exit_code': 0, 'stdout': b'done'})
+        self.assertEqual(sent, ['run', 'gpu_response'])
+
+
 class DeviceInitTest(unittest.TestCase):
     """A GPU that does not initialise before the request's code runs is the service's failure: the launcher
     reports it as the first line after go, remote_runner ends the request as device_unavailable, and the
