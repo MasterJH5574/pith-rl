@@ -11,7 +11,8 @@ import tokenize
 import unittest
 
 from . import kernel_stub, start_kernel, task_registry
-from .core import FORECAST_EVALUATE, FORECAST_WRITE, run_episode
+from .core import (FORECAST_EVALUATE, FORECAST_NONE_CORRECT, FORECAST_NONE_EVALUATED, FORECAST_START_COPY,
+                   FORECAST_WRITE, run_episode)
 from .test_core import Sample, Tokenizer
 from .test_kernel_stub import Sandbox
 
@@ -37,6 +38,7 @@ Choose instructions freely.
 The workspace starts with a correct kernel in /workspace/kernel.py exporting fp8_blockwise_gemm(A,SFA,B,SFB,D) in one of the accepted forms described in
 /opt/tirx-docs/FP8_BLOCKWISE_GEMM.md. That guide also describes the knowledge base and the checking
 tools (Synccheck, Racecheck, NumSim, PTX dump). Make /workspace/kernel.py faster while keeping it correct.
+The starting kernel is also saved in /workspace/start_kernel.py (read-only).
 
 Budget: 180 turns, 131072 context tokens.
 """
@@ -188,13 +190,23 @@ class SeedingTests(unittest.IsolatedAsyncioTestCase):
     async def test_seed_writes_the_start_kernel_once(self):
         variant = start_kernel.get_variant('grouped_fp8_gemm__start_slow_68d5007b')
         with tempfile.TemporaryDirectory() as directory:
-            path = str(Path(directory) / 'kernel.py')
+            path, copy = str(Path(directory) / 'kernel.py'), str(Path(directory) / 'start_kernel.py')
             sandbox = Sandbox()
-            await start_kernel.seed(sandbox, variant, path)
+            await start_kernel.seed(sandbox, variant, path, copy)
+            self.assertEqual(Path(copy).read_bytes(), Path(path).read_bytes())
+            self.assertEqual(Path(copy).stat().st_mode & 0o777, 0o444)
+            self.assertTrue(Path(path).stat().st_mode & 0o200)
+            # The copy can replace a changed or a missing kernel.py, which stays writable.
+            restore = f'cat {copy} > {path}'
+            for change in (lambda: Path(path).write_text('broken'), lambda: Path(path).unlink()):
+                change()
+                self.assertEqual((await Sandbox().run(restore))['exit_code'], 0)
+                self.assertEqual(Path(path).read_text(), variant.source)
+                self.assertTrue(Path(path).stat().st_mode & 0o200)
             self.assertEqual(hashlib.sha256(Path(path).read_bytes()).hexdigest(), variant.sha256)
             self.assertEqual(len(sandbox.commands), 1)
             with self.assertRaisesRegex(RuntimeError, 'already exists'):
-                await start_kernel.seed(sandbox, variant, path)
+                await start_kernel.seed(sandbox, variant, path, copy)
 
     def test_record_names_the_start(self):
         variant = start_kernel.get_variant('gqa_causal_prefill__start_best_91449370')
@@ -250,6 +262,20 @@ class SeedingTests(unittest.IsolatedAsyncioTestCase):
                                             warning_forecast=True, episode_messages='v11')
         self.assertIn(FORECAST_EVALUATE, requests[-1])
         self.assertNotIn(FORECAST_WRITE, requests[-1])
+        self.assertNotIn(FORECAST_START_COPY, requests[-1])
+
+    async def test_forecast_names_the_copy_until_a_candidate_is_correct(self):
+        start = start_kernel.get_variant('gemm_swiglu__start_slow_3f3f04f6').source
+        rewrite = '{"name":"run_command","arguments":{"command":"rewritten"}}'
+        evaluate = '{"name":"evaluate","arguments":{}}'
+        budget = dict(include_progress=True, low_context_tokens=16384, max_generated_tokens=1000,
+                      warning_forecast=True, episode_messages='v11')
+        _, _, requests = await self.episode([rewrite, rewrite], start, max_turns=2, **budget)
+        self.assertIn(f'{FORECAST_NONE_EVALUATED} {FORECAST_EVALUATE}{FORECAST_START_COPY}', requests[-1])
+        # A failing evaluate does not end the warning, and it no longer says that none was evaluated.
+        _, evaluated, requests = await self.episode([rewrite, evaluate, rewrite], start, max_turns=3, **budget)
+        self.assertEqual(evaluated[0], 'rewritten')
+        self.assertIn(f'{FORECAST_NONE_CORRECT} {FORECAST_EVALUATE}{FORECAST_START_COPY}', requests[-1])
 
 
 def report_module():
