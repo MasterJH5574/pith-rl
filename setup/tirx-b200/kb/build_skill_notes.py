@@ -34,10 +34,10 @@ NOTES = {
     'tirx-profile-kernel': (
         "Sandbox note: the environment is `/workspace` with the sandbox's Python, which has the TIRx\n"
         "packages. Resolve TIRx-lite documentation and examples through `$tirx-wiki`; do not assume\n"
-        "kernels live inside a skill directory. There is no local GPU and no `ncu`:\n"
-        "`/workspace/.tirx/kcoral_ncu.py` takes its place and runs on the remote B200, with the\n"
-        "tirx-harness CLI's arguments less `--remote`, and `/workspace/.tirx/kcoral_python.py` runs a\n"
-        "Python script there.\n"),
+        "kernels live inside a skill directory. There is no local GPU: profile with\n"
+        "`/workspace/.tirx/kcoral_ncu.py`, which runs `ncu` on the remote B200 with the tirx-harness CLI's\n"
+        "arguments less `--remote`. The local `ncu` only reads saved reports (`ncu --import REPORT`).\n"
+        "`/workspace/.tirx/kcoral_python.py` runs a Python script on the B200.\n"),
 }
 
 

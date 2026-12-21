@@ -85,6 +85,12 @@ FORECAST_WRITE = '/workspace/kernel.py does not exist; write it and call evaluat
 # kernel.py (seeded_kernel). The forecast tells those bytes apart, and the finalizer does not evaluate
 # them unchanged: they compute nothing.
 FORECAST_STUB = '/workspace/kernel.py holds only the starter interface; write the kernel and call evaluate.'
+# A start-kernel variant (start_kernel.py) keeps the forecast until a candidate is correct, not only
+# until one is evaluated, and once kernel.py is no longer the start it says where the start's
+# copy is. It states the fact only: whether to go back to the start is the model's decision.
+FORECAST_NONE_EVALUATED = 'No candidate has been evaluated yet:'
+FORECAST_NONE_CORRECT = 'No evaluated candidate is correct yet:'
+FORECAST_START_COPY = ' The starting kernel is saved in /workspace/start_kernel.py.'
 # "cut_turn_note" (generate.py; off by default) drops all of a turn cut at the per-turn cap from the
 # live context (drop_cut_turns keeping no tokens) and says so in the cut-turn error.
 CUT_TURN = 'The turn reached the {cap}-token generation limit before a complete tool call; nothing was run.'
@@ -1321,8 +1327,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     seeded_digest = hashlib.sha256(seeded_kernel.encode()).hexdigest() if seeded_kernel is not None else None
     if kernel_digest is None:
         kernel_digest = seeded_digest
-    if kernel_digest is None and start_kernel is not None:
-        kernel_digest = hashlib.sha256(start_kernel.encode()).hexdigest()
+    start_digest = hashlib.sha256(start_kernel.encode()).hexdigest() if start_kernel is not None else None
+    if kernel_digest is None:
+        kernel_digest = start_digest
 
     async def probe_if_changed(event, observation):
         """With kernel_probe, the observation plus the probe line when this call changed kernel.py."""
@@ -1688,7 +1695,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 hint = hint.replace('Use exactly one supplied native function', 'Use the supplied native functions'
                                     ).replace(' or multiple calls', '')
             if cut:
-                hint = 'Keep reasoning short: decide the next single step and call one tool.'
+                hint = 'Keep reasoning short: decide the next step and make the tool call for it.'
             return {"error": str(exc), "hint": hint}
 
         try:
@@ -1797,7 +1804,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
 
         def forecast_warning(context_left, generated_left):
             """The warning_forecast text for these counts, or None."""
-            if low_context_tokens is None or sample.metadata['tirx_candidates']:
+            candidates = sample.metadata['tirx_candidates']
+            if low_context_tokens is None or (candidates if start_digest is None else
+                                              any(c['report'].get('correct') for c in candidates)):
                 return None
             refilled = compaction is not None and compaction.guaranteed and compaction.available
             ending = [(generated_left, FORECAST_GENERATED)] if generated_left is not None else []
@@ -1810,7 +1819,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 return None
             action = (FORECAST_WRITE if kernel_digest is None else
                       FORECAST_STUB if kernel_digest == seeded_digest else FORECAST_EVALUATE)
-            return text.format(left=left, action=action)
+            if start_digest is not None and kernel_digest != start_digest:
+                action += FORECAST_START_COPY
+            text = text.format(left=left, action=action)
+            return text.replace(FORECAST_NONE_EVALUATED, FORECAST_NONE_CORRECT) if candidates else text
 
         settled = None
         if include_progress:

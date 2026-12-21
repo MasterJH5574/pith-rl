@@ -15,6 +15,7 @@ import shlex
 
 SPECS = Path(__file__).resolve().parents[2] / 'setup/tirx-b200/rl/kernel-stubs.json'
 KERNEL = '/workspace/kernel.py'
+START_COPY = '/workspace/start_kernel.py'  # a start-kernel variant's read-only copy (start_kernel.py)
 EMPTY_SENTENCE = 'The workspace starts empty.'
 STUB_SENTENCE = ('The workspace starts with /workspace/kernel.py holding only the required interface '
                  'and an empty body.')

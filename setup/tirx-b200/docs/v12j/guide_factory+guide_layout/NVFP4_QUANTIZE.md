@@ -53,7 +53,8 @@ Read the returned findings and repair errors. `incomplete` is not `clean`. Dump 
 `/workspace/kernel.cuda` and `/workspace/kernel.ptx`; inspect narrow sections with rg/sed. These
 commands have no GPU access. `evaluate` separately runs trusted CPU checks and then the isolated kcoral
 GPU correctness/timing worker; a defect found by a CPU check fails the kernel. Model-issued checks and
-evaluator checks are logged separately. Submit ends the episode; it does not evaluate.
+evaluator checks are logged separately. Submit ends the episode; a kernel changed since its last
+evaluation is evaluated once first.
 
 `python /opt/harness_check.py probe /workspace/kernel.py` runs dump/compilation, synccheck, racecheck,
 then one NumSim case, stopping at the first failure. It prints one JSON object, also saved as
@@ -64,8 +65,9 @@ stopped. Use a small standalone candidate to isolate an API or layout question. 
 evidence only; `evaluate` remains the full task GPU test.
 
 NumSim checks one rounding-ties case; GPU evaluation independently tests random, extreme, boundary and
-changed inputs. CPU checks must be clean before GPU evaluation. The numerical tolerance is the one your
-task prompt states, against an independent float64 CPU reference.
+changed inputs. A defect that a CPU check proves fails the kernel; when a check does not finish, the GPU
+tests decide. The numerical tolerance is the one your task prompt states, against an independent float64
+CPU reference.
 
 ## Knowledge base
 
@@ -102,9 +104,9 @@ If you use public source, record its path and your changes in source comments.
 Choose your implementation approach. The public indexes and source are searchable. When using code from
 elsewhere, verify its dtype, physical layouts, supported shapes, entry interface and dependencies
 against the actual task. Successful importing or tracing at a different shape is not evidence of
-correctness for this task. Make targeted edits to existing files, for example with a short Python
-script, rather than regenerating hundreds of unchanged lines inside a JSON tool argument. Inspect
-changed lines and run a trace/compile check immediately after editing, before making further changes.
-CPU-only Torch is installed: use it in `run_command` for reference imports and small numerical models.
-There is no GPU in this development container. Do not install packages or substitute fake modules;
-report dependency failures. Each command starts with an empty `/tmp`; only `/workspace` persists.
+correctness for this task. Make targeted edits to existing files with `edit_file` rather than
+regenerating hundreds of unchanged lines. Inspect changed lines and run a trace/compile check
+immediately after editing, before making further changes. CPU-only Torch is installed: use it in
+`run_command` for reference imports and small numerical models. There is no GPU in this development
+container. Do not install packages or substitute fake modules; report dependency failures. Each command
+starts with an empty `/tmp`; only `/workspace` persists.

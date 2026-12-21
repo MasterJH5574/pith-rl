@@ -2853,7 +2853,7 @@ class ControllerFixTests(unittest.IsolatedAsyncioTestCase):
         live = self.tokenizer.decode(result.tokens)
         self.assertNotIn('thinking', live)
         self.assertIn(CUT_TURN_NOTE.format(cap=1000), live)
-        self.assertIn('Keep reasoning short: decide the next single step and call one tool.', live)
+        self.assertIn('Keep reasoning short: decide the next step and make the tool call for it.', live)
         self.assertEqual(result.metadata['tirx_termination'], 'submitted')
 
     def warnings(self, result):

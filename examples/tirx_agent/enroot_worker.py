@@ -272,6 +272,24 @@ def select_shape(task, files, shape):
     return {**files, spec_path: (json.dumps(spec, indent=2) + '\n').encode()}
 
 
+# A start-kernel episode's workspace starts with a correct kernel.py (start_kernel.py), which the task
+# guide's from-scratch wording denies. Its sandbox shows the pinned guide with that sentence replaced, so
+# both variants come from one guide.
+NO_STARTER = re.compile(r'There\s+is\s+no\s+starter\s+or\s+designated\s+example\.')
+NO_PRELOADED = re.compile(r'No\s+designated\s+starter\s+is\s+preloaded\s+in\s+the\s+workspace\.\s+')  # not in guide_layout
+START_GUIDE = 'The workspace starts with a correct kernel in\n`/workspace/kernel.py`.'
+
+
+def start_guide(files, guide):
+    """The verified sandbox files with the task guide worded for a start-kernel episode; raises unless
+    the guide has the from-scratch sentence exactly once."""
+    text = files[guide].decode() if guide in files else ''
+    text, found = NO_STARTER.subn(START_GUIDE, text)
+    if found != 1:
+        raise RuntimeError(f'The guide {guide} does not state once that there is no starter')
+    return {**files, guide: NO_PRELOADED.sub('', text).encode()}
+
+
 def mask_mounts(image_opt, empty, masks, occupied):
     """enroot --mount arguments covering each mask path with `empty` (an empty directory) or
     `empty`.file (an empty file), mounted read-only over the image's entry. Every path must be a plain
@@ -1188,6 +1206,7 @@ def main():
     parser.add_argument('--masks', default='[]',
                         help="JSON [sandbox path]: the executor's pinned masks of the task (sandbox_masks)")
     parser.add_argument('--shape', help="a non-default shape of the registry task (select_shape)")
+    parser.add_argument('--start-guide', action='store_true', help='the guide of a start-kernel episode (start_guide)')
     parser.add_argument('--loader', required=True, help='JSON {library name: path in the rootfs}')
     # Validation only: leave the image's prebuilt NumSim cache unused (a cold build, as before).
     parser.add_argument('--cold-numsim', action='store_true')
@@ -1204,9 +1223,11 @@ def main():
         raise RuntimeError('An explicit prepared root filesystem with prlimit is required')
     state = Path(args.state).resolve(strict=True)
     # Refuse a task whose pinned specification does not match before anything starts.
-    spec_files, _ = task_specification(args.task, json.loads(args.task_files))
+    spec_files, guide = task_specification(args.task, json.loads(args.task_files))
     spec_files, masks = sandbox_masks(args.task, spec_files, json.loads(args.masks))
     spec_files = select_shape(args.task, spec_files, args.shape)
+    if args.start_guide:
+        spec_files = start_guide(spec_files, guide)
     spec_files = {**spec_files, **gate_files(json.loads(args.gate_files))}
     loader = check_loader(json.loads(args.loader), rootfs, TOOL_LOADER_NAMES)
     # mount is trusted setup, before reading any candidate request. This mount
