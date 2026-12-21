@@ -481,6 +481,11 @@ async def generate(args, sample, sampling_params, evaluation=False):
     launch_deadline = config.get('launch_deadline', True)
     if not isinstance(launch_deadline, bool):
         raise ValueError('launch_deadline must be true or false')
+    # "precompile_python" (default false): "files" or "script" compiles a kcoral_python request's kernels before
+    # it takes the GPU lease (gpu_run.PRECOMPILE). Nothing the model sees changes.
+    precompile_python = config.get('precompile_python', False)
+    if precompile_python is not False and precompile_python not in gpu_run.PRECOMPILE_MODES:
+        raise ValueError(f'precompile_python must be false or one of {gpu_run.PRECOMPILE_MODES}')
     if limits == 'v11':
         instructions = budget_instructions(instructions, config['episode_turns'], context,
                                            config['episode_generated_tokens'])
@@ -829,7 +834,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 await run_tool.seed(env, launch_deadline=launch_deadline)
                 env = gpu_run.RunnerEnvironment(env, gpu_run.GpuRunner(config['judge_url'], directory / 'gpu-runs',
                                                                        limit=gpu_run_limit,
-                                                                       launch_deadline=launch_deadline))
+                                                                       launch_deadline=launch_deadline,
+                                                                       precompile=precompile_python))
             if stub is not None:
                 await kernel_stub.seed(env, stub)
                 (directory / 'kernel-stub.py').write_text(stub)

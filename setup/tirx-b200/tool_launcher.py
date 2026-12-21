@@ -30,6 +30,10 @@ DEVICE_FAILED = 88
 # Interpreter options that need no handling here (they only matter for a fresh interpreter).
 IGNORED = {'-B', '-s', '-E', '-q', '-d', '-v', '-b', '-bb', '-R', '-P'}
 
+# The request's compiles prepared off the lease (precompile.py, mounted with their directory only for a
+# request that prepares them; remote_runner.prepare_python).
+PRECOMPILE = '/opt/artifacts/precompile.py'
+
 # Phase times for the request's record only (remote_runner._sandbox_marks reads the file once the
 # process has ended). Nothing here or there decides anything by them.
 MARKS = '/work/.kcoral/tirx-marks'
@@ -99,6 +103,15 @@ def checked_device(check=device_check):
     return DEVICE_FAILED
 
 
+def install_prepared(path):
+    """Let this process's compiles find the request's prepared ones, which arrive before go. Touches no GPU."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('_tirx_precompile', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.install(os.path.dirname(path))
+
+
 def wait_for_go(preload=PRELOAD):
     """Import `preload` without touching the GPU, print `ready`, block until `go` on stdin.
     Returns None on go with a working device, else the exit code to leave with (0 when the request
@@ -120,6 +133,11 @@ def wait_for_go(preload=PRELOAD):
                 importlib.import_module(name)
             except Exception as error:
                 failed[name] = type(error).__name__
+        if os.path.isfile(PRECOMPILE):
+            try:
+                install_prepared(PRECOMPILE)
+            except Exception as error:  # the script then compiles as without it
+                failed['precompile'] = type(error).__name__
     finally:
         sys.stdout.flush()
         os.dup2(saved, 1)

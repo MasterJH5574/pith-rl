@@ -661,12 +661,105 @@ def _collect(root, names, limit):
     return files, missing
 
 
-def prepare_python(trusted, archive, arguments, overrides):
-    """cpu_only: start the request's Python sandbox up to `ready` (imports done, GPU untouched)."""
+# Compiles prepared before the lease (precompile.py; the RL config's "precompile_python"). What the prepare
+# sandbox wrote is the model's data: only regular files of these names and sizes are taken, unread, into the
+# directory the script's own sandbox mounts read-only.
+PRECOMPILED = '.prepared'               # in the prepare sandbox's /work
+PRECOMPILED_NAME = r'[0-9a-f]{64}\.(compile|nvrtc)'
+PRECOMPILED_FILES = 64
+PRECOMPILED_BYTES = 256 * 1024**2
+PRECOMPILE_GRACE = 10                   # past its own deadline, the time a last compile may finish in
+EVENTS = ('.kcoral', 'tirx-compiles')   # in the sandbox's /work: precompile.EVENTS
+EVENTS_BYTES = 64 * 1024
+
+
+def _events(box, directory, name):
+    """The JSON lines (small objects) of a sandbox's compile record, for this side's record only: the sandbox's
+    code could write there too, so nothing may decide anything by them. Never raises."""
+    import json
+    import os
+    import stat
+    found = []
+    try:
+        parent = os.open(box.workspace / directory, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        finally:
+            os.close(parent)
+        with os.fdopen(fd, 'rb') as handle:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return []
+            for line in handle.read(EVENTS_BYTES).splitlines():
+                try:
+                    event = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(event, dict) and all(isinstance(v, (str, int, float, bool)) for v in event.values()):
+                    found.append(event)
+    except Exception:
+        pass
+    return found
+
+
+def _precompile(trusted, files, arguments, overrides, options, directory):
+    """Compile the request's kernels in a sandbox without a GPU device and collect what it stored in
+    ``directory``. Returns the record of it; any failure leaves the script to compile for itself."""
+    import os
+    import re
+    import stat
+    import sys
+    started = _time.monotonic()
+    record = {'seconds': None, 'files': 0, 'bytes': 0}
+    try:
+        seconds = options['seconds']
+        done, box = _launch(trusted, files, (), gpu=False, timeout=seconds + PRECOMPILE_GRACE, artifacts=directory,
+                            program=(sys.executable, '/opt/artifacts/precompile.py', '/work/' + PRECOMPILED, str(seconds),
+                                     options['mode'], '/opt/trusted/tool_launcher.py', *arguments),
+                            env_extra=_tool_env(overrides))
+        try:
+            record.update(exit_code=done['exit_code'], timed_out=done['timed_out'])
+            root = box.workspace / PRECOMPILED
+            if root.is_symlink() or not root.is_dir():
+                return record
+            record['events'] = _events(box, PRECOMPILED, 'events')
+            for name in sorted(os.listdir(root)):
+                if not re.fullmatch(PRECOMPILED_NAME, name):
+                    continue
+                fd = os.open(root / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, 'rb') as handle:
+                    info = os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode):
+                        continue
+                    if record['files'] >= PRECOMPILED_FILES or record['bytes'] + info.st_size > PRECOMPILED_BYTES:
+                        break
+                    data = handle.read(info.st_size)
+                (directory / name).write_bytes(data)
+                (directory / name).chmod(0o444)
+                record['files'] += 1
+                record['bytes'] += len(data)
+        finally:
+            box.close()
+    except Exception as error:
+        record['error'] = f'{type(error).__name__}: {error}'[:500]
+    finally:
+        record['seconds'] = round(_time.monotonic() - started, 3)
+    return record
+
+
+def prepare_python(trusted, archive, arguments, overrides, precompile=None):
+    """cpu_only: start the request's Python sandbox up to `ready` (imports done, GPU untouched). With
+    ``precompile`` ({'source', 'seconds', 'mode'}), also compile the kernels the request sent, meanwhile, in a
+    sandbox of their own without a GPU device; the script's compiles find them (precompile.py)."""
     import subprocess
     prepared = _Prepared()
     try:
-        prepared.box, cmd, env = _command(trusted, _archive_files(archive), (), gpu=True,
+        files = _archive_files(archive)
+        if precompile is not None:
+            import pathlib
+            import tempfile
+            prepared.artifacts = pathlib.Path(tempfile.mkdtemp(prefix='tirx-run-'))
+            (prepared.artifacts / 'precompile.py').write_text(precompile['source'])
+        prepared.box, cmd, env = _command(trusted, files, (), gpu=True, artifacts=prepared.artifacts,
                                           program=(__import__('sys').executable, '/opt/trusted/tool_launcher.py',
                                                    *arguments),
                                           env_extra=_tool_env(overrides))
@@ -674,6 +767,9 @@ def prepare_python(trusted, archive, arguments, overrides):
         launched = _time.monotonic()
         prepared.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.PIPE)
+        if precompile is not None:
+            prepared.compile = _precompile(trusted, files, arguments, overrides, precompile, prepared.artifacts)
+            launched += prepared.compile['seconds']
         line, prepared.stdout, prepared.stderr = _until_ready(prepared.proc, launched + READY_SECONDS)
         if line is not None and line.startswith(b'ready '):
             import json
@@ -700,6 +796,8 @@ def run_python(prepared, trusted):
     import subprocess
     started = _time.monotonic()
     marks = {'module': LOADED, 'run': [started]}
+    if prepared.compile is not None:
+        marks['precompile'] = {'prepare': prepared.compile}
     try:
         unavailable = _check_gpu(trusted, marks)
         if unavailable:
@@ -718,6 +816,8 @@ def run_python(prepared, trusted):
                 out, err = prepared.proc.communicate()
                 result = {'exit_code': None, 'timed_out': True}
             marks.update(exit=_time.monotonic(), phases=_sandbox_marks(prepared.box, started))
+            if prepared.compile is not None:
+                marks['precompile']['script'] = _events(prepared.box, *EVENTS)
             failure, out = device_failure(result['exit_code'], out)
             if failure is not None:
                 prepared.close()

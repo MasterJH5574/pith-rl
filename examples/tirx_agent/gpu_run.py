@@ -49,6 +49,12 @@ BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 TRUSTED = {'run_kernel.py': BASE / 'run_kernel.py', 'gpu_timing.py': BASE / 'gpu_timing.py',
            'harness_benchmark_common.py': BASE / 'upstream/benchmark_common.py',
            'tool_launcher.py': BASE / 'tool_launcher.py'}
+# The RL config's "precompile_python" (default false: no part of a request changes). "files" compiles the kernels
+# of the Python files sent with a kcoral_python request in its cpu_only step, "script" also runs the script there
+# until it needs the GPU; the script's compiles under the lease then find them (setup/tirx-b200/precompile.py).
+PRECOMPILE = BASE / 'precompile.py'
+PRECOMPILE_MODES = ('files', 'script')
+PRECOMPILE_SECONDS = 40  # after this the prepare step starts no compile; remote_runner.PRECOMPILE_GRACE ends it
 TOOLS = ('kcoral_python', 'kcoral_ncu', 'kcoral_nsys', 'kcoral_compute_sanitizer', 'kcoral_iket')
 # GPU runs a request of each tool counts for (profilers replay and hold the GPU longer).
 TOOL_COST = {'kcoral_python': 1, 'kcoral_ncu': 2, 'kcoral_nsys': 2, 'kcoral_compute_sanitizer': 2, 'kcoral_iket': 2}
@@ -354,13 +360,15 @@ class GpuRunner:
     `directory`. Reached by a whole command (__call__, tool) or from inside any command through the
     request channel (serve)."""
 
-    def __init__(self, url, directory, *, limit=DEFAULT_LIMIT, launch_deadline=True):
+    def __init__(self, url, directory, *, limit=DEFAULT_LIMIT, launch_deadline=True, precompile=False):
         self.url = url
         self.directory = Path(directory)
         self.limit = limit
         # The checked launch's deadline (remote_runner.RUN_LAUNCH_DEADLINE_SECONDS); False sends none, so the
         # run is exactly as before it (the RL config's "launch_deadline").
         self.launch_deadline = launch_deadline
+        self.precompile = ({'source': PRECOMPILE.read_text(), 'seconds': PRECOMPILE_SECONDS, 'mode': precompile}
+                           if precompile else None)
         self.used = 0
         self.trusted = {name: path.read_text() for name, path in TRUSTED.items()}
         self.module = (BASE / 'remote_runner.py').read_text()
@@ -736,7 +744,8 @@ class GpuRunner:
         if tool == 'kcoral_python':
             prepare = p.get_function(module=m, name='prepare_python', cpu_only=True)
             run = p.get_function(module=m, name='run_python')
-            r = p.run(fn=run, args=[p.run(fn=prepare, args=[self.trusted, inputs, request['arguments'], env]),
+            options = [self.precompile] if self.precompile else []
+            r = p.run(fn=run, args=[p.run(fn=prepare, args=[self.trusted, inputs, request['arguments'], env, *options]),
                                     self.trusted])
         elif tool in ('kcoral_ncu', 'kcoral_nsys'):
             # A run_kernel.py application's compile (and ncu's launch shim) need no GPU, nor does
@@ -762,6 +771,8 @@ class GpuRunner:
             p.return_(key='rendered', value=p.run(fn=render, args=[self.trusted, prepared]))
         timeout = max(120, min(int(request.get('timeout') or 300), REQUEST_SECONDS))
         python = tool == 'kcoral_python'
+        if python and self.precompile:
+            timeout += PRECOMPILE_SECONDS + 20  # the prepare step's time is not taken from the script's
         return self.execute(p, timeout, GPU_RUN_LEASE_SECONDS['kcoral_python' if python else 'profiler'],
                             'gpu_run' if python else 'profile')
 
