@@ -9,6 +9,7 @@ import enum
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -380,8 +381,8 @@ class InImage(unittest.TestCase):
         launcher = self.root / 'launch.py'
         launcher.write_text(code)
         done = subprocess.run([sys.executable, '-B', str(launcher)], cwd=self.work, capture_output=True, text=True)
-        import re
-        clean = lambda text: re.sub(r'(launch.py", line )\d+', r'\1N', re.sub(r'0x[0-9a-f]+', '0x', text))
+        text = lambda t: re.sub(r'\[\d\d:\d\d:\d\d\] ', '', t)  # the compiler's log times
+        clean = lambda t: re.sub(r'(launch.py", line )\d+', r'\1N', re.sub(r'0x[0-9a-f]+', '0x', text(t)))
         return done.returncode, clean(done.stdout), clean(done.stderr), [e for e in self.events(events)
                                                                           if e['step'] == 'compile' and 'done' not in e]
 

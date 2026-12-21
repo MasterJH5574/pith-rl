@@ -117,6 +117,7 @@ class Nvrtc:
 
     def __init__(self, module, store):
         self.module, self.store, self.programs = module, store, {}
+        store.served = 0.0          # NVRTC seconds that stored results have stood in for
         self.ok = module.nvrtcResult.NVRTC_SUCCESS
         self.real = {name: value for name, value in vars(module).items()
                      if name.startswith('nvrtc') and callable(value) and not isinstance(value, type)}
@@ -177,6 +178,7 @@ class Nvrtc:
             reason, found = f'error {type(error).__name__}', None
         program.compile, program.result = (count, options), found
         if found is not None:
+            self.store.served += found[0]['seconds']
             self.store.event('nvrtc', hit=key[:16], load=time.monotonic() - started,
                              avoided=found[0].get('seconds'))
             return (self.ok,)
@@ -428,7 +430,7 @@ class Compiles:
 
         tvm_ffi.register_global_func(CREATE_DEVICE, capture_device, override=True)
         self.inside, self.library._codegen_host_and_device = True, capture
-        started = time.monotonic()
+        started, served = time.monotonic(), self.store.served
         try:
             with _Output() as output:
                 if inputs is None:
@@ -438,13 +440,14 @@ class Compiles:
             self.inside, self.library._codegen_host_and_device = False, last
             tvm_ffi.register_global_func(CREATE_DEVICE, create, override=True)
         seconds = time.monotonic() - started
+        alone = seconds + self.store.served - served    # what the compile takes with nothing stored
         try:
             if output.printed:
                 raise ValueError('the compile printed something')
             (host_mod, target_host), = captured
             if len(created) != len(executable.mod.imports) or any(kind != 'cuda' for _, kind, _, _ in created):
                 raise ValueError('device modules made another way')
-            header = {**inputs[2], 'seconds': round(seconds, 4), 'target_host': _plain(target_host.export()),
+            header = {**inputs[2], 'seconds': round(alone, 4), 'target_host': _plain(target_host.export()),
                       'settings': [_plain(settings) for _, _, _, settings in created]}
             blobs = [self.tvm.ir.save_json(host_mod).encode()]
             for source, _, functions, _ in created:
