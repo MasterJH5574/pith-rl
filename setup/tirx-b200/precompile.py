@@ -650,6 +650,8 @@ def main(argv):
     import importlib.util
     out, seconds, mode, launcher, *arguments = argv
     deadline = time.monotonic() + float(seconds)
+    if any(name.startswith('nvidia') for name in os.listdir('/dev')):
+        sys.exit('precompile: this sandbox has a GPU device')  # nothing of the request runs beside a lease
     os.makedirs(out, exist_ok=True)
     null = os.open(os.devnull, os.O_RDWR)
     for fd in (0, 1, 2):  # the sent files' output is nobody's
@@ -679,7 +681,7 @@ def main(argv):
         except BaseException as error:
             ended = type(error).__name__
         compiles.store.event('script', ended=ended, seconds=time.monotonic() - started)
-    compiles.store.event('end')
+    compiles.store.event('end', gpu=repr(tool_launcher.gpu_touched()))  # '{}': no CUDA context, no device file
     os._exit(0)  # nothing the sent files left behind (threads, exit handlers) runs on
 
 

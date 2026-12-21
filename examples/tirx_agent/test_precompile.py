@@ -466,7 +466,7 @@ print(len(first.source()))
         self.assertIsInstance(loaded['c_cuda.py'], str)  # Torch refuses: there is no device
         self.assertEqual(next(e['file'] for e in events if e['step'] == 'load'), 'd_prints.py')  # the script's own first
         self.assertEqual(self.stored(), 8)
-        self.assertEqual(events[-1]['step'], 'end')
+        self.assertEqual((events[-1]['step'], events[-1]['gpu']), ('end', '{}'))
 
     def test_a_file_whose_kernel_cannot_be_traced_prepares_nothing(self):
         self.write('kernel.py', TWO.read_text().replace('txl.ptx.st.global_.f32(Y.ptr_to([txl.thread_id()]), txl.float32(2.0))',
