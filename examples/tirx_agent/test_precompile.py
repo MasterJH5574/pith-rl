@@ -410,6 +410,20 @@ print(len(first.source()))
         code, _, _, compiles = self.both((self.work / 's.py').read_text())
         self.assertEqual((code, len(compiles), all('hit' in e for e in compiles)), (0, 6, True), compiles)
 
+    def test_the_kernels_runner_style(self):
+        script = SHOW + """
+from tirx_kernels import runner
+from kernel import first
+try: runner.compile_kernel(first.func)
+except Exception as error: print(type(error))  # no device to ask here
+show('first', runner.compile_kernel(first.func, backend_config={'cuda': {'arch': 'sm_100a'}}))
+"""
+        self.write('s.py', script)
+        self.prepare()
+        self.assertEqual((self.stored(), self.stored('nvrtc')), (2, 2))
+        _, _, _, compiles = self.both(script)
+        self.assertIn('hit', compiles[-1])
+
     def test_each_kind_of_miss_compiles_as_before(self):
         self.write('s.py', '')
         self.prepare()

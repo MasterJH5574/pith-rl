@@ -622,9 +622,26 @@ def kernels(module):
     return found
 
 
+def targets(tvm, script):
+    """The targets to compile for: the plain one, and, for a script that uses tirx_kernels.runner's compile_kernel
+    or cuda_target, the one those make, whose settings are spelled out (first, and alone unless the script
+    also compiles another way). The second target's compile finds the first's NVRTC result."""
+    plain = tvm.target.Target({'kind': 'cuda', 'arch': ARCH})
+    try:
+        with open(script, encoding='utf-8', errors='replace') as handle:
+            text = handle.read()
+        if not re.search(r'\bcompile_kernel\b|\bcuda_target\b', text):
+            return [plain]
+        from tirx_kernels.runner import cuda_target
+        explicit = cuda_target(backend_config={'cuda': {'arch': ARCH}})  # the architecture given: no device is asked
+        return [explicit, plain] if re.search(r'\.compile\(', text) else [explicit]
+    except Exception:
+        return [plain]
+
+
 def prepare_files(compiles, root, script, deadline):
     tvm = compiles.tvm
-    target = tvm.target.Target({'kind': 'cuda', 'arch': ARCH})
+    wanted = targets(tvm, script)
     seen = []
     for path in kernel_files(root, script):
         if time.monotonic() > deadline or len(seen) >= MAX_KERNELS:
@@ -643,10 +660,14 @@ def prepare_files(compiles, root, script, deadline):
             if time.monotonic() > deadline:
                 break
             seen.append(function)
-            try:
-                compiles.library.compile(tvm.IRModule({'main': function}), target=target)
-            except Exception as error:
-                compiles.store.event('compile', failed=type(error).__name__)
+            for target in wanted:
+                try:
+                    compiles.library.compile(tvm.IRModule({'main': function}), target=target)
+                except Exception as error:
+                    compiles.store.event('compile', failed=type(error).__name__)
+                    break
+                if time.monotonic() > deadline:
+                    break
 
 
 def main(argv):
