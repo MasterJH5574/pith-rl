@@ -2063,6 +2063,10 @@ class CompactionLimitTests(unittest.IsolatedAsyncioTestCase):
                 continue
             limits = compaction_limits(config)
             with self.subTest(config=name):
+                if name == 'config.json':  # the default: gate6's 128K settings
+                    self.assertEqual(limits, {'summary_tokens': 5120, 'trigger_fraction': .95, 'tail_tokens': 24576,
+                                              'last_exchange_tokens': 12288, 'tail_exchanges': 16})
+                    continue
                 if name in ('v12oc-lc128-config.json', 'v12oc-lc256b-config.json'):
                     self.assertEqual(limits, {'summary_tokens': 4096, 'trigger_fraction': .95, 'tail_tokens': 24576,
                                               'last_exchange_tokens': 12288, 'tail_exchanges': 16})
