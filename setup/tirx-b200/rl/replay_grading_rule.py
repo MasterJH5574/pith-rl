@@ -1,0 +1,164 @@
+"""Recorded episodes under the grading rule of score v7 and the present one (performance_reward.no_incumbent_score).
+
+Both grade an episode with a correct kernel on its fastest. Without one, v7 gave -1 when any kernel had
+failed with a verdict; the present rule looks at the last kernel alone. Reads episode.json files only, sends
+nothing, and prints every episode whose outcome changes. Verdicts are read with today's failure kinds, so an
+episode another change since its run already grades differently (a failed recheck, a kind that is no longer a
+verdict) is listed apart.
+
+usage: replay_grading_rule.py ROOT... [--json FILE] [--jobs N]
+"""
+import argparse
+import json
+import os
+import re
+import sys
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from examples.tirx_agent.performance_reward import failure_credit, no_incumbent_score  # noqa: E402
+from examples.tirx_agent.training import MAX_UNGRADED_PER_GROUP  # noqa: E402
+
+EPISODE = re.compile(r'group-(\d+)-episode-(\d+)$')
+# Large trees that hold no episodes.
+SKIPPED = {'.git', 'site-packages', 'node_modules', 'rootfs', 'sandboxes', 'controller-venv'}
+# Exclusions no grading rule decides.
+OTHER_CAUSES = {'sandbox_infrastructure', 'inference_rejected', 'wait_cap_no_candidate'}
+
+
+def episode_files(roots):
+    """Every ROOT/**/train/group-G-episode-I/episode.json; episode directories are not searched further."""
+    for root in roots:
+        for directory, names, _ in os.walk(root):
+            if Path(directory).name == 'train':
+                yield from (Path(directory) / name / 'episode.json' for name in sorted(names) if EPISODE.match(name))
+                names[:] = [name for name in names if not EPISODE.match(name)]
+            names[:] = sorted(name for name in names if name not in SKIPPED)
+
+
+def final_digest(meta):
+    """The sha256 of kernel.py at the episode's end as its record shows it: the finalizer's own evaluation,
+    else the bytes after the last command that may have changed the file."""
+    if meta.get('tirx_terminal_evaluation'):
+        return meta['tirx_candidates'][-1]['sha256']
+    if meta.get('tirx_terminal_artifact_error'):
+        return None
+    return next((call['artifact_sha256'] for event in reversed(meta.get('tirx_events') or [])
+                 for call in reversed([event, *event.get('parallel_calls', [])]) if 'artifact_sha256' in call), None)
+
+
+def v7_reward(candidates):
+    """no_incumbent_score of v7: -1 when any candidate failed with a verdict, or there is none."""
+    return None if candidates and all(failure_credit(c['report']) is None for c in candidates) else -1.
+
+
+def named(reward, correct=False):
+    return 'reward' if correct else 'ungraded' if reward is None else '-1' if reward == -1 else 'reward'
+
+
+def describe(candidates, final):
+    shown = [f"{c['id']}:" + ('correct' if c['report'].get('correct') else
+                              c['report'].get('failure_kind') or 'no kind')
+             + ('' if c['report'].get('correct') or failure_credit(c['report']) == -1 else '?') for c in candidates]
+    restored = [c['id'] for c in candidates if c['sha256'] == final]
+    note = f' (kernel.py ends as {restored[-1]})' if restored and restored[-1] != candidates[-1]['id'] else ''
+    return ' '.join(shown) + note
+
+
+def replay(meta):
+    """(recorded, v7, present, reason) of one episode's metadata; None when no rule decided its end."""
+    score = meta.get('tirx_performance_score')
+    causes = {c.get('failure_kind') for c in (meta.get('tirx_excluded') or {}).get('candidates', [])}
+    if (not score or meta.get('tirx_termination') in (None, 'inference_abort') or 'tirx_sandbox_failure' in meta
+            or 'tirx_interrupted' in meta or causes & OTHER_CAUSES or score.get('failure_kind') in OTHER_CAUSES):
+        return None
+    candidates = [{**c, 'report': c.get('deferred_report', c['report'])} for c in meta.get('tirx_candidates', [])]
+    recorded, final = named(score.get('reward')), final_digest(meta)
+    if any(c['report'].get('correct') and c['report'].get('eligible', True) for c in candidates):
+        return recorded, 'reward', 'reward', describe(candidates, final)
+    present = no_incumbent_score(meta.get('task_id'), candidates, final)['reward']
+    return recorded, named(v7_reward(candidates)), named(present), describe(candidates, final)
+
+
+def row(path):
+    try:
+        sample = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {'path': str(path), 'unfinished': True}  # still running, or its process was killed
+    except (OSError, ValueError) as error:
+        return {'path': str(path), 'error': f'{type(error).__name__}: {error}'}
+    meta = sample.get('metadata') or {}
+    out = {'path': str(path), 'run': str(path.parents[2]), 'group': int(EPISODE.match(path.parent.name)[1]),
+           # A salvaged episode is copied into later parts of its arm with its first trace directory.
+           'identity': meta.get('tirx_trace_directory') or str(path.parent),
+           'task': meta.get('start_kernel') or meta.get('task') or meta.get('task_id'),
+           'termination': meta.get('tirx_termination'), 'version': (meta.get('tirx_performance_score') or {}).get('version')}
+    try:
+        outcome = replay(meta)
+    except (KeyError, TypeError, ValueError) as error:
+        return {**out, 'error': f'{type(error).__name__}: {error}'}
+    return out if outcome is None else {**out, **dict(zip(('recorded', 'v7', 'present', 'reason'), outcome))}
+
+
+def summarize(rows):
+    """The report's parts from every file's row, each episode counted once."""
+    episodes, errors, seen, copies, unfinished = [], [], set(), 0, 0
+    for r in rows:
+        if 'unfinished' in r:
+            unfinished += 1
+        elif 'error' in r:
+            errors.append(r)
+        elif r['identity'] in seen:
+            copies += 1
+        else:
+            seen.add(r['identity'])
+            episodes.append(r)
+    decided = [r for r in episodes if 'present' in r]
+    groups = {}
+    for r in decided:
+        groups.setdefault((r['run'], r['group']), []).append(r)
+    withheld = {rule: sorted(f'{run} group {group}' for (run, group), members in groups.items()
+                             if sum(m[rule] == 'ungraded' for m in members) > MAX_UNGRADED_PER_GROUP)
+                for rule in ('v7', 'present')}
+    return {'files': len(episodes) + len(errors) + copies, 'copies': copies, 'unfinished': unfinished, 'errors': errors,
+            'undecided_by_any_rule': len(episodes) - len(decided), 'episodes': len(decided),
+            'totals': {rule: dict(Counter(r[rule] for r in decided)) for rule in ('recorded', 'v7', 'present')},
+            'changed': [r for r in decided if r['v7'] != r['present']],
+            'changed_since_the_run': [r for r in decided if r['recorded'] != r['v7']],
+            'groups': len(groups), 'groups_over_the_ungraded_limit': withheld}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('roots', nargs='+', type=Path)
+    parser.add_argument('--json', type=Path)
+    parser.add_argument('--jobs', type=int, default=8)
+    args = parser.parse_args()
+    with ProcessPoolExecutor(args.jobs) as pool:
+        result = summarize(pool.map(row, episode_files(args.roots), chunksize=4))
+    print(f"{result['files']} files: {result['episodes']} episodes a grading rule decided, "
+          f"{result['undecided_by_any_rule']} ended otherwise (stopped, sandbox failure, no candidate at the cap), "
+          f"{result['copies']} salvaged copies, {len(result['errors'])} unreadable; "
+          f"{result['unfinished']} episode directories without an episode.json")
+    for rule, counts in result['totals'].items():
+        print(f'{rule:9}', ', '.join(f'{name} {count}' for name, count in sorted(counts.items())))
+    for rule, names in result['groups_over_the_ungraded_limit'].items():
+        print(f"groups with more than {MAX_UNGRADED_PER_GROUP} ungraded, {rule}: {len(names)} of {result['groups']}")
+    print('\nIn a reason, "?" marks a kernel without a verdict.')
+    for title, key, old in (('Changed by the rule', 'changed', 'v7'),
+                            ('Graded otherwise when they ran, by an earlier change', 'changed_since_the_run', 'recorded')):
+        new = 'present' if old == 'v7' else 'v7'
+        moves = Counter(f'{r[old]} -> {r[new]}' for r in result[key])
+        print(f'\n{title}: {len(result[key])}', dict(moves))
+        for r in sorted(result[key], key=lambda r: r['path']):
+            print(f"{r[old]} -> {r[new]}\t{r['task']}\t{r['termination']}\t{r['reason']}\t{r['path']}")
+    for r in result['errors']:
+        print(f"unreadable\t{r['error']}\t{r['path']}")
+    if args.json:
+        args.json.write_text(json.dumps(result, indent=1) + '\n')
+
+
+if __name__ == '__main__':
+    main()
