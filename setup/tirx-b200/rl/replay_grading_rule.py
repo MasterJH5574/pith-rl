@@ -10,7 +10,8 @@ verdict) is listed apart.
 A run that was killed and requeued has its episodes in several directories: each part's, and the salvage views
 (arm_salvage.py: ROOT/<run>/views/<part>/train, a link per episode). Directories that share an episode are
 one run, and its group is the one of them with the most finished episodes, copies included. What a salvage
-directory under a ROOT records and no directory read held (an archive only) is listed as not covered.
+directory under a ROOT records and no directory read held is read from its archive, those of a run as one
+group; an archive that is gone or broken is listed as not covered.
 
 usage: replay_grading_rule.py ROOT... [--json FILE] [--jobs N]
 """
@@ -20,6 +21,8 @@ import json
 import os
 import re
 import sys
+import tarfile
+import tempfile
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -150,6 +153,22 @@ def row(path):
     return out if outcome is None else {**out, **dict(zip(('recorded', 'v7', 'present', 'reason'), outcome))}
 
 
+def archived_row(archive):
+    """row() of an episode that only its salvage archive (<episode>/episode.json, kernel-stub.py, ...) holds."""
+    try:
+        with tempfile.TemporaryDirectory() as directory, tarfile.open(archive) as files:
+            path = Path(directory, 'run/train', archive.name.removesuffix('.tar.gz'), 'episode.json')
+            path.parent.mkdir(parents=True)
+            for member in files:
+                name = Path(member.name).name
+                if name in ('episode.json', 'kernel-stub.py') and member.name.count('/') == 1 and member.isfile():
+                    path.with_name(name).write_bytes(files.extractfile(member).read())
+            out = row(path)
+    except (OSError, EOFError, tarfile.TarError):
+        return None
+    return {**out, 'path': str(archive), 'run': str(archive.parents[2]), 'archived': True}
+
+
 def final_groups(episodes):
     """{(run, group): {identity: row}} of the final directory of each run: of the directories that share an
     episode, the one with the most finished ones (the last in name order of equals)."""
@@ -197,7 +216,7 @@ def summarize(rows, salvaged=()):
                              if sum(m[rule] == 'ungraded' if rule in m else m['excluded'] for m in members.values())
                              > MAX_UNGRADED_PER_GROUP)
                 for rule in ('v7', 'present')}
-    return {'files': len(read) + len(errors), 'copies': copies, 'unfinished': unfinished, 'errors': errors,
+    return {'files': len(read) + len(errors), 'archived': sum('archived' in r for r in read), 'copies': copies, 'unfinished': unfinished, 'errors': errors,
             'undecided_by_any_rule': len(episodes) - len(decided), 'episodes': len(decided),
             'totals': {rule: dict(Counter(r[rule] for r in decided)) for rule in ('recorded', 'v7', 'present')},
             'changed': [r for r in decided if r['v7'] != r['present']],
@@ -222,8 +241,11 @@ def main():
     parser.add_argument('--jobs', type=int, default=8)
     args = parser.parse_args()
     with ProcessPoolExecutor(args.jobs) as pool:
-        result = summarize(pool.map(row, episode_files(args.roots), chunksize=4), salvage_records(args.roots))
-    print(f"{result['files']} files: {result['episodes']} episodes a grading rule decided, "
+        rows, salvaged = list(pool.map(row, episode_files(args.roots), chunksize=4)), list(salvage_records(args.roots))
+        held = {r.get('sha256') for r in rows}
+        archives = [archive for record, archive in salvaged if record.get('episode_sha256') not in held]
+        result = summarize(rows + [r for r in pool.map(archived_row, archives) if r], salvaged)
+    print(f"{result['files']} files ({result['archived']} from salvage archives): {result['episodes']} episodes a grading rule decided, "
           f"{result['undecided_by_any_rule']} ended otherwise (stopped, sandbox failure, no candidate at the cap), "
           f"{result['copies']} copies in other parts or views of their run, {len(result['errors'])} unreadable; "
           f"{result['unfinished']} episode directories without an episode.json")
@@ -236,7 +258,7 @@ def main():
           f"{result['outside_final_groups']} episodes were run again in a later part, so are in no final group")
     print(f"\nWithout a correct kernel, the record cannot tell the final kernel.py: {len(result['final_unclear'])}",
           *(r['path'] for r in result['final_unclear']), sep='\n')
-    print(f"\nNot covered, episodes recorded in a salvage directory that no directory read holds: {len(result['not_covered'])}",
+    print(f"\nNot covered, episodes recorded in a salvage directory that could not be read: {len(result['not_covered'])}",
           *result['not_covered'], sep='\n')
     print('\nIn a reason, "?" marks a kernel without a verdict.')
     for title, key, old in (('Changed by the rule', 'changed', 'v7'),

@@ -3,9 +3,11 @@
 python3 -m unittest examples.tirx_agent.test_replay_grading_rule -v
 """
 import hashlib
+import io
 import json
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -150,13 +152,17 @@ class ReplayTests(unittest.TestCase):
                 path.write_text(json.dumps(episode(name, -1., tirx_trace_directory=f'/tmp/{part}/{index}', **metadata)))
                 return path.parent
 
-            def record(part, index, content, archived=True):
-                path = root / f'salvage/run/episodes/{part}/group-0-episode-{index}.json'
+            def record(part, index, content, archived=True, run='run'):
+                path = root / f'salvage/{run}/episodes/{part}/group-0-episode-{index}.json'
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(json.dumps({'kind': 'graded', 'reward': -1.,
                                             'episode_sha256': hashlib.sha256(content).hexdigest()}))
                 if archived:
-                    path.with_suffix('.tar.gz').write_bytes(b'')
+                    with tarfile.open(path.with_suffix('.tar.gz'), 'w:gz') as files:
+                        for name, data in (('episode.json', content), ('train/group-0-episode-0/episode.json', b'{}')):
+                            member = tarfile.TarInfo(f'group-0-episode-{index}/{name}')
+                            member.size = len(data)
+                            files.addfile(member, io.BytesIO(data))
             first = [write('p1', i) for i in range(8)]
             for i in range(8, 20):
                 write('p1', i, tirx_interrupted={'reason': 'cancelled'})
@@ -167,22 +173,27 @@ class ReplayTests(unittest.TestCase):
             for slot, directory in enumerate(first + second):
                 (view / f'group-0-episode-{slot}').symlink_to(directory)
                 record(directory.parents[1].name, int(directory.name.split('-')[-1]), (directory / 'episode.json').read_bytes())
-            # An earlier view, one whose target is gone, and an episode that is only in an archive.
+            # An earlier view, one whose target is gone; episodes only in archives, of another run, and one in none.
             early = root / 'salvage/run/views/p1/train'
             early.mkdir(parents=True)
             (early / 'group-0-episode-0').symlink_to(first[0])
             (early / 'group-0-episode-1').symlink_to(root / 'gone')
-            record('p0', 3, b'only here')
+            for part, index in (('q0', 3), ('q1', 3)):
+                record(part, index, json.dumps(episode('wrong late', -1., tirx_trace_directory=part)).encode(), run='other')
+            record('q1', 4, b'pruned', archived=False, run='other')
             out = root / 'out.json'
             text = subprocess.run([sys.executable, SCRIPT, root / 'image', root / 'salvage', '--json', out, '--jobs', '2'],
                                   check=True, capture_output=True, text=True).stdout
             result = json.loads(out.read_text())
-        self.assertEqual((result['groups'], len(result['changed']), result['copies']), (1, 21, 21))
+        self.assertEqual((result['groups'], len(result['changed']), result['copies']), (2, 23, 21))
+        self.assertEqual((result['archived'], [r['path'].split('/salvage/')[1] for r in result['changed'] if 'archived' in r]),
+                         (2, [f'other/episodes/{part}/group-0-episode-3.tar.gz' for part in ('q0', 'q1')]))
         self.assertEqual(result['groups_over_the_ungraded_limit'],
                          {'v7': [], 'present': [str(view.parent) + ' group 0']})
-        self.assertEqual((result['groups_under_twenty'], result['outside_final_groups']), ([], 13))
+        self.assertEqual((result['groups_under_twenty'], result['outside_final_groups']),
+                         ([f"{root / 'salvage/other'} group 0: 2"], 13))
         self.assertEqual(len(result['not_covered']), 2)
-        self.assertIn('p0/group-0-episode-3.tar.gz: recorded graded, reward -1.0', text)
+        self.assertIn('q1/group-0-episode-4.tar.gz (gone): recorded graded, reward -1.0', text)
         self.assertIn('views/p1/train/group-0-episode-1/episode.json: linked, its directory is gone', text)
         self.assertNotIn(str(rerun), str(result['groups_over_the_ungraded_limit']))
 
