@@ -1858,6 +1858,7 @@ class BlockScaledGemm(OracleContract):
 
 class Mxfp8GemmTests(BlockScaledGemm, unittest.TestCase):
     TASK = 'mxfp8_gemm'
+    ACTIVE = True
     WRONG = {**BlockScaledGemm.WRONG,
              'one_k_block_scale_everywhere': ({'sfb': 'first_k_block'}, ['k_block_scales']),
              'flushed_e4m3_subnormals': ({'flush': True}, ['e4m3_subnormal_codes']),
@@ -1907,6 +1908,7 @@ class Mxfp8GemmTests(BlockScaledGemm, unittest.TestCase):
 
 class Nvfp4GemmTests(BlockScaledGemm, unittest.TestCase):
     TASK = 'nvfp4_gemm'
+    ACTIVE = True
     ACCEPTED = {**BlockScaledGemm.ACCEPTED, 'approximate_reciprocal': {'alpha_error': 2.0**-22}}
     WRONG = {**BlockScaledGemm.WRONG,
              'swapped_nibbles_of_a': ({'high_first': True}, None),

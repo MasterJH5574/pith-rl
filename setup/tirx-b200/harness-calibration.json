@@ -762,19 +762,37 @@
         "cupti",
         "cupti"
       ]
+    },
+    "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1": {
+      "reference_ms": 0.037328,
+      "worker": "mxfp8_gemm_worker.py",
+      "worker_sha256": "416d91f1c2da533eb47a18e7c7dc098491e820c1fc574675d781a4ab12dec591",
+      "reference_sha256": "7f5d5539d4124f848a95e8528f8435f910601ec83c9ac5396b9f3fc23b3abfac",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
+    },
+    "nvfp4_gemm_e2m1_b200_2048_4096_4096_v1": {
+      "reference_ms": 0.057952,
+      "worker": "nvfp4_gemm_worker.py",
+      "worker_sha256": "a2fcb4f1dc9e9ee8920345642698d6f0c21dad67f54664502869d288906544e9",
+      "reference_sha256": "40161635ce85e3013a8ec7ab3c6093bb738fbc41d7293be13f598c2cfb8a5bbe",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
   },
   "pending": {
-    "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1": {
-      "worker": "mxfp8_gemm_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh mxfp8_gemm (control rl/controls/mxfp8_gemm.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
-    },
-    "nvfp4_gemm_e2m1_b200_2048_4096_4096_v1": {
-      "worker": "nvfp4_gemm_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh nvfp4_gemm (control rl/controls/nvfp4_gemm.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
-    },
     "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1": {
       "worker": "paged_gqa_decode_worker.py",
       "reference_ms": null,

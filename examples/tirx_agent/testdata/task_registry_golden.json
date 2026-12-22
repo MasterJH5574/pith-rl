@@ -306,6 +306,12 @@
    "25ab9316f09cf544633c04d0fd6936a808948199f2e1dea893e29f40d36ff9fe",
    "d4c3196591b0d6912a6de297c956951afa3cc2b5d3adb3d15d0fef3fb492fdf6"
   ],
+  "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1": [
+   0.037328,
+   "mxfp8_gemm_worker.py",
+   "416d91f1c2da533eb47a18e7c7dc098491e820c1fc574675d781a4ab12dec591",
+   "7f5d5539d4124f848a95e8528f8435f910601ec83c9ac5396b9f3fc23b3abfac"
+  ],
   "mxfp8_quantize_bf16_b200_2048_4096_v2": [
    0.006528,
    "mxfp8_quantize_worker.py",
@@ -329,6 +335,12 @@
    "mxfp8_quantize_worker.py",
    "c0f57e362e9ab65191acc2b50a27bac6d840a0116b82db58afc94254e6a632d4",
    "4eda89b050e680c972b4c735dcaa43e1abd3b874cc1815a09f987e68af88b6b2"
+  ],
+  "nvfp4_gemm_e2m1_b200_2048_4096_4096_v1": [
+   0.057952,
+   "nvfp4_gemm_worker.py",
+   "a2fcb4f1dc9e9ee8920345642698d6f0c21dad67f54664502869d288906544e9",
+   "40161635ce85e3013a8ec7ab3c6093bb738fbc41d7293be13f598c2cfb8a5bbe"
   ],
   "nvfp4_quantize_bf16_b200_512_4096_v1": [
    0.0038715,
@@ -425,10 +437,12 @@
   "kda_decode_fp32_b200_32_16_128_v2": "b23488d2a71e56c0ace3dcec5f335b35d02af964fd1482747ace9853db9f433e",
   "kda_prefill_fp32_b200_3_4096_16_128_v1": "04a17e596fbdc0963ee685d68d3bd9419d0b623f885d83d2adc933747084a7dd",
   "kda_prefill_fp32_b200_3_4096_16_128_v2": "389f91726175905382b622322d01c5b2a88d1b157e9d19d81c07c779156c0f13",
+  "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1": "650ded9cb0c66b567e2764d0f732b4f243d58a22b81a809aaea1b20fe078a3a6",
   "mxfp8_quantize_bf16_b200_2048_4096_v2": "b334620f431341b010beb054f6b74c89224007bbc6283e8f8c324da0b25cc50d",
   "mxfp8_quantize_bf16_b200_2048_4096_v3": "c726d8cd0c62bca703543361cafc6988e34655c1ca7e0fd97da25eca8136c21d",
   "mxfp8_quantize_bf16_b200_512_14336_v1": "a6b705b42d7123b81725df8d2044210bddc1e67905b7e0770d50923b7d919364",
   "mxfp8_quantize_bf16_b200_512_4096_v1": "4e9114179b70c846dd13ce67daac22ad752ead2e48c0e2fbc734c09197bfa858",
+  "nvfp4_gemm_e2m1_b200_2048_4096_4096_v1": "d066859c764740e951e1f04a947bf950f3edcdbf78b53c8b69764529438fb650",
   "nvfp4_quantize_bf16_b200_512_4096_v1": "6f10bef47ea3104d3ed2b3ab6539ad09fd6c9daee2b822988979624bdc3fa852",
   "nvfp4_quantize_bf16_b200_512_4096_v2": "f6ee0aa17a49877a16c90510dc432c61da7dd90757bde60cb90f5fff95f44c27",
   "silu_and_mul_bf16_b200_1536_8192_v2": "41d0959f7b16c8f85686fbfc5c628bef1283ee30a47814b3acecf2ae994381ff",
@@ -455,10 +469,12 @@
   "grouped_gemm": "9c425e3e9a64b6b07a3bb0b7e385e9d520a9466d01e458cc4b4025d471390eab",
   "kda_decode": "f41f2878fce6bb1d27918f6bae25e01b31f454f11a5eb07752d8a2ac7fc080e9",
   "kda_prefill": "662515acc6b7d3bc0329e5a0d82a97957ce9f44f6523c0ce48ae2e695b86a0b0",
+  "mxfp8_gemm": "7da7f4c35be18c427737ea6fc0b13bc2880281b66a10b6339172ede4467a288f",
   "mxfp8_quantize": "291ab5403875af02822c2f1994bbd76f4d54eed103d5b423b81031b69f90b1c3",
+  "nvfp4_gemm": "e2b8702b29f830a4565a86ca5127f945164163903e37c19d7a33c93dc0fd9226",
   "nvfp4_quantize": "c9ec2bae1ba474dac9151f478a8bef7cfedab0e03adb74c922f78a64e79986a6",
   "silu_and_mul": "5a58147ff000551a0a7ca78b3d09f411b54fdea7fb85371ddee8320ca7794f96",
-  "tasks": "afb22739bd8a738439ea6993fcf265013f9bfef9fd1482fb6b0551abe2ab1347"
+  "tasks": "60a8fbe5beed85c91a90e723b0b6da104f0552b7eff023c7697e98d3f34a9164"
  },
  "default_image": {
   "attention": "sha256:f88de8880414c05f7b89d60bcb695e6b5ac6f480f84116161f66c75cd769db65",
@@ -486,7 +502,9 @@
   "grouped_gemm": "grouped_gemm_bf16_b200_4_4096_2048_2048_v2",
   "kda_decode": "kda_decode_fp32_b200_32_16_128_v2",
   "kda_prefill": "kda_prefill_fp32_b200_3_4096_16_128_v2",
+  "mxfp8_gemm": "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1",
   "mxfp8_quantize": "mxfp8_quantize_bf16_b200_2048_4096_v3",
+  "nvfp4_gemm": "nvfp4_gemm_e2m1_b200_2048_4096_4096_v1",
   "nvfp4_quantize": "nvfp4_quantize_bf16_b200_512_4096_v2",
   "silu_and_mul": "silu_and_mul_bf16_b200_768_8192_v4"
  },
@@ -534,10 +552,12 @@
   "kda_decode_fp32_b200_32_16_128_v2",
   "kda_prefill_fp32_b200_3_4096_16_128_v1",
   "kda_prefill_fp32_b200_3_4096_16_128_v2",
+  "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1",
   "mxfp8_quantize_bf16_b200_2048_4096_v2",
   "mxfp8_quantize_bf16_b200_2048_4096_v3",
   "mxfp8_quantize_bf16_b200_512_14336_v1",
   "mxfp8_quantize_bf16_b200_512_4096_v1",
+  "nvfp4_gemm_e2m1_b200_2048_4096_4096_v1",
   "nvfp4_quantize_bf16_b200_512_4096_v1",
   "nvfp4_quantize_bf16_b200_512_4096_v2",
   "silu_and_mul_bf16_b200_1536_8192_v2",
@@ -651,7 +671,9 @@
   "51a4157bca7b9ca467710aae09a3792035583c89078c9af0d9193c9a931fb3ac",
   "2ecdbdb35e89aa9a0ec32e5158054e28a92d633397b12a4cdc2c726927e2495b",
   "f41f2878fce6bb1d27918f6bae25e01b31f454f11a5eb07752d8a2ac7fc080e9",
-  "662515acc6b7d3bc0329e5a0d82a97957ce9f44f6523c0ce48ae2e695b86a0b0"
+  "662515acc6b7d3bc0329e5a0d82a97957ce9f44f6523c0ce48ae2e695b86a0b0",
+  "7da7f4c35be18c427737ea6fc0b13bc2880281b66a10b6339172ede4467a288f",
+  "e2b8702b29f830a4565a86ca5127f945164163903e37c19d7a33c93dc0fd9226"
  ],
  "task_prompt_errors": {
   "(1024, 48, 1, 'attention')": "ValueError",

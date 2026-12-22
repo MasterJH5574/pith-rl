@@ -1,6 +1,6 @@
 {
   "name": "nvfp4_gemm",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Dense NVFP4 GEMM: packed E2M1 A [2048, 4096] times E2M1 B [4096, 4096], each with E4M3 scale codes per row and 16 K in plain row-major order and a float32 global scale, BF16 out [2048, 4096].",
   "entry": "nvfp4_gemm",
   "parameters": ["A", "SFA", "GA", "B", "SFB", "GB", "D"],

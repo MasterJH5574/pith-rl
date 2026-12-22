@@ -247,8 +247,10 @@ gemm_swiglu's first v11 measurement (4165892.157) was refused: run 2 returned ra
 `gemm_2048.py`, 4165892.160, median 122.6 s) keeps 600 s with no recorded reference.
 
 MXFP8 and NVFP4 GEMM (`mxfp8_gemm`, `mxfp8_gemm_e4m3_b200_2048_4096_2048_v1`; `nvfp4_gemm`,
-`nvfp4_gemm_e2m1_b200_2048_4096_4096_v1`; December 21, `cpu_only`): dense D = A @ B.T, BF16 out, on what the
-two quantize tasks write. Steps 1–3 are done, step 4 does not apply, step 5 remains. The shapes name no model.
+`nvfp4_gemm_e2m1_b200_2048_4096_4096_v1`; active December 22): dense D = A @ B.T, BF16 out, on what the
+two quantize tasks write. Step 4 does not apply. The shapes name no model. Calibration (job 5474139, nine
+requests each, all correct, the control's median): 37.3 µs with a 0.52% spread and 58.0 µs with 0.39%; a control
+that uses the first K step's scales for every step was rejected for both.
 - `mxfp8_gemm`: M 2048, N 4096, K 2048, E4M3 codes, UE8M0 scale codes per row and 32 K (SFA [2048,64],
   SFB [4096,64]), the arithmetic of fp8_blockwise_gemm. Codes 97..157, or 0 over an all-zero block.
 - `nvfp4_gemm`: M 2048, N 4096, K 4096, packed E2M1 (even element in the low nibble), E4M3 scale codes per

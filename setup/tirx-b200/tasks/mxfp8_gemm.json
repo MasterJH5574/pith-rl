@@ -1,6 +1,6 @@
 {
   "name": "mxfp8_gemm",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Dense MXFP8 GEMM: E4M3 A [2048, 2048] times E4M3 B [4096, 2048], each with UE8M0 scale codes per row and 32 K in plain row-major order, BF16 out [2048, 4096].",
   "entry": "mxfp8_gemm",
   "parameters": ["A", "SFA", "B", "SFB", "D"],
