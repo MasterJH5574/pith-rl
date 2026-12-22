@@ -231,6 +231,7 @@ class GqaPrefillD256Tests(PrefillContract, unittest.TestCase):
 
 class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
     TASK = 'paged_gqa_decode'
+    ACTIVE = True
     REJECTED = {**{k: v for k, v in AttentionContract.REJECTED.items() if k != 'bf16_scaled_q'},
                 'last_key_dropped': ({'end_offset': -1}, ['newest_key_dominates']),
                 'first_key_dropped': ({'start_offset': 1}, ['page_edge_peaks']),
@@ -302,6 +303,25 @@ class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
             for h in range(o.HQ):
                 with self.subTest(sequence=b, length=n, head=h):
                     self.assertLess(np.abs(expected[b, h] - v[-1, h // o.GROUP]).max(), 0.25)
+
+    def test_timed_case_has_the_same_lengths_for_every_seed(self):
+        """The workers time the last case: every request must time the same lengths, while its values and
+        page order still come from the seed."""
+        o = self.oracle
+        timed = []
+        for seed in (0, 1):
+            for name, inputs in o.cases(seed):
+                pass
+            self.assertEqual(name, 'negative_scores')
+            self.assertEqual(inputs['KV_LEN'].tolist(), list(o.TIMED_LENGTHS))
+            o.check_layout(inputs['PAGE_TABLE'], inputs['KV_LEN'])
+            timed.append(inputs)
+        for name in ('Q', 'PAGE_TABLE'):
+            self.assertFalse(np.array_equal(timed[0][name], timed[1][name]), name)
+        # The mid-quantiles of the random draw, at its token total.
+        excess = o.TOKENS - 64 * o.B - o.MIN_LEN * o.B
+        quantiles = o.MIN_LEN + (np.arange(o.B) + 0.5) / o.B * 2 * excess / o.B
+        self.assertEqual(sorted(o.TIMED_LENGTHS), np.floor(quantiles).astype(int).tolist())
 
     def test_layout_contract_is_enforced(self):
         o = self.oracle

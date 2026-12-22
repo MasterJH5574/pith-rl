@@ -354,6 +354,12 @@
    "742d134c92c1111cedd5350935491d892b47591f8701de0efbabca3037cfc331",
    "3469d79d0695a80c443f43dfdd2eec7f99977e77d18313469dfb2a1551c632fb"
   ],
+  "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1": [
+   0.249205,
+   "paged_gqa_decode_worker.py",
+   "3e49da9af1095499f97f9fad70d38e33cd840901888533d8b97d4014bdf18667",
+   "5a5f83b8a0f72873c93e65fc6725df2c9c68dc13eb5b2f7b2c9d14ea0d1cc527"
+  ],
   "silu_and_mul_bf16_b200_1536_8192_v2": [
    0.0166075,
    "silu_and_mul_worker.py",
@@ -445,6 +451,7 @@
   "nvfp4_gemm_e2m1_b200_2048_4096_4096_v1": "d066859c764740e951e1f04a947bf950f3edcdbf78b53c8b69764529438fb650",
   "nvfp4_quantize_bf16_b200_512_4096_v1": "6f10bef47ea3104d3ed2b3ab6539ad09fd6c9daee2b822988979624bdc3fa852",
   "nvfp4_quantize_bf16_b200_512_4096_v2": "f6ee0aa17a49877a16c90510dc432c61da7dd90757bde60cb90f5fff95f44c27",
+  "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1": "9c96aa412f2086b4f6456685c81f41d5485291cbb3aa0da2ec5223ed84663b66",
   "silu_and_mul_bf16_b200_1536_8192_v2": "41d0959f7b16c8f85686fbfc5c628bef1283ee30a47814b3acecf2ae994381ff",
   "silu_and_mul_bf16_b200_256_8192_v1": "5e8bc0f976193b4290eec851a98b3100397dcc4cff292bad3b307467fd8e6e1f",
   "silu_and_mul_bf16_b200_512_14336_v1": "e7f026f83665e6bb2e4484e8e6b95bfbd8415ed1f18c6a2c95a83c9c93801daa",
@@ -473,6 +480,7 @@
   "mxfp8_quantize": "291ab5403875af02822c2f1994bbd76f4d54eed103d5b423b81031b69f90b1c3",
   "nvfp4_gemm": "e2b8702b29f830a4565a86ca5127f945164163903e37c19d7a33c93dc0fd9226",
   "nvfp4_quantize": "c9ec2bae1ba474dac9151f478a8bef7cfedab0e03adb74c922f78a64e79986a6",
+  "paged_gqa_decode": "f7f33e27631b2b6b713047a24b600b06480e70b3fee2b98f53ec589142cb3e82",
   "silu_and_mul": "5a58147ff000551a0a7ca78b3d09f411b54fdea7fb85371ddee8320ca7794f96",
   "tasks": "60a8fbe5beed85c91a90e723b0b6da104f0552b7eff023c7697e98d3f34a9164"
  },
@@ -506,6 +514,7 @@
   "mxfp8_quantize": "mxfp8_quantize_bf16_b200_2048_4096_v3",
   "nvfp4_gemm": "nvfp4_gemm_e2m1_b200_2048_4096_4096_v1",
   "nvfp4_quantize": "nvfp4_quantize_bf16_b200_512_4096_v2",
+  "paged_gqa_decode": "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1",
   "silu_and_mul": "silu_and_mul_bf16_b200_768_8192_v4"
  },
  "harness_calibration_tasks": [
@@ -564,7 +573,8 @@
   "silu_and_mul_bf16_b200_256_8192_v1",
   "silu_and_mul_bf16_b200_512_14336_v1",
   "silu_and_mul_bf16_b200_768_8192_v3",
-  "silu_and_mul_bf16_b200_768_8192_v4"
+  "silu_and_mul_bf16_b200_768_8192_v4",
+  "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1"
  ],
  "kcoral_evaluator": {
   "attention/1024": "ValueError",
@@ -673,7 +683,8 @@
   "f41f2878fce6bb1d27918f6bae25e01b31f454f11a5eb07752d8a2ac7fc080e9",
   "662515acc6b7d3bc0329e5a0d82a97957ce9f44f6523c0ce48ae2e695b86a0b0",
   "7da7f4c35be18c427737ea6fc0b13bc2880281b66a10b6339172ede4467a288f",
-  "e2b8702b29f830a4565a86ca5127f945164163903e37c19d7a33c93dc0fd9226"
+  "e2b8702b29f830a4565a86ca5127f945164163903e37c19d7a33c93dc0fd9226",
+  "f7f33e27631b2b6b713047a24b600b06480e70b3fee2b98f53ec589142cb3e82"
  ],
  "task_prompt_errors": {
   "(1024, 48, 1, 'attention')": "ValueError",
