@@ -15,9 +15,7 @@ scales, and the global scale the quantizer multiplied by):
     D[m, n] = bf16( sum_k e2m1(A[m, k]) e4m3(SFA[m, k/16]) e2m1(B[n, k]) e4m3(SFB[n, k/16]) / (GA GB) )
 
 The quantizer stores q = x g / S, so a decoded value is q S / g and the product divides by both global
-scales (the alpha = 1 / (GA GB) of FlashInfer's, cuDNN's and tirx_kernels' NVFP4 GEMMs, which take the
-scales interleaved per 128 rows for tensor memory; the task keeps the plain order the linear quantizer
-writes).
+scales.
 
 M = 2048, N = 4096, K = 4096: twice the arithmetic of the FP8 GEMM tasks, since FP4 tensor cores run at
 twice the FP8 rate.
@@ -133,9 +131,6 @@ def cases(seed):
         scales[zero] = 0
         operands.append((packed, scales))
     yield 'scaled_rows_and_zero_blocks', _case(*operands[0], gb, *operands[1], ga)
-    # Any codes under any scales (zero scales over nonzero codes included), global scales far apart.
-    yield 'independent_scales', _case(codes(any_byte, M), _scales(rng, M, 0, MAX_SCALE), 1.7 * 2.0**-29,
-                                      codes(any_byte, N), _scales(rng, N, 0, MAX_SCALE), 1.3 * 2.0**22)
     # Every code +-6 under the largest scale, and the smallest global scales: the largest sums and outputs.
     six = np.resize(np.array([0x77, 0x7F, 0xF7, 0xFF], dtype='uint8'), 256)
     top = lambda rows: np.full((rows, KB), MAX_SCALE, dtype='uint8')
@@ -152,6 +147,9 @@ def cases(seed):
     sx, sw = (_scales(rng, rows, 0x6E, 0x7E)[:, :KB // 2] for rows in (M, N))
     yield 'cancellation', _case(np.concatenate([x, x], axis=1), np.concatenate([sx, sx], axis=1), ga,
                                 np.concatenate([w, w | SIGNS], axis=1), np.concatenate([sw, sw], axis=1), gb)
+    # Any codes under any scales (zero scales over nonzero codes included), global scales far apart.
+    yield 'independent_scales', _case(codes(any_byte, M), _scales(rng, M, 0, MAX_SCALE), 1.7 * 2.0**-29,
+                                      codes(any_byte, N), _scales(rng, N, 0, MAX_SCALE), 1.3 * 2.0**22)
 
 
 def numsim_case():

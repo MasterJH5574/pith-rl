@@ -19,7 +19,7 @@
   },
   "oracle": {
     "module": "mxfp8_gemm_reference.py",
-    "cases": ["random", "scaled_rows_and_zero_blocks", "independent_scales", "k_block_scales", "saturated_operands", "e4m3_subnormal_codes", "cancellation"],
+    "cases": ["random", "scaled_rows_and_zero_blocks", "k_block_scales", "saturated_operands", "e4m3_subnormal_codes", "cancellation", "independent_scales"],
     "tolerance": "abs(D - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_K sum|products| (u = 2^-24, K = 2048)"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "block_scaled_gemm.py", "mxfp8_gemm_reference.py"],

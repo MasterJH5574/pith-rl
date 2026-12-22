@@ -263,6 +263,8 @@ Tolerance: the FP8 GEMMs' 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_n sum|product
 scale per pair, bytes of a word reversed, the first K block's or the next row's scale; E4M3 subnormals
 flushed; a K tile dropped; a BF16 accumulator; a truncated output; for NVFP4 also A's nibbles swapped and
 global scales ignored or multiplied. Swapping the nibbles of both operands leaves D unchanged and passes.
+The worker times the kernel on the last case's inputs, so that case is `independent_scales`, not `cancellation`,
+whose output is all zeros.
 Controls: tcgen05 with hardware block scaling (mxf8f6f4 scale_vec::1X; mxf4nvf4 scale_vec::4X), one CTA per
 128x128 tile after fp8_blockwise_gemm's. NumSim accepts both on every case and rejects both negatives (every
 MMA using its K tile's first scales). Warm gates (5472945.0, fs-mbz-cpu-003, AMD EPYC Genoa rather than a GPU

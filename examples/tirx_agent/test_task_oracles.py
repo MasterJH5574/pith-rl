@@ -1878,6 +1878,8 @@ class Mxfp8GemmTests(BlockScaledGemm, unittest.TestCase):
         self.assertEqual(expected['D'][0, 5], 8.0)
         self.assertEqual(expected['D'][3, 300], 2.0**-12 * -448 * 4)
         self.assertEqual(expected['sumabs'][3, 300], 2.0**-12 * 448 * 4)
+        # Half a BF16 ULP of 8 plus E = 2 gamma_2048 * 8.
+        self.assertAlmostEqual(self.oracle.allowed_error(expected)[0, 5], 2.0**-5 + 16 * 2048 / (2**24 - 2048), places=12)
         self.assertEqual(np.count_nonzero(expected['D']), 2)
 
     def test_scale_contract_is_enforced(self):
@@ -1931,6 +1933,8 @@ class Nvfp4GemmTests(BlockScaledGemm, unittest.TestCase):
         self.assertEqual(expected['D'][0, 5], 3 * 2 * -1 * 0.5 / 2)
         self.assertEqual(expected['D'][3, 300], 0.5 * 2.0**-9 * -6 * 448 / 2)
         self.assertEqual(expected['sumabs'][3, 300], 0.5 * 2.0**-9 * 6 * 448 / 2)
+        # Half a BF16 ULP of 1.5 plus E = 2 gamma_4104 * 1.5.
+        self.assertAlmostEqual(self.oracle.allowed_error(expected)[0, 5], 2.0**-8 + 3 * 4104 / (2**24 - 4104), places=12)
         self.assertEqual(np.count_nonzero(expected['D']), 2)
 
     def test_scale_contract_is_enforced(self):

@@ -11,9 +11,6 @@ row-major scales):
 
     D[m, n] = bf16( sum_k e4m3(A[m, k]) 2^(SFA[m, k/32] - 127) e4m3(B[n, k]) 2^(SFB[n, k/32] - 127) )
 
-FlashInfer's and cuDNN's MXFP8 GEMMs take the same codes and scales, the scales interleaved per 128 rows
-x 4 blocks for tensor memory; the task keeps the plain order, which is what the linear quantizer writes.
-
 M = 2048, N = 4096, K = 2048: 2048 tokens through an MLP up projection of ratio 2, the arithmetic of
 fp8_blockwise_gemm (4096 x 2048 x 2048).
 
@@ -118,10 +115,6 @@ def cases(seed):
         scales[zero] = 0
         operands += [codes, scales]
     yield 'scaled_rows_and_zero_blocks', _case(*operands)
-    # Any finite codes under independent scales over the whole contract range: every scale index matters.
-    yield 'independent_scales', _case(
-        common.draw(rng, any_code, (M, K)), _exponents(rng, M, -SCALE_EXPONENT, SCALE_EXPONENT),
-        common.draw(rng, any_code, (N, K)), _exponents(rng, N, -SCALE_EXPONENT, SCALE_EXPONENT))
     # Scales that vary only along K, and moderately: every block contributes visibly.
     ek = rng.integers(-3, 4, size=(2, KB)) + BIAS
     yield 'k_block_scales', _case(
@@ -143,6 +136,10 @@ def cases(seed):
     sx, sw = (_exponents(rng, rows, -8, -6)[:, :KB // 2] for rows in (M, N))
     yield 'cancellation', _case(np.concatenate([x, x], axis=1), np.concatenate([sx, sx], axis=1),
                                 np.concatenate([w, w | 0x80], axis=1), np.concatenate([sw, sw], axis=1))
+    # Any finite codes under independent scales over the whole contract range: every scale index matters.
+    yield 'independent_scales', _case(
+        common.draw(rng, any_code, (M, K)), _exponents(rng, M, -SCALE_EXPONENT, SCALE_EXPONENT),
+        common.draw(rng, any_code, (N, K)), _exponents(rng, N, -SCALE_EXPONENT, SCALE_EXPONENT))
 
 
 def numsim_case():

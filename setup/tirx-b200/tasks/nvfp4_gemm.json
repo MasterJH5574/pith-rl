@@ -21,7 +21,7 @@
   },
   "oracle": {
     "module": "nvfp4_gemm_reference.py",
-    "cases": ["random", "scaled_rows_and_zero_blocks", "independent_scales", "saturated_operands", "e4m3_subnormal_scales", "cancellation"],
+    "cases": ["random", "scaled_rows_and_zero_blocks", "saturated_operands", "e4m3_subnormal_scales", "cancellation", "independent_scales"],
     "tolerance": "abs(D - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_(K+8) sum|products| / (GA GB) (u = 2^-24, K = 4096)"
   },
   "trusted_files": ["task_worker.py", "oracle_common.py", "quant_formats.py", "block_scaled_gemm.py", "nvfp4_gemm_reference.py"],
