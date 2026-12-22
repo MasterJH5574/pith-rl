@@ -102,6 +102,11 @@ def load_kernel(path, *, entry='gemm', parameters=('A', 'B', 'C')):
     sys.modules[spec.name] = module
     # The prepare step's own compile and checks run library code next, so a kernel must leave it as it was. The
     # source rules refuse the direct ways to assign into a library; this covers any other (a list, an argument).
+    # The source's imports (allowlisted above) run first: a library may patch others when it is first imported
+    # (tvm_tirx sets sys.excepthook, typing_extensions typing's functions), which is not the kernel's doing.
+    for node in ast.parse(source).body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            exec(compile(ast.Module([node], []), str(path), 'exec'), {})
     state, replaced = library_state(), replaced_code
     spec.loader.exec_module(module)
     changed = replaced(state)

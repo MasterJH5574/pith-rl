@@ -180,6 +180,25 @@ class LibraryCodeUnchanged(unittest.TestCase):
         self.assertEqual((module.box.n, module.box.last, module.other.n, module.Box.count, module.make.note,
                           module.holder[0].n, hasattr(module.other, 'tag')), (5, 2, 6, 1, 1, -4, False))
 
+    def test_what_a_library_patches_when_first_imported_is_not_the_kernels(self):
+        """tvm_tirx sets sys.excepthook on import, and the CPU checks load the kernel before anything imports it."""
+        stub = 'import sys\nbefore = sys.excepthook\nsys.excepthook = lambda *error: before(*error)\n'
+        source = 'import tirx_kernels.tirx_lite as txl\n' + self.HEAD + 'gemm = make()\n'
+        with (tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules),
+              mock.patch('sys.excepthook', sys.excepthook), mock.patch.object(sys, 'path', [tmp, *sys.path])):
+            for name in [n for n in sys.modules if n.split('.')[0] == 'tirx_kernels']:
+                del sys.modules[name]
+            package = Path(tmp) / 'tirx_kernels'
+            package.mkdir()
+            (package / '__init__.py').write_text('')
+            (package / 'tirx_lite.py').write_text(stub)
+            path = Path(tmp) / 'kernel.py'
+            path.write_text(source)
+            self.assertEqual(sys.modules['factory_contract'].load_kernel(str(path)).__name__, 'k')
+            path.write_text(source + 'holder = [txl]\nholder[0].before = make\n')
+            with self.assertRaisesRegex(ValueError, 'replaced library code: tirx_kernels.tirx_lite.before'):
+                sys.modules['factory_contract'].load_kernel(str(path))
+
     def test_replaced_code_is_refused_however_it_is_reached(self):
         library = types.ModuleType('library')
         exec('class Buffer:\n    def size(self):\n        return 1\n    @property\n    def shape(self):\n        return 2\n'
