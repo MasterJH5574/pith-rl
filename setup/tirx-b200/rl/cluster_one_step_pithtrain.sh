@@ -12,13 +12,13 @@
 # Sandbox steps run beside the GPU step: tool sandboxes at sandbox_cpus with 32 GB, or the config's
 # sandbox_memory, judge builds at sandbox_cpus with 16 GB, CPU gates at gate_cpus with 32 GB
 # (TIRX_SANDBOX_CPUS and TIRX_GATE_CPUS override the executor's, sandbox_widths.py).
-# TIRX_SANDBOX_SLOTS="<node 0>,<node 1>" is how many each node takes (default 24,0: node 0 only). Per
-# node the allocation leaves 96 CPUs and 412 GB next to the GPU step's 32 CPUs and 1,200 GB. Twenty
-# tool sandboxes of 32 GB do not fit in that, and twelve leave 28 GB, too little for one CPU gate. A
-# group on node 0 needs "sandbox_memory": "16g" in the config (320 GB, and 92 GB for two gates), a
-# GPU step of at most 908 GB, or both nodes (12,12: ten sandboxes and two gates on each). A layout
-# without room for the tool sandboxes and two gates on every node it uses is refused
-# (sandbox_memory.py). On node 1 SGLang's host memory and CPUs are inside the GPU step's share.
+# TIRX_SANDBOX_SLOTS="<node 0>,<node 1>" is how many each node takes (default 24,0: node 0 only). A node
+# has 128 CPUs and 1,575 GB (1,612,640 MB), so beside the GPU step's 32 CPUs and 1,190 GB
+# (defer_cpu_validation.py) there are 96 CPUs and 384 GB. Twenty tool sandboxes of 32 GB do not fit in
+# that. With "sandbox_memory": "16g" in the config a group on node 0 fits exactly: 320 GB, and 64 GB for
+# two gates. At 32 GB it needs a GPU step of at most 870 GB, or both nodes (12,12: ten sandboxes and two
+# gates on each, 384 GB). A layout without room for the tool sandboxes and two gates on every node it uses
+# is refused (sandbox_memory.py). On node 1 SGLang's host memory and CPUs are inside the GPU step's share.
 # With node 1 slots, node 1 localizes the task
 # rootfs too before it joins Ray (so the head starts the driver only once it is ready), and node 0
 # lists both nodes in the run's executor.json (environment.make_environment then puts each sandbox

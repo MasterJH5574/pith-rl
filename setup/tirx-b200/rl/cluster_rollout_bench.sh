@@ -5,9 +5,9 @@
 # --gres=gpu:8 --cpus-per-task=32 --mem=800G; the sandbox steps run beside it: tool sandboxes at
 # sandbox_cpus with 32 GB (generate.SANDBOX_MEMORY), judge builds at sandbox_cpus with 16 GB, CPU gates
 # at gate_cpus with 32 GB (TIRX_SANDBOX_CPUS and TIRX_GATE_CPUS override the executor's,
-# sandbox_widths.py). On a 128-CPU, 1,612 GB node that leaves 96 CPUs and 812 GB: twenty tool
-# sandboxes take 640 GB, and the other 172 GB hold five gates. A step that leaves less than the tool
-# sandboxes and two gates is refused (sandbox_memory.py): --mem above 908G needs a smaller
+# sandbox_widths.py). On a node of 128 CPUs and 1,575 GB (1,612,640 MB) that leaves 96 CPUs and 774 GB:
+# twenty tool sandboxes take 640 GB, and the other 134 GB hold four gates. A step that leaves less than
+# the tool sandboxes and two gates is refused (sandbox_memory.py): --mem above 870G needs a smaller
 # "sandbox_memory" in the config.
 # The node is prepared as in cluster_one_step_pithtrain.sh: the executor, task runtime and RL config
 # come from one validated directory (TIRX_SOURCE_EXECUTOR, default the live validated one; the
@@ -46,7 +46,7 @@ export OMP_NUM_THREADS=6
 export TIRX_SANDBOX_SLOTS=${TIRX_SANDBOX_SLOTS:-24}
 exec > >(tee "$TIRX_RL_OUTPUT/console.log") 2>&1
 echo "label=$label executor=$TIRX_SOURCE_EXECUTOR config=$TIRX_RL_CONFIG args=$*"
-uv run --no-project --python /usr/bin/python3 python - <<'PY'
+uv run --no-project --python /usr/bin/python3 python - "$@" <<'PY'
 import hashlib
 import json
 import os
@@ -83,7 +83,7 @@ nodes = [{'node': socket.gethostname(), 'slots': int(os.environ['TIRX_SANDBOX_SL
           'state_directory': runtime['state_directory']}]
 runtime['placement'] = {'nodes': nodes}
 print('Sandbox placement:', json.dumps(nodes), flush=True)
-print('Sandbox memory:', json.dumps(sandbox_memory.check(nodes, os.environ)), flush=True)
+print('Sandbox memory:', json.dumps(sandbox_memory.check(nodes, os.environ, sys.argv[1:])), flush=True)
 Path(os.environ['TIRX_ENROOT_CONFIG']).write_text(json.dumps(runtime, indent=2))
 print('Verified checkpoint, executor and eight idle GPUs:', devices, flush=True)
 PY

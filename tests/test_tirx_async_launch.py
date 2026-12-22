@@ -227,7 +227,7 @@ class DeferredLaunch(unittest.TestCase):
         expected = (
             'env -u SLURM_OVERLAP srun --jobid=3280666 --partition=lowprio --exact '
             '--nodes=2 --nodelist=fs-mbz-gpu-086,fs-mbz-gpu-266 --ntasks-per-node=1 --kill-on-bad-exit=1 '
-            '--cpus-per-task=32 --cpu-bind=cores --gres=gpu:8 --mem=1200G --time=480:00 '
+            '--cpus-per-task=32 --cpu-bind=cores --gres=gpu:8 --mem=1190G --time=480:00 '
             '--job-name=pith-rl/tirx-one-step-pithtrain '
             'bash pith-rl/tirx-rl-pithtrain/setup/tirx-b200/rl/cluster_one_step_pithtrain.sh '
             + self.result + ' ' + self.step0)
