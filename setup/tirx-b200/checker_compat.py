@@ -210,6 +210,8 @@ _ADDITIVE = ('events_in_current_run', 'total_events', 'loop_steps', 'backtrack_n
 # step-heavy launch (gqa_prefill_d256 6c60ed: 4.7 M counts, 0.56 s).
 _SEARCH_MS_PER_COUNT = {'backtrack_nodes': 4.0, 'total_events': 0.0005, 'loop_steps': 0.0005}
 WALL_SAFETY = 2
+# The most CTAs whose estimated search, one visited state each, is inside the 30 s limit (_split_classes).
+SPLIT_CTAS = 3750
 
 
 # Plans of the kernels this process analyzed, by task and the normalized function's structural
@@ -1819,6 +1821,30 @@ class _Shift:
         return active
 
 
+def _split_classes(first, inverse):
+    """(first CTA per class, class per CTA) with large classes cut into pieces, each with its own
+    representative, which is as sound as one: a piece's CTAs are equivalent too.
+
+    _within_limits bounds the full launch's search by the representatives' usage times the largest
+    class. With 16 classes of 2 CTAs and one of 992 that is about 16 times the launch, and synccheck
+    then falls back to simulating every CTA. Pieces of at most launch / (4 x classes) keep the bound
+    near the launch for at most 5 times the representatives. Launches past SPLIT_CTAS exceed the
+    search time estimate whatever the classes, and those within it need no pieces."""
+    ncta, classes = len(inverse), len(first)
+    sizes = np.bincount(inverse, minlength=classes)
+    if ncta > SPLIT_CTAS or classes * int(sizes.max()) <= SPLIT_CTAS:
+        return first, inverse
+    order = np.argsort(inverse, kind='stable')
+    rank = np.empty(ncta, dtype=np.int64)  # position of a CTA within its class
+    rank[order] = np.arange(ncta) - np.repeat(np.cumsum(sizes) - sizes, sizes)
+    for pieces in (4, 2, 1):
+        size = max(1, -(-ncta // (pieces * classes)))
+        if int((-(-sizes // size)).sum()) <= ncta // 2:
+            _, first, inverse = np.unique(inverse * ncta + rank // size, return_index=True, return_inverse=True)
+            return first, inverse.reshape(-1)
+    return first, inverse
+
+
 class _NotAffine(Exception):
     pass
 
@@ -1848,6 +1874,7 @@ def analyze_ctas(func):
         inverse = inverse.reshape(-1)
     else:
         first, inverse = np.array([0]), np.zeros(analysis.ncta, dtype=np.int64)
+    first, inverse = _split_classes(first, inverse)
     reps = np.sort(first)
     rep_of = first[inverse]
     if analysis.ncta - len(reps) < MIN_REDUCTION:

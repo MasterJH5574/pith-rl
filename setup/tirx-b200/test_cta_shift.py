@@ -169,6 +169,25 @@ class ShiftTests(unittest.TestCase):
                 self.assertEqual((plan['classes'], plan['max_class']), (8, 57 * 4))
                 self.assertGreater(plan['rechecked_values'], 0)
 
+    def test_large_classes_are_split_evenly(self):
+        rng = np.random.default_rng(0)
+        for _ in range(300):
+            ncta = int(rng.integers(2, 5000))
+            key = np.minimum(rng.integers(0, max(1, int(rng.integers(1, 40))), ncta), rng.integers(0, 40))
+            _, first, inverse = np.unique(key, return_index=True, return_inverse=True)
+            f, i = cc._split_classes(first, inverse)
+            self.assertTrue(np.array_equal(key[f[i]], key))            # a representative of the CTA's class
+            self.assertTrue(np.array_equal(i[f], np.arange(len(f))))   # which represents itself
+            if ncta > cc.SPLIT_CTAS or len(first) * np.bincount(inverse).max() <= cc.SPLIT_CTAS:
+                self.assertEqual(len(f), len(first))
+            elif len(f) != len(first):
+                self.assertLessEqual(len(f), min(5 * len(first) + 1, ncta // 2))
+        # 16 classes of 2 CTAs and one of 992 (gqa_window_attention 803e27): bound 17 x 992 = 16,864.
+        key = np.r_[np.repeat(np.arange(16), 2), np.full(992, 16)]
+        _, first, inverse = np.unique(key, return_index=True, return_inverse=True)
+        f, i = cc._split_classes(first, inverse)
+        self.assertLess(len(f) * np.bincount(i).max(), 3750)
+
     def test_what_still_makes_or_splits_a_class(self):
         cases = {
             # the head picks a shared slot: 8 key counts x 4 heads
