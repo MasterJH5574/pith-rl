@@ -1,6 +1,8 @@
 """Stage accounting for capability diagnosis; it does not change outcome rewards."""
 import json
 
+from .start_grade import MARKER
+
 
 def summarize(sample):
     metadata = sample.metadata
@@ -52,8 +54,10 @@ def summarize(sample):
         report = candidate['report']
         evidence = {'sha256': candidate['sha256'], **candidate.get('costs', {}),
                     'candidate_id': candidate['id'], 'evidence': 'independent evaluator'}
+        if report.get(MARKER):  # the unchanged start kernel: this episode ran nothing for it
+            evidence['evidence'] = "independent evaluator's grade from before the episode"
         stages.setdefault('evaluation_requested', evidence)
-        if report.get('service_request_id'):
+        if report.get('service_request_id') and not report.get(MARKER):
             stages.setdefault('gpu_worker_reached', evidence)
         if report.get('correct') or report.get('failure_kind') in ('instruction_contract', 'correctness'):
             stages.setdefault('compiled', evidence)

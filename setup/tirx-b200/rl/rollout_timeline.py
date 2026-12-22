@@ -19,7 +19,8 @@ Group wall time starts at the rollout start (first episode start unless --start 
 A final recheck of bytes already rechecked earlier in the episode reuses that triple and sends no
 judge request, so it leaves no evaluation files and adds nothing above. reused_rechecks counts
 those reused requests (episode.json: tirx_performance_score.rechecks_reused_from); they are not
-in judge_calls.
+in judge_calls. pregraded_requests counts the requests a start-kernel episode did not send because the
+start kernel's stored grade answered them (start_grade.requests_saved); reused_rechecks leaves those out.
 
 A run of several steps (run_async_pithtrain.sh) holds one or two groups per step: --group G selects
 the episodes of train/group-G-episode-*. Without it every episode under train/ counts as one group.
@@ -38,6 +39,7 @@ import sys
 
 sys.path.append(str(Path(__file__).resolve().parents[3]))
 from examples.tirx_agent.inference_records import reconstruct  # noqa: E402
+from examples.tirx_agent.start_grade import PHASE, requests_saved  # noqa: E402
 
 
 def mtime(path):
@@ -134,13 +136,15 @@ def episode_events(directory):
     return events, command_ends
 
 
-def reused_rechecks(directory):
-    """Judge requests the final evaluation reused from an earlier triple instead of sending."""
+def reused_requests(directory):
+    """(reused_rechecks, pregraded_requests): the judge requests the final evaluation reused from an earlier
+    triple of the episode, and those the start kernel's stored grade answered."""
     path = directory / 'episode.json'
     if not path.exists():
-        return 0
-    score = json.loads(path.read_text()).get('metadata', {}).get('tirx_performance_score') or {}
-    return len((score.get('rechecks_reused_from') or {}).get('requests', []))
+        return 0, 0
+    metadata = json.loads(path.read_text()).get('metadata', {})
+    reused = (metadata.get('tirx_performance_score') or {}).get('rechecks_reused_from') or {}
+    return 0 if reused.get('phase') == PHASE else len(reused.get('requests', [])), requests_saved(metadata)
 
 
 def analyze_episode(directory):
@@ -163,6 +167,7 @@ def analyze_episode(directory):
     generations = [e for e in events if e['kind'] == 'generation']
     evaluations = [e for e in events if e['kind'] == 'evaluation']
     generation = union_length([(e['start'], e['end']) for e in generations])
+    reused, pregraded = reused_requests(directory)
     wall = end - start
     summary = {'episode': directory.name, 'start': start, 'end': end, 'wall': wall,
         'turns': len(generations), 'commands': len(command_ends), 'evaluations': len(evaluations),
@@ -181,7 +186,8 @@ def analyze_episode(directory):
         'lease_wait': sum(e['lease_wait'] for e in evaluations),
         'lease_held': sum(e['lease_held'] for e in evaluations),
         'judge_calls': sum(e['gpu_calls'] for e in evaluations),
-        'reused_rechecks': reused_rechecks(directory),
+        'reused_rechecks': reused,
+        'pregraded_requests': pregraded,
         'finished': (directory / 'episode.json').exists()}
     evaluation = union_length([(e['start'], e['end']) for e in evaluations])
     summary['eval_other'] = evaluation - summary['cpu_gate'] - summary['judge_lock'] - summary['judge_exec']
@@ -251,6 +257,7 @@ def group_timeline(run, group=None, start=None):
                             if k in ('episode',) + keys},
         'judge_calls': sum(e['judge_calls'] for e in episodes),
         'reused_rechecks': sum(e['reused_rechecks'] for e in episodes),
+        'pregraded_requests': sum(e['pregraded_requests'] for e in episodes),
         'sandbox_nodes': sandbox_nodes(directories),
         'start': start, 'end': end,
         'sum': {k: round(sum(e[k] for e in episodes), 1) for k in keys},

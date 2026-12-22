@@ -6,7 +6,9 @@ directories (<run>/train/group-*-episode-*/episode.json):
 - final latency: the graded winner's median recheck latency (tirx_performance_score), or none;
 - speedup over the start: start latency (the variant's recorded latency_ms) / final latency, binned with
   a 5% band: faster (>= 1.05), same (within 5%), slower (<= 1/1.05), fail (graded, no correct kernel);
-  start_measured_ms is the episode's own measure of the unchanged start bytes, when it evaluated them;
+  start_measured_ms is the episode's own measure of the unchanged start bytes, when it evaluated them
+  (a result answered from the start kernel's stored grade, start_grade.py, is not one: pregraded_candidates
+  counts those);
 - kept or rewrote the start: the final kernel's line similarity to the start (difflib ratio; identical when
   the bytes are equal), on the winner, else the last evaluated candidate;
 - key features (detected in the source, comments and docstrings left out): tcgen05 MMA, TMA, 2-CTA
@@ -30,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 from examples.tirx_agent import start_kernel  # noqa: E402
 from examples.tirx_agent.performance_reward import failure_credit  # noqa: E402
+from examples.tirx_agent.start_grade import MARKER, PHASE  # noqa: E402
 
 BAND = 1.05
 # Source patterns of the key features. Kernels spell instructions as txl/T calls
@@ -115,7 +118,8 @@ def episode_row(path):
         final_source, source_kind = None, None
     speedup = start_ms / final_ms if final_ms else None
     measured = [c['report']['latency_ms'] for c in candidates
-                if c.get('sha256') == variant.sha256 and c['report'].get('correct') and c['report'].get('latency_ms')]
+                if c.get('sha256') == variant.sha256 and c['report'].get('correct') and c['report'].get('latency_ms')
+                and MARKER not in c['report']]
     start_features, final_features = features(start_source), features(final_source)
     final_sha = hashlib.sha256(final_source.encode()).hexdigest() if final_source is not None else None
     return {
@@ -132,6 +136,9 @@ def episode_row(path):
         'features_added': sorted(set(final_features) - set(start_features)) if final_features is not None else None,
         'features_removed': sorted(set(start_features) - set(final_features)) if final_features is not None else None,
         'candidates': len(candidates), 'ungraded_candidates': sum(ungraded_candidate(c) for c in candidates),
+        'pregraded_candidates': sum(MARKER in (c.get('report') or {}) for c in candidates),
+        # The final timing is the start kernel's stored grade, shared by its episodes, not a measurement.
+        'final_pregraded': (score.get('rechecks_reused_from') or {}).get('phase') == PHASE,
         'start_evaluated': any(c.get('sha256') == variant.sha256 for c in candidates),
     }
 
@@ -146,7 +153,8 @@ def group_rows(rows):
         graded = [b for b in bins if b != 'ungraded']
         counts = {b: bins.count(b) for b in ('faster', 'same', 'slower', 'fail', 'ungraded')}
         out.append({'run': run, 'group': group, 'variant': members[0]['variant'], 'episodes': len(members),
-                    **counts, 'bins_vary': len(set(graded)) > 1,
+                    **counts, 'final_pregraded': sum(m['final_pregraded'] for m in members),
+                    'bins_vary': len(set(graded)) > 1,
                     'speedups_vary_among_correct': len({b for b in graded if b != 'fail'}) > 1})
     return out
 
@@ -175,13 +183,13 @@ def main():
     columns = ['run', 'group', 'episode', 'variant', 'status', 'termination', 'start_ms', 'start_measured_ms',
                'final_ms', 'speedup', 'bin', 'final_source', 'identical_to_start', 'similarity',
                'start_features', 'final_features', 'features_added', 'features_removed', 'candidates',
-               'ungraded_candidates']
+               'ungraded_candidates', 'pregraded_candidates', 'final_pregraded']
     print('\t'.join(columns))
     for row in rows:
         print('\t'.join(fmt(row[c]) for c in columns))
     groups = group_rows(rows)
     print()
-    gcols = ['run', 'group', 'variant', 'episodes', 'faster', 'same', 'slower', 'fail', 'ungraded', 'bins_vary',
+    gcols = ['run', 'group', 'variant', 'episodes', 'faster', 'same', 'slower', 'fail', 'ungraded', 'final_pregraded', 'bins_vary',
              'speedups_vary_among_correct']
     print('\t'.join(gcols))
     for group in groups:
@@ -189,8 +197,10 @@ def main():
     episodes, candidates = len(rows), sum(r['candidates'] for r in rows)
     ungraded = sum(r['status'] == 'ungraded' for r in rows)
     ungraded_candidates = sum(r['ungraded_candidates'] for r in rows)
+    pregraded = sum(r['pregraded_candidates'] for r in rows)
     print(f'\nepisodes {episodes}, ungraded {ungraded} ({100 * ungraded / max(episodes, 1):.1f}%); candidates '
-          f'{candidates}, ungraded {ungraded_candidates} ({100 * ungraded_candidates / max(candidates, 1):.1f}%)')
+          f'{candidates}, ungraded {ungraded_candidates} ({100 * ungraded_candidates / max(candidates, 1):.1f}%)'
+          + (f'; {pregraded} candidates answered from the start kernel\'s stored grade, not evaluated' if pregraded else ''))
     if args.json:
         args.json.write_text(json.dumps({'episodes': rows, 'groups': groups}, indent=1) + '\n')
 

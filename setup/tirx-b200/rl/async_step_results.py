@@ -118,8 +118,8 @@ def step_result(output, rollout_id, ranks, groups_per_step=1):
             write_json(directory / 'rollout-timeline.json',
                        {'groups': [{'group': timeline, 'episodes': rows} for timeline, rows in timelines]})
         result['timelines'] = [{k: timeline[k] for k in (
-            'group', 'group_wall', 'finished_episodes', 'judge_calls', 'reused_rechecks', 'generated_tokens',
-            'sandbox_nodes', 'sum', 'median_episode')} for timeline, _ in timelines]
+            'group', 'group_wall', 'finished_episodes', 'judge_calls', 'reused_rechecks', 'pregraded_requests',
+            'generated_tokens', 'sandbox_nodes', 'sum', 'median_episode')} for timeline, _ in timelines]
         if len(timelines) == 1:
             result['timeline'] = result['timelines'][0]
     except Exception as error:

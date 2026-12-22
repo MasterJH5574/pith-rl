@@ -1058,7 +1058,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       parallel_tool_calls=None, format_observations=None, evaluate_next_step=False,
                       evaluate_cpu_time=False, turn_cap_note=False, observation_elision='v10',
                       finding_feedback=frozenset(),
-                      evaluate_reuse=False, deferred_remeasure=None, export_check=False, start_kernel=None):
+                      evaluate_reuse=False, deferred_remeasure=None, export_check=False, start_kernel=None,
+                      start_grade=None):
     """infer(input_ids, max_new_tokens) -> raw SGLang response; it raises ContextOverflow for a request
     that does not fit the server's input limit, which ends the episode at the context limit.
     max_context is the window the server accepts: every request keeps its input and max_new_tokens
@@ -1124,6 +1125,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     /workspace/kernel.py before the episode: those bytes count as unchanged for kernel_probe and the
     forecast words them as FORECAST_EVALUATE. They are no incumbent; the finalizer evaluates them as
     any saved kernel.py when the episode never did.
+    start_grade (start_grade.load) is the grade of exactly those bytes, measured before the episode: every
+    evaluate of them returns its report and their final rechecks reuse its triple, without the CPU gate
+    or the judge. They are still no incumbent until evaluated, and tool_result shows what it shows of
+    any pass.
     turn_cap_note reports max_turn_tokens as tokens_per_turn in every episode_progress (the caller
     states it in the instructions, turn_cap_instructions). observation_elision (OBSERVATION_ELISIONS)
     is how limit_lines cuts a command output over max_output_lines. finding_feedback
@@ -1291,6 +1296,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             report = deepcopy(earlier["report"])
             report["evaluation_reused_from"] = report.get("evaluation_reused_from") or {
                 "candidate": earlier["id"], "service_request_id": earlier["report"].get("service_request_id")}
+        elif start_grade is not None and digest == start_grade["sha256"]:
+            # The unchanged start kernel, graded before the episode (start_grade.py): no CPU gate, no
+            # judge request. The report says so in start_graded_from, which the model is not shown.
+            from .start_grade import evaluate_report
+            report = evaluate_report(start_grade)
         else:
             report = deepcopy(await evaluate(source, deepcopy(task_metadata)))
         compute_reward(report)  # Validate the trusted evaluator contract.
@@ -1388,7 +1398,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         # The same bytes already rechecked earlier in this episode (the acquisition incumbent
         # kept through optimization) reuse that complete triple instead of three new requests.
         earlier = sample.metadata.setdefault("tirx_rechecks", [])
-        report = deepcopy(await final_evaluation(evaluate, best["source"], task_metadata, earlier, deferral=deferral))
+        # The unchanged start kernel reuses its stored triple (start_grade) the same way.
+        stored = [start_grade["recheck"]] if start_grade is not None else []
+        report = deepcopy(await final_evaluation(evaluate, best["source"], task_metadata, [*earlier, *stored],
+                                                 deferral=deferral))
         retried = (report.get("performance_score") or {}).get("recheck_retries") or {}
         if retried.get("attempts"):
             # The rechecks' retries of our failures (final_evaluation): already left out of the model's
@@ -1408,6 +1421,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             phase = "acquisition" if continuation_observation is None else "optimization"
             earlier.append(recheck_record(task_metadata.get("task_id"), best["sha256"], report,
                                           {"phase": phase, "termination": reason, "candidate_id": best["id"]}))
+        elif stored and stored[0] not in earlier and best["sha256"] == start_grade["sha256"]:
+            earlier.append(deepcopy(stored[0]))  # kept as any triple is, its origin naming the file's phase
         sample.metadata["tirx_best"] = deepcopy(best)
         sample.metadata["tirx_report"] = report
         if "performance_score" in report:

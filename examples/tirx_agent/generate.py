@@ -32,6 +32,7 @@ from . import episode_clock, inference_records, kernel_stub, start_kernel
 from .rollout_progress import track as track_rollout_progress
 from .episode_clock import EpisodeClock, WaitCapExceeded
 from . import gpu_run, run_tool
+from .start_grade import configure as configure_start_grade
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
                           open_sandbox, sandbox_runtime)
 from .task_registry import (command_timeout, get_task, knowledge_base, require_runnable, row_shape, sandbox_shape,
@@ -514,6 +515,15 @@ async def generate(args, sample, sampling_params, evaluation=False):
                          f'are not the configuration\'s {list(options)}')
     if runtime.get('image_format') == 'enroot-squashfs' and execution_runtime['backend'] != 'enroot':
         raise ValueError('The selected task runtime requires the Enroot execution backend')
+    # "start_kernel_pregraded": true answers an evaluate and the final rechecks of the unchanged start kernel
+    # from its grade measured before the run (start_grade.py), when that is valid for this image, gate,
+    # judge and calibration; otherwise, and by default, they are measured in the episode.
+    start_grade, grade_record = configure_start_grade(config, start, image, execution_runtime)
+    if grade_record is not None:
+        sample.metadata['tirx_start_grade'] = grade_record
+        print(f'{directory.name}: start kernel {start.id}: ' + (
+            f'using its grade of {grade_record["graded_at"]}' if start_grade is not None else
+            f'its stored grade is not used ({grade_record["reason"]}); it is measured in the episode'), flush=True)
     save(directory / 'manifest.json', {'config':config, 'runtime':runtime, 'image':image,
          'sandbox_runtime': execution_runtime,
          'sampling':sampling_params, 'prompt':sample.prompt, 'instructions':instructions})
@@ -819,7 +829,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     if stub is not None:
         phase_options['seeded_kernel'] = stub
     if start is not None:
-        phase_options['start_kernel'] = start.source
+        phase_options.update(start_kernel=start.source, start_grade=start_grade)
     try:
         async with open_sandbox(lambda: make_environment(image, task=task, runtime=execution_runtime,
                                     log_dir=directory / 'commands', memory='16g', workspace_size='4g',
