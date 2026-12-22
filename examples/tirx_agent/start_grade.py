@@ -1,136 +1,290 @@
-"""A start kernel's grade, measured once before any episode and reused by every episode that starts from it.
+"""A start kernel's grade, shared by every episode that starts from it.
 
 The episodes of a start-kernel variant (start_kernel.py) all begin with the same correct bytes. Without
 this, each one that evaluates them unchanged sends the judge an evaluate its nineteen siblings send too.
-With "start_kernel_pregraded": true (generate.py; off by default), an episode reads
-setup/tirx-b200/start-kernels/graded/<sha256>.json, which rl/grade_start_kernel.py wrote from one evaluate
-through the production evaluator: an evaluate of exactly these bytes returns the stored report
-(core.run_episode start_grade). Any other bytes go to the CPU gate and the judge as before. The start
-kernel is still no incumbent until the model evaluates it, and the model is told nothing: it sees the
-result an evaluate of its own shows.
+With "start_kernel_pregraded": true (generate.py; off by default) an evaluate of exactly these bytes
+returns a report put together from two stored parts. Any other bytes go to the CPU gate and the judge as
+before. The start kernel is still no incumbent until the model evaluates it, and the model is told
+nothing: it sees the result an evaluate of its own shows.
 
-The stored result stands for a new one only while the evaluator would be the same one, so load() refuses
-the file, and the episode runs exactly as without it, unless
-- the evaluate is a pass of the same bytes and task that this calibration scores
-  (performance_reward.score_evaluation);
-- the evaluator's identity (evaluator_identity) is unchanged. The reuse skips the CPU gate as well as the
-  judge, which is sound only because the stored evaluate passed the same gate: the sandbox image (the
-  checkers) and the pinned gate files. Every file the judge runs, the compiler and the judge's GPU are in
-  it too, since the calibration pins only some of them.
+Correctness is a property of the kernel, settled when it is added: rl/check_start_kernels.py runs it
+through the CPU gate and the GPU check and writes start-kernels/correctness/<sha256>.json, which is
+committed. A later change of the checkers does not invalidate it; the episodes record which parts of the
+evaluator have changed since (correctness_changed), and rerunning that script is a step of every release.
+A stored failure of any start kernel stops a run that has the option on (failed_kernels).
 
-Where a result came from stays visible to analysis: a candidate answered from the file carries
-report['start_graded_from'], and metadata tirx_start_grade says whether the file was used and why not.
+Latency depends on the setup it is measured on, so it is stored apart, in $TIRX_RL_RUNTIME/start-timings,
+under the digest of what affects it (timing_identity). When the first episode of a group starts and no
+timing fits, one background request only times the kernel (KcoralEvaluator.time_only: no CPU gate, no test
+case) and saves it for every later group and run. No episode waits for it, except one that evaluates the
+unchanged start kernel meanwhile: it waits for that same request, outside the model's time. If the timing
+fails, the kernel is evaluated in the episode as any other.
+
+One process at a time measures a timing, whatever the run or the node: it holds the flock of the timing's
+.lock file, which the others poll, as they do the timing. The kernel frees the lock when its holder dies,
+so a lock file that stays behind is not a held lock and needs no cleaning; a holder that hangs gives up after
+PENDING_SECONDS, and so does whoever waits for it.
+
+Where a result came from stays visible to analysis: a candidate answered this way carries
+report['start_graded_from'], and metadata tirx_start_grade says whether that happened and why not.
 """
+import asyncio
+import contextvars
 from copy import deepcopy
+from datetime import datetime, timezone
+import fcntl
+from functools import lru_cache
 import hashlib
 import json
+import os
+from pathlib import Path
+import time
+import uuid
+import weakref
 
-from .performance_reward import COMPILER, DEVICE, UnverifiedEvaluation, score_evaluation
+from . import episode_clock
+from .performance_reward import COMPILER, DEVICE, score_evaluation
 from .start_kernel import DIRECTORY
-from .task_registry import BASE, get_task, trusted_files
+from .task_registry import BASE, CPU_GATE_SECONDS, get_task, trusted_files
 
-GRADED = DIRECTORY / 'graded'
-SCHEMA = 1
+CORRECTNESS = DIRECTORY / 'correctness'
+SCHEMA = 2  # of a correctness record; 1 was one file with the timing, tied to the evaluator
+TIMING_SCHEMA = 1
 # Run on the judge beside the task's trusted files (kcoral_evaluator).
 JUDGE_FILES = ('remote_executor.py', 'measure_launcher.py', 'staged_measure.py')
 PHASE = 'start_graded'  # the origin phase of a stored recheck triple in episodes before b200-log1p-evaluation-v7
-MARKER = 'start_graded_from'  # the report field of an evaluate answered from the file
-# What a stored report keeps: the verdict, the timing, its identity and what core.tool_result shows of a
-# pass. Left out: the resources and waits of the grading run (worker CPU, GPU lease, client timing), which
-# no episode spent, and free text that could name a path or a host.
-KEPT = ('task_id', 'sha256', 'reference_sha256', 'compiled', 'correct', 'eligible', 'numerically_correct',
-        'failure_kind', 'evaluated_by', 'timer_id', 'compiler_version', 'device_uuid', 'trusted_source_hashes',
-        'timing_backends', 'baseline', 'latency_ms', 'baseline_ms', 'candidate_samples_ms', 'baseline_samples_ms',
-        'service_request_id', 'service_instance_id', 'cpu_gate_time')
+MARKER = 'start_graded_from'  # the report field of an evaluate answered from here
+# What the two parts of the report keep: the verdict, and the timing with its identity. Left out: the
+# resources and waits of the requests (worker CPU, GPU lease, client timing), which no episode spent, and
+# free text that could name a path or a host.
+VERDICT = ('compiled', 'correct', 'eligible', 'numerically_correct', 'failure_kind', 'evaluated_by', 'cpu_gate_time')
+TIMING = ('task_id', 'sha256', 'reference_sha256', 'timer_id', 'compiler_version', 'device_uuid',
+          'trusted_source_hashes', 'timing_backends', 'baseline', 'latency_ms', 'baseline_ms',
+          'candidate_samples_ms', 'baseline_samples_ms', 'service_request_id', 'service_instance_id')
+POLL_SECONDS = 5
+# The most one process spends on a timing, waiting for another's or measuring (its judge queue included).
+PENDING_SECONDS = 3600
+# A failed timing is tried again by the first episode that starts this long after it.
+FAILED_SECONDS = 1800
 
 
 def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def evaluator_identity(task, image, runtime):
-    """{part: digest} of what decides a verdict on a kernel of this task (default shape): the sandbox image,
-    the executor's pinned CPU-gate files (runtime: environment.sandbox_runtime()), the files the judge
-    runs, and the compiler and GPU. Digests only, so the file names no path."""
-    files = {**trusted_files(task)[3], **{name: (BASE / name).read_text() for name in JUDGE_FILES}}
-    return {'image': _digest(image),
-            'gate_files': _digest({path: pin['sha256'] for path, pin in (runtime.get('gate_files') or {}).items()}),
-            'judge_files': _digest(files),
-            'judge': _digest([COMPILER, DEVICE])}
+def _now():
+    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
-def stored_report(report):
-    """The part of an evaluate report that is kept (KEPT), with each CPU check's outcome."""
-    kept = {key: deepcopy(report[key]) for key in KEPT if key in report}
+def write_json(path, content):
+    """Write a JSON file atomically: a reader sees the whole file or none."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    scratch = path.with_name(f'.{path.name}.{uuid.uuid4().hex}')
+    scratch.write_text(json.dumps(content, indent=1) + '\n')
+    os.replace(scratch, path)
+
+
+def timing_identity(variant, image):
+    """{part: digest} of what a timing of this kernel depends on: its bytes and task, the sandbox image that
+    builds it, every file the judge runs (the timer, and the oracle for the inputs it is timed on), the
+    compiler and the judge's GPU. Digests only, so the file names no path."""
+    files = {**trusted_files(variant.task)[3], **{name: (BASE / name).read_text() for name in JUDGE_FILES}}
+    return {'sha256': variant.sha256, 'task_id': _task_id(variant), 'image': _digest(image),
+            'judge_files': _digest(files), 'judge': _digest([COMPILER, DEVICE])}
+
+
+def evaluator_identity(variant, image, runtime):
+    """timing_identity's evaluator parts and the executor's pinned CPU-gate files (runtime:
+    environment.sandbox_runtime()): what a correctness check ran with."""
+    parts = {k: v for k, v in timing_identity(variant, image).items() if k not in ('sha256', 'task_id')}
+    pins = {path: pin['sha256'] for path, pin in (runtime.get('gate_files') or {}).items()}
+    return {**parts, 'gate_files': _digest(pins)}
+
+
+def _task_id(variant):
+    return get_task(variant.task).shape().task_id
+
+
+def correctness_record(variant, report, identity, large_compile):
+    """The content of start-kernels/correctness/<sha256>.json from the kernel's evaluate report, with each
+    CPU check's outcome. large_compile: whether its build took the larger budget."""
+    kept = {key: deepcopy(report[key]) for key in VERDICT if key in report}
     kept['cpu_checks'] = {tool: {'status': check.get('status'), 'failure_kind': check.get('failure_kind'),
                                  'report': {k: check['report'][k] for k in ('verdict', 'findings_total')
                                             if k in check['report']} if check.get('report') else {}}
                           for tool, check in (report.get('cpu_checks') or {}).items()}
-    return kept
+    return {'schema': SCHEMA, 'sha256': variant.sha256, 'task_id': _task_id(variant), 'checked_at': _now(),
+            'evaluator': identity, 'large_compile': large_compile, 'report': kept}
 
 
-def build(variant, evaluate, identity, graded_at):
-    """The file's content for a variant: its evaluate report."""
-    return {'schema': SCHEMA, 'sha256': variant.sha256, 'task_id': get_task(variant.task).shape().task_id,
-            'graded_at': graded_at, 'evaluator': identity, 'evaluate': stored_report(evaluate)}
-
-
-def problem(grade, variant, identity):
-    """Why this content does not stand for a new evaluation of the variant's kernel, or None."""
-    task_id = get_task(variant.task).shape().task_id
-    if grade.get('schema') != SCHEMA:
-        return 'schema'
-    if grade.get('sha256') != variant.sha256 or grade.get('task_id') != task_id:
-        return 'other bytes or task'
-    changed = sorted(part for part in identity if (grade.get('evaluator') or {}).get(part) != identity[part])
-    if changed:
-        return 'evaluator changed: ' + ', '.join(changed)
-    try:
-        score_evaluation(task_id, variant.sha256, grade.get('evaluate') or {})
-    except UnverifiedEvaluation:
-        return 'the evaluate is not a pass of these bytes under this calibration'
-    if not isinstance(grade['graded_at'], str):
-        return 'graded_at'
-    return None
-
-
-def load(variant, identity, directory=GRADED):
-    """(the variant's grade or None, why not or None)."""
+def load_correctness(variant, directory=CORRECTNESS):
+    """(the variant's correctness record or None, why not or None)."""
     path = directory / f'{variant.sha256}.json'
     if not path.is_file():
-        return None, 'no file'
+        return None, 'no correctness record'
+    record = json.loads(path.read_text())
+    if (record['schema'], record['sha256'], record['task_id']) != (SCHEMA, variant.sha256, _task_id(variant)):
+        return None, 'the correctness record is of another schema, kernel or task'
+    return record, None
+
+
+@lru_cache(maxsize=None)
+def failed_kernels(directory=CORRECTNESS):
+    """The sha256 of every kernel whose stored correctness check failed."""
+    return [path.stem for path in sorted(directory.glob('*.json'))
+            if json.loads(path.read_text())['report'].get('correct') is not True]
+
+
+def check_timing(variant, report):
+    """Raise unless the report is a timing of this kernel that the calibration accepts."""
+    score_evaluation(_task_id(variant), variant.sha256,
+                     {**report, 'correct': True, 'eligible': True, 'numerically_correct': True})
+
+
+def read_timing(path, variant, identity):
+    """The stored timing, or None when there is none that is whole and valid."""
     try:
-        grade = json.loads(path.read_text())
-        reason = problem(grade, variant, identity)
-    except (OSError, ValueError, TypeError, AttributeError, KeyError) as error:
-        return None, f'unreadable or malformed: {type(error).__name__}'
-    return (None, reason) if reason else (grade, None)
+        timing = json.loads(path.read_text())
+        if timing['schema'] != TIMING_SCHEMA or timing['identity'] != identity or not isinstance(timing['timed_at'], str):
+            return None
+        check_timing(variant, timing['report'])
+        return timing
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return None
 
 
-def configure(config, variant, image, runtime, directory=GRADED):
-    """(grade or None, the episode's tirx_start_grade record or None) for "start_kernel_pregraded" and the
-    episode's start-kernel variant (None: not a start-kernel episode, so nothing to reuse)."""
+async def shared_timing(path, variant, identity, measure):
+    """The timing stored at path; measured and stored by this process if there is none once it holds the lock."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    while True:
+        timing = read_timing(path, variant, identity)
+        if timing is not None:
+            return timing
+        with open(path.with_suffix('.lock'), 'a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass  # another process is measuring it
+            else:
+                timing = read_timing(path, variant, identity)  # stored since the look above
+                if timing is None:
+                    report = await measure()
+                    check_timing(variant, report)
+                    timing = {'schema': TIMING_SCHEMA, 'identity': identity, 'timed_at': _now(),
+                              'report': {key: report[key] for key in TIMING if key in report}}
+                    write_json(path, timing)
+                return timing
+        await asyncio.sleep(POLL_SECONDS)
+
+
+async def time_kernel(variant, large_compile, image, runtime, judge_url, directory):
+    """One timing-only request for the kernel, sent again only while the judge refuses or drops it."""
+    from .kcoral_evaluator import (EvaluationInfrastructureError, JudgeWindow, KcoralEvaluator, judge_retry,
+                                   judge_wait_seconds)
+    evaluator = KcoralEvaluator(directory, url=judge_url, task=variant.task, image=image, execution_runtime=runtime)
+    window = JudgeWindow(judge_wait_seconds())
+    while True:
+        try:
+            report = await evaluator.time_only(variant.source, large_compile)
+        except EvaluationInfrastructureError as error:
+            window.spend(error)
+            if not judge_retry(error, window.open()):
+                raise
+            await asyncio.sleep(POLL_SECONDS)
+        else:
+            if report.get('failure_kind') is not None:
+                raise RuntimeError(f"no timing: {report['failure_kind']}")
+            return report
+
+
+_timings = weakref.WeakKeyDictionary()  # event loop -> {timing file: the task that finds or measures it}
+
+
+def begin_timing(path, variant, identity, measure):
+    """The task, one per process, whose result is (timing, None) or (None, why not). It belongs to no episode:
+    it runs in an empty context, so its waits are on no episode's clock, and outlives the one that began it."""
+    async def run():
+        try:
+            return await asyncio.wait_for(shared_timing(path, variant, identity, measure), PENDING_SECONDS), None
+        except Exception as error:  # noqa: BLE001 (the episodes then evaluate the kernel themselves)
+            print(f'{variant.id}: start kernel not timed: {type(error).__name__}: {error}', flush=True)
+            failed[path] = time.monotonic()
+            return None, f'not timed: {type(error).__name__}'
+    loop = asyncio.get_running_loop()
+    tasks, failed = _timings.setdefault(loop, ({}, {}))
+    if path in failed and time.monotonic() - failed[path] >= FAILED_SECONDS:
+        del tasks[path], failed[path]
+    if path not in tasks:
+        tasks[path] = contextvars.Context().run(loop.create_task, run())
+    return tasks[path]
+
+
+class StartGrade:
+    """What core.run_episode asks for the unchanged start kernel's report."""
+
+    def __init__(self, variant, correctness, timing, record):
+        self.sha256, self.correctness, self.timing, self.record = variant.sha256, correctness, timing, record
+
+    async def report(self):
+        """The kernel's evaluate report, once its timing is there; None when it could not be timed, and the
+        episode evaluates the kernel itself."""
+        clock = episode_clock.CLOCK.get()
+        mark = clock.mark() if clock is not None else None
+        try:
+            while not self.timing.done():
+                await asyncio.wait({self.timing}, timeout=POLL_SECONDS)
+                episode_clock.check_cap()
+        finally:
+            if mark is not None:
+                clock.exclude_since('start_timing', mark)
+        timing, reason = self.timing.result()
+        self.record.update(used=timing is not None, reason=reason)
+        if timing is None:
+            return None
+        self.record.update(timed_at=timing['timed_at'], latency_ms=timing['report']['latency_ms'])
+        verdict = deepcopy(self.correctness['report'])
+        gate = verdict.get('cpu_gate_time')
+        if gate and gate['seconds'] <= CPU_GATE_SECONDS:
+            gate['limit_seconds'] = CPU_GATE_SECONDS  # what a gate run now would say (core.CPU_CHECK_TIME)
+        return {**deepcopy(timing['report']), **verdict,
+                MARKER: {'checked_at': self.correctness['checked_at'], 'timed_at': timing['timed_at'],
+                         'service_request_id': timing['report']['service_request_id']}}
+
+
+def configure(config, variant, image, runtime, output, directory=CORRECTNESS):
+    """(StartGrade or None, the episode's tirx_start_grade record or None) for "start_kernel_pregraded" and the
+    episode's start-kernel variant (None: not a start-kernel episode, so nothing to share). Begins the timing
+    when this setup has none. output: where a timing request keeps its evidence."""
     enabled = config.get('start_kernel_pregraded', False)
     if not isinstance(enabled, bool):
         raise ValueError('start_kernel_pregraded must be true or false')
-    if not enabled or variant is None:
+    if not enabled:
         return None, None
-    grade, reason = load(variant, evaluator_identity(variant.task, image, runtime), directory)
-    record = {'sha256': variant.sha256, 'used': grade is not None, 'reason': reason}
-    if grade is not None:
-        record.update(graded_at=grade['graded_at'], latency_ms=grade['evaluate']['latency_ms'])
-    return grade, record
-
-
-def evaluate_report(grade):
-    """The stored evaluate report as a candidate's report, marked with where it came from."""
-    return {**deepcopy(grade['evaluate']),
-            MARKER: {'graded_at': grade['graded_at'], 'service_request_id': grade['evaluate'].get('service_request_id')}}
+    if failed_kernels(directory):
+        raise ValueError('Start kernels failed their correctness check (rl/check_start_kernels.py): '
+                         f'{failed_kernels(directory)}; fix the checker or remove their variants and records')
+    if variant is None:
+        return None, None
+    record = {'sha256': variant.sha256, 'used': False}
+    correctness, record['reason'] = load_correctness(variant, directory)
+    if correctness is None:
+        return None, record
+    if 'task_worker.py' not in trusted_files(variant.task)[3]:
+        return None, {**record, 'reason': 'the task has no staged measure'}
+    now = evaluator_identity(variant, image, runtime)
+    record.update(checked_at=correctness['checked_at'],
+                  correctness_changed=sorted(part for part in now if correctness['evaluator'].get(part) != now[part]))
+    identity = timing_identity(variant, image)
+    path = Path(os.environ['TIRX_RL_RUNTIME']) / 'start-timings' / f'{variant.sha256[:16]}-{_digest(identity)[:16]}.json'
+    timing = begin_timing(path, variant, identity, lambda: time_kernel(
+        variant, correctness['large_compile'], image, runtime, config['judge_url'], output / f'{variant.id}-{uuid.uuid4().hex[:8]}'))
+    return StartGrade(variant, correctness, timing, record), record
 
 
 def requests_saved(metadata):
-    """The judge requests an episode did not send because the file answered them: one for each evaluate
-    answered from it and, before b200-log1p-evaluation-v7, three for its triple when a final evaluation used it."""
+    """The judge requests an episode did not send because the stored grade answered them: one for each
+    evaluate answered from it and, before b200-log1p-evaluation-v7, three for its triple when a final
+    evaluation used it."""
     evaluates = sum(MARKER in c['report'] and 'evaluation_reused_from' not in c['report']
                     for c in metadata.get('tirx_candidates') or [])
     triples = [r for r in metadata.get('tirx_rechecks') or [] if (r.get('origin') or {}).get('phase') == PHASE]

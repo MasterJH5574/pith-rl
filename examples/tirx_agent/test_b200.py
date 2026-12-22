@@ -1332,6 +1332,29 @@ class LocalBuildJudgeTests(unittest.TestCase):
      evaluate(make_evaluator(directory),'source',Path(directory)/'evaluation',build=build)
     cls.assert_not_called()
 
+ def test_timing_only_asks_for_no_verdict_and_is_one_request(self):
+  import asyncio,tempfile
+  from . import kcoral_evaluator as module
+  timed={'compiler_version':COMPILER,'correct':False,'eligible':False,'numerically_correct':None,'failure_kind':None,
+         'timing_only':True,'latency_ms':0.007,'baseline_ms':0.04}
+  with tempfile.TemporaryDirectory() as directory:
+   evaluator=make_evaluator(directory,task='silu_and_mul')
+   async def fake(runtime,image,task,files,entry,*,large_compile=False,log_dir=None):
+    return ready_build(files,{name:b'x' for name in evaluator.shape.artifacts})
+   digests=ready_build({},{name:b'x' for name in evaluator.shape.artifacts})['artifact_sha256']
+   client=self.client({**timed,'task_id':evaluator.task_id,'reference_sha256':evaluator.hashes[evaluator.reference_name]},digests)
+   with patch.object(module,'Client') as cls, patch.object(module,'build_judge_artifacts',side_effect=fake):
+    cls.return_value.__enter__.return_value=client
+    report=asyncio.run(evaluator.time_only('source'))
+   [call]=client.execute.call_args_list
+   manifest=next(i for i in call.args[0].instructions if i['op']=='run')['args'][2]
+   self.assertEqual({k:v for k,v in manifest.items() if k!='artifact_sha256'},
+                    {'large_compile':False,'staged':True,'timing_only':True})
+   self.assertEqual((report['correct'],report['latency_ms'],report['service_request_id']),(False,0.007,'request-1'))
+   self.assertEqual(evaluator.proven,{})
+   with self.assertRaisesRegex(ValueError,'no staged measure'):
+    asyncio.run(make_evaluator(Path(directory)/'gemm').time_only('source'))
+
  def test_evaluations_of_one_kernel_share_one_build_but_each_is_its_own_request(self):
   import asyncio,tempfile
   from . import kcoral_evaluator as module

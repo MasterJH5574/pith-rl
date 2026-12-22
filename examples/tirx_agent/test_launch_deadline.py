@@ -174,6 +174,7 @@ class CopyTests(unittest.TestCase):
         measure, executor = module('staged_measure'), module('remote_executor')
         self.assertEqual(executor.DEADLINE_ENV, measure.DEADLINE_ENV)
         self.assertEqual(executor.DEADLINE_PHASE, measure.DEADLINE_PHASE)
+        self.assertEqual(executor.TIMING_ONLY_ENV, measure.TIMING_ONLY_ENV)
         self.assertEqual(executor.DEADLINE_EXITS, {measure.DEADLINE_EXCEEDED: 'exceeded',
                                                    measure.DEADLINE_NOT_STARTED: 'not_started'})
 

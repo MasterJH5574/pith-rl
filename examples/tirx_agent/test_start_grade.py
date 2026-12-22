@@ -1,12 +1,18 @@
-"""CPU-only checks of the start kernels' stored grades: python3 -m unittest examples.tirx_agent.test_start_grade."""
+"""CPU-only checks of the start kernels' shared grades: python3 -m unittest examples.tirx_agent.test_start_grade."""
+import asyncio
 import copy
+import fcntl
 import importlib.util
 import io
 import json
+import os
 from contextlib import redirect_stdout
 from pathlib import Path
 import re
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -45,6 +51,14 @@ def report(source, number, latency):
             'worker_cpu_seconds': {'user': 1., 'system': 1.}, 'client_timing': {'node': 'secret-host'}}
 
 
+def timed(latency=.1):
+    """What a timing-only request of the start kernel reports (KcoralEvaluator.time_only)."""
+    full = report(VARIANT.source, 7, latency)
+    dropped = ('cpu_checks', 'cpu_gate_time', 'evaluated_by')
+    return {**{k: v for k, v in full.items() if k not in dropped}, 'timing_only': True, 'correct': False,
+            'eligible': False, 'numerically_correct': None}
+
+
 class Evaluator:
     """A passing evaluator that counts its requests: latencies in order, then the last one again."""
 
@@ -57,13 +71,18 @@ class Evaluator:
         return latency if isinstance(latency, dict) else report(source, len(self.sources), latency)
 
 
-def identity(**changes):
-    return start_grade.evaluator_identity(VARIANT.task, changes.get('image', IMAGE), changes.get('runtime', RUNTIME))
+def correctness(**fields):
+    """The start kernel's correctness record, checked by this setup's evaluator."""
+    passed = {**report(VARIANT.source, 1, .3), **fields}
+    return start_grade.correctness_record(VARIANT, passed, start_grade.evaluator_identity(VARIANT, IMAGE, RUNTIME), False)
 
 
-def make_grade():
-    content = start_grade.build(VARIANT, report(VARIANT.source, 1, .1), identity(), '2026-12-22T00:00:00Z')
-    return json.loads(json.dumps(content))
+def make_grade(latency=.1):
+    """A StartGrade whose timing is there. Needs a running event loop."""
+    timing = asyncio.get_running_loop().create_future()
+    stored = {'timed_at': '2026-12-22T00:00:00Z', 'report': timed(latency)}
+    timing.set_result(({**stored, 'report': {k: v for k, v in stored['report'].items() if k in start_grade.TIMING}}, None))
+    return start_grade.StartGrade(VARIANT, json.loads(json.dumps(correctness())), timing, {'used': False})
 
 
 def load_script(name):
@@ -73,95 +92,267 @@ def load_script(name):
     return module
 
 
-class ValidityTests(unittest.TestCase):
+class CorrectnessTests(unittest.IsolatedAsyncioTestCase):
+    """The stored correctness, and what "start_kernel_pregraded" does with it."""
+
     def setUp(self):
-        self.scratch = tempfile.TemporaryDirectory()
-        self.directory = Path(self.scratch.name)
-        self.grade = make_grade()
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.directory = self.root / 'correctness'
+        environment = mock.patch.dict('os.environ', {'TIRX_RL_RUNTIME': str(self.root / 'runtime')})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.requests = []
 
-    def tearDown(self):
-        self.scratch.cleanup()
+        async def time_kernel(*args):
+            self.requests.append(args)
+            return timed()
+        patched = mock.patch.object(start_grade, 'time_kernel', time_kernel)
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.addCleanup(start_grade.failed_kernels.cache_clear)
 
-    def load(self, grade=None, now=None):
-        (self.directory / f'{VARIANT.sha256}.json').write_text(json.dumps(self.grade if grade is None else grade))
-        return start_grade.load(VARIANT, now or identity(), self.directory)
+    def store(self, record):
+        start_grade.failed_kernels.cache_clear()
+        start_grade.write_json(self.directory / f'{VARIANT.sha256}.json', record)
 
-    def test_the_file_keeps_no_path_host_or_cost_of_the_grading_run(self):
-        text = json.dumps(self.grade)
-        for word in ('secret', 'worker_steps', 'service_lease', 'client_timing', 'worker_cpu'):
+    def configure(self, variant=VARIANT, image=IMAGE, runtime=RUNTIME, on=True):
+        config = {'judge_url': 'u', **({'start_kernel_pregraded': on} if on is not None else {})}
+        return start_grade.configure(config, variant, image, runtime, self.root / 'output', self.directory)
+
+    def test_a_record_keeps_no_path_host_cost_or_timing_of_the_check(self):
+        text = json.dumps(correctness())
+        for word in ('secret', 'worker_steps', 'service_lease', 'client_timing', 'worker_cpu', 'latency', 'request-'):
             self.assertNotIn(word, text)
 
-    def test_anything_else_is_refused(self):
-        self.assertEqual(start_grade.load(VARIANT, identity(), self.directory), (None, 'no file'))
+    async def test_off_by_default_and_a_missing_or_foreign_record_is_said(self):
+        self.assertEqual(self.configure(on=None), (None, None))
+        self.assertEqual(self.configure(variant=None), (None, None))
+        record = {'sha256': VARIANT.sha256, 'used': False}
+        self.assertEqual(self.configure(), (None, {**record, 'reason': 'no correctness record'}))
+        self.store({**correctness(), 'task_id': 'other'})
+        grade, record = self.configure()
+        self.assertIsNone(grade)
+        self.assertIn('another schema, kernel or task', record['reason'])
+        self.assertEqual(self.requests, [])
+        with self.assertRaisesRegex(ValueError, 'true or false'):
+            self.configure(on='yes')
 
-        def changed(path, value):
-            grade = copy.deepcopy(self.grade)
-            target = grade
-            for key in path[:-1]:
-                target = target[key]
-            target[path[-1]] = value
-            return grade
-        cases = {('schema',): 0, ('sha256',): '0' * 64, ('task_id',): 'other', ('evaluate',): None,
-                 ('evaluate', 'correct'): False, ('evaluate', 'sha256'): 'x', ('evaluate', 'device_uuid'): 'x',
-                 ('evaluate', 'eligible'): False, ('evaluate', 'task_id'): 'x', ('evaluator',): {},
-                 ('graded_at',): None, ('evaluate', 'latency_ms'): None}
-        for path, value in cases.items():
-            with self.subTest(path=path):
-                grade, reason = self.load(changed(path, value))
-                self.assertIsNone(grade)
-                self.assertTrue(reason)
-        for text in ('', '[]', '{"schema": 1'):
-            (self.directory / f'{VARIANT.sha256}.json').write_text(text)
-            self.assertIsNone(start_grade.load(VARIANT, identity(), self.directory)[0])
+    async def test_a_stored_failure_stops_every_run_with_the_option(self):
+        self.store(correctness(correct=False, eligible=False, failure_kind='checker_findings'))
+        for variant in (VARIANT, None):  # the first episode, whatever it starts from
+            with self.assertRaisesRegex(ValueError, f'failed their correctness check.*{VARIANT.sha256}'):
+                self.configure(variant)
+        self.assertEqual(self.configure(on=False), (None, None))
+        self.assertEqual(self.requests, [])
 
-    def test_a_calibration_change_invalidates_it(self):
-        reference, *pins = CALIBRATION[TASK_ID]
-        with mock.patch.dict(performance_reward.CALIBRATION, {TASK_ID: (reference, 'worker.py', *pins[1:])}):
-            self.assertEqual(self.load(), (None, 'the evaluate is not a pass of these bytes under this calibration'))
-
-    def test_an_evaluator_change_invalidates_it(self):
+    async def test_a_changed_checker_keeps_the_record_and_is_said(self):
+        self.store(correctness())
         gate = copy.deepcopy(RUNTIME)
         gate['gate_files']['/opt/cpu_gate.py']['sha256'] = '0' * 64
-        files = task_registry.trusted_files(VARIANT.task)
-        files = (*files[:3], {**files[3], 'oracle_common.py': 'changed'})
-        # The judge's own wrapper and test loop count too (JUDGE_FILES).
+        grade, record = self.configure()
+        self.assertEqual(record['correctness_changed'], [])
+        first = await grade.report()
+        grade, record = self.configure(runtime=gate)
+        self.assertEqual(record['correctness_changed'], ['gate_files'])
+        self.assertEqual(await grade.report(), first)
+        self.assertEqual(len(self.requests), 1)  # no timing depends on the CPU gate
+        self.assertTrue(record['used'])
+
+    async def test_what_affects_a_timing_asks_for_a_new_one(self):
+        self.store(correctness())
+        await self.configure()[0].report()
         read = Path.read_text
-        self.assertEqual(self.load(now=identity(image='sha256:other')), (None, 'evaluator changed: image'))
-        self.assertEqual(self.load(now=identity(runtime=gate)), (None, 'evaluator changed: gate_files'))
-        with mock.patch.object(start_grade, 'trusted_files', return_value=files):
-            self.assertEqual(self.load(now=identity()), (None, 'evaluator changed: judge_files'))
+        files = task_registry.trusted_files(VARIANT.task)
+        changes = {'image': (mock.patch.dict({}), {'image': 'sha256:other'}),
+                   'trusted file': (mock.patch.object(start_grade, 'trusted_files', return_value=(
+                       *files[:3], {**files[3], 'oracle_common.py': 'changed'})), {}),
+                   'compiler': (mock.patch.object(start_grade, 'COMPILER', 'other'), {}),
+                   'GPU': (mock.patch.object(start_grade, 'DEVICE', 'other'), {})}
         for name in start_grade.JUDGE_FILES:
-            with mock.patch.object(Path, 'read_text', lambda path, *a, **k: read(path, *a, **k) + '#' * (path.name == name)):
-                now = identity()
-            self.assertEqual(self.load(now=now), (None, 'evaluator changed: judge_files'))
-        for name in ('COMPILER', 'DEVICE'):
-            with mock.patch.object(start_grade, name, 'other'):
-                self.assertEqual(self.load(now=identity()), (None, 'evaluator changed: judge'))
-        # Where an executor keeps its sandboxes decides no verdict.
-        self.assertEqual(identity(runtime={**RUNTIME, 'state_directory': '/elsewhere'}), identity())
+            changes[name] = mock.patch.object(Path, 'read_text', lambda path, *a, name=name, **k: read(path, *a, **k)
+                                              + '#' * (path.name == name)), {}
+        for count, (name, (patched, setup)) in enumerate(changes.items(), 2):
+            with self.subTest(name), patched:
+                grade, record = self.configure(**setup)
+                await grade.report()
+                self.assertEqual(len(self.requests), count)
 
-    def test_configure_is_off_by_default_and_says_why_a_grade_is_not_used(self):
-        def configure(config, variant=VARIANT):
-            return start_grade.configure(config, variant, IMAGE, RUNTIME, self.directory)
-        on = {'start_kernel_pregraded': True}
-        self.assertEqual(configure(on), (None, {'sha256': VARIANT.sha256, 'used': False, 'reason': 'no file'}))
-        self.load()
-        self.assertEqual(configure({}), (None, None))
-        self.assertEqual(configure(on, None), (None, None))
-        grade, record = configure(on)
-        self.assertEqual(grade, self.grade)
-        self.assertEqual(record, {'sha256': VARIANT.sha256, 'used': True, 'reason': None, 'latency_ms': .1,
-                                  'graded_at': '2026-12-22T00:00:00Z'})
-        with self.assertRaisesRegex(ValueError, 'true or false'):
-            configure({'start_kernel_pregraded': 'yes'})
+    async def test_the_report_joins_both_parts(self):
+        self.store(correctness(cpu_gate_time={'seconds': 127.6, 'limit_seconds': 885}))
+        grade, record = self.configure()
+        self.assertEqual((record['used'], record['reason']), (False, None))
+        shown = await grade.report()
+        self.assertTrue(shown['correct'] and shown['eligible'] and shown['numerically_correct'])
+        self.assertEqual((shown['latency_ms'], shown['service_request_id']), (.1, 'request-7'))  # not the check's
+        self.assertEqual(shown['cpu_checks']['synccheck']['report'], {'verdict': 'clean', 'findings_total': 0})
+        self.assertEqual(shown['cpu_gate_time'], {'seconds': 127.6, 'limit_seconds': 600})  # today's limit
+        self.assertEqual(shown[start_grade.MARKER]['service_request_id'], 'request-7')
+        self.assertEqual((record['used'], record['latency_ms']), (True, .1))
+        self.assertIsNotNone(performance_reward.score_evaluation(TASK_ID, VARIANT.sha256, shown)['reward'])
 
-    def test_committed_grades_are_of_registered_start_kernels_and_name_no_path(self):
+    def test_committed_records_are_of_registered_start_kernels_that_passed(self):
         known = {v.sha256 for v in start_kernel.variants().values()}
-        for path in start_grade.GRADED.glob('*'):
-            with self.subTest(path=path.name):
-                self.assertIn(path.stem, known)
-                self.assertEqual(json.loads(path.read_text())['sha256'], path.stem)
-                self.assertIsNone(re.search(r'"/|/mnt|/home|/tmp', path.read_text()))
+        paths = list(start_grade.CORRECTNESS.glob('*'))
+        self.assertEqual({p.stem for p in paths}, known)
+        self.assertEqual(start_grade.failed_kernels(), [])
+        for variant in start_kernel.variants().values():
+            with self.subTest(variant.id):
+                record, reason = start_grade.load_correctness(variant)
+                self.assertIsNone(reason)
+                self.assertEqual({c['report']['verdict'] for c in record['report']['cpu_checks'].values()}, {'clean'})
+                self.assertIsInstance(record['large_compile'], bool)
+        for path in paths:
+            self.assertIsNone(re.search(r'"/|/mnt|/home|/tmp', path.read_text()))
+
+
+# One process of the store's concurrency test: every "measurement" adds a line to the log.
+WORKER = """
+import asyncio, os, sys, time
+from pathlib import Path
+from unittest import mock
+from examples.tirx_agent import start_grade
+from examples.tirx_agent.test_start_grade import VARIANT, timed
+root, mode = Path(sys.argv[1]), sys.argv[2]
+start_grade.POLL_SECONDS = .05
+async def measure():
+    with open(root / 'measured', 'a') as log:
+        log.write(f'{os.getpid()}\\n')
+    await asyncio.sleep(.5)
+    if mode == 'die':
+        os._exit(9)
+    return timed()
+timing = asyncio.run(start_grade.shared_timing(root / 'store' / 't.json', VARIANT, {'a': 'b'}, measure))
+print(timing['report']['latency_ms'])
+"""
+
+
+class SharedTimingTests(unittest.IsolatedAsyncioTestCase):
+    """The timing store: one measurement at a time, whole files, and no episode held up by it."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.path = self.root / 'store' / 't.json'
+        poll = mock.patch.object(start_grade, 'POLL_SECONDS', .02)
+        poll.start()
+        self.addCleanup(poll.stop)
+        self.calls = 0
+
+    async def measure(self):
+        self.calls += 1
+        await asyncio.sleep(.1)
+        return timed()
+
+    async def shared(self, measure=None, identity=None):
+        return await start_grade.shared_timing(self.path, VARIANT, identity or {'a': 'b'}, measure or self.measure)
+
+    def process(self, mode):
+        return subprocess.Popen([sys.executable, '-c', WORKER, str(self.root), mode], cwd=ROOT,
+                                stdout=subprocess.PIPE, text=True)
+
+    def measured(self):
+        return (self.root / 'measured').read_text().split()
+
+    def test_concurrent_processes_measure_once(self):
+        workers = [self.process('ok') for _ in range(6)]
+        self.assertEqual([(w.communicate()[0].strip(), w.returncode) for w in workers], [('.1'.replace('.', '0.'), 0)] * 6)
+        self.assertEqual(len(self.measured()), 1)
+        self.assertEqual(sorted(p.name for p in self.path.parent.iterdir()), ['t.json', 't.lock'])
+
+    def test_a_holder_that_died_leaves_no_lock(self):
+        dead = self.process('die')
+        dead.communicate()
+        self.assertEqual(dead.returncode, 9)
+        self.assertTrue(self.path.with_suffix('.lock').exists())
+        alive = self.process('ok')
+        self.assertEqual((alive.communicate()[0].strip(), alive.returncode), ('0.1', 0))
+        self.assertEqual(len(self.measured()), 2)
+
+    async def test_a_waiter_reads_what_the_holder_stored_and_takes_over_when_it_fails(self):
+        async def fail():
+            await asyncio.sleep(.1)
+            raise RuntimeError('no timing')
+        first, second = await asyncio.gather(self.shared(fail), self.shared(), return_exceptions=True)
+        self.assertIsInstance(first, RuntimeError)
+        self.assertEqual((second['report']['latency_ms'], self.calls), (.1, 1))
+        self.assertEqual(await self.shared(fail), second)
+
+    async def test_a_damaged_or_foreign_file_is_replaced(self):
+        good = await self.shared()
+        bad = [b'', b'{"schema": 1', b'[]', json.dumps({**good, 'identity': {}}).encode(),
+               json.dumps({**good, 'schema': 0}).encode(), json.dumps({**good, 'timed_at': None}).encode(),
+               json.dumps({**good, 'report': {**good['report'], 'latency_ms': None}}).encode(),
+               json.dumps({**good, 'report': {**good['report'], 'device_uuid': 'other'}}).encode()]
+        for count, data in enumerate(bad, 2):
+            with self.subTest(data=data[:40]):
+                self.path.write_bytes(data)
+                self.assertEqual((await self.shared())['report'], good['report'])
+                self.assertEqual(self.calls, count)
+
+    async def test_an_invalid_measurement_is_not_stored(self):
+        async def measure():
+            return {**timed(), 'latency_ms': 0}
+        with self.assertRaises(ValueError):
+            await self.shared(measure)
+        self.assertFalse(self.path.exists())
+
+    def begin(self, measure=None):
+        return start_grade.begin_timing(self.path, VARIANT, {'a': 'b'}, measure or self.measure)
+
+    async def test_the_episodes_of_a_process_share_one_task_that_outlives_its_starter(self):
+        tasks = []
+
+        async def episode():
+            tasks.append(self.begin())
+            await asyncio.sleep(60)
+        starter = asyncio.create_task(episode())
+        await asyncio.sleep(.02)
+        starter.cancel()
+        self.assertIs(self.begin(), tasks[0])
+        timing, reason = await tasks[0]
+        self.assertEqual((timing['report']['latency_ms'], reason, self.calls), (.1, None, 1))
+        self.assertIs(self.begin(), tasks[0])
+
+    async def test_a_failure_is_remembered_for_a_while_and_a_hang_gives_up(self):
+        async def fail():
+            self.calls += 1
+            raise RuntimeError('judge down')
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(await self.begin(fail), (None, 'not timed: RuntimeError'))
+            self.assertEqual(await self.begin(fail), (None, 'not timed: RuntimeError'))
+            self.assertEqual(self.calls, 1)
+            with mock.patch.object(start_grade, 'FAILED_SECONDS', 0):
+                self.assertIsNone((await self.begin())[1])
+            self.path.unlink()
+            # Another process holds the lock and never finishes: the wait ends, and the lock stays its own.
+            with open(self.path.with_suffix('.lock'), 'a') as held, \
+                    mock.patch.object(start_grade, 'PENDING_SECONDS', .1), \
+                    mock.patch.object(start_grade, '_timings', start_grade.weakref.WeakKeyDictionary()):
+                fcntl.flock(held, fcntl.LOCK_EX)
+                started = time.monotonic()
+                self.assertEqual(await self.begin(), (None, 'not timed: TimeoutError'))
+                self.assertLess(time.monotonic() - started, 5)
+
+    async def test_an_evaluate_waits_outside_the_models_time_and_stops_at_the_cap(self):
+        from .episode_clock import CLOCK, EpisodeClock, WaitCapExceeded
+        grade = start_grade.StartGrade(VARIANT, correctness(), self.begin(), {})
+        clock = EpisodeClock(100, 200)
+        token = CLOCK.set(clock)
+        try:
+            self.assertEqual((await grade.report())['latency_ms'], .1)
+            waited = clock.record()['excluded_counts'], clock.excluded_seconds()
+            self.assertEqual(waited[0], {'start_timing': 1})
+            self.assertGreater(waited[1], .05)
+            CLOCK.set(EpisodeClock(.01, .01))
+            grade.timing = asyncio.get_running_loop().create_future()
+            with self.assertRaises(WaitCapExceeded):
+                await grade.report()
+            self.assertFalse(grade.timing.cancelled())
+        finally:
+            CLOCK.reset(token)
 
 
 class EpisodeTests(unittest.IsolatedAsyncioTestCase):
@@ -213,14 +404,14 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(shown['stored'][0], shown['real'][0])
         self.assertEqual(shown['stored'][1], ['look', 'look'])
         self.assertIn('latency_ms', shown['stored'][0][-1])
-        for word in ('start_graded', 'graded_at', '2026-12-22', 'request-1', 'pregraded'):
+        for word in ('start_graded', 'timed_at', '2026-12-22', 'request-', 'pregraded'):
             self.assertNotIn(word, shown['stored'][0][-1])
         real, stored = shown['real'][2], shown['stored'][2]
         self.assertEqual(stored.reward, real.reward)
         self.assertEqual(stored.tokens, real.tokens)
         [candidate] = stored.metadata['tirx_candidates']
-        self.assertEqual(candidate['report'][start_grade.MARKER],
-                         {'graded_at': '2026-12-22T00:00:00Z', 'service_request_id': 'request-1'})
+        self.assertEqual(candidate['report'][start_grade.MARKER]['service_request_id'], 'request-7')
+        self.assertTrue(self.grade.record['used'])
         self.assertEqual(stored.metadata['tirx_performance_score']['median_latency_ms'], .1)
         self.assertEqual(start_grade.requests_saved(stored.metadata), 1)
         self.assertEqual(start_grade.requests_saved(real.metadata), 0)
@@ -247,6 +438,33 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(start_grade.MARKER, second['report'])
         self.assertEqual(sample.metadata['tirx_performance_score']['median_latency_ms'], .05)
         self.assertEqual(start_grade.requests_saved(sample.metadata), 1)
+
+    async def test_an_episode_waits_only_when_it_evaluates_the_unchanged_start(self):
+        self.grade.timing = pending = asyncio.get_running_loop().create_future()
+        evaluator = Evaluator(.05)
+        sample, _, _ = await self.phase([LOOK, REWRITE, EVALUATE], evaluator, max_turns=3, start_grade=self.grade)
+        self.assertEqual((evaluator.sources, sample.metadata['tirx_performance_score']['median_latency_ms']),
+                         (['rewritten'], .05))
+        # Two episodes evaluate it before it is timed: both wait for the one request, neither sends its own.
+        evaluator = Evaluator(9.)
+        episodes = [asyncio.create_task(self.phase([EVALUATE], evaluator, max_turns=1, start_grade=self.grade))
+                    for _ in range(2)]
+        done, _ = await asyncio.wait(episodes, timeout=.2)
+        self.assertEqual(done, set())
+        pending.set_result(make_grade().timing.result())
+        for sample, _, _ in await asyncio.gather(*episodes):
+            self.assertEqual(sample.metadata['tirx_performance_score']['median_latency_ms'], .1)
+        self.assertEqual(evaluator.sources, [])
+
+    async def test_a_failed_timing_falls_back_to_the_evaluator(self):
+        self.grade.timing = asyncio.get_running_loop().create_future()
+        self.grade.timing.set_result((None, 'not timed: TimeoutError'))
+        evaluator = Evaluator(.1)
+        sample, _, _ = await self.phase([EVALUATE], evaluator, max_turns=1, start_grade=self.grade)
+        self.assertEqual(evaluator.sources, [VARIANT.source])
+        self.assertNotIn(start_grade.MARKER, sample.metadata['tirx_candidates'][0]['report'])
+        self.assertEqual(self.grade.record, {'used': False, 'reason': 'not timed: TimeoutError'})
+        self.assertGreater(sample.reward, 0)
 
     async def two_phases(self, actions, evaluator):
         sample, workspace, _ = await self.phase([EVALUATE], evaluator, max_turns=1, stop_on_correct=True,
@@ -299,44 +517,46 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows, {'stored': (None, 1, True, (0, 1)), 'real': (.1, 0, False, (0, 0))})
 
 
-class GradingScriptTests(unittest.IsolatedAsyncioTestCase):
+@unittest.skipUnless(importlib.util.find_spec('kcoral'), 'needs the judge client')
+class CheckScriptTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.script = load_script('grade_start_kernel')
-        self.scratch = tempfile.TemporaryDirectory()
-        self.output = Path(self.scratch.name)
+        self.script = load_script('check_start_kernels')
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.output, self.slept = Path(scratch.name), []
 
-    def tearDown(self):
-        self.scratch.cleanup()
-
-    async def grade(self, evaluator):
+    async def check(self, evaluator):
         async def sleep(seconds):
             self.slept.append(seconds)
-        self.slept = []
-        with redirect_stdout(io.StringIO()):
-            return await self.script.grade(VARIANT, evaluator, identity(), self.output, sleep)
+        self.printed = io.StringIO()
+        with redirect_stdout(self.printed):
+            return await self.script.check(VARIANT, evaluator, start_grade.evaluator_identity(VARIANT, IMAGE, RUNTIME),
+                                           self.output, sleep)
 
-    async def test_one_request_writes_a_file_an_episode_uses(self):
-        t = VARIANT.latency_ms
-        evaluator = Evaluator(t)
-        path = await self.grade(evaluator)
+    def stored(self):
+        return start_grade.load_correctness(VARIANT, self.output / 'correctness')
+
+    async def test_one_request_writes_a_record_an_episode_uses(self):
+        evaluator = Evaluator(VARIANT.latency_ms)
+        self.assertTrue(await self.check(evaluator))
         self.assertEqual(evaluator.sources, [VARIANT.source])
-        self.assertEqual(path, self.output / 'graded' / f'{VARIANT.sha256}.json')
-        grade, reason = start_grade.load(VARIANT, identity(), path.parent)
-        self.assertIsNone(reason)
-        self.assertEqual(grade['evaluate']['latency_ms'], t)
-        self.assertIn('worker_steps', (self.output / f'{VARIANT.id}.json').read_text())  # the full reports, kept aside
+        record, reason = self.stored()
+        self.assertEqual((record['report']['correct'], record['large_compile'], reason), (True, False, None))
+        self.assertNotIn('update latency_ms', self.printed.getvalue())
+        self.assertIn('worker_steps', (self.output / f'{VARIANT.id}.json').read_text())  # the full report, kept aside
+        await self.check(Evaluator(VARIANT.latency_ms / 1.2))
+        self.assertIn('update latency_ms', self.printed.getvalue())
 
-    async def test_a_failure_or_an_unrecorded_speedup_writes_no_file(self):
+    async def test_a_failure_is_stored_and_no_verdict_is_not(self):
         failed = {'correct': False, 'eligible': False, 'numerically_correct': False, 'failure_kind': 'correctness'}
-        cases = {'evaluate did not pass': (failed,),
-                 'faster than the recorded': (VARIANT.latency_ms / 1.2,)}
-        for message, latencies in cases.items():
-            with self.subTest(message):
-                with self.assertRaisesRegex(RuntimeError, message):
-                    await self.grade(Evaluator(*latencies))
-                self.assertFalse((self.output / 'graded').exists())
+        self.assertFalse(await self.check(Evaluator(failed)))
+        self.assertIs(self.stored()[0]['report']['correct'], False)
+        self.assertEqual(start_grade.failed_kernels(self.output / 'correctness'), [VARIANT.sha256])
+        (self.output / 'correctness' / f'{VARIANT.sha256}.json').unlink()
+        with self.assertRaisesRegex(RuntimeError, 'no verdict: cpu_check_timeout'):
+            await self.check(Evaluator({**failed, 'numerically_correct': None, 'failure_kind': 'cpu_check_timeout'}))
+        self.assertEqual(self.stored(), (None, 'no correctness record'))
 
-    @unittest.skipUnless(importlib.util.find_spec('kcoral'), 'needs the judge client')
     async def test_an_unanswered_evaluate_is_sent_again(self):
         from .kcoral_evaluator import RETRYABLE_JUDGE_ERRORS, EvaluationInfrastructureError
         passing, calls = Evaluator(VARIANT.latency_ms), []
@@ -346,7 +566,7 @@ class GradingScriptTests(unittest.IsolatedAsyncioTestCase):
             if len(calls) == 1:
                 raise EvaluationInfrastructureError(next(iter(RETRYABLE_JUDGE_ERRORS)))
             return await passing(source, metadata)
-        await self.grade(busy_once)
+        await self.check(busy_once)
         self.assertEqual((len(calls), self.slept), (2, [30]))
 
 
@@ -398,7 +618,8 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
         rollout.GenerateState = lambda args: types.SimpleNamespace(tokenizer=tokenizer)
         args = types.SimpleNamespace(rollout_max_context_len=131072, sglang_router_ip='h', sglang_router_port=1)
         environment = {'TIRX_RL_CONFIG': str(directory / 'config.json'), 'TIRX_RL_OUTPUT': str(directory),
-                       'TIRX_TASK_RUNTIME': str(directory / 'runtime.json'), 'TIRX_SANDBOX_BACKEND': 'docker'}
+                       'TIRX_TASK_RUNTIME': str(directory / 'runtime.json'), 'TIRX_SANDBOX_BACKEND': 'docker',
+                       'TIRX_RL_RUNTIME': str(directory.parent / 'runtime')}
         with mock.patch.dict('os.environ', environment), \
                 mock.patch.dict(sys.modules, {'slime.rollout.sglang_rollout': rollout}), \
                 mock.patch('slime.utils.http_utils.post', post), \
@@ -409,28 +630,33 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
             segments = await generate.generate(args, sample, {'temperature': 1})
         return sample, segments, evaluator
 
-    async def test_the_config_key_selects_the_stored_grade(self):
-        grade = make_grade()
-        with tempfile.TemporaryDirectory() as scratch:
-            scratch = Path(scratch)
-            graded = scratch / 'graded'
-            graded.mkdir()
-            grade['evaluator'] = start_grade.evaluator_identity(VARIANT.task, IMAGE, {'backend': 'docker'})
-            (graded / f'{VARIANT.sha256}.json').write_text(json.dumps(grade))
-            real = start_grade.configure
-            with mock.patch('examples.tirx_agent.generate.configure_start_grade',
-                            lambda *a: real(*a, directory=graded)):
-                off, off_segments, asked = await self.run_generate(scratch / 'off')
-                self.assertEqual(len(asked.sources), 1)
-                self.assertNotIn('tirx_start_grade', off.metadata)
-                on, on_segments, asked = await self.run_generate(scratch / 'on', start_kernel_pregraded=True)
-                self.assertEqual(len(asked.sources), 0)
-                (graded / f'{VARIANT.sha256}.json').unlink()
-                missing, _, asked = await self.run_generate(scratch / 'missing', start_kernel_pregraded=True)
-                self.assertEqual(len(asked.sources), 1)
-        self.assertEqual(missing.metadata['tirx_start_grade'],
-                         {'sha256': VARIANT.sha256, 'used': False, 'reason': 'no file'})
-        self.assertTrue(on.metadata['tirx_start_grade']['used'])
+    async def test_the_config_key_selects_the_shared_grade(self):
+        requests = []
+
+        async def time_kernel(variant, large_compile, image, runtime, judge_url, directory):
+            requests.append((variant.id, large_compile, judge_url, directory.parent.name))
+            if fail:
+                raise RuntimeError('judge down')
+            return timed()
+        with tempfile.TemporaryDirectory() as scratch, mock.patch.object(start_grade, 'time_kernel', time_kernel):
+            scratch, fail = Path(scratch), True
+            off, off_segments, asked = await self.run_generate(scratch / 'off')
+            self.assertEqual((len(asked.sources), requests), (1, []))
+            self.assertNotIn('tirx_start_grade', off.metadata)
+            failed, _, asked = await self.run_generate(scratch / 'failed', start_kernel_pregraded=True)
+            self.assertEqual((len(asked.sources), len(requests)), (1, 1))
+            fail = False
+            start_grade._timings.clear()
+            on, on_segments, asked = await self.run_generate(scratch / 'on', start_kernel_pregraded=True)
+            self.assertEqual((len(asked.sources), len(requests)), (0, 2))
+            start_grade._timings.clear()  # another run: it reads the file
+            again, _, asked = await self.run_generate(scratch / 'again', start_kernel_pregraded=True)
+            self.assertEqual((len(asked.sources), len(requests)), (0, 2))
+        self.assertEqual(requests[1], (VARIANT.id, False, 'u', 'start-timings'))
+        self.assertEqual({k: failed.metadata['tirx_start_grade'][k] for k in ('used', 'reason')},
+                         {'used': False, 'reason': 'not timed: RuntimeError'})
+        for sample in (on, again):
+            self.assertTrue(sample.metadata['tirx_start_grade']['used'])
         self.assertEqual((on.metadata['tirx_termination'], on.reward), (off.metadata['tirx_termination'], off.reward))
         self.assertEqual(on.metadata['tirx_termination'], 'submitted')
         self.assertEqual([s.tokens for s in on_segments], [s.tokens for s in off_segments])

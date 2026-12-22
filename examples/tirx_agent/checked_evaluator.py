@@ -247,6 +247,12 @@ def check_passed(item):
                                   and item.get('failure_kind') is None and item.get('status') == 'passed')
 
 
+def needs_large_compile(checks):
+    """Whether the CPU checks found loops the compiler unrolls, so the build and measure get the larger budget."""
+    return any((item.get('report') or {}).get('analysis_normalization', {}).get('verified_refolded_loops')
+               for item in checks.values() if isinstance(item, dict))
+
+
 class CheckedEvaluator:
     """Recheck immutable bytes in a separate CPU sandbox before the GPU worker."""
     def __init__(self, directory, image, url, *, size=None, task='gemm', execution_runtime=None, launch_deadline=True):
@@ -267,8 +273,7 @@ class CheckedEvaluator:
                                    launch_deadline=launch_deadline)
 
     async def _evaluate_clean(self, source, metadata, checks):
-        if any(item.get('report', {}).get('analysis_normalization', {}).get('verified_refolded_loops')
-               for item in checks.values()):
+        if needs_large_compile(checks):
             report = await self.gpu(source, metadata, large_compile=True)
         else:
             report = await self.gpu(source, metadata)
@@ -300,9 +305,7 @@ class CheckedEvaluator:
         the GPU's as cpu_gate_unfinished."""
         # These bytes are not proven by a pass here (KcoralEvaluator record_proof): a later evaluation of
         # them takes the usual path, where a hang in the kernel is kernel_timeout.
-        checks = cpu.get('cpu_checks') or {}
-        large = any((item.get('report') or {}).get('analysis_normalization', {}).get('verified_refolded_loops')
-                    for item in checks.values() if isinstance(item, dict))
+        large = needs_large_compile(cpu.get('cpu_checks') or {})
         gpu = await self.gpu(source, metadata, large_compile=large, record_proof=False)
         gpu['evaluated_by'] = 'gpu'
         if gpu.get('correct'):

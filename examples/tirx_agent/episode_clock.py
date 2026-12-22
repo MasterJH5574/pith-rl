@@ -19,6 +19,8 @@ config's "episode_clock": "model" it does not count:
                  already left out within it. A
                  failure of the kernel (a verdict, a limit while it runs or is timed) or an ambiguous
                  one stays the model's time.
+- start_timing   an evaluate of the unchanged start kernel waiting for the timing request all episodes that
+                 start from it share (start_grade.py).
 - cpu_gate_overrun  a CPU gate that overran its budget and was run again with more resources
                  (checked_evaluator.ESCALATION_SECONDS): the overrun attempt and the escalated run's
                  time beyond the budget, so the two cost the model the budget at most, as an
@@ -42,7 +44,7 @@ import threading
 import time
 
 WAIT_KINDS = ('judge_slot', 'judge_queue', 'judge_busy', 'sandbox_queue', 'cpu_gate_overrun',
-              'judge_infra_failure')
+              'judge_infra_failure', 'start_timing')
 # Real time an episode may take, as a multiple of episode_seconds, however long it waited.
 DEFAULT_CAP_FACTOR = 2.0
 

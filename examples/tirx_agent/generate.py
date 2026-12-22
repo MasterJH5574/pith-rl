@@ -509,15 +509,18 @@ async def generate(args, sample, sampling_params, evaluation=False):
                          f'are not the configuration\'s {list(options)}')
     if runtime.get('image_format') == 'enroot-squashfs' and execution_runtime['backend'] != 'enroot':
         raise ValueError('The selected task runtime requires the Enroot execution backend')
-    # "start_kernel_pregraded": true answers an evaluate of the unchanged start kernel
-    # from its grade measured before the run (start_grade.py), when that is valid for this image, gate,
-    # judge and calibration; otherwise, and by default, they are measured in the episode.
-    start_grade, grade_record = configure_start_grade(config, start, image, execution_runtime)
+    # "start_kernel_pregraded": true answers an evaluate of the unchanged start kernel from its stored
+    # correctness and a timing shared by every run (start_grade.py), which is measured now, in the
+    # background, when no stored one fits this setup. Without either, and by default, the kernel is
+    # evaluated in the episode. A stored failure of any start kernel stops the run here.
+    start_grade, grade_record = configure_start_grade(config, start, image, execution_runtime,
+                                                      Path(os.environ['TIRX_RL_OUTPUT']) / 'start-timings')
     if grade_record is not None:
         sample.metadata['tirx_start_grade'] = grade_record
-        print(f'{directory.name}: start kernel {start.id}: ' + (
-            f'using its grade of {grade_record["graded_at"]}' if start_grade is not None else
-            f'its stored grade is not used ({grade_record["reason"]}); it is measured in the episode'), flush=True)
+        changed = grade_record.get('correctness_changed')
+        print(f'{directory.name}: start kernel {start.id}: '
+              + (f'no shared grade ({grade_record["reason"]})' if start_grade is None else 'shared grade')
+              + (f'; checked before a change of {", ".join(changed)}' if changed else ''), flush=True)
     save(directory / 'manifest.json', {'config':config, 'runtime':runtime, 'image':image,
          'sandbox_runtime': execution_runtime,
          'sampling':sampling_params, 'prompt':sample.prompt, 'instructions':instructions})

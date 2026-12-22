@@ -656,6 +656,19 @@ def _launch_deadline(manifest):
     return seconds
 
 
+# Set for a request that only times a kernel (manifest timing_only, a staged measure only; staged_measure
+# TIMING_ONLY_ENV): no test case is judged and the report gives no verdict.
+TIMING_ONLY_ENV = 'TIRX_TIMING_ONLY'
+
+
+def _timing_only(manifest):
+    """The manifest's timing_only (a staged measure only)."""
+    only = manifest.get('timing_only', False)
+    if only not in (True, False) or (only and manifest.get('staged') is not True):
+        raise ValueError('timing_only must be true or false, and needs the staged measure')
+    return only
+
+
 def deadline_breach(exit_code, last, deadline, seconds):
     """{'case', 'outcome', 'waited_seconds', 'limit_seconds'} when a measure ended at its launch deadline,
     else None. The exit code and the phase line come from the measure's process, which also runs the
@@ -945,6 +958,8 @@ def prepare_measure(files, entry, manifest):
     oracle = (staged_oracle(files, entry),) if manifest.get('staged') else ()
     seconds = _measure_seconds(manifest, manifest.get('large_compile') is True)
     deadline = _launch_deadline(manifest)
+    extra = {**({DEADLINE_ENV: repr(deadline)} if deadline is not None else {}),
+             **({TIMING_ONLY_ENV: '1'} if _timing_only(manifest) else {})}
     artifacts, digests, large_compile = _stage_artifacts(entry, manifest)
     prepared = _PreparedMeasure(files, entry, digests)
     prepared.artifacts, prepared.large_compile, prepared.seconds = artifacts, large_compile, seconds
@@ -954,7 +969,7 @@ def prepare_measure(files, entry, manifest):
         prepared.box, cmd, env, prepared.trusted_paths = _sandbox_launch(
             files, ('/opt/trusted/' + LAUNCHER, entry, str(GO_TIMEOUT), *oracle), gpu=True,
             large_compile=large_compile, artifacts=artifacts, wall=seconds,
-            **({'env_extra': {DEADLINE_ENV: repr(deadline)}} if deadline is not None else {}),
+            **({'env_extra': extra} if extra else {}),
             **_raised_cpu(manifest, seconds))
         prepared.cpu_limits = list(_cpu_limits(large_compile, wall=seconds, **_raised_cpu(manifest, seconds)))
         prepared.cpu_before = resource.getrusage(resource.RUSAGE_CHILDREN)

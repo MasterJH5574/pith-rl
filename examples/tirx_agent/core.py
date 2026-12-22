@@ -1122,9 +1122,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     /workspace/kernel.py before the episode: those bytes count as unchanged for kernel_probe and the
     forecast words them as FORECAST_EVALUATE. They are no incumbent; the finalizer evaluates them as
     any saved kernel.py when the episode never did.
-    start_grade (start_grade.load) is the grade of exactly those bytes, measured before the episode: every
-    evaluate of them returns its report, without the CPU gate or the judge. They are still no incumbent until evaluated, and tool_result shows what it shows of
-    any pass.
+    start_grade (start_grade.StartGrade) holds the grade of exactly those bytes, shared by the episodes that
+    start from them: every evaluate of them returns its report, without the CPU gate or the judge. They
+    are still no incumbent until evaluated, and tool_result shows what it shows of any pass.
     turn_cap_note reports max_turn_tokens as tokens_per_turn in every episode_progress (the caller
     states it in the instructions, turn_cap_instructions). observation_elision (OBSERVATION_ELISIONS)
     is how limit_lines cuts a command output over max_output_lines. finding_feedback
@@ -1291,13 +1291,13 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             report = deepcopy(earlier["report"])
             report["evaluation_reused_from"] = report.get("evaluation_reused_from") or {
                 "candidate": earlier["id"], "service_request_id": earlier["report"].get("service_request_id")}
-        elif start_grade is not None and digest == start_grade["sha256"]:
-            # The unchanged start kernel, graded before the episode (start_grade.py): no CPU gate, no
-            # judge request. The report says so in start_graded_from, which the model is not shown.
-            from .start_grade import evaluate_report
-            report = evaluate_report(start_grade)
         else:
-            report = deepcopy(await evaluate(source, deepcopy(task_metadata)))
+            # The unchanged start kernel's shared grade (start_grade.py): no CPU gate, no judge request of
+            # this episode. The report says so in start_graded_from, which the model is not shown.
+            report = (await start_grade.report() if start_grade is not None and digest == start_grade.sha256
+                      else None)
+            if report is None:
+                report = deepcopy(await evaluate(source, deepcopy(task_metadata)))
         compute_reward(report)  # Validate the trusted evaluator contract.
         record = {"id": len(sample.metadata["tirx_candidates"]) + 1,
                   "sha256": digest,

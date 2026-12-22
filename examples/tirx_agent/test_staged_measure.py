@@ -91,6 +91,14 @@ def samples_ms(function, args, *, number=50, repeat=3):
         BACKENDS.append('stub')
     return samples
 '''
+# The digest of the timed function's arguments in place of a backend name.
+DIGEST_TIMING = r'''
+def samples_ms(function, args, *, number=50, repeat=3):
+    import hashlib, torch
+    data = [a.contiguous().view(torch.uint8).numpy() if isinstance(a, torch.Tensor) else a.data for a in args]
+    BACKENDS.append(hashlib.sha256(b''.join(a.tobytes() for a in data)).hexdigest())
+    return [1.0]
+'''
 # The stand-in candidate: Torch's answer written into the output buffers, with a behaviour at its
 # n-th call (a case is one call; timing calls follow the last case).
 KERNEL = r'''
@@ -194,7 +202,8 @@ def reference(inputs):
 """
 
 
-def measure(task, behaviour, staged, *, seed=1234, size=None, budget=8, slow_plan=False):
+def measure(task, behaviour, staged, *, seed=1234, size=None, budget=8, slow_plan=False,
+            timing_only=False):
     """The envelope (or the raised error's text) of one stub measure of the stand-in kernel."""
     import hashlib
     worker, oracle, files = judge_files(task, size)
@@ -221,7 +230,8 @@ def measure(task, behaviour, staged, *, seed=1234, size=None, budget=8, slow_pla
         for name, data in artifacts.items():
             (Path(request) / 'prepared' / name).write_bytes(data)
         manifest = {'artifact_sha256': {k: hashlib.sha256(v).hexdigest() for k, v in artifacts.items()},
-                    'large_compile': False, **({'staged': True} if staged else {})}
+                    'large_compile': False, **({'staged': True} if staged else {}),
+                    **({'timing_only': True} if timing_only else {})}
         cwd = os.getcwd()
         os.chdir(request)
         try:
@@ -301,6 +311,50 @@ class StagedMeasureParityTests(unittest.TestCase):
         self.assertGreater(launcher['staged']['cases'], 0)
         self.assertGreaterEqual(launcher['staged']['plan_seconds'], 0)
         self.assertNotIn('staged', measure(self.TASKS[0], {}, False)['marks']['launcher'])
+
+
+class TimingOnlyTests(unittest.TestCase):
+    """A request that only times a kernel (manifest timing_only; start_grade.py)."""
+
+    def test_it_times_as_a_full_measure_and_gives_no_verdict(self):
+        full, only = (measure('silu_and_mul', {}, True, timing_only=flag) for flag in (False, True))
+        cases = len(json.loads(full['stdout'])['correctness_cases'])
+        full, report = json.loads(full['stdout']), json.loads(only['stdout'])
+        self.assertTrue(report['timing_only'])
+        self.assertEqual((report['correct'], report['eligible'], report['numerically_correct'], report['failure_kind']),
+                         (False, False, None, None))
+        self.assertNotIn('correctness_cases', report)
+        for field in ('sha256', 'timer_id', 'compiler_version', 'timing_backends'):
+            self.assertEqual(report[field], full[field])
+        for field in ('latency_ms', 'baseline_ms', 'candidate_samples_ms', 'baseline_samples_ms'):
+            self.assertEqual(type(report[field]), type(full[field]))
+        self.assertGreater(cases, 1)
+        self.assertEqual(only['marks']['launcher']['staged']['cases'], 1)
+        self.assertEqual([name for name, _ in only['marks']['phases']],
+                         ['go', 'bridge_ready', 'loaded', 'buffers_ready', 'copied_in', 'launched', 'copied_out',
+                          'timing', 'candidate_timed', 'baseline_timed', 'printed'])
+
+    def test_it_is_timed_on_the_buffers_a_full_measure_ends_with(self):
+        # The kernel's inputs at its last call, the same call in both kinds of measure: the last case's.
+        with mock.patch.object(sys.modules[__name__], 'STUB_TIMING', STUB_TIMING + DIGEST_TIMING):
+            full, only = (json.loads(measure('silu_and_mul', {}, True, timing_only=flag)['stdout'])['timing_backends']
+                          for flag in (False, True))
+        self.assertEqual([len(digest) for digest in only], [64, 64])
+        self.assertEqual(only, full)
+
+    def test_a_failing_kernel_is_a_failure_and_a_wrong_output_goes_unjudged(self):
+        self.assertEqual(json.loads(measure('silu_and_mul', {'1': 'error'}, True, timing_only=True)['stdout'])
+                         ['failure_kind'], 'execution')
+        wrong = json.loads(measure('silu_and_mul', {'1': 'wrong'}, True, timing_only=True)['stdout'])
+        self.assertEqual((wrong['failure_kind'], wrong['correct']), (None, False))
+
+    def test_it_needs_the_staged_measure(self):
+        only = executor()._timing_only
+        self.assertFalse(only({'staged': True}))
+        self.assertTrue(only({'staged': True, 'timing_only': True}))
+        for manifest in ({'timing_only': True}, {'staged': True, 'timing_only': 'yes'}):
+            with self.assertRaises(ValueError):
+                only(manifest)
 
 
 class PhaseMarksTest(unittest.TestCase):

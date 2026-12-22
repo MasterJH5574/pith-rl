@@ -11,6 +11,11 @@ case), the same phase lines, report and timing. The verdict and the report are t
 for the same seed. Only a staged measure has the per-launch deadline of the test runs (DEADLINE_ENV);
 with it, the report also records the limit and each test launch's span.
 
+A timing-only measure (TIMING_ONLY_ENV; a start kernel whose correctness is already established,
+start_grade.py) derives only the last case, launches the kernel on it once and then times it with the
+same calls on the same buffers as a full measure, which ends its cases with that one. It judges no
+output, so its report carries the timing and no verdict (correct stays False).
+
 This file runs on the judge only: the client uploads it with the launcher, never in our build or a
 model's sandbox. It imports task_worker for every helper, so the two cannot drift apart.
 """
@@ -47,6 +52,9 @@ DEADLINE_EXCEEDED, DEADLINE_NOT_STARTED = 86, 87
 DEADLINE_PHASE = 'kernel_deadline'
 # Poll interval: the first look is immediate, then the sleep doubles up to the cap.
 POLL_FIRST, POLL_MAX = 0.0002, 0.005
+
+# Set in the sandbox of a timing-only measure (remote_executor.TIMING_ONLY_ENV).
+TIMING_ONLY_ENV = 'TIRX_TIMING_ONLY'
 
 # Phase times for the request's record only (remote_executor._sandbox_marks reads the file once the
 # process has ended). Nothing here or there decides anything by them.
@@ -152,10 +160,11 @@ def launch(executable, args, limit, case, spans):
 
 class Plan:
     """Everything of one measure that is fixed before the GPU: the prepared identity, the seed and
-    every case's (name, state, expected), in the oracle's order."""
+    every case's (name, state, expected), in the oracle's order (timing_only: just the last)."""
 
-    def __init__(self, oracle, prepared, seed, cases):
+    def __init__(self, oracle, prepared, seed, cases, timing_only=False):
         self.oracle, self.prepared, self.seed, self.cases = oracle, prepared, seed, cases
+        self.timing_only = timing_only
 
 
 def plan(oracle_name):
@@ -173,7 +182,9 @@ def plan(oracle_name):
             or report['sha256'] != hashlib.sha256((TRUSTED / 'kernel.py').read_bytes()).hexdigest()):
         raise RuntimeError('Prepared artifacts do not match this evaluation')
     seed = secrets.randbits(32)
-    return Plan(oracle, prepared, seed, [(name, *derive_case(oracle, inputs)) for name, inputs in oracle.cases(seed)])
+    timing_only = os.environ.get(TIMING_ONLY_ENV) == '1'
+    cases = list(oracle.cases(seed))[-1 if timing_only else 0:]
+    return Plan(oracle, prepared, seed, [(name, *derive_case(oracle, inputs)) for name, inputs in cases], timing_only)
 
 
 def derive_case(oracle, inputs):
@@ -259,7 +270,13 @@ def measure(plan):
             raise KernelExecutionError(str(exc)) from exc
 
     try:
-        reports, failure, tensors = run_cases(oracle, plan.cases, run, 'cuda')
+        if plan.timing_only:
+            [(_, state, _)] = plan.cases
+            run(state)
+            tensors = [to_torch(state[buffer], 'cuda') for buffer in parameter_names(oracle)]
+            reports, failure = [], None
+        else:
+            reports, failure, tensors = run_cases(oracle, plan.cases, run, 'cuda')
     except KernelExecutionError as exc:
         return {**report, 'numerically_correct': False, 'failure_kind': 'execution',
                 'error': str(exc)[-2500:], 'input_seed': seed, **deadline}
@@ -273,8 +290,10 @@ def measure(plan):
     phase('trusted_timing')
     timing = samples_ms(oracle.torch_reference, tensors, number=50)
     mark('baseline_timed')
-    return {**report, 'numerically_correct': True, 'correct': True, 'eligible': True, 'failure_kind': None,
-            'correctness_cases': reports, 'input_seed': seed, 'tolerance': oracle.TOLERANCE,
+    verdict = {'timing_only': True, 'failure_kind': None} if plan.timing_only else {
+        'numerically_correct': True, 'correct': True, 'eligible': True, 'failure_kind': None,
+        'correctness_cases': reports, 'tolerance': oracle.TOLERANCE}
+    return {**report, **verdict, 'input_seed': seed,
             'latency_ms': float(np.median(measured)), 'baseline_ms': float(np.median(timing)),
             'timing_backends': list(BACKENDS), 'candidate_samples_ms': measured, 'baseline_samples_ms': timing,
             **deadline}
