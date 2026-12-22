@@ -1354,23 +1354,31 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         if hasattr(deadline, 'disarm'):
             deadline.disarm()  # the final evaluation is not cut short by the wait cap
         final, problem = None, None  # the digest of kernel.py as the episode leaves it, or why it has none
-        if evaluate_final_candidate:
-            # A kernel.py the evaluator cannot take ends as a missing one; one whose read timed out is
-            # unknown, perhaps for a cause of ours, so without a correct kernel the episode is not graded.
-            source, problem = await read_kernel(environment)
-            if problem and problem != 'missing':
-                sample.metadata['tirx_terminal_artifact_error'] = problem
-            # Judge newly saved bytes once, without giving the model another turn
-            # or retrying an already failed candidate as a correctness lottery.
-            if source is not None and source != seeded_kernel:
-                final = hashlib.sha256(source.encode()).hexdigest()
-                if not any(candidate['sha256'] == final for candidate in sample.metadata['tirx_candidates']):
-                    sample.metadata['tirx_terminal_evaluation'] = await evaluate_candidate(source)
-        if deferred_remeasure is not None and reason != 'first_correct':
-            # Not at the first-correct boundary: its kernel has passed, and the episode goes on.
-            deferral = Deferral(**deferred_remeasure)
-            await remeasure_candidates(deferral)
-            sample.metadata["tirx_deferred_remeasure"] = deferral.summary()
+        from .environment import SandboxInfrastructureError
+        try:
+            if evaluate_final_candidate:
+                # A kernel.py the evaluator cannot take ends as a missing one; one whose read failed is
+                # unknown, perhaps for a cause of ours, so without a correct kernel the episode is not graded.
+                source, problem = await read_kernel(environment)
+                if problem and problem != 'missing':
+                    sample.metadata['tirx_terminal_artifact_error'] = problem
+                # Judge newly saved bytes once, without giving the model another turn
+                # or retrying an already failed candidate as a correctness lottery.
+                if source is not None and source != seeded_kernel:
+                    final = hashlib.sha256(source.encode()).hexdigest()
+                    if not any(candidate['sha256'] == final for candidate in sample.metadata['tirx_candidates']):
+                        sample.metadata['tirx_terminal_evaluation'] = await evaluate_candidate(source)
+            if deferred_remeasure is not None and reason != 'first_correct':
+                # Not at the first-correct boundary: its kernel has passed, and the episode goes on.
+                deferral = Deferral(**deferred_remeasure)
+                await remeasure_candidates(deferral)
+                sample.metadata["tirx_deferred_remeasure"] = deferral.summary()
+        except SandboxInfrastructureError as error:
+            # Ours: it costs the last kernel's evaluation, never the reward of an earlier correct one.
+            if best is None:
+                raise
+            sample.metadata['tirx_terminal_sandbox_failure'] = str(error)[:2000]
+            print(f'The final evaluation had no sandbox; graded on candidate {best["id"]}: {error}', flush=True)
         if best is None:
             if reason == 'wait_cap' and not sample.metadata["tirx_candidates"]:
                 # Our waits took the time before the model had a candidate: nothing to grade, so the

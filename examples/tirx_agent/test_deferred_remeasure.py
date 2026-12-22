@@ -2,6 +2,8 @@
 
 python3 -m unittest examples.tirx_agent.test_deferred_remeasure -v
 """
+import contextlib
+import io
 import json
 import unittest
 from hashlib import sha256
@@ -216,6 +218,59 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.status == 'aborted', expected is None)
                 found = exclusion_causes(result)
                 self.assertEqual(found and [(c['failure_kind'], c['stage']) for c in found], causes)
+
+    async def test_a_failed_final_sandbox_costs_no_reward(self):
+        """The last kernel's evaluation, its deferred repeat or the final read without a sandbox."""
+        from .core import run_episode
+        from .environment import SandboxInfrastructureError
+        good = self.reports_of('a')
+
+        async def episode(first, where):
+            class Files(Environment):
+                async def run(self, command):
+                    self.source = command
+                    return {'exit_code': 0, 'output': ''}
+
+                async def artifact(self):
+                    if where == 'read' and ended:
+                        raise SandboxInfrastructureError('Enroot worker disconnected')
+                    return await super().artifact()
+            ended = []  # the model submitted
+            commands = ['a', '!', 'b', '!'] if where == 'deferred' else ['a', '!', 'b']
+            sample, tokenizer, judged = Sample(), Tokenizer(), []
+            sample.metadata['task_id'] = TASK
+
+            async def infer(ids, remaining):
+                if not commands:
+                    ended.append(True)
+                step = commands.pop(0) if commands else 'none'
+                text = {'!': '{"name":"evaluate","arguments":{}}', 'none': '{"name":"submit","arguments":{}}'}.get(
+                    step, '{"name":"run_command","arguments":{"command":"%s"}}' % step)
+                tokens = tokenizer.encode(text)
+                return {'text': '', 'meta_info': {'output_token_logprobs': [[-0.3, t, None] for t in tokens],
+                                                  'finish_reason': {'type': 'stop'}}}
+
+            async def evaluate(source, metadata):
+                judged.append(source)
+                if source == 'a':
+                    return first
+                if where == 'deferred' and judged.count('b') == 1:
+                    return KILL
+                raise SandboxInfrastructureError('Unable to create step')
+            options = {'deferred_remeasure': {'delays_seconds': [0], 'horizon_seconds': 10, 'max_candidates': 2}
+                       } if where == 'deferred' else {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                return await run_episode(None, sample, tokenizer, infer, Files(), evaluate, max_turns=len(commands) + 1,
+                                         evaluate_final_candidate=True, **options)
+        for where in ('evaluate', 'deferred', 'read'):
+            with self.subTest(where=where):
+                result = await episode(good, where)
+                self.assertGreaterEqual(result.reward, 0)
+                self.assertEqual(result.metadata['tirx_best']['source'], 'a')
+                self.assertIn('tirx_terminal_sandbox_failure', result.metadata)
+                # Without a correct kernel the episode is excluded, as before.
+                with self.assertRaises(SandboxInfrastructureError):
+                    await episode(WRONG, where)
 
     def reports_of(self, source):
         return reports([.002], source)[0]
