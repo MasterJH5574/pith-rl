@@ -170,6 +170,8 @@ class EnrootEnvironment:
             return self
         except BaseException:
             await self.__aexit__(None, None, None)
+            self.timing['start_failed'] = time.time()
+            episode_clock.exclude('sandbox_queue', self.timing['start_failed'] - self.timing['sandbox_enter_start'])
             raise
 
     async def _read(self, timeout):

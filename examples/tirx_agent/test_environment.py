@@ -197,6 +197,35 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
         with patch('examples.tirx_agent.environment.bounded_process',new=AsyncMock(side_effect=[response(1,'No such file'),response(output='true\n')])):
             with self.assertRaises(FileNotFoundError):await DockerEnvironment('unused').artifact()
 
+    async def test_a_sandbox_that_does_not_start_is_not_the_models_time(self):
+        from . import enroot_environment, episode_clock
+        from .judge_build import build_judge_artifacts
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = {'validated': True, 'backend': 'enroot', 'runtime_id': 'test', 'sandbox_cpus': 4, 'python': 'python3',
+                       'state_directory': directory, 'tasks': {'gemm': {'source_image': 'img', 'rootfs': directory}}}
+
+            async def late(*command, **options):
+                now[0] += 1800.
+                return await start('sh', '-c', 'echo "Unable to create step" >&2', **options)
+            start, now = asyncio.create_subprocess_exec, [1000.]
+            clock = episode_clock.EpisodeClock(5400, now=lambda: now[0])
+            token = episode_clock.CLOCK.set(clock)
+            try:
+                with patch.dict(os.environ, SLURM_JOB_ID='7'), patch.object(asyncio, 'create_subprocess_exec', late), \
+                        patch.object(enroot_environment.time, 'time', lambda: now[0]):
+                    for i, enter in enumerate((
+                            lambda: enroot_environment.EnrootEnvironment('img', task='gemm', runtime=runtime).__aenter__(),
+                            lambda: build_judge_artifacts(runtime, 'img', 'gemm', {}, 'b200_worker.py'),
+                            lambda: CheckedEvaluator(Path(directory), 'img', 'url', execution_runtime=runtime)('x', {})), 1):
+                        with self.assertRaisesRegex(SandboxInfrastructureError, 'Unable to create step'):
+                            await enter()
+                        self.assertEqual(dict(clock.waits), {'sandbox_queue': 1800. * i})
+            finally:
+                episode_clock.CLOCK.reset(token)
+            self.assertEqual(clock.model_seconds(), 0.)
+            timing = json.loads((Path(directory) / 'preflight-001.timing.json').read_text())
+            self.assertEqual(timing['durations']['failed_start'], 1800.)
+
     async def test_command_timeout_in_live_sandbox_remains_feedback(self):
         timeout=response(124,timed_out=True)
         with patch('examples.tirx_agent.environment.bounded_process',new=AsyncMock(side_effect=[timeout,response(output='true\n')])):

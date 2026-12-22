@@ -1249,17 +1249,25 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(dict(clock.waits), {'cpu_gate_memory_retry': 1000.})
                     self.assertFalse(clock.expired())
 
-    async def test_a_crash_is_repeated_on_the_models_time_and_only_with_enough_of_it(self):
-        crash = lambda: killed_gate(exit_code=134, checks_seconds=244.)
-        with self.clock(left=100.):
-            report, gates, _, _ = await self.evaluate(crash())
-        self.assertEqual((report['failure_kind'], report['retry_outcome'], gates), ('cpu_check_crashed', 'skipped', 1))
-        self.assertIn('no time left', report['error'])
-        for left, disarm in ((300., False), (100., True)):  # enough, or the episode's last evaluation
-            with self.clock(left=left, disarm=disarm) as (clock, _):
-                report, gates, _, _ = await self.evaluate(crash(), killed_gate(clean=True))
-            self.assertTrue(report['correct'] and gates == 2)
-            self.assertEqual(dict(clock.waits), {})
+    async def test_a_crash_repeat_is_not_the_models_time_and_runs_with_little_of_it_left(self):
+        for code in (134, 139):
+            crash = lambda: killed_gate(exit_code=code, checks_seconds=244.)
+            for repeat, passed in ((killed_gate(clean=True), True), (crash(), False)):
+                with self.subTest(code=code, passed=passed), self.clock(left=100.) as (clock, now):
+                    report, gates, _, _ = await self.evaluate(self.after(crash(), now, 50.), self.after(repeat, now, 1000.))
+                    self.assertEqual((report['correct'], gates), (passed, 2))
+                    self.assertEqual(dict(clock.waits), {'cpu_gate_crash_retry': 1000.})
+                    self.assertEqual(clock.model_seconds(), 5350.)  # the first run is the model's
+
+    async def test_every_gate_run_is_in_the_time_record(self):
+        run = lambda seconds, **options: killed_gate(checks_seconds=seconds, **options)
+        report, gates, _, _ = await self.evaluate(run(81., oom_kills=1), run(200., exit_code=134), run(300., clean=True))
+        self.assertTrue(report['correct'] and gates == 3)
+        self.assertEqual([(r['attempt'], r.get('checks')) for r in report['cpu_gate_runs']],
+                         [('preflight-001', 81.), ('preflight-001-retry1', 200.), ('preflight-001-retry1-retry1', 300.)])
+        self.assertTrue(all('total' in r for r in report['cpu_gate_runs']))
+        report, _, _, _ = await self.evaluate(run(300., clean=True))
+        self.assertNotIn('cpu_gate_runs', report)  # one run: cpu_gate_time
 
     async def test_a_memory_repeat_without_a_sandbox_keeps_the_first_runs_cause(self):
         from .core import tool_result

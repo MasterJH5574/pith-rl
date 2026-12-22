@@ -58,6 +58,7 @@ async def large_gate_slot():
 GATE_TIMING_LINE = re.compile(r'tirx-gate-timing (registry_copy_start|registry_copy_done|python_start|python_done) '
                               r'(\d+(?:\.\d+)?)')
 GATE_DURATIONS = {'slurm_step_wait': ('sandbox_enter_start', 'worker_started'),
+                  'failed_start': ('sandbox_enter_start', 'start_failed'),
                   'worker_startup': ('worker_started', 'ready'),
                   'registry_copy': ('registry_copy_start', 'registry_copy_done'),
                   'checks': ('python_start', 'python_done'),
@@ -248,18 +249,6 @@ def _memory_of(attempt):
     return {'memory_kill': attempt['memory_kill']} if attempt.get('memory_kill') else {}
 
 
-def retry_fits(first_seconds):
-    """Whether a repeat of a gate run that ended without a verdict after first_seconds can still reach
-    that point: the running episode's clock (episode_clock) has at least first_seconds of model time
-    left. A repeat runs the same checks on the same bytes, so one with less time than that would
-    end at the episode's end, not at a verdict. Without a clock or a measured first run, at the episode's
-    last evaluation (a disarmed clock, which is never cut short) or with the time left, it fits."""
-    clock = episode_clock.CLOCK.get()
-    if clock is None or first_seconds is None or clock.disarmed:
-        return True
-    return clock.seconds - clock.model_seconds() >= first_seconds
-
-
 def check_passed(item):
     """Whether a CPU check of the gate passed: a clean verdict, or a review or error verdict whose findings
     the gate found all unproven (harness_check.diagnostic: no failure_kind, status passed). Such a check
@@ -283,6 +272,7 @@ class CheckedEvaluator:
         self.count = 0
         self.cpu_cache = {}
         self.cpu_gate_times = {}  # sha256 -> the cpu_gate_time of the gate run that cleared those bytes
+        self.gate_runs = []  # the CPU gate runs since the last report (cpu_gate_runs)
         self.cpu_overruns = {}  # sha256 -> (cpu_check_budget_exceeded report, its preflight)
         self.task = task
         self.cpu_gate_seconds = CPU_GATE_SECONDS
@@ -306,7 +296,8 @@ class CheckedEvaluator:
         """The candidate's report. One the CPU gate ended (the GPU was never reached) says so in
         evaluated_by 'cpu_gate': without a verdict, that is the checker failing on these bytes, which
         training excludes whatever its kind (training.exclusion_causes). Infrastructure faults raise
-        instead (SandboxInfrastructureError, EvaluationInfrastructureError)."""
+        instead (SandboxInfrastructureError, EvaluationInfrastructureError). After more than one gate run,
+        cpu_gate_runs has the seconds of each, those of an earlier call that raised included."""
         try:
             report = await self._check(source, metadata)
         except CheckerOutputOverflow as overflow:
@@ -314,6 +305,9 @@ class CheckedEvaluator:
         report.setdefault('evaluated_by', 'cpu_gate')
         if report.get('evaluated_by') == 'cpu_gate' and report.get('failure_kind') in CPU_UNFINISHED:
             report = await self._evaluate_unfinished(source, metadata, report)
+        if len(self.gate_runs) > 1:
+            report['cpu_gate_runs'] = self.gate_runs
+        self.gate_runs = []
         return report
 
     async def _evaluate_unfinished(self, source, metadata, cpu):
@@ -438,9 +432,8 @@ class CheckedEvaluator:
             # failing, not a verdict on the kernel: repeat once in a fresh sandbox, with
             # CPU_GATE_RETRY_MEMORY when a check ran out of memory (or an earlier attempt did); a second crash
             # on these exact bytes leaves the candidate ungraded (excludable), as a reproduced
-            # budget overrun does. A repeat that is not started (retry_fits; one with more memory is
-            # not the model's time and always fits), has no sandbox with more memory, runs out of
-            # its memory or ends at its time limit leaves the first run's cause too.
+            # budget overrun does. The repeat is not the model's time. One that has no sandbox with more
+            # memory, runs out of its memory or ends at its time limit leaves the first run's cause too.
             crash = {'attempt': run.name, 'exit_code': result.returncode, 'crash': first, **_oom_kills(result),
                      **self._gate_time(result)}
             retry = run.with_name(run.name + '-retry1')
@@ -448,10 +441,9 @@ class CheckedEvaluator:
                 result, problem = await self._repeat_with_memory(source, retry, escalation is not None)
                 if problem:
                     return self._ungraded_retry(stem, source_hash, None, 'cpu_check_crashed', crash, 'skipped', problem)
-            elif retry_fits(getattr(result, 'gate_seconds', None)):
-                result = await self._run_cpu_gate(source, retry, escalated=escalation is not None)
             else:
-                return self._ungraded_retry(stem, source_hash, None, 'cpu_check_crashed', crash, 'skipped')
+                with episode_clock.excluded('cpu_gate_crash_retry'):
+                    result = await self._run_cpu_gate(source, retry, escalated=escalation is not None)
             if second := _checker_crash(result):
                 kills = [crash.get('oom_kills'), getattr(result, 'oom_kills', None)]
                 report = {'correct': False, 'eligible': False, 'numerically_correct': None,
@@ -522,15 +514,15 @@ class CheckedEvaluator:
 
     def _ungraded_retry(self, stem, source_hash, result, kind, first, outcome, problem=None):
         """The ungraded report of a gate whose first run ran out of memory or crashed (first) and whose
-        repeat gave no verdict either: retry_outcome 'skipped' (no result: retry_fits, or no sandbox for
-        its problem, kept for the logs), 'timed_out' (it reached its time limit) or 'out_of_memory'. The
+        repeat gave no verdict either: retry_outcome 'skipped' (no sandbox for its problem, kept for the
+        logs), 'timed_out' (it reached its time limit) or 'out_of_memory'. The
         candidate keeps the first run's cause, kind (cpu_check_memory_exceeded or cpu_check_crashed),
         never an execution error."""
         retry = None if outcome == 'skipped' else {
             'attempt': first['attempt'] + '-retry1', 'exit_code': result.returncode, 'outcome': outcome,
             **_killed(result), **_memory(result), **self._gate_time(result)}
         what = 'ran out of its memory' if kind == 'cpu_check_memory_exceeded' else 'crashed'
-        then = {'skipped': 'it could not be repeated' if problem else 'the episode had no time left to repeat it',
+        then = {'skipped': 'it could not be repeated',
                 'timed_out': 'its repeat reached its time limit',
                 'out_of_memory': 'its repeat ran out of its memory'}[outcome]
         report = {'correct': False, 'eligible': False, 'numerically_correct': None,
@@ -568,19 +560,15 @@ class CheckedEvaluator:
         sandbox: no turn (large_gate_slot), or one that did not start or failed. The first run settled that
         the candidate is ungraded for a cause of ours, so that never ends the episode, and none of the
         repeat's time, its waits included, is the model's."""
-        clock = episode_clock.CLOCK.get()
-        mark = clock.mark() if clock is not None else None
         try:
-            async with large_gate_slot():
-                result = await self._run_cpu_gate(source, stem, escalated, CPU_GATE_RETRY_MEMORY)
+            with episode_clock.excluded('cpu_gate_memory_retry'):
+                async with large_gate_slot():
+                    result = await self._run_cpu_gate(source, stem, escalated, CPU_GATE_RETRY_MEMORY)
         except SandboxInfrastructureError as error:
             result, problem = None, str(error)
         else:
             problem = (f'exit {result.returncode}: {result.stderr[-2500:]}' if result.returncode in SANDBOX_START_EXITS
                        else None)
-        finally:
-            if mark is not None:
-                clock.exclude_since('cpu_gate_memory_retry', mark)
         if problem:
             print(f'{stem}: no {CPU_GATE_RETRY_MEMORY} repeat of the CPU gate: {problem[-500:]}', flush=True)
             return None, problem
@@ -665,7 +653,10 @@ class CheckedEvaluator:
             except CheckerOutputOverflow as error:
                 overflow = error
         finally:
-            elapsed = gate_seconds(self._write_gate_timing(stem, timing, env, checked))
+            durations = self._write_gate_timing(stem, timing, env, checked)
+            elapsed = gate_seconds(durations)
+            self.gate_runs.append({'attempt': stem.name, **{k: durations[k] for k in (
+                'slurm_step_wait', 'failed_start', 'checks', 'total') if k in durations}})
         if overflow is not None:
             overflow.gate_seconds, overflow.limit_seconds = elapsed, seconds
             raise overflow

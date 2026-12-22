@@ -11,7 +11,7 @@ config's "episode_clock": "model" it does not count:
 - judge_busy     a judge request refused as busy or dropped before any answer (nothing ran), and the
                  pause before it is resubmitted;
 - sandbox_queue  a sandbox step waiting for free CPUs of the allocation (srun --exact pending): the
-                 CPU gate's, a judge build's and the tool sandbox's start.
+                 CPU gate's, a judge build's and the tool sandbox's start; all of a start that failed.
 - judge_infra_failure  a judge attempt that ended without a verdict for a reason of ours
                  (deferred_remeasure.infra_failure: the judge's teardown discard, a limit in one of our
                  trusted phases, a measure-step kill with mostly system time; kcoral's request timeout
@@ -27,6 +27,7 @@ config's "episode_clock": "model" it does not count:
                  overrun did before.
 - cpu_gate_memory_retry  the repeat, with more memory, of a CPU gate that ran out of it
                  (checked_evaluator._repeat_with_memory): its run and its waits, less those already left out.
+- cpu_gate_crash_retry  likewise the repeat of a CPU gate whose checker crashed.
 
 The model's own work stays counted: generation, its commands, the CPU gate's (for an overrun, up to
 the budget) and the judge's run time on its kernels, and its GPU runs. A hard cap on real time
@@ -41,12 +42,13 @@ the sandbox launcher, including their worker threads (asyncio.to_thread copies t
 their waits on it without being passed it.
 """
 import collections
+import contextlib
 import contextvars
 import threading
 import time
 
 WAIT_KINDS = ('judge_slot', 'judge_queue', 'judge_busy', 'sandbox_queue', 'cpu_gate_overrun',
-              'cpu_gate_memory_retry', 'judge_infra_failure', 'start_timing')
+              'cpu_gate_memory_retry', 'cpu_gate_crash_retry', 'judge_infra_failure', 'start_timing')
 # Real time an episode may take, as a multiple of episode_seconds, however long it waited.
 DEFAULT_CAP_FACTOR = 2.0
 
@@ -134,6 +136,18 @@ def exclude(kind, seconds):
     clock = CLOCK.get()
     if clock is not None:
         clock.exclude(kind, seconds)
+
+
+@contextlib.contextmanager
+def excluded(kind):
+    """Leave the block's time out of the running episode's clock, however it ends (exclude_since)."""
+    clock = CLOCK.get()
+    mark = clock.mark() if clock is not None else None
+    try:
+        yield
+    finally:
+        if clock is not None:
+            clock.exclude_since(kind, mark)
 
 
 def check_cap():
