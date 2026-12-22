@@ -36,7 +36,7 @@ from . import gpu_run, run_tool
 from .start_grade import configure as configure_start_grade
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
                           open_sandbox, sandbox_runtime)
-from .task_registry import (COMMAND_SECONDS, get_task, knowledge_base, require_runnable, row_shape, sandbox_shape,
+from .task_registry import (COMMAND_SECONDS, SANDBOX_MEMORY, get_task, knowledge_base, require_runnable, row_shape, sandbox_shape,
                             task_ids, task_prompt)
 from .training import UngradedEpisode, excluded_episode, exclusion_causes, export_episode
 
@@ -284,21 +284,18 @@ def episode_step_seconds(config, deferred_remeasure):
     (episode_clock "model": episode_wait_cap x episode_seconds; else episode_seconds), the deferred
     re-measure's horizon, and one last evaluation after the cap: its proven retries' allowance
     (kcoral_evaluator.PROVEN_RETRY_SECONDS) and its CPU gate with its restart and the restart's
-    out-of-memory repeat (checked_evaluator). The sandbox's Slurm step outlives it
+    out-of-memory repeat and that one's wait for its turn (checked_evaluator). The sandbox's Slurm step outlives it
     (enroot_environment.step_minutes); a step killed at its limit would exclude a graded episode."""
     from .kcoral_evaluator import PROVEN_RETRY_SECONDS
-    from .checked_evaluator import CPU_GATE_SECONDS, ESCALATION_SECONDS
+    from .checked_evaluator import CPU_GATE_SECONDS, ESCALATION_SECONDS, LARGE_GATE_WAIT_SECONDS
     seconds = config['episode_seconds']
     if config.get('episode_clock', 'wall') == 'model':
         seconds *= config.get('episode_wait_cap', episode_clock.DEFAULT_CAP_FACTOR)
     if deferred_remeasure is not None:
         seconds += deferred_remeasure['horizon_seconds']
-    return seconds + PROVEN_RETRY_SECONDS + CPU_GATE_SECONDS + 2 * ESCALATION_SECONDS
+    return seconds + PROVEN_RETRY_SECONDS + CPU_GATE_SECONDS + 2 * ESCALATION_SECONDS + LARGE_GATE_WAIT_SECONDS
 
 
-# The tool sandbox's memory (its Slurm step's cgroup) when the config does not set it: the CPU gate's
-# (checked_evaluator.CPU_GATE_MEMORY), so the model's own checker runs have what the gate's have.
-SANDBOX_MEMORY = '32g'
 SANDBOX_MEMORY_SIZE = re.compile(r'[1-9][0-9]*[mg]')
 
 

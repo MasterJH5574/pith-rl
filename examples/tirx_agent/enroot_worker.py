@@ -74,6 +74,13 @@ SANDBOX_UID = 65534
 # allocation at a 16 GiB limit with 12.3 GiB resident, and reserves up to about 4x what it uses. A
 # sandbox of more than 32 GiB (a CPU gate's memory retry) gets twice its memory.
 SANDBOX_ADDRESS_SPACE = 64 * 1024**3
+
+
+def address_space(memory):
+    """The RLIMIT_AS (bytes) of a sandbox with this much memory."""
+    return max(2 * memory, SANDBOX_ADDRESS_SPACE)
+
+
 # The judge sandbox's private directories and environment (kcoral.support.sandbox).
 JUDGE_PRIVATE = '/work/.kcoral'
 JUDGE_PRIVATE_DIRECTORIES = ('home', 'tmp', 'cache', 'cuda', 'triton', 'extensions', 'shm')
@@ -1288,7 +1295,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
     base = ['unshare', '--mount', '--pid', '--mount-proc', '--fork', '--kill-child',
         '--net', '--ipc', '--uts', args.enroot, 'start', '--root', '--rc', str(rc), rootfs.name,
         '/usr/bin/env', '-i', *sandbox_environment(args.task, args.cpus),
-        '/usr/bin/python3', '/opt/tirx-exec.py', str(max(2 * args.memory, SANDBOX_ADDRESS_SPACE)),
+        '/usr/bin/python3', '/opt/tirx-exec.py', str(address_space(args.memory)),
         str(args.workspace_size), str(args.timeout)]  # last: RLIMIT_CPU, which a request may replace
     position = base.index(rootfs.name)
     # The image's /opt through a mount of its own: enroot mounts the view over <rootfs>/opt before the

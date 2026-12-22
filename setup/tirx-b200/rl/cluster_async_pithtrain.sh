@@ -7,8 +7,10 @@
 #
 # With two groups in flight (TIRX_GROUPS_IN_FLIGHT=2) 40 episodes run at once, more tool sandboxes
 # than node 0 holds, so sandboxes spread over both nodes: TIRX_SANDBOX_SLOTS defaults to 24,24
-# (24,0 with one group, node 0 only, as before). Both need "sandbox_memory": "16g" in the config
-# (cluster_one_step_pithtrain.sh: memory per node).
+# (24,0 with one group, node 0 only, as before). Either way a node holds twenty tool sandboxes, 640 GB at
+# the default 32 GB and 704 GB with the two CPU gates every node must have room for, but a GPU step of
+# 1,200 GB leaves 412 GB: the launch is refused unless the config sets "sandbox_memory" to at most
+# "17g" or the step has at most 908 GB (cluster_one_step_pithtrain.sh, sandbox_memory.py).
 #
 # A preemptible run keeps its checkpoint off the node: TIRX_CHECKPOINT_ROOT names a durable
 # directory on shared storage (one committed checkpoint, about 300 GB, two while a save commits),

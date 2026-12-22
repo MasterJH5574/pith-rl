@@ -48,12 +48,13 @@ async def main():
                                                        execution_runtime=runtime)
         evaluator.gpu = mock.AsyncMock(return_value={'correct': True, 'eligible': True, 'latency_ms': 1.})
         limits = {checked_evaluator.CPU_GATE_MEMORY: args.small, checked_evaluator.CPU_GATE_RETRY_MEMORY: retry}
-        runs, real = [], evaluator._run_gate
+        runs, real = [], evaluator._run_cpu_gate
 
-        async def run_gate(source, stem, escalated, memory, runs=runs, real=real, limits=limits):
+        async def run_gate(source, stem, escalated=False, memory=checked_evaluator.CPU_GATE_MEMORY,
+                           runs=runs, real=real, limits=limits):
             runs.append(f'{limits[memory]} for {memory}')
             return await real(source, stem, escalated, limits[memory])
-        evaluator._run_gate = run_gate
+        evaluator._run_cpu_gate = run_gate
         report = await evaluator(source, {})
         (directory / 'report.json').write_text(json.dumps(report, indent=1, default=str))
         got = report.get('correct'), report.get('failure_kind'), len(runs)

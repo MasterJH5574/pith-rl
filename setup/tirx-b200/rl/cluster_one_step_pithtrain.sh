@@ -9,14 +9,17 @@
 #           it stops answering. No marker file: Ray's readiness is the only handshake.
 # The actor placement group (eight bundles, created first, PACK) can only fit on node 0, and the
 # rollout group then takes node 1's eight GPUs.
-# Sandbox steps run beside the GPU step (tool sandboxes at sandbox_cpus with 32 GB, or the config's
-# sandbox_memory, judge builds at sandbox_cpus with 16 GB, CPU gates at gate_cpus with 32 GB; TIRX_SANDBOX_CPUS and TIRX_GATE_CPUS override the executor's,
-# sandbox_widths.py): TIRX_SANDBOX_SLOTS="<node 0>,<node 1>" is how many each node takes (default
-# 24,0: node 0 only). Per node the allocation leaves 96 CPUs and 412 GB next to the GPU step's 32
-# CPUs and 1,200 GB. That holds twenty tool sandboxes and two gates only with "sandbox_memory": "16g"
-# in the config; at 32 GB it holds twelve sandboxes of any kind, so a group then needs both nodes
-# (TIRX_SANDBOX_SLOTS=12,12) or a smaller GPU step. On node 1 SGLang's host
-# memory and CPUs are inside the GPU step's share. With node 1 slots, node 1 localizes the task
+# Sandbox steps run beside the GPU step: tool sandboxes at sandbox_cpus with 32 GB, or the config's
+# sandbox_memory, judge builds at sandbox_cpus with 16 GB, CPU gates at gate_cpus with 32 GB
+# (TIRX_SANDBOX_CPUS and TIRX_GATE_CPUS override the executor's, sandbox_widths.py).
+# TIRX_SANDBOX_SLOTS="<node 0>,<node 1>" is how many each node takes (default 24,0: node 0 only). Per
+# node the allocation leaves 96 CPUs and 412 GB next to the GPU step's 32 CPUs and 1,200 GB. Twenty
+# tool sandboxes of 32 GB do not fit in that, and twelve leave 28 GB, too little for one CPU gate. A
+# group on node 0 needs "sandbox_memory": "16g" in the config (320 GB, and 92 GB for two gates), a
+# GPU step of at most 908 GB, or both nodes (12,12: ten sandboxes and two gates on each). A layout
+# without room for the tool sandboxes and two gates on every node it uses is refused
+# (sandbox_memory.py). On node 1 SGLang's host memory and CPUs are inside the GPU step's share.
+# With node 1 slots, node 1 localizes the task
 # rootfs too before it joins Ray (so the head starts the driver only once it is ready), and node 0
 # lists both nodes in the run's executor.json (environment.make_environment then puts each sandbox
 # on the node with the most free slots). Node 1's workers keep their state under the shared
@@ -139,6 +142,7 @@ runtime['state_directory'] = str(Path(os.environ['TIRX_RL_OUTPUT']) / 'workers')
 import sys
 sys.path.insert(0, 'setup/tirx-b200/rl')
 from localize_rootfs import cpu_model, localize
+import sandbox_memory
 import sandbox_widths
 print('Node-local task rootfs:', localize(runtime), cpu_model(), flush=True)
 print('Sandbox CPUs:', sandbox_widths.apply(runtime, os.environ), flush=True)
@@ -156,6 +160,7 @@ if slots[1]:
               flush=True)
 runtime['placement'] = {'nodes': nodes}
 print('Sandbox placement:', json.dumps(nodes), flush=True)
+print('Sandbox memory:', json.dumps(sandbox_memory.check(nodes, os.environ)), flush=True)
 Path(os.environ['TIRX_ENROOT_CONFIG']).write_text(json.dumps(runtime, indent=2))
 print('Verified checkpoint, PithTrain replay gate, step-0 DCP and eight idle GPUs:', devices, flush=True)
 PY
