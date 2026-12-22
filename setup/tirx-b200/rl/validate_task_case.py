@@ -40,15 +40,20 @@ async def request(output, results, name, task, source, argv, expect, inputs=None
     files = {path: source.encode(), **({npz: inputs} if inputs else {})}
     result, writes = await runner._run([path, *argv, *(['--inputs', npz] if inputs else [])], files, path,
                                   npz if inputs else None, gpu_run.DEFAULT_SAVE)
-    record = json.loads(next(directory.glob('gpu-run-*.json')).read_text())
+    record = next(directory.glob('gpu-run-*.json'), None)  # none: refused before a request
+    record = json.loads(record.read_text()) if record else {}
     envelope, service = record.get('envelope') or {}, record.get('service') or {}
     saved = {}
     for write in writes:
         with np.load(io.BytesIO(write['data'])) as archive:
             saved = {key: archive[key] for key in archive.files}
-    ok = bool(expect(result['output'], envelope, saved))
+    try:
+        ok, raised = bool(expect(result['output'], envelope, saved)), None
+    except Exception as error:  # e.g. an array or a field the reply lacks: this case fails, the rest still run
+        ok, raised = False, f'{type(error).__name__}: {error}'
     marks = envelope.get('case_marks')
-    results.append({'case': name, 'ok': ok, 'expected': expect.__doc__, 'exit_code': result['exit_code'],
+    results.append({'case': name, 'ok': ok, 'expected': expect.__doc__, 'raised': raised,
+                    'exit_code': result['exit_code'],
                     'output': result['output'], 'saved': {k: list(v.shape) for k, v in saved.items()},
                     'ready_seconds': (envelope.get('ready') or {}).get('seconds'),
                     'phases': (envelope.get('marks') or {}).get('phases'),
@@ -87,8 +92,8 @@ async def main():
         return "does not have the task's parameters" in text and 'ran ' not in text
 
     def kept(text, envelope, saved):
-        """rows 2 and 3 of Y keep the .npz's bfloat16 values"""
-        return (saved['Y'][2:] == np.float32(1.5)).all() and (saved['Y'][:2] == 3).all()
+        """rows 4 to 7 of Y, which the kernel leaves alone, keep the .npz's bfloat16 values"""
+        return (saved['Y'][4:] == np.float32(1.5)).all() and (saved['Y'][:4] == 3).all()
 
     def ordinary(text, envelope, saved):
         """ran once, no comparison, no case files"""
@@ -102,9 +107,9 @@ async def main():
     await request(output, results, 'wrong', 'silu_and_mul', wrong, ['--task-case', '--save-only', 'head=Y[:2, :16]'], mismatch)
     await request(output, results, 'other-parameters', 'silu_and_mul', (SAMPLES / 'affine.py').read_text(),
                   ['--task-case'], refused)
-    half = (SAMPLES / 'to_bf16.py').read_text().replace('block=32', 'block=16')
+    half = (SAMPLES / 'to_bf16.py').read_text().replace('(4, 16)', '(8, 16)')
     buffer = io.BytesIO()
-    np.savez(buffer, X=np.full((4, 16), 3, 'float32'), Y=np.full((4, 16), 1.5, ml_dtypes.bfloat16))
+    np.savez(buffer, X=np.full((8, 16), 3, 'float32'), Y=np.full((8, 16), 1.5, ml_dtypes.bfloat16))
     await request(output, results, 'bf16-npz', None, half, [], kept, buffer.getvalue())
     await request(output, results, 'ordinary', 'silu_and_mul', silu, [], ordinary)
     failed = [case['case'] for case in results if not case['ok']]

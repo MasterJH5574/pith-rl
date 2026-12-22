@@ -1071,7 +1071,8 @@ def run_numsim(case, func, normalized, inputs):
     """The kernel simulated on the task's public case (public_case.py) and the case's report on it.
 
     Only output and inout buffers are read back; inputs are taken as unchanged (the GPU evaluation
-    checks them).
+    checks them). The simulator writes into the arrays it is given, so it gets copies: the report compares
+    the outputs, their padding included, with `before` as it was.
     """
     import numpy as np
     from tirx_harness.numsim import Engine, transpile
@@ -1079,7 +1080,7 @@ def run_numsim(case, func, normalized, inputs):
     for name, (buffer, *_) in zip(names, case.buffers, strict=True):
         array = case.before[buffer]
         host = array.view('uint16') if str(array.dtype) == 'bfloat16' else array
-        inputs[name] = np.ascontiguousarray(host).reshape(inputs[name].shape)
+        inputs[name] = host.reshape(inputs[name].shape).copy()
     written = {name: buffer for name, (buffer, _, _, role) in zip(names, case.buffers) if role != 'input'}
     result = Engine().run(transpile(normalized), inputs, outputs=list(written))
     return case.report({buffer: np.asarray(result.outputs[name]) for name, buffer in written.items()})

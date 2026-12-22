@@ -21,7 +21,7 @@ import numpy as np
 SAMPLES = 8  # mismatching elements shown per output
 RANGES = 6   # index ranges shown per axis
 MOST = 3     # indices with the most failures shown per axis
-PARTS = 6    # outputs (or changed inputs) described
+PARTS = 6    # outputs (or changed padding or inputs) described
 # Beside this file on the GPU machine: the task's entry, as registry_entry returns it here.
 SPEC = Path(__file__).with_name('public_case.json')
 
@@ -39,14 +39,7 @@ class Case:
     def values(self, entry, params):
         """{parameter: array} for a kernel with these [(name, shape, dtype)], each buffer given with its
         shape or flattened, as the GPU evaluation accepts them."""
-        want = [(name, tuple(shape), dtype) for name, shape, dtype, _ in self.buffers]
-        fits = len(params) == len(want) and all(
-            name == other and dtype == str(kind) and declared is not None
-            and tuple(declared) in (shape, (int(np.prod(shape)),))
-            for (name, shape, dtype), (other, declared, kind) in zip(want, params))
-        if not fits:
-            raise CaseError(f'{entry} does not have the task\'s parameters: '
-                            + ', '.join(f'{name}: {dtype}{list(shape)}' for name, shape, dtype in want))
+        require_parameters(self.buffers, entry, params)
         # Copies: the simulator writes to the arrays it is given, and report() needs `before` as it was.
         return {name: self.before[name].reshape(shape).copy() for name, shape, _ in params}
 
@@ -69,21 +62,38 @@ class Case:
 
     def mismatches(self, report, frames, after):
         written = [name for name, _, _, role in self.buffers if role != 'input']
-        found = [difference(*part) for names, code in frames for part in parts(names, code, written)]
+        found = [difference(*part) for function, names, code in frames if function != 'same_bits'
+                 for part in parts(names, code, written)]
+        if report.get('padding_unchanged') is False:
+            found += [padding(name, after[name], names['a'], names['b']) for function, names, _ in frames
+                      if function == 'same_bits' for name in written if np.may_share_memory(after[name], names['a'])]
         if report.get('inputs_unchanged') is False:
             for name, shape, _, role in self.buffers:
                 if role == 'input':
-                    bits = [x[name].view(f'uint{8 * x[name].itemsize}') for x in (after, self.before)]
                     found.append(difference(f'{name} (input, must not change)', after[name], self.before[name],
-                                            bits[0] != bits[1]))
+                                            bits(after[name]) != bits(self.before[name])))
         return [part for part in found if part['failed']][:PARTS]
 
 
+def require_parameters(buffers, entry, params):
+    """CaseError unless a kernel with these [(name, shape, dtype)] takes the case's buffers."""
+    want = [(name, tuple(shape), dtype) for name, shape, dtype, _ in buffers]
+    fits = len(params) == len(want) and all(
+        name == other and dtype == str(kind) and declared is not None
+        and tuple(declared) in (shape, (int(np.prod(shape)),))
+        for (name, shape, dtype), (other, declared, kind) in zip(want, params))
+    if not fits:
+        raise CaseError(f'{entry} does not have the task\'s parameters: '
+                        + ', '.join(f'{name}: {dtype}{list(shape)}' for name, shape, dtype in want))
+
+
 def watched(call, frames):
-    """call(), appending (local names, code) of each oracle function that computes a verdict as it returns."""
+    """call(), appending (function name, its locals, its globals) of each oracle function that computes a
+    verdict as it returns, and of each same_bits() as it is called, when its locals are its arguments."""
     def watch(frame, event, _):
-        if event == 'return' and frame.f_code.co_name in ('assess', 'output_check'):
-            frames.append((dict(frame.f_locals), frame.f_globals))
+        name = frame.f_code.co_name
+        if (event == 'return' and name in ('assess', 'output_check')) or (event == 'call' and name == 'same_bits'):
+            frames.append((name, dict(frame.f_locals), frame.f_globals))
     previous = sys.getprofile()
     sys.setprofile(watch)
     try:
@@ -130,6 +140,20 @@ def parts(names, code, written):
             yield (label, actual, wanted, ~ok, *([rows] if isinstance(rows, np.ndarray) and rows.dtype == bool else []))
 
 
+def bits(array):
+    return array.view(f'uint{8 * array.itemsize}')
+
+
+def padding(name, buffer, actual, before):
+    """The difference of a buffer's padding, a slice of it that the oracle compared bit for bit, at the
+    buffer's own indices."""
+    first, base = (array.__array_interface__['data'][0] for array in (actual, buffer))
+    start = np.unravel_index((first - base) // buffer.itemsize, buffer.shape)
+    part = difference(f'{name} (padding, must not change)', actual, before, bits(actual) != bits(before),
+                      start=[int(i) for i in start])
+    return {**part, 'shape': list(buffer.shape)}
+
+
 def shown(value):
     """One element as JSON holds it: an int, a float at 7 digits, or 'nan'/'inf' as text."""
     if np.issubdtype(value.dtype, np.integer):
@@ -145,11 +169,13 @@ def ranges(indices):
     return text + (f', ... ({len(runs) - RANGES} more ranges)' if len(runs) > RANGES else '')
 
 
-def difference(output, actual, expected, failed, rows=None):
+def difference(output, actual, expected, failed, rows=None, start=None):
     """The bounded description of one output's failed elements: how many, which indices of each axis they
     lie on, and SAMPLES of them evenly spaced over the failed ones in index order. rows: the mask of the
-    output's rows that are checked, when the arrays hold only those."""
-    axis0 = np.arange(failed.shape[0]) if rows is None else np.flatnonzero(rows)
+    output's rows that are checked, when the arrays hold only those. start: the arrays' first index in the
+    output, when they are a slice of it."""
+    start = start or [0] * failed.ndim
+    axis0 = np.arange(failed.shape[0]) + start[0] if rows is None else np.flatnonzero(rows)
     flat = np.flatnonzero(failed)
     result = {'output': output, 'shape': [len(axis0) if rows is None else len(rows), *failed.shape[1:]],
               'failed': len(flat), 'checked': int(failed.size), 'axes': [], 'samples': []}
@@ -158,7 +184,7 @@ def difference(output, actual, expected, failed, rows=None):
     for axis in range(failed.ndim):
         counts = failed.sum(axis=tuple(a for a in range(failed.ndim) if a != axis))
         hit = np.flatnonzero(counts)
-        real = axis0 if axis == 0 else np.arange(len(counts))
+        real = axis0 if axis == 0 else np.arange(len(counts)) + start[axis]
         entry = {'axis': axis, 'indices_failing': len(hit), 'of': len(counts), 'indices': ranges(real[hit])}
         if counts[hit].min() != counts[hit].max():
             most = hit[np.argsort(-counts[hit], kind='stable')[:MOST]]
@@ -166,12 +192,19 @@ def difference(output, actual, expected, failed, rows=None):
         result['axes'].append(entry)
     for at in flat[np.unique(np.linspace(0, len(flat) - 1, SAMPLES).astype('int64'))]:
         index = np.unravel_index(at, failed.shape)
-        result['samples'].append({'index': [int(axis0[index[0]]), *(int(i) for i in index[1:])],
-                                  'actual': shown(actual[index]), 'expected': shown(expected[index])})
+        values = [shown(array[index]) for array in (actual, expected)]
+        if values[0] == values[1]:  # they differ only in their bits (NaN payloads, the sign of 0)
+            values = [f'{value} (bits {int(bits(array[index])):#x})' for value, array in zip(values, (actual, expected))]
+        result['samples'].append({'index': [int(axis0[index[0]]), *(int(i) + s for i, s in zip(index[1:], start[1:]))],
+                                  'actual': values[0], 'expected': values[1]})
     return result
 
 
 # ---- the cases ------------------------------------------------------------------------------------
+
+def registry_buffers(entry, oracle):
+    return [(name, *rest) for name, (_, *rest) in zip(entry['parameters'], oracle.BUFFERS, strict=True)]
+
 
 def registry_case(entry):
     """The case of a registry task ({'parameters', 'oracle': {'module'}}): its oracle's numsim_case(), the
@@ -183,12 +216,12 @@ def registry_case(entry):
         name, inputs = oracle.numsim_case()
         expected = oracle.reference(inputs)
         state = initial_state(oracle, inputs, expected)
-    names = {buffer: parameter for parameter, (buffer, *_) in zip(entry['parameters'], oracle.BUFFERS, strict=True)}
+    buffers = registry_buffers(entry, oracle)
+    names = {buffer: parameter for (buffer, *_), (parameter, *_) in zip(oracle.BUFFERS, buffers)}
 
     def assess(after):
         return oracle.assess(state, {buffer: after[names[buffer]] for buffer in state}, expected)
-    return Case(name, [(names[buffer], shape, dtype, role) for buffer, shape, dtype, role in oracle.BUFFERS],
-                {names[buffer]: array for buffer, array in state.items()}, assess)
+    return Case(name, buffers, {names[buffer]: array for buffer, array in state.items()}, assess)
 
 
 def _bf16_case(name, values, assess):
@@ -246,3 +279,13 @@ def open_case(entry, params):
             raise CaseError('the task\'s kernel takes four matrices')
         return attention_case(names)
     return registry_case(entry)
+
+
+def check_parameters(entry, name, params):
+    """CaseError unless the task's case can run on the kernel `name` with these parameters; a registry task's
+    case is not made for it."""
+    if entry['name'] in ('gemm', 'attention'):
+        open_case(entry, params).values(name, params)
+    else:
+        oracle = importlib.import_module(entry['oracle']['module'].removesuffix('.py'))
+        require_parameters(registry_buffers(entry, oracle), name, params)

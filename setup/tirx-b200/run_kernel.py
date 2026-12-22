@@ -420,7 +420,10 @@ def compare_case(printer, case, outputs):
     """Print the case's verdict on the outputs, then each output's failed elements (public_case.difference)."""
     report = case.report(outputs)
     mismatches = report.pop('mismatches', [])
-    printer.add(f'task case {report.pop("case")}: ' + ('MATCH' if report.pop('ok') else 'MISMATCH'))
+    ok = report.pop('ok')
+    printer.add(f'task case {report.pop("case")}: ' + ('MATCH' if ok else 'MISMATCH'))
+    if ok:
+        printer.add('  This is one public case, not the full evaluation.')
     printer.add('  ' + ', '.join(f'{key}={value:.6g}' if isinstance(value, float) else f'{key}={value}'
                                  for key, value in report.items() if not isinstance(value, (dict, list))))
     for part in mismatches:
@@ -987,6 +990,17 @@ def _output_variants(params, host):
     return variants
 
 
+def _check_signature(options, signature):
+    """(entry, parameters) of the kernel, or `signature` when given."""
+    if signature is not None:
+        return signature
+    try:
+        entry, func = load(options.file, options.entry)
+        return entry, parameters(func)
+    except (Exception, SystemExit):
+        raise _Undecided('the kernel does not load here') from None  # the GPU machine reports what is wrong
+
+
 def _check_steps(options, signature=None):
     """The GPU run's steps in order: raises RunError or _Fails at the first certain failure. `signature`:
     (entry, parameters) instead of loading FILE (for tests and replays)."""
@@ -997,7 +1011,12 @@ def _check_steps(options, signature=None):
         raise RunError('--reps must be between 1 and 1000')
     if options.task_case:
         check_task_case(options)
-        raise _Undecided('the case is made on the GPU machine')
+        import public_case
+        try:
+            public_case.check_parameters(public_case.task_entry(), *_check_signature(options, signature))
+        except public_case.CaseError as error:
+            raise RunError(f'--task-case: {error}') from None
+        return  # the case, and what reads it, are made on the GPU machine
     try:
         fill = float(options.fill)
     except ValueError:
@@ -1020,16 +1039,7 @@ def _check_steps(options, signature=None):
         raise _Undecided('memory or recursion') from None
     except Exception as error:
         raise _Fails((f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS], 1)) from None
-    try:
-        if signature is not None:
-            entry, params = signature
-        else:
-            entry, func = load(options.file, options.entry)
-            params = parameters(func)
-    except Exception:
-        raise _Undecided('the kernel does not load here') from None  # the GPU machine reports what is wrong
-    except SystemExit:
-        raise _Undecided('the kernel does not load here') from None
+    entry, params = _check_signature(options, signature)
     # host_values: the parameters, then each value as it is copied to the GPU.
     names = [name for name, _, _ in params]
     unknown = sorted(set(values) - set(names))
