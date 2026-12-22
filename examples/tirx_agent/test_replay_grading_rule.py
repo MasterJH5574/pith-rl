@@ -2,6 +2,7 @@
 
 python3 -m unittest examples.tirx_agent.test_replay_grading_rule -v
 """
+import hashlib
 import json
 import subprocess
 import sys
@@ -31,6 +32,8 @@ class ReplayTests(unittest.TestCase):
                 path = Path(root) / f'run/part/train/group-0-episode-{i}/episode.json'
                 path.parent.mkdir(parents=True)
                 path.write_text(content if isinstance(content, str) else json.dumps(content))
+                if isinstance(content, dict) and content.pop('stub', None):
+                    path.with_name('kernel-stub.py').write_text('stub')
                 # A file inside an episode's own directory is no episode.
                 (path.parent / 'train/group-0-episode-0').mkdir(parents=True)
                 (path.parent / 'train/group-0-episode-0/episode.json').write_text('{}')
@@ -63,6 +66,81 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(changed, {0: ('-1', 'ungraded'), 3: ('-1', 'ungraded')})
         self.assertEqual([r['reason'] for r in result['maybe_timed_out']], ['no candidate (final kernel.py: unreadable)'])
         self.assertIn('the record does not say which: 1', text)
+
+    def test_a_final_kernel_that_is_gone_or_the_stub_leaves_the_last_evaluated_one(self):
+        def ends(names, *calls, **options):
+            made = {**episode(names, -1.), **options}
+            made['metadata']['tirx_events'] += [
+                {'action': {'name': name, 'arguments': {'command': command}}, **({'artifact_sha256': sha} if sha else {})}
+                for name, command, sha in calls]
+            return made
+        restored, removed = ('run_command', 'cp', None), ('run_command', 'rm', None)
+        wrong, late = ('run_command', 'cp', 'wrong'), ('run_command', 'cp', 'late')
+        stub = hashlib.sha256(b'stub').hexdigest()
+        evaluated = ends('wrong late', ('run_command', 'cp', stub), stub=True)
+        evaluated['metadata']['tirx_candidates'][0]['sha256'] = stub  # the stub was evaluated, and is back
+        _, changed, _ = self.replay([
+            ends('wrong late', wrong, removed), ends('late wrong', late, removed),  # as core.finalize: the last one
+            ends('wrong late', wrong), ends('late wrong', late), ends('wrong late', restored),
+            # Calls that leave the file alone: an evaluate, a command refused unrun, a turn that did not parse.
+            ends('wrong late', wrong, ('evaluate', None, None), ('run_command', 'a\0b', None), (None, None, None)),
+            evaluated])
+        self.assertEqual(sorted(changed), [0, 3, 4, 6])
+
+    def test_a_final_kernel_the_record_cannot_tell_is_listed(self):
+        def cut(names, **fields):
+            made = episode(names, -1.)
+            made['metadata']['tirx_events'] += [{'action': {'name': 'run_command', 'arguments': {'command': 'x'}}, **fields}]
+            return made
+        read = cut('wrong late', wait_cap='cap')
+        read['metadata']['tirx_terminal_evaluation'] = {'correct': False}
+        result, _, _ = self.replay([cut('wrong late', wait_cap='cap'), cut('late wrong', artifact_error='unreadable'),
+                                    cut('wrong late'), cut('good', wait_cap='cap'), read])
+        self.assertEqual([r['path'].split('-episode-')[1][0] for r in result['final_unclear']], ['0', '1'])
+
+    def test_the_replay_ends_an_episode_as_the_live_code_does(self):
+        """The same steps through core.run_episode and its record: the last bytes changed, restored or gone."""
+        import asyncio
+        import importlib.util
+        from .core import run_episode
+        from .test_core import Environment, Sample, Tokenizer
+        from .test_deferred_remeasure import KILL, TASK, WRONG
+        spec = importlib.util.spec_from_file_location('replay_grading_rule', SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        class Files(Environment):
+            async def run(self, command):
+                self.source = None if command == 'rm' else command
+                return {'exit_code': 0, 'output': ''}
+
+            async def artifact(self):
+                if self.source is None:
+                    raise FileNotFoundError('kernel.py')
+                return self.source
+
+        async def live(steps, reports):
+            sample, tokenizer = Sample(), Tokenizer()
+            sample.metadata['task_id'] = TASK
+            actions = ['{"name":"evaluate","arguments":{}}' if step == '!' else
+                       '{"name":"run_command","arguments":{"command":"%s"}}' % step for step in steps.split()]
+
+            async def infer(ids, remaining):
+                tokens = tokenizer.encode(actions.pop(0))
+                return {'text': '', 'meta_info': {'output_token_logprobs': [[-0.3, t, None] for t in tokens],
+                                                  'finish_reason': {'type': 'stop'}}}
+
+            async def evaluate(source, metadata):
+                return reports[source]
+            return await run_episode(None, sample, tokenizer, infer, Files(), evaluate, max_turns=len(actions),
+                                     evaluate_final_candidate=True)
+        for reports in ({'a': WRONG, 'b': KILL}, {'a': KILL, 'b': WRONG}):
+            for steps in ('a ! b !', 'a ! b ! a', 'a ! b ! rm', 'a ! b ! a rm', 'a ! b', 'a ! rm b rm', 'rm'):
+                with self.subTest(steps=steps, first=reports['a']['failure_kind']):
+                    result = asyncio.run(live(steps, reports))
+                    meta = json.loads(json.dumps(result.metadata, default=str))
+                    recorded, _, present, _ = module.replay(meta)
+                    self.assertEqual(present, recorded)
 
     def test_a_deferred_verdict_stands_for_its_candidate(self):
         late = episode('wrong late', -1.)

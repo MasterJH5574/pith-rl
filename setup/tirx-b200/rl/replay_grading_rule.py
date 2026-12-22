@@ -11,6 +11,7 @@ as if it were not UTF-8, and counted and listed for a look.
 usage: replay_grading_rule.py ROOT... [--json FILE] [--jobs N]
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -40,15 +41,35 @@ def episode_files(roots):
             names[:] = sorted(name for name in names if name not in SKIPPED)
 
 
-def final_digest(meta):
+def last_change(meta):
+    """The record of the last call that may have changed kernel.py; {} without one."""
+    for event in reversed(meta.get('tirx_events') or []):
+        for call in reversed([event, *event.get('parallel_calls', [])]):
+            action = call.get('action') or {}
+            refused = '\0' in str((action.get('arguments') or {}).get('command'))  # never ran
+            if 'artifact_sha256' in call or action.get('name') in ('run_command', 'edit_file') and not refused:
+                return call
+    return {}
+
+
+def final_digest(meta, stub=None):
     """The sha256 of kernel.py at the episode's end as its record shows it: the finalizer's own evaluation,
-    else the bytes after the last command that may have changed the file."""
+    else the bytes after the last call that may have changed the file. None when that call left no readable
+    file, or the untouched stub (core.finalize)."""
     if meta.get('tirx_terminal_evaluation'):
         return meta['tirx_candidates'][-1]['sha256']
     if meta.get('tirx_terminal_artifact_error'):
         return None
-    return next((call['artifact_sha256'] for event in reversed(meta.get('tirx_events') or [])
-                 for call in reversed([event, *event.get('parallel_calls', [])]) if 'artifact_sha256' in call), None)
+    digest = last_change(meta).get('artifact_sha256')
+    return None if digest == stub else digest
+
+
+def final_unclear(meta):
+    """Whether the record cannot tell which kernel.py the episode left: the file was not read after the last
+    call that may have changed it (the real-time cap cut the call, or the read failed), nor evaluated at the end."""
+    call = last_change(meta)
+    return bool('artifact_sha256' not in call and ('wait_cap' in call or 'artifact_error' in call)
+                and not meta.get('tirx_terminal_evaluation') and not meta.get('tirx_terminal_artifact_error'))
 
 
 def v7_reward(candidates):
@@ -70,7 +91,7 @@ def describe(candidates, final, artifact_error=None):
     return (' '.join(shown) or 'no candidate') + note
 
 
-def replay(meta):
+def replay(meta, stub=None):
     """(recorded, v7, present, reason) of one episode's metadata; None when no rule decided its end."""
     score = meta.get('tirx_performance_score')
     causes = {c.get('failure_kind') for c in (meta.get('tirx_excluded') or {}).get('candidates', [])}
@@ -78,7 +99,7 @@ def replay(meta):
             or 'tirx_interrupted' in meta or causes & OTHER_CAUSES or score.get('failure_kind') in OTHER_CAUSES):
         return None
     candidates = [{**c, 'report': c.get('deferred_report', c['report'])} for c in meta.get('tirx_candidates', [])]
-    recorded, final, error = named(score.get('reward')), final_digest(meta), meta.get('tirx_terminal_artifact_error')
+    recorded, final, error = named(score.get('reward')), final_digest(meta, stub), meta.get('tirx_terminal_artifact_error')
     reason = describe(candidates, final, error)
     if any(c['report'].get('correct') and c['report'].get('eligible', True) for c in candidates):
         return recorded, 'reward', 'reward', reason
@@ -100,9 +121,12 @@ def row(path):
            'task': meta.get('start_kernel') or meta.get('task') or meta.get('task_id'),
            'termination': meta.get('tirx_termination'), 'version': (meta.get('tirx_performance_score') or {}).get('version')}
     try:
-        outcome = replay(meta)
+        stub = path.with_name('kernel-stub.py')
+        outcome = replay(meta, hashlib.sha256(stub.read_bytes()).hexdigest() if stub.exists() else None)
     except (KeyError, TypeError, ValueError) as error:
         return {**out, 'error': f'{type(error).__name__}: {error}'}
+    if final_unclear(meta):
+        out['unclear'] = True
     if meta.get('tirx_terminal_artifact_error') == 'unreadable':
         out['unreadable'] = True
     return out if outcome is None else {**out, **dict(zip(('recorded', 'v7', 'present', 'reason'), outcome))}
@@ -133,6 +157,8 @@ def summarize(rows):
             'totals': {rule: dict(Counter(r[rule] for r in decided)) for rule in ('recorded', 'v7', 'present')},
             'changed': [r for r in decided if r['v7'] != r['present']],
             'changed_since_the_run': [r for r in decided if r['recorded'] != r['v7']],
+            # Replayed as if the file were gone, so on the last evaluated kernel.
+            'final_unclear': [r for r in decided if r.get('unclear') and r['present'] != 'reward'],
             # Ungraded instead of -1 if the read had timed out.
             'maybe_timed_out': [r for r in decided if r.get('unreadable') and r['present'] == '-1'],
             'groups': len(groups), 'groups_over_the_ungraded_limit': withheld}
@@ -154,6 +180,8 @@ def main():
         print(f'{rule:9}', ', '.join(f'{name} {count}' for name, count in sorted(counts.items())))
     for rule, names in result['groups_over_the_ungraded_limit'].items():
         print(f"groups with more than {MAX_UNGRADED_PER_GROUP} ungraded, {rule}: {len(names)} of {result['groups']}")
+    print(f"\nWithout a correct kernel, the record cannot tell the final kernel.py: {len(result['final_unclear'])}",
+          *(r['path'] for r in result['final_unclear']), sep='\n')
     print('\nIn a reason, "?" marks a kernel without a verdict.')
     for title, key, old in (('Changed by the rule', 'changed', 'v7'),
                             ('Graded otherwise when they ran, by an earlier change', 'changed_since_the_run', 'recorded')):
