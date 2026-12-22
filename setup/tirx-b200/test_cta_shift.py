@@ -184,6 +184,53 @@ class ShiftTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(recheck(self.normalized(source))['classes'], classes)
 
+    def test_a_lazy_operand_reads_memory_by_its_condition(self):
+        # Found by the 2026-12-22 review: the value is never used, but only position 37 loads ps, and
+        # that load races. Its condition must split the class whatever happens to the value.
+        load = 'ps[(t + 1) % 16]'
+        cases = {
+            'select': f'x = T.Select(pos == 37, {load}, T.float32(0.0))',
+            'if_then_else': f'x = T.if_then_else(pos == 37, {load}, T.float32(0.0))',
+            'logical_and': f'x = T.logical_and(pos == 37, {load} > T.float32(0.0))',
+            'logical_or': f'x = T.logical_or(pos != 37, {load} > T.float32(0.0))',
+            'chain': f'x = T.Select(pos == 37, {load}, T.float32(0.0))\n        y = x + T.float32(1.0)',
+            'evaluate': f'T.evaluate(T.if_then_else(pos == 37, {load}, T.float32(0.0)))',
+        }
+        clean = analyze_ctas(self.normalized(SCRIPT.replace('EXTRA', 'pass')))
+        for name, line in cases.items():
+            with self.subTest(name):
+                # before the barrier, where it races with ps[key - first] = acc
+                source = SCRIPT.replace('EXTRA', 'pass').replace('        T.cuda.cta_sync()',
+                                                                 f'        {line}\n        T.cuda.cta_sync()', 1)
+                plan = analyze_ctas(self.normalized(source))
+                self.assertEqual(plan['classes'], clean['classes'] + 1)
+                pos = np.arange(256) // 4
+                self.assertEqual({int(p) for p in pos[np.isin(plan['rep_of'], plan['rep_of'][pos == 37])]}, {37})
+
+    def test_a_local_element_is_the_same_element(self):
+        cases = {
+            'an index that memory changes': (
+                'l = T.alloc_local((2,), "int32")\n        j = T.local_scalar("int32", init=0)\n'
+                '        l[j] = 1\n        j = 1 - j\n        C[pos + 1 - l[j], h, t] = T.bfloat16(0.0)', 'indexed by memory'),
+            'a zero read outside its array': (
+                'z = T.alloc_local((1,), "int32")\n        z[0] = 0\n'
+                '        C[pos + z[h], h, t] = T.bfloat16(0.0)', 'another element'),
+        }
+        for name, (lines, reason) in cases.items():
+            with self.subTest(name), self.assertRaises(CtaRefuse) as refused:
+                analyze_ctas(self.normalized(SCRIPT.replace('EXTRA', lines)))
+            self.assertIn(reason, str(refused.exception))
+
+    def test_a_chain_of_sums_is_linear(self):
+        chain = '\n        '.join(f'v{i + 1} = (v{i} + v{i}) % 64 + v{i} - v{i}' for i in range(40))
+        import time
+        start = time.monotonic()
+        try:
+            analyze_ctas(self.normalized(SCRIPT.replace('EXTRA', f'v0 = pos + t\n        {chain}')))
+        except CtaRefuse:
+            pass
+        self.assertLess(time.monotonic() - start, 20)
+
     def test_a_wrapping_sum_is_not_a_sum(self):
         # uint8: t + 4 * pos wraps from position 57 on, so its comparison does not depend on
         # B = 4 * pos - 250 alone; the operands are class terms, and evaluating them is what is left.

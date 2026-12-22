@@ -649,6 +649,7 @@ class _Analysis:
         self.derived = {}        # (coefficient, printed term, its variables)... -> [(coefficient, term)]
         self._deps = {}          # node -> deps(node)
         self._columns = {}       # node -> value of a CTA-index-only expression, one per CTA
+        self._splits = {}        # node -> _split(node)
         self._intervals = {}     # node -> (lo, hi) of an integer expression over the launch, or None
 
     # ---- dependency classification ----------------------------------------------------------
@@ -779,12 +780,26 @@ class _Analysis:
         """[(coefficient, CTA-index-only term)] when the integer `expr` is their sum plus terms free of
         the CTA index, exactly, in every CTA, thread and iteration; None when that is not shown. The
         sum is exact because every node's value is bounded inside its type (interval)."""
-        terms = self._split(expr)
-        if terms is None or self.interval(expr) is None:
+        if self.interval(expr) is None:
             return None
-        return [(c, t) for c, t in terms if c]
+        terms = self._split(expr)
+        return None if terms is None else [(c, t) for c, t in terms if c]
 
     def _split(self, expr):
+        """affine's terms before the range check, one per CTA-index node, remembered per node: a let used
+        twice would otherwise double them at each level."""
+        k = _key(expr)
+        if k not in self._splits:
+            terms = self._split_of(expr)
+            if terms is not None:
+                merged = {}
+                for c, t in terms:
+                    merged[_key(t)] = (merged[_key(t)][0] + c if _key(t) in merged else c, t)
+                terms = list(merged.values())
+            self._splits[k] = terms
+        return self._splits[k]
+
+    def _split_of(self, expr):
         d = self.deps(expr)
         if 'b' not in d:
             return []
@@ -863,7 +878,7 @@ class _Analysis:
         if name == 'Cast':
             return self.interval(expr.value) if _is_int(expr) and _is_int(expr.value) else None
         if name == 'TensorLoad':
-            if _key(expr.source) in self.zero:
+            if self.is_zero(expr):
                 return 0, 0
             return self.interval(self.assigned_once(expr))
         if name in _BIN:
@@ -895,6 +910,14 @@ class _Analysis:
                 return 0, by if a[0] < 0 else min(by, a[1])
         return None
 
+    def is_zero(self, e):
+        """Whether the element is one zero_locals proved 0, read at its only index."""
+        if _key(e.source) not in self.zero:
+            return False
+        if any(_cls(i) != 'IntImm' or int(i.value) != 0 for i in e.indices):
+            raise CtaRefuse('address computed from another element of a local')
+        return True
+
     def assigned_once(self, e):
         """The expression whose value every read of local element `e` sees; refuses when that is not shown."""
         if _key(e.source) in self.touched:
@@ -903,6 +926,9 @@ class _Analysis:
         if len(stores) != 1:
             raise CtaRefuse('address computed from a local assigned more than once')
         order, top, indices, value, scope = stores[0]
+        # An index that reads memory can name another element at the read than at the store.
+        if any(_reads_memory(i) for i in e.indices):
+            raise CtaRefuse('address computed from a local indexed by memory')
         # Assigned once, and read only after that assignment within the loops and branches that
         # enclose it: every read sees the value it assigned in the same iterations.
         reads = self.local_reads.get(_key(e.source), [])
@@ -977,6 +1003,8 @@ class _Analysis:
         elif name == 'Bind':
             self.bind(s.var, s.value)
         elif name == 'Evaluate':
+            if not _defined(s.value):
+                self.collect_key(s.value)
             self.expr(s.value)
         elif name == 'TensorStore':
             self.store(s)
@@ -1020,10 +1048,11 @@ class _Analysis:
             return
         self.expr(value)
         self.lets[_key(var)] = value
-        # A let is a value, not an effect: each use of it outside a global address is collected there
-        # (through deps and resolve_keys, which look through lets), and each global address is
-        # enumerated. Only computing it can matter by itself, when some operand value has no result
-        # (a division by zero ends the checker): then its operands are class terms.
+        # Each use of a let outside a global address is collected there (through deps and resolve_keys,
+        # which look through lets), and each global address is enumerated. Computing it, used or not,
+        # matters in two ways: the memory it reads (expr above collects the indices, and
+        # lazy_condition what decides whether they are read), and an operand value with no result (a
+        # division by zero ends the checker), for which its operands are class terms.
         if not _defined(value):
             self.collect_key(value)
 
@@ -1112,6 +1141,7 @@ class _Analysis:
                 self.collect_key(i)
                 self.expr(i)
             return
+        self.lazy_condition(e)
         if name == 'Call':
             self.call(e)
             return
@@ -1119,6 +1149,22 @@ class _Analysis:
             raise CtaRefuse('let expression')
         for child in _children(e):
             self.expr(child)
+
+    def lazy_condition(self, e):
+        """The checker evaluates only the operand that the condition of a select (or the first operand
+        of And and Or) picks. When an operand reads memory or can fail, the condition decides an
+        effect whether or not the value is used, so it is a class term like a branch's."""
+        name = _cls(e)
+        if name == 'Select':
+            condition, picked = e.condition, (e.true_value, e.false_value)
+        elif name == 'Call' and _op(e) == 'prim.if_then_else':
+            condition, picked = e.args[0], tuple(e.args)[1:]
+        elif name in ('And', 'Or'):
+            condition, picked = e.a, (e.b,)
+        else:
+            return
+        if any(_reads_memory(p) or not _defined(p) for p in picked):
+            self.collect_key(condition)
 
     def call(self, e):
         op = _op(e)
@@ -1296,6 +1342,7 @@ class _Analysis:
     def expr_address(self, e):
         """Inside a global address: only check the operations; the CTA index is allowed here."""
         name = _cls(e)
+        self.lazy_condition(e)
         if name == 'Call':
             if not _allowed(_op(e)):
                 raise CtaRefuse(f'operation {_op(e)}')
@@ -1339,6 +1386,11 @@ def _in_type(lo, hi, dtype):
     low, high = (0, 2 ** bits - 1) if match[1] else (-2 ** (bits - 1), 2 ** (bits - 1) - 1)
     # Within int64 with room to spare too: columns and enumerated addresses are int64.
     return max(low, -2 ** 62) <= lo and hi <= min(high, 2 ** 62)
+
+
+def _reads_memory(expr):
+    """Whether computing the expression loads an element. A let it names was computed at its binding."""
+    return _cls(expr) == 'TensorLoad' or any(_reads_memory(child) for child in _children(expr))
 
 
 def _defined(value):
@@ -1518,7 +1570,7 @@ class _Eval:
         return _fit(_exact(r), _dtype(e))
 
     def local_value(self, e):
-        if _key(e.source) in self.a.zero:
+        if self.a.is_zero(e):
             return np.int64(0)
         return self(self.a.assigned_once(e))
 
