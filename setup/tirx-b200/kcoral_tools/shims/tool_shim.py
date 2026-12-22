@@ -224,7 +224,7 @@ def without_bench(application, ncu_args, notes):
 
 
 RUN_KERNEL_VALUED = {'--entry', '--set', '--inputs', '--fill', '--raw', '--show', '--expect', '--atol', '--rtol',
-                     '--save', '--reps', '--ctas'}
+                     '--save', '--save-only', '--reps', '--ctas'}
 
 
 def python_arguments(argv, notes):

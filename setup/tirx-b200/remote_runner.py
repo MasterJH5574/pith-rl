@@ -9,6 +9,8 @@ program in two runs, the split of remote_executor's prepare_measure/measure_prep
   GPU device) whose runner imports its runtime without touching the GPU and reports ``ready``;
 - ``run_user`` (under the GPU lease) sends ``go``: the kernel is launched once with the model's
   inputs, then optionally timed or profiled, and the printed result and saved arrays come back.
+- ``compare_case`` (``cpu_only``, a --task-case request's only): the run sandbox makes the task's public
+  case before ``ready``, and this compares the launch's outputs with it after the lease.
 
 Both sandboxes are kcoral's (remote_executor's layout): uid 65534, no network, read-only runtime,
 this request's private /work, prlimit on CPU time, address space and file size. A compile failure
@@ -30,6 +32,11 @@ import time as _time
 
 LOADED = _time.monotonic()
 TRUSTED = ('run_kernel.py', 'gpu_timing.py', 'harness_benchmark_common.py', 'tool_launcher.py')
+# A run_kernel request with --task-case (manifest task_case) brings the task's public case as well: this
+# file and what it reads, all of which the task's own sandbox shows the model.
+TASK_CASE = 'public_case.py'
+CASE = '.case'                          # in the sandboxes' /work: the launch's outputs, for compare_case
+CASE_LIMIT = 512 * 1024**2
 UPLOADS = 'user'
 ISOLATION = 'fresh bubblewrap: unshared PID/network/user/mount; readonly runtime; the model\'s files only'
 COMPILE_SECONDS = 120
@@ -189,6 +196,7 @@ class _Prepared:
         self.stdout = self.stderr = b''
         self.ready = None
         self.deadline = None    # the checked launch's deadline (seconds) this run was started with
+        self.case = None        # a --task-case run's files for compare_case, once it has launched
 
     def close(self):
         import shutil
@@ -215,7 +223,8 @@ def _command(trusted, files, args, *, gpu, artifacts=None, program=None, env_ext
     import tvm_tirx as tvm
     import tvm_tirx.base
     from kcoral.support.sandbox import Sandbox
-    if set(trusted) != set(TRUSTED):
+    extra = set(trusted) - set(TRUSTED)
+    if not set(TRUSTED) <= set(trusted) or (extra and TASK_CASE not in extra) or any('/' in name for name in extra):
         raise ValueError('Unexpected trusted files')
     tvm_python = pathlib.Path(tvm.__file__).parent.parent
     tvm_lib = pathlib.Path(tvm.base._LOADED_LIBS['tvm_tirx_compiler']._name).resolve().parent
@@ -304,8 +313,9 @@ def compile_user(trusted, manifest, args):
             prepared.compile['kernel_sha256'] = hashlib.sha256((prepared.artifacts / 'kernel.so').read_bytes()).hexdigest()
         finally:
             box.close()
+        case = ['--out', '/work/' + CASE] if manifest.get('task_case') else []
         prepared.box, cmd, env = _command(trusted, files,
-                                          ['--stage', 'run', '--wait-go', '--compiled', '/opt/artifacts', *args],
+                                          ['--stage', 'run', '--wait-go', '--compiled', '/opt/artifacts', *case, *args],
                                           gpu=True, artifacts=prepared.artifacts,
                                           env_extra={DEADLINE_ENV: str(RUN_LAUNCH_DEADLINE_SECONDS)}
                                           if manifest.get('launch_deadline') else None)
@@ -503,6 +513,12 @@ def run_user(prepared, trusted, manifest, args):
         arrays = prepared.box.workspace / ARRAYS
         if arrays.is_file() and not arrays.is_symlink() and arrays.stat().st_size <= ARRAY_LIMIT:
             result['arrays'] = base64.b64encode(arrays.read_bytes()).decode()
+        if manifest.get('task_case') and result['exit_code'] == 0:
+            result['task_case'] = True
+            outputs = prepared.box.workspace / CASE / 'outputs.npz'
+            if outputs.is_file() and not outputs.is_symlink() and outputs.stat().st_size <= CASE_LIMIT:
+                prepared.case = {CASE + '/outputs.npz': outputs.read_bytes(),
+                                 CASE + '/kernel.json': (prepared.artifacts / 'kernel.json').read_bytes()}
         prepared.close()
         marks['reaped'] = _time.monotonic()
         reason = _suspect(result)
@@ -515,6 +531,30 @@ def run_user(prepared, trusted, manifest, args):
                 'isolation': ISOLATION, 'marks': marks}
     finally:
         prepared.close()
+
+
+def compare_case(trusted, prepared, args):
+    """cpu_only, after a --task-case launch and once its outcome is returned: compares the outputs it kept with
+    the case's expected values, and evaluates the request's expressions, in a sandbox without the GPU
+    (run_kernel.py --stage compare). Never raises: the launch's outcome stands without it."""
+    import base64
+    files, prepared.case = prepared.case, None
+    if files is None:
+        return {}
+    started = _time.monotonic()
+    try:
+        result, box = _launch(trusted, files, ['--stage', 'compare', '--compiled', '/work/' + CASE, *args], gpu=False,
+                              timeout=COMPILE_SECONDS)
+        found = {'case': result}
+        try:
+            arrays = box.workspace / ARRAYS
+            if arrays.is_file() and not arrays.is_symlink() and arrays.stat().st_size <= ARRAY_LIMIT:
+                found['arrays'] = base64.b64encode(arrays.read_bytes()).decode()
+        finally:
+            box.close()
+    except Exception as error:
+        found = {'case_error': f'{type(error).__name__}: {error}'[:500]}
+    return {**found, 'case_marks': [started, _time.monotonic()]}
 
 
 def _brief(compiled):

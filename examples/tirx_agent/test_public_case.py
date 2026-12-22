@@ -1,14 +1,19 @@
-"""public_case.py: where a kernel's outputs differ from the task's public NumSim case, in numsim's report."""
+"""public_case.py: where a kernel's outputs differ from the task's public NumSim case, in numsim's report
+and in run_kernel.py --task-case, whose GPU launch is the only step left out here."""
 import importlib
 import json
+from pathlib import Path
+import subprocess
 import sys
+import tempfile
+import types
 import unittest
 from unittest import mock
 
 import numpy as np
 
 from . import task_registry
-from .test_registry_sandbox import BASE, REGISTRY_TASKS, FakeFunc, HarnessCheckRegistryTests
+from .test_registry_sandbox import BASE, REGISTRY_TASKS, FakeFunc, HarnessCheckRegistryTests, load
 
 SHAPES = [(task, shape) for task in REGISTRY_TASKS for shape in task_registry.get_task(task).shapes]
 
@@ -142,6 +147,170 @@ class CaseTests(unittest.TestCase):
                     [('X', (16, 16), 'bfloat16'), *params[1:]], [('A', None, 'bfloat16'), *params[1:]]):
             with self.subTest(bad=bad), self.assertRaisesRegex(self.cases.CaseError, 'task\'s parameters: A: bfloat16'):
                 case.values('k', bad)
+
+
+class CompareStageTests(unittest.TestCase):
+    """run_kernel.py's --task-case stages, in their own processes beside the files a request uploads."""
+
+    def run_stage(self, directory, *args):
+        done = subprocess.run([sys.executable, str(directory / 'trusted/run_kernel.py'), '--stage', 'compare', '--compiled',
+                               str(directory / 'case'), 'k.py', '--task-case', '--save', str(directory / 'o.npz'), *args],
+                              capture_output=True, text=True, cwd=directory)
+        return done.returncode, done.stdout, done.stderr
+
+    def test_compare_reads_the_kept_outputs(self):
+        from .gpu_run import case_files
+        kernel = load(BASE / 'run_kernel.py', 'run_kernel_under_test')
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(sys, 'path', [str(BASE), *sys.path]):
+            directory = Path(directory)
+            (directory / 'trusted').mkdir()
+            for name, text in {**case_files('silu_and_mul'), 'run_kernel.py': (BASE / 'run_kernel.py').read_text()}.items():
+                (directory / 'trusted' / name).write_text(text)
+            entry = entry_of('silu_and_mul')
+            oracle = importlib.import_module(entry['oracle']['module'].removesuffix('.py'))
+            case = importlib.import_module('public_case').registry_case(entry)
+            good = CaseTests.correct(self, case, oracle)
+            output, = good
+            values = {name: case.before[name] for name, *_ in case.buffers}
+            meta = {'entry': 'k', 'parameters': [[name, list(shape), dtype] for name, shape, dtype, _ in case.buffers]}
+            rows, columns = good[output].shape
+            for outputs, verdict in ((good, 'MATCH'), ({output: corrupted(good[output], [columns + 2])}, 'MISMATCH'),
+                                     ({}, 'MISMATCH')):
+                with self.subTest(verdict=verdict, written=len(outputs)):
+                    kernel.keep_outputs(directory / 'case', {**values, **outputs}, list(outputs))
+                    (directory / 'case/kernel.json').write_text(json.dumps(meta))
+                    code, text, stderr = self.run_stage(directory, '--save-only', f'head={output}[:2, :3]')
+                    self.assertEqual(code, 0, text + stderr)
+                    self.assertIn(f'task case {case.name}: {verdict}\n', text)
+                    with np.load(directory / 'o.npz') as saved:
+                        self.assertEqual((saved.files, saved['head'].shape), (['head'], (2, 3)))
+                    if len(outputs) and verdict == 'MISMATCH':
+                        self.assertIn(f'{output} [{rows}, {columns}]: 1 of {rows * columns} checked elements fail\n'
+                                      f'    axis 0: at 1 of {rows} indices: 1\n    axis 1: at 1 of {columns} indices: 2\n'
+                                      '    [1, 2]: actual ', text)
+                    self.assertLess(len(text), 4000)
+            # The whole output is over the limit of a saved file; a wrong expression is the request's error.
+            code, text, _ = self.run_stage(directory, '--save-only', output)
+            self.assertIn('not saved: the arrays take', text)
+            self.assertFalse((directory / 'o.npz').exists())
+            self.assertEqual(self.run_stage(directory, '--save-only', 'a=nope')[0], 2)
+            meta['parameters'][0][1] = [4, 4]
+            (directory / 'case/kernel.json').write_text(json.dumps(meta))
+            code, text, _ = self.run_stage(directory)
+            self.assertEqual(code, 2)
+            self.assertIn("--task-case: k does not have the task's parameters", text)
+
+    def test_options_it_does_not_go_with(self):
+        kernel = load(BASE / 'run_kernel.py', 'run_kernel_under_test')
+        for extra in (['--set', 'X=1'], ['--inputs', 'x.npz'], ['--fill', '1'], ['--raw', 'X'], ['--profile']):
+            with self.subTest(extra=extra):
+                options = kernel.command_line().parse_args(['k.py', '--task-case', *extra])
+                refused = kernel.check_arguments(options, signature=('k', []))
+                self.assertIn(f'does not go with {extra[0]}', refused[0])
+        options = kernel.command_line().parse_args(['k.py', '--task-case', '--show', 'nope'])
+        self.assertIsNone(kernel.check_arguments(options, signature=('k', [])))  # left to the GPU machine
+
+    def test_without_the_cases_files_it_is_refused_before_the_kernel_is_loaded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'run_kernel.py').write_text((BASE / 'run_kernel.py').read_text())
+            done = subprocess.run([sys.executable, 'run_kernel.py', '--stage', 'compile', 'missing.py', '--task-case'],
+                                  capture_output=True, text=True, cwd=directory)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn('--task-case works only when run_kernel.py is run by itself', done.stdout)
+
+
+class RequestTests(unittest.TestCase):
+    def setUp(self):
+        from . import gpu_run
+        self.gpu_run = gpu_run
+
+    def program(self, args, **options):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = self.gpu_run.GpuRunner('http://127.0.0.1:1', directory, **options)
+            with mock.patch.object(runner, 'execute', return_value=({}, {})) as execute:
+                runner.request({'k.py': b'k'}, args, None)
+        ops = execute.call_args.args[0].instructions
+        functions = {op['id']: op for op in ops if op['op'] == 'get_function'}
+        return ops, [(functions[op['fn']['$ref']]['name'], functions[op['fn']['$ref']].get('cpu_only', False), op['args'])
+                     for op in ops if op['op'] == 'run']
+
+    def test_only_a_task_case_request_brings_the_case(self):
+        for args in (['/work/k.py'], ['/work/k.py', '--show', 'task-case', '--save', 'x']):
+            ops, runs = self.program(args, task='silu_and_mul')
+            self.assertEqual(ops, self.program(args)[0])  # as for a runner that knows no task
+            self.assertEqual([run[:2] for run in runs], [('compile_user', True), ('run_user', False)])
+            self.assertEqual(set(runs[0][2][0]), set(self.gpu_run.TRUSTED))
+            self.assertNotIn('task_case', runs[0][2][1])
+        ops, runs = self.program(['/work/k.py', '--task-case'], task='silu_and_mul')
+        self.assertEqual([run[:2] for run in runs], [('compile_user', True), ('run_user', False), ('compare_case', True)])
+        self.assertTrue(runs[0][2][1]['task_case'])
+        self.assertEqual([op['key'] for op in ops if op['op'] == 'return'], ['run', 'rendered'])
+        returned = next(i for i, op in enumerate(ops) if op['op'] == 'return')
+        self.assertEqual(ops[returned + 1]['op'], 'get_function')  # the launch's result is returned first
+
+    def test_the_case_is_only_what_the_tasks_sandbox_shows(self):
+        for task, shape in [*SHAPES, ('gemm', None), ('attention', None)]:
+            with self.subTest(task=task, shape=shape):
+                files = self.gpu_run.case_files(task, shape)
+                entry = json.loads(files.pop('public_case.json'))
+                mounted = {Path(path).name: source.read_text() for path, source in {
+                    **task_registry.task_mounts(task, shape), '/opt/public_case.py': BASE / 'public_case.py',
+                    '/opt/attention_reference.py': BASE / 'attention_reference.py'}.items() if path.count('/') == 2}
+                self.assertLessEqual(files.items(), mounted.items())
+                self.assertEqual(set(entry), {'name', 'parameters', 'oracle'})
+                if task in REGISTRY_TASKS:
+                    self.assertIn(entry['oracle']['module'], files)
+
+    def test_the_outcome_joins_the_launch_and_the_comparison(self):
+        describe = lambda **more: self.gpu_run.GpuRunner.describe(types.SimpleNamespace(limit=40), {
+            'exit_code': 0, 'stdout': 'ran k once\n', 'stderr': '', 'step': 'run', **more}, {'status': 'COMPLETED'}, 1)
+        head = '[GPU runs used: 1 of 40; 39 left]\nran k once'
+        self.assertEqual(describe(), (head, 0))
+        self.assertEqual(describe(task_case=True, case={'exit_code': 0, 'stdout': 'task case x: MATCH\n', 'stderr': ''}),
+                         (head + '\ntask case x: MATCH', 0))
+        self.assertEqual(describe(task_case=True, case={'exit_code': 2, 'stdout': 'run_kernel: bad', 'stderr': 'w'}),
+                         (head + '\nrun_kernel: bad', 2))
+        for lost in ({}, {'case': {'exit_code': None, 'timed_out': True}}, {'case_error': 'x'}):
+            self.assertEqual(describe(task_case=True, **lost), (head + '\n' + self.gpu_run.NOT_COMPARED, 1))
+
+
+class RemoteRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.runner = load(BASE / 'remote_runner.py', 'remote_runner_under_test')
+
+    def test_the_trusted_files_a_request_may_bring(self):
+        class Box(Exception):
+            pass
+        tvm = types.SimpleNamespace(__file__='/x/tvm_tirx/__init__.py', base=types.SimpleNamespace(
+            _LOADED_LIBS={'tvm_tirx_compiler': types.SimpleNamespace(_name='/x/lib.so')}))
+        base, extra = dict.fromkeys(self.runner.TRUSTED, ''), {'public_case.py': '', 'oracle.py': ''}
+        modules = {'tvm_tirx': tvm, 'tvm_tirx.base': tvm.base,
+                   'kcoral.support.sandbox': types.SimpleNamespace(Sandbox=mock.Mock(side_effect=Box))}
+        with mock.patch.dict(sys.modules, modules):
+            for trusted, error in ((base, Box), ({**base, **extra}, Box), ({**base, 'oracle.py': ''}, ValueError),
+                                   (extra, ValueError), ({**base, **extra, '../x.py': ''}, ValueError)):
+                with self.subTest(trusted=list(trusted)), self.assertRaises(error):
+                    self.runner._command(trusted, {}, [], gpu=False)
+
+    def test_the_comparison_runs_without_the_gpu_and_never_raises(self):
+        prepared = self.runner._Prepared()
+        self.assertEqual(self.runner.compare_case({}, prepared, []), {})  # nothing launched
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, self.runner.ARRAYS).parent.mkdir()
+            Path(directory, self.runner.ARRAYS).write_bytes(b'npz')
+            box = types.SimpleNamespace(workspace=Path(directory), close=mock.Mock())
+            prepared.case = {'.case/outputs.npz': b'o', '.case/kernel.json': b'{}'}
+            with mock.patch.object(self.runner, '_launch', return_value=({'exit_code': 0}, box)) as launch:
+                found = self.runner.compare_case({'t': ''}, prepared, ['k.py', '--task-case'])
+        self.assertEqual((found['case'], found['arrays']), ({'exit_code': 0}, 'bnB6'))
+        self.assertEqual(launch.call_args.args[1:], ({'.case/outputs.npz': b'o', '.case/kernel.json': b'{}'}, [
+            '--stage', 'compare', '--compiled', '/work/.case', 'k.py', '--task-case']))
+        self.assertFalse(launch.call_args.kwargs['gpu'])
+        box.close.assert_called_once()
+        self.assertIsNone(prepared.case)
+        prepared.case = {}
+        with mock.patch.object(self.runner, '_launch', side_effect=OSError('full')):
+            self.assertEqual(self.runner.compare_case({}, prepared, [])['case_error'], 'OSError: full')
 
 
 if __name__ == '__main__':

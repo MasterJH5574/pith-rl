@@ -12,6 +12,11 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
                        launch. Python files in the same directory are sent with it, for imports.
   --entry NAME         the kernel to run (required only when FILE defines several).
   Inputs (every kernel parameter gets a value; unset parameters are filled with --fill):
+  --task-case          the inputs of the task's NumSim case (the one harness_check.py numsim runs), made
+                       on the GPU machine rather than sent with the run. The kernel must have the task's
+                       parameters. The outputs are compared with the case's expected values: the result
+                       says MATCH, or MISMATCH with, for each output, the failed elements per axis and a
+                       sample of them. Not with the other input options or --profile.
   --set NAME=EXPR      a NumPy expression for parameter NAME, e.g. --set 'X=np.arange(64).reshape(8, 8)'.
                        `np` and `ml_dtypes` are available, and so are the parameters set before it.
   --inputs FILE.npz    arrays keyed by parameter name (np.savez); --set values override them. An
@@ -29,6 +34,9 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
                        mismatching indices. Repeatable.
   --atol X --rtol Y    tolerance of --expect (default 0 and 0: exact).
   --save FILE.npz      where the parameters after the launch are saved (default /workspace/run-output.npz).
+  --save-only NAME[=EXPR]
+                       save only this: a parameter, e.g. --save-only Y, or under the key NAME an
+                       expression as for --show, e.g. --save-only 'head=Y[:16, :8]'; repeatable.
   Timing and profiling:
   --bench              after the checked launch, time the kernel: the median time per launch over
                        repeated launches on the same buffers (they keep the values the launches leave).
@@ -78,6 +86,32 @@ sys.path.insert(0, '/opt')
 
 class RunError(Exception):
     """A problem with the request (file, entry, inputs); reported without a traceback."""
+
+
+NO_TASK_CASE = '--task-case works only when run_kernel.py is run by itself, from a task\'s workspace'
+
+
+def check_task_case(options):
+    """Refuse the options --task-case does not go with."""
+    given = [flag for flag, value in (('--inputs', options.inputs), ('--set', options.assignments), ('--raw', options.raw),
+                                      ('--fill', options.fill != '0'), ('--profile', options.profile)) if value]
+    if given:
+        raise RunError(f'--task-case gives every parameter its value and does not go with {", ".join(given)}')
+
+
+def open_task_case(options, entry, params):
+    """(the task's public case, {parameter: its value}) for a kernel with these parameters. public_case.py is
+    in /opt in the sandbox, and beside this file on the GPU machine when the run asked for the case."""
+    check_task_case(options)
+    try:
+        import public_case
+    except ImportError:
+        raise RunError(NO_TASK_CASE) from None
+    try:
+        case = public_case.open_case(public_case.task_entry(), params)
+        return case, case.values(entry, params)
+    except public_case.CaseError as error:
+        raise RunError(f'--task-case: {error}') from None
 
 
 def _numpy():
@@ -353,6 +387,11 @@ def assignment(text, flag):
     return name.strip(), expression
 
 
+def save_only(text):
+    """(key, expression) of a --save-only value: NAME=EXPR, or a parameter's NAME alone."""
+    return (text, text) if text.isidentifier() else assignment(text, '--save-only')
+
+
 def compare(printer, name, actual, expected, atol, rtol):
     np = _numpy()
     actual = np.asarray(widened(actual), dtype=np.float64)
@@ -375,6 +414,23 @@ def compare(printer, name, actual, expected, atol, rtol):
         printer.add(f'  {name}{list(at)}: actual {actual[at]:.8g}, expected {expected[at]:.8g}')
     if len(bad) > MISMATCHES:
         printer.add(f'  ... {len(bad) - MISMATCHES} more')
+
+
+def compare_case(printer, case, outputs):
+    """Print the case's verdict on the outputs, then each output's failed elements (public_case.difference)."""
+    report = case.report(outputs)
+    mismatches = report.pop('mismatches', [])
+    printer.add(f'task case {report.pop("case")}: ' + ('MATCH' if report.pop('ok') else 'MISMATCH'))
+    printer.add('  ' + ', '.join(f'{key}={value:.6g}' if isinstance(value, float) else f'{key}={value}'
+                                 for key, value in report.items() if not isinstance(value, (dict, list))))
+    for part in mismatches:
+        printer.add(f'  {part["output"]} {part["shape"]}: {part["failed"]} of {part["checked"]} checked elements fail')
+        for axis in part['axes']:
+            most = ', '.join(f'{m["index"]} ({m["failed"]})' for m in axis.get('most_failures', []))
+            printer.add(f'    axis {axis["axis"]}: at {axis["indices_failing"]} of {axis["of"]} indices: {axis["indices"]}'
+                        + (f'; most at {most}' if most else ''))
+        for sample in part['samples']:
+            printer.add(f'    {sample["index"]}: actual {sample["actual"]}, expected {sample["expected"]}')
 
 
 def saved(outputs, path):
@@ -498,7 +554,7 @@ def launch(executable, args, limit):
 
 CHANNEL_FILE_LIMIT = 32 * 1024**2
 VALUED = {'--entry', '--set', '--inputs', '--fill', '--raw', '--show', '--expect', '--atol', '--rtol', '--save',
-          '--reps', '--ctas'}
+          '--save-only', '--reps', '--ctas'}
 
 
 def workspace_arguments(argv, cwd):
@@ -569,6 +625,10 @@ def channel_run(argv, options):
 
 def compile_stage(options, stdout):
     """Compile FILE's entry for sm_100a into OUT/kernel.so, with OUT/kernel.json describing it."""
+    if options.task_case:
+        check_task_case(options)
+        if importlib.util.find_spec('public_case') is None:
+            raise RunError(NO_TASK_CASE)
     import json
     import tvm_tirx as tvm
     import tvm_tirx.tirx  # noqa: F401
@@ -610,17 +670,17 @@ def _mark(name):
     mark(name)
 
 
-def gpu_stage(options, values, fill, printer):
-    """Launch the compiled kernel once on the GPU, then optionally time and profile it."""
+def compiled_signature(options):
+    """(entry, parameters) of the compiled kernel (compile_stage's kernel.json)."""
     import json
+    meta = json.loads((Path(options.compiled) / 'kernel.json').read_text())
+    return meta['entry'], [(name, None if shape is None else tuple(shape), dtype)
+                           for name, shape, dtype in meta['parameters']]
+
+
+def host_values(options, entry, params, values, fill):
+    """{parameter: its host array or scalar} to launch with; done before the GPU is taken."""
     np = _numpy()
-    import tvm_ffi
-    import tvm_tirx as tvm
-    from tvm_tirx.codegen import Executable
-    compiled = Path(options.compiled)
-    meta = json.loads((compiled / 'kernel.json').read_text())
-    entry = meta['entry']
-    params = [(name, None if shape is None else tuple(shape), dtype) for name, shape, dtype in meta['parameters']]
     names = [name for name, _, _ in params]
     unknown = sorted(set(values) - set(names))
     if unknown:
@@ -628,14 +688,30 @@ def gpu_stage(options, values, fill, printer):
     total = sum(storage_dtype(dtype).itemsize * int(np.prod(shape)) for _, shape, dtype in params if shape)
     if total > MAX_BYTES:
         raise RunError(f'The parameters take {total / 1024**2:.0f} MiB; the limit is {MAX_BYTES // 1024**2} MiB')
-    dev = tvm.cuda(0)
-    host, args, arrays = {}, [], {}
+    host = {}
     for name, shape, dtype in params:
         value = values.get(name, fill)
         if name not in values and not np.isfinite(fill) and (logical_dtype(dtype) is None
                                                              or logical_dtype(dtype).kind in 'iub'):
             value = 0
         host[name] = device_value(name, shape, dtype, value, name in options.raw and name in values)
+    return host
+
+
+def same_bytes(a, b):
+    np = _numpy()
+    return a.nbytes == b.nbytes and np.array_equal(*(np.ascontiguousarray(x).reshape(-1).view(np.uint8) for x in (a, b)))
+
+
+def gpu_stage(options, entry, params, host, values, printer):
+    """Launch the compiled kernel once on the GPU with these host values (host_values)."""
+    np = _numpy()
+    import tvm_ffi
+    import tvm_tirx as tvm
+    from tvm_tirx.codegen import Executable
+    dev = tvm.cuda(0)
+    args, arrays = [], {}
+    for name, shape, dtype in params:
         if shape is None:
             args.append(host[name])
             continue
@@ -647,7 +723,7 @@ def gpu_stage(options, values, fill, printer):
         arrays[name] = array
         args.append(array)
     _mark('buffers_ready')
-    executable = Executable(tvm_ffi.load_module(str(compiled / 'kernel.so')))
+    executable = Executable(tvm_ffi.load_module(str(Path(options.compiled) / 'kernel.so')))
     _mark('loaded')
     limit = deadline_seconds()
     if limit is None:
@@ -666,14 +742,30 @@ def gpu_stage(options, values, fill, printer):
             array.copyto(data)
         after[name] = from_storage(shape, dtype, data)
     _mark('copied_out')
-    changed = [name for name in arrays
-               if np.ascontiguousarray(after[name]).tobytes() != np.ascontiguousarray(host[name]).tobytes()]
+    changed = [name for name in arrays if not same_bytes(after[name], host[name])]
     printer.add(f'ran {entry} once on {dev.device_name or "the GPU"}')
     for name, shape, dtype in params:
-        source = 'given' if name in values else f'fill {options.fill}'
+        source = 'task case' if options.task_case else 'given' if name in values else f'fill {options.fill}'
         kind = 'scalar' if shape is None else ('output (changed)' if name in changed else 'unchanged')
         printer.add(f'  {name}: {dtype}{list(shape) if shape is not None else ""} {kind}, {source}')
-    return entry, executable, args, after, changed
+    return executable, args, after, changed
+
+
+def keep_outputs(directory, outputs, changed):
+    """The changed buffers' bits, for the --task-case run's compare stage."""
+    np = _numpy()
+    Path(directory).mkdir(parents=True, exist_ok=True)
+    np.savez(Path(directory) / 'outputs.npz',
+             **{name: outputs[name].view(f'uint{8 * outputs[name].dtype.itemsize}') for name in changed})
+
+
+def kept_outputs(directory, params, values):
+    """({parameter: its array after the launch}, the changed ones) from keep_outputs' file."""
+    np = _numpy()
+    shapes = {name: (shape, dtype) for name, shape, dtype in params}
+    with np.load(Path(directory) / 'outputs.npz') as archive:
+        kept = {name: from_storage(*shapes[name], archive[name]) for name in archive.files}
+    return {name: kept.get(name, values[name]) for name in shapes}, list(kept)
 
 
 def bench(printer, executable, args, reps):
@@ -903,6 +995,9 @@ def _check_steps(options, signature=None):
         raise RunError('--check and --ctas apply to --cpu runs only')
     if not 1 <= options.reps <= 1000:
         raise RunError('--reps must be between 1 and 1000')
+    if options.task_case:
+        check_task_case(options)
+        raise _Undecided('the case is made on the GPU machine')
     try:
         fill = float(options.fill)
     except ValueError:
@@ -917,7 +1012,7 @@ def _check_steps(options, signature=None):
     for text in options.assignments:
         name, expression = assignment(text, '--set')
         values[name] = _check_expression(expression, values, f'--set {name}=')
-    if not values and not options.expect and not options.show:
+    if not values and not options.expect and not options.show and not options.save_only:
         return  # every parameter filled with --fill: nothing here can fail whatever the kernel
     try:
         given = {name: widened(np.asarray(v)) if hasattr(v, 'dtype') else v for name, v in values.items()}
@@ -935,7 +1030,7 @@ def _check_steps(options, signature=None):
         raise _Undecided('the kernel does not load here') from None  # the GPU machine reports what is wrong
     except SystemExit:
         raise _Undecided('the kernel does not load here') from None
-    # gpu_stage: the parameters, then each value as it is copied to the GPU.
+    # host_values: the parameters, then each value as it is copied to the GPU.
     names = [name for name, _, _ in params]
     unknown = sorted(set(values) - set(names))
     if unknown:
@@ -963,6 +1058,30 @@ def _check_steps(options, signature=None):
     # only when it fails for every filling tried here, with the same message.
     variants = _output_variants(params, host)
     outputs = variants[0]
+    def output_expression(expression, what, use):
+        failures, works = set(), False
+        for outputs in variants:
+            shown = {**given, **{name: widened(value) for name, value in outputs.items()}}
+            try:
+                value = _check_expression(expression, shown, what)
+            except RunError as error:
+                failures.add((RunError, str(error)))
+                continue
+            try:
+                use(value)  # printing or saving the value can fail too (main's generic error)
+                works = True
+            except (MemoryError, RecursionError):
+                raise _Undecided('memory or recursion') from None
+            except Exception as error:
+                failures.add((_Fails, f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS]))
+        if failures and (works or len(failures) > 1):
+            raise _Undecided(f'{what} depends on the values the kernel writes')
+        if failures:
+            kind, text = failures.pop()
+            raise RunError(text) if kind is RunError else _Fails((text, 1))
+
+    for text in options.save_only:
+        output_expression(save_only(text)[1], '--save-only', lambda value: widened(np.asarray(value)))
     for text in options.expect:
         name, expression = assignment(text, '--expect')
         if name not in outputs:
@@ -977,26 +1096,7 @@ def _check_steps(options, signature=None):
         except Exception as error:
             raise _Fails((f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS], 1)) from None
     for expression in options.show:
-        failures, works = set(), False
-        for outputs in variants:
-            shown = {**given, **{name: widened(value) for name, value in outputs.items()}}
-            try:
-                value = _check_expression(expression, shown, '--show')
-            except RunError as error:
-                failures.add((RunError, str(error)))
-                continue
-            try:
-                formatted(value)  # printing the value can fail too (main's generic error)
-                works = True
-            except (MemoryError, RecursionError):
-                raise _Undecided('memory or recursion') from None
-            except Exception as error:
-                failures.add((_Fails, f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS]))
-        if failures and (works or len(failures) > 1):
-            raise _Undecided('--show depends on the values the kernel writes')
-        if failures:
-            kind, text = failures.pop()
-            raise RunError(text) if kind is RunError else _Fails((text, 1))
+        output_expression(expression, '--show', formatted)
 
 
 def _check_result(options, signature):
@@ -1079,6 +1179,8 @@ def command_line():
     parser.add_argument('--atol', type=float, default=0.0)
     parser.add_argument('--rtol', type=float, default=0.0)
     parser.add_argument('--save', default=DEFAULT_SAVE)
+    parser.add_argument('--save-only', action='append', default=[])
+    parser.add_argument('--task-case', action='store_true')
     parser.add_argument('--bench', action='store_true')
     parser.add_argument('--reps', type=int, default=50, help=argparse.SUPPRESS)
     parser.add_argument('--profile', action='store_true')
@@ -1086,7 +1188,7 @@ def command_line():
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--ctas')
     # Set only by the controller's GPU request.
-    parser.add_argument('--stage', choices=['compile', 'run', 'canary'], help=argparse.SUPPRESS)
+    parser.add_argument('--stage', choices=['compile', 'run', 'compare', 'canary'], help=argparse.SUPPRESS)
     parser.add_argument('--wait-go', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--out', help=argparse.SUPPRESS)
     parser.add_argument('--compiled', help=argparse.SUPPRESS)
@@ -1150,16 +1252,36 @@ def main(argv=None, stdout=None):
         for text in options.assignments:
             name, expression = assignment(text, '--set')
             values[name] = evaluate(expression, values, f'--set {name}=')
+        case = None
+        if options.task_case:
+            if options.stage:
+                entry, params = compiled_signature(options)
+            else:
+                entry, func = load(options.file, options.entry)
+                params = parameters(func)
+            case, values = open_task_case(options, entry, params)
         given = {name: widened(np.asarray(v)) if hasattr(v, 'dtype') else v for name, v in values.items()}
-        if options.stage == 'run':
+        if options.stage == 'compare':
+            # The rest of a --task-case run, in a sandbox without the GPU once the launch gave it up.
+            outputs, previews = kept_outputs(options.compiled, params, values)
+            shown = {**given, **{name: widened(value) for name, value in outputs.items()}}
+        elif options.stage == 'run':
+            entry, params = compiled_signature(options)
+            host = host_values(options, entry, params, values, fill)
             if options.wait_go:
                 from tool_launcher import PRELOAD, wait_for_go
                 code = wait_for_go((*PRELOAD, 'harness_benchmark_common', 'gpu_timing'))
                 if code is not None:
                     return code
             _mark('app_start')
-            entry, executable, args, outputs, changed = gpu_stage(options, values, fill, printer)
+            executable, args, outputs, changed = gpu_stage(options, entry, params, host, values, printer)
             if options.profiled:
+                return 0
+            if case is not None:
+                keep_outputs(options.out, outputs, changed)
+                if options.bench:
+                    bench(printer, executable, args, options.reps)
+                print(printer.text(), file=stdout)
                 return 0
             shown = {**given, **{name: widened(value) for name, value in outputs.items()}}
             previews = changed
@@ -1175,6 +1297,7 @@ def main(argv=None, stdout=None):
             printer.add(f'ran {report["entry"]} in NumSim on the CPU'
                         + (f' (CTAs {options.ctas} only)' if ctas is not None else ''))
             for name, shape, dtype, source in report['parameters']:
+                source = 'task case' if options.task_case else source
                 kind = 'scalar' if shape is None else ('output (changed)' if name in report['changed'] else 'unchanged')
                 printer.add(f'  {name}: {dtype}{list(shape) if shape is not None else ""} {kind}, {source}')
             diagnostics = report.get('diagnostics', [])
@@ -1186,14 +1309,20 @@ def main(argv=None, stdout=None):
             shown = {**given, **{name: widened(value) for name, value in outputs.items()}}
             previews = report['changed']
         Path(options.save).parent.mkdir(parents=True, exist_ok=True)
-        saved(outputs, options.save)
+        kept = {}
+        for text in options.save_only:
+            name, expression = save_only(text)
+            kept[name] = np.asarray(evaluate(expression, shown, '--save-only'))
+        saved(kept or outputs, options.save)
         size = Path(options.save).stat().st_size
-        if options.stage == 'run' and size > SAVE_LIMIT:
+        if options.stage is not None and size > SAVE_LIMIT:
             Path(options.save).unlink()
-            printer.add(f'not saved: the parameters take {size / 1024**2:.1f} MiB, over the {SAVE_LIMIT // 1024**2} MiB '
-                        'limit; use --show or --expect, or smaller shapes')
+            printer.add(f'not saved: the {"arrays" if kept else "parameters"} take {size / 1024**2:.1f} MiB, over the '
+                        f'{SAVE_LIMIT // 1024**2} MiB limit; use --save-only, --show or --expect, or smaller shapes')
         else:
-            printer.add(f'saved to {options.save} ({", ".join(outputs) or "none"}; narrow floats as float32)')
+            printer.add(f'saved to {options.save} ({", ".join(kept or outputs) or "none"}; narrow floats as float32)')
+        if case is not None:
+            compare_case(printer, case, outputs)
         for text in options.expect:
             name, expression = assignment(text, '--expect')
             if name not in outputs:
@@ -1203,7 +1332,7 @@ def main(argv=None, stdout=None):
         for expression in options.show:
             printer.add(f'{expression} =')
             printer.add(formatted(evaluate(expression, shown, '--show')), keep=PREVIEW_LINES * 2)
-        if not options.show and not options.expect:
+        if not options.show and not options.expect and case is None:
             for name in previews:
                 printer.add(f'{name} =')
                 printer.add(formatted(widened(outputs[name])), keep=PREVIEW_LINES)

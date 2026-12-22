@@ -9,8 +9,8 @@ and the tools' `--help`.
 The v12g trace analysis (`v12g-analysis/docs-stuck/report.md` on the cluster) found that the model
 spends most of its tokens deriving layouts and instruction semantics in its head. It cannot test
 them. Its only GPU access is `evaluate`, which runs only `/workspace/kernel.py` on the task's
-hidden cases and returns a verdict. `harness_check.py numsim` runs one task case on the CPU and
-reports pass or fail, not values. The user's requirement is: "We shouldn't constrain the model
+hidden cases and returns a verdict. `harness_check.py numsim` ran one task case on the CPU and
+reported pass or fail, not values. The user's requirement is: "We shouldn't constrain the model
 from testing whatever kernel it wants to test, running benchmarking and profiling it wants to
 run."
 
@@ -26,7 +26,7 @@ paragraph is added (`run_tool.INSTRUCTIONS`). Each tool is run as a whole `run_c
 | `kcoral_ncu.py [--send P]... -o REPORT [ncu options] -- APP [args]` | Nsight Compute capture; the `.ncu-rep` and its details page (REPORT.txt) come back into the workspace |
 | `kcoral_compute_sanitizer.py [--send P]... [--fetch F --output-dir D] -- [sanitizer options] APP` | memcheck, racecheck, initcheck or synccheck on the GPU |
 | `kcoral_iket.py [--send P]... --output-dir D -- profile [options] -- APP` | IKET timeline (if run-iket works on the judge; see the results) |
-| `run_kernel.py FILE [--set/--inputs] [--show] [--expect] [--bench] [--profile] [--cpu]` | one-kernel convenience: values, `--expect` MATCH/MISMATCH, `--bench` with evaluate's timer; `--cpu` runs it in NumSim in the sandbox |
+| `run_kernel.py FILE [--set/--inputs/--task-case] [--show] [--expect] [--save-only] [--bench] [--profile] [--cpu]` | one-kernel convenience: values, `--expect` MATCH/MISMATCH, `--bench` with evaluate's timer; `--cpu` runs it in NumSim in the sandbox |
 
 The `kcoral_*` commands are tirx-harness's own CLIs (`evolution/remote` at 7ec7e40, vendored
 verbatim in `setup/tirx-b200/kcoral_tools/evolution`). The exception is `kcoral_nsys.py`:
@@ -42,6 +42,14 @@ task, entry, evaluator internal or checker cost.
 `run_kernel.py` stays because the harness tools have no equivalent of `--set/--show/--expect` and
 the evaluate-timer `--bench`. A model script run by `kcoral_python` can do the same itself with
 Torch, since the GPU sandbox has NumPy, Torch, TVM and tirx_kernels.
+
+`run_kernel.py --task-case` runs the kernel on the public case of `harness_check.py numsim`
+(`public_case.py`) without sending its inputs: the request uploads `public_case.py`, the task's oracle
+files (which the task's sandbox mounts under `/opt` already) and the task's entry
+(`gpu_run.case_files`). The run sandbox makes the inputs before `ready`; under the lease it launches,
+reads the outputs back and keeps the changed ones; `remote_runner.compare_case` (`cpu_only`) then
+compares them in a sandbox without the GPU. It uses no case of the GPU evaluation, whose cases come
+from a secret seed, and records no candidate.
 
 ## Comparison with the harness tools
 
