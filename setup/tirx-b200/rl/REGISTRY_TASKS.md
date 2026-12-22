@@ -54,7 +54,7 @@ a measurement-only executor on a private f88de extraction) and re-measured on th
 dataset row of a non-default shape carries `metadata.shape` (`prepare_data.shape_rows`, e.g.
 `gemm_2048.jsonl`). Calibrate that shape with `calibrate_registry_task.sh gemm --shape 2048`.
 
-GQA attention (November 27; the three prefill tasks active December 2, `paged_gqa_decode` still `cpu_only`): `gqa_window_attention` (8192 × 8 query / 2 KV heads, d 128,
+GQA attention (November 27; the three prefill tasks active December 2, `paged_gqa_decode` December 22): `gqa_window_attention` (8192 × 8 query / 2 KV heads, d 128,
 window 256), `gqa_causal_prefill` (1024 × 32 / 8 heads, d 128), `gqa_prefill_d256` (the same with
 d 256) and `paged_gqa_decode` (16 sequences × 16 / 4 heads, d 256, 64-position pages, lengths
 256..4096). Steps 1–3 are done; step 4 does not apply. The three prefill controls are tcgen05
@@ -229,9 +229,10 @@ Paged decode timing (December 21). The spread is the timed input, not the timer:
 time does not follow the longest sequence (r = 0.10). Any kernel that does not split long sequences would be
 timed by the luck of the seed too, so the oracle now times fixed lengths (`TIMED_LENGTHS`, 57 pages at most,
 the same token total); values, page order and the other cases' lengths stay seeded, and the control, prompt,
-tolerance and task ID are unchanged (nothing was ever normalized against v1). The fit predicts 248 µs for
-the control. Still `cpu_only`: calibrate it, then activate it and pin its timed case in
-`test_oracle_timed_case.py` (`RETIMED`).
+tolerance and task ID are unchanged (nothing was ever normalized against v1). The fit predicted 248 µs for
+the control; nine requests (job 5473581, December 22) gave a median of 249.2 µs with a 0.29% spread, all
+correct, and the sign-flip negative was rejected. A second kernel shape timed 209.4 µs, spread 0.66%. The
+task is active with `reference_ms` 0.249205, and `test_oracle_timed_case.py` (`RETIMED`) pins its cases.
 
 v11 budget re-measurement (November 29): `measure_cpu_gate_budget.sh` over the staged v11 runtime
 `v11-budget-dbbc160aebd3` (source 91e46566) on fs-mbz-gpu-103, 4 sandbox CPUs, three warm runs per

@@ -1,6 +1,6 @@
 {
   "name": "paged_gqa_decode",
-  "status": "cpu_only",
+  "status": "active",
   "summary": "Paged GQA decode attention, head dimension 256: 16 sequences of one BF16 query token [16, 16, 256] against a BF16 paged KV cache [576, 64, 4, 256] (page table, lengths 256..4096), BF16 O.",
   "entry": "paged_gqa_decode",
   "parameters": ["Q", "K_CACHE", "V_CACHE", "PAGE_TABLE", "KV_LEN", "O"],

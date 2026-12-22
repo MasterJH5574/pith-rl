@@ -231,6 +231,7 @@ class GqaPrefillD256Tests(PrefillContract, unittest.TestCase):
 
 class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
     TASK = 'paged_gqa_decode'
+    ACTIVE = True
     REJECTED = {**{k: v for k, v in AttentionContract.REJECTED.items() if k != 'bf16_scaled_q'},
                 'last_key_dropped': ({'end_offset': -1}, ['newest_key_dominates']),
                 'first_key_dropped': ({'start_offset': 1}, ['page_edge_peaks']),

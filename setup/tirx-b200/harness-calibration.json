@@ -762,14 +762,23 @@
         "cupti",
         "cupti"
       ]
+    },
+    "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1": {
+      "reference_ms": 0.249205,
+      "worker": "paged_gqa_decode_worker.py",
+      "worker_sha256": "3e49da9af1095499f97f9fad70d38e33cd840901888533d8b97d4014bdf18667",
+      "reference_sha256": "5a5f83b8a0f72873c93e65fc6725df2c9c68dc13eb5b2f7b2c9d14ea0d1cc527",
+      "timing_backends": [
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti",
+        "cupti"
+      ]
     }
   },
   "pending": {
-    "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1": {
-      "worker": "paged_gqa_decode_worker.py",
-      "reference_ms": null,
-      "todo": "TODO(B200): no judge timing yet; measure reference_ms and timing_backends with the pinned harness timer, record worker_sha256/reference_sha256, then move this entry into tasks"
-    },
     "gemm_bf16_b200_open_nt_2048_stable_harness_v11": {
       "worker": "gemm_2048_worker.py",
       "reference_ms": null,
