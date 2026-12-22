@@ -31,7 +31,7 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     # Native factories may create helpers, trace decorated kernels, attach pointer annotations and encode
     # tensor maps. Any Python is accepted except the routes the inline form denies too, and here: the one
     # host call is the literal tensor-map encode, and the one attribute assignment besides other values'
-    # is a function's __annotations__.
+    # is a function's __annotations__, whole or by entry.
     from exploration_contract import (IMPORTS, IMPORT_NAMES, binding_violations, deny_violations,
                                       own_private_attributes, raise_violations)
     functions = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
@@ -49,7 +49,10 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
 
     packed_calls = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)
                     and ast.unparse(n.func) in {'T.call_packed', 'txl.call_packed'}}
-    annotations = {id(t) for n in ast.walk(tree) if isinstance(n, ast.Assign) for t in n.targets
+    # f.__annotations__ = {...}, or one entry of it: f.__annotations__["A"] = ...
+    targets = [t.value if isinstance(t, ast.Subscript) else t
+               for n in ast.walk(tree) if isinstance(n, ast.Assign) for t in n.targets]
+    annotations = {id(t) for t in targets
                    if isinstance(t, ast.Attribute) and t.attr == '__annotations__' and isinstance(t.value, ast.Name)
                    and t.value.id in functions}
     own = own_private_attributes(tree)

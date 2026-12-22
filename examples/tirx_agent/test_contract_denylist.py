@@ -55,6 +55,20 @@ class DenyRules(unittest.TestCase):
             return [message for message, _ in getattr(exc, 'violations', [(str(exc), None)])]
         return []
 
+    def test_annotations_are_set_whole_or_by_entry(self):
+        def factory(lines):
+            return FACTORY.format(body='').replace('    return txl.kernel()(k)', lines + '    return txl.kernel()(k)')
+        self.assertEqual(self.found(factory('    k.__annotations__["A"] = txl.Tensor((32,), "float32")\n')), [])
+        self.assertEqual(self.found(factory('    for name in ("A", "B"):\n'
+                                            '        k.__annotations__[name] = txl.Tensor((32,), "float32")\n')), [])
+        for line in ('x = k.__annotations__', 'x = k.__annotations__["A"]', 'k.__annotations__["A"][0] = 1',
+                     'k.__annotations__.update({})', 'del k.__annotations__["A"]', 'k.__annotations__["A"] += 1',
+                     'v = []\n    v.__annotations__["A"] = 1',  # not a function the source defines
+                     'txl.__annotations__["A"] = 1', 'k.__globals__["A"] = 1', 'k.__dict__["A"] = 1',
+                     'k.__annotations__[k.__globals__] = 1', 'k.__annotations__["A"] = k.__globals__'):
+            with self.subTest(line=line):
+                self.assertTrue(self.found(factory(f'    {line}\n')))
+
     def test_ordinary_kernels_pass(self):
         body = ('    v = txl.local_scalar("float32", T.exp2(T.float32(0)))\n'
                 '    txl.ptx.ld.global_.f32(v, A.ptr_to([t]))\n'
