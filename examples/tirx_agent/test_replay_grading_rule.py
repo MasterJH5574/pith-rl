@@ -56,18 +56,16 @@ class ReplayTests(unittest.TestCase):
         self.assertIn('1:correctness 2:cpu_check_timeout?', text)
         self.assertIn('(kernel.py ends as 1)', text)
 
-    def test_a_final_kernel_not_read_in_time(self):
-        timed_out, unreadable = ({'tirx_terminal_artifact_error': kind} for kind in ('read_failed', 'unreadable'))
-        result, changed, text = self.replay([
-            episode('', None, **timed_out), episode('', -1.), episode('good', .7, **timed_out),
-            episode('wrong', None, **timed_out), episode('late', None, **timed_out),
-            # Runs before the rule recorded both causes alike.
-            episode('', -1., **unreadable), episode('late', None, **unreadable), episode('good', .7, **unreadable)])
-        self.assertEqual(changed, {0: ('-1', 'ungraded'), 3: ('-1', 'ungraded')})
-        self.assertEqual([r['reason'] for r in result['maybe_timed_out']], ['no candidate (final kernel.py: unreadable)'])
-        self.assertIn('the record does not say which: 1', text)
+    def test_an_unusable_final_kernel_is_a_failure(self):
+        for kind in ('read_failed', 'unreadable', 'too_large'):
+            unusable = {'tirx_terminal_artifact_error': kind}
+            _, changed, text = self.replay([
+                episode('', -1., **unusable), episode('good', .7, **unusable), episode('wrong', -1., **unusable),
+                episode('wrong late', -1., **unusable), episode('late', None, **unusable)])
+            self.assertEqual(changed, {4: ('ungraded', '-1')})
+            self.assertIn(f'1:cpu_check_timeout? (final kernel.py: {kind})', text)
 
-    def test_a_final_kernel_that_is_gone_or_the_stub_leaves_the_last_evaluated_one(self):
+    def test_a_final_kernel_that_is_gone_or_the_stub_is_a_failure(self):
         def ends(names, *calls, **options):
             made = {**episode(names, -1.), **options}
             made['metadata']['tirx_events'] += [
@@ -80,12 +78,12 @@ class ReplayTests(unittest.TestCase):
         evaluated = ends('wrong late', ('run_command', 'cp', stub), stub=True)
         evaluated['metadata']['tirx_candidates'][0]['sha256'] = stub  # the stub was evaluated, and is back
         _, changed, _ = self.replay([
-            ends('wrong late', wrong, removed), ends('late wrong', late, removed),  # as core.finalize: the last one
+            ends('wrong late', wrong, removed), ends('late wrong', late, removed), ends('late', removed),
             ends('wrong late', wrong), ends('late wrong', late), ends('wrong late', restored),
             # Calls that leave the file alone: an evaluate, a command refused unrun, a turn that did not parse.
             ends('wrong late', wrong, ('evaluate', None, None), ('run_command', 'a\0b', None), (None, None, None)),
             evaluated])
-        self.assertEqual(sorted(changed), [0, 3, 4, 6])
+        self.assertEqual(changed, {2: ('ungraded', '-1'), 4: ('-1', 'ungraded')})
 
     def test_a_final_kernel_the_record_cannot_tell_is_listed(self):
         def cut(names, **fields):

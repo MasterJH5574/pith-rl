@@ -148,13 +148,15 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
                # kernel.py restored to an earlier candidate's bytes: that one is the last kernel.
                ('over wrong','over',(*ungraded,None)),
                ('wrong over','wrong',(*failed,1)),
-               ('wrong over','a file never evaluated',(*ungraded,None)),
+               # No usable kernel.py at the end is a certain failure, whatever was evaluated before.
+               ('wrong over','gone',(*failed,1)),('over','gone',(*failed,1)),('over kill','gone',(*failed,2)),
                # No candidate at all is -1: excluding it would make not evaluating a way to avoid -1.
                ('',None,(*failed,None))]
         for names,final,expected in cases:
             with self.subTest(candidates=names,final=final):
                 candidates=[{'sha256':name,'report':{'failure_kind':kinds[name]}} for name in names.split()]
-                score=no_incumbent_score(TASK,candidates,final)
+                final=final or next(iter(names.split()[::-1]),None)
+                score=no_incumbent_score(TASK,candidates,None if final=='gone' else final)
                 self.assertEqual((score['reward'],score['failure_kind'],score.get('ungraded_candidates')),expected)
                 self.assertEqual((score['version'],score['task_id']),(VERSION,TASK))
 
@@ -162,7 +164,7 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
         from .performance_reward import no_incumbent_score
         over,wrong=({'sha256':'k','report':{'failure_kind':kind}} for kind in ('cpu_check_timeout','correctness'))
         for candidates in ([over,wrong],[wrong,over]):
-            self.assertEqual(no_incumbent_score(TASK,candidates)['reward'],-1.)
+            self.assertEqual(no_incumbent_score(TASK,candidates,'k')['reward'],-1.)
 
     def test_scoring_rejects_invalid_timing_and_identity(self):
         for field,value in [('latency_ms',float('nan')),('baseline_ms',0),('sha256','wrong'),('correct',False),

@@ -9,7 +9,7 @@ import shlex
 import time
 from copy import deepcopy
 
-from .episode_clock import WaitCapExceeded
+from .episode_clock import WaitCapExceeded, excluded
 from .performance_reward import CALIBRATION, VERSION, final_score, no_incumbent_score
 from .deferred_remeasure import Deferral
 from . import api_hints
@@ -959,7 +959,7 @@ def compute_reward(report):
 
 
 # The evaluate tool's result for a workspace kernel.py the evaluator cannot take; none records a
-# candidate, and at the episode's end each is a missing kernel.py, except 'read_failed': see finalize.
+# candidate, and at the episode's end each is a missing kernel.py (a failed read after a second try: finalize).
 KERNEL_ERRORS = {
     'missing': 'Write /workspace/kernel.py before evaluating.',
     'too_large': '/workspace/kernel.py exceeds the 1 MB size limit the evaluator accepts. '
@@ -1353,13 +1353,20 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     async def finalize(reason, status):
         if hasattr(deadline, 'disarm'):
             deadline.disarm()  # the final evaluation is not cut short by the wait cap
-        final, problem = None, None  # the digest of kernel.py as the episode leaves it, or why it has none
+        # The digest of kernel.py as the episode leaves it; unread, the last candidate stands for it.
+        final = next((c['sha256'] for c in reversed(sample.metadata['tirx_candidates'])
+                      if not evaluate_final_candidate), None)
         from .environment import SandboxInfrastructureError
         try:
             if evaluate_final_candidate:
-                # A kernel.py the evaluator cannot take ends as a missing one; one whose read failed is
-                # unknown, perhaps for a cause of ours, so without a correct kernel the episode is not graded.
+                # A kernel.py the evaluator cannot take ends as a missing one. A read that failed is tried
+                # once more, as it may be ours; the sandbox answered its health check after each (else
+                # SandboxInfrastructureError), so one that fails again is the file's failure.
                 source, problem = await read_kernel(environment)
+                if problem == 'read_failed':
+                    sample.metadata['tirx_terminal_read_retried'] = True
+                    with excluded('final_read_retry'):
+                        source, problem = await read_kernel(environment)
                 if problem and problem != 'missing':
                     sample.metadata['tirx_terminal_artifact_error'] = problem
                 # Judge newly saved bytes once, without giving the model another turn
@@ -1387,12 +1394,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 # episode is excluded from training (generate.py), never graded -1.
                 sample.metadata["tirx_performance_score"] = {'reward': None, 'failure_kind': 'wait_cap_no_candidate'}
                 return finish(reason, sample.Status.ABORTED, None)
-            if task_metadata.get("task_id") in CALIBRATION or problem == 'read_failed':
+            if task_metadata.get("task_id") in CALIBRATION:
                 # A deferred re-measure's verdict stands for the candidate's (remeasure_candidates).
                 score = no_incumbent_score(task_metadata.get("task_id"),
                                            [{**c, "report": c.get("deferred_report", c["report"])}
-                                            for c in sample.metadata["tirx_candidates"]], final,
-                                           final_unknown=problem == 'read_failed')
+                                            for c in sample.metadata["tirx_candidates"]], final)
                 sample.metadata["tirx_performance_score"] = score
                 return finish(reason, status if score["reward"] is not None else sample.Status.ABORTED, score["reward"])
             return finish(reason, status, -1.0)

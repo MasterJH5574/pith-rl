@@ -226,11 +226,11 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result.metadata['tirx_candidates'], [])
                     self.assertEqual(result.metadata['tirx_drafts'], {})
                     self.assertEqual(result.metadata['tirx_events'][0]['artifact_error'], kind)
-                    # At the end it is a missing kernel.py: nothing judged, the no-candidate reward. A
-                    # read that failed leaves the kernel unknown: not graded.
+                    # At the end it is a missing kernel.py: nothing judged, the no-candidate reward. So
+                    # is a read that failed twice.
                     self.assertEqual(result.metadata['tirx_termination'], 'submitted')
-                    self.assertEqual((result.status, result.reward),
-                                     ('aborted', None) if kind == 'read_failed' else ('completed', -1))
+                    self.assertEqual((result.status, result.reward), ('completed', -1))
+                    self.assertEqual('tirx_terminal_read_retried' in result.metadata, kind == 'read_failed')
                     self.assertNotIn('tirx_terminal_evaluation', result.metadata)
                     self.assertEqual(result.metadata['tirx_terminal_artifact_error'], kind)
 
@@ -348,7 +348,8 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                      'failure_kind': 'gpu_worker_cpu_limit', 'evaluated_by': 'gpu',
                      'cpu_gate_unfinished': {'failure_kind': 'checker_execution'}}
         def score(*reports):
-            return no_incumbent_score('gemm', [{'sha256': str(i), 'report': r} for i, r in enumerate(reports)])
+            return no_incumbent_score('gemm', [{'sha256': str(i), 'report': r} for i, r in enumerate(reports)],
+                                      str(len(reports) - 1))
         # Only unchecked passes or our failures: no verdict, the episode is excluded.
         self.assertIsNone(score(self.UNCHECKED_PASS)['reward'])
         self.assertIsNone(score(self.UNCHECKED_PASS, gpu_infra)['reward'])

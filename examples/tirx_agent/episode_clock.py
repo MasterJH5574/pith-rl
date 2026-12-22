@@ -48,7 +48,8 @@ import threading
 import time
 
 WAIT_KINDS = ('judge_slot', 'judge_queue', 'judge_busy', 'sandbox_queue', 'cpu_gate_overrun',
-              'cpu_gate_memory_retry', 'cpu_gate_crash_retry', 'judge_infra_failure', 'start_timing')
+              'cpu_gate_memory_retry', 'cpu_gate_crash_retry', 'judge_infra_failure', 'start_timing',
+              'final_read_retry')
 # Real time an episode may take, as a multiple of episode_seconds, however long it waited.
 DEFAULT_CAP_FACTOR = 2.0
 

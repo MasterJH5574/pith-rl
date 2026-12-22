@@ -177,47 +177,76 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.reward if result.reward is None or result.reward < 0 else 1, expected)
                 self.assertEqual(result.status == 'aborted', expected is None)
 
-    async def test_a_final_kernel_that_could_not_be_read_in_time_is_unknown(self):
-        """The read of kernel.py at the end: timed out (perhaps our fault) against no file."""
+    async def test_no_usable_final_kernel_is_a_failure(self):
+        """The final read finds no usable file, whatever was evaluated before; one that failed is tried once more."""
+        from . import episode_clock
         from .core import run_episode
+        from .environment import SandboxInfrastructureError
         from .training import exclusion_causes
-        timed_out, missing = RuntimeError('Artifact read failed: timed out'), FileNotFoundError('kernel.py')
+        timed_out, killed = (RuntimeError(f'Artifact read failed: {why}') for why in ('timed out', 'exit 137'))
+        missing, large = FileNotFoundError('kernel.py'), RuntimeError("Artifact exceeds prototype's 1 MB limit")
+        binary, dead = UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'no'), SandboxInfrastructureError('probe failed')
         good = self.reports_of('a')
-        read = ('final_kernel_read_failed', 'final_kernel')
-        cases = [  # the evaluated kernel's report, the final read, the reward's sign (None: ungraded), the causes
-            (None, timed_out, None, [read]), (None, missing, -1, None),
-            (good, timed_out, 1, None), (WRONG, timed_out, None, [read]),
-            (KILL, timed_out, None, [(KILL['failure_kind'], KILL.get('stage')), read]), (WRONG, missing, -1, None)]
-        for report, error, expected, causes in cases:
-            with self.subTest(report=(report or {}).get('failure_kind', report and 'good'), error=str(error)):
+        cases = [  # the evaluated kernel's report, the final reads, the reward's sign (None: ungraded, 'raises')
+            *((report, [error], sign) for error in (missing, large, binary)
+              for report, sign in ((None, -1), (WRONG, -1), (KILL, -1), (good, 1))),
+            *((report, [timed_out, killed], sign) for report, sign in ((None, -1), (WRONG, -1), (KILL, -1), (good, 1))),
+            # The second read works: the file is graded as any other, or is missing after all.
+            (WRONG, [timed_out, 'late'], None), (None, [killed, 'late'], None), (KILL, [timed_out, 'wrong'], -1),
+            (KILL, [timed_out, 'a'], None), (KILL, [timed_out, missing], -1), (WRONG, [killed, 'fast'], 1),
+            # No answer to the health check, at once or at the second read: the sandbox's failure.
+            (KILL, [dead], 'raises'), (KILL, [timed_out, dead], 'raises'), (None, [timed_out, dead], 'raises'),
+            (good, [timed_out, dead], 1)]
+        for report, reads, expected in cases:
+            with self.subTest(report=(report or {}).get('failure_kind', report and 'good'), reads=[str(r) for r in reads]):
+                now, pending = [0.], []
+
                 class Files(Environment):
                     async def run(self, command):
                         self.source = command
                         return {'exit_code': 0, 'output': ''}
 
                     async def artifact(self):
-                        if self.source == 'gone':
-                            raise error
+                        if not commands and submitted:
+                            now[0] += 60
+                            read = pending.pop(0)
+                            if isinstance(read, Exception):
+                                raise read
+                            return read
                         return await super().artifact()
-                commands = ['a', '!', 'gone'] if report else ['gone']
+                commands, submitted = (['a', '!'] if report else []) + ['submit'], []
+                pending.extend(reads)
                 sample, tokenizer = Sample(), Tokenizer()
                 sample.metadata['task_id'] = TASK
 
                 async def infer(ids, remaining):
                     step = commands.pop(0)
+                    submitted.extend([True] * (step == 'submit'))
                     tokens = tokenizer.encode('{"name":"evaluate","arguments":{}}' if step == '!' else
+                                              '{"name":"submit","arguments":{}}' if step == 'submit' else
                                               '{"name":"run_command","arguments":{"command":"%s"}}' % step)
                     return {'text': '', 'meta_info': {'output_token_logprobs': [[-0.3, t, None] for t in tokens],
                                                       'finish_reason': {'type': 'stop'}}}
 
                 async def evaluate(source, metadata):
-                    return report
-                result = await run_episode(None, sample, tokenizer, infer, Files(), evaluate,
-                                           max_turns=len(commands), evaluate_final_candidate=True)
+                    return {'a': report, 'late': KILL, 'wrong': WRONG}.get(source) or self.reports_of(source)
+                clock = episode_clock.EpisodeClock(1000, now=lambda: now[0])
+                token = episode_clock.CLOCK.set(clock)
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        result = await run_episode(None, sample, tokenizer, infer, Files(), evaluate, max_turns=9,
+                                                   deadline=clock, evaluate_final_candidate=True)
+                except SandboxInfrastructureError:
+                    self.assertEqual(expected, 'raises')
+                    continue
+                finally:
+                    episode_clock.CLOCK.reset(token)
+                self.assertEqual(pending, [])
                 self.assertEqual(result.reward if result.reward is None or result.reward < 0 else 1, expected)
                 self.assertEqual(result.status == 'aborted', expected is None)
-                found = exclusion_causes(result)
-                self.assertEqual(found and [(c['failure_kind'], c['stage']) for c in found], causes)
+                self.assertEqual(exclusion_causes(result) is None, expected is not None)
+                self.assertEqual(clock.model_seconds(), 60.)  # the first read; the second is left out
+                self.assertEqual(result.metadata.get('tirx_terminal_read_retried'), len(reads) == 2 or None)
 
     async def test_a_failed_final_sandbox_costs_no_reward(self):
         """The last kernel's evaluation, its deferred repeat or the final read without a sandbox."""

@@ -1,12 +1,11 @@
 """Recorded episodes under the grading rule of score v7 and the present one (performance_reward.no_incumbent_score).
 
 Both grade an episode with a correct kernel on its fastest. Without one, v7 gave -1 when any kernel had
-failed with a verdict; the present rule looks at the last kernel alone. Reads records only, sends nothing,
+failed with a verdict; the present rule looks at the last kernel alone, and gives -1 when kernel.py ended
+missing or unusable. Reads records only, sends nothing,
 and prints every episode whose outcome changes. Verdicts are read with today's failure kinds, so an
 episode another change since its run already grades differently (a failed recheck, a kind that is no longer a
-verdict) is listed apart. The rule does not grade an episode whose final kernel.py could not be read; runs before
-it recorded a read that timed out as 'unreadable', as they did a file that is not UTF-8, so those are graded
-here as if it were not UTF-8, and counted and listed for a look.
+verdict) is listed apart.
 
 A run that was killed and requeued has its episodes in several directories: each part's, and the salvage views
 (arm_salvage.py: ROOT/<run>/views/<part>/train, a link per episode). Directories that share an episode are
@@ -104,7 +103,7 @@ def describe(candidates, final, artifact_error=None):
              + ('' if c['report'].get('correct') or failure_credit(c['report']) == -1 else '?') for c in candidates]
     restored = [c['id'] for c in candidates if c['sha256'] == final]
     note = f' (kernel.py ends as {restored[-1]})' if restored and restored[-1] != candidates[-1]['id'] else ''
-    note += f' (final kernel.py: {artifact_error})' if artifact_error else ''
+    note += f' (final kernel.py: {artifact_error})' if artifact_error else '' if final else ' (no final kernel.py)'
     return (' '.join(shown) or 'no candidate') + note
 
 
@@ -120,7 +119,7 @@ def replay(meta, stub=None):
     reason = describe(candidates, final, error)
     if any(c['report'].get('correct') and c['report'].get('eligible', True) for c in candidates):
         return recorded, 'reward', 'reward', reason
-    present = no_incumbent_score(meta.get('task_id'), candidates, final, final_unknown=error == 'read_failed')['reward']
+    present = no_incumbent_score(meta.get('task_id'), candidates, final)['reward']
     return recorded, named(v7_reward(candidates)), named(present), reason
 
 
@@ -148,8 +147,6 @@ def row(path):
         return {**out, 'error': f'{type(error).__name__}: {error}'}
     if final_unclear(meta):
         out['unclear'] = True
-    if meta.get('tirx_terminal_artifact_error') == 'unreadable':
-        out['unreadable'] = True
     return out if outcome is None else {**out, **dict(zip(('recorded', 'v7', 'present', 'reason'), outcome))}
 
 
@@ -205,10 +202,8 @@ def summarize(rows, salvaged=()):
             'totals': {rule: dict(Counter(r[rule] for r in decided)) for rule in ('recorded', 'v7', 'present')},
             'changed': [r for r in decided if r['v7'] != r['present']],
             'changed_since_the_run': [r for r in decided if r['recorded'] != r['v7']],
-            # Replayed as if the file were gone, so on the last evaluated kernel.
+            # Replayed as if the file were gone, so as -1.
             'final_unclear': [r for r in decided if r.get('unclear') and r['present'] != 'reward'],
-            # Ungraded instead of -1 if the read had timed out.
-            'maybe_timed_out': [r for r in decided if r.get('unreadable') and r['present'] == '-1'],
             'groups': len(groups), 'groups_over_the_ungraded_limit': withheld,
             'groups_under_twenty': sorted(
                 f'{run} group {group}: {count}' for (run, group), members in groups.items()
@@ -251,10 +246,6 @@ def main():
         print(f'\n{title}: {len(result[key])}', dict(moves))
         for r in sorted(result[key], key=lambda r: r['path']):
             print(f"{r[old]} -> {r[new]}\t{r['task']}\t{r['termination']}\t{r['reason']}\t{r['path']}")
-    print(f"\n-1 with a final kernel.py that timed out or is not UTF-8, the record does not say which: "
-          f"{len(result['maybe_timed_out'])}")
-    for r in sorted(result['maybe_timed_out'], key=lambda r: r['path']):
-        print(f"{r['task']}\t{r['termination']}\t{r['reason']}\t{r['path']}")
     for r in result['errors']:
         print(f"unreadable\t{r['error']}\t{r['path']}")
     if args.json:
