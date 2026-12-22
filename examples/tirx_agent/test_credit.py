@@ -12,7 +12,7 @@ def candidate(number, latency, context, end, correct=True):
             'report': {'correct': correct, 'eligible': True, 'latency_ms': latency}}
 
 
-def meta(candidates, graded=None, reward=None, rechecks=()):
+def meta(candidates, graded=None, reward=None):
     """An episode whose final grade is candidate `graded` at its evaluate latency (or `reward`)."""
     score = {'task_id': 'smoke', 'reference_ms': REFERENCE, 'reward': -1.}
     if graded is not None:
@@ -21,7 +21,7 @@ def meta(candidates, graded=None, reward=None, rechecks=()):
         score.update(sha256=best['sha256'], median_latency_ms=latency, reward=math.log1p(REFERENCE / latency))
     if reward is not None:
         score['reward'] = reward
-    return {'tirx_performance_score': score, 'tirx_candidates': candidates, 'tirx_rechecks': list(rechecks)}
+    return {'tirx_performance_score': score, 'tirx_candidates': candidates}
 
 
 def opt_rewards(result):
@@ -64,10 +64,11 @@ class TwoPhase(unittest.TestCase):
         self.assertEqual(result['cuts'], [(0, 5)])
         self.assertEqual(opt_rewards(result), [0.])
 
-    def test_rechecked_incumbent_latency_is_preferred(self):
-        recheck = {'sha256': 'k1', 'report': {'performance_score': {'median_latency_ms': .0105, 'reward': 1.}}}
-        result = self.run_plan(meta([candidate(1, .01, 0, 5), candidate(2, .005, 0, 9)], graded=2, rechecks=[recheck]))
-        self.assertAlmostEqual(opt_rewards(result)[0], math.log(.0105 / .005))
+    def test_the_final_grades_latency_is_preferred_for_its_kernel(self):
+        # The winner measured again after its candidate record (a deferred re-measure): the graded latency.
+        metadata = meta([candidate(1, .01, 0, 5), candidate(2, .005, 0, 9)], graded=2)
+        metadata['tirx_performance_score']['median_latency_ms'] = .004
+        self.assertAlmostEqual(opt_rewards(self.run_plan(metadata))[0], math.log(.01 / .004))
 
 
 class Stairs(unittest.TestCase):

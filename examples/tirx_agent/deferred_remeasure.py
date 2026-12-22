@@ -3,7 +3,7 @@
 The judge host stalls in bursts of minutes to about 2.5 hours (2026-12-13/14: memory compaction on
 the GPU's NUMA node during other tenants' memory surges, which no setting of ours fixes). A measure
 in such a burst ends without a verdict for a reason that is ours, not the kernel's (deferrable), and
-its quick retries (kcoral_evaluator, performance_reward.final_evaluation) come too soon to leave the
+its quick retries (kcoral_evaluator) come too soon to leave the
 burst. Today that candidate stays ungraded; when it is the episode's only evidence, the episode is
 excluded from training.
 
@@ -11,20 +11,12 @@ With the RL config's "deferred_remeasure", the episode's end (core.run_episode f
 candidates again after the model's last turn, with backoff (delays_seconds), until a verdict or the
 episode's horizon_seconds of deferral are spent. The model sees nothing different: its turns already
 ended, and each candidate's tool result stays what it was (not_graded). Only the reward reads the later
-verdict: a candidate that passes can become the incumbent the final rechecks score, one that fails with
-a verdict counts as that failure, and a recheck slot left without a verdict is measured again the same
-way. A limit the measure reaches while the candidate's kernel runs (a candidate_* phase) is never
+verdict: a candidate that passes can become the incumbent that is scored, one that fails with
+a verdict counts as that failure. A limit the measure reaches while the candidate's kernel runs (a candidate_* phase) is never
 deferred: that is the kernel's own time (kernel_timeout, -1 after two attempts) or already its verdict.
 
-The first-correct boundary defers only its recheck slots, never other candidates: its kernel already
-passed, and without a recheck verdict the acquisition would be excluded (2026-12-17, a 30 min burst
-excluded five such episodes of one run). The optimization phase starts after that recheck, from the same
-turns and tokens left; the deferral's waits are not counted as the model's time (episode_clock
-'deferred_remeasure'; a wall-clock deadline is moved by them, generate.py), the episode's real-time cap
-is extended by the deferral's own time (its waits and attempts), and the episode's end gets the horizon
-the boundary's deferral did not use (remaining_horizon). The end's deferral comes after the model's
-turns and is not recorded on the clock. A kernel whose recheck reaches no verdict within the
-horizon still excludes the episode; one whose recheck fails with a verdict ends it as before.
+The first-correct boundary defers nothing: its kernel has passed. The end's deferral comes after the
+model's turns and is not recorded on the clock.
 
 The waits hold no judge slot or lease.
 """
@@ -39,8 +31,7 @@ DEFERRABLE_KINDS = {'gpu_worker_cpu_limit', 'gpu_worker_killed', 'gpu_worker_tea
 DEFAULT_DELAYS = (120, 300, 600, 1200)
 DEFAULT_HORIZON = 2400
 DEFAULT_MAX_CANDIDATES = 2
-# True while a deferred attempt runs, or a recheck retry (performance_reward.recheck_retries, a Deferral
-# too): the judge client then sends it once, without its quick retries (kcoral_evaluator._evaluate),
+# True while a deferred attempt runs: the judge client then sends it once, without its quick retries (kcoral_evaluator._evaluate),
 # since the next attempt is the retry.
 DEFERRED = contextvars.ContextVar('deferred_remeasure', default=False)
 
@@ -130,14 +121,10 @@ def parse(config):
 
 
 class Deferral:
-    """One episode's deferred re-measures, sharing its horizon from the first one (start).
+    """One episode's deferred re-measures, sharing its horizon from the first one (start)."""
 
-    pending(report): whether an item is still without a verdict and is tried again (default deferrable;
-    performance_reward.recheck_retries passes its own)."""
-
-    def __init__(self, delays_seconds, horizon_seconds, max_candidates, now=None, sleep=None, pending=None):
+    def __init__(self, delays_seconds, horizon_seconds, max_candidates, now=None, sleep=None):
         self.delays, self.horizon, self.max_candidates = list(delays_seconds), horizon_seconds, max_candidates
-        self.pending = pending or deferrable
         self._now = now or (lambda: time.monotonic())
         self._sleep = sleep or (lambda seconds: asyncio.sleep(seconds))
         self.deadline = None
@@ -171,24 +158,12 @@ class Deferral:
                 self.log.append({'item': label, 'delay_seconds': delay, 'failure_kind': report.get('failure_kind'),
                                  'phase': report.get('phase'), 'correct': bool(report.get('correct')),
                                  'service_request_id': report.get('service_request_id')})
-                if not self.pending(report):
+                if not deferrable(report):
                     pending.remove(label)
             self.used += self._now() - began
         return reports
-
-    async def repeat(self, attempt, label):
-        """repeat_all of one item: its last report, or None when no try fit in the horizon."""
-        return (await self.repeat_all({label: attempt})).get(label)
 
     def summary(self):
         return {'delays_seconds': self.delays, 'horizon_seconds': self.horizon,
                 'max_candidates': self.max_candidates, 'attempts': self.log,
                 'slept_seconds': self.slept, 'used_seconds': round(self.used, 1)}
-
-
-def remaining_horizon(config, earlier):
-    """The deferred_remeasure config (parse) with the horizon the first-correct boundary's deferral
-    (its summary, or None) left: one horizon per episode."""
-    if not earlier:
-        return config
-    return {**config, 'horizon_seconds': max(0, config['horizon_seconds'] - earlier.get('used_seconds', 0))}

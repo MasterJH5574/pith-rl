@@ -810,7 +810,7 @@ class KcoralAvailabilityTests(unittest.TestCase):
    client.execute.assert_not_called()
 
 def _follow_on_waiter(held,release,order):
- # Holds a slot, then re-requests the moment it frees it, as a recheck does.
+ # Holds a slot, then re-requests the moment it frees it, as a retry does.
  from examples.tirx_agent.kcoral_evaluator import kcoral_slot
  with kcoral_slot(.01):
   held.set();release.wait(10)
@@ -1332,7 +1332,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
      evaluate(make_evaluator(directory),'source',Path(directory)/'evaluation',build=build)
     cls.assert_not_called()
 
- def test_rechecks_share_one_build_but_each_is_its_own_request(self):
+ def test_evaluations_of_one_kernel_share_one_build_but_each_is_its_own_request(self):
   import asyncio,tempfile
   from . import kcoral_evaluator as module
   with tempfile.TemporaryDirectory() as directory:

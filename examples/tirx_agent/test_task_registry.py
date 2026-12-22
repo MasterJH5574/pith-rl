@@ -53,7 +53,6 @@ def snapshot():
     enroot = {'backend': 'enroot', 'tasks': {'gemm': {'source_image': 'G'}, 'attention': {'source_image': 'A'}}}
     out['default_image_enroot'] = {t: kcoral_evaluator.default_image(enroot, t) for t in LEGACY}
     out['calibration'] = {k: list(v) for k, v in sorted(performance_reward.CALIBRATION.items())}
-    out['calibration_identity'] = {k: performance_reward.calibration_identity(k) for k in sorted(performance_reward.CALIBRATION)}
     out['harness_calibration_tasks'] = sorted(performance_reward.HARNESS_CALIBRATION['tasks'])
     rows = list(prepare_data().rows(json.loads((ROOT / 'setup/tirx-b200/rl/config.json').read_text())).values())
     out['prepare_data_rows_sha256'] = [digest(r) for r in rows]
@@ -108,7 +107,7 @@ class LegacyTaskEquivalenceTests(unittest.TestCase):
     def test_pinned_worker_and_reference_bytes_match_calibration(self):
         """The judge-side bytes the registry names are the ones the calibration pinned, for every
         calibrated shape: the judge reports the hashes of the worker and reference the client sends,
-        and a pin left behind when either file changes refuses every recheck (score_rechecks)."""
+        and a pin left behind when either file changes leaves every score unverified (score_evaluation)."""
         calibrated = performance_reward.HARNESS_CALIBRATION['tasks']
         shapes = [(name, size, shape) for name, task in task_registry.tasks().items()
                   for size, shape in task.shapes.items() if shape.task_id in calibrated]

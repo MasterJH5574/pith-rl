@@ -186,7 +186,7 @@ class ParallelEpisodeTests(unittest.IsolatedAsyncioTestCase):
         first = turn(native('run_command', command='write'), native('evaluate'), native('run_command', command='after'))
         result, env, requests, _, evaluations = await self.episode([first, turn(native('submit'))])
         self.assertEqual(env.commands, ['write'])
-        self.assertEqual(len(result.metadata['tirx_candidates']), 1)  # the finalizer's recheck is not a call
+        self.assertEqual(len(result.metadata['tirx_candidates']), 1)
         event = result.metadata['tirx_events'][0]
         self.assertEqual(event['parallel_calls'][0]['observation']['tool_result']['status'], 'passed')
         self.assertIn(NOT_RUN_AFTER.format(name='evaluate'), self.appended(requests, 0, first))

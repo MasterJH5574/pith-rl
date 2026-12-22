@@ -135,9 +135,9 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([t for t,m in zip(response,result.loss_mask) if m], generated)
                 self.assertEqual(len(requests), 1)
 
-    async def test_terminal_candidate_is_judged_and_rechecked_without_new_tokens(self):
+    async def test_terminal_candidate_is_judged_once_without_new_tokens(self):
         source = '# mock kernel, not TIRx'
-        reports = [(source, {'correct':True,'baseline_ms':2,'latency_ms':1})] * 2
+        reports = [(source, {'correct':True,'baseline_ms':2,'latency_ms':1})]
         result, _, generated, requests = await self.episode([
             '{"name":"run_command","arguments":{"command":"write"}}',
         ], max_turns=1, evaluate_final_candidate=True, report=reports)
@@ -159,16 +159,6 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reports, [])
         self.assertEqual(result.reward, -1)
         self.assertNotIn('tirx_terminal_evaluation', result.metadata)
-
-    async def test_terminal_candidate_must_pass_fresh_recheck(self):
-        source = '# mock kernel, not TIRx'
-        reports = [(source, {'correct':True,'baseline_ms':2,'latency_ms':1}),
-                   (source, {'correct':False})]
-        result, _, _, _ = await self.episode([
-            '{"name":"run_command","arguments":{"command":"write"}}',
-        ], max_turns=1, evaluate_final_candidate=True, report=reports)
-        self.assertEqual(result.reward, -1)
-        self.assertEqual(reports, [])
 
     async def test_terminal_candidate_can_be_judged_after_explicit_finish(self):
         result, _, generated, requests = await self.episode([
@@ -252,7 +242,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unusable_kernel_leaves_a_later_candidate_and_the_incumbent_unchanged(self):
         good = {'correct': True, 'baseline_ms': 2, 'latency_ms': 1}
-        reports = [('good', good), ('good', good)]
+        reports = [('good', good)]
         result, _, _, _ = await self.episode([
             '{"name":"run_command","arguments":{"command":"good"}}',
             '{"name":"evaluate","arguments":{}}',
@@ -260,7 +250,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             '{"name":"evaluate","arguments":{}}',
         ], environment=self.UnusableKernelEnvironment(self.UNUSABLE['too_large'][0]), max_turns=4,
            evaluate_final_candidate=True, report=reports)
-        self.assertEqual(reports, [])  # One evaluation and its recheck; the oversize file never judged.
+        self.assertEqual(reports, [])  # One evaluation; the oversize file never judged.
         self.assertEqual(result.reward, 2)
         self.assertEqual(result.metadata['tirx_best']['source'], 'good')
         self.assertEqual([c['source'] for c in result.metadata['tirx_candidates']], ['good'])
@@ -283,7 +273,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                 self.source = command
                 return {'output':'written'}
         good = {'correct':True,'baseline_ms':2,'latency_ms':1}
-        reports = [('good',good), ('bad',{'correct':False}), ('good',good)]
+        reports = [('good',good), ('bad',{'correct':False})]
         result, _, _, _ = await self.episode([
             '{"name":"run_command","arguments":{"command":"good"}}',
             '{"name":"evaluate","arguments":{}}',
@@ -294,18 +284,17 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.reward, 2)
         self.assertEqual(result.metadata['tirx_best']['source'], 'good')
 
-    async def test_first_correct_stops_and_rechecks_without_another_model_turn(self):
+    async def test_first_correct_stops_without_another_model_turn_or_judge_request(self):
         source = '# mock kernel, not TIRx'
         result, env, _, requests = await self.episode([
             '{"name":"run_command","arguments":{"command":"write"}}',
             '{"name":"evaluate","arguments":{}}',
         ], stop_on_correct=True, report=[
             (source, {'correct':True, 'eligible':True, 'baseline_ms':2, 'latency_ms':1}),
-            (source, {'correct':False}),
         ])
         self.assertEqual(len(requests), 2)
         self.assertEqual(result.metadata['tirx_termination'], 'first_correct')
-        self.assertEqual(result.reward, -1)
+        self.assertEqual(result.reward, 2)
 
     # A candidate the CPU checks could not finish on that passed the GPU tests
     # (checked_evaluator._evaluate_unfinished): ungraded, never the best candidate.
@@ -335,7 +324,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                 self.source = command
                 return {'output': 'written'}
         good = {'correct': True, 'eligible': True, 'baseline_ms': 2, 'latency_ms': 1}
-        reports = [('unchecked', self.UNCHECKED_PASS), ('good', good), ('good', good)]
+        reports = [('unchecked', self.UNCHECKED_PASS), ('good', good)]
         result, _, _, _ = await self.episode([
             '{"name":"run_command","arguments":{"command":"unchecked"}}',
             '{"name":"evaluate","arguments":{}}',
@@ -807,9 +796,8 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         for first, reused in ((passed, True), (failed, True), (ungraded, False)):
             for setting in (False, True):
                 with self.subTest(kind=first.get('failure_kind'), evaluate_reuse=setting):
-                    # Every evaluate that is not reused asks the evaluator again (and checks its source);
-                    # a passing kernel's final evaluation always does.
-                    asked = (1 if setting and reused else 3) + (first is passed)
+                    # Every evaluate that is not reused asks the evaluator again (and checks its source).
+                    asked = 1 if setting and reused else 3
                     reports = [(source, dict(first, service_request_id=f'r{n}')) for n in range(asked)]
                     result, _, _, requests = await self.episode(list(actions), report=reports, max_turns=4,
                                                                 evaluate_reuse=setting)
@@ -1126,8 +1114,8 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(actions, ['{"name":"submit","arguments":{}}'])  # no turn after the cap
         self.assertEqual((result.metadata['tirx_termination'], result.status), ('wait_cap', 'truncated'))
         self.assertIn('wait_cap', result.metadata['tirx_events'][-1])
-        # The clock is disarmed for the end: the final recheck of the first correct kernel runs and grades it.
-        self.assertGreater(len(calls), 2)
+        # The first correct kernel is graded on its own evaluation: no further request.
+        self.assertEqual(len(calls), 2)
         self.assertEqual(result.reward, 2.)
         clock.check_cap()  # raised once only
         self.assertTrue(issubclass(WaitCapExceeded, Exception))
@@ -1161,8 +1149,8 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((sample.metadata['tirx_termination'], sample.status), ('wall_clock', 'truncated'))
         self.assertEqual(sample.metadata['tirx_best']['sha256'], best['sha256'])
         self.assertEqual(sample.reward, 2.)
-        # The unchanged workspace kernel is not judged again; only the winner's final recheck runs.
-        self.assertTrue(all(source == best['source'] for source in evaluations))
+        # The unchanged workspace kernel is not judged again.
+        self.assertEqual(evaluations, [])
 
     async def test_context_limit(self):
         with self.assertRaises(ValueError):
@@ -1191,7 +1179,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                 self.source = command
                 return {"output": "written"}
         passed = {"correct": True, "eligible": True, "baseline_ms": 2, "latency_ms": 1}
-        # The evaluated kernel is graded (one evaluation, one recheck); the unevaluated edit after
+        # The evaluated kernel is graded on that evaluation; the unevaluated edit after
         # it is not, without evaluate_final_candidate, and nothing runs after submit.
         result, env, _, requests = await self.episode([
             '{"name":"run_command","arguments":{"command":"good"}}',
@@ -1199,7 +1187,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             '{"name":"run_command","arguments":{"command":"edited"}}',
             '{"name":"submit","arguments":{}}',
             '{"name":"run_command","arguments":{"command":"never run"}}',
-        ], environment=ChangingEnvironment(), max_turns=5, report=[('good', passed), ('good', passed)])
+        ], environment=ChangingEnvironment(), max_turns=5, report=[('good', passed)])
         self.assertEqual((len(requests), env.commands), (4, ['good', 'edited']))
         self.assertEqual(result.metadata['tirx_termination'], 'submitted')
         self.assertEqual(len(result.metadata['tirx_candidates']), 1)
@@ -1290,24 +1278,6 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         ], report={"correct": True, "eligible": False, "baseline_ms": 1, "latency_ms": 1}, max_turns=2)
         self.assertEqual(result.reward, -1)
         self.assertNotIn('tirx_best', result.metadata)
-
-    async def test_recheck_losing_eligibility_fails(self):
-        source = "# mock kernel, not TIRx"
-        result, _, _, _ = await self.episode([
-            '{"name":"run_command","arguments":{"command":"write"}}',
-            '{"name":"submit","arguments":{}}',
-        ], report=[(source, {"correct": True, "eligible": True, "baseline_ms": 1, "latency_ms": 1}),
-                   (source, {"correct": True, "eligible": False, "baseline_ms": 1, "latency_ms": 1})])
-        self.assertEqual(result.reward, -1)
-
-    async def test_recheck_failure_is_not_rewarded(self):
-        source = "# mock kernel, not TIRx"
-        result, _, _, _ = await self.episode([
-            '{"name":"run_command","arguments":{"command":"write"}}',
-            '{"name":"submit","arguments":{}}',
-        ], report=[(source, {"correct": True, "baseline_ms": 2, "latency_ms": 1}),
-                   (source, {"correct": False})])
-        self.assertEqual(result.reward, -1)
 
     async def test_large_observation_is_capped(self):
         class VerboseEnvironment(Environment):

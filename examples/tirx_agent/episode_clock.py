@@ -12,16 +12,11 @@ config's "episode_clock": "model" it does not count:
                  pause before it is resubmitted;
 - sandbox_queue  a sandbox step waiting for free CPUs of the allocation (srun --exact pending): the
                  CPU gate's, a judge build's and the tool sandbox's start.
-- deferred_remeasure  the backoff waits of a deferred re-measure at the first-correct boundary
-                 (deferred_remeasure.py): the judge host was stalled, so the recheck waits for it.
-- recheck_retry  a final recheck's retries of a slot left without a verdict for a reason of ours
-                 (performance_reward.recheck_failure_ours): their waits and their judge requests, less
-                 the waits already left out within them.
 - judge_infra_failure  a judge attempt that ended without a verdict for a reason of ours
                  (deferred_remeasure.infra_failure: the judge's teardown discard, a limit in one of our
                  trusted phases, a measure-step kill with mostly system time; kcoral's request timeout
                  only with that same evidence), less the waits
-                 already left out within it: the model's own evaluate calls and the rechecks alike. A
+                 already left out within it. A
                  failure of the kernel (a verdict, a limit while it runs or is timed) or an ambiguous
                  one stays the model's time.
 - cpu_gate_overrun  a CPU gate that overran its budget and was run again with more resources
@@ -35,7 +30,7 @@ the budget) and the judge's run time on its kernels, and its GPU runs. A hard ca
 clock ends one today (termination 'wait_cap'): the best candidate so far is graded, demonstrated failures only give -1, and only an
 episode with no candidate at all is excluded from training. A wait that reaches the cap raises
 WaitCapExceeded once (core.run_episode ends the episode there); the clock is then disarmed, so the
-final recheck of the best candidate is not cut short.
+last kernel's evaluation is not cut short.
 
 The clock of the running episode is a context variable (CLOCK), so the evaluator, the GPU runner and
 the sandbox launcher, including their worker threads (asyncio.to_thread copies the context), record
@@ -46,8 +41,8 @@ import contextvars
 import threading
 import time
 
-WAIT_KINDS = ('judge_slot', 'judge_queue', 'judge_busy', 'sandbox_queue', 'cpu_gate_overrun', 'deferred_remeasure',
-              'judge_infra_failure', 'recheck_retry')
+WAIT_KINDS = ('judge_slot', 'judge_queue', 'judge_busy', 'sandbox_queue', 'cpu_gate_overrun',
+              'judge_infra_failure')
 # Real time an episode may take, as a multiple of episode_seconds, however long it waited.
 DEFAULT_CAP_FACTOR = 2.0
 
@@ -107,15 +102,6 @@ class EpisodeClock:
         real, excluded = mark
         self.exclude(kind, (self.real_seconds() - real) - (self.excluded_seconds() - excluded))
 
-    def extend_cap(self, seconds):
-        """Move the real-time cap by seconds the episode spent on a deferred re-measure or on recheck
-        retries at its first-correct boundary (deferred_remeasure.py, performance_reward
-        RECHECK_OURS_DELAYS), which neither the model nor its waits used."""
-        if self.cap_seconds is not None and seconds and seconds > 0:
-            self.cap_seconds += seconds
-            if self.cap_reached is not None and self.real_seconds() < self.cap_seconds:
-                self.cap_reached = None
-
     def check_cap(self):
         """Raise WaitCapExceeded at the cap, once: the episode then ends and grades its best candidate."""
         if self.capped() and not self.disarmed:
@@ -126,7 +112,7 @@ class EpisodeClock:
     disarmed = False
 
     def disarm(self):
-        """No more WaitCapExceeded: the episode is ending (its final recheck runs to completion)."""
+        """No more WaitCapExceeded: the episode is ending (its last evaluation runs to completion)."""
         self.disarmed = True
 
     def record(self):

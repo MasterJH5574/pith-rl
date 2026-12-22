@@ -279,47 +279,21 @@ def parallel_instructions(instructions, count):
     return instructions.replace(ONE_CALL, SEVERAL_CALLS.format(count=count))
 
 
-def optimization_follows(metadata):
-    """Whether the optimization phase continues from this acquisition. Only a first-correct kernel
-    whose final recheck passed is a verified checkpoint. When the recheck fails (a flaky winner), the
-    finalizer has already graded the episode conservatively on that recheck; it ends there, labelled
-    first_correct_recheck_failed so the logs tell it apart from a verified first-correct."""
-    if metadata.get('tirx_termination') != 'first_correct':
-        return False
-    if (metadata.get('tirx_report') or {}).get('correct'):
-        return True
-    metadata['tirx_termination'] = 'first_correct_recheck_failed'
-    return False
-
-
-def continuation_deadline(deadline, metadata):
-    """The optimization phase's deadline: a wall-clock one (monotonic seconds) moved by the first-correct
-    recheck's deferred re-measure and its retries of our failures (performance_reward
-    RECHECK_OURS_DELAYS), their waits and attempts (used_seconds), as an EpisodeClock's real-time cap is
-    (core.run_episode: extend_cap); an EpisodeClock is returned as it is."""
-    used = (metadata.get('tirx_deferred_remeasure_acquisition') or {}).get('used_seconds') or 0
-    used += sum(r.get('used_seconds') or 0 for r in metadata.get('tirx_recheck_retries') or []
-                if r.get('termination') == 'first_correct')
-    if isinstance(deadline, (int, float)) and not isinstance(deadline, bool):
-        return deadline + used
-    return deadline
-
-
 def episode_step_seconds(config, deferred_remeasure):
     """The real seconds the episode's tool sandbox must outlive: the episode's real-time cap
     (episode_clock "model": episode_wait_cap x episode_seconds; else episode_seconds), the deferred
-    re-measure's horizon, which the cap is extended by, one proven recheck allowance after the
-    cap (kcoral_evaluator.PROVEN_RETRY_SECONDS), and the recheck retries' horizon of each of the two final
-    evaluations (performance_reward.RECHECK_OURS_HORIZON). The sandbox's Slurm step outlives it
+    re-measure's horizon, and one last evaluation after the cap: its proven retries' allowance
+    (kcoral_evaluator.PROVEN_RETRY_SECONDS) and its CPU gate with its restart and the restart's
+    out-of-memory repeat (checked_evaluator). The sandbox's Slurm step outlives it
     (enroot_environment.step_minutes); a step killed at its limit would exclude a graded episode."""
     from .kcoral_evaluator import PROVEN_RETRY_SECONDS
-    from .performance_reward import RECHECK_OURS_HORIZON
+    from .checked_evaluator import CPU_GATE_SECONDS, ESCALATION_SECONDS
     seconds = config['episode_seconds']
     if config.get('episode_clock', 'wall') == 'model':
         seconds *= config.get('episode_wait_cap', episode_clock.DEFAULT_CAP_FACTOR)
     if deferred_remeasure is not None:
         seconds += deferred_remeasure['horizon_seconds']
-    return seconds + PROVEN_RETRY_SECONDS + 2 * RECHECK_OURS_HORIZON
+    return seconds + PROVEN_RETRY_SECONDS + CPU_GATE_SECONDS + 2 * ESCALATION_SECONDS
 
 
 # The tool sandbox's memory (its Slurm step's cgroup) when the config does not set it: the CPU gate's
@@ -535,7 +509,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                          f'are not the configuration\'s {list(options)}')
     if runtime.get('image_format') == 'enroot-squashfs' and execution_runtime['backend'] != 'enroot':
         raise ValueError('The selected task runtime requires the Enroot execution backend')
-    # "start_kernel_pregraded": true answers an evaluate and the final rechecks of the unchanged start kernel
+    # "start_kernel_pregraded": true answers an evaluate of the unchanged start kernel
     # from its grade measured before the run (start_grade.py), when that is valid for this image, gate,
     # judge and calibration; otherwise, and by default, they are measured in the episode.
     start_grade, grade_record = configure_start_grade(config, start, image, execution_runtime)
@@ -882,8 +856,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                     raise WaitCapExceeded('Shared-infrastructure waits reached the real-time cap before any '
                                           f'candidate; trace: {directory}')
                 raise UngradedEpisode(f'Acquisition needs evaluator adjudication: {reason}; trace: {directory}')
-            if optimization_follows(sample.metadata):
-                phase_options['deadline'] = continuation_deadline(phase_options['deadline'], sample.metadata)
+            if sample.metadata.get('tirx_termination') == 'first_correct':
                 await snapshot_workspace(env, directory, sample.metadata)
                 best = sample.metadata['tirx_best']
                 # One budget for the whole episode: the second segment gets what the first left.
@@ -909,7 +882,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                     sample.status = sample.Status.TRUNCATED
                 elif len(sample.tokens) + len(observation_ids) >= window:
                     # Context exhaustion is a policy budget outcome, not a lost grade.
-                    # The acquisition finalizer already rechecked the incumbent.
+                    # The acquisition finalizer already scored the incumbent.
                     sample.metadata['tirx_termination'] = 'optimization_context_limit'
                     sample.status = sample.Status.TRUNCATED
                 else:
@@ -919,7 +892,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                         continuation_observation=initial, **phase_options)
         score = sample.metadata.get('tirx_performance_score')
         if reward_options is not None and score is not None:
-            # After both phases: the rechecks (tirx_rechecks) keep the log1p score they are reused by.
+            # After both phases: the end of each scores in log1p (final_score).
             score = apply_reward_formula(score, reward_terms(reward_options, sample.metadata))
             sample.metadata['tirx_performance_score'], sample.reward = score, score['reward']
         return export_episode(sample, allow_crossing=crossing, credit_mode=credit[0], credit_options=credit[1])

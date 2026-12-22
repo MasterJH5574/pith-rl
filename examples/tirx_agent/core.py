@@ -10,8 +10,8 @@ import time
 from copy import deepcopy
 
 from .episode_clock import WaitCapExceeded
-from .performance_reward import CALIBRATION, VERSION, final_evaluation, no_incumbent_score, recheck_record
-from .deferred_remeasure import Deferral, remaining_horizon
+from .performance_reward import CALIBRATION, VERSION, final_score, no_incumbent_score
+from .deferred_remeasure import Deferral
 from . import api_hints
 from . import finding_feedback as feedback
 
@@ -545,10 +545,8 @@ def next_step(shown, kind=None, version=True):
 # evaluated to a verdict (passed, or failed with failure_credit -1) answers with that evaluation's report
 # instead of a new one: the same task and inputs give the same verdict, and a repeat of a pass differs
 # only by timing noise. Its result says so (REUSED_RESULT), so the model neither reads an identical
-# latency as a remeasurement nor expects a second draw of a verdict. Like the final recheck reuse
-# (performance_reward.final_evaluation, rechecks_reused_from), the report records where it came from
-# (evaluation_reused_from). An evaluation without a verdict (not_graded) is always run again, and the
-# final rechecks never reuse an evaluate.
+# latency as a remeasurement nor expects a second draw of a verdict. The report records where it came from
+# (evaluation_reused_from). An evaluation without a verdict (not_graded) is always run again.
 REUSED_RESULT = ('kernel.py is byte-identical to candidate {candidate}, so this is candidate {candidate}\'s '
                  'result again; it was not evaluated again.')
 
@@ -1086,12 +1084,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     deferred_remeasure (deferred_remeasure.parse of the RL config; off when None): at the episode's
     end, candidates the judge left without a verdict for one of our reasons are measured again with
     backoff, and only the reward reads the later verdicts; the model's turns and tool results are
-    unchanged. At the first-correct boundary only the passing kernel's recheck slots are (its record
-    is tirx_deferred_remeasure_acquisition; deferred_remeasure.py).
+    unchanged. The first-correct boundary measures nothing again.
     first_correct_compaction (default True): the optimization phase (continuation_observation) starts
     from a summary unless acquisition already compacted and the window is below the trigger. False:
     it keeps the full history and compacts only at the normal trigger; the archived first-correct
-    sample, its recheck and the phase split are the same either way.
+    sample and the phase split are the same either way.
     edit_tool accepts and runs edit_file calls (edit_tool.py) with the default parser; the caller
     also lists edit_tool.EDIT_TOOL in tools and adds its instructions.
     drop_cut_turns (requires compaction) removes a turn cut at max_turn_tokens from the live
@@ -1126,8 +1123,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     forecast words them as FORECAST_EVALUATE. They are no incumbent; the finalizer evaluates them as
     any saved kernel.py when the episode never did.
     start_grade (start_grade.load) is the grade of exactly those bytes, measured before the episode: every
-    evaluate of them returns its report and their final rechecks reuse its triple, without the CPU gate
-    or the judge. They are still no incumbent until evaluated, and tool_result shows what it shows of
+    evaluate of them returns its report, without the CPU gate or the judge. They are still no incumbent until evaluated, and tool_result shows what it shows of
     any pass.
     turn_cap_note reports max_turn_tokens as tokens_per_turn in every episode_progress (the caller
     states it in the instructions, turn_cap_instructions). observation_elision (OBSERVATION_ELISIONS)
@@ -1208,7 +1204,6 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             sample.metadata.pop(key,None)
         sample.metadata["tirx_trace"] = []
         sample.metadata["tirx_events"] = []
-        sample.metadata["tirx_rechecks"] = []
         sample.metadata.pop("tirx_report", None)
         sample.metadata.pop("tirx_termination", None)
         sample.metadata.pop("tirx_best", None)
@@ -1355,7 +1350,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
 
     async def finalize(reason, status):
         if hasattr(deadline, 'disarm'):
-            deadline.disarm()  # the final evaluation and recheck are not cut short by the wait cap
+            deadline.disarm()  # the final evaluation is not cut short by the wait cap
         if evaluate_final_candidate:
             # A kernel.py the evaluator cannot take ends as a missing one.
             source, problem = await read_kernel(environment)
@@ -1367,18 +1362,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 digest = hashlib.sha256(source.encode()).hexdigest()
                 if not any(candidate['sha256'] == digest for candidate in sample.metadata['tirx_candidates']):
                     sample.metadata['tirx_terminal_evaluation'] = await evaluate_candidate(source)
-        deferral = None
-        # The first-correct boundary defers only the recheck of its passing kernel (final_evaluation
-        # below); other candidates wait for the episode's end, which gets the horizon left.
-        deferral_key = ("tirx_deferred_remeasure_acquisition" if reason == 'first_correct'
-                        else "tirx_deferred_remeasure")
-        if deferred_remeasure is not None:
-            deferral = Deferral(**remaining_horizon(
-                deferred_remeasure, sample.metadata.get("tirx_deferred_remeasure_acquisition")
-                if reason != 'first_correct' else None))
-            if reason != 'first_correct':
-                await remeasure_candidates(deferral)
-                sample.metadata[deferral_key] = deferral.summary()
+        if deferred_remeasure is not None and reason != 'first_correct':
+            # Not at the first-correct boundary: its kernel has passed, and the episode goes on.
+            deferral = Deferral(**deferred_remeasure)
+            await remeasure_candidates(deferral)
+            sample.metadata["tirx_deferred_remeasure"] = deferral.summary()
         if best is None:
             if reason == 'wait_cap' and not sample.metadata["tirx_candidates"]:
                 # Our waits took the time before the model had a candidate: nothing to grade, so the
@@ -1393,36 +1381,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 sample.metadata["tirx_performance_score"] = score
                 return finish(reason, status if score["reward"] is not None else sample.Status.ABORTED, score["reward"])
             return finish(reason, status, -1.0)
-        # Recheck the immutable source, never the possibly modified workspace.
-        # A flaky winner fails conservatively; no silent fallback/retry lottery.
-        # The same bytes already rechecked earlier in this episode (the acquisition incumbent
-        # kept through optimization) reuse that complete triple instead of three new requests.
-        earlier = sample.metadata.setdefault("tirx_rechecks", [])
-        # The unchanged start kernel reuses its stored triple (start_grade) the same way.
-        stored = [start_grade["recheck"]] if start_grade is not None else []
-        report = deepcopy(await final_evaluation(evaluate, best["source"], task_metadata, [*earlier, *stored],
-                                                 deferral=deferral))
-        retried = (report.get("performance_score") or {}).get("recheck_retries") or {}
-        if retried.get("attempts"):
-            # The rechecks' retries of our failures (final_evaluation): already left out of the model's
-            # clock; at the first-correct boundary they also move the real-time cap, as a deferral does.
-            sample.metadata.setdefault("tirx_recheck_retries", []).append({"termination": reason, **retried})
-            if reason == 'first_correct' and hasattr(deadline, 'extend_cap'):
-                deadline.extend_cap(retried["used_seconds"])
-        if deferral is not None:
-            sample.metadata[deferral_key] = deferral.summary()
-            if reason == 'first_correct' and hasattr(deadline, 'extend_cap'):
-                # The optimization phase that follows keeps its time: the waits are not the model's,
-                # and the real-time cap moves by the deferral's own time (deferred_remeasure.py).
-                deadline.exclude('deferred_remeasure', deferral.slept)
-                deadline.extend_cap(deferral.used)
+        # The best kernel's own correct evaluation is its score (final_score): no judge request here.
+        report = final_score(task_metadata.get("task_id"), best["sha256"], deepcopy(best["report"]))
         reward = compute_reward(report)
-        if "performance_score" in report and "rechecks_reused_from" not in report["performance_score"]:
-            phase = "acquisition" if continuation_observation is None else "optimization"
-            earlier.append(recheck_record(task_metadata.get("task_id"), best["sha256"], report,
-                                          {"phase": phase, "termination": reason, "candidate_id": best["id"]}))
-        elif stored and stored[0] not in earlier and best["sha256"] == start_grade["sha256"]:
-            earlier.append(deepcopy(stored[0]))  # kept as any triple is, its origin naming the file's phase
         sample.metadata["tirx_best"] = deepcopy(best)
         sample.metadata["tirx_report"] = report
         if "performance_score" in report:
@@ -1434,8 +1395,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         max_candidates distinct bytes, all after the incumbent) whose evaluation ended without a
         verdict for one of our reasons (deferred_remeasure.deferrable), unless the same bytes reached
         a verdict in another evaluation. A later verdict is kept as the candidate's deferred_report;
-        the shown report stays. A pass faster than the incumbent becomes the incumbent the final
-        rechecks score."""
+        the shown report stays. A pass faster than the incumbent becomes the incumbent that is
+        scored."""
         nonlocal best
         from .deferred_remeasure import deferrable
         candidates = sample.metadata["tirx_candidates"]

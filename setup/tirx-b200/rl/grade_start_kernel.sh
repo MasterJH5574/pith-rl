@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Grade start kernels once through the kcoral judge, for start-kernel episodes to reuse
-# (grade_start_kernel.py: four judge requests per variant, CPU gate and our build first). Needs a CPU step
+# (grade_start_kernel.py: one judge request per variant, CPU gate and our build first). Needs a CPU step
 # of the allocation on the executor's node, with TIRX_ENROOT_CONFIG naming the executor the episodes will
 # run on. Evidence and the files to commit: workspace/start-graded/<job>.<step>/ (graded/<sha256>.json).
 # usage: grade_start_kernel.sh VARIANT...

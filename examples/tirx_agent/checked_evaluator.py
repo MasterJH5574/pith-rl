@@ -230,8 +230,8 @@ def retry_fits(first_seconds):
     """Whether a repeat of a gate run that ended without a verdict after first_seconds can still reach
     that point: the running episode's clock (episode_clock) has at least first_seconds of model time
     left. A repeat runs the same checks on the same bytes, so one with less time than that would
-    end at the episode's end, not at a verdict. Without a clock or a measured first run, at the final
-    recheck (a disarmed clock, which is never cut short) or with the time left, it fits."""
+    end at the episode's end, not at a verdict. Without a clock or a measured first run, at the episode's
+    last evaluation (a disarmed clock, which is never cut short) or with the time left, it fits."""
     clock = episode_clock.CLOCK.get()
     if clock is None or first_seconds is None or clock.disarmed:
         return True

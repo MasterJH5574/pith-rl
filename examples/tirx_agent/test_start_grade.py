@@ -14,7 +14,7 @@ from . import performance_reward, start_grade, start_kernel, task_registry
 from .core import REUSED_RESULT, run_episode
 from .credit import plan, resolve
 from .milestones import summarize
-from .performance_reward import CALIBRATION, COMPILER, DEVICE, HARNESS_CALIBRATION, final_evaluation
+from .performance_reward import CALIBRATION, COMPILER, DEVICE, HARNESS_CALIBRATION
 from .test_core import Sample, Tokenizer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -61,11 +61,8 @@ def identity(**changes):
     return start_grade.evaluator_identity(VARIANT.task, changes.get('image', IMAGE), changes.get('runtime', RUNTIME))
 
 
-async def make_grade(evaluate_ms=.1, rechecks=(.1, .101, .102)):
-    evaluator = Evaluator(evaluate_ms, *rechecks)
-    evaluate = await evaluator(VARIANT.source, {})
-    final = await final_evaluation(evaluator, VARIANT.source, {'task_id': TASK_ID})
-    content = start_grade.build(VARIANT, evaluate, final, identity(), '2026-12-22T00:00:00Z')
+def make_grade():
+    content = start_grade.build(VARIANT, report(VARIANT.source, 1, .1), identity(), '2026-12-22T00:00:00Z')
     return json.loads(json.dumps(content))
 
 
@@ -76,11 +73,11 @@ def load_script(name):
     return module
 
 
-class ValidityTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
+class ValidityTests(unittest.TestCase):
+    def setUp(self):
         self.scratch = tempfile.TemporaryDirectory()
         self.directory = Path(self.scratch.name)
-        self.grade = await make_grade()
+        self.grade = make_grade()
 
     def tearDown(self):
         self.scratch.cleanup()
@@ -91,8 +88,7 @@ class ValidityTests(unittest.IsolatedAsyncioTestCase):
 
     def test_the_file_keeps_no_path_host_or_cost_of_the_grading_run(self):
         text = json.dumps(self.grade)
-        for word in ('secret', 'worker_steps', 'service_lease', 'client_timing', 'worker_cpu', 'recheck_retries',
-                     'infrastructure_retries'):
+        for word in ('secret', 'worker_steps', 'service_lease', 'client_timing', 'worker_cpu'):
             self.assertNotIn(word, text)
 
     def test_anything_else_is_refused(self):
@@ -105,10 +101,8 @@ class ValidityTests(unittest.IsolatedAsyncioTestCase):
                 target = target[key]
             target[path[-1]] = value
             return grade
-        score = ('recheck', 'report', 'performance_score')
-        cases = {('schema',): 0, ('sha256',): '0' * 64, ('task_id',): 'other', ('recheck',): None, ('evaluate',): None,
-                 ('recheck', 'calibration'): '0' * 64, (*score, 'latencies_ms'): [.1, .1], (*score, 'reward'): 9.,
-                 (*score, 'requests'): [['i', '1']] * 3, ('evaluate', 'correct'): False, ('evaluate', 'sha256'): 'x',
+        cases = {('schema',): 0, ('sha256',): '0' * 64, ('task_id',): 'other', ('evaluate',): None,
+                 ('evaluate', 'correct'): False, ('evaluate', 'sha256'): 'x', ('evaluate', 'device_uuid'): 'x',
                  ('evaluate', 'eligible'): False, ('evaluate', 'task_id'): 'x', ('evaluator',): {},
                  ('graded_at',): None, ('evaluate', 'latency_ms'): None}
         for path, value in cases.items():
@@ -122,8 +116,8 @@ class ValidityTests(unittest.IsolatedAsyncioTestCase):
 
     def test_a_calibration_change_invalidates_it(self):
         reference, *pins = CALIBRATION[TASK_ID]
-        with mock.patch.dict(performance_reward.CALIBRATION, {TASK_ID: (reference * 1.01, *pins)}):
-            self.assertEqual(self.load(), (None, 'the rechecks are not reusable under this calibration'))
+        with mock.patch.dict(performance_reward.CALIBRATION, {TASK_ID: (reference, 'worker.py', *pins[1:])}):
+            self.assertEqual(self.load(), (None, 'the evaluate is not a pass of these bytes under this calibration'))
 
     def test_an_evaluator_change_invalidates_it(self):
         gate = copy.deepcopy(RUNTIME)
@@ -157,7 +151,7 @@ class ValidityTests(unittest.IsolatedAsyncioTestCase):
         grade, record = configure(on)
         self.assertEqual(grade, self.grade)
         self.assertEqual(record, {'sha256': VARIANT.sha256, 'used': True, 'reason': None, 'latency_ms': .1,
-                                  'median_latency_ms': .101, 'graded_at': '2026-12-22T00:00:00Z'})
+                                  'graded_at': '2026-12-22T00:00:00Z'})
         with self.assertRaisesRegex(ValueError, 'true or false'):
             configure({'start_kernel_pregraded': 'yes'})
 
@@ -174,7 +168,7 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
     """run_episode over a workspace that starts with the start kernel."""
 
     async def asyncSetUp(self):
-        self.grade = await make_grade()
+        self.grade = make_grade()
         self.options = dict(evaluate_final_candidate=True, max_context=65536, include_progress=True,
                             start_kernel=VARIANT.source, evaluate_cpu_time=True, evaluate_next_step='v2')
 
@@ -209,13 +203,13 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_unchanged_start_sends_no_request_and_the_model_sees_the_same_result(self):
         # The same numbers from a real evaluator and from the file: every token the model reads is equal.
-        real, stored = Evaluator(.1, .1, .101, .102), Evaluator(9.)
+        real, stored = Evaluator(.1), Evaluator(9.)
         shown = {}
         for name, evaluator, grade in (('real', real, None), ('stored', stored, self.grade)):
             sample, workspace, requests = await self.phase([LOOK, EVALUATE, LOOK], evaluator, max_turns=3,
                                                            start_grade=grade)
             shown[name] = requests, workspace.commands, sample
-        self.assertEqual((len(real.sources), len(stored.sources)), (4, 0))
+        self.assertEqual((len(real.sources), len(stored.sources)), (1, 0))
         self.assertEqual(shown['stored'][0], shown['real'][0])
         self.assertEqual(shown['stored'][1], ['look', 'look'])
         self.assertIn('latency_ms', shown['stored'][0][-1])
@@ -227,38 +221,31 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
         [candidate] = stored.metadata['tirx_candidates']
         self.assertEqual(candidate['report'][start_grade.MARKER],
                          {'graded_at': '2026-12-22T00:00:00Z', 'service_request_id': 'request-1'})
-        score = stored.metadata['tirx_performance_score']
-        self.assertEqual(score['rechecks_reused_from']['phase'], 'start_graded')
-        self.assertEqual(score['median_latency_ms'], .101)
-        self.assertEqual(stored.metadata['tirx_rechecks'], [self.grade['recheck']])
-        self.assertEqual(start_grade.requests_saved(stored.metadata), 4)
+        self.assertEqual(stored.metadata['tirx_performance_score']['median_latency_ms'], .1)
+        self.assertEqual(start_grade.requests_saved(stored.metadata), 1)
         self.assertEqual(start_grade.requests_saved(real.metadata), 0)
 
     async def test_the_start_is_no_incumbent_until_it_is_evaluated(self):
         stored = Evaluator(9.)
         sample, _, requests = await self.phase([LOOK, LOOK], stored, max_turns=2, start_grade=self.grade,
                                                evaluate_final_candidate=False)
-        self.assertEqual((sample.metadata['tirx_candidates'], sample.metadata['tirx_rechecks']), ([], []))
+        self.assertEqual(sample.metadata['tirx_candidates'], [])
         self.assertNotIn('tirx_best', sample.metadata)
         self.assertEqual(sample.reward, -1.)
         self.assertNotIn('"best"', requests[-1])
         # Never evaluated by the model, the finalizer evaluates it, from the file.
         sample, _, _ = await self.phase([LOOK], stored, max_turns=1, start_grade=self.grade)
         self.assertIn('tirx_terminal_evaluation', sample.metadata)
-        self.assertEqual((sample.metadata['tirx_performance_score']['median_latency_ms'], stored.sources), (.101, []))
+        self.assertEqual((sample.metadata['tirx_performance_score']['median_latency_ms'], stored.sources), (.1, []))
 
     async def test_changed_bytes_are_measured(self):
-        evaluator = Evaluator(.05, .05, .0501, .0502)
+        evaluator = Evaluator(.05)
         sample, _, _ = await self.phase([EVALUATE, REWRITE, EVALUATE], evaluator, max_turns=3, start_grade=self.grade)
-        self.assertEqual(evaluator.sources, ['rewritten'] * 4)
+        self.assertEqual(evaluator.sources, ['rewritten'])
         first, second = sample.metadata['tirx_candidates']
         self.assertIn(start_grade.MARKER, first['report'])
         self.assertNotIn(start_grade.MARKER, second['report'])
-        score = sample.metadata['tirx_performance_score']
-        self.assertEqual(score['median_latency_ms'], .0501)
-        self.assertNotIn('rechecks_reused_from', score)
-        # The stored triple was not used, so it is not in the record.
-        self.assertEqual([r['origin']['phase'] for r in sample.metadata['tirx_rechecks']], ['acquisition'])
+        self.assertEqual(sample.metadata['tirx_performance_score']['median_latency_ms'], .05)
         self.assertEqual(start_grade.requests_saved(sample.metadata), 1)
 
     async def two_phases(self, actions, evaluator):
@@ -269,22 +256,18 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
                                         start_grade=self.grade, continuation_observation={'tool_result': {}})
         return sample
 
-    async def test_both_final_evaluations_of_a_whole_episode_reuse_the_triple(self):
+    async def test_a_whole_episode_scores_the_stored_result(self):
         evaluator = Evaluator(.2)
         sample = await self.two_phases([REWRITE, EVALUATE], evaluator)  # slower, so the start stays the winner
         self.assertEqual(len(evaluator.sources), 1)
-        self.assertEqual(sample.metadata['tirx_rechecks'], [self.grade['recheck']])
-        self.assertEqual(sample.metadata['tirx_performance_score']['rechecks_reused_from']['phase'], 'start_graded')
-        self.assertNotIn('tirx_recheck_retries', sample.metadata)
+        self.assertEqual(sample.metadata['tirx_performance_score']['median_latency_ms'], .1)
 
-    async def test_credit_uses_the_stored_triple_for_the_first_kernel(self):
+    async def test_credit_uses_the_stored_latency_for_the_first_kernel(self):
         evaluator = Evaluator(.05)
         sample = await self.two_phases([REWRITE, EVALUATE], evaluator)
-        self.assertEqual([r['origin']['phase'] for r in sample.metadata['tirx_rechecks']],
-                         ['start_graded', 'optimization'])
         mode, options = resolve('two_phase', None)
         summary = plan(sample.metadata, mode, options)['summary']
-        self.assertAlmostEqual(summary['first_speedup'], CALIBRATION[TASK_ID][0] / .101)
+        self.assertAlmostEqual(summary['first_speedup'], CALIBRATION[TASK_ID][0] / .1)
 
     async def test_repeated_evaluates_with_and_without_evaluate_reuse(self):
         for reuse in (False, True):
@@ -294,7 +277,7 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
                                                        start_grade=self.grade, evaluate_reuse=reuse)
                 self.assertEqual(evaluator.sources, [])
                 self.assertEqual(json.dumps(REUSED_RESULT.format(candidate=1))[1:-1] in requests[-1], reuse)
-                self.assertEqual(start_grade.requests_saved(sample.metadata), 4 if reuse else 5)
+                self.assertEqual(start_grade.requests_saved(sample.metadata), 1 if reuse else 2)
 
     async def test_reports_do_not_count_the_stored_result_as_this_episodes(self):
         stored, _, _ = await self.phase([EVALUATE], Evaluator(9.), max_turns=1, start_grade=self.grade)
@@ -313,7 +296,7 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
                 (path / 'episode.json').write_text(json.dumps({'group_index': 0, 'metadata': sample.metadata}))
                 row = script.episode_row(path / 'episode.json')
                 rows[name] = row['start_measured_ms'], row['pregraded_candidates'], row['final_pregraded'], timeline.reused_requests(path)
-        self.assertEqual(rows, {'stored': (None, 1, True, (0, 4)), 'real': (.1, 0, False, (0, 0))})
+        self.assertEqual(rows, {'stored': (None, 1, True, (0, 1)), 'real': (.1, 0, False, (0, 0))})
 
 
 class GradingScriptTests(unittest.IsolatedAsyncioTestCase):
@@ -332,21 +315,20 @@ class GradingScriptTests(unittest.IsolatedAsyncioTestCase):
         with redirect_stdout(io.StringIO()):
             return await self.script.grade(VARIANT, evaluator, identity(), self.output, sleep)
 
-    async def test_four_requests_write_a_file_an_episode_uses(self):
+    async def test_one_request_writes_a_file_an_episode_uses(self):
         t = VARIANT.latency_ms
-        evaluator = Evaluator(t, t, t * 1.01, t * 1.02)
+        evaluator = Evaluator(t)
         path = await self.grade(evaluator)
-        self.assertEqual(evaluator.sources, [VARIANT.source] * 4)
+        self.assertEqual(evaluator.sources, [VARIANT.source])
         self.assertEqual(path, self.output / 'graded' / f'{VARIANT.sha256}.json')
         grade, reason = start_grade.load(VARIANT, identity(), path.parent)
         self.assertIsNone(reason)
         self.assertEqual(grade['evaluate']['latency_ms'], t)
         self.assertIn('worker_steps', (self.output / f'{VARIANT.id}.json').read_text())  # the full reports, kept aside
 
-    async def test_a_failure_scattered_timings_or_an_unrecorded_speedup_write_no_file(self):
+    async def test_a_failure_or_an_unrecorded_speedup_writes_no_file(self):
         failed = {'correct': False, 'eligible': False, 'numerically_correct': False, 'failure_kind': 'correctness'}
-        cases = {'evaluate did not pass': (failed,), 'final evaluation did not pass': (.1, .1, failed),
-                 'more than 5%': (.1, .1, .12, .15), 'by more than 5%': (.12, .1, .1, .1),
+        cases = {'evaluate did not pass': (failed,),
                  'faster than the recorded': (VARIANT.latency_ms / 1.2,)}
         for message, latencies in cases.items():
             with self.subTest(message):
@@ -365,7 +347,7 @@ class GradingScriptTests(unittest.IsolatedAsyncioTestCase):
                 raise EvaluationInfrastructureError(next(iter(RETRYABLE_JUDGE_ERRORS)))
             return await passing(source, metadata)
         await self.grade(busy_once)
-        self.assertEqual((len(calls), self.slept), (5, [30]))
+        self.assertEqual((len(calls), self.slept), (2, [30]))
 
 
 @unittest.skipUnless(importlib.util.find_spec('kcoral') and importlib.util.find_spec('torch'),
@@ -389,7 +371,7 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
             {'runtime_id': 'r', 'images': {task_registry.get_task(VARIANT.task).sandbox['image']: IMAGE}}))
         row = start_kernel.row(VARIANT.id, 180, 131072)
         sample = SlimeSample(index=0, group_index=0, rollout_id=0, prompt=row['prompt'], metadata=row['metadata'])
-        actions, evaluator = [tool_call('evaluate'), tool_call('submit')], Evaluator(.1, .1, .101, .102)
+        actions, evaluator = [tool_call('evaluate'), tool_call('submit')], Evaluator(.1)
         tokenizer = QwenTokenizer()
 
         class Sandbox:
@@ -428,7 +410,7 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
         return sample, segments, evaluator
 
     async def test_the_config_key_selects_the_stored_grade(self):
-        grade = await make_grade()
+        grade = make_grade()
         with tempfile.TemporaryDirectory() as scratch:
             scratch = Path(scratch)
             graded = scratch / 'graded'
@@ -439,13 +421,13 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
             with mock.patch('examples.tirx_agent.generate.configure_start_grade',
                             lambda *a: real(*a, directory=graded)):
                 off, off_segments, asked = await self.run_generate(scratch / 'off')
-                self.assertEqual(len(asked.sources), 4)
+                self.assertEqual(len(asked.sources), 1)
                 self.assertNotIn('tirx_start_grade', off.metadata)
                 on, on_segments, asked = await self.run_generate(scratch / 'on', start_kernel_pregraded=True)
                 self.assertEqual(len(asked.sources), 0)
                 (graded / f'{VARIANT.sha256}.json').unlink()
                 missing, _, asked = await self.run_generate(scratch / 'missing', start_kernel_pregraded=True)
-                self.assertEqual(len(asked.sources), 4)
+                self.assertEqual(len(asked.sources), 1)
         self.assertEqual(missing.metadata['tirx_start_grade'],
                          {'sha256': VARIANT.sha256, 'used': False, 'reason': 'no file'})
         self.assertTrue(on.metadata['tirx_start_grade']['used'])

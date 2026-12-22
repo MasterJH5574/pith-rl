@@ -12,7 +12,7 @@ import pytest
 from slime.utils.types import Sample
 from examples.tirx_agent.core import run_episode
 from examples.tirx_agent import training
-from examples.tirx_agent.generate import optimization_follows, policy_versions, validate_sampling
+from examples.tirx_agent.generate import policy_versions, validate_sampling
 from examples.tirx_agent.performance_reward import VERSION, CALIBRATION, group_advantages
 from examples.tirx_agent.test_core import Tokenizer, Environment
 from examples.tirx_agent.training import (MAX_UNGRADED_PER_GROUP, excluded_episode, exclusion_causes, export_episode,
@@ -208,7 +208,7 @@ def test_consecutive_mostly_excluded_steps_stop_the_run():
     training._excluded_streak[0] = 0
 
 
-def test_graded_aborted_and_rechecked_episodes_are_not_excludable():
+def test_graded_and_aborted_episodes_are_not_excludable():
     assert exclusion_causes(episode(0)) is None
     aborted = cpu_gate_ungraded(0)  # an inference abort, even after a CPU-gate timeout
     aborted.metadata['tirx_termination'] = 'inference_abort'
@@ -220,18 +220,17 @@ def test_graded_aborted_and_rechecked_episodes_are_not_excludable():
         excluded_episode(cpu_gate_ungraded(0), 'ungraded', None)
 
 
-@pytest.mark.parametrize('kind', ['gpu_timeout', 'gpu_worker_killed', 'gpu_environment_error'])
-def test_a_winner_whose_recheck_reached_no_verdict_is_excluded(kind):
-    # The first-correct winner's recheck reached no verdict either way (final_evaluation's score names
-    # the recheck's kind, not no_incumbent_score's 'ungraded').
+def test_a_winner_whose_evaluation_is_unverified_is_excluded():
+    # performance_reward.final_score: its kind, not no_incumbent_score's 'ungraded'.
+    kind = 'unverified_evaluation'
     sample = cpu_gate_ungraded(0)
     sample.metadata['tirx_termination'] = 'first_correct'
     sample.metadata['tirx_best'] = {'id': 1, 'sha256': 'w'}
-    sample.metadata['tirx_report'] = {'correct': False, 'eligible': False, 'numerically_correct': None,
-                                      'failure_kind': kind, 'stage': 'gpu_execution', 'sha256': 'w'}
+    sample.metadata['tirx_report'] = {'correct': True, 'eligible': True, 'numerically_correct': True,
+                                      'failure_kind': kind, 'sha256': 'w'}
     sample.metadata['tirx_performance_score'].update(failure_kind=kind)
     causes = exclusion_causes(sample)
-    assert causes == [{'candidate_id': 1, 'sha256': 'w', 'failure_kind': kind, 'stage': 'recheck',
+    assert causes == [{'candidate_id': 1, 'sha256': 'w', 'failure_kind': kind, 'stage': 'final_score',
                        'exit_code': None, 'error': None}]
     assert excluded_episode(sample, 'no verdict', causes).remove_sample
 
@@ -1030,16 +1029,6 @@ def test_wall_clock_deadline_is_trained_like_the_turn_limit(phase):
         s.metadata['tirx_performance_score'] = episode().metadata['tirx_performance_score']
         s.reward = s.metadata['tirx_performance_score']['reward']
         assert sum(sum(row.loss_mask) for row in export_episode(s)) == s.metadata['tirx_token_costs']['generated_tokens']
-
-
-def test_optimization_continues_only_from_a_rechecked_first_correct():
-    assert optimization_follows({'tirx_termination': 'first_correct', 'tirx_report': {'correct': True}})
-    # A first-correct kernel that failed its acquisition recheck (flaky) ends the episode graded.
-    flaky = {'tirx_termination': 'first_correct', 'tirx_report': {'correct': False, 'failure_kind': 'correctness'}}
-    assert not optimization_follows(flaky)
-    assert flaky['tirx_termination'] == 'first_correct_recheck_failed'
-    for termination in ('context_limit', 'turn_limit', 'submitted', 'wall_clock'):
-        assert not optimization_follows({'tirx_termination': termination, 'tirx_report': {'correct': True}})
 
 
 def test_gpu_outcomes_without_a_verdict_are_not_graded():

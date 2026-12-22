@@ -22,7 +22,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from examples.tirx_agent.core import run_episode, compute_reward, parse_action
-from examples.tirx_agent.performance_reward import final_evaluation, no_incumbent_score
+from examples.tirx_agent.performance_reward import final_score, no_incumbent_score
 from examples.tirx_agent.environment import DockerEnvironment
 from examples.tirx_agent.explore_b200 import CheckedEvaluator, task_prompt, observation_formatter, DEFAULT_PROFILE, DEFAULT_IMAGE
 from examples.tirx_agent.inference import TransformersInference, TOOLS
@@ -246,7 +246,7 @@ async def api_phase(directory, env, evaluator, prompt, instructions, endpoint, b
         if source is not None and not any(x['source'] == source for x in state['candidates']):
             await checkpoint(source)
         if state['best']:
-            state['recheck'] = await final_evaluation(evaluator, state['best']['source'], {'task_id': TASK_ID})
+            state['recheck'] = final_score(TASK_ID, state['best']['sha256'], state['best']['report'])
             state['performance_score'] = state['recheck']['performance_score']
         else:
             state['performance_score'] = no_incumbent_score(TASK_ID, state['candidates'])

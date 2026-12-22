@@ -3,7 +3,7 @@
 For each episode of a start-kernel variant (examples/tirx_agent/start_kernel.py) under the given run
 directories (<run>/train/group-*-episode-*/episode.json):
 - status: graded or ungraded (excluded: no verdict), and the share of ungraded candidates;
-- final latency: the graded winner's median recheck latency (tirx_performance_score), or none;
+- final latency: the graded winner's scored latency (tirx_performance_score), or none;
 - speedup over the start: start latency (the variant's recorded latency_ms) / final latency, binned with
   a 5% band: faster (>= 1.05), same (within 5%), slower (<= 1/1.05), fail (graded, no correct kernel);
   start_measured_ms is the episode's own measure of the unchanged start bytes, when it evaluated them
@@ -138,7 +138,8 @@ def episode_row(path):
         'candidates': len(candidates), 'ungraded_candidates': sum(ungraded_candidate(c) for c in candidates),
         'pregraded_candidates': sum(MARKER in (c.get('report') or {}) for c in candidates),
         # The final timing is the start kernel's stored grade, shared by its episodes, not a measurement.
-        'final_pregraded': (score.get('rechecks_reused_from') or {}).get('phase') == PHASE,
+        'final_pregraded': ((score.get('rechecks_reused_from') or {}).get('phase') == PHASE
+                            or MARKER in (meta.get('tirx_report') or {})),
         'start_evaluated': any(c.get('sha256') == variant.sha256 for c in candidates),
     }
 
