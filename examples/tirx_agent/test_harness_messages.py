@@ -57,6 +57,8 @@ CASES = [
      'raise SystemExit(0)', ['SystemExit is not accepted in kernel source', 'without a result']),
     ('monkeypatch', lambda s: s.replace(BODY, '    txl.cuda.cta_sync = helper\n' + BODY),
      'txl.cuda.cta_sync = helper', ['assigns into an imported library']),
+    ('class pattern', lambda s: s.replace(BODY, '    match v:\n        case int(real=w):\n            pass\n' + BODY),
+     'case int(real=w):', ['class patterns are not accepted', 'isinstance']),
     ('private attribute', lambda s: s.replace(BODY, '    w = txl._secret\n' + BODY),
      'w = txl._secret', ['attribute ._secret is refused', 'except self._x in a method']),
     ('private name', lambda s: s.replace(BODY, '    __w = v\n' + BODY),

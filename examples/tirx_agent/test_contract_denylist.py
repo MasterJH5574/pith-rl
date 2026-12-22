@@ -5,9 +5,12 @@ installed), and the compiled-library checks (factory_contract.undefined_symbols,
 library_violations)."""
 import importlib.util
 from pathlib import Path
+import math
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 
@@ -137,6 +140,9 @@ class DenyRules(unittest.TestCase):
             kernel('    txl.cuda.cta_sync = t\n'): 'Cannot assign an attribute of an import: txl.cuda.cta_sync',
             kernel('    r = txl.ring\n    r.RingState = t\n'): 'Cannot assign an attribute of an import: r.RingState',
             kernel('    A[0] = t\n'): 'Cannot write an input: A',
+            # an attribute read that is not an ast.Attribute; the first parameter before a /
+            kernel('    match t:\n        case int(real=w):\n            pass\n'): 'Denied class pattern: int(real=w)',
+            'class Box:\n    def get(self, /, other):\n        return other._x\n\n' + kernel(''): 'Unsupported attribute: _x',
             # the launch stream
             KERNEL.format(body='', config=', stream=0'): 'Denied launch stream: stream=0',
             KERNEL.format(body='', config=', **{"stream": 0}'): "Denied launch stream: **{'stream': 0}",
@@ -147,6 +153,56 @@ class DenyRules(unittest.TestCase):
         # The factory's literal tensor-map encode stays the one accepted call_packed.
         self.assertIn('Only native tensor-map host encoding is allowed',
                       self.found(FACTORY.format(body='').replace('"runtime.cuTensorMapEncodeTiled"', '"getpid"')))
+
+
+class LibraryCodeUnchanged(unittest.TestCase):
+    """load_kernel refuses a source that replaces library code (factory_contract.replaced_code), and nothing else."""
+
+    HEAD = 'import math\n\n\ndef make():\n    def k(A, B, C):\n        pass\n    return k\n\n\n'
+    CLASS = ('class Box:\n    count = 0\n\n    def __init__(self, n):\n        self.n, self._m = n, 0\n\n'
+             '    def add(self, by):\n        self.n += by\n        for self.last in range(3):\n            pass\n'
+             '        return self\n\n\n')
+
+    setUp = DenyRules.setUp
+
+    def load(self, body):
+        contract = sys.modules['factory_contract']
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'kernel.py'
+            path.write_text(self.HEAD + self.CLASS + body + '\ngemm = make()\n')
+            self.addCleanup(sys.modules.pop, 'candidate', None)
+            contract.load_kernel(str(path))
+            return sys.modules['candidate']
+
+    def test_own_objects_are_assigned_as_in_plain_python(self):
+        module = self.load('box = Box(2).add(3)\nother = Box(1)\nother.n = box.n + 1\nother.tag = "x"\nBox.count += 1\n'
+                           'make.note = 1\nholder = [Box(0)]\nholder[0].n -= 4\ndel other.tag\n')
+        self.assertEqual((module.box.n, module.box.last, module.other.n, module.Box.count, module.make.note,
+                          module.holder[0].n, hasattr(module.other, 'tag')), (5, 2, 6, 1, 1, -4, False))
+
+    def test_replaced_code_is_refused_however_it_is_reached(self):
+        library = types.ModuleType('library')
+        exec('class Buffer:\n    def size(self):\n        return 1\n    @property\n    def shape(self):\n        return 2\n'
+             '    @classmethod\n    def make(cls):\n        return cls()\n    @staticmethod\n    def unit():\n        return 1\n\n\n'
+             'def check():\n    return 1\n\n\nready = False\nbuffer = Buffer()\n', library.__dict__)
+        library.part = types.ModuleType('part')
+        original = [(owner, dict(vars(owner))) for owner in (library, library.Buffer)]
+        # math.held stands for any library object that leads to another module.
+        with mock.patch.dict(sys.modules, library=library), mock.patch.object(math, 'held', [library], create=True):
+            for body in ('m = math.held[0]\nm.check = make\n', 'def f(m):\n    m.check = make\n\n\nf(math.held[0])\n',
+                         'm = math.held[0]\ndel m.check\n', 'm = math.held[0]\nm.Buffer = Box\n',
+                         'for m in math.held:\n    m.Buffer.size = make\n', 'm = math.held[0]\nm.Buffer.shape = 1\n',
+                         'm = math.held[0]\nm.Buffer.make = 1\n', 'm = math.held[0]\nm.Buffer.unit = 1\n',
+                         'm = math.held[0]\nm.part = 1\n'):
+                with self.subTest(body=body), self.assertRaisesRegex(ValueError, 'replaced library code: library|Buffer'):
+                    self.load(body)
+                for owner, before in original:
+                    for name, value in before.items():
+                        if vars(owner).get(name) is not value:
+                            setattr(owner, name, value)
+            # Not code: a field of a library object the kernel uses, and a value (TIRx sets its own _initialized
+            # flag while it loads a kernel).
+            self.load('m = math.held[0]\nm.buffer.leader = True\nm.ready = True\n')
 
 
 class RouteReachability(unittest.TestCase):

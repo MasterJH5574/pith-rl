@@ -26,16 +26,17 @@ Both forms accept only these module-level imports: `from __future__ import annot
 `import math` and `import tirx_kernels.tirx_lite as txl`. Any other Python is accepted but the routes
 /opt/exploration_contract.py denies: other imports, and imports inside functions; names starting with
 `__` and attributes starting with `_`; assigning into `SMEMPool`, `T`, `math`, `mma_shared_layout` and
-`txl`, and writing an input; the host-call, channel and parse-later names in its DENIED_NAMES,
-`call_cpacked*` and `*_lowered`; the host routes the libraries hold in its HOST_LEAVES, wherever read;
-the builtins `__import__`, `compile`, `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`,
-`locals`, `open`, `quit`, `setattr` and `vars` and the exceptions `BaseException`, `BaseExceptionGroup`,
-`GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the generator and coroutine attributes `ag_code`,
-`ag_frame`, `cr_code`, `cr_frame`, `gi_code` and `gi_frame`; a `stream=` other than `None`; inside a
-`@T.function`, the names `Axis`, `Tx`, `script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines
-them. The factory form's one host call is `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (or
-`txl.call_packed`) with that literal first argument, and it may assign a function's `__annotations__`.
-The source is at most 100 KB; a literal `__all__` is accepted.
+`txl` or replacing library code in any other way, and writing an input; class patterns in a `match`; the
+host-call, channel and parse-later names in its DENIED_NAMES, `call_cpacked*` and `*_lowered`; the host
+routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__import__`, `compile`,
+`delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
+`vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
+and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
+`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
+`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. The factory form's one host call is
+`T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (or `txl.call_packed`) with that literal first
+argument, and it may assign a function's `__annotations__`. The source is at most 100 KB; a literal
+`__all__` is accepted.
 
 ## Checking tools
 

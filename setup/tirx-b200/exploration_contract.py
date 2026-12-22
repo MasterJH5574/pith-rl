@@ -182,6 +182,9 @@ def deny_violations(tree, packed_calls=frozenset()):
                 found.append(('Denied name: ' + n.attr, n))
             elif n.attr in HOST_LEAVES and not ptx_modifier(n, aliases):
                 found.append(('Denied host route: ' + n.attr, n))
+        # case C(name=x) reads the attribute name, which is a string in the tree that no rule above sees.
+        if isinstance(n, ast.MatchClass):
+            found.append(('Denied class pattern: ' + ast.unparse(n)[:80], n))
         if isinstance(n, ast.keyword) and n.arg == LAUNCH_STREAM and not (
                 isinstance(n.value, ast.Constant) and n.value.value is None):
             found.append(('Denied launch stream: ' + ast.unparse(n)[:80], n))
@@ -213,8 +216,8 @@ def own_private_attributes(tree):
         if not isinstance(cls, ast.ClassDef):
             continue
         for method in cls.body:
-            if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and method.args.args:
-                first = method.args.args[0].arg
+            if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and (method.args.posonlyargs or method.args.args):
+                first = (method.args.posonlyargs or method.args.args)[0].arg
                 own |= {id(n) for n in ast.walk(method) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
                         and n.value.id == first and n.attr.startswith('_') and not n.attr.startswith('__')
                         and n.attr not in PRIVATE_ROUTES}
@@ -248,7 +251,8 @@ def binding_violations(tree, inputs=(), entry=None):
     """[(message, node)] for assigning an attribute of an import or an alias of one (T.x = f would replace library
     code that the prepare step's own compile and checks run next, task_worker.py:238-245) and writing an input
     (a subscript store rooted at one of inputs: the evaluator times 50 launches on the same buffers without
-    restoring them, task_worker.py:392, so a kernel that changes its inputs changes the work it is timed on)."""
+    restoring them, task_worker.py:392, so a kernel that changes its inputs changes the work it is timed on). An
+    import reached any other way (a list, an argument) is refused when the source runs: factory_contract.replaced_code."""
     aliases = dsl_aliases(tree)
     found = []
     for n in ast.walk(tree):

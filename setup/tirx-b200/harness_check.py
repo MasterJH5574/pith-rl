@@ -915,6 +915,8 @@ DENIED = {
                            "resolve in the parser's namespace, where it is a library module."),
     'Denied exception': ('{name} is not accepted in kernel source: it is not an Exception, so raised while the '
                          'kernel is traced it would end the evaluation without a result.'),
+    'Denied class pattern': ('{name}: class patterns are not accepted in a match statement; compare values or use '
+                             'isinstance instead.'),
     'Denied launch stream': ('{name} is not accepted: the evaluator times the kernel on the current stream, so the '
                              'launch must use it (leave stream unset).'),
 }
@@ -1048,7 +1050,7 @@ def explain_contract(source, entry, parameters, message, line=None):
     match = re.match(r'(Denied [\w. ]+?): (.+)$', message, re.S)
     if match and match.group(1) in DENIED:
         kind, name = match.groups()
-        node = first(lambda n: (isinstance(n, ast.keyword) or isinstance(n, ast.expr)) and (
+        node = first(lambda n: isinstance(n, (ast.keyword, ast.expr, ast.pattern)) and (
             ast.unparse(n)[:80] == name or getattr(n, 'attr', None) == name or getattr(n, 'id', None) == name
             or type(n).__name__ == name))
         text = DENIED[kind].format(name=name)

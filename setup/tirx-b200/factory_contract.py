@@ -9,6 +9,9 @@ import ast
 import sys
 import importlib.util
 from pathlib import Path
+from types import ModuleType
+
+CODE = (ModuleType, classmethod, staticmethod, property)
 
 
 def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
@@ -75,13 +78,36 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     raise_violations(violations)
     return tree
 
+def library_state():
+    """[(owner, copy of its namespace)] for every loaded module and every class one holds, but the candidate's."""
+    owners = {}
+    for name, module in list(sys.modules.items()):
+        if name != 'candidate' and isinstance(module, ModuleType):
+            owners[id(module)] = module
+            owners.update((id(v), v) for v in list(vars(module).values()) if isinstance(v, type))
+    return [(owner, dict(vars(owner))) for owner in owners.values()]
+
+
+def replaced_code(state):
+    """The names of the functions, classes and modules in a library_state that are no longer the same object."""
+    return [f'{owner.__name__}.{name}' for owner, before in state for name, value in before.items()
+            if vars(owner).get(name) is not value and (callable(value) or isinstance(value, CODE))]
+
+
 def load_kernel(path, *, entry='gemm', parameters=('A', 'B', 'C')):
     source = Path(path).read_text()
     validate(source, entry=entry, parameters=parameters)
     spec = importlib.util.spec_from_file_location('candidate', path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
+    # The prepare step's own compile and checks run library code next, so a kernel must leave it as it was. The
+    # source rules refuse the direct ways to assign into a library; this covers any other (a list, an argument).
+    state, replaced = library_state(), replaced_code
     spec.loader.exec_module(module)
+    changed = replaced(state)
+    if changed:
+        raise ValueError('The kernel source replaced library code: ' + ', '.join(changed[:5]) + '; define your own '
+                         'function or class instead')
     func = getattr(module, entry)
     return getattr(func, 'func', func)
 

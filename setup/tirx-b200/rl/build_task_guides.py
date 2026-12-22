@@ -208,7 +208,8 @@ def denied_routes(compact=False):
     return [
         'other imports, and imports inside functions',
         'names starting with `__` and attributes starting with `_`',
-        'assigning into ' + _code(c.IMPORT_NAMES) + ', and writing an input',
+        'assigning into ' + _code(c.IMPORT_NAMES) + ' or replacing library code in any other way, and writing an input',
+        'class patterns in a `match`',
         'the host-call, channel and parse-later names ' + listed(c.DENIED_NAMES, 'DENIED_NAMES')
         + ', `call_cpacked*` and `*_lowered`',
         'the host routes the libraries hold ' + listed(c.HOST_LEAVES, 'HOST_LEAVES') + ', wherever read',
