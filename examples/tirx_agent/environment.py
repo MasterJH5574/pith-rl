@@ -351,9 +351,10 @@ class DockerEnvironment:
         return result
 
     async def artifact(self):
+        from .enroot_worker import ARTIFACT_ARGV
         result = await bounded_process([
             "docker", "exec", self.name, "timeout", "-k", "2", "5",
-            "cat", "/workspace/kernel.py",
+            *ARTIFACT_ARGV,
         ], timeout=10, limit=1_000_000)
         if result['exit_code'] or result['timed_out']:
             await self.require_running()

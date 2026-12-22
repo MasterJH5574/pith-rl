@@ -6,13 +6,14 @@ import tempfile
 import unittest
 import subprocess
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from .environment import DockerEnvironment, SandboxInfrastructureError, sandbox_runtime
 from .checked_evaluator import CheckedEvaluator
-from .core import run_episode
+from .core import bounded_process, run_episode
 from .test_core import Tokenizer, Sample
 
 
@@ -225,6 +226,47 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(clock.model_seconds(), 0.)
             timing = json.loads((Path(directory) / 'preflight-001.timing.json').read_text())
             self.assertEqual(timing['durations']['failed_start'], 1800.)
+
+    async def test_only_a_regular_kernel_file_is_read(self):
+        """The sandboxes' own shell command on real files: anything else is no kernel, at once."""
+        from . import enroot_worker
+        from .core import read_kernel
+        from .enroot_environment import EnrootEnvironment
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'other.py').write_text('source\n')
+            os.mkfifo(root / 'pipe')
+            kernel = root / 'kernel.py'
+            argv = [part.replace('/workspace', directory) for part in enroot_worker.ARTIFACT_ARGV]
+            self.assertEqual(argv[2].count(str(kernel)), 2)
+
+            async def request(method):
+                return enroot_worker.execute(argv, timeout=5, limit=1_000_000)
+
+            async def docker(command, **options):
+                self.assertEqual(command[-3:], enroot_worker.ARTIFACT_ARGV)
+                return await bounded_process(argv, **{**options, 'timeout': 5})
+            sandbox = DockerEnvironment('unused')
+            sandbox.require_running = AsyncMock()
+            enroot = SimpleNamespace(request=request)
+            enroot.artifact = lambda: EnrootEnvironment.artifact(enroot)
+            made = {'file': lambda: kernel.write_text('source\n'), 'link to a file': lambda: kernel.symlink_to('other.py'),
+                    'pipe': lambda: os.mkfifo(kernel), 'link to a pipe': lambda: kernel.symlink_to('pipe'),
+                    'device': lambda: kernel.symlink_to('/dev/zero'), 'directory': kernel.mkdir,
+                    'dangling link': lambda: kernel.symlink_to('none'), 'nothing': lambda: None}
+            for name, make in made.items():
+                make()
+                expected = ('source\n', None) if 'file' in name else (None, 'missing')
+                with self.subTest(name), patch('examples.tirx_agent.environment.bounded_process', docker):
+                    for environment in (enroot, sandbox):
+                        started = time.monotonic()
+                        self.assertEqual(await read_kernel(environment), expected)
+                        self.assertLess(time.monotonic() - started, 4)
+                if name == 'directory':
+                    kernel.rmdir()
+                else:
+                    kernel.unlink(missing_ok=True)
+        self.assertIn('argv, limit = ARTIFACT_ARGV, 1_000_000', Path(enroot_worker.__file__).read_text())
 
     async def test_command_timeout_in_live_sandbox_remains_feedback(self):
         timeout=response(124,timed_out=True)

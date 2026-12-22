@@ -106,6 +106,9 @@ def become_sandbox_user(argv):
 BUILD_CACHE = Path('.cache/tirx-numsim/build')
 SEED_PARTS = ('cargo-target', 'dependencies')
 PREBUILT = Path('opt/tirx-numsim-build')
+# Reads the model's kernel. Only a regular file or a link to one: a named pipe or device would hold the read
+# until its time limit, which is graded as a failure that may be ours (core.read_kernel). Others are no file.
+ARTIFACT_ARGV = ['/bin/sh', '-c', 'test -f /workspace/kernel.py && exec cat /workspace/kernel.py']
 # Stderr markers around the gate's registry copy and checker run (stdout carries only the checks).
 GATE_TIMING = 'tirx-gate-timing'
 GATE_COMMAND = (
@@ -1336,7 +1339,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
             if method == 'run':
                 argv, limit = ['/bin/bash', '-c', request['command']], 16000
             elif method == 'artifact':
-                argv, limit = ['/bin/cat', '/workspace/kernel.py'], 1_000_000
+                argv, limit = ARTIFACT_ARGV, 1_000_000
             elif method == 'snapshot':
                 argv = ['/bin/tar', '--exclude=./cargo', '--exclude=./.cache', '-C', '/workspace', '-cf', '-', '.']
                 limit = 64 * 1024**2

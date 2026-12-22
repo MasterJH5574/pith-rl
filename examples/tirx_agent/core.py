@@ -1023,10 +1023,10 @@ async def read_kernel(environment):
     """(source, None) of the workspace kernel.py, or (None, its KERNEL_ERRORS kind).
 
     The sandboxes' artifact() (enroot_environment.py, environment.py; pinned, so handled here)
-    raises a bare RuntimeError for a file over its 1 MB read limit or a read that timed out (e.g. a
-    FIFO), and UnicodeDecodeError for bytes that are not UTF-8. Those are the model's file, never the
-    episode's or its group's end. The sandbox's own failures (SandboxInfrastructureError, a
-    RuntimeError subclass) and any other error still raise.
+    raises FileNotFoundError also for what is no regular file (e.g. a FIFO), a bare RuntimeError for
+    a file over its 1 MB read limit or a read that timed out, and UnicodeDecodeError for bytes that
+    are not UTF-8. Those are the model's file, never the episode's or its group's end. The sandbox's
+    own failures (SandboxInfrastructureError, a RuntimeError subclass) and any other error still raise.
     """
     try:
         return await environment.artifact(), None
