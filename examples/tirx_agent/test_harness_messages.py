@@ -20,6 +20,12 @@ from unittest import mock
 
 from . import task_registry
 
+# Loaded once, before tool()'s patch of sys.modules: a module first imported inside it is dropped and imported
+# again by the next test, which NumPy refuses.
+with contextlib.suppress(ImportError):
+    import numpy  # noqa: F401
+    import ml_dtypes  # noqa: F401
+
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 
 
@@ -68,8 +74,11 @@ CASES = [
     ('write an input', lambda s: s.replace(BODY, '    X[0, 0] = v\n' + BODY),
      'X[0, 0] = v', ['X is an input of the kernel and read-only here']),
     ('wrong parameters', lambda s: s.replace('Q: txl.Tensor((8650752,), "uint8"))',
-                                             'Y: txl.Tensor((8650752,), "uint8"))'),
-     'def mxfp8_quantize(', ['must be def mxfp8_quantize(X, Q)']),
+                                             'Q: txl.Tensor((8650752,), "uint8"), Y: txl.Tensor((1,), "uint8"))'),
+     'def mxfp8_quantize(', ['the entry must have 2 parameters and has 3.']),
+    ('swapped parameters', lambda s: s.replace('(X: txl', '(Q: txl').replace('Q: txl.Tensor((8650752,)', 'X: txl.Tensor((8650752,)'),
+     'def mxfp8_quantize(', ['Q is parameter 1 here and parameter 2 of the task; X is parameter 2 here and '
+                              'parameter 1 of the task', 'other names are accepted']),
     ('wrong decorator', lambda s: s.replace(ENTRY, '@T.prim_func\ndef mxfp8_quantize('),
      'def mxfp8_quantize(', ['exactly one of @txl.kernel() or @T.function']),
     ('denied builtin annotation', lambda s: s.replace(BODY, '    x: exit = 0\n' + BODY),
@@ -244,12 +253,75 @@ class MessageTests(HarnessTool):
                 self.assert_same_verdict(result, plain)
                 self.assertEqual(result['error'], plain['error'])
 
+    def test_other_parameter_names_pass_and_shapes_go_by_position(self):
+        renamed = GOOD.replace('(X: ', '(q: ').replace(' Q: ', ' x: ').replace('X[', 'q[').replace('Q[', 'x[')
+        result, plain = self.run_check(renamed)
+        self.assertEqual(result['status'], 'passed', result)
+        self.assert_same_verdict(result, plain)
+        self.shapes = [[2048, 4096], [Var()]]
+        with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
+            kernel = Path(directory) / 'kernel.py'
+            kernel.write_text(renamed)
+            tool.load_kernel = lambda path, entry, parameters: FakeFunc(
+                [FakeParam(name, shape, 'uint8') for name, shape in zip(('q', 'x'), self.shapes)])
+            result = tool.check(kernel, 'racecheck')
+        self.assertIn('Parameter x has a symbolic size in dimension 0 (declared shape (?,), ? = symbolic); '
+                      'the task spec gives it the static shape (8650752,)', result['error'])
+
+    def main(self, source, *argv, task='mxfp8_quantize'):
+        """(exit code, printed result, saved report) of the model's command."""
+        with tempfile.TemporaryDirectory() as directory, self.tool(task) as tool:
+            workspace, out = Path(directory), io.StringIO()
+            tool.dump_report = lambda func: {'ok': True}
+            tool.load_kernel = lambda path, entry, parameters: FakeFunc([FakeParam('x', [8], 'float32')])
+            (workspace / 'kernel.py').write_text(source)
+            code = tool.main([argv[0], str(workspace / 'kernel.py'), *argv[1:]], workspace, out)
+            return code, json.loads(out.getvalue()), json.loads((workspace / f'{argv[0]}-report.json').read_text())
+
+    TEST_KERNEL = GOOD.replace('def mxfp8_quantize(', 'def probe(').replace('X: txl.Tensor((2048, 4096), "bfloat16"), ', '')
+
+    def test_entry_checks_a_test_kernel_and_says_it_is_not_the_submission(self):
+        for task in ('mxfp8_quantize', 'gemm', 'attention'):
+            for mode in ('dump', 'synccheck', 'racecheck', 'probe'):
+                with self.subTest(task=task, mode=mode):
+                    code, printed, saved = self.main(self.TEST_KERNEL, mode, '--entry', 'probe', task=task)
+                    self.assertEqual((code, printed['status']), (0, 'passed'), printed)
+                    for result in (printed, saved):
+                        self.assertEqual(next(iter(result)), 'not_the_submission')
+                        self.assertIn('not a check of the submission', result['not_the_submission'])
+                    if mode == 'probe':
+                        self.assertEqual(list(printed['report']['steps']), ['dump', 'synccheck', 'racecheck'])
+                        self.assertIn('no numerical check', printed['report']['scope'])
+        self.assertNotIn('not_the_submission', self.main(GOOD, 'dump')[1])
+
+    def test_entry_keeps_every_other_rule(self):
+        code, printed, _ = self.main(self.TEST_KERNEL.replace(BODY, '    w = getattr\n' + BODY), 'racecheck', '--entry', 'probe')
+        self.assertEqual((code, printed['failure_kind']), (1, 'source_contract'))
+        self.assertIn('getattr is not accepted in kernel source', printed['error'])
+
+    def test_numsim_refuses_entry(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+            self.main(self.TEST_KERNEL, 'numsim', '--entry', 'probe')
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("numsim runs the task's own numerical case on the task's buffers", err.getvalue())
+
+    def test_a_refused_entry_names_the_option_in_the_models_command_only(self):
+        wrong = GOOD.replace('X: txl.Tensor((2048, 4096), "bfloat16"), ', '')
+        for source in (self.TEST_KERNEL, wrong, self.TEST_KERNEL + '\nmxfp8_quantize = 1\n'):
+            code, printed, _ = self.main(source, 'racecheck')
+            self.assertEqual((code, printed['failure_kind']), (1, 'source_contract'))
+            self.assertIn('--entry NAME', printed['next_step'])
+            self.assertNotIn('--entry', json.dumps(self.run_check(source)[0]))  # what the CPU gate reports
+        for source, argv in ((GOOD.replace(BODY, '    w = getattr\n' + BODY), ()), (GOOD, ('--entry', 'missing'))):
+            self.assertNotIn('--entry NAME', self.main(source, 'racecheck', *argv)[1]['next_step'])
+
     def test_gemm_messages_name_gemm(self):
         source = ('import tirx_kernels.tirx_lite as txl\n\n\n'
                   '@txl.kernel()\ndef gemm(A, B):\n    B[0] = A[0]\n')
         result, plain = self.run_check(source, task='gemm')
         self.assert_same_verdict(result, plain)
-        self.assertIn('the entry must be def gemm(A, B, C)', result['error'])
+        self.assertIn('def gemm(A, B):`: the entry must have 3 parameters and has 2.', result['error'])
 
     def test_keyword_attribute_parse_error_names_the_keyword_and_its_spelling(self):
         for word, body in (('and', '    txl.ptx.and.b32(v, v, v)\n'),
@@ -989,8 +1061,45 @@ class ExplainedContractTests(HarnessTool):
     def test_a_factory_only_construct_names_its_form(self):
         with self.tool() as tool:
             tool.validate(GOOD.replace(BODY, '    w = list(v)\n' + BODY), entry='mxfp8_quantize', parameters=('X', 'Q'))
-        self.assertIn('call_packed is not accepted in kernel source: it builds a host call', self.explain(GOOD.replace(
-            BODY, '    T.call_packed("runtime.cuTensorMapEncodeTiled", v)\n' + BODY)))
+        text = self.explain(GOOD.replace(BODY, '    T.call_packed("runtime.cuTensorMapEncodeTiled", v)\n' + BODY))
+        self.assertIn('call_packed is not accepted in kernel source: it builds a host call', text)
+        self.assertIn('is accepted only in the factory form. In the inline form use txl.cu_tensor_map_encode_tiled(', text)
+        self.assertNotIn('cu_tensor_map_encode_tiled', self.explain(GOOD.replace(
+            BODY, '    T.call_packed("other", v)\n' + BODY)))
+
+    def test_a_refused_spelling_names_the_accepted_one(self):
+        spelling = 'txl.ptx[f"redux_sync.{op}.s32"](...)'
+        for call in ('getattr(txl.ptx.redux_sync, op)', 'getattr(txl.ptx, op)', 'getattr(ptx, op)'):
+            body = f'    op = "max"\n    ptx = txl.ptx\n    {call}(v)\n'
+            self.assertIn(spelling, self.explain(GOOD.replace(BODY, body + BODY)), call)
+        self.assertNotIn('txl.ptx[', self.explain(GOOD.replace(BODY, '    getattr(v, "x")\n' + BODY)))
+
+    def test_a_refused_tirx_import_names_only_spellings_that_exist(self):
+        names = {'T.max', 'txl.max', 'T.cast'}  # div is in neither, as in the installed libraries
+
+        def explain(source, existing=lambda: names):
+            with self.tool() as tool:
+                tool.live_dsl_names = existing
+                try:
+                    tool.validate(source, entry='mxfp8_quantize', parameters=('X', 'Q'))
+                except ValueError as exc:
+                    return tool.explain(source, 'mxfp8_quantize', ('X', 'Q'), 'source_contract', exc)
+        factory = 'import tirx_kernels.tirx_lite as txl\n\n\ndef make():\n    return 0\n\n\nmxfp8_quantize = make()\n'
+        for line, use in (('from tvm_tirx import tirx', 'tirx.{}'), ('from tvm_tirx import tirx as ir', 'ir.{}'),
+                          ('import tvm_tirx.tirx', 'tvm_tirx.tirx.{}'), ('import tvm_tirx.tirx as ir', 'ir.{}'),
+                          ('from tvm_tirx.tirx import {}', '{}')):
+            def sources(*used):
+                uses = ''.join(f'V{i} = {use.format(name)}\n' for i, name in enumerate(used))
+                head = '\n'.join(dict.fromkeys(line.format(name) for name in used)) + '\n'
+                return GOOD.replace('ROWS = 2048\n', head + 'ROWS = 2048\n' + uses), head + factory + uses
+            for good, missing in zip(sources('max'), sources('div')):
+                with self.subTest(line=line):
+                    self.assertIn('Accepted spellings of names used from tvm_tirx.tirx: T.max and txl.max.', explain(good))
+                    self.assertNotIn('Accepted spellings', explain(missing))
+                    self.assertIn('this import is not allowed', explain(good, existing=mock.Mock(side_effect=ImportError)))
+        text = explain(GOOD.replace('ROWS = 2048\n', 'from tvm_tirx.tirx import div, cast, max\nROWS = 2048\n'))
+        self.assertIn('tvm_tirx.tirx: T.cast; T.max and txl.max.', text)
+        self.assertNotIn('Accepted spellings', explain(GOOD.replace('ROWS = 2048\n', 'import os\nROWS = os.max\n')))
 
 
     REJECTIONS = ('no ptx instruction matches these operands; candidates rejected it as:\n'

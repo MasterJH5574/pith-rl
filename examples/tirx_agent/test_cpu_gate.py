@@ -1310,7 +1310,8 @@ class GateCommandLineTests(unittest.TestCase):
 
     def test_only_the_gate_flag_runs_the_gate(self):
         gate = load_gate(flood)
-        for argv in ([], ['--help'], ['-h'], ['kernel.py'], ['--gate', 'x'], ['--gate=1']):
+        for argv in ([], ['--help'], ['-h'], ['kernel.py'], ['--gate', 'x'], ['--gate=1'],
+                     ['--gate', '--entry', 'probe'], ['--entry', 'probe']):
             ran, err = [], io.StringIO()
             with self.subTest(argv=argv), patch('sys.stderr', err):
                 self.assertEqual(gate.script(argv, run=lambda: ran.append(1)), 2)
@@ -1319,6 +1320,22 @@ class GateCommandLineTests(unittest.TestCase):
         ran = []
         self.assertEqual(gate.script(['--gate'], run=lambda: ran.append(1)), 0)
         self.assertEqual(ran, [1])
+
+    def test_the_gate_and_the_workers_check_only_the_tasks_entry(self):
+        """The gate's checks name no entry, so harness_check checks the task's own (GateOrderTests' check stand-ins
+        take a path and a mode only), and no trusted file reads a test kernel's name."""
+        seen = []
+
+        def check(*args, **kwargs):
+            seen.append((args[1:], kwargs))
+            return {'source_sha256': 'x', 'tool': args[1], 'status': 'unsupported', 'stage': args[1],
+                    'failure_kind': 'checker_unsupported'}
+        load_gate(check).checks_and_diagnosis('kernel.py')
+        self.assertEqual(seen, [((mode,), {}) for mode in ('racecheck', 'synccheck', 'dump')])
+        for name in ('cpu_gate', 'task_worker', 'attention_worker', 'b200_worker', 'staged_measure', 'profile_worker'):
+            source = GATE.with_name(f'{name}.py').read_text()
+            self.assertNotIn('--entry', source, name)
+            self.assertNotIn('parameters=None', source, name)
 
     def test_a_refused_run_leaves_the_workspace_kernel_untouched(self):
         import subprocess

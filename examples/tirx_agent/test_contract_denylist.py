@@ -103,6 +103,60 @@ class DenyRules(unittest.TestCase):
         source = head.replace('@txl.kernel()', '@txl.kernel(check_ir=False)').format(body=ordinary, config=', cooperative=True')
         self.assertEqual(self.found(source), [])
 
+    def test_parameters_go_by_position(self):
+        """The evaluator zips the buffers with the parameters, so other names pass in both forms; another count, a
+        default, a star or keyword-only parameter, and a task name in another position do not."""
+        head = 'def gemm(A: txl.Tensor((32,), "float32"), B: txl.Tensor((32,), "float32"), C: txl.Tensor((32,), "float32")):'
+
+        def names(*new):
+            signature = ', '.join(f'{name}: txl.Tensor((32,), "float32")' for name in new)
+            return KERNEL.format(body='', config='').replace(head, f'def gemm({signature}):')
+        for new in ('abc', ('x', 'y', 'out'), ('A', 'weights', 'C')):
+            self.assertEqual(self.found(names(*new)), [], new)
+        refusal = "Expected exactly 3 parameters in the order ('A', 'B', 'C') without defaults"
+        for new in ('BAC', ('x', 'A', 'C'), ('C', 'y', 'z')):
+            self.assertEqual(self.found(names(*new)), [refusal], new)
+        for signature in ('a, b', 'a, b, c, d', 'a, b, c=1', '*a', 'a, b, *c', 'a, b, *, c', 'a, b, c, **d', 'a, b, c, /'):
+            with self.subTest(signature=signature):
+                self.assertEqual(self.found(KERNEL.format(body='', config='').replace(head, f'def gemm({signature}):')),
+                                 [refusal])
+        self.assertEqual(self.found(FACTORY.format(body='').replace('def k(A, B, C)', 'def k(a, b, c)')
+                                    .replace('{"A"', '{"a"').replace('"B"', '"b"').replace('"C"', '"c"')), [])
+
+    def test_the_input_write_rule_uses_the_kernels_own_names(self):
+        source = KERNEL.format(body='    x[0] = t\n    y[0] = t\n    out[0] = t\n', config='')
+        for old, new in (('A: txl', 'x: txl'), ('B: txl', 'y: txl'), ('C: txl', 'out: txl')):
+            source = source.replace(old, new)
+        self.assertEqual(self.found(source), ['Cannot write an input: x', 'Cannot write an input: y'])
+        # A local that has a task's name is not an input.
+        self.assertEqual(self.found(source.replace('x[0] = t', 'A = [0]\n    A[0] = t').replace('    y[0] = t\n', '')), [])
+
+    def test_a_test_kernel_skips_only_the_entry_and_parameter_rules(self):
+        """parameters None (harness_check.py --entry)."""
+        def found(source, entry='probe'):
+            try:
+                self.validate(source, entry=entry, parameters=None)
+            except ValueError as exc:
+                return [message for message, _ in getattr(exc, 'violations', [(str(exc), None)])]
+            return []
+        probe = lambda body, config='': HEADER + (  # noqa: E731
+            '@txl.kernel()\ndef probe(x: txl.Tensor((32,), "float32"), o: txl.Tensor((32,), "float32")):\n'
+            f'    txl.device_entry(launch=txl.cuda.LaunchConfig(grid=1, block=32{config}))\n{body}')
+        self.assertEqual(found(probe('')), [])
+        self.assertEqual(found(probe('    x[0] = 1\n')), [])  # which parameter is an input is not known
+        self.assertEqual(found(FACTORY.format(body='').replace('gemm = make', 'probe = make')), [])
+        for source, message in ((probe('    w = eval\n'), 'Denied builtin: eval'),
+                                (probe('    w = T.Call\n'), 'Denied name: Call'),
+                                (probe('    w = txl.entry.sys\n'), 'Denied host route: sys'),
+                                (probe('    w = x._data\n'), 'Unsupported attribute: _data'),
+                                (probe('    txl.max = 0\n'), 'Cannot assign an attribute of an import: txl.max'),
+                                (probe('', ', stream=0'), 'Denied launch stream: stream=0'),
+                                (probe('').replace('@txl.kernel()\n', ''), 'Use @T.function or @txl.kernel'),
+                                ('import os\n' + probe(''), 'Imports must be module-level and allowlisted')):
+            with self.subTest(message=message):
+                self.assertEqual(found(source), [message])
+        self.assertEqual(found(probe(''), entry='other'), ['Export other = native_factory(...)'])
+
     def test_each_route_is_refused(self):
         kernel = lambda body: KERNEL.format(body=body, config='')
         cases = {

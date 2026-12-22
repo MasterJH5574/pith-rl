@@ -87,7 +87,8 @@ The authoring boundary accepts the imports `from __future__ import annotations`,
 `from tvm_tirx.backend.cuda.lang import SMEMPool`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`,
 `from tvm_tirx.script import tirx as T`, `import math` and
-`import tirx_kernels.tirx_lite as txl`, one decorated gdn_verify, and any other
+`import tirx_kernels.tirx_lite as txl`, one decorated gdn_verify (buffers are
+passed by position, so its parameters may have other names), and any other
 Python but the routes /opt/exploration_contract.py denies: other imports, and
 imports inside functions; names starting with `__` and attributes starting with
 `_`; assigning into `SMEMPool`, `T`, `math`, `mma_shared_layout` and `txl` or
@@ -128,10 +129,12 @@ synccheck, racecheck, then one NumSim case, stopping at the first failure.
 It prints one JSON object, also saved as `/workspace/probe-report.json`: `status`,
 `stage` and `failure_kind` at the top level, and each step's own result under
 `report.steps` (`dump`, `synccheck`, `racecheck`, `numsim`); the steps after the
-first failure are absent. A single check prints its result with `report` when it
-ran, or with `error` when it stopped.
-Use a small standalone candidate to isolate an API or layout question. A passing
-probe is CPU evidence only; `evaluate` remains the full task GPU test.
+first failure are absent. A single check prints `report` when it ran, or `error`
+when it stopped.
+Use a small standalone kernel to isolate an API or layout question:
+`--entry NAME` makes dump, synccheck, racecheck or probe (then without NumSim)
+check the file's kernel NAME, whatever its parameters, not the submission. A
+passing probe is CPU evidence only; `evaluate` remains the full task GPU test.
 
 The CPU checks model these float32 scalar math intrinsics: `txl.exp`,
 `txl.exp2`, `txl.log`, `txl.log2`, `txl.log1p`, `txl.sqrt`, `txl.rsqrt`,

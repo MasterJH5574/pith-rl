@@ -15,6 +15,8 @@ CODE = (ModuleType, classmethod, staticmethod, property)
 
 
 def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
+    """Check either form. The evaluator passes the buffers by position, so a kernel's own parameter names may
+    differ from parameters; None skips the parameter rule (exploration_contract.validate)."""
     if len(source) > 100000:
         raise ValueError('Source exceeds 100 KB')
     tree = ast.parse(source)

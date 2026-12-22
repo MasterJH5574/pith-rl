@@ -13,7 +13,8 @@ or originality is required. There is no starter or designated example.
 Export `fp8_blockwise_gemm` from `/workspace/kernel.py` in one of two forms. Its kernel takes
 `(A, SFA, B, SFB, D)` in this order and writes only `D`.
 - Inline form: a module-level `def fp8_blockwise_gemm(A, SFA, B, SFB, D)` decorated with `@txl.kernel()`
-  or `@T.function`. Other functions are helpers that run while it is traced.
+  or `@T.function`; its parameters go by position and may have other names. Other functions are helpers
+  that run while it is traced.
 - Factory form: no module-level `def fp8_blockwise_gemm`, but one module-level assignment
   `fp8_blockwise_gemm = make(...)`, where `make` is any function defined in the file (written
   `native_factory(...)` elsewhere; it is not a library function). It runs on import, traces a nested
@@ -61,9 +62,10 @@ evaluation is evaluated once first.
 then one NumSim case, stopping at the first failure. It prints one JSON object, also saved as
 `/workspace/probe-report.json`: `status`, `stage` and `failure_kind` at the top level, and each step's
 own result under `report.steps` (`dump`, `synccheck`, `racecheck`, `numsim`); the steps after the first
-failure are absent. A single check prints its result with `report` when it ran, or with `error` when it
-stopped. Use a small standalone candidate to isolate an API or layout question. A passing probe is CPU
-evidence only; `evaluate` remains the full task GPU test.
+failure are absent. A single check prints `report` when it ran, or `error` when it stopped. Use a small
+standalone kernel to isolate an API or layout question: `--entry NAME` makes dump, synccheck, racecheck
+or probe (then without NumSim) check the file's kernel NAME, whatever its parameters, not the
+submission. A passing probe is CPU evidence only; `evaluate` remains the full task GPU test.
 
 NumSim checks one random case; GPU evaluation independently tests random, extreme, boundary and changed
 inputs. A defect that a CPU check proves fails the kernel; when a check does not finish, the GPU tests

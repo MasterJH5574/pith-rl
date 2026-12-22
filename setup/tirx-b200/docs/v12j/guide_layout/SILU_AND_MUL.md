@@ -12,18 +12,19 @@ instruction family or originality is required. There is no starter or designated
 The authoring boundary accepts the imports `from __future__ import annotations`,
 `from tvm_tirx.backend.cuda.lang import SMEMPool`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`, `from tvm_tirx.script import tirx as T`,
-`import math` and `import tirx_kernels.tirx_lite as txl`, one decorated silu_and_mul, and any other
-Python but the routes /opt/exploration_contract.py denies: other imports, and imports inside functions;
-names starting with `__` and attributes starting with `_`; assigning into `SMEMPool`, `T`, `math`,
-`mma_shared_layout` and `txl` or replacing library code in any other way, and writing an input; class
-patterns in a `match`; the host-call, channel and parse-later names in its DENIED_NAMES, `call_cpacked*`
-and `*_lowered`; the host routes the libraries hold in its HOST_LEAVES, wherever read; the builtins
-`__import__`, `compile`, `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`,
-`open`, `quit`, `setattr` and `vars` and the exceptions `BaseException`, `BaseExceptionGroup`,
-`GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the generator and coroutine attributes `ag_code`,
-`ag_frame`, `cr_code`, `cr_frame`, `gi_code` and `gi_frame`; a `stream=` other than `None`; inside a
-`@T.function`, the names `Axis`, `Tx`, `script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines
-them. The source is at most 100 KB. Native factory submissions use the separate ABI below.
+`import math` and `import tirx_kernels.tirx_lite as txl`, one decorated silu_and_mul (buffers are passed
+by position, so its parameters may have other names), and any other Python but the routes
+/opt/exploration_contract.py denies: other imports, and imports inside functions; names starting with
+`__` and attributes starting with `_`; assigning into `SMEMPool`, `T`, `math`, `mma_shared_layout` and
+`txl` or replacing library code in any other way, and writing an input; class patterns in a `match`; the
+host-call, channel and parse-later names in its DENIED_NAMES, `call_cpacked*` and `*_lowered`; the host
+routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__import__`, `compile`,
+`delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
+`vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
+and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
+`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
+`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. The source is at most 100 KB.
+Native factory submissions use the separate ABI below.
 
 Export a native `silu_and_mul(X,Y)` or `silu_and_mul = native_factory(...)`. Supported imports are
 `from tvm_tirx.script import tirx as T`, `import tirx_kernels.tirx_lite as txl`, and the documented
@@ -54,9 +55,10 @@ evaluation is evaluated once first.
 then one NumSim case, stopping at the first failure. It prints one JSON object, also saved as
 `/workspace/probe-report.json`: `status`, `stage` and `failure_kind` at the top level, and each step's
 own result under `report.steps` (`dump`, `synccheck`, `racecheck`, `numsim`); the steps after the first
-failure are absent. A single check prints its result with `report` when it ran, or with `error` when it
-stopped. Use a small standalone candidate to isolate an API or layout question. A passing probe is CPU
-evidence only; `evaluate` remains the full task GPU test.
+failure are absent. A single check prints `report` when it ran, or `error` when it stopped. Use a small
+standalone kernel to isolate an API or layout question: `--entry NAME` makes dump, synccheck, racecheck
+or probe (then without NumSim) check the file's kernel NAME, whatever its parameters, not the
+submission. A passing probe is CPU evidence only; `evaluate` remains the full task GPU test.
 
 NumSim checks one distinct-halves case; GPU evaluation independently tests random, extreme, boundary and
 changed inputs. A defect that a CPU check proves fails the kernel; when a check does not finish, the GPU

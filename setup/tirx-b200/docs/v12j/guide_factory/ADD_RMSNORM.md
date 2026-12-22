@@ -82,8 +82,9 @@ evaluated once first.
 
 Export `add_rmsnorm` from `/workspace/kernel.py` in one of two forms. Its kernel takes `(W, XR)`
 in this order and writes only `XR`.
-- Inline form: a module-level `def add_rmsnorm(W, XR)` decorated with `@txl.kernel()` or `@T.function`.
-  Other functions are helpers that run while it is traced.
+- Inline form: a module-level `def add_rmsnorm(W, XR)` decorated with `@txl.kernel()` or `@T.function`; its
+  parameters go by position and may have other names. Other functions are helpers that run while it is
+  traced.
 - Factory form: no module-level `def add_rmsnorm`, but one module-level assignment `add_rmsnorm = make(...)`,
   where `make` is any function defined in the file (written `native_factory(...)` elsewhere; it is
   not a library function). It runs on import, traces a nested `@txl.kernel()` or `@T.function`
@@ -122,10 +123,12 @@ synccheck, racecheck, then one NumSim case, stopping at the first failure.
 It prints one JSON object, also saved as `/workspace/probe-report.json`: `status`,
 `stage` and `failure_kind` at the top level, and each step's own result under
 `report.steps` (`dump`, `synccheck`, `racecheck`, `numsim`); the steps after the
-first failure are absent. A single check prints its result with `report` when it
-ran, or with `error` when it stopped.
-Use a small standalone candidate to isolate an API or layout question. A passing
-probe is CPU evidence only; `evaluate` remains the full task GPU test.
+first failure are absent. A single check prints `report` when it ran, or `error`
+when it stopped.
+Use a small standalone kernel to isolate an API or layout question:
+`--entry NAME` makes dump, synccheck, racecheck or probe (then without NumSim)
+check the file's kernel NAME, whatever its parameters, not the submission. A
+passing probe is CPU evidence only; `evaluate` remains the full task GPU test.
 
 The CPU checks model these float32 scalar math intrinsics: `txl.exp`,
 `txl.exp2`, `txl.log`, `txl.log2`, `txl.log1p`, `txl.sqrt`, `txl.rsqrt`,
