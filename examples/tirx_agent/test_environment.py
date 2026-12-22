@@ -288,6 +288,7 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
                         with self.assertRaisesRegex(RuntimeError, f'exit {code}$'):
                             await environment.artifact()
         self.assertIn('argv, limit = ARTIFACT_ARGV, 1_000_000', Path(enroot_worker.__file__).read_text())
+        self.assertIn("ARTIFACT_SECONDS) if method == 'artifact'", Path(enroot_worker.__file__).read_text())
 
     async def test_command_timeout_in_live_sandbox_remains_feedback(self):
         timeout=response(124,timed_out=True)

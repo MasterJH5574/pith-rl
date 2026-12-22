@@ -112,6 +112,7 @@ PREBUILT = Path('opt/tirx-numsim-build')
 # (cat killed for memory, or this worker's entry script, whose exit 1 is outside this shell) may be ours
 # (core.read_kernel).
 ARTIFACT_MISSING = 66
+ARTIFACT_SECONDS = 60  # its wall-clock limit; it takes 0.1 s
 ARTIFACT_ARGV = ['/bin/sh', '-c', 'p=$(readlink -f /workspace/kernel.py) && '
                  'case $p in /proc/*|/sys/*|/dev/*) false;; esac && test -f "$p" && test -r "$p" && cat "$p"; '
                  f's=$?; test $s = 1 && exit {ARTIFACT_MISSING}; exit $s']
@@ -1356,11 +1357,13 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
                 raise ValueError('Unknown RPC method')
             # The CPU time of the request's processes, as judge_prepare reports it: each process runs
             # under RLIMIT_CPU (enroot_entry.py), so a kill at that limit is told apart from other kills
-            # by this time (core.cpu_limit_kill). --timeout is the wall-clock limit of every request.
-            cpu_seconds = cpu_time_limit(method, args.timeout, allotted_cpus)
+            # by this time (core.cpu_limit_kill). --timeout is the wall-clock limit of every request
+            # but the kernel's read.
+            seconds = min(args.timeout, ARTIFACT_SECONDS) if method == 'artifact' else args.timeout
+            cpu_seconds = cpu_time_limit(method, seconds, allotted_cpus)
             before = resource.getrusage(resource.RUSAGE_CHILDREN)
             killed_before = oom_kills()
-            result = execute(base[:-1] + [str(cpu_seconds)] + argv, timeout=args.timeout, limit=limit,
+            result = execute(base[:-1] + [str(cpu_seconds)] + argv, timeout=seconds, limit=limit,
                              env=environment, input_bytes=request.get('source', '').encode(), cpu_limit=cpu_seconds,
                              gpu=workspace if method == 'run' and request.get('gpu_channel') is True else None)
             result['cpu_time_limit'] = cpu_seconds
