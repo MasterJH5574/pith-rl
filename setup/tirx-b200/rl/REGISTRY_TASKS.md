@@ -267,7 +267,7 @@ Controls: tcgen05 with hardware block scaling (mxf8f6f4 scale_vec::1X; mxf4nvf4 
 128x128 tile after fp8_blockwise_gemm's. NumSim accepts both on every case and rejects both negatives (every
 MMA using its K tile's first scales). Warm gates (5472945.0, fs-mbz-cpu-003, AMD EPYC Genoa rather than a GPU
 node's Xeon, 4 gate CPUs, NumSim layer built there): medians 77.1 and 78.9 s, peak 2.0 GiB, so 600 s each.
-Oracle work per request at 2 BLAS threads there: ORACLE (fp8_blockwise_gemm: 23.3 s).
+Oracle CPU per request at 2 BLAS threads there: 16.3 s and 25.8 s (fp8_blockwise_gemm: 23.3 s).
 
 ## 1. Task specifications and promotion (CPU)
 
