@@ -132,36 +132,37 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             score_evaluation(task, SHA, dict(row, trusted_source_hashes={}))
 
-    def test_no_incumbent_episode_with_reproduced_cpu_budget_overrun_is_ungraded(self):
-        # Two overruns on the same bytes are the checker's cost, not a verdict: not graded.
+    def test_an_episode_without_a_correct_kernel_is_graded_on_its_last(self):
         from .performance_reward import no_incumbent_score
-        over={'report':{'failure_kind':'cpu_check_budget_exceeded'}}
-        wrong={'report':{'failure_kind':'correctness'}}
-        self.assertEqual(no_incumbent_score(TASK,[over]),
-                         {'version':VERSION,'task_id':TASK,'reward':None,'failure_kind':'ungraded'})
-        self.assertEqual(no_incumbent_score(TASK,[wrong])['reward'],-1.)
-
-    def test_no_incumbent_episode_is_graded_when_any_candidate_failed(self):
-        # 2026-12-13 bottom line: one candidate without a verdict does not void the episode.
-        from .performance_reward import no_incumbent_score
-        over={'report':{'failure_kind':'cpu_check_budget_exceeded'}}
-        kill={'report':{'failure_kind':'gpu_worker_cpu_limit'}}
-        wrong={'report':{'failure_kind':'correctness'}}
-        crash={'report':{'failure_kind':'runtime_crash'}}
-        cases=[([wrong],(-1.,'no_verified_kernel',None)),
-               ([wrong,over],(-1.,'no_verified_kernel',1)),
-               ([over,kill,crash],(-1.,'no_verified_kernel',2)),
-               ([over,wrong,over,wrong],(-1.,'no_verified_kernel',2)),
-               ([kill,{'report':{'failure_kind':'kernel_timeout'}}],(-1.,'no_verified_kernel',1)),
-               ([over],(None,'ungraded',None)),
-               ([over,kill],(None,'ungraded',None)),
+        kinds={'over':'cpu_check_budget_exceeded','oom':'cpu_check_memory_exceeded','kill':'gpu_worker_cpu_limit',
+               'wrong':'correctness','crash':'runtime_crash','hang':'kernel_timeout'}
+        failed,ungraded=(-1.,'no_verified_kernel'),(None,'ungraded')
+        cases=[('wrong',None,(*failed,None)),
+               ('over wrong',None,(*failed,1)),            # undecided, then certainly wrong
+               ('over kill crash',None,(*failed,2)),
+               ('kill hang',None,(*failed,1)),
+               ('wrong over',None,(*ungraded,None)),       # certainly wrong, then undecided
+               ('wrong crash oom',None,(*ungraded,None)),
+               ('over',None,(*ungraded,None)),
+               ('over kill',None,(*ungraded,None)),
+               # kernel.py restored to an earlier candidate's bytes: that one is the last kernel.
+               ('over wrong','over',(*ungraded,None)),
+               ('wrong over','wrong',(*failed,1)),
+               ('wrong over','a file never evaluated',(*ungraded,None)),
                # No candidate at all is -1: excluding it would make not evaluating a way to avoid -1.
-               ([],(-1.,'no_verified_kernel',None))]
-        for candidates,expected in cases:
-            with self.subTest(kinds=[c['report']['failure_kind'] for c in candidates]):
-                score=no_incumbent_score(TASK,candidates)
+               ('',None,(*failed,None))]
+        for names,final,expected in cases:
+            with self.subTest(candidates=names,final=final):
+                candidates=[{'sha256':name,'report':{'failure_kind':kinds[name]}} for name in names.split()]
+                score=no_incumbent_score(TASK,candidates,final)
                 self.assertEqual((score['reward'],score['failure_kind'],score.get('ungraded_candidates')),expected)
                 self.assertEqual((score['version'],score['task_id']),(VERSION,TASK))
+
+    def test_a_verdict_on_the_last_kernels_bytes_holds_for_its_other_evaluations(self):
+        from .performance_reward import no_incumbent_score
+        over,wrong=({'sha256':'k','report':{'failure_kind':kind}} for kind in ('cpu_check_timeout','correctness'))
+        for candidates in ([over,wrong],[wrong,over]):
+            self.assertEqual(no_incumbent_score(TASK,candidates)['reward'],-1.)
 
     def test_scoring_rejects_invalid_timing_and_identity(self):
         for field,value in [('latency_ms',float('nan')),('baseline_ms',0),('sha256','wrong'),('correct',False),

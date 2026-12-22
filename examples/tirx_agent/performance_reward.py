@@ -5,8 +5,9 @@ from pathlib import Path
 from statistics import median, pstdev, mean
 
 # Part of every score, so scores of another rule are never normalized or compared with these: until v6 the
-# latency was the median of three further requests (rechecks) of the winner.
-VERSION = 'b200-log1p-evaluation-v7'
+# latency was the median of three further requests (rechecks) of the winner; until v7 an episode without a
+# correct kernel was -1 when any of its kernels failed, not only its last (no_incumbent_score).
+VERSION = 'b200-log1p-evaluation-v8'
 _SETUP = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 # The judge's physical B200 and the TIRx version it reports. Our sandbox image builds the kernels the
 # judge loads, so its compiler (rl/release.json) must be the judge's exactly.
@@ -243,20 +244,24 @@ def group_advantages(outcomes, excluded=0):
     mu,sigma=mean(rewards),pstdev(rewards)
     return [(r-mu)/(sigma+1e-6) for r in rewards]
 
-def no_incumbent_score(task, candidates):
-    """The score of an episode that verified no kernel.
+def no_incumbent_score(task, candidates, final=None):
+    """The score of an episode that verified no kernel: that of its last kernel.
 
-    -1 when at least one candidate failed with a verdict (failure_credit -1), whatever the others
-    reached: one candidate without a verdict does not void the episode. Not graded (reward None,
-    'ungraded') only when there are candidates and none reached a verdict. An episode without any
-    candidate is -1: the model never evaluated a kernel, and excluding it would make not
-    evaluating a way to avoid the -1. (core.py excludes the one case that is ours: our waits took
+    final is the sha256 of kernel.py at the episode's end. The last kernel is the candidate with those
+    bytes, or the last candidate when none has them (no usable file, or the untouched stub). -1 when an
+    evaluation of its bytes failed with a verdict (failure_credit -1), whatever other kernels reached;
+    otherwise not graded (reward None, 'ungraded'), also when an earlier kernel certainly failed. An
+    episode without any candidate is -1: the model never evaluated a kernel, and excluding it would make
+    not evaluating a way to avoid the -1. (core.py excludes the one case that is ours: our waits took
     the episode's time before it had a candidate, wait_cap_no_candidate.)
     """
-    ungraded = sum(failure_credit(c['report']) is None for c in candidates)
-    excluded = bool(candidates) and ungraded == len(candidates)
+    digests = [c['sha256'] for c in candidates]
+    last = final if final in digests else digests[-1] if digests else None
+    excluded = bool(candidates) and all(failure_credit(c['report']) is None for c in candidates
+                                        if c['sha256'] == last)
     score = {'version':VERSION, 'task_id':task, 'reward':None if excluded else -1.,
              'failure_kind':'ungraded' if excluded else 'no_verified_kernel'}
+    ungraded = sum(failure_credit(c['report']) is None for c in candidates)
     if ungraded and not excluded:
         score['ungraded_candidates'] = ungraded
     return score

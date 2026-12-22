@@ -1351,6 +1351,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     async def finalize(reason, status):
         if hasattr(deadline, 'disarm'):
             deadline.disarm()  # the final evaluation is not cut short by the wait cap
+        final = None  # the digest of kernel.py as the episode leaves it
         if evaluate_final_candidate:
             # A kernel.py the evaluator cannot take ends as a missing one.
             source, problem = await read_kernel(environment)
@@ -1359,8 +1360,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             # Judge newly saved bytes once, without giving the model another turn
             # or retrying an already failed candidate as a correctness lottery.
             if source is not None and source != seeded_kernel:
-                digest = hashlib.sha256(source.encode()).hexdigest()
-                if not any(candidate['sha256'] == digest for candidate in sample.metadata['tirx_candidates']):
+                final = hashlib.sha256(source.encode()).hexdigest()
+                if not any(candidate['sha256'] == final for candidate in sample.metadata['tirx_candidates']):
                     sample.metadata['tirx_terminal_evaluation'] = await evaluate_candidate(source)
         if deferred_remeasure is not None and reason != 'first_correct':
             # Not at the first-correct boundary: its kernel has passed, and the episode goes on.
@@ -1377,7 +1378,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 # A deferred re-measure's verdict stands for the candidate's (remeasure_candidates).
                 score = no_incumbent_score(task_metadata["task_id"],
                                            [{**c, "report": c.get("deferred_report", c["report"])}
-                                            for c in sample.metadata["tirx_candidates"]])
+                                            for c in sample.metadata["tirx_candidates"]], final)
                 sample.metadata["tirx_performance_score"] = score
                 return finish(reason, status if score["reward"] is not None else sample.Status.ABORTED, score["reward"])
             return finish(reason, status, -1.0)

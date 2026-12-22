@@ -140,6 +140,44 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((len(calls), clock.slept), (3, [120, 300]))
         self.assertEqual(result.reward, -1.)
 
+    async def test_an_episode_is_graded_on_its_last_kernel(self):
+        """core.run_episode with the finalizer: kernel.py is what the last command wrote."""
+        from .core import run_episode
+        class Files(Environment):
+            async def run(self, command):
+                self.source = command
+                return {'exit_code': 0, 'output': ''}
+        good = lambda source: self.reports_of(source)
+        cases = [  # commands and evaluates in order, the reports by kernel, the reward's sign (None: ungraded)
+            ('a ! b !', {'a': good, 'b': WRONG}, 1), ('a ! b !', {'a': good, 'b': KILL}, 1),
+            ('a ! b !', {'a': KILL, 'b': WRONG}, -1), ('a ! b !', {'a': WRONG, 'b': KILL}, None),
+            ('a ! b', {'a': WRONG, 'b': KILL}, None), ('a ! b', {'a': KILL, 'b': WRONG}, -1),
+            ('a ! b', {'a': WRONG, 'b': good}, 1), ('a ! b ! a', {'a': KILL, 'b': WRONG}, None),
+            ('a ! b ! a', {'a': WRONG, 'b': KILL}, -1), ('a ! b !', {'a': KILL, 'b': KILL}, None)]
+        for steps, outcomes, expected in cases:
+            with self.subTest(steps=steps, outcomes={k: 'good' if v is good else v for k, v in outcomes.items()}):
+                sample, tokenizer, judged = Sample(), Tokenizer(), []
+                sample.metadata['task_id'] = TASK
+                actions = ['{"name":"evaluate","arguments":{}}' if step == '!' else
+                           '{"name":"run_command","arguments":{"command":"%s"}}' % step for step in steps.split()]
+
+                async def infer(ids, remaining):
+                    tokens = tokenizer.encode(actions.pop(0))
+                    return {'text': '', 'meta_info': {'output_token_logprobs': [[-0.3, t, None] for t in tokens],
+                                                      'finish_reason': {'type': 'stop'}}}
+
+                async def evaluate(source, metadata):
+                    judged.append(source)
+                    return good(source) if outcomes[source] is good else outcomes[source]
+                result = await run_episode(None, sample, tokenizer, infer, Files(), evaluate,
+                                           max_turns=len(actions), evaluate_final_candidate=True)
+                self.assertEqual(judged, ['a', 'b'])
+                self.assertEqual(result.reward if result.reward is None or result.reward < 0 else 1, expected)
+                self.assertEqual(result.status == 'aborted', expected is None)
+
+    def reports_of(self, source):
+        return reports([.002], source)[0]
+
     async def test_a_kernel_hang_or_no_deferral_sends_nothing_more(self):
         for outcomes, deferred in (([HANG], parse(True)), ([KILL], None)):
             with self.subTest(outcomes=outcomes, deferred=deferred):

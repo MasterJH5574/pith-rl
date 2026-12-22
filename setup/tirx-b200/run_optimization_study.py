@@ -249,7 +249,8 @@ async def api_phase(directory, env, evaluator, prompt, instructions, endpoint, b
             state['recheck'] = final_score(TASK_ID, state['best']['sha256'], state['best']['report'])
             state['performance_score'] = state['recheck']['performance_score']
         else:
-            state['performance_score'] = no_incumbent_score(TASK_ID, state['candidates'])
+            state['performance_score'] = no_incumbent_score(
+                TASK_ID, state['candidates'], source and hashlib.sha256(source.encode()).hexdigest())
         state['termination'] = reason
     finally:
         save(directory / 'state.json', state)

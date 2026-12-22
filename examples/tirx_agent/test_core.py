@@ -347,7 +347,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                      'failure_kind': 'gpu_worker_cpu_limit', 'evaluated_by': 'gpu',
                      'cpu_gate_unfinished': {'failure_kind': 'checker_execution'}}
         def score(*reports):
-            return no_incumbent_score('gemm', [{'report': r} for r in reports])
+            return no_incumbent_score('gemm', [{'sha256': str(i), 'report': r} for i, r in enumerate(reports)])
         # Only unchecked passes or our failures: no verdict, the episode is excluded.
         self.assertIsNone(score(self.UNCHECKED_PASS)['reward'])
         self.assertIsNone(score(self.UNCHECKED_PASS, gpu_infra)['reward'])
