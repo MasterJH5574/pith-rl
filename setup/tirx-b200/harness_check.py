@@ -366,7 +366,7 @@ def with_facts(result, source=''):
 # finish (e.g. a star-unpacked buffer whose iteration never stops, which grows by about 37 MB/s): it
 # ends as that kernel's trace_error. The GPU evaluation's prepare step runs the same load.
 TRACE_SECONDS = 450
-TRACE_BYTES = 8 * 1024**3
+TRACE_BYTES = 2 * 1024**3
 TRACE_POLL_SECONDS = 0.5
 
 
