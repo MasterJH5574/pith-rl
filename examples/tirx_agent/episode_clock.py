@@ -24,7 +24,7 @@ config's "episode_clock": "model" it does not count:
                  already left out within it: the model's own evaluate calls and the rechecks alike. A
                  failure of the kernel (a verdict, a limit while it runs or is timed) or an ambiguous
                  one stays the model's time.
-- cpu_gate_overrun  a CPU gate that overran the task's budget and was run again with more resources
+- cpu_gate_overrun  a CPU gate that overran its budget and was run again with more resources
                  (checked_evaluator.ESCALATION_SECONDS): the overrun attempt and the escalated run's
                  time beyond the budget, so the two cost the model the budget at most, as an
                  overrun did before.

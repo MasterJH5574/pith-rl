@@ -9,12 +9,13 @@
 #           it stops answering. No marker file: Ray's readiness is the only handshake.
 # The actor placement group (eight bundles, created first, PACK) can only fit on node 0, and the
 # rollout group then takes node 1's eight GPUs.
-# Sandbox steps run beside the GPU step (tool sandboxes and judge builds at sandbox_cpus with 16 GB,
-# CPU gates at gate_cpus with 32 GB; TIRX_SANDBOX_CPUS and TIRX_GATE_CPUS override the executor's,
+# Sandbox steps run beside the GPU step (tool sandboxes at sandbox_cpus with 32 GB, or the config's
+# sandbox_memory, judge builds at sandbox_cpus with 16 GB, CPU gates at gate_cpus with 32 GB; TIRX_SANDBOX_CPUS and TIRX_GATE_CPUS override the executor's,
 # sandbox_widths.py): TIRX_SANDBOX_SLOTS="<node 0>,<node 1>" is how many each node takes (default
 # 24,0: node 0 only). Per node the allocation leaves 96 CPUs and 412 GB next to the GPU step's 32
-# CPUs and 1,200 GB: 24 sandboxes of 4 CPUs and 16 GB; with 8-CPU 32-GB gates, twenty tool
-# sandboxes and two gates (memory bound at 2 CPUs per tool sandbox too). On node 1 SGLang's host
+# CPUs and 1,200 GB. That holds twenty tool sandboxes and two gates only with "sandbox_memory": "16g"
+# in the config; at 32 GB it holds twelve sandboxes of any kind, so a group then needs both nodes
+# (TIRX_SANDBOX_SLOTS=12,12) or a smaller GPU step. On node 1 SGLang's host
 # memory and CPUs are inside the GPU step's share. With node 1 slots, node 1 localizes the task
 # rootfs too before it joins Ray (so the head starts the driver only once it is ready), and node 0
 # lists both nodes in the run's executor.json (environment.make_environment then puts each sandbox

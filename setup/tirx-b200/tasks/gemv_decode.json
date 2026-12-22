@@ -12,9 +12,6 @@
       "/opt/zoo_reference.py"
     ]},
   "cpu_gate": {
-    "seconds": 600,
-    "reference_seconds": 138.9,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-v11-budget/repo/workspace/cpu-gate-budget/4165892.158-gemv_decode",
     "checks": ["synccheck", "racecheck"],
     "numsim": "gemv_decode_reference.numsim_case (random_1), assessed by gemv_decode_reference.assess"
   },
@@ -65,9 +62,6 @@
         "tolerance": "abs(C - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_K sum|products| (u = 2^-24, K = 14336); bit-exact bf16(ref) where every FP32 partial sum is exact"
       },
       "cpu_gate": {
-        "seconds": 600,
-        "reference_seconds": 104.8,
-        "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/image-v12n/budgets/repo-3d41693e/workspace/cpu-gate-budget/5398090.17-gemv_decode",
         "checks": [
           "synccheck",
           "racecheck"

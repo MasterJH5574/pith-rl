@@ -18,7 +18,7 @@ sys.path.insert(0, str(REPO / 'setup/tirx-b200'))
 from examples.tirx_agent.enroot_environment import EnrootEnvironment
 from examples.tirx_agent.enroot_worker import sandbox_masks, select_shape
 from examples.tirx_agent.kcoral_evaluator import trusted_files
-from examples.tirx_agent.task_registry import (BASE, LEGACY_TASKS, controls, gate_file_pins, get_task, knowledge_base, shape_controls,
+from examples.tirx_agent.task_registry import (BASE, CPU_GATE_SECONDS, LEGACY_TASKS, controls, gate_file_pins, get_task, knowledge_base, shape_controls,
                                                shape_file_pins, task_file_pins, task_masks, tasks as registry_tasks)
 from test_rc0 import SOURCE
 
@@ -70,12 +70,9 @@ async def main():
         directory.mkdir(exist_ok=True)
         (directory / 'kernel.py').write_text(source)
         expected = expected or {mode: 'passed' for mode in modes}
-        # A control's CPU gate runs under its task's gate budget, as CheckedEvaluator runs it
-        # (RLIMIT_CPU = the command timeout); gemm_swiglu's 885 s gate needs more than 600 CPU s.
-        timeout = max(600, get_task(task).shape(shape).cpu_gate['seconds']) if name in control_names else 600
         task_pins = shape_pins[task][shape] if shape else pins.get(task)
         async with EnrootEnvironment('validation-only', task=task, runtime=runtime, shape=shape,
-                log_dir=directory / 'commands', memory='16g', workspace_size='2g', command_timeout=timeout) as env:
+                log_dir=directory / 'commands', memory='16g', workspace_size='2g', command_timeout=CPU_GATE_SECONDS) as env:
             bootstrap = await env.run('test -x /usr/local/cuda/bin/nvcc && mkdir -p /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/')
             if bootstrap['exit_code'] or bootstrap['timed_out']:
                 raise RuntimeError(f'{name}: bootstrap failed: {bootstrap}')

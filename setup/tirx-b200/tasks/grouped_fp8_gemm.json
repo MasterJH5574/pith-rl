@@ -13,9 +13,6 @@
       "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/deepgemm/m_grouped_fp8_gemm_contiguous.py"
     ]},
   "cpu_gate": {
-    "seconds": 600,
-    "reference_seconds": 109.8,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/task-groupgemm/workspace/cpu-gate-budget/3727406.98-grouped_fp8_gemm",
     "checks": ["synccheck", "racecheck"],
     "numsim": "grouped_fp8_gemm_reference.numsim_case (random_groups), assessed by grouped_fp8_gemm_reference.assess"
   },

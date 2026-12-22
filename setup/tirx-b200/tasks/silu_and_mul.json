@@ -11,9 +11,6 @@
       "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/activation/act_and_mul.py"
     ]},
   "cpu_gate": {
-    "seconds": 600,
-    "reference_seconds": 65.1,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/silu-v3/workspace/cpu-gate-budget/3612866.3547-silu_and_mul",
     "checks": ["synccheck", "racecheck"],
     "numsim": "silu_mul_reference.numsim_case (distinct_halves), assessed by silu_mul_reference.assess"
   },
@@ -64,9 +61,6 @@
         "tolerance": "abs(Y - float64 silu(a)*b) <= 2 BF16 ULP + 2^-126, subnormal inputs read as-is or as zero"
       },
       "cpu_gate": {
-        "seconds": 600,
-        "reference_seconds": 16.7,
-        "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/image-v12n/budgets/repo-3d41693e/workspace/cpu-gate-budget/5398090.1-silu_and_mul",
         "checks": [
           "synccheck",
           "racecheck"

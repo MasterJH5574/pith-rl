@@ -805,9 +805,8 @@ CHECKED = 'run_kernel: checked before the GPU run: nothing ran on the GPU and th
 CHECK_SECONDS = 20
 GPU_PYTHON = (3, 12)  # the GPU machine's Python: syntax errors are certain only under the same version
 # The check child's address-space limit (RLIMIT_AS). It runs inside the episode's sandbox, whose
-# Slurm step memory cgroup is 16 GiB (generate.py: make_environment(..., memory='16g'); the v12r
-# arms set no other value) and is shared with the model's own processes, so the child gets
-# min(8 GiB, a quarter of 16 GiB) = 4 GiB. The interpreter with NumPy, tvm_tirx and a loaded kernel
+# Slurm step memory cgroup is 32 GiB (generate.SANDBOX_MEMORY; 16 GiB when this was chosen, and a
+# config may still set that) and is shared with the model's own processes, so the child gets 4 GiB. The interpreter with NumPy, tvm_tirx and a loaded kernel
 # reserves about 1 GiB of it (1,025 MiB measured in the v12r image). A check that needs more is
 # undecided and the run goes to the GPU, which has its own 32 GiB limit.
 CHECK_MEMORY = 4 * 1024**3

@@ -77,15 +77,6 @@ def snapshot():
     return out
 
 
-def with_gate(task, **gate):
-    """The task with these cpu_gate fields changed, on the task and its default shape (which carries the
-    resolved budget the evaluator and command_timeout read)."""
-    import dataclasses
-    default = task.shape()
-    shapes = {**task.shapes, default.label: dataclasses.replace(default, cpu_gate={**default.cpu_gate, **gate})}
-    return dataclasses.replace(task, cpu_gate={**task.cpu_gate, **gate}, shapes=shapes)
-
-
 def prepare_data():
     import importlib.util
     spec = importlib.util.spec_from_file_location('prepare_data', ROOT / 'setup/tirx-b200/rl/prepare_data.py')
@@ -136,79 +127,50 @@ class LegacyTaskEquivalenceTests(unittest.TestCase):
             legacy = {'prepare.json', 'candidate.so'} | ({'reference.so'} if shape.worker != 'attention_worker.py' else set())
             self.assertEqual(set(shape.artifacts), legacy)
 
-    def test_cpu_gate_budget_is_unchanged(self):
-        from .checked_evaluator import CPU_GATE_SECONDS, CheckedEvaluator
+    def test_sandbox_image_is_unchanged(self):
         for task in LEGACY:
-            with tempfile.TemporaryDirectory() as directory:
-                evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused', task=task,
-                                             execution_runtime={'backend': 'docker'})
-            self.assertEqual(evaluator.cpu_gate_seconds, CPU_GATE_SECONDS)
             sandbox = task_registry.get_task(task).sandbox
             self.assertEqual((sandbox['image'], sandbox['tirx_task']), (task, task))
-            self.assertEqual(task_registry.get_task(task).cpu_gate['reference_seconds'], None)
 
 
-class CpuGateBudgetTests(unittest.TestCase):
-    def test_budget_is_four_times_the_reference_clamped_to_600_and_1800(self):
-        for reference, budget in ((0.5, 600), (150, 600), (150.1, 601), (300, 1200), (449.9, 1800), (2000, 1800)):
-            with self.subTest(reference=reference):
-                self.assertEqual(task_registry.cpu_gate_budget(reference), budget)
-        for bad in (0, -1, float('nan'), float('inf'), None, True, '30'):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                task_registry.cpu_gate_budget(bad)
+class TimeLimitTests(unittest.TestCase):
+    def test_every_task_and_shape_has_the_same_gate_limit(self):
+        from .checked_evaluator import CheckedEvaluator
+        for name, task in task_registry.tasks().items():
+            for size in (None, *task.shapes):
+                with self.subTest(task=name, shape=size), tempfile.TemporaryDirectory() as directory:
+                    evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused', task=name, size=size,
+                                                 execution_runtime={'backend': 'docker'})
+                    self.assertEqual(evaluator.cpu_gate_seconds, 600)
 
-    def test_every_task_budget_follows_its_measured_reference(self):
+    def test_a_task_records_no_gate_time(self):
+        # A task needs no measured reference gate time, and one left in its file is refused.
         for task in task_registry.tasks().values():
-            gate = task.cpu_gate
-            expected = (task_registry.CPU_GATE_MIN_SECONDS if gate['reference_seconds'] is None
-                        else task_registry.cpu_gate_budget(gate['reference_seconds']))
-            self.assertEqual(gate['seconds'], expected, task.name)
-
-    def test_registry_refuses_a_budget_that_disagrees_with_its_measurement(self):
+            for shape in task.shapes.values():
+                self.assertEqual(set(shape.cpu_gate), {'checks', 'numsim'})
         good = json.loads((task_registry.REGISTRY / 'silu_and_mul.json').read_text())
-        cases = {'unmeasured_raised': {'seconds': 900},
-                 'measured_wrong': {'reference_seconds': 300.0, 'reference_evidence': 'x', 'seconds': 600},
-                 'measured_no_evidence': {'reference_seconds': 300.0, 'reference_evidence': None, 'seconds': 1200},
-                 'measured_invalid': {'reference_seconds': -1, 'reference_evidence': 'x', 'seconds': 600}}
-        for name, change in cases.items():
-            data = {**good, 'cpu_gate': {**good['cpu_gate'], **change}}
-            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+        for extra in ({'seconds': 600}, {'reference_seconds': 90.0}):
+            data = {**good, 'cpu_gate': {**good['cpu_gate'], **extra}}
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as directory:
                 (Path(directory) / 'silu_and_mul.json').write_text(json.dumps(data))
                 with mock.patch.object(task_registry, 'REGISTRY', Path(directory)), \
-                        self.assertRaisesRegex(ValueError, 'CPU-gate budget|cpu_gate|reference gate time'):
+                        self.assertRaisesRegex(ValueError, 'cpu_gate fields'):
                     task_registry._load_task('silu_and_mul')
-        data = {**good, 'cpu_gate': {**good['cpu_gate'], 'reference_seconds': 300.0,
-                                     'reference_evidence': 'workspace/cpu-gate-budget/1.2-silu_and_mul', 'seconds': 1200}}
-        with tempfile.TemporaryDirectory() as directory:
-            (Path(directory) / 'silu_and_mul.json').write_text(json.dumps(data))
-            with mock.patch.object(task_registry, 'REGISTRY', Path(directory)):
-                self.assertEqual(task_registry._load_task('silu_and_mul').cpu_gate['seconds'], 1200)
 
-    def test_command_timeout_is_twice_the_reference_clamped_to_180_and_600(self):
-        expected = {'gemm': 600, 'attention': 600, 'silu_and_mul': 180, 'add_rmsnorm': 180,
-                    'mxfp8_quantize': 180, 'nvfp4_quantize': 180, 'gdn_decode': 209,
-                    'grouped_fp8_gemm': 220, 'gqa_window_attention': 253,
-                    'gqa_causal_prefill': 196, 'gqa_prefill_d256': 325, 'paged_gqa_decode': 180,
-                    'gemm_mlp': 234, 'fp8_blockwise_gemm': 180,
-                    'gemm_swiglu': 443, 'gemv_decode': 278, 'grouped_gemm': 180,
-                    'gdn_verify': 180, 'gdn_prefill': 237, 'kda_decode': 180, 'kda_prefill': 291,
-                    'mxfp8_gemm': 180, 'nvfp4_gemm': 180}
-        self.assertEqual({name: task_registry.command_timeout(name) for name in task_registry.tasks()}, expected)
-        task = task_registry.get_task('silu_and_mul')
-        for reference, seconds in ((None, 600), (16.1, 180), (90, 180), (90.1, 181), (250.2, 501), (300, 600), (900, 600)):
-            changed = with_gate(task, reference_seconds=reference)
-            with self.subTest(reference=reference), mock.patch.object(task_registry, 'get_task', return_value=changed):
-                self.assertEqual(task_registry.command_timeout('silu_and_mul'), seconds)
+    def test_sandbox_limits_default_to_900_s_and_the_gates_memory(self):
+        from .checked_evaluator import CPU_GATE_MEMORY
+        self.assertEqual(generate.sandbox_limits({}), (900, '32g'))
+        self.assertEqual(generate.SANDBOX_MEMORY, CPU_GATE_MEMORY)
+        self.assertEqual(generate.sandbox_limits({'sandbox_command_seconds': 600, 'sandbox_memory': '16g'}),
+                         (600, '16g'))
 
-    def test_evaluator_uses_the_task_budget(self):
-        from .checked_evaluator import CheckedEvaluator
-        task = task_registry.get_task('silu_and_mul')
-        changed = with_gate(task, seconds=1234)
-        with tempfile.TemporaryDirectory() as directory, \
-                mock.patch('examples.tirx_agent.checked_evaluator.get_task', return_value=changed):
-            evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused', task='silu_and_mul',
-                                         execution_runtime={'backend': 'docker'})
-        self.assertEqual(evaluator.cpu_gate_seconds, 1234)
+    def test_sandbox_limits_refuse_bad_values(self):
+        for config in ({'sandbox_command_seconds': 0}, {'sandbox_command_seconds': True},
+                       {'sandbox_command_seconds': 60.5}, {'sandbox_command_seconds': '600'},
+                       {'sandbox_command_seconds': None}, {'sandbox_memory': '32'}, {'sandbox_memory': '0g'},
+                       {'sandbox_memory': 32}, {'sandbox_memory': '32G'}, {'sandbox_memory': '32gb'}):
+            with self.subTest(config=config), self.assertRaises(ValueError):
+                generate.sandbox_limits(config)
 
     def test_measurement_accepts_only_warm_clean_runs(self):
         import importlib.util
@@ -227,7 +189,7 @@ class CpuGateBudgetTests(unittest.TestCase):
         self.assertIn('not clean', measure.check_run(subprocess.CompletedProcess([], 0, json.dumps(racy), ''), warm, 'd'))
         self.assertIn('exit 124', measure.check_run(subprocess.CompletedProcess([], 124, '', 'timeout'), warm, 'd'))
         runs = [{'run': i, 'seconds': s, 'problem': None} for i, s in enumerate((70.0, 200.0, 90.0))]
-        self.assertEqual(measure.derive(runs), {'reference_seconds': 90.0, 'cpu_gate_seconds': 600})
+        self.assertEqual(measure.derive(runs), {'median_seconds': 90.0})
         runs[0]['problem'] = 'NumSim cache was not warm'
         self.assertEqual(list(measure.derive(runs)), ['refused'])
 
@@ -362,7 +324,7 @@ class RegistryRefusalTests(unittest.TestCase):
             'missing prompt': lambda d: d['shapes'][label].update(prompt='nope.txt'),
             'missing docs': lambda d: d['shapes'][label].update(docs='NOPE.md'),
             'untrusted oracle': lambda d: d['shapes'][label]['oracle'].update(module='gemm_mlp_reference.py'),
-            'unmeasured budget': lambda d: d['shapes'][label]['cpu_gate'].update(seconds=700),
+            'gate time': lambda d: d['shapes'][label]['cpu_gate'].update(seconds=700),
             'bad label': lambda d: d['shapes'].update({'Big!': d['shapes'][label]}),
         }
         for name, change in bad.items():

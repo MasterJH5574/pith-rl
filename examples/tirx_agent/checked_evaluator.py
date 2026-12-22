@@ -12,17 +12,13 @@ from .core import cpu_limit_kill, memory_kill
 from .kcoral_evaluator import KcoralEvaluator
 from .performance_reward import INVALID
 from .environment import SandboxInfrastructureError, make_environment, sandbox_runtime
-from .task_registry import CPU_GATE_MIN_SECONDS, get_task, sandbox_shape
+from .task_registry import CPU_GATE_SECONDS, sandbox_shape
 
-# The CPU analysis budget of a task whose reference gate time is not measured yet (GEMM and
-# attention today). Each task's budget is its registry cpu_gate.seconds: clamp(4 x the reference
-# kernel's warm-cache gate time, 600, 1800) once measured (rl/measure_cpu_gate_budget.py).
-CPU_GATE_SECONDS = CPU_GATE_MIN_SECONDS
 # The gate sandbox's memory (its Slurm step's cgroup). Racecheck keeps shadow state for every
 # global byte a kernel touches, so its peak grows with the kernel's dynamic accesses, not its
 # source size: clean add_rmsnorm candidates (1536 x 4160 x 2 BF16 rows) peaked at 12.7-24.9 GB and
-# were OOM-killed at the former 16 GB (2026-11-25 measurements, gate-overruns.md). Tool sandboxes
-# keep 16 GB; a gate is short-lived, and Slurm makes it wait when its node's memory is taken.
+# were OOM-killed at the former 16 GB (2026-11-25 measurements, gate-overruns.md). The tool
+# sandboxes have as much (generate.SANDBOX_MEMORY); Slurm makes a gate wait when its node's memory is taken.
 CPU_GATE_MEMORY = '32g'
 # Stderr marks the Enroot worker's gate command prints (enroot_worker.GATE_COMMAND).
 GATE_TIMING_LINE = re.compile(r'tirx-gate-timing (registry_copy_start|registry_copy_done|python_start|python_done) '
@@ -69,7 +65,7 @@ BUDGET_KILL_FRACTION = .9
 # The shell's 128 + SIGABRT / SIGSEGV: the checker process crashed (not a budget kill).
 CHECKER_CRASH_EXITS = frozenset({134, 139})
 
-# A gate that overran the task's budget is run once more, on the same bytes, with the resources the
+# A gate that overran its budget (CPU_GATE_SECONDS) is run once more, on the same bytes, with the resources the
 # full check needs; only a second overrun leaves the candidate ungraded. The budget suits the common
 # case (v12p: most gates under 4 min), but the overruns are a separate population: unlimited full
 # checks of every v12p overrun took 7-32 min at 4 CPUs and finished at 8 (2026-12-14,
@@ -245,7 +241,7 @@ class CheckedEvaluator:
         self.cpu_gate_times = {}  # sha256 -> the cpu_gate_time of the gate run that cleared those bytes
         self.cpu_overruns = {}  # sha256 -> (cpu_check_budget_exceeded report, its preflight)
         self.task = task
-        self.cpu_gate_seconds = get_task(task).shape(size).cpu_gate['seconds']
+        self.cpu_gate_seconds = CPU_GATE_SECONDS
         # A non-default registry shape's gate sandbox mounts that shape's oracle (sandbox_shape).
         self.shape = sandbox_shape(task, size)
         self.execution_runtime = execution_runtime if execution_runtime is not None else sandbox_runtime()
@@ -338,7 +334,7 @@ class CheckedEvaluator:
         result = await self._run_cpu_gate(source, stem)
         run, escalation = stem, None  # run: the files of the gate run whose result is used
         if result.returncode == 124:
-            # The bytes exceed the task's budget: run the same checks again with the resources an
+            # The bytes exceed the budget: run the same checks again with the resources an
             # overrun needs (ESCALATION_CPUS, ESCALATION_SECONDS). The model's clock is charged what an
             # overrun cost it before, the budget at most: the first attempt leaves it, and so does
             # the escalated run's time beyond the budget.

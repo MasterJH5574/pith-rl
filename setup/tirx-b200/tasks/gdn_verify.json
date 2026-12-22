@@ -14,9 +14,6 @@
       "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/gdn_decode/gdn_decode_fp32_mtp_warp.py"
     ]},
   "cpu_gate": {
-    "seconds": 600,
-    "reference_seconds": 75.5,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-v11-budget/repo/workspace/cpu-gate-budget/4165892.160-gdn_verify",
     "checks": ["synccheck", "racecheck"],
     "numsim": "gdn_verify_reference.numsim_case (random), assessed by gdn_verify_reference.assess"
   },

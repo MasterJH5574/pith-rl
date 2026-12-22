@@ -41,7 +41,7 @@ EVAL_FUNCTION = 'slime.rollout.sglang_rollout.generate_rollout'
 DATA_SOURCE = 'examples.tirx_agent.one_step.BoundedGroupDataSource'
 GROUP_SIZE = 20
 # Groups the worker may keep in flight. Two is what the two-node layout's sandbox slots (24 per
-# node, 4 CPUs and 16 GB each) and one TP8 engine carry; more needs another node.
+# node, at 4 CPUs and a sandbox_memory of 16g) and one TP8 engine carry; more needs another node.
 MAX_GROUPS_IN_FLIGHT = 2
 
 

@@ -4,7 +4,7 @@ A registry task (`setup/tirx-b200/tasks/<task>.json`, status `cpu_only`) has its
 oracle, judge worker and guide in this checkout. A run refuses it until the steps below are done
 (`task_registry.require_runnable`). GEMM and attention need none of this.
 
-Steps 1–3 are CPU only, step 4 uses the judge once, step 5 uses it for nine requests per task.
+Steps 1–3 are CPU only (3 is optional), step 4 uses the judge once, step 5 uses it for nine requests per task.
 Status (November 23): the v1 shapes (256/512 rows) were calibrated at 3.6–4.9 µs, too close to
 launch overhead, so silu_and_mul, add_rmsnorm and mxfp8_quantize moved to larger v2 shapes
 (1536×8192, 1536×4096, 2048×4096), chosen so the judge's per-request oracle work stays near
@@ -306,7 +306,7 @@ checkout that no longer matches them and writes them to `executor.json` `task_fi
 start the sandbox if any differs from its sha256, and mounts a private in-memory copy, so a later
 change in the checkout cannot reach a running sandbox. A registry task with no pins is refused.
 
-So a task change (shape, oracle, guide, budget) needs re-validation and re-promotion of the
+So a task change (shape, oracle, guide) needs re-validation and re-promotion of the
 executor, not a new image. The trusted gate and tool files (`harness_check.py`, `cpu_gate.py`, the
 contracts) stay in the image (sandbox-additions `trusted_files`, pinned by `/opt/task-provenance.json`);
 a pin cannot replace them. GEMM and attention keep their image files.
@@ -328,7 +328,12 @@ task contract and need adapting. Add its hash and source to `controls/provenance
 control exists, `validate_tirx_runtime.py` and promotion require it to pass the CPU gate and the
 judge's prepare step.
 
-## 3. CPU-gate budget (CPU)
+## 3. CPU-gate time (CPU, optional)
+
+Nothing to measure for a new task: every CPU gate has 600 s (`task_registry.CPU_GATE_SECONDS`), and one
+that reaches it runs once more with 8 CPUs and a longer limit (`checked_evaluator.ESCALATION_*`). The
+budgets in the notes above (4 × a reference kernel's gate time) are history. To see how long a task's
+control takes:
 
 ```bash
 $S --cpus-per-task=6 --mem=20G --time=120 --job-name=pith-rl/cpu-gate-budget \
@@ -336,10 +341,7 @@ $S --cpus-per-task=6 --mem=20G --time=120 --job-name=pith-rl/cpu-gate-budget \
 ```
 
 Three gate runs in fresh sandboxes. Each must be clean and hit the prebuilt NumSim cache, on the
-node the image was built on. It prints `reference_seconds`, `reference_evidence` and
-`seconds` = clamp(⌈4 × median⌉, 600, 1800). Copy them into the task's `cpu_gate`. The registry
-refuses a budget that does not follow from `reference_seconds`. GEMM and attention can be measured
-the same way; their budget stays 600 s until someone records a measurement.
+node the image was built on. It prints their median; nothing is recorded in the registry.
 
 ## 4. FlashInfer cross-check of the quantization oracles (judge, once)
 

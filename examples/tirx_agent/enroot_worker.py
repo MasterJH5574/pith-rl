@@ -687,7 +687,7 @@ def oom_kills():
 # How often execute samples the CPU time of a request's processes, and the share of the per-process
 # CPU-time limit (RLIMIT_CPU, enroot_entry.py) a process that then vanished must have reached to count
 # as killed at it (core.CPU_LIMIT_FRACTION). Between samples a process gains at most the interval
-# times its threads (the sandbox's CPUs, at most 8): 4 s, under 5% of any command limit (>= 180 s).
+# times its threads (the sandbox's CPUs, at most 8): 4 s, under 1% of a command's or a gate's limit.
 CPU_SAMPLE_SECONDS = .5
 CPU_LIMIT_FRACTION = .95
 

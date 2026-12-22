@@ -96,7 +96,7 @@ def pithtrain_command(mode, allocation, nodes, context_result, pithtrain_load, s
         # A failed head task ends the worker's too, which would otherwise wait on it.
         '--nodes=2 --nodelist=' + shlex.quote(nodes) + ' --ntasks-per-node=1 --kill-on-bad-exit=1 '
         # Per node 32 CPUs / 1,200 GB: the trainer node keeps 96 CPUs and 412 GB for the
-        # sandbox steps (4 CPUs, 16 GB each), about 24 at once.
+        # sandbox steps: about 24 at once with the config's sandbox_memory at 16g, 12 at 32 GB.
         f'--cpus-per-task=32 --cpu-bind=cores --gres=gpu:8 --mem=1200G --time={minutes}:00 '
         f'--job-name=pith-rl/{name} '
         f'bash {shlex.quote(checkout)}/setup/tirx-b200/rl/{script} '
@@ -320,7 +320,8 @@ def main():
                        if mode in ('contexts-replay', 'sglang-replay', 'sglang-prefix', 'sglang-decode') else ''))
             if mode in ('one-step', 'startup', 'optimizer'):
                 # Node budget (128 CPUs, 1,612 GB): this step 32 CPUs / 1,100 GB leaves 96 CPUs and
-                # 512 GB for the rollout's sandbox steps (4 CPUs, 16 GB each): 24 at once.
+                # 512 GB for the rollout's sandbox steps: 24 at once with the config's sandbox_memory at 16g,
+                # 16 at 32 GB.
                 memory_gib = 1000 if mode == 'startup' else 1100
                 if mode == 'optimizer' and not args.initial_recovery:
                     memory_gib = 512

@@ -13,9 +13,6 @@
       "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashattention/flash_attention4_tileop.py"
     ]},
   "cpu_gate": {
-    "seconds": 600,
-    "reference_seconds": 97.8,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-v11-budget/repo/workspace/cpu-gate-budget/4165892.157-gqa_causal_prefill",
     "checks": ["synccheck", "racecheck"],
     "numsim": "gqa_causal_prefill_reference.numsim_case (random), assessed by gqa_causal_prefill_reference.assess"
   },

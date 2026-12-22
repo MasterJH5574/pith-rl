@@ -11,9 +11,6 @@
       "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/cudnn/swiglu/dense_gemm_persistent_swiglu.py"
     ]},
   "cpu_gate": {
-    "seconds": 885,
-    "reference_seconds": 221.1,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-v11-budget/repo/workspace/cpu-gate-budget/4171117.5-gemm_swiglu",
     "checks": ["synccheck", "racecheck"],
     "numsim": "gemm_swiglu_reference.numsim_case (random_0), assessed by gemm_swiglu_reference.assess"
   },

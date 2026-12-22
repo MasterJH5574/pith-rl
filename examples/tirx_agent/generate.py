@@ -17,6 +17,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import time
 
@@ -35,7 +36,7 @@ from . import gpu_run, run_tool
 from .start_grade import configure as configure_start_grade
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
                           open_sandbox, sandbox_runtime)
-from .task_registry import (command_timeout, get_task, knowledge_base, require_runnable, row_shape, sandbox_shape,
+from .task_registry import (COMMAND_SECONDS, get_task, knowledge_base, require_runnable, row_shape, sandbox_shape,
                             task_ids, task_prompt)
 from .training import UngradedEpisode, excluded_episode, exclusion_causes, export_episode
 
@@ -319,6 +320,25 @@ def episode_step_seconds(config, deferred_remeasure):
     if deferred_remeasure is not None:
         seconds += deferred_remeasure['horizon_seconds']
     return seconds + PROVEN_RETRY_SECONDS + 2 * RECHECK_OURS_HORIZON
+
+
+# The tool sandbox's memory (its Slurm step's cgroup) when the config does not set it: the CPU gate's
+# (checked_evaluator.CPU_GATE_MEMORY), so the model's own checker runs have what the gate's have.
+SANDBOX_MEMORY = '32g'
+SANDBOX_MEMORY_SIZE = re.compile(r'[1-9][0-9]*[mg]')
+
+
+def sandbox_limits(config):
+    """(per-command seconds, memory) of the episode's tool sandbox, where the model's own commands run:
+    "sandbox_command_seconds", a positive integer (absent: COMMAND_SECONDS), and "sandbox_memory", a size
+    such as "32g" (absent: SANDBOX_MEMORY)."""
+    seconds = config.get('sandbox_command_seconds', COMMAND_SECONDS)
+    if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds < 1:
+        raise ValueError('sandbox_command_seconds must be a positive integer')
+    memory = config.get('sandbox_memory', SANDBOX_MEMORY)
+    if not isinstance(memory, str) or not SANDBOX_MEMORY_SIZE.fullmatch(memory):
+        raise ValueError('sandbox_memory must be a size such as "32g"')
+    return seconds, memory
 
 
 def continuation_ids(options, tokenizer):
@@ -767,6 +787,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # our reasons; only the reward reads the later verdicts (deferred_remeasure.py). Off by default.
     from .deferred_remeasure import parse as parse_deferred_remeasure
     deferred_remeasure = parse_deferred_remeasure(config.get('deferred_remeasure'))
+    command_seconds, sandbox_memory = sandbox_limits(config)
     # "observation_elision": "v12j" shows a command output exactly one line over observation_lines whole
     # instead of replacing that line with the cut note (core.limit_lines); absent or "v10" keeps v10's.
     observation_elision = config.get('observation_elision', 'v10')
@@ -832,8 +853,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         phase_options.update(start_kernel=start.source, start_grade=start_grade)
     try:
         async with open_sandbox(lambda: make_environment(image, task=task, runtime=execution_runtime,
-                                    log_dir=directory / 'commands', memory='16g', workspace_size='4g',
-                                    command_timeout=command_timeout(task, shape),
+                                    log_dir=directory / 'commands', memory=sandbox_memory, workspace_size='4g',
+                                    command_timeout=command_seconds,
                                     shape=sandbox_shape(task, shape), start_guide=start is not None,
                                     step_seconds=episode_step_seconds(config, deferred_remeasure)),
                                 directory / 'commands', tracker, retries=SANDBOX_RETRIES) as env:

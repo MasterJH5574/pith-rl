@@ -20,10 +20,8 @@ task is in the training split and runs unmasked (:func:`split`, :func:`task_mask
   image paths under /opt that implement the task's own operator (a ported kernel and each copy of
   it). A held-out task's tool sandboxes see each as an empty read-only directory (or an empty
   file); a training task's sandboxes see them as they are (:func:`task_masks`, MASK_PROTECTED).
-- ``cpu_gate``: ``seconds`` (the published CPU analysis budget), ``reference_seconds`` (the measured
-  gate time of the task's reference kernel with a warm NumSim cache, or null), ``reference_evidence``
-  (where that measurement is recorded), ``checks`` and the NumSim case. ``seconds`` is
-  :func:`cpu_gate_budget` of ``reference_seconds``, or ``CPU_GATE_MIN_SECONDS`` while unmeasured.
+- ``cpu_gate``: ``checks`` and the NumSim case. Its time limit is the same for every task
+  (``CPU_GATE_SECONDS``), as is the limit on the model's own commands (``COMMAND_SECONDS``).
 - ``oracle``: ``module`` (the trusted file holding the CPU oracle and its cases), ``cases`` (case
   names, in order) and ``tolerance`` (the rule the worker reports).
 - ``trusted_files``: the task's files uploaded to the judge besides the common ones.
@@ -57,11 +55,12 @@ STATUSES = ('active', 'cpu_only')
 # The tasks whose CPU-gate, executor and judge handling predate the registry (hard-coded paths in
 # harness_check.py, enroot_worker.py and the image); every other task is driven by its registry file.
 LEGACY_TASKS = ('gemm', 'attention')
-# CPU-gate budget: the time limit on the trusted CPU analysis of one candidate. Each task's is
-# clamp(CPU_GATE_FACTOR x its reference kernel's measured gate time, MIN, MAX) seconds.
-CPU_GATE_MIN_SECONDS = 600
-CPU_GATE_MAX_SECONDS = 1800
-CPU_GATE_FACTOR = 4
+# The time limit on one trusted CPU analysis of a candidate (the CPU gate), the same for every task. A
+# gate that reaches it runs once more with checked_evaluator's ESCALATION_* resources.
+CPU_GATE_SECONDS = 600
+# The time limit on one command the model runs in its episode sandbox. Longer than the gate's: the
+# model's own checker run does the gate's work on the tool sandbox's fewer CPUs.
+COMMAND_SECONDS = 900
 TASK_FIELDS = {'name', 'status', 'summary', 'entry', 'parameters', 'prompt', 'sandbox', 'cpu_gate',
                'oracle', 'trusted_files', 'default_shape', 'shapes', 'banned_paths'}
 SHAPE_FIELDS = {'task_id', 'prompt_fields', 'worker', 'reference', 'artifacts', 'generated_files'}
@@ -78,31 +77,6 @@ MASK_PROTECTED = ('/opt/tirx-exec.py', '/opt/tirx-tasks', '/opt/venv/bin', '/opt
                   '/opt/tirx-numsim-build', f'{SITE_PACKAGES}/tirx_kernels/__init__.py',
                   f'{SITE_PACKAGES}/tirx_kernels/tirx_lite', f'{SITE_PACKAGES}/tirx_harness',
                   f'{SITE_PACKAGES}/tvm_tirx', f'{SITE_PACKAGES}/tvm_ffi')
-
-
-def cpu_gate_budget(reference_seconds):
-    """The CPU-gate budget (whole seconds) for a reference kernel's measured warm-cache gate time."""
-    if (not isinstance(reference_seconds, (int, float)) or isinstance(reference_seconds, bool)
-            or not math.isfinite(reference_seconds) or reference_seconds <= 0):
-        raise ValueError(f'Invalid reference gate time {reference_seconds!r}')
-    return min(max(math.ceil(CPU_GATE_FACTOR * reference_seconds), CPU_GATE_MIN_SECONDS), CPU_GATE_MAX_SECONDS)
-
-
-# Time limit on one command the model runs in its episode sandbox. The model's own checker runs do
-# the CPU gate's work, so the limit is clamp(COMMAND_FACTOR x the task's reference gate time, MIN,
-# MAX) seconds: enough for a checker run, short enough that a stuck command does not hold the
-# rollout step. A task with no measured reference time (GEMM and attention today) keeps MAX.
-COMMAND_MIN_SECONDS = 180
-COMMAND_MAX_SECONDS = 600
-COMMAND_FACTOR = 2
-
-
-def command_timeout(name, size=None):
-    """The sandbox command time limit (whole seconds) of a task shape's episodes."""
-    reference = get_task(name).shape(size).cpu_gate['reference_seconds']
-    if reference is None:
-        return COMMAND_MAX_SECONDS
-    return min(max(math.ceil(COMMAND_FACTOR * reference), COMMAND_MIN_SECONDS), COMMAND_MAX_SECONDS)
 
 
 class UncalibratedTask(ValueError):
@@ -209,17 +183,7 @@ def _load_task(name):
 
 
 def _check_cpu_gate(name, gate):
-    _check({'seconds', 'reference_seconds', 'reference_evidence', 'checks', 'numsim'} == set(gate), f'{name}: cpu_gate fields')
-    if gate['reference_seconds'] is None:
-        _check(gate['seconds'] == CPU_GATE_MIN_SECONDS and gate['reference_evidence'] is None,
-               f'{name}: an unmeasured task keeps the {CPU_GATE_MIN_SECONDS} s CPU-gate budget')
-    else:
-        try:
-            budget = cpu_gate_budget(gate['reference_seconds'])
-        except ValueError as error:
-            raise ValueError(f'Invalid task registry: {name}: {error}') from None
-        _check(gate['seconds'] == budget and isinstance(gate['reference_evidence'], str) and gate['reference_evidence'],
-               f'{name}: cpu_gate.seconds must be {budget} (from reference_seconds) with its reference_evidence')
+    _check({'checks', 'numsim'} == set(gate), f'{name}: cpu_gate fields')
 
 
 def _inside(path, directory):

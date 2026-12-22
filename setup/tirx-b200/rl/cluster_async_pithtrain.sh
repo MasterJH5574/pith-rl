@@ -7,7 +7,8 @@
 #
 # With two groups in flight (TIRX_GROUPS_IN_FLIGHT=2) 40 episodes run at once, more tool sandboxes
 # than node 0 holds, so sandboxes spread over both nodes: TIRX_SANDBOX_SLOTS defaults to 24,24
-# (24,0 with one group, node 0 only, as before).
+# (24,0 with one group, node 0 only, as before). Both need "sandbox_memory": "16g" in the config
+# (cluster_one_step_pithtrain.sh: memory per node).
 #
 # A preemptible run keeps its checkpoint off the node: TIRX_CHECKPOINT_ROOT names a durable
 # directory on shared storage (one committed checkpoint, about 300 GB, two while a save commits),
