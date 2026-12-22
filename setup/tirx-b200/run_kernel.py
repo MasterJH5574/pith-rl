@@ -14,7 +14,9 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
   Inputs (every kernel parameter gets a value; unset parameters are filled with --fill):
   --set NAME=EXPR      a NumPy expression for parameter NAME, e.g. --set 'X=np.arange(64).reshape(8, 8)'.
                        `np` and `ml_dtypes` are available, and so are the parameters set before it.
-  --inputs FILE.npz    arrays keyed by parameter name (np.savez); --set values override them.
+  --inputs FILE.npz    arrays keyed by parameter name (np.savez); --set values override them. An
+                       ml_dtypes bfloat16 array, which np.savez stores as raw 2-byte elements (|V2), is
+                       read back as bfloat16 values.
   --fill VALUE         value of every parameter not set (default 0; e.g. nan shows unwritten elements).
   --raw NAME           pass NAME's array as raw bits (its itemsize must match the parameter's dtype)
                        instead of converting its values to the parameter's dtype.
@@ -163,11 +165,34 @@ def parameters(func):
     return found
 
 
+def valued(value):
+    """A value as expressions and prints read it. np.savez keeps no ml_dtypes type, so a bfloat16 array comes
+    back from a .npz as raw 2-byte elements (|V2): those are read as bfloat16; other raw bytes as uint8 rows."""
+    np = _numpy()
+    if getattr(value, 'dtype', None) is None or value.dtype.type is not np.void:
+        return value
+    if value.dtype == np.dtype('V2'):
+        import ml_dtypes
+        return np.asarray(value).view(ml_dtypes.bfloat16)
+    array = np.ascontiguousarray(value)
+    return array.view(np.uint8).reshape(array.shape + (-1,) if array.dtype.itemsize != 1 else array.shape)
+
+
 def to_storage(name, shape, dtype, value, raw):
     """The array NumSim binds for one parameter, from a value given for it."""
     np = _numpy()
     storage = storage_dtype(dtype)
     array = np.asarray(value)
+    if array.dtype.type is np.void and not raw:
+        if array.dtype != np.dtype('V2') or dtype != 'bfloat16':
+            raise RunError(f'Parameter {name} is declared {dtype}; the array given has dtype {array.dtype.str}, '
+                           f'{array.dtype.itemsize}-byte elements without a value type. Only 2-byte ones are read, as '
+                           'the values of a bfloat16 parameter; give other parameters numeric values, or their bits '
+                           f'as an unsigned integer array with --raw {name}')
+        array = valued(array)
+    elif array.dtype.kind in 'SUMm':
+        raise RunError(f'Parameter {name} is declared {dtype}; the array given has dtype {array.dtype.str}, which '
+                       'holds no numbers')
     if shape is None:
         if array.ndim:
             raise RunError(f'Parameter {name} is a scalar; got an array of shape {array.shape}')
@@ -205,6 +230,7 @@ def from_storage(shape, dtype, array):
 def widened(array):
     """Values for display and comparison: narrow floats as float32."""
     np = _numpy()
+    array = valued(array)
     if array.dtype.kind == 'V' or (array.dtype.type.__module__ != 'numpy' and array.dtype.kind != 'u'):
         return array.astype(np.float32)
     return array
@@ -308,7 +334,7 @@ def formatted(array):
 def namespace(values):
     np = _numpy()
     import ml_dtypes
-    return {'np': np, 'ml_dtypes': ml_dtypes, **values}
+    return {'np': np, 'ml_dtypes': ml_dtypes, **{name: valued(value) for name, value in values.items()}}
 
 
 def evaluate(expression, values, what):
