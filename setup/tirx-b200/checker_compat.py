@@ -1006,8 +1006,6 @@ class _Analysis:
         elif name == 'Bind':
             self.bind(s.var, s.value)
         elif name == 'Evaluate':
-            if not _defined(s.value, self._has_value):
-                self.collect_key(s.value)
             self.expr(s.value)
         elif name == 'TensorStore':
             self.store(s)
@@ -1168,6 +1166,10 @@ class _Analysis:
         of And and Or) picks. When an operand reads memory or can fail, the condition decides an
         effect whether or not the value is used, so it is a class term like a branch's."""
         name = _cls(e)
+        if _partial(e):  # whether it fails is an effect too: its operands are class terms
+            self.collect_key(e.a)
+            self.collect_key(e.b)
+            return
         if name == 'Select':
             condition, picked = e.condition, (e.true_value, e.false_value)
         elif name == 'Call' and _op(e) == 'prim.if_then_else':
@@ -1410,6 +1412,12 @@ def _reads_memory(expr, known):
     return known[k]
 
 
+def _partial(expr):
+    """An integer division or modulo by anything but a positive constant: no result for a zero divisor."""
+    return _cls(expr) in ('Div', 'Mod', 'FloorDiv', 'FloorMod') and not (
+        _cls(expr.b) == 'IntImm' and int(expr.b.value) > 0)
+
+
 def _defined(value, known):
     """Whether every operand value gives this let's value a result: no integer division or modulo by
     anything but a positive constant, and no operation outside the pure value functions. `known` as
@@ -1418,9 +1426,7 @@ def _defined(value, known):
     if k not in known:
         name = _cls(value)
         known[k] = not (
-            name in ('Div', 'Mod', 'FloorDiv', 'FloorMod')
-            and not (_cls(value.b) == 'IntImm' and int(value.b.value) > 0)
-            or name == 'Call' and _op(value) not in _PURE and _op(value) not in _THREAD_CALLS
+            _partial(value) or name == 'Call' and _op(value) not in _PURE and _op(value) not in _THREAD_CALLS
             and _op(value) != 'tirx.cuda.block_idx'
         ) and all(_defined(child, known) for child in _children(value))
     return known[k]

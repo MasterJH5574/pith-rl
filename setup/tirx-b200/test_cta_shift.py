@@ -207,6 +207,20 @@ class ShiftTests(unittest.TestCase):
                 pos = np.arange(256) // 4
                 self.assertEqual({int(p) for p in pos[np.isin(plan['rep_of'], plan['rep_of'][pos == 37])]}, {37})
 
+    def test_a_byte_offset_address_is_not_a_class_term(self):
+        plain = "x = T.local_scalar('uint16', init=0)\n        T.ptx.%s"
+        offset = 'T.ptr_byte_offset(%s.data, pos * 128 + h * 32 + t * 2, ty=%s.data.ty)'
+        for name, op in {'load': 'ld.global_.b16(x, %s)' % (offset % ('A', 'A')),
+                         'store': 'st.global_.b16(%s, x)' % (offset % ('C', 'C'))}.items():
+            with self.subTest(name):
+                self.assertEqual(recheck(self.normalized(SCRIPT.replace('EXTRA', plain % op)))['classes'], 8)
+
+    def test_a_division_that_can_fail_splits_wherever_it_is(self):
+        for name, line in {'evaluate': 'T.evaluate(100 // (pos + t - 200))', 'let': 'z = 100 // (pos + t - 200)',
+                           'pure operand': 'T.evaluate(T.if_then_else(t < 4, 100 // (pos + t - 200), 3))'}.items():
+            with self.subTest(name):
+                self.assertEqual(analyze_ctas(self.normalized(SCRIPT.replace('EXTRA', line)))['classes'], 64)
+
     def test_a_local_element_is_the_same_element(self):
         cases = {
             'an index that memory changes': (
