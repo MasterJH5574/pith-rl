@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import types
@@ -1301,6 +1302,41 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(budget_kill(137, {'request_sent': 0., 'result_received': 600.06}, 600)['elapsed_from'],
                          'request_sent')
         self.assertIsNone(budget_kill(137, {}, 600))
+
+
+class FreshGateProcessTests(unittest.TestCase):
+    """The gate's process imports no TIRx library before it loads the kernel; what a library changes when it is
+    first imported there (tvm_tirx sets sys.excepthook) must not be taken for the kernel's doing."""
+    LIBRARIES = ('tvm_ffi', 'tvm_tirx', 'tirx_kernels')
+    LOAD = """if True:
+        import json, sys
+        sys.path.insert(0, sys.argv[1])
+        import cpu_gate
+        early = sorted(m for m in sys.modules if m.startswith(('tvm', 'tirx')))
+        assert not early, f'loaded before the kernel: {early}'
+        from harness_check import bounded_load
+        path, entry, parameters = sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
+        bounded_load(path, entry=entry, parameters=tuple(parameters))
+        assert 'tvm_tirx' in sys.modules, 'the kernel did not load the real libraries'
+        print('loaded')
+        """
+
+    def test_a_start_kernel_loads_in_a_process_that_imported_only_the_gate(self):
+        missing = [name for name in self.LIBRARIES if importlib.util.find_spec(name) is None]
+        if missing:
+            self.skipTest(f'needs the real TIRx libraries of the sandbox image; missing here: {", ".join(missing)}')
+        setup = GATE.parent
+        kernels = {}  # one start kernel of each task
+        for variant in json.loads((setup / 'start-kernels/variants.json').read_text())['variants'].values():
+            kernels.setdefault(variant['task'], variant['sha256'])
+        self.assertTrue(kernels)
+        for task, sha in kernels.items():
+            spec = json.loads((setup / f'tasks/{task}.json').read_text())
+            with self.subTest(task=task):
+                run = subprocess.run(
+                    [sys.executable, '-c', self.LOAD, str(setup), str(setup / f'start-kernels/kernels/{sha}.py'),
+                     spec['entry'], json.dumps(spec['parameters'])], capture_output=True, text=True, timeout=600)
+                self.assertEqual((run.returncode, run.stdout), (0, 'loaded\n'), run.stderr[-3000:])
 
 
 class GateCommandLineTests(unittest.TestCase):
