@@ -6,9 +6,10 @@ lease hold (2026-12-13 judge-wait analysis: kernels ran ~0.05 s of a ~20 s hold;
 0.1-27 s per case on a CPU node, ``assess`` 0.04-0.33 s). Here ``plan`` does it in the measure
 sandbox while measure_launcher.py waits for ``go`` (remote_executor.prepare_measure is cpu_only),
 and ``measure`` does the rest after ``go``, exactly as task_worker.measure does it after deriving
-each case: the same loop (Torch cross-check, candidate run, ``assess``, stop at the first failing
-case), the same phase lines, report and timing. The verdict and the report are task_worker.measure's
-for the same seed. Only a staged measure has the per-launch deadline of the test runs (DEADLINE_ENV);
+each case: the same loop (candidate run, ``assess``, stop at the first failing case), the same phase
+lines, report and timing, but the Torch cross-check of the references runs only on a failing case
+(run_cases). Where the references agree, the verdict and the report are task_worker.measure's for the
+same seed. Only a staged measure has the per-launch deadline of the test runs (DEADLINE_ENV);
 with it, the report also records the limit and each test launch's span.
 
 This file runs on the judge only: the client uploads it with the launcher, never in our build or a
@@ -183,24 +184,34 @@ def derive_case(oracle, inputs):
 
 
 def run_cases(oracle, cases, run, device):
-    """task_worker.check_cases over cases already derived (Plan.cases): the same Torch cross-check,
-    candidate run and assess per case, in order, stopping at the first failing case."""
-    reports, tensors = [], None
+    """task_worker.check_cases over cases already derived (Plan.cases): the same candidate run and assess
+    per case, in order, stopping at the first failing case. The Torch cross-check runs only on that case,
+    before it becomes a verdict: assess compares the candidate with the CPU reference alone, so where the
+    references agree every verdict is check_cases's, and where they disagree a failure is still the
+    harness's fault (RuntimeError). A passing candidate itself agrees with the CPU reference. Returns
+    the last Torch inputs, which a passing candidate's baseline is timed on: those are uploaded before the
+    first case, so Torch sets up CUDA in our phase, never in the candidate's (candidate_run)."""
+    reports = []
     dtypes = {name: dtype for name, _, dtype, _ in oracle.BUFFERS}
+
+    def upload(state):
+        return [to_torch(state[buffer], device) for buffer in parameter_names(oracle)]
+
+    tensors = upload(cases[-1][1]) if cases else None
     for number, (name, state, expected) in enumerate(cases, 1):
         mark(f'case {number}')
-        tensors = [to_torch(state[buffer], device) for buffer in parameter_names(oracle)]
-        baseline = {**state, **{buffer: from_torch(value, dtypes[buffer])
-                                for buffer, value in oracle.torch_reference(*tensors).items()}}
-        check = oracle.assess(state, baseline, expected)
-        if not check['ok']:
-            raise RuntimeError(f'Trusted Torch/CPU oracle disagreement in {name}: {check}')
-        mark('cross_checked')
         after = run({buffer: array.copy() for buffer, array in state.items()})
         check = {**oracle.assess(state, after, expected), 'case': name}
         mark('assessed')
         reports.append(check)
         if not check['ok']:
+            tensors = upload(state)
+            baseline = {**state, **{buffer: from_torch(value, dtypes[buffer])
+                                    for buffer, value in oracle.torch_reference(*tensors).items()}}
+            trusted = oracle.assess(state, baseline, expected)
+            if not trusted['ok']:
+                raise RuntimeError(f'Trusted Torch/CPU oracle disagreement in {name}: {trusted}')
+            mark('cross_checked')
             return reports, check, tensors
     return reports, None, tensors
 
