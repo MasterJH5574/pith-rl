@@ -47,12 +47,13 @@ python /opt/harness_check.py dump /workspace/kernel.py
 python /opt/harness_check.py numsim /workspace/kernel.py
 ```
 
-Read the returned findings and repair errors. `incomplete` is not `clean`. Dump writes
-`/workspace/kernel.cuda` and `/workspace/kernel.ptx`; inspect narrow sections with rg/sed. These
-commands have no GPU access. `evaluate` separately runs trusted CPU checks and then the isolated kcoral
-GPU correctness/timing worker; a defect found by a CPU check fails the kernel. Model-issued checks and
-evaluator checks are logged separately. Submit ends the episode; a kernel changed since its last
-evaluation is evaluated once first.
+Read the returned findings and repair errors. `incomplete` is not `clean`. When NumSim's outputs differ
+from the expected ones, `report.mismatches` gives, for each output, the failed elements per axis and a
+sample of them. Dump writes `/workspace/kernel.cuda` and `/workspace/kernel.ptx`; inspect narrow
+sections with rg/sed. These commands have no GPU access. `evaluate` separately runs trusted CPU checks
+and then the isolated kcoral GPU correctness/timing worker; a defect found by a CPU check fails the
+kernel. Model-issued checks and evaluator checks are logged separately. Submit ends the episode; a
+kernel changed since its last evaluation is evaluated once first.
 
 `python /opt/harness_check.py probe /workspace/kernel.py` runs dump/compilation, synccheck, racecheck,
 then one NumSim case, stopping at the first failure. It prints one JSON object, also saved as

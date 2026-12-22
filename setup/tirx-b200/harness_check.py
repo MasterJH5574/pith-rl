@@ -11,7 +11,6 @@ import signal
 import threading
 import time
 import traceback
-import warnings
 
 from factory_contract import load_kernel, validate
 from checker_compat import CheckerUnsupportedError, normalize_for_checks, checked_loop_form, representative_check
@@ -304,7 +303,8 @@ NEXT_STEPS = {
                         'checker.',
     'checker_execution': 'Analysis did not establish a clean result. Inspect the engine error and failing '
                          'operation; do not treat this as numerical correctness.',
-    'numerical_mismatch': 'The NumSim outputs differ from the expected outputs of the reported case. This is one '
+    'numerical_mismatch': 'The NumSim outputs differ from the expected outputs of the reported case; mismatches gives, '
+                          'for each output, the failed elements per axis and a sample of them. This is one '
                           'CPU case, not the full GPU correctness suite.',
 }
 PASSED_STEP = 'This CPU result is not full GPU correctness; use evaluate on the actual task candidate.'
@@ -1067,40 +1067,22 @@ def explain_contract(source, entry, parameters, message, line=None):
     return None
 
 
-def registry_numsim(spec, func, normalized, inputs):
-    """Run the task oracle's numsim_case() and assess the kernel's outputs with the oracle.
+def run_numsim(case, func, normalized, inputs):
+    """The kernel simulated on the task's public case (public_case.py) and the case's report on it.
 
-    Buffers are filled as the GPU worker fills them (task_worker.initial_state). Only output and
-    inout buffers are read back; inputs are taken as unchanged (the GPU evaluation checks them).
+    Only output and inout buffers are read back; inputs are taken as unchanged (the GPU evaluation
+    checks them).
     """
-    import importlib
     import numpy as np
     from tirx_harness.numsim import Engine, transpile
-    from task_worker import initial_state
-    oracle = importlib.import_module(spec['oracle']['module'].removesuffix('.py'))
-    # NumPy warnings raised inside the trusted oracle (e.g. casts of NaN padding) say nothing about the
-    # kernel; printed on stderr they only interleave with the JSON result.
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', RuntimeWarning)
-        case, values = oracle.numsim_case()
-        expected = oracle.reference(values)
-        before = initial_state(oracle, values, expected)
     names = [str(p.name) for p in func.params]
-    buffers = [(name, role) for name, _, _, role in oracle.BUFFERS]
-    for name, (buffer, _) in zip(names, buffers, strict=True):
-        array = before[buffer]
+    for name, (buffer, *_) in zip(names, case.buffers, strict=True):
+        array = case.before[buffer]
         host = array.view('uint16') if str(array.dtype) == 'bfloat16' else array
         inputs[name] = np.ascontiguousarray(host).reshape(inputs[name].shape)
-    written = [name for name, (_, role) in zip(names, buffers) if role != 'input']
-    result = Engine().run(transpile(normalized), inputs, outputs=written)
-    after = dict(before)
-    for name, (buffer, role) in zip(names, buffers):
-        if role != 'input':
-            out = np.ascontiguousarray(np.asarray(result.outputs[name]))
-            after[buffer] = out.view(before[buffer].dtype).reshape(before[buffer].shape)
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', RuntimeWarning)
-        return {**oracle.assess(before, after, expected), 'case': case}
+    written = {name: buffer for name, (buffer, _, _, role) in zip(names, case.buffers) if role != 'input'}
+    result = Engine().run(transpile(normalized), inputs, outputs=list(written))
+    return case.report({buffer: np.asarray(result.outputs[name]) for name, buffer in written.items()})
 
 
 def check_registry_task(path, mode, spec):
@@ -1127,7 +1109,9 @@ def check_registry_task(path, mode, spec):
                       or getattr(tirx_harness, mode)(normalized, inputs).to_dict())
             report['analysis_normalization'] = normalization
         elif mode == 'numsim':
-            report = {**registry_numsim(spec, func, normalized, inputs), 'analysis_normalization': normalization}
+            from public_case import registry_case
+            report = {**run_numsim(registry_case(spec), func, normalized, inputs),
+                      'analysis_normalization': normalization}
         else:
             stage = 'compile_error'
             report = dump_report(func)
@@ -1324,43 +1308,12 @@ def check(path, mode):
                       or getattr(tirx_harness, mode)(normalized, inputs).to_dict())
             report['analysis_normalization'] = normalization
         elif mode == 'numsim':
-            # One exact, asymmetric permutation case is an API/numerical probe,
-            # not a substitute for the independent GPU case suite.
-            import ml_dtypes
+            # One exact case is an API/numerical probe, not a substitute for the independent GPU case suite.
+            from public_case import attention_case, gemm_case
             stage = 'checker_execution'
-            from tirx_harness.numsim import Engine, transpile
             names = [str(p.name) for p in func.params]
-            if attention:
-                from attention_reference import SIZE, DIM, reference, assess
-                a = np.zeros((SIZE,DIM), dtype='float32')
-                v = np.broadcast_to(np.arange(SIZE,dtype='float32')[:,None], (SIZE,DIM)).copy()
-                values = (a,a,v,np.full((SIZE,DIM),np.nan))
-                for name,value in zip(names,values,strict=True):
-                    inputs[name] = np.ascontiguousarray(value.astype(ml_dtypes.bfloat16)).view('uint16').reshape(inputs[name].shape)
-                result = Engine().run(transpile(normalized),inputs,outputs=[names[-1]])
-                actual = np.asarray(result.outputs[names[-1]]).view(ml_dtypes.bfloat16).astype('float32').reshape(SIZE,DIM)
-                report = {**assess(actual,reference(a,a,v)), 'case':'uniform_window_boundary',
-                          'analysis_normalization':normalization}
-            else:
-                size = int(np.sqrt(inputs[names[0]].size))
-                a = ((np.arange(size*size).reshape(size,size) % 31)-15).astype('float32') / 8
-                b = np.eye(size, dtype='float32')[:, np.roll(np.arange(size), 7)]
-                for name, value in zip(names, (a, b, np.full((size,size), np.nan)), strict=True):
-                    inputs[name] = np.ascontiguousarray(value.astype(ml_dtypes.bfloat16)).view('uint16').reshape(inputs[name].shape)
-                result = Engine().run(transpile(normalized), inputs, outputs=[names[2]])
-                output = np.asarray(result.outputs[names[2]])
-                actual = output.view(ml_dtypes.bfloat16).astype('float32').reshape(size,size)
-                expected = a @ b.T
-                mismatch = ~np.isfinite(actual) | (actual != expected)
-                report = {'ok': bool(np.array_equal(actual, expected)),
-                          'case': 'asymmetric_permutation', 'shape': [size]*3,
-                          'finite_complete': bool(np.isfinite(actual).all()),
-                          'analysis_normalization': normalization,
-                          'failed_elements': int(mismatch.sum()),
-                          'mismatch_examples': [{'index': [int(i), int(j)],
-                              'actual': float(actual[i,j]) if np.isfinite(actual[i,j]) else str(actual[i,j]),
-                              'expected': float(expected[i,j])} for i,j in np.argwhere(mismatch)[:5]],
-                          'max_abs_error': float(np.nanmax(np.abs(actual - expected)))}
+            case = attention_case(names) if attention else gemm_case(names, int(np.sqrt(inputs[names[0]].size)))
+            report = {**run_numsim(case, func, normalized, inputs), 'analysis_normalization': normalization}
         else:
             stage = 'compile_error'
             report = dump_report(func)
@@ -1465,6 +1418,8 @@ def bound_result(result, budget, compact=False):
         for key, item in report.items():
             if key.endswith(('_total', '_truncated')) and not isinstance(item, (dict, list, str)):
                 out[key] = item
+        if compact and isinstance(report.get('mismatches'), list):
+            out['mismatches'] = _bound(report['mismatches'], keep, 10)
         if isinstance(report.get('findings'), list):
             if compact:
                 kept = [compact_finding(f, keep) for f in report['findings'][:findings]]

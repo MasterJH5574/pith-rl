@@ -425,7 +425,8 @@ class TaskMountTests(unittest.TestCase):
         self.assertEqual(worker.GATE_FILES, task_registry.GATE_FILES)
         pins = task_registry.gate_file_pins()
         self.assertEqual(set(pins), {'/opt/cpu_gate.py', '/opt/checker_compat.py', '/opt/harness_check.py',
-                                     '/opt/factory_contract.py', '/opt/exploration_contract.py'})
+                                     '/opt/factory_contract.py', '/opt/exploration_contract.py',
+                                     '/opt/public_case.py'})
         self.assertEqual(worker.gate_files(pins, root=BASE),
                          {path: (BASE / pin['source']).read_bytes() for path, pin in pins.items()})
         # An executor promoted before gate pins keeps the image's copies.
