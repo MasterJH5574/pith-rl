@@ -1371,8 +1371,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             if deferred_remeasure is not None and reason != 'first_correct':
                 # Not at the first-correct boundary: its kernel has passed, and the episode goes on.
                 deferral = Deferral(**deferred_remeasure)
-                await remeasure_candidates(deferral)
-                sample.metadata["tirx_deferred_remeasure"] = deferral.summary()
+                try:
+                    await remeasure_candidates(deferral)
+                finally:
+                    sample.metadata["tirx_deferred_remeasure"] = deferral.summary()
         except SandboxInfrastructureError as error:
             # Ours: it costs the last kernel's evaluation, never the reward of an earlier correct one.
             if best is None:
@@ -1427,19 +1429,18 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
 
         def attempt(c):
             async def run():
-                return deepcopy(await evaluate(c["source"], deepcopy(task_metadata)))
+                nonlocal best
+                report = deepcopy(await evaluate(c["source"], deepcopy(task_metadata)))
+                compute_reward(report)  # Validate the trusted evaluator contract.
+                # Kept at once: a later repeat may fail for want of a sandbox (finalize).
+                c["deferred_report"] = report
+                if (report["correct"] and report.get("eligible", True)
+                        and (best is None or float(report["latency_ms"]) < float(best["report"]["latency_ms"]))):
+                    best = {**deepcopy(c), "report": report, "deferred": True}
+                return report
             return run
 
-        reports = await deferral.repeat_all({f"candidate {c['id']}": attempt(c) for c in chosen})
-        for c in chosen:
-            report = reports.get(f"candidate {c['id']}")
-            if report is None:
-                continue
-            compute_reward(report)  # Validate the trusted evaluator contract.
-            c["deferred_report"] = report
-            if (report["correct"] and report.get("eligible", True)
-                    and (best is None or float(report["latency_ms"]) < float(best["report"]["latency_ms"]))):
-                best = {**deepcopy(c), "report": report, "deferred": True}
+        await deferral.repeat_all({f"candidate {c['id']}": attempt(c) for c in chosen})
 
     def finish(reason, status, reward):
         sample.metadata["tirx_token_costs"] = costs()

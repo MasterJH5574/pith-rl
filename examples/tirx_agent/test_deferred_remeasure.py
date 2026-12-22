@@ -272,6 +272,42 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(SandboxInfrastructureError):
                     await episode(WRONG, where)
 
+    async def test_a_repeat_that_passed_counts_when_a_later_one_has_no_sandbox(self):
+        from .core import run_episode
+        from .environment import SandboxInfrastructureError
+
+        class Files(Environment):
+            async def run(self, command):
+                self.source = command
+                return {'exit_code': 0, 'output': ''}
+        sample, tokenizer, judged = Sample(), Tokenizer(), []
+        sample.metadata['task_id'] = TASK
+        commands = ['b', '!', 'c', '!']
+
+        async def infer(ids, remaining):
+            step = commands.pop(0)
+            tokens = tokenizer.encode('{"name":"evaluate","arguments":{}}' if step == '!' else
+                                      '{"name":"run_command","arguments":{"command":"%s"}}' % step)
+            return {'text': '', 'meta_info': {'output_token_logprobs': [[-0.3, t, None] for t in tokens],
+                                              'finish_reason': {'type': 'stop'}}}
+
+        async def evaluate(source, metadata):
+            judged.append(source)
+            if judged.count(source) == 1:
+                return KILL
+            if source == 'b':
+                raise SandboxInfrastructureError('Unable to create step')
+            return self.reports_of(source)
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = await run_episode(None, sample, tokenizer, infer, Files(), evaluate, max_turns=4,
+                                       evaluate_final_candidate=True, deferred_remeasure={
+                                           'delays_seconds': [0], 'horizon_seconds': 10, 'max_candidates': 2})
+        self.assertEqual(judged, ['b', 'c', 'c', 'b'])  # the newest first
+        self.assertGreaterEqual(result.reward, 0)
+        self.assertEqual(result.metadata['tirx_best']['source'], 'c')
+        self.assertEqual([a['correct'] for a in result.metadata['tirx_deferred_remeasure']['attempts']], [True])
+        self.assertIn('tirx_terminal_sandbox_failure', result.metadata)
+
     def reports_of(self, source):
         return reports([.002], source)[0]
 
