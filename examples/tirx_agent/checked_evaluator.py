@@ -90,8 +90,10 @@ CHECKER_CRASH_EXITS = frozenset({134, 139})
 # A gate whose own CPUs (gate_cpus) are already at least ESCALATION_CPUS keeps them: only the wall clock
 # grows. 16 CPUs (and 16 engine workers) finished 1 more of 49 slow kernels in 900 s than 8 did
 # (2026-12-17, gate-slow/scale2), not worth a step the size of a quarter of an arm node's sandbox CPUs.
+# Of 133 such restarts 109 finished, 104 of them within 30 min; of the 38 whose kernel then passed the GPU
+# tests one took longer, at 3% of its reference's speed (2026-12-22).
 ESCALATION_CPUS = 8
-ESCALATION_SECONDS = 3600
+ESCALATION_SECONDS = 1800
 
 
 def gate_cpus(runtime):

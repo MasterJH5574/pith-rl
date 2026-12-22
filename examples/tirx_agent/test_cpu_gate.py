@@ -872,13 +872,13 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         # a kill at that limit too leaves the candidate ungraded.
         from .checked_evaluator import ESCALATION_CPUS, ESCALATION_SECONDS
         from .performance_reward import failure_credit
-        report, gates, gpu, timing = await self.evaluate(killed_gate(), killed_gate(checks_seconds=3599.))
+        report, gates, gpu, timing = await self.evaluate(killed_gate(), killed_gate(checks_seconds=1799.))
         self.assertEqual((report['failure_kind'], gates), ('cpu_check_budget_exceeded', 2))
         self.assertIsNone(failure_credit(report))
         self.assertEqual(report['budget_seconds'], ESCALATION_SECONDS)
         kills = [t['budget_kill'] for t in report['cpu_check_timeouts']]
         self.assertEqual([(k['exit_code'], k['elapsed_seconds'], k['elapsed_from'], k['budget_seconds']) for k in kills],
-                         [(137, 599.76, 'python_start', 600), (137, 3599., 'python_start', 3600)])
+                         [(137, 599.76, 'python_start', 600), (137, 1799., 'python_start', 1800)])
         self.assertEqual(timing['budget_kill']['budget_seconds'], 600)
         gpu.assert_not_called()
         # The first run has the task's budget and the runtime's CPUs; the escalated one 8 CPUs and its limit.
@@ -938,7 +938,7 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         escalated = report['cpu_gate_escalated']
         self.assertEqual(escalated['first_attempt']['budget_kill']['exit_code'], 152)
         self.assertEqual(escalated['first_attempt']['cpu_gate_time'], {'seconds': 599.8, 'limit_seconds': 600})
-        self.assertEqual(report['cpu_gate_time'], {'seconds': 300.0, 'limit_seconds': 3600})
+        self.assertEqual(report['cpu_gate_time'], {'seconds': 300.0, 'limit_seconds': 1800})
 
     async def test_an_overrun_costs_the_model_clock_the_budget_at_most(self):
         # The overrun first attempt produced no verdict, and the escalated run beyond the task's budget
@@ -955,9 +955,9 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
             return {kind: round(seconds, 2) for kind, seconds in clock.waits.items()}
         # Escalated run of 300 s, inside the 600 s budget: only the overrun attempt leaves.
         self.assertEqual(await waits(killed_gate(), killed_gate(clean=True)), {'cpu_gate_overrun': 599.76})
-        # Escalated run killed at 3599 s: its 2999 s beyond the budget leave too.
-        self.assertEqual(await waits(killed_gate(), killed_gate(checks_seconds=3599.)),
-                         {'cpu_gate_overrun': 3598.76})
+        # Escalated run killed at 1799 s: its 1199 s beyond the budget leave too.
+        self.assertEqual(await waits(killed_gate(), killed_gate(checks_seconds=1799.)),
+                         {'cpu_gate_overrun': 1798.76})
         self.assertEqual(await waits(killed_gate(clean=True)), {})
 
     async def test_a_crash_in_the_escalated_run_is_retried_with_the_escalated_resources(self):
@@ -1025,7 +1025,7 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
     async def test_kill_before_the_wall_clock_budget_is_still_the_budget(self):
         # The 2026-11-24 six-task step-1 silu candidate: RLIMIT_CPU counts every thread, so the
         # checker was killed at 629 s of wall time on its 649 s budget (97%).
-        report, gates, gpu, _ = await self.evaluate(killed_gate(checks_seconds=582.), killed_gate(checks_seconds=3250.))
+        report, gates, gpu, _ = await self.evaluate(killed_gate(checks_seconds=582.), killed_gate(checks_seconds=1650.))
         self.assertEqual((report['failure_kind'], gates), ('cpu_check_budget_exceeded', 2))
         gpu.assert_not_called()
 
@@ -1326,7 +1326,7 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_budget_and_cpu_time_kills_are_never_out_of_memory(self):
         # The budget and the CPU-time limit are decided first, even when the memory limit also fired.
-        report, gates, _, _ = await self.evaluate(killed_gate(oom_kills=1), killed_gate(checks_seconds=3500., oom_kills=1))
+        report, gates, _, _ = await self.evaluate(killed_gate(oom_kills=1), killed_gate(checks_seconds=1750., oom_kills=1))
         self.assertEqual((report['failure_kind'], gates), ('cpu_check_budget_exceeded', 2))
         report, gates, _, _ = await self.evaluate(killed_gate(checks_seconds=209.6, cpu_seconds=612.5, oom_kills=1))
         self.assertEqual((report['failure_kind'], gates), ('cpu_check_execution', 1))
@@ -1357,8 +1357,8 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         # An overrun's result shows its escalated run, against that run's limit.
         cases = (((killed_gate(clean=True),), 'passed', '300 s of 600 s limit', 600),
                  ((killed_gate(checks_seconds=209.6, cpu_seconds=612.5),), 'not_graded', '210 s of 600 s limit', 600),
-                 ((killed_gate(checks_seconds=599.76), killed_gate(checks_seconds=3599.)), 'not_graded',
-                  '3599 s of 3600 s limit', 3600))
+                 ((killed_gate(checks_seconds=599.76), killed_gate(checks_seconds=1799.)), 'not_graded',
+                  '1799 s of 1800 s limit', 1800))
         for gates, status, shown_time, limit in cases:
             report, _, _, _ = await self.evaluate(*gates)
             report.setdefault('latency_ms', 1.)  # the stub GPU report of a pass has no timing

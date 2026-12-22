@@ -211,10 +211,10 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    self.assertEqual(cpu.call_count,2)
    argv=[c.args[0] for c in cpu.call_args_list]
    self.assertIn('--cpus=4',argv[0]); self.assertIn('timeout -k 2 600 python',argv[0][-1])
-   self.assertIn('--cpus=8',argv[1]); self.assertIn('timeout -k 2 3600 python',argv[1][-1])
-   self.assertEqual(cpu.call_args_list[1].kwargs['timeout'],3620)
+   self.assertIn('--cpus=8',argv[1]); self.assertIn('timeout -k 2 1800 python',argv[1][-1])
+   self.assertEqual(cpu.call_args_list[1].kwargs['timeout'],1820)
    self.assertEqual(report['failure_kind'],'cpu_check_budget_exceeded')
-   self.assertEqual(report['budget_seconds'],3600)
+   self.assertEqual(report['budget_seconds'],1800)
    self.assertEqual([t['attempt'] for t in report['cpu_check_timeouts']],['preflight-001','preflight-001-escalated'])
    self.assertEqual(report['cpu_gate_escalated']['first_attempt']['cpu_gate_time']['limit_seconds'],600)
    self.assertTrue((Path(root)/'preflight-001.json').exists())
@@ -292,8 +292,8 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    self.assertNotIn('cpu_check_timeouts',report)
    escalated=report['cpu_gate_escalated']
    self.assertEqual((escalated['cpus'],escalated['limit_seconds'],escalated['attempt'],escalated['first_attempt']['attempt']),
-                    (8,3600,'preflight-001-escalated','preflight-001'))
-   self.assertEqual(report['cpu_gate_time']['limit_seconds'],3600)
+                    (8,1800,'preflight-001-escalated','preflight-001'))
+   self.assertEqual(report['cpu_gate_time']['limit_seconds'],1800)
    self.assertEqual(json.loads((Path(root)/'preflight-001.json').read_text())['cpu_gate_escalated'],escalated)
 
 class GpuFaultFeedbackTests(unittest.TestCase):
