@@ -14,7 +14,10 @@ evaluator have changed since (correctness_changed), and rerunning that script is
 A stored failure of any start kernel stops a run that has the option on (failed_kernels).
 
 Latency depends on the setup it is measured on, so it is stored apart, in $TIRX_RL_RUNTIME/start-timings,
-under the digest of what affects it (timing_identity). When the first episode of a group starts and no
+under the digest of what affects it (timing_identity, and the library versions the judge's /health names; it
+names neither its GPU driver nor kcoral's own version, so a change of those is not noticed there). A timing
+more than TIMING_TOLERANCE off the variant's recorded latency_ms, which the reward compares with, is not
+kept: one of the two is wrong. When the first episode of a group starts and no
 timing fits, one background request only times the kernel (KcoralEvaluator.time_only: no CPU gate, no test
 case) and saves it for every later group and run. No episode waits for it, except one that evaluates the
 unchanged start kernel meanwhile: it waits for that same request, outside the model's time. If the timing
@@ -51,6 +54,10 @@ CORRECTNESS = DIRECTORY / 'correctness'
 SCHEMA = 2  # of a correctness record; 1 was one file with the timing, tied to the evaluator
 TIMING_SCHEMA = 1
 # Run on the judge beside the task's trusted files (kcoral_evaluator).
+# The /health versions a timing depends on.
+JUDGE_VERSIONS = ('torch', 'cuda', 'tvm_tirx', 'tvm_ffi')
+# The 13 kernels' timings of 2026-12-22 were all within 0.9% of the recorded latency_ms.
+TIMING_TOLERANCE = .03
 JUDGE_FILES = ('remote_executor.py', 'measure_launcher.py', 'staged_measure.py')
 PHASE = 'start_graded'  # the origin phase of a stored recheck triple in episodes before b200-log1p-evaluation-v7
 MARKER = 'start_graded_from'  # the report field of an evaluate answered from here
@@ -136,9 +143,13 @@ def failed_kernels(directory=CORRECTNESS):
 
 
 def check_timing(variant, report):
-    """Raise unless the report is a timing of this kernel that the calibration accepts."""
+    """Raise unless the report is a timing of this kernel that the calibration accepts and that agrees with the
+    recorded latency_ms."""
     score_evaluation(_task_id(variant), variant.sha256,
                      {**report, 'correct': True, 'eligible': True, 'numerically_correct': True})
+    if abs(report['latency_ms'] / variant.latency_ms - 1) > TIMING_TOLERANCE:
+        raise ValueError(f"timed at {report['latency_ms']} ms, more than {TIMING_TOLERANCE:.0%} off the recorded "
+                         f'latency_ms, {variant.latency_ms} ms')
 
 
 def read_timing(path, variant, identity):
@@ -177,6 +188,20 @@ async def shared_timing(path, variant, identity, measure):
         await asyncio.sleep(POLL_SECONDS)
 
 
+async def judge_versions(url):
+    """{library: version} of JUDGE_VERSIONS from the judge's /health, asked until it answers. No slot, no lease."""
+    import httpx  # kcoral's own HTTP client
+    from .kcoral_evaluator import JUDGE_PRECHECK_SECONDS, KCORAL_HEADERS
+    async with httpx.AsyncClient(headers=KCORAL_HEADERS, timeout=JUDGE_PRECHECK_SECONDS) as client:
+        while True:
+            try:
+                health = (await client.get(url.rstrip('/') + '/health')).raise_for_status().json()
+            except httpx.HTTPError:
+                await asyncio.sleep(POLL_SECONDS)
+            else:
+                return {name: health['versions'].get(name) for name in JUDGE_VERSIONS}
+
+
 async def time_kernel(variant, large_compile, image, runtime, judge_url, directory):
     """One timing-only request for the kernel, sent again only while the judge refuses or drops it."""
     from .kcoral_evaluator import (EvaluationInfrastructureError, JudgeWindow, KcoralEvaluator, judge_retry,
@@ -197,26 +222,33 @@ async def time_kernel(variant, large_compile, image, runtime, judge_url, directo
             return report
 
 
-_timings = weakref.WeakKeyDictionary()  # event loop -> {timing file: the task that finds or measures it}
+_timings = weakref.WeakKeyDictionary()  # event loop -> {(store, identity): the task that finds or measures it}
 
 
-def begin_timing(path, variant, identity, measure):
+def begin_timing(store, variant, identity, versions, measure):
     """The task, one per process, whose result is (timing, None) or (None, why not). It belongs to no episode:
-    it runs in an empty context, so its waits are on no episode's clock, and outlives the one that began it."""
+    it runs in an empty context, so its waits are on no episode's clock, and outlives the one that began it.
+    versions: the judge's (judge_versions), read once, so a run keeps its timing if the judge restarts."""
+    async def find():
+        full = {**identity, 'judge_versions': _digest(await versions())}
+        path = store / f'{variant.sha256[:16]}-{_digest(full)[:16]}.json'
+        return await shared_timing(path, variant, full, measure)
+
     async def run():
         try:
-            return await asyncio.wait_for(shared_timing(path, variant, identity, measure), PENDING_SECONDS), None
+            return await asyncio.wait_for(find(), PENDING_SECONDS), None
         except Exception as error:  # noqa: BLE001 (the episodes then evaluate the kernel themselves)
             print(f'{variant.id}: start kernel not timed: {type(error).__name__}: {error}', flush=True)
-            failed[path] = time.monotonic()
+            failed[key] = time.monotonic()
             return None, f'not timed: {type(error).__name__}'
     loop = asyncio.get_running_loop()
     tasks, failed = _timings.setdefault(loop, ({}, {}))
-    if path in failed and time.monotonic() - failed[path] >= FAILED_SECONDS:
-        del tasks[path], failed[path]
-    if path not in tasks:
-        tasks[path] = contextvars.Context().run(loop.create_task, run())
-    return tasks[path]
+    key = store, _digest(identity)
+    if key in failed and time.monotonic() - failed[key] >= FAILED_SECONDS:
+        del tasks[key], failed[key]
+    if key not in tasks:
+        tasks[key] = contextvars.Context().run(loop.create_task, run())
+    return tasks[key]
 
 
 class StartGrade:
@@ -274,10 +306,11 @@ def configure(config, variant, image, runtime, output, directory=CORRECTNESS):
     now = evaluator_identity(variant, image, runtime)
     record.update(checked_at=correctness['checked_at'],
                   correctness_changed=sorted(part for part in now if correctness['evaluator'].get(part) != now[part]))
-    identity = timing_identity(variant, image)
-    path = Path(os.environ['TIRX_RL_RUNTIME']) / 'start-timings' / f'{variant.sha256[:16]}-{_digest(identity)[:16]}.json'
-    timing = begin_timing(path, variant, identity, lambda: time_kernel(
-        variant, correctness['large_compile'], image, runtime, config['judge_url'], output / f'{variant.id}-{uuid.uuid4().hex[:8]}'))
+    url = config['judge_url']
+    timing = begin_timing(Path(os.environ['TIRX_RL_RUNTIME']) / 'start-timings', variant, timing_identity(variant, image),
+                          lambda: judge_versions(url), lambda: time_kernel(
+                              variant, correctness['large_compile'], image, runtime, url,
+                              output / f'{variant.id}-{uuid.uuid4().hex[:8]}'))
     return StartGrade(variant, correctness, timing, record), record
 
 

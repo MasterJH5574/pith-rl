@@ -1,6 +1,7 @@
 """CPU-only checks of the start kernels' shared grades: python3 -m unittest examples.tirx_agent.test_start_grade."""
 import asyncio
 import copy
+import dataclasses
 import fcntl
 import importlib.util
 import io
@@ -24,7 +25,9 @@ from .performance_reward import CALIBRATION, COMPILER, DEVICE, HARNESS_CALIBRATI
 from .test_core import Sample, Tokenizer
 
 ROOT = Path(__file__).resolve().parents[2]
-VARIANT = start_kernel.get_variant('gemm_swiglu__start_slow_3f3f04f6')
+# Its recorded latency is what timed() reports.
+VARIANT = dataclasses.replace(start_kernel.get_variant('gemm_swiglu__start_slow_3f3f04f6'), latency_ms=.1)
+VERSIONS = {'torch': '2.15', 'cuda': '13.4', 'tvm_tirx': COMPILER, 'tvm_ffi': '0.1.16'}
 TASK_ID = task_registry.get_task(VARIANT.task).shape().task_id
 IMAGE = 'sha256:' + '1' * 64
 RUNTIME = {'backend': 'enroot', 'gate_files': task_registry.gate_file_pins(), 'state_directory': '/secret/path'}
@@ -108,9 +111,11 @@ class CorrectnessTests(unittest.IsolatedAsyncioTestCase):
         async def time_kernel(*args):
             self.requests.append(args)
             return timed()
-        patched = mock.patch.object(start_grade, 'time_kernel', time_kernel)
-        patched.start()
-        self.addCleanup(patched.stop)
+        self.versions = dict(VERSIONS)
+        for name, stub in (('time_kernel', time_kernel), ('judge_versions', mock.AsyncMock(side_effect=lambda url: self.versions))):
+            patched = mock.patch.object(start_grade, name, stub)
+            patched.start()
+            self.addCleanup(patched.stop)
         self.addCleanup(start_grade.failed_kernels.cache_clear)
 
     def store(self, record):
@@ -177,6 +182,16 @@ class CorrectnessTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(name), patched:
                 grade, record = self.configure(**setup)
                 await grade.report()
+                self.assertEqual(len(self.requests), count)
+
+    async def test_the_judges_library_versions_are_part_of_the_key(self):
+        self.store(correctness())
+        for count, name in enumerate((None, *start_grade.JUDGE_VERSIONS), 1):
+            if name:
+                self.versions = {**VERSIONS, name: 'other'}
+            for _ in range(2):  # another run: this process keeps what it read
+                with mock.patch.object(start_grade, '_timings', start_grade.weakref.WeakKeyDictionary()):
+                    self.assertIsNotNone(await self.configure()[0].report())
                 self.assertEqual(len(self.requests), count)
 
     async def test_the_report_joins_both_parts(self):
@@ -299,8 +314,41 @@ class SharedTimingTests(unittest.IsolatedAsyncioTestCase):
             await self.shared(measure)
         self.assertFalse(self.path.exists())
 
+    async def test_a_timing_off_the_recorded_latency_is_neither_stored_nor_read(self):
+        for latency, kept in ((.1029, True), (.0971, True), (.1031, False), (.0969, False)):
+            async def measure():
+                return timed(latency)
+            self.path.unlink(missing_ok=True)
+            with self.subTest(latency=latency):
+                if kept:
+                    self.assertEqual((await self.shared(measure))['report']['latency_ms'], latency)
+                    continue
+                with self.assertRaisesRegex(ValueError, f'timed at {latency} ms, more than 3% off .* 0.1 ms'):
+                    await self.shared(measure)
+                self.assertFalse(self.path.exists())
+        # Stored before the recorded latency was corrected: measured again.
+        await self.shared()
+        corrected = dataclasses.replace(VARIANT, latency_ms=.2)
+        self.assertIsNone(start_grade.read_timing(self.path, corrected, {'a': 'b'}))
+        # The episodes then evaluate the kernel themselves, and the log says why.
+        async def off():
+            return timed(.2)
+        with redirect_stdout(io.StringIO()) as log:
+            store = self.root / 'other'
+            timing = start_grade.begin_timing(store, VARIANT, {'a': 'b'}, self.versions, off)
+            self.assertIsNone(await start_grade.StartGrade(VARIANT, correctness(), timing, {}).report())
+        self.assertIn('more than 3% off the recorded', log.getvalue())
+        self.assertEqual(list(store.glob('*.json')), [])
+
+    async def versions(self):
+        return VERSIONS
+
     def begin(self, measure=None):
-        return start_grade.begin_timing(self.path, VARIANT, {'a': 'b'}, measure or self.measure)
+        return start_grade.begin_timing(self.path.parent, VARIANT, {'a': 'b'}, self.versions, measure or self.measure)
+
+    def stored(self):
+        [path] = self.path.parent.glob('*.json')
+        return path
 
     async def test_the_episodes_of_a_process_share_one_task_that_outlives_its_starter(self):
         tasks = []
@@ -326,9 +374,10 @@ class SharedTimingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.calls, 1)
             with mock.patch.object(start_grade, 'FAILED_SECONDS', 0):
                 self.assertIsNone((await self.begin())[1])
-            self.path.unlink()
+            path = self.stored()
+            path.unlink()
             # Another process holds the lock and never finishes: the wait ends, and the lock stays its own.
-            with open(self.path.with_suffix('.lock'), 'a') as held, \
+            with open(path.with_suffix('.lock'), 'a') as held, \
                     mock.patch.object(start_grade, 'PENDING_SECONDS', .1), \
                     mock.patch.object(start_grade, '_timings', start_grade.weakref.WeakKeyDictionary()):
                 fcntl.flock(held, fcntl.LOCK_EX)
@@ -349,10 +398,80 @@ class SharedTimingTests(unittest.IsolatedAsyncioTestCase):
             CLOCK.set(EpisodeClock(.01, .01))
             grade.timing = asyncio.get_running_loop().create_future()
             with self.assertRaises(WaitCapExceeded):
-                await grade.report()
+                await asyncio.wait_for(grade.report(), 5)  # a report that ignores the cap would wait for ever
             self.assertFalse(grade.timing.cancelled())
         finally:
             CLOCK.reset(token)
+
+    async def test_a_timing_is_on_no_episodes_clock(self):
+        from . import episode_clock
+        seen = []
+
+        async def measure():
+            seen.append(episode_clock.CLOCK.get())
+            episode_clock.exclude('judge_slot', 50)
+            episode_clock.check_cap()
+            return await self.measure()
+        clock = episode_clock.EpisodeClock(1, 1, now=iter([0.] + [1e6] * 50).__next__)  # an episode past its cap
+        token = episode_clock.CLOCK.set(clock)
+        try:
+            timing, reason = await self.begin(measure)
+        finally:
+            episode_clock.CLOCK.reset(token)
+        self.assertEqual((seen, reason, dict(clock.waits), clock.disarmed), ([None], None, {}, False))
+
+
+class TimeKernelTests(unittest.IsolatedAsyncioTestCase):
+    """The one timing-only request (time_kernel) and the versions it is stored under."""
+
+    async def time(self, *outcomes, seconds=900):
+        """(time_kernel's result or error, the requests sent) with these outcomes of time_only, in order."""
+        from . import kcoral_evaluator
+        evaluator = mock.Mock(time_only=mock.AsyncMock(side_effect=outcomes))
+        with mock.patch.object(kcoral_evaluator, 'KcoralEvaluator', return_value=evaluator) as made, \
+                mock.patch.object(kcoral_evaluator, 'judge_wait_seconds', return_value=seconds), \
+                mock.patch.object(start_grade, 'POLL_SECONDS', 0):
+            try:
+                result = await start_grade.time_kernel(VARIANT, True, IMAGE, RUNTIME, 'url', Path('/unused'))
+            except Exception as error:  # noqa: BLE001
+                result = error
+        made.assert_called_once()
+        for call in evaluator.time_only.await_args_list:
+            self.assertEqual(call.args, (VARIANT.source, True))
+        return result, evaluator.time_only.await_count
+
+    async def test_only_a_refused_or_dropped_request_is_sent_again(self):
+        from .kcoral_evaluator import JUDGE_BUSY, JUDGE_DISCONNECTED, EvaluationInfrastructureError as Error
+        self.assertEqual(await self.time(Error(JUDGE_BUSY), Error(JUDGE_DISCONNECTED), timed()), (timed(), 3))
+        other = Error('Unexpected service target')
+        self.assertEqual(await self.time(other, timed()), (other, 1))
+        fault = RuntimeError('a bug')
+        self.assertEqual(await self.time(fault, timed()), (fault, 1))
+        busy = [Error(JUDGE_BUSY) for _ in range(2)]
+        for error in busy:
+            error.submitted_at = time.monotonic() - 10
+        self.assertEqual(await self.time(*busy, timed(), seconds=15), (busy[1], 2))  # past the judge's window
+
+    async def test_a_report_with_a_failure_is_no_timing(self):
+        result, sent = await self.time({**timed(), 'failure_kind': 'gpu_timeout'}, timed())
+        self.assertEqual((str(result), sent), ('no timing: gpu_timeout', 1))
+
+    async def test_the_versions_come_from_health_once_it_answers(self):
+        import httpx
+        health = {'status': 'ok', 'versions': {**VERSIONS, 'triton': '3.9'}}
+        answers = [httpx.ConnectError('refused'), httpx.Response(503), httpx.Response(200, json=health)]
+
+        def answer(request):
+            self.assertEqual(request.url.path, '/health')
+            response = answers.pop(0)
+            if isinstance(response, Exception):
+                raise response
+            return response
+        client = httpx.AsyncClient
+        with mock.patch.object(httpx, 'AsyncClient', lambda **options: client(
+                **options, transport=httpx.MockTransport(answer))), mock.patch.object(start_grade, 'POLL_SECONDS', 0):
+            self.assertEqual(await start_grade.judge_versions('http://judge/'), VERSIONS)
+        self.assertEqual(answers, [])
 
 
 class EpisodeTests(unittest.IsolatedAsyncioTestCase):

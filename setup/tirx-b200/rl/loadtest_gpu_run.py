@@ -7,8 +7,8 @@ Phases, all against the live judge, one process:
      time from a second task (the runs of one episode are sequential), one of which never terminates
      (killed at remote_runner.RUN_SECONDS; the GPU check then runs).
 Evaluations go through KcoralEvaluator, the judge half of evaluate (the CPU gate does not touch the
-judge and is skipped): one build in our Enroot sandbox, then one judge request per evaluation, as the
-final rechecks of one kernel do. Runs go through GpuRunner with a local workspace, as probe_gpu_run.py.
+judge and is skipped): one build in our Enroot sandbox, then one judge request per evaluation.
+Runs go through GpuRunner with a local workspace, as probe_gpu_run.py.
 Writes results.json and summary.json and prints the summary: verdicts per phase (must be identical),
 latency_ms / baseline_ms / their ratio (median, min, max per phase) and evaluation wall time.
 usage: TIRX_KCORAL_URL=... TIRX_RL_RUNTIME=... loadtest_gpu_run.py EXECUTOR_JSON OUTPUT_DIR [TASK] [EVALS] [RUNS]
