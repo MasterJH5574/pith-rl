@@ -231,6 +231,19 @@ class ShiftTests(unittest.TestCase):
             pass
         self.assertLess(time.monotonic() - start, 20)
 
+    def test_a_shared_operand_is_visited_once(self):
+        # A running maximum written with Select names its value twice per step: 2 ** 14 paths. (The
+        # loader walks every path too, so more steps would only time it.)
+        steps = """m = val + acc
+    for i in range(14):
+        q = acc + txl.float32(float(i))
+        m = txl.Select(m < q, q, m)
+    txl.assign(acc, m)"""
+        func, visits, lazy = self.normalized(window(EXTRA=steps)), [], cc._Analysis.lazy_condition
+        with patch.object(cc._Analysis, 'lazy_condition', lambda *a: (visits.append(1), lazy(*a))[1]):
+            self.assertEqual(analyze_ctas(func)['classes'], 8)
+        self.assertLess(len(visits), 500)
+
     def test_a_wrapping_sum_is_not_a_sum(self):
         # uint8: t + 4 * pos wraps from position 57 on, so its comparison does not depend on
         # B = 4 * pos - 250 alone; the operands are class terms, and evaluating them is what is left.

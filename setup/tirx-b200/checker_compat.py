@@ -649,6 +649,9 @@ class _Analysis:
         self.derived = {}        # (coefficient, printed term, its variables)... -> [(coefficient, term)]
         self._deps = {}          # node -> deps(node)
         self._columns = {}       # node -> value of a CTA-index-only expression, one per CTA
+        self._reads = {}         # node -> _reads_memory(node)
+        self._has_value = {}     # node -> _defined(node)
+        self._visited = (None, set())  # (statement number, nodes expr visited in it)
         self._splits = {}        # node -> _split(node)
         self._intervals = {}     # node -> (lo, hi) of an integer expression over the launch, or None
 
@@ -927,7 +930,7 @@ class _Analysis:
             raise CtaRefuse('address computed from a local assigned more than once')
         order, top, indices, value, scope = stores[0]
         # An index that reads memory can name another element at the read than at the store.
-        if any(_reads_memory(i) for i in e.indices):
+        if any(_reads_memory(i, self._reads) for i in e.indices):
             raise CtaRefuse('address computed from a local indexed by memory')
         # Assigned once, and read only after that assignment within the loops and branches that
         # enclose it: every read sees the value it assigned in the same iterations.
@@ -1003,7 +1006,7 @@ class _Analysis:
         elif name == 'Bind':
             self.bind(s.var, s.value)
         elif name == 'Evaluate':
-            if not _defined(s.value):
+            if not _defined(s.value, self._has_value):
                 self.collect_key(s.value)
             self.expr(s.value)
         elif name == 'TensorStore':
@@ -1053,7 +1056,7 @@ class _Analysis:
         # matters in two ways: the memory it reads (expr above collects the indices, and
         # lazy_condition what decides whether they are read), and an operand value with no result (a
         # division by zero ends the checker), for which its operands are class terms.
-        if not _defined(value):
+        if not _defined(value, self._has_value):
             self.collect_key(value)
 
     def tensor_def(self, var, call):
@@ -1128,6 +1131,16 @@ class _Analysis:
         name = _cls(e)
         if name in ('IntImm', 'FloatImm', 'StringImm', 'Var'):
             return
+        # A statement's expression is a graph: `m = Select(m < q, q, m)` repeated names m twice at each
+        # step, so visiting every path takes time exponential in the steps. A second visit of a node in
+        # the same statement, hence the same loops and branches, records nothing new.
+        if self._visited[0] != self.order:
+            self._visited = (self.order, set())
+        if _key(e) in self._visited[1]:
+            return
+        self._visited[1].add(_key(e))
+        if time.monotonic() > self.deadline:
+            raise CtaRefuse('analysis over its time budget')
         if name == 'TensorLoad':
             info = self.tensors.get(_key(e.source))
             if info is None:
@@ -1163,7 +1176,7 @@ class _Analysis:
             condition, picked = e.a, (e.b,)
         else:
             return
-        if any(_reads_memory(p) or not _defined(p) for p in picked):
+        if any(_reads_memory(p, self._reads) or not _defined(p, self._has_value) for p in picked):
             self.collect_key(condition)
 
     def call(self, e):
@@ -1388,22 +1401,29 @@ def _in_type(lo, hi, dtype):
     return max(low, -2 ** 62) <= lo and hi <= min(high, 2 ** 62)
 
 
-def _reads_memory(expr):
-    """Whether computing the expression loads an element. A let it names was computed at its binding."""
-    return _cls(expr) == 'TensorLoad' or any(_reads_memory(child) for child in _children(expr))
+def _reads_memory(expr, known):
+    """Whether computing the expression loads an element. A let it names was computed at its binding.
+    `known` remembers the answer per node: a shared operand is one node under many."""
+    k = _key(expr)
+    if k not in known:
+        known[k] = _cls(expr) == 'TensorLoad' or any(_reads_memory(child, known) for child in _children(expr))
+    return known[k]
 
 
-def _defined(value):
+def _defined(value, known):
     """Whether every operand value gives this let's value a result: no integer division or modulo by
-    anything but a positive constant, and no operation outside the pure value functions."""
-    name = _cls(value)
-    if name in ('Div', 'Mod', 'FloorDiv', 'FloorMod') and not (
-            _cls(value.b) == 'IntImm' and int(value.b.value) > 0):
-        return False
-    if name == 'Call' and _op(value) not in _PURE and _op(value) not in _THREAD_CALLS \
-            and _op(value) != 'tirx.cuda.block_idx':
-        return False
-    return all(_defined(child) for child in _children(value))
+    anything but a positive constant, and no operation outside the pure value functions. `known` as
+    in _reads_memory."""
+    k = _key(value)
+    if k not in known:
+        name = _cls(value)
+        known[k] = not (
+            name in ('Div', 'Mod', 'FloorDiv', 'FloorMod')
+            and not (_cls(value.b) == 'IntImm' and int(value.b.value) > 0)
+            or name == 'Call' and _op(value) not in _PURE and _op(value) not in _THREAD_CALLS
+            and _op(value) != 'tirx.cuda.block_idx'
+        ) and all(_defined(child, known) for child in _children(value))
+    return known[k]
 
 
 def _lanes(value):
