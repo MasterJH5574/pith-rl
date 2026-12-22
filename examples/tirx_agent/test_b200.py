@@ -1256,13 +1256,14 @@ class LocalBuildJudgeTests(unittest.TestCase):
   self.assertIsNone(failure_credit(report));self.assertEqual(len(report['worker_kill_retries']),2)
   self.assertFalse(report['host_pressure_suspected'])
 
- def test_build_killed_at_its_cpu_limit_is_kept_not_built_again(self):
+ def test_build_killed_at_its_cpu_limit_is_the_kernels_compile_failure(self):
   # 1bb7c31d (v12p gqa_window_attention): its build reached the CPU limit on each of three attempts.
-  # CPU time is the same on each, so the retries and later evaluations of those bytes reuse the first.
+  # CPU time is the same on each, so it is one failed compile: not retried, deferred or built again.
   import tempfile
   from . import kcoral_evaluator as module
   from .performance_reward import failure_credit
   from .judge_build import PREPARE_CPU
+  from .deferred_remeasure import deferrable,infra_failure
   hard=PREPARE_CPU[False][1]
   with tempfile.TemporaryDirectory() as directory:
    evaluator=make_evaluator(directory)
@@ -1275,10 +1276,11 @@ class LocalBuildJudgeTests(unittest.TestCase):
    cls.assert_not_called()
   self.assertEqual(evaluate.builds,0)
   for item in (report,again):
-   self.assertEqual((item['failure_kind'],item['worker_step']),('gpu_worker_killed','prepare'))
-   self.assertIsNone(failure_credit(item))
-  self.assertEqual([r['attempt'] for r in report['worker_kill_retries']],['evaluation','evaluation-retry1'])
-  self.assertEqual(report['worker_steps']['prepare']['reused_from'],'evaluation')
+   self.assertEqual((item['failure_kind'],item['limit_kind'],item['worker_step']),
+                    ('compile_error','gpu_worker_killed','prepare'))
+   self.assertEqual(failure_credit(item),-1.);self.assertFalse(deferrable(item));self.assertFalse(infra_failure(item))
+   self.assertNotIn('worker_kill_retries',item);self.assertIn('did not finish within 600 s',item['error'])
+  self.assertIsNone(report['worker_steps']['prepare']['reused_from'])
   self.assertEqual(again['worker_steps']['prepare']['reused_from'],'evaluation')
 
  def test_build_has_its_own_cpu_budget_apart_from_the_kernels_measure(self):
