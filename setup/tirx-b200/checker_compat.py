@@ -16,10 +16,29 @@ class CheckerUnsupportedError(ValueError):
     pass
 
 
+def share_ptx_table():
+    """Group tvm-tirx's PTX table once, not once for every PTX call it prints.
+
+    The checkers print each IR node for their source map, and the printer resolves every PTX call
+    through a new PTXNamespace. The grouping depends only on the fixed table and nothing changes
+    it, so the default namespaces can share one and print the same text.
+    """
+    from tvm_tirx.backend.cuda.ptx import engine
+    original=engine.PTXNamespace.__init__
+    if getattr(original,'shares_table',False):return
+    shared=engine.PTXNamespace()
+    def init(self,table=None):
+        if table is None:self.__dict__.update(shared.__dict__)
+        else:original(self,table)
+    init.shares_table=True
+    engine.PTXNamespace.__init__=init
+
+
 def normalize_for_checks(func):
     import tvm_tirx as tvm
     from tvm_ffi import structural_equal
     from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
+    share_ptx_table()
     nodes=list(post_order_nodes(func.body))
     # Parameters are independently allocated by our judge. Only fresh allocations
     # are added; a view/decl_tensor is not evidence of distinct backing storage.

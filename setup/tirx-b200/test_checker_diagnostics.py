@@ -39,6 +39,20 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertEqual(result['failure_kind'], 'trace_error')
         self.assertIn('tvm_storage_sync', result['error'])
 
+    def test_shared_ptx_table_keeps_names_and_candidates(self):
+        from tvm_tirx.backend.cuda.ptx import engine
+        from tvm_tirx.backend.cuda.ptx.table import TABLE
+        from checker_compat import share_ptx_table
+        share_ptx_table()
+        share_ptx_table()
+        default = engine.PTXNamespace()
+        # A namespace of an explicit table still takes the original path.
+        original = engine.PTXNamespace(TABLE)
+        self.assertEqual(default._by_family, original._by_family)
+        self.assertIs(default._table, TABLE)
+        self.assertEqual(dir(default), dir(original))
+        self.assertIsNot(default._by_family, original._by_family)
+
     def test_unsafe_vectorized_forms_remain_unsupported(self):
         for statement in ('s[t*2] = A[t//8,t%8]',
                           's[t*2+j] = s[t*2+j+1]',
