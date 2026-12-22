@@ -71,7 +71,8 @@ SANDBOX_UID = 65534
 # The address-space limit (RLIMIT_AS, enroot_entry.py) of tool commands and CPU gates. Resident
 # memory is bounded by this worker's Slurm step cgroup (--memory; main refuses to start without
 # one). RLIMIT_AS counts reservations, not use: rustc building a large generated checker failed an
-# allocation at a 16 GiB limit with 12.3 GiB resident, and reserves up to about 4x what it uses.
+# allocation at a 16 GiB limit with 12.3 GiB resident, and reserves up to about 4x what it uses. A
+# sandbox of more than 32 GiB (a CPU gate's memory retry) gets twice its memory.
 SANDBOX_ADDRESS_SPACE = 64 * 1024**3
 # The judge sandbox's private directories and environment (kcoral.support.sandbox).
 JUDGE_PRIVATE = '/work/.kcoral'
@@ -1287,7 +1288,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
     base = ['unshare', '--mount', '--pid', '--mount-proc', '--fork', '--kill-child',
         '--net', '--ipc', '--uts', args.enroot, 'start', '--root', '--rc', str(rc), rootfs.name,
         '/usr/bin/env', '-i', *sandbox_environment(args.task, args.cpus),
-        '/usr/bin/python3', '/opt/tirx-exec.py', str(max(args.memory, SANDBOX_ADDRESS_SPACE)),
+        '/usr/bin/python3', '/opt/tirx-exec.py', str(max(2 * args.memory, SANDBOX_ADDRESS_SPACE)),
         str(args.workspace_size), str(args.timeout)]  # last: RLIMIT_CPU, which a request may replace
     position = base.index(rootfs.name)
     # The image's /opt through a mount of its own: enroot mounts the view over <rootfs>/opt before the

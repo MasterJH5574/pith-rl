@@ -1,4 +1,5 @@
 """The trusted CPU gate and the model's checker tool bound their output; verdicts are unchanged."""
+import asyncio
 import hashlib
 import os
 import importlib.util
@@ -815,6 +816,21 @@ def killed_gate(exit_code=137, checks_seconds=599.76, clean=False, cpu_seconds=N
     return Gate()
 
 
+def check_out_of_memory():
+    """A gate that exits 0 with a check whose rustc build ran out of the sandbox's memory."""
+    gate = killed_gate(clean=True)
+    clean_request = gate.request
+
+    async def request(method, **kwargs):
+        checked = await clean_request(method, **kwargs)
+        checks = json.loads(checked['stdout'])
+        checks['synccheck'] = {**checks['synccheck'], 'report': {}, 'failure_kind': 'checker_execution',
+                               'error': 'Generated Rust build failed: memory allocation of 92280 bytes failed'}
+        return {**checked, 'stdout': json.dumps(checks).encode()}
+    gate.request = request
+    return gate
+
+
 class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
     """The CPU-time limit ending the checks at the budget is a timeout, not an execution error."""
 
@@ -831,6 +847,11 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
             self.made = made
             report, gpu = self.cpu_side(report, evaluator.gpu)
             return report, made.call_count, gpu, timing
+
+    def gates(self):
+        """(files, memory, time limit) of each gate sandbox, in order."""
+        return [(Path(c.kwargs['log_dir']).name.removesuffix('.sandbox'), c.kwargs['memory'], c.kwargs['command_timeout'])
+                for c in self.made.call_args_list]
 
     def cpu_side(self, report, gpu):
         """(the CPU gate's report, the GPU's calls for a graded evaluation). A gate that could not finish
@@ -1140,8 +1161,10 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                     killed_gate(checks_seconds=80., cpu_seconds=150., oom_kills=reported))
                 self.assertEqual((report['failure_kind'], report['exit_code'], gates),
                                  ('cpu_check_memory_exceeded', 137, 2))
-                self.assertEqual(report['memory_kill'], {'exit_code': 137, 'oom_kills': reported, 'memory_limit': '32g'})
-                self.assertEqual(timing['memory_kill'], report['memory_kill'])
+                self.assertEqual(report['memory_kill'], {'exit_code': 137, 'oom_kills': reported, 'memory_limit': '64g'})
+                self.assertEqual(report['first_attempt']['memory_kill'], {**report['memory_kill'], 'memory_limit': '32g'})
+                self.assertEqual(timing['memory_kill'], report['first_attempt']['memory_kill'])
+                self.assertEqual(self.gates(), [('preflight-001', '32g', 600), ('preflight-001-retry1', '64g', 600)])
                 self.assertNotIn('cpu_limit_kill', report)
                 self.assertIsNone(failure_credit(report))
                 gpu.assert_not_called()
@@ -1227,6 +1250,79 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                                                     killed_gate(clean=True))
         self.assertTrue(report['correct'] and gates == 2)
         gpu.assert_awaited_once()
+        self.assertEqual(self.gates(), [('preflight-001', '32g', 600), ('preflight-001-retry1', '64g', 600)])
+
+    async def test_a_memory_kill_in_the_escalated_run_is_repeated_with_its_limits_and_more_memory(self):
+        from .checked_evaluator import ESCALATION_CPUS, ESCALATION_SECONDS
+        killed = lambda: killed_gate(checks_seconds=81., oom_kills=1)
+        report, gates, gpu, _ = await self.evaluate(killed_gate(), killed(), killed_gate(clean=True))
+        self.assertTrue(report['correct'] and gates == 3)
+        self.assertEqual(self.gates(), [('preflight-001', '32g', 600), ('preflight-001-escalated', '32g', ESCALATION_SECONDS),
+                                        ('preflight-001-escalated-retry1', '64g', ESCALATION_SECONDS)])
+        self.assertEqual(self.made.call_args.kwargs['runtime']['sandbox_cpus'], ESCALATION_CPUS)
+        # Killed again: the one memory retry is used.
+        report, gates, gpu, _ = await self.evaluate(killed_gate(), killed(), killed())
+        self.assertEqual((report['failure_kind'], gates), ('cpu_check_memory_exceeded', 3))
+        self.assertEqual(report['first_attempt']['attempt'], 'preflight-001-escalated')
+
+    async def test_one_memory_retry_whatever_ends_the_repeat(self):
+        killed = lambda: killed_gate(checks_seconds=81., oom_kills=1)
+        # A check inside the repeat runs out of memory: no second memory retry.
+        report, gates, _, _ = await self.evaluate(killed(), check_out_of_memory())
+        self.assertEqual((report['failure_kind'], report['retry_outcome'], gates),
+                         ('cpu_check_memory_exceeded', 'out_of_memory', 2))
+        self.assertEqual(report['retry']['attempt'], 'preflight-001-retry1')
+        # The repeat's checker crashes: that is repeated once, as any crash, with the memory it had.
+        report, gates, _, _ = await self.evaluate(killed(), killed_gate(exit_code=134, checks_seconds=50.),
+                                                  killed_gate(clean=True))
+        self.assertTrue(report['correct'] and gates == 3)
+        self.assertEqual([memory for _, memory, _ in self.gates()], ['32g', '64g', '64g'])
+        self.assertEqual(len({name for name, _, _ in self.gates()}), 3)
+        report, gates, _, _ = await self.evaluate(killed(), killed_gate(exit_code=134, checks_seconds=50.), killed())
+        self.assertEqual((report['failure_kind'], report['retry_outcome'], gates), ('cpu_check_crashed', 'out_of_memory', 3))
+
+    async def test_a_check_out_of_memory_is_repeated_with_more_memory_a_crash_is_not(self):
+        report, gates, _, _ = await self.evaluate(check_out_of_memory(), killed_gate(clean=True))
+        self.assertTrue(report['correct'])
+        self.assertEqual([memory for _, memory, _ in self.gates()], ['32g', '64g'])
+        report, gates, _, _ = await self.evaluate(killed_gate(exit_code=134, checks_seconds=50.), killed_gate(clean=True))
+        self.assertTrue(report['correct'])
+        self.assertEqual([memory for _, memory, _ in self.gates()], ['32g', '32g'])
+
+    async def test_large_gates_run_one_at_a_time_and_the_wait_is_not_the_models(self):
+        from . import episode_clock
+        from .checked_evaluator import LARGE_GATES, CheckedEvaluator
+        running, most, waits = 0, 0, []
+
+        async def gate(evaluator, source, stem, escalated, memory):
+            nonlocal running, most
+            if memory == '64g':
+                running, most = running + 1, max(most, running + 1)
+                await asyncio.sleep(.05)
+                running -= 1
+
+        async def episode(directory, memory):
+            clock = episode_clock.EpisodeClock(5400, cap_seconds=16200)
+            token = episode_clock.CLOCK.set(clock)
+            try:
+                evaluator = CheckedEvaluator(Path(directory), 'img', 'http://unused', execution_runtime={'backend': 'enroot'})
+                await evaluator._run_cpu_gate('source', Path(directory) / 'gate', memory=memory)
+            finally:
+                episode_clock.CLOCK.reset(token)
+            waits.append((memory, clock.waits.get('sandbox_queue', 0)))
+        with tempfile.TemporaryDirectory() as directory, patch.object(CheckedEvaluator, '_run_gate', gate):
+            started = asyncio.get_running_loop().time()
+            await asyncio.gather(*(episode(f'{directory}/{i}', '64g') for i in range(4)))
+            self.assertGreater(asyncio.get_running_loop().time() - started, .19)
+            self.assertEqual((most, LARGE_GATES), (1, 1))
+            self.assertGreater(max(wait for _, wait in waits), .1)
+            # A cancelled holder gives the slot back, and gates of the usual memory never wait for it.
+            holder = asyncio.ensure_future(episode(f'{directory}/holder', '64g'))
+            await asyncio.sleep(.01)
+            await asyncio.wait_for(episode(f'{directory}/usual', '32g'), .03)
+            holder.cancel()
+            await asyncio.gather(holder, return_exceptions=True)
+            await asyncio.wait_for(episode(f'{directory}/next', '64g'), 1)
 
     async def test_budget_and_cpu_time_kills_are_never_out_of_memory(self):
         # The budget and the CPU-time limit are decided first, even when the memory limit also fired.
