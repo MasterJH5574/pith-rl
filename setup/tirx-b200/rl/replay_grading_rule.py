@@ -1,12 +1,17 @@
 """Recorded episodes under the grading rule of score v7 and the present one (performance_reward.no_incumbent_score).
 
 Both grade an episode with a correct kernel on its fastest. Without one, v7 gave -1 when any kernel had
-failed with a verdict; the present rule looks at the last kernel alone. Reads episode.json files only, sends
-nothing, and prints every episode whose outcome changes. Verdicts are read with today's failure kinds, so an
+failed with a verdict; the present rule looks at the last kernel alone. Reads records only, sends nothing,
+and prints every episode whose outcome changes. Verdicts are read with today's failure kinds, so an
 episode another change since its run already grades differently (a failed recheck, a kind that is no longer a
-verdict) is listed apart. The rule does not grade an episode whose final kernel.py could not be read in time;
-runs before it recorded that as 'unreadable', as they did a file that is not UTF-8, so those are graded here
-as if it were not UTF-8, and counted and listed for a look.
+verdict) is listed apart. The rule does not grade an episode whose final kernel.py could not be read; runs before
+it recorded a read that timed out as 'unreadable', as they did a file that is not UTF-8, so those are graded
+here as if it were not UTF-8, and counted and listed for a look.
+
+A run that was killed and requeued has its episodes in several directories: each part's, and the salvage views
+(arm_salvage.py: ROOT/<run>/views/<part>/train, a link per episode). Directories that share an episode are
+one run, and its group is the one of them with the most finished episodes, copies included. What a salvage
+directory under a ROOT records and no directory read held (an archive only) is listed as not covered.
 
 usage: replay_grading_rule.py ROOT... [--json FILE] [--jobs N]
 """
@@ -32,13 +37,25 @@ OTHER_CAUSES = {'sandbox_infrastructure', 'inference_rejected', 'wait_cap_no_can
 
 
 def episode_files(roots):
-    """Every ROOT/**/train/group-G-episode-I/episode.json; episode directories are not searched further."""
+    """Every ROOT/**/train/group-G-episode-I/episode.json, through a view's links to episodes; episode
+    directories are not searched further, nor other linked directories."""
     for root in roots:
-        for directory, names, _ in os.walk(root):
+        for directory, names, others in os.walk(root):  # a link to nothing is among the others
             if Path(directory).name == 'train':
-                yield from (Path(directory) / name / 'episode.json' for name in sorted(names) if EPISODE.match(name))
+                yield from (Path(directory) / name / 'episode.json' for name in sorted(names + others)
+                           if EPISODE.match(name))
                 names[:] = [name for name in names if not EPISODE.match(name)]
             names[:] = sorted(name for name in names if name not in SKIPPED)
+
+
+def salvage_records(roots):
+    """[(the record of an episode salvaged under the roots, its archive)]: arm_salvage.py's
+    <run>/episodes/<part>/<episode>.json, which exists once the copy is complete, beside its .tar.gz."""
+    for root in roots:
+        for pattern in ('episodes/*/*.json', '*/episodes/*/*.json'):  # a run's directory, or the root of all runs
+            for path in sorted(Path(root).glob(pattern)):
+                if EPISODE.match(path.stem):
+                    yield json.loads(path.read_text()), path.with_suffix('.tar.gz')
 
 
 def last_change(meta):
@@ -109,21 +126,25 @@ def replay(meta, stub=None):
 
 def row(path):
     try:
-        sample = json.loads(path.read_text())
+        content = path.read_bytes()
+        sample = json.loads(content)
     except FileNotFoundError:
-        return {'path': str(path), 'unfinished': True}  # still running, or its process was killed
+        # Still running, or its process was killed; or a view's link to a directory that is gone.
+        return {'path': str(path), 'gone' if path.parent.is_symlink() and not path.parent.exists() else 'unfinished': True}
     except (OSError, ValueError) as error:
         return {'path': str(path), 'error': f'{type(error).__name__}: {error}'}
     meta = sample.get('metadata') or {}
     out = {'path': str(path), 'run': str(path.parents[2]), 'group': int(EPISODE.match(path.parent.name)[1]),
-           # A salvaged episode is copied into later parts of its arm with its first trace directory.
-           'identity': meta.get('tirx_trace_directory') or str(path.parent),
+           # A salvaged episode's copies are its bytes, with its first trace directory.
+           'sha256': hashlib.sha256(content).hexdigest(),
+           'trace': meta.get('tirx_trace_directory') or str(path.parent),
+           'interrupted': 'tirx_interrupted' in meta, 'excluded': bool(meta.get('tirx_excluded')),
            'task': meta.get('start_kernel') or meta.get('task') or meta.get('task_id'),
            'termination': meta.get('tirx_termination'), 'version': (meta.get('tirx_performance_score') or {}).get('version')}
     try:
         stub = path.with_name('kernel-stub.py')
         outcome = replay(meta, hashlib.sha256(stub.read_bytes()).hexdigest() if stub.exists() else None)
-    except (KeyError, TypeError, ValueError) as error:
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
         return {**out, 'error': f'{type(error).__name__}: {error}'}
     if final_unclear(meta):
         out['unclear'] = True
@@ -132,27 +153,54 @@ def row(path):
     return out if outcome is None else {**out, **dict(zip(('recorded', 'v7', 'present', 'reason'), outcome))}
 
 
-def summarize(rows):
-    """The report's parts from every file's row, each episode counted once."""
-    episodes, errors, seen, copies, unfinished = [], [], set(), 0, 0
+def final_groups(episodes):
+    """{(run, group): {identity: row}} of the final directory of each run: of the directories that share an
+    episode, the one with the most finished ones (the last in name order of equals)."""
+    directories, holders = {}, {}
+    for r in episodes:
+        key = r['run'], r['group']
+        directories.setdefault(key, {}).setdefault((r['trace'], r['sha256']), r)
+        holders.setdefault((r['trace'], r['sha256']), []).append(key)
+    final, seen = {}, set()
+    for start in directories:
+        related, pending = set(), [start]
+        while pending:
+            key = pending.pop()
+            if key not in seen:
+                seen.add(key)
+                related.add(key)
+                pending += [other for identity in directories[key] for other in holders[identity]]
+        if related:
+            best = max(related, key=lambda key: (sum(not r['interrupted'] for r in directories[key].values()), key))
+            final[best] = directories[best]
+    return final
+
+
+def summarize(rows, salvaged=()):
+    """The report's parts from every file's row, each episode counted once and as its run's final group has it."""
+    read, errors, gone, unfinished = [], [], [], 0
     for r in rows:
         if 'unfinished' in r:
             unfinished += 1
+        elif 'gone' in r:
+            gone.append(r['path'])
         elif 'error' in r:
             errors.append(r)
-        elif r['identity'] in seen:
-            copies += 1
         else:
-            seen.add(r['identity'])
-            episodes.append(r)
+            read.append(r)
+    groups = final_groups(read)
+    episodes = {}
+    for r in [r for members in groups.values() for r in members.values()] + read:
+        episodes.setdefault((r['trace'], r['sha256']), r)
+    copies, episodes = len(read) - len(episodes), list(episodes.values())
     decided = [r for r in episodes if 'present' in r]
-    groups = {}
-    for r in decided:
-        groups.setdefault((r['run'], r['group']), []).append(r)
+    held = {r['sha256'] for r in read}
+    # As training counts a group: every excluded sibling, whatever excluded it.
     withheld = {rule: sorted(f'{run} group {group}' for (run, group), members in groups.items()
-                             if sum(m[rule] == 'ungraded' for m in members) > MAX_UNGRADED_PER_GROUP)
+                             if sum(m[rule] == 'ungraded' if rule in m else m['excluded'] for m in members.values())
+                             > MAX_UNGRADED_PER_GROUP)
                 for rule in ('v7', 'present')}
-    return {'files': len(episodes) + len(errors) + copies, 'copies': copies, 'unfinished': unfinished, 'errors': errors,
+    return {'files': len(read) + len(errors), 'copies': copies, 'unfinished': unfinished, 'errors': errors,
             'undecided_by_any_rule': len(episodes) - len(decided), 'episodes': len(decided),
             'totals': {rule: dict(Counter(r[rule] for r in decided)) for rule in ('recorded', 'v7', 'present')},
             'changed': [r for r in decided if r['v7'] != r['present']],
@@ -161,7 +209,15 @@ def summarize(rows):
             'final_unclear': [r for r in decided if r.get('unclear') and r['present'] != 'reward'],
             # Ungraded instead of -1 if the read had timed out.
             'maybe_timed_out': [r for r in decided if r.get('unreadable') and r['present'] == '-1'],
-            'groups': len(groups), 'groups_over_the_ungraded_limit': withheld}
+            'groups': len(groups), 'groups_over_the_ungraded_limit': withheld,
+            'groups_under_twenty': sorted(
+                f'{run} group {group}: {count}' for (run, group), members in groups.items()
+                if (count := sum(not m['interrupted'] for m in members.values())) < 20),
+            'outside_final_groups': len(episodes) - sum(map(len, groups.values())),
+            'not_covered': sorted(f"{archive}{'' if archive.exists() else ' (gone)'}: recorded {record.get('kind')}, "
+                                  f"reward {record.get('reward')}" for record, archive in salvaged
+                                  if record.get('episode_sha256') not in held)
+            + [f'{path}: linked, its directory is gone' for path in sorted(gone)]}
 
 
 def main():
@@ -171,17 +227,22 @@ def main():
     parser.add_argument('--jobs', type=int, default=8)
     args = parser.parse_args()
     with ProcessPoolExecutor(args.jobs) as pool:
-        result = summarize(pool.map(row, episode_files(args.roots), chunksize=4))
+        result = summarize(pool.map(row, episode_files(args.roots), chunksize=4), salvage_records(args.roots))
     print(f"{result['files']} files: {result['episodes']} episodes a grading rule decided, "
           f"{result['undecided_by_any_rule']} ended otherwise (stopped, sandbox failure, no candidate at the cap), "
-          f"{result['copies']} salvaged copies, {len(result['errors'])} unreadable; "
+          f"{result['copies']} copies in other parts or views of their run, {len(result['errors'])} unreadable; "
           f"{result['unfinished']} episode directories without an episode.json")
     for rule, counts in result['totals'].items():
         print(f'{rule:9}', ', '.join(f'{name} {count}' for name, count in sorted(counts.items())))
     for rule, names in result['groups_over_the_ungraded_limit'].items():
-        print(f"groups with more than {MAX_UNGRADED_PER_GROUP} ungraded, {rule}: {len(names)} of {result['groups']}")
+        print(f"groups with more than {MAX_UNGRADED_PER_GROUP} ungraded, {rule}: {len(names)} of {result['groups']}",
+              *names, sep='\n  ')
+    print(f"{len(result['groups_under_twenty'])} groups have fewer than twenty finished episodes (--json lists them); "
+          f"{result['outside_final_groups']} episodes were run again in a later part, so are in no final group")
     print(f"\nWithout a correct kernel, the record cannot tell the final kernel.py: {len(result['final_unclear'])}",
           *(r['path'] for r in result['final_unclear']), sep='\n')
+    print(f"\nNot covered, episodes recorded in a salvage directory that no directory read holds: {len(result['not_covered'])}",
+          *result['not_covered'], sep='\n')
     print('\nIn a reason, "?" marks a kernel without a verdict.')
     for title, key, old in (('Changed by the rule', 'changed', 'v7'),
                             ('Graded otherwise when they ran, by an earlier change', 'changed_since_the_run', 'recorded')):

@@ -142,6 +142,52 @@ class ReplayTests(unittest.TestCase):
                     recorded, _, present, _ = module.replay(meta)
                     self.assertEqual(present, recorded)
 
+    def test_a_salvaged_run_is_one_group(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+
+            def write(part, index, name='wrong late', **metadata):
+                path = root / f'image/rollout-bench/{part}/train/group-0-episode-{index}/episode.json'
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps(episode(name, -1., tirx_trace_directory=f'/tmp/{part}/{index}', **metadata)))
+                return path.parent
+
+            def record(part, index, content, archived=True):
+                path = root / f'salvage/run/episodes/{part}/group-0-episode-{index}.json'
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({'kind': 'graded', 'reward': -1.,
+                                            'episode_sha256': hashlib.sha256(content).hexdigest()}))
+                if archived:
+                    path.with_suffix('.tar.gz').write_bytes(b'')
+            first = [write('p1', i) for i in range(8)]
+            for i in range(8, 20):
+                write('p1', i, tirx_interrupted={'reason': 'cancelled'})
+            rerun = write('p1', 20)  # finished, but not carried: the next part ran it again
+            second = [write('p2', i) for i in range(12)]
+            view = root / 'salvage/run/views/p2/train'
+            view.mkdir(parents=True)
+            for slot, directory in enumerate(first + second):
+                (view / f'group-0-episode-{slot}').symlink_to(directory)
+                record(directory.parents[1].name, int(directory.name.split('-')[-1]), (directory / 'episode.json').read_bytes())
+            # An earlier view, one whose target is gone, and an episode that is only in an archive.
+            early = root / 'salvage/run/views/p1/train'
+            early.mkdir(parents=True)
+            (early / 'group-0-episode-0').symlink_to(first[0])
+            (early / 'group-0-episode-1').symlink_to(root / 'gone')
+            record('p0', 3, b'only here')
+            out = root / 'out.json'
+            text = subprocess.run([sys.executable, SCRIPT, root / 'image', root / 'salvage', '--json', out, '--jobs', '2'],
+                                  check=True, capture_output=True, text=True).stdout
+            result = json.loads(out.read_text())
+        self.assertEqual((result['groups'], len(result['changed']), result['copies']), (1, 21, 21))
+        self.assertEqual(result['groups_over_the_ungraded_limit'],
+                         {'v7': [], 'present': [str(view.parent) + ' group 0']})
+        self.assertEqual((result['groups_under_twenty'], result['outside_final_groups']), ([], 13))
+        self.assertEqual(len(result['not_covered']), 2)
+        self.assertIn('p0/group-0-episode-3.tar.gz: recorded graded, reward -1.0', text)
+        self.assertIn('views/p1/train/group-0-episode-1/episode.json: linked, its directory is gone', text)
+        self.assertNotIn(str(rerun), str(result['groups_over_the_ungraded_limit']))
+
     def test_a_deferred_verdict_stands_for_its_candidate(self):
         late = episode('wrong late', -1.)
         late['metadata']['tirx_candidates'][1]['deferred_report'] = {'correct': False, 'failure_kind': 'correctness'}
