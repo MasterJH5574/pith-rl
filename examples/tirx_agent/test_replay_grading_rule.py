@@ -54,7 +54,7 @@ class ReplayTests(unittest.TestCase):
         self.assertIn('(kernel.py ends as 1)', text)
 
     def test_a_final_kernel_not_read_in_time(self):
-        timed_out, unreadable = ({'tirx_terminal_artifact_error': kind} for kind in ('timed_out', 'unreadable'))
+        timed_out, unreadable = ({'tirx_terminal_artifact_error': kind} for kind in ('read_failed', 'unreadable'))
         result, changed, text = self.replay([
             episode('', None, **timed_out), episode('', -1.), episode('good', .7, **timed_out),
             episode('wrong', None, **timed_out), episode('late', None, **timed_out),

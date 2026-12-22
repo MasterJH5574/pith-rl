@@ -82,7 +82,7 @@ def replay(meta):
     reason = describe(candidates, final, error)
     if any(c['report'].get('correct') and c['report'].get('eligible', True) for c in candidates):
         return recorded, 'reward', 'reward', reason
-    present = no_incumbent_score(meta.get('task_id'), candidates, final, final_unknown=error == 'timed_out')['reward']
+    present = no_incumbent_score(meta.get('task_id'), candidates, final, final_unknown=error == 'read_failed')['reward']
     return recorded, named(v7_reward(candidates)), named(present), reason
 
 

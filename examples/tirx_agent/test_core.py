@@ -199,7 +199,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
     UNUSABLE = {'too_large': [RuntimeError("Artifact exceeds prototype's 1 MB limit"),
                               RuntimeError("Artifact exceeds prototype's 1 MB limit.")],
                 'unreadable': [UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')],
-                'timed_out': [RuntimeError('Artifact read timed out'), RuntimeError('Artifact read timed out.')]}
+                'read_failed': [RuntimeError('Artifact read failed: timed out'), RuntimeError('Artifact read failed: exit 137')]}
 
     def test_unusable_kernel_errors_match_the_pinned_sandboxes(self):
         from pathlib import Path
@@ -207,7 +207,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         for name in ('enroot_environment.py', 'environment.py'):
             text = here.joinpath(name).read_text()
             self.assertRegex(text, r"""raise RuntimeError\(['"]Artifact exceeds """)
-            self.assertRegex(text, r"""raise RuntimeError\(['"]Artifact read timed out""")
+            self.assertRegex(text, r"""raise RuntimeError\(f?['"]Artifact read failed""")
 
     async def test_unusable_kernel_is_a_tool_error_not_a_crash(self):
         from .core import KERNEL_ERRORS
@@ -227,10 +227,10 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result.metadata['tirx_drafts'], {})
                     self.assertEqual(result.metadata['tirx_events'][0]['artifact_error'], kind)
                     # At the end it is a missing kernel.py: nothing judged, the no-candidate reward. A
-                    # read that timed out leaves the kernel unknown: not graded.
+                    # read that failed leaves the kernel unknown: not graded.
                     self.assertEqual(result.metadata['tirx_termination'], 'submitted')
                     self.assertEqual((result.status, result.reward),
-                                     ('aborted', None) if kind == 'timed_out' else ('completed', -1))
+                                     ('aborted', None) if kind == 'read_failed' else ('completed', -1))
                     self.assertNotIn('tirx_terminal_evaluation', result.metadata)
                     self.assertEqual(result.metadata['tirx_terminal_artifact_error'], kind)
 

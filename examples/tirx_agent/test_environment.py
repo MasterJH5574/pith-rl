@@ -6,6 +6,7 @@ import tempfile
 import unittest
 import subprocess
 import os
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -195,7 +196,7 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(SandboxInfrastructureError):await env.artifact()
 
     async def test_real_missing_kernel_keeps_original_feedback(self):
-        with patch('examples.tirx_agent.environment.bounded_process',new=AsyncMock(side_effect=[response(1,'No such file'),response(output='true\n')])):
+        with patch('examples.tirx_agent.environment.bounded_process',new=AsyncMock(side_effect=[response(66,'No such file'),response(output='true\n')])):
             with self.assertRaises(FileNotFoundError):await DockerEnvironment('unused').artifact()
 
     async def test_a_sandbox_that_does_not_start_is_not_the_models_time(self):
@@ -238,7 +239,7 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
             os.mkfifo(root / 'pipe')
             kernel = root / 'kernel.py'
             argv = [part.replace('/workspace', directory) for part in enroot_worker.ARTIFACT_ARGV]
-            self.assertEqual(argv[2].count(str(kernel)), 2)
+            self.assertEqual(argv[2].count(str(kernel)), 1)
 
             async def request(method):
                 return enroot_worker.execute(argv, timeout=5, limit=1_000_000)
@@ -253,10 +254,13 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
             made = {'file': lambda: kernel.write_text('source\n'), 'link to a file': lambda: kernel.symlink_to('other.py'),
                     'pipe': lambda: os.mkfifo(kernel), 'link to a pipe': lambda: kernel.symlink_to('pipe'),
                     'device': lambda: kernel.symlink_to('/dev/zero'), 'directory': kernel.mkdir,
+                    'unreadable': lambda: (kernel.write_text('source\n'), kernel.chmod(0)),
+                    **{f'link to {path}': lambda path=path: kernel.symlink_to(path)
+                       for path in ('/proc/self/mem', '/proc/self/attr/exec', '/proc/self/pagemap')},
                     'dangling link': lambda: kernel.symlink_to('none'), 'nothing': lambda: None}
             for name, make in made.items():
                 make()
-                expected = ('source\n', None) if 'file' in name else (None, 'missing')
+                expected = ('source\n', None) if name in ('file', 'link to a file') else (None, 'missing')
                 with self.subTest(name), patch('examples.tirx_agent.environment.bounded_process', docker):
                     for environment in (enroot, sandbox):
                         started = time.monotonic()
@@ -266,6 +270,23 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
                     kernel.rmdir()
                 else:
                     kernel.unlink(missing_ok=True)
+            # cat's own failure is the file's. One that is killed or not there may be ours, and so may the
+            # entry script's exit 1, before the shell.
+            kernel.write_text('source\n')
+            shell = list(argv)
+            argv[2] = shell[2].replace('cat "$p"', '(exit 1)')
+            self.assertNotEqual(argv, shell)
+            self.assertEqual(await read_kernel(enroot), (None, 'missing'))
+            for command, code in (([*shell[:2], shell[2].replace('cat "$p"', "sh -c 'kill -9 $$'")], 137),
+                                  ([*shell[:2], shell[2].replace('cat "$p"', 'no-such-program')], 127),
+                                  ([*shell[:2], shell[2].replace('readlink -f', "sh -c 'kill -9 $$'")], 137),
+                                  ([sys.executable, '-c', 'raise OSError', *shell], 1)):
+                argv[:] = command
+                for environment in (enroot, sandbox):
+                    with self.subTest(command), patch('examples.tirx_agent.environment.bounded_process', docker):
+                        self.assertEqual(await read_kernel(environment), (None, 'read_failed'))
+                        with self.assertRaisesRegex(RuntimeError, f'exit {code}$'):
+                            await environment.artifact()
         self.assertIn('argv, limit = ARTIFACT_ARGV, 1_000_000', Path(enroot_worker.__file__).read_text())
 
     async def test_command_timeout_in_live_sandbox_remains_feedback(self):

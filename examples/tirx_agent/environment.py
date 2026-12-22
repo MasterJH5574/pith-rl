@@ -351,7 +351,7 @@ class DockerEnvironment:
         return result
 
     async def artifact(self):
-        from .enroot_worker import ARTIFACT_ARGV
+        from .enroot_worker import ARTIFACT_ARGV, ARTIFACT_MISSING
         result = await bounded_process([
             "docker", "exec", self.name, "timeout", "-k", "2", "5",
             *ARTIFACT_ARGV,
@@ -359,9 +359,11 @@ class DockerEnvironment:
         if result['exit_code'] or result['timed_out']:
             await self.require_running()
         if result["timed_out"] or result["exit_code"] == 124:
-            raise RuntimeError("Artifact read timed out.")
-        if result["exit_code"] != 0:
+            raise RuntimeError("Artifact read failed: timed out")
+        if result["exit_code"] == ARTIFACT_MISSING:
             raise FileNotFoundError("kernel.py")
+        if result["exit_code"]:
+            raise RuntimeError(f"Artifact read failed: exit {result['exit_code']}")
         if result["truncated"]:
             raise RuntimeError("Artifact exceeds prototype's 1 MB limit.")
         return result["output"]

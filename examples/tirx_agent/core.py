@@ -959,7 +959,7 @@ def compute_reward(report):
 
 
 # The evaluate tool's result for a workspace kernel.py the evaluator cannot take; none records a
-# candidate, and at the episode's end each is a missing kernel.py, except 'timed_out': see finalize.
+# candidate, and at the episode's end each is a missing kernel.py, except 'read_failed': see finalize.
 KERNEL_ERRORS = {
     'missing': 'Write /workspace/kernel.py before evaluating.',
     'too_large': '/workspace/kernel.py exceeds the 1 MB size limit the evaluator accepts. '
@@ -967,8 +967,8 @@ KERNEL_ERRORS = {
     'unreadable': '/workspace/kernel.py could not be read as UTF-8 text. '
                   'Write it as a regular text file before evaluating.',
 }
-# A read that timed out: to the model the same as 'unreadable'.
-KERNEL_ERRORS['timed_out'] = KERNEL_ERRORS['unreadable']
+# A read that timed out or failed: to the model the same as 'unreadable'.
+KERNEL_ERRORS['read_failed'] = KERNEL_ERRORS['unreadable']
 
 
 # "export_check" (generate.py; off by default): an evaluate of a kernel.py that parses but exports
@@ -1024,7 +1024,7 @@ async def read_kernel(environment):
 
     The sandboxes' artifact() (enroot_environment.py, environment.py; pinned, so handled here)
     raises FileNotFoundError also for what is no regular file (e.g. a FIFO), a bare RuntimeError for
-    a file over its 1 MB read limit or a read that timed out, and UnicodeDecodeError for bytes that
+    a file over its 1 MB read limit or a read that timed out or failed, and UnicodeDecodeError for bytes that
     are not UTF-8. Those are the model's file, never the episode's or its group's end. The sandbox's
     own failures (SandboxInfrastructureError, a RuntimeError subclass) and any other error still raise.
     """
@@ -1037,8 +1037,8 @@ async def read_kernel(environment):
     except RuntimeError as error:
         if type(error) is RuntimeError and str(error).startswith('Artifact exceeds'):
             return None, 'too_large'
-        if type(error) is RuntimeError and str(error).startswith('Artifact read timed out'):
-            return None, 'timed_out'
+        if type(error) is RuntimeError and str(error).startswith('Artifact read failed'):
+            return None, 'read_failed'
         raise
 
 
@@ -1377,12 +1377,12 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 # episode is excluded from training (generate.py), never graded -1.
                 sample.metadata["tirx_performance_score"] = {'reward': None, 'failure_kind': 'wait_cap_no_candidate'}
                 return finish(reason, sample.Status.ABORTED, None)
-            if task_metadata.get("task_id") in CALIBRATION or problem == 'timed_out':
+            if task_metadata.get("task_id") in CALIBRATION or problem == 'read_failed':
                 # A deferred re-measure's verdict stands for the candidate's (remeasure_candidates).
                 score = no_incumbent_score(task_metadata.get("task_id"),
                                            [{**c, "report": c.get("deferred_report", c["report"])}
                                             for c in sample.metadata["tirx_candidates"]], final,
-                                           final_unknown=problem == 'timed_out')
+                                           final_unknown=problem == 'read_failed')
                 sample.metadata["tirx_performance_score"] = score
                 return finish(reason, status if score["reward"] is not None else sample.Status.ABORTED, score["reward"])
             return finish(reason, status, -1.0)

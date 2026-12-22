@@ -179,9 +179,9 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
         """The read of kernel.py at the end: timed out (perhaps our fault) against no file."""
         from .core import run_episode
         from .training import exclusion_causes
-        timed_out, missing = RuntimeError('Artifact read timed out'), FileNotFoundError('kernel.py')
+        timed_out, missing = RuntimeError('Artifact read failed: timed out'), FileNotFoundError('kernel.py')
         good = self.reports_of('a')
-        read = ('final_kernel_timed_out', 'final_kernel')
+        read = ('final_kernel_read_failed', 'final_kernel')
         cases = [  # the evaluated kernel's report, the final read, the reward's sign (None: ungraded), the causes
             (None, timed_out, None, [read]), (None, missing, -1, None),
             (good, timed_out, 1, None), (WRONG, timed_out, None, [read]),

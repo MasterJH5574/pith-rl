@@ -310,11 +310,14 @@ class EnrootEnvironment:
         return {key: result[key] for key in ('exit_code', 'timed_out', 'truncated')} | {'output': output}
 
     async def artifact(self):
+        from .enroot_worker import ARTIFACT_MISSING
         result = await self.request('artifact')
         if result['timed_out']:
-            raise RuntimeError('Artifact read timed out')
-        if result['exit_code']:
+            raise RuntimeError('Artifact read failed: timed out')
+        if result['exit_code'] == ARTIFACT_MISSING:
             raise FileNotFoundError('kernel.py')
+        if result['exit_code']:
+            raise RuntimeError(f"Artifact read failed: exit {result['exit_code']}")
         if result['truncated']:
             raise RuntimeError('Artifact exceeds prototype\'s 1 MB limit')
         return result['stdout'].decode()

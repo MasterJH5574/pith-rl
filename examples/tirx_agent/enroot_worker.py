@@ -106,9 +106,15 @@ def become_sandbox_user(argv):
 BUILD_CACHE = Path('.cache/tirx-numsim/build')
 SEED_PARTS = ('cargo-target', 'dependencies')
 PREBUILT = Path('opt/tirx-numsim-build')
-# Reads the model's kernel. Only a regular file or a link to one: a named pipe or device would hold the read
-# until its time limit, which is graded as a failure that may be ours (core.read_kernel). Others are no file.
-ARTIFACT_ARGV = ['/bin/sh', '-c', 'test -f /workspace/kernel.py && exec cat /workspace/kernel.py']
+# Reads the model's kernel. Only a regular file or a link to one, and none of /proc, /sys and /dev, where entries
+# that count as regular files fail to read or never end: a pipe or device would hold the read until its time
+# limit. Exit ARTIFACT_MISSING: there is no such file, or it cannot be read (any step's exit 1). Any other failure
+# (cat killed for memory, or this worker's entry script, whose exit 1 is outside this shell) may be ours
+# (core.read_kernel).
+ARTIFACT_MISSING = 66
+ARTIFACT_ARGV = ['/bin/sh', '-c', 'p=$(readlink -f /workspace/kernel.py) && '
+                 'case $p in /proc/*|/sys/*|/dev/*) false;; esac && test -f "$p" && test -r "$p" && cat "$p"; '
+                 f's=$?; test $s = 1 && exit {ARTIFACT_MISSING}; exit $s']
 # Stderr markers around the gate's registry copy and checker run (stdout carries only the checks).
 GATE_TIMING = 'tirx-gate-timing'
 GATE_COMMAND = (

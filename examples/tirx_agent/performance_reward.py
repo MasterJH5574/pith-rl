@@ -251,7 +251,7 @@ def no_incumbent_score(task, candidates, final=None, final_unknown=False):
     bytes, or the last candidate when none has them (no usable file, or the untouched stub). -1 when an
     evaluation of its bytes failed with a verdict (failure_credit -1), whatever other kernels reached;
     otherwise not graded (reward None, 'ungraded'), also when an earlier kernel certainly failed.
-    final_unknown: the read of kernel.py at the end timed out, so the last kernel is not known and the
+    final_unknown: the read of kernel.py at the end failed, so the last kernel is not known and the
     episode is not graded, whatever its candidates reached. Otherwise an episode without any candidate is
     -1: the model never evaluated a kernel, and excluding it would make not evaluating a way to avoid the
     -1. (core.py excludes the other case that is ours: our waits took the episode's time before it had a
