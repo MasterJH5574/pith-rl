@@ -1,4 +1,4 @@
-# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode/verify/prefill, KDA decode/prefill, grouped FP8 GEMM, GEMM family, GQA attention)
+# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode/verify/prefill, KDA decode/prefill, grouped FP8 GEMM, GEMM family, GQA attention, MXFP8/NVFP4 GEMM)
 
 A registry task (`setup/tirx-b200/tasks/<task>.json`, status `cpu_only`) has its prompt, CPU
 oracle, judge worker and guide in this checkout. A run refuses it until the steps below are done
@@ -245,6 +245,29 @@ gemm_swiglu's first v11 measurement (4165892.157) was refused: run 2 returned ra
 `incomplete` (runs 225.1, 225.7, 210.5 s). The re-measurement (4171117.5, fs-mbz-gpu-603, runs
 211.4, 221.3, 221.1 s, all verdicts complete) set its budget, down from 1586 s. gemm (control
 `gemm_2048.py`, 4165892.160, median 122.6 s) keeps 600 s with no recorded reference.
+
+MXFP8 and NVFP4 GEMM (`mxfp8_gemm`, `mxfp8_gemm_e4m3_b200_2048_4096_2048_v1`; `nvfp4_gemm`,
+`nvfp4_gemm_e2m1_b200_2048_4096_4096_v1`; December 21, `cpu_only`): dense D = A @ B.T, BF16 out, on what the
+two quantize tasks write. Steps 1–3 are done, step 4 does not apply, step 5 remains. The shapes name no model.
+- `mxfp8_gemm`: M 2048, N 4096, K 2048, E4M3 codes, UE8M0 scale codes per row and 32 K (SFA [2048,64],
+  SFB [4096,64]), the arithmetic of fp8_blockwise_gemm. Codes 97..157, or 0 over an all-zero block.
+- `nvfp4_gemm`: M 2048, N 4096, K 4096, packed E2M1 (even element in the low nibble), E4M3 scale codes per
+  row and 16 K (SFA [2048,256], SFB [4096,256]) and float32 global scales GA, GB that divide the result
+  (alpha = 1 / (GA GB) in FlashInfer and tirx_kernels). Twice the arithmetic, for FP4's doubled rate.
+- The scales are plain row-major. FlashInfer, cuDNN and tirx_kernels GEMMs take them interleaved per 128 rows;
+  a kernel converts with one 4-byte (MXFP8) or 16-byte (NVFP4) load per row and 128-byte K tile.
+Tolerance: the FP8 GEMMs' 0.5 BF16 ULP(|ref| + E) + E, E = 2 gamma_n sum|products|, n = K, or K + 8 for NVFP4
+(the global scales' roundings). Beyond the BF16 rounding, float32 variants (one matmul, partial sums of 16,
+32 or 128 K, Torch, a reciprocal off by 2^-22) use at most 0.14% (MXFP8) and 0.06% (NVFP4) of E over seeds
+0-2 and every case. Rejected: a scale matrix ignored, transposed, read as swizzled, with a doubled block, one
+scale per pair, bytes of a word reversed, the first K block's or the next row's scale; E4M3 subnormals
+flushed; a K tile dropped; a BF16 accumulator; a truncated output; for NVFP4 also A's nibbles swapped and
+global scales ignored or multiplied. Swapping the nibbles of both operands leaves D unchanged and passes.
+Controls: tcgen05 with hardware block scaling (mxf8f6f4 scale_vec::1X; mxf4nvf4 scale_vec::4X), one CTA per
+128x128 tile after fp8_blockwise_gemm's. NumSim accepts both on every case and rejects both negatives (every
+MMA using its K tile's first scales). Warm gates (5472945.0, fs-mbz-cpu-003, AMD EPYC Genoa rather than a GPU
+node's Xeon, 4 gate CPUs, NumSim layer built there): medians 77.1 and 78.9 s, peak 2.0 GiB, so 600 s each.
+Oracle work per request at 2 BLAS threads there: ORACLE (fp8_blockwise_gemm: 23.3 s).
 
 ## 1. Task specifications and promotion (CPU)
 

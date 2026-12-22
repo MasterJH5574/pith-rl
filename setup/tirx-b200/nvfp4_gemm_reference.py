@@ -136,9 +136,6 @@ def cases(seed):
     # Any codes under any scales (zero scales over nonzero codes included), global scales far apart.
     yield 'independent_scales', _case(codes(any_byte, M), _scales(rng, M, 0, MAX_SCALE), 1.7 * 2.0**-29,
                                       codes(any_byte, N), _scales(rng, N, 0, MAX_SCALE), 1.3 * 2.0**22)
-    # Scales that vary only along K, and moderately (1 .. 7.5): every block contributes visibly.
-    ka, kb = (_scales(rng, 1, 0x38, 0x4F) for _ in range(2))
-    yield 'k_block_scales', _case(codes(any_byte, M), np.tile(ka, (M, 1)), 3.0, codes(any_byte, N), np.tile(kb, (N, 1)), 0.7)
     # Every code +-6 under the largest scale, and the smallest global scales: the largest sums and outputs.
     six = np.resize(np.array([0x77, 0x7F, 0xF7, 0xFF], dtype='uint8'), 256)
     top = lambda rows: np.full((rows, KB), MAX_SCALE, dtype='uint8')

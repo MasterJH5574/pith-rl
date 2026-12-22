@@ -1807,7 +1807,7 @@ class BlockScaledGemm(OracleContract):
         'scale_of_b_ignored': ({'missing': ('SFB',)}, None),
         **{f'{read}_scales_of_{operand[-1].lower()}': ({operand.lower(): read}, ['independent_scales'])
            for operand in ('SFA', 'SFB') for read in SCALE_READS if read != 'plain'},
-        'first_k_block_scale': ({'sfa': 'first_k_block'}, ['k_block_scales']),
+        'first_k_block_scale': ({'sfa': 'first_k_block'}, ['random', 'scaled_rows_and_zero_blocks']),
         'neighbour_row_scale': ({'sfb': 'next_row'}, ['scaled_rows_and_zero_blocks']),
         'last_k_tile_dropped': ({'drop_last': 128}, None),
         'bf16_accumulator': ({'partials': 128, 'partial_dtype': BF16}, ['cancellation']),
@@ -1859,6 +1859,7 @@ class BlockScaledGemm(OracleContract):
 class Mxfp8GemmTests(BlockScaledGemm, unittest.TestCase):
     TASK = 'mxfp8_gemm'
     WRONG = {**BlockScaledGemm.WRONG,
+             'one_k_block_scale_everywhere': ({'sfb': 'first_k_block'}, ['k_block_scales']),
              'flushed_e4m3_subnormals': ({'flush': True}, ['e4m3_subnormal_codes']),
              'truncated_output': ({'truncate': True}, ['e4m3_subnormal_codes'])}
 
