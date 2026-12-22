@@ -959,7 +959,7 @@ def compute_reward(report):
 
 
 # The evaluate tool's result for a workspace kernel.py the evaluator cannot take; none records a
-# candidate, and at the episode's end each is a missing kernel.py.
+# candidate, and at the episode's end each is a missing kernel.py, except 'timed_out': see finalize.
 KERNEL_ERRORS = {
     'missing': 'Write /workspace/kernel.py before evaluating.',
     'too_large': '/workspace/kernel.py exceeds the 1 MB size limit the evaluator accepts. '
@@ -967,6 +967,8 @@ KERNEL_ERRORS = {
     'unreadable': '/workspace/kernel.py could not be read as UTF-8 text. '
                   'Write it as a regular text file before evaluating.',
 }
+# A read that timed out: to the model the same as 'unreadable'.
+KERNEL_ERRORS['timed_out'] = KERNEL_ERRORS['unreadable']
 
 
 # "export_check" (generate.py; off by default): an evaluate of a kernel.py that parses but exports
@@ -1036,7 +1038,7 @@ async def read_kernel(environment):
         if type(error) is RuntimeError and str(error).startswith('Artifact exceeds'):
             return None, 'too_large'
         if type(error) is RuntimeError and str(error).startswith('Artifact read timed out'):
-            return None, 'unreadable'
+            return None, 'timed_out'
         raise
 
 
@@ -1351,9 +1353,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     async def finalize(reason, status):
         if hasattr(deadline, 'disarm'):
             deadline.disarm()  # the final evaluation is not cut short by the wait cap
-        final = None  # the digest of kernel.py as the episode leaves it
+        final, problem = None, None  # the digest of kernel.py as the episode leaves it, or why it has none
         if evaluate_final_candidate:
-            # A kernel.py the evaluator cannot take ends as a missing one.
+            # A kernel.py the evaluator cannot take ends as a missing one; one whose read timed out is
+            # unknown, perhaps for a cause of ours, so without a correct kernel the episode is not graded.
             source, problem = await read_kernel(environment)
             if problem and problem != 'missing':
                 sample.metadata['tirx_terminal_artifact_error'] = problem
@@ -1374,11 +1377,12 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 # episode is excluded from training (generate.py), never graded -1.
                 sample.metadata["tirx_performance_score"] = {'reward': None, 'failure_kind': 'wait_cap_no_candidate'}
                 return finish(reason, sample.Status.ABORTED, None)
-            if task_metadata.get("task_id") in CALIBRATION:
+            if task_metadata.get("task_id") in CALIBRATION or problem == 'timed_out':
                 # A deferred re-measure's verdict stands for the candidate's (remeasure_candidates).
-                score = no_incumbent_score(task_metadata["task_id"],
+                score = no_incumbent_score(task_metadata.get("task_id"),
                                            [{**c, "report": c.get("deferred_report", c["report"])}
-                                            for c in sample.metadata["tirx_candidates"]], final)
+                                            for c in sample.metadata["tirx_candidates"]], final,
+                                           final_unknown=problem == 'timed_out')
                 sample.metadata["tirx_performance_score"] = score
                 return finish(reason, status if score["reward"] is not None else sample.Status.ABORTED, score["reward"])
             return finish(reason, status, -1.0)

@@ -53,6 +53,17 @@ class ReplayTests(unittest.TestCase):
         self.assertIn('1:correctness 2:cpu_check_timeout?', text)
         self.assertIn('(kernel.py ends as 1)', text)
 
+    def test_a_final_kernel_not_read_in_time(self):
+        timed_out, unreadable = ({'tirx_terminal_artifact_error': kind} for kind in ('timed_out', 'unreadable'))
+        result, changed, text = self.replay([
+            episode('', None, **timed_out), episode('', -1.), episode('good', .7, **timed_out),
+            episode('wrong', None, **timed_out), episode('late', None, **timed_out),
+            # Runs before the rule recorded both causes alike.
+            episode('', -1., **unreadable), episode('late', None, **unreadable), episode('good', .7, **unreadable)])
+        self.assertEqual(changed, {0: ('-1', 'ungraded'), 3: ('-1', 'ungraded')})
+        self.assertEqual([r['reason'] for r in result['maybe_timed_out']], ['no candidate (final kernel.py: unreadable)'])
+        self.assertIn('the record does not say which: 1', text)
+
     def test_a_deferred_verdict_stands_for_its_candidate(self):
         late = episode('wrong late', -1.)
         late['metadata']['tirx_candidates'][1]['deferred_report'] = {'correct': False, 'failure_kind': 'correctness'}

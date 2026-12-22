@@ -66,10 +66,11 @@ def exclusion_causes(sample):
     """The candidates that left a training episode ungraded; None when it is not ungraded or an
     inference abort ended it (no candidate to blame), and the episode stops the run.
 
-    An episode is ungraded when it verified no kernel and its last one reached no verdict
-    (no_incumbent_score's 'ungraded'; every candidate without a verdict is listed), or when its winner's
-    evaluation could not be verified (performance_reward.final_score). Whatever the cause (the CPU checker, the GPU worker, the GPU or the judge's time limit),
-    the episode is excluded from training, not graded."""
+    An episode is ungraded when it verified no kernel and its last one reached no verdict or could not
+    be read in time (no_incumbent_score's 'ungraded'; every candidate without a verdict is listed, and
+    that read), or when its winner's evaluation could not be verified (performance_reward.final_score).
+    Whatever the cause (the CPU checker, the GPU worker, the GPU or the judge's time limit), the episode
+    is excluded from training, not graded."""
     from .performance_reward import failure_credit
 
     meta = sample.metadata
@@ -81,7 +82,12 @@ def exclusion_causes(sample):
         best = meta.get('tirx_best') or {}
         return [failure_cause({'id': best.get('id'), 'sha256': best.get('sha256'),
                                'report': meta.get('tirx_report') or {}}, stage='final_score')]
-    return [failure_cause(c) for c in meta.get('tirx_candidates', []) if failure_credit(c['report']) is None] or None
+    causes = [failure_cause(c) for c in meta.get('tirx_candidates', []) if failure_credit(c['report']) is None]
+    if meta.get('tirx_terminal_artifact_error') == 'timed_out':
+        causes.append(failure_cause({'report': {'failure_kind': 'final_kernel_timed_out',
+                                                'error': 'Reading kernel.py at the end of the episode timed out'}},
+                                    stage='final_kernel'))
+    return causes or None
 
 
 def excluded_episode(sample, reason, causes):

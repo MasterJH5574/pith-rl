@@ -244,21 +244,23 @@ def group_advantages(outcomes, excluded=0):
     mu,sigma=mean(rewards),pstdev(rewards)
     return [(r-mu)/(sigma+1e-6) for r in rewards]
 
-def no_incumbent_score(task, candidates, final=None):
+def no_incumbent_score(task, candidates, final=None, final_unknown=False):
     """The score of an episode that verified no kernel: that of its last kernel.
 
     final is the sha256 of kernel.py at the episode's end. The last kernel is the candidate with those
     bytes, or the last candidate when none has them (no usable file, or the untouched stub). -1 when an
     evaluation of its bytes failed with a verdict (failure_credit -1), whatever other kernels reached;
-    otherwise not graded (reward None, 'ungraded'), also when an earlier kernel certainly failed. An
-    episode without any candidate is -1: the model never evaluated a kernel, and excluding it would make
-    not evaluating a way to avoid the -1. (core.py excludes the one case that is ours: our waits took
-    the episode's time before it had a candidate, wait_cap_no_candidate.)
+    otherwise not graded (reward None, 'ungraded'), also when an earlier kernel certainly failed.
+    final_unknown: the read of kernel.py at the end timed out, so the last kernel is not known and the
+    episode is not graded, whatever its candidates reached. Otherwise an episode without any candidate is
+    -1: the model never evaluated a kernel, and excluding it would make not evaluating a way to avoid the
+    -1. (core.py excludes the other case that is ours: our waits took the episode's time before it had a
+    candidate, wait_cap_no_candidate.)
     """
     digests = [c['sha256'] for c in candidates]
     last = final if final in digests else digests[-1] if digests else None
-    excluded = bool(candidates) and all(failure_credit(c['report']) is None for c in candidates
-                                        if c['sha256'] == last)
+    excluded = final_unknown or bool(candidates) and all(
+        failure_credit(c['report']) is None for c in candidates if c['sha256'] == last)
     score = {'version':VERSION, 'task_id':task, 'reward':None if excluded else -1.,
              'failure_kind':'ungraded' if excluded else 'no_verified_kernel'}
     ungraded = sum(failure_credit(c['report']) is None for c in candidates)

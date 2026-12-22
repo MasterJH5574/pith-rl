@@ -175,6 +175,48 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.reward if result.reward is None or result.reward < 0 else 1, expected)
                 self.assertEqual(result.status == 'aborted', expected is None)
 
+    async def test_a_final_kernel_that_could_not_be_read_in_time_is_unknown(self):
+        """The read of kernel.py at the end: timed out (perhaps our fault) against no file."""
+        from .core import run_episode
+        from .training import exclusion_causes
+        timed_out, missing = RuntimeError('Artifact read timed out'), FileNotFoundError('kernel.py')
+        good = self.reports_of('a')
+        read = ('final_kernel_timed_out', 'final_kernel')
+        cases = [  # the evaluated kernel's report, the final read, the reward's sign (None: ungraded), the causes
+            (None, timed_out, None, [read]), (None, missing, -1, None),
+            (good, timed_out, 1, None), (WRONG, timed_out, None, [read]),
+            (KILL, timed_out, None, [(KILL['failure_kind'], KILL.get('stage')), read]), (WRONG, missing, -1, None)]
+        for report, error, expected, causes in cases:
+            with self.subTest(report=(report or {}).get('failure_kind', report and 'good'), error=str(error)):
+                class Files(Environment):
+                    async def run(self, command):
+                        self.source = command
+                        return {'exit_code': 0, 'output': ''}
+
+                    async def artifact(self):
+                        if self.source == 'gone':
+                            raise error
+                        return await super().artifact()
+                commands = ['a', '!', 'gone'] if report else ['gone']
+                sample, tokenizer = Sample(), Tokenizer()
+                sample.metadata['task_id'] = TASK
+
+                async def infer(ids, remaining):
+                    step = commands.pop(0)
+                    tokens = tokenizer.encode('{"name":"evaluate","arguments":{}}' if step == '!' else
+                                              '{"name":"run_command","arguments":{"command":"%s"}}' % step)
+                    return {'text': '', 'meta_info': {'output_token_logprobs': [[-0.3, t, None] for t in tokens],
+                                                      'finish_reason': {'type': 'stop'}}}
+
+                async def evaluate(source, metadata):
+                    return report
+                result = await run_episode(None, sample, tokenizer, infer, Files(), evaluate,
+                                           max_turns=len(commands), evaluate_final_candidate=True)
+                self.assertEqual(result.reward if result.reward is None or result.reward < 0 else 1, expected)
+                self.assertEqual(result.status == 'aborted', expected is None)
+                found = exclusion_causes(result)
+                self.assertEqual(found and [(c['failure_kind'], c['stage']) for c in found], causes)
+
     def reports_of(self, source):
         return reports([.002], source)[0]
 

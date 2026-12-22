@@ -198,8 +198,8 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
     # The pinned sandboxes' own errors (enroot_environment.py and environment.py artifact()).
     UNUSABLE = {'too_large': [RuntimeError("Artifact exceeds prototype's 1 MB limit"),
                               RuntimeError("Artifact exceeds prototype's 1 MB limit.")],
-                'unreadable': [RuntimeError('Artifact read timed out'), RuntimeError('Artifact read timed out.'),
-                               UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')]}
+                'unreadable': [UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')],
+                'timed_out': [RuntimeError('Artifact read timed out'), RuntimeError('Artifact read timed out.')]}
 
     def test_unusable_kernel_errors_match_the_pinned_sandboxes(self):
         from pathlib import Path
@@ -226,10 +226,11 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result.metadata['tirx_candidates'], [])
                     self.assertEqual(result.metadata['tirx_drafts'], {})
                     self.assertEqual(result.metadata['tirx_events'][0]['artifact_error'], kind)
-                    # At the end it is a missing kernel.py: nothing judged, the no-candidate reward.
+                    # At the end it is a missing kernel.py: nothing judged, the no-candidate reward. A
+                    # read that timed out leaves the kernel unknown: not graded.
                     self.assertEqual(result.metadata['tirx_termination'], 'submitted')
-                    self.assertEqual(result.status, 'completed')
-                    self.assertEqual(result.reward, -1)
+                    self.assertEqual((result.status, result.reward),
+                                     ('aborted', None) if kind == 'timed_out' else ('completed', -1))
                     self.assertNotIn('tirx_terminal_evaluation', result.metadata)
                     self.assertEqual(result.metadata['tirx_terminal_artifact_error'], kind)
 
