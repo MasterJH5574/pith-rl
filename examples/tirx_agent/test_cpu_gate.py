@@ -114,6 +114,37 @@ class GateOrderTests(unittest.TestCase):
         self.assertEqual({c['failure_kind'] for c in checks.values()}, {'compile_error'})
 
 
+class ExpressionSizeTests(unittest.TestCase):
+    """harness_check.largest_expression: the tree size of a shared expression, without walking the tree."""
+
+    class Node:
+        def __init__(self, **operands): self.__dict__.update(operands)
+        def __chandle__(self): return id(self)
+
+    def size(self, nodes, **limits):
+        tool = load_tool(None)
+        return tool.largest_expression(nodes, **{'limit': tool.EXPRESSION_NODES, 'seconds': 60, **limits})
+
+    def test_a_value_used_twice_per_step_doubles(self):
+        nodes = [self.Node()]
+        for _ in range(10):
+            nodes.append(self.Node(a=nodes[-1], b=nodes[-1]))
+        self.assertEqual(self.size(nodes), 2 ** 11 - 1)
+        for _ in range(40):
+            nodes.append(self.Node(args=[nodes[-1], nodes[-1]]))
+        self.assertGreater(self.size(nodes), 2_000_000)
+
+    def test_a_long_chain_or_many_expressions_stay_small(self):
+        chain = [self.Node()]
+        for _ in range(5000):
+            chain.append(self.Node(a=chain[-1], b=1))
+        self.assertEqual(self.size(chain + [self.Node() for _ in range(5000)]), 5001)
+
+    def test_a_walk_out_of_time_has_no_size(self):
+        ticks = iter(range(100))
+        self.assertIsNone(self.size([self.Node() for _ in range(5000)], seconds=2, clock=lambda: next(ticks)))
+
+
 class TraceLimitTests(unittest.TestCase):
     """harness_check.bounded_load: a kernel load past the time or memory limit is a TraceLimitExceeded."""
 
