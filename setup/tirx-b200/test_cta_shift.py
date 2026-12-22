@@ -353,6 +353,26 @@ class ShiftTests(unittest.TestCase):
                         self.assertEqual(gate['report']['analysis_normalization'].get('checked_ctas'), checked)
                         self.assertEqual(full['verdict'] == 'clean', name == 'clean')
 
+    def test_large_launch_keeps_its_sampled_synccheck(self):
+        # 5,000 CTAs: the full search is estimated past its 30 s limit, that of the representatives is not.
+        import tirx_harness
+        shapes = {'A': (1250, 4, 16), 'B': (1250, 2, 16), 'C': (1250, 4, 16)}
+        inputs = {n: np.zeros(s, dtype='uint16') for n, s in shapes.items()}
+
+        def large(**changes):
+            source = window(**changes).replace('(64, 4, 16)', '(1250, 4, 16)').replace('(64, 2, 16)', '(1250, 2, 16)')
+            return self.normalized(source.replace('grid=256', 'grid=5000'))
+        func, info = large(), {}
+        report = cc.representative_check('synccheck', func, inputs, info)
+        self.assertFalse(cc._within_limits(report, analyze_ctas(func)['max_class']))
+        self.assertEqual((report['verdict'], info['launched_ctas']), ('clean', 5000))
+        self.assertLess(info['checked_ctas'], 5000)
+        self.assertEqual(tirx_harness.synccheck(func, inputs).to_dict()['verdict'], 'clean')
+        # A barrier that some warps of one position skip is still found, by the full launch.
+        broken = large(BARRIER='with txl.if_((pos != 1247) | (t < 16)), txl.then_():\n        txl.cuda.cta_sync()')
+        self.assertIsNone(cc.representative_check('synccheck', broken, inputs, {}))
+        self.assertEqual(tirx_harness.synccheck(broken, inputs).to_dict()['verdict'], 'error')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -256,7 +256,9 @@ def representative_check(mode, func, inputs, normalization):
     reduced result is used as is; one with findings only through carried_report, which keeps the
     data races and uninitialized reads of the representatives, each a defect of that CTA of the
     launch, in the launch's own ids. A refusal, any other result, non-zero inputs, and search usage
-    that could reach a limit on the full launch all return None, and the caller checks every CTA."""
+    that could reach a limit all return None, and the caller checks every CTA. The usage is that of
+    the search that ran, on the representatives: a launch whose own search would end incomplete at a
+    limit, and hence ungraded, is graded by it."""
     import tirx_harness
     from tvm_ffi import structural_equal
     if any(np.asarray(value).any() for value in inputs.values()):
@@ -280,7 +282,10 @@ def representative_check(mode, func, inputs, normalization):
         report = getattr(tirx_harness, mode)(plan['reduced'], dict(inputs)).to_dict()
     except Exception:  # an analysis or reduced-launch fault is never a verdict
         return None
-    if not _within_limits(report, plan['max_class']):
+    # The limits bound the search that ran, and that search covers every class. Whether the full
+    # launch's own search would have ended inside them (scale = the largest class) says nothing about
+    # a CTA: it only decides between this result and an incomplete one.
+    if not _within_limits(report, 1):
         return None
     if report.get('verdict') != 'clean':
         try:
