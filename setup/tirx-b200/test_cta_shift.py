@@ -1,0 +1,265 @@
+"""Class terms by exact sums and representative-only addresses keep the proof: python -m unittest test_cta_shift.
+
+Requires the native TIRx runtime, not CI (the end-to-end tests also NumSim, as test_cta_classes). `recheck`
+is an independent, enumerating check of an accepted plan: it evaluates every collected value and every
+global address of (a sample of) the CTAs at every thread and iteration and compares them with the
+representative's. It is slow and complete where the analysis is fast and symbolic.
+"""
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+import checker_compat as cc
+from checker_compat import CtaRefuse, analyze_ctas, normalize_for_checks
+from factory_contract import load_kernel
+
+# A causal window of up to W keys over N positions, H heads: CTA c is one (position, head). The number of
+# keys, the first key and the masks depend on the position; the shared addresses do not.
+WINDOW = '''import tirx_kernels.tirx_lite as txl
+
+
+@txl.kernel()
+def gemm(
+    A: txl.Tensor((64, 4, 16), "bfloat16"),
+    B: txl.Tensor((64, 2, 16), "bfloat16"),
+    C: txl.Tensor((64, 4, 16), "bfloat16"),
+):
+    txl.device_entry(launch=txl.cuda.LaunchConfig(grid=256, block=32))
+    c = txl.cta_id()
+    pos = c // 4
+    h = c % 4
+    g = h // 2
+    t = txl.thread_id()
+    pool = txl.smem_pool()
+    ps = pool.alloc([32], "float32")
+    nkeys = txl.min(txl.int32(8), pos + txl.int32(1))
+    kbase = pos - nkeys + txl.int32(1)
+    raw = txl.local_scalar("uint16")
+    val = txl.local_scalar("float32")
+    acc = txl.local_scalar("float32")
+    txl.assign(acc, txl.float32(0.0))
+    PRELUDE
+    with txl.if_(FIRST), txl.then_():
+        with txl.serial(16) as d:
+            txl.ptx.ld.global_.b16(raw, B.ptr_to([kbase + t, g, d]))
+            txl.ptx["cvt.f32.bf16"](val, raw)
+            txl.ptx.add.f32(acc, acc, val)
+    txl.ptx.st.shared.f32(ps.ptr_to([SLOT]), acc)
+    BARRIER
+    with txl.serial(8) as j:
+        with txl.if_(SECOND), txl.then_():
+            txl.ptx.ld.shared.f32(val, ps.ptr_to([j]))
+            txl.ptx.add.f32(acc, acc, val)
+    out = txl.local_scalar("uint16")
+    txl.ptx["cvt.rn.bf16.f32"](out, acc)
+    with txl.if_(t < 16), txl.then_():
+        txl.ptx.st.global_.b16(C.ptr_to([ROW, h, t]), out)
+    EXTRA
+'''
+# The same shape written as a script function: its assignments are lets, and it loads elements directly.
+SCRIPT = '''from tvm_tirx.script import tirx as T
+
+
+@T.function
+def gemm(A: T.Tensor((64, 4, 16), "bfloat16"), B: T.Tensor((64, 2, 16), "bfloat16"), C: T.Tensor((64, 4, 16), "bfloat16")):
+    with T.device_entry(launch=T.cuda.LaunchConfig(grid=256, block=16)):
+        c = T.cuda.block_idx("x")
+        t = T.cuda.linear_thread_id()
+        pos = c // 4
+        h = c % 4
+        first = T.max(T.int32(0), pos - T.int32(7))
+        key = first + t
+        ps = T.alloc_shared((16,), "float32", align=16)
+        acc = T.local_scalar("float32", init=0.0)
+        out = T.local_scalar("bfloat16")
+        if key <= pos:
+            acc = acc + T.cast(A[pos, h, t], "float32") * T.cast(B[key, h // 2, t], "float32")
+        ps[key - first] = acc
+        T.cuda.cta_sync()
+        acc = ps[(t + 1) % 16]
+        EXTRA
+        C[pos, h, t] = T.cast(acc, "bfloat16")
+'''
+DEFAULT = {'FIRST': 't < nkeys', 'SECOND': 'j < nkeys', 'SLOT': 't', 'BARRIER': 'txl.cuda.cta_sync()',
+           'ROW': 'pos', 'PRELUDE': 'pass', 'EXTRA': 'pass'}
+
+
+def window(**changes):
+    source = WINDOW
+    for name, value in {**DEFAULT, **changes}.items():
+        source = source.replace(name, value)
+    return source
+
+
+def recheck(func, sample=512, seed=0):
+    """analyze_ctas(func), its claims checked by enumeration; returns the plan."""
+    seen = []
+    collect = cc._Analysis.collect_key
+
+    def recording(self, expr):
+        seen.append((self, expr, [s for k, s, _ in self.loops if k == 'for'],
+                     [g for k, g, _ in self.loops if k == 'if']))
+        return collect(self, expr)
+    with patch.object(cc._Analysis, 'collect_key', recording):
+        plan = analyze_ctas(func)
+    analysis, rep_of = seen[0][0] if seen else cc._Analysis(func).run(), plan['rep_of']
+    ids = np.arange(analysis.ncta)
+    if len(ids) > sample:
+        ids = np.unique(np.r_[ids[:16], ids[-16:], np.random.default_rng(seed).choice(ids, sample, replace=False)])
+    values = 0
+    for _, expr, loops, guards in seen:
+        for start in range(0, len(ids), 16):
+            chunk = ids[start:start + 16]
+            out = []
+            for who in (chunk, rep_of[chunk]):
+                try:
+                    ev, valid = cc._site_points(analysis, {'loops': loops, 'guards': guards}, who)
+                    out.append(None if ev is None else (np.broadcast_to(np.asarray(ev(expr)), valid.shape), valid))
+                except (CtaRefuse, cc._TooLarge) as error:
+                    out.append(type(error))
+            if any(isinstance(x, type) for x in out):
+                continue  # not computable without running the kernel (it reads memory, say)
+            if out[0] is None or out[1] is None:
+                assert out[0] is out[1], f'{expr}: only one of a CTA and its representative iterates'
+                continue
+            (mine, valid), (rep, rep_valid) = out
+            assert np.array_equal(valid, rep_valid), f'{expr}: a CTA and its representative iterate differently'
+            assert np.array_equal(mine[valid], rep[valid]), f'{expr} differs between a CTA and its representative'
+            values += 1
+    written, moved = analysis.written(), {}
+    for site in analysis.sites:
+        backing = cc._key(site['info']['backing'])
+        for chunk, address, valid, rep in cc._site_chunks(analysis, site, ids, rep_of):
+            delta = address - rep
+            assert not np.any(valid & (delta % 16 != 0)), 'an access moves off its alignment'
+            assert not valid.any() or (address[valid].min() >= 0 and address[valid].max() + site['width']
+                                       <= analysis.backing_bytes[backing]), 'an access leaves its tensor'
+            if backing in written:
+                for cta, row, ok in zip(chunk, delta, valid):
+                    for d in np.unique(row[ok]):
+                        assert moved.setdefault((backing, int(cta)), int(d)) == d, 'not one translation'
+    plan['rechecked_values'] = values
+    return plan
+
+
+class ShiftTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / 'kernel.py'
+
+    def normalized(self, source):
+        self.path.write_text(source)
+        return normalize_for_checks(load_kernel(self.path))[0]
+
+    def test_a_window_needs_one_cta_per_key_count(self):
+        # 8 key counts; the position (64 values) and the head only move global addresses.
+        for name, source in {
+                'mask by the count': window(),
+                'mask by the position': window(FIRST='kbase + t <= pos', SECOND='kbase + j <= pos'),
+                'shared slot by the position': window(SLOT='kbase + t - kbase'),
+                'direct loads and lets': SCRIPT.replace('EXTRA', 'pass'),
+                'first key by a select': window(PRELUDE='kbase = txl.Select(pos < 7, txl.int32(0), pos - 7)'),
+        }.items():
+            with self.subTest(name):
+                plan = recheck(self.normalized(source))
+                self.assertEqual((plan['classes'], plan['max_class']), (8, 57 * 4))
+                self.assertGreater(plan['rechecked_values'], 0)
+
+    def test_what_still_makes_or_splits_a_class(self):
+        cases = {
+            # the head picks a shared slot: 8 key counts x 4 heads
+            'head in a shared address': (window(SLOT='(t + h) % 32'), 32),
+            # the position itself decides a branch, stored or multiplied by a thread value: every position
+            'position stored': (window(PRELUDE='x = txl.local_scalar("int32", pos)'), 64),
+            'position times thread': (window(EXTRA='with txl.if_(t * pos == txl.int32(5)), txl.then_():\n'
+                                                   '        txl.cuda.warp_sync()'), 64),
+            'position under a modulo': (window(EXTRA='with txl.if_((t + pos) % 3 == txl.int32(5)), txl.then_():\n'
+                                                     '        txl.cuda.warp_sync()'), 64),
+        }
+        for name, (source, classes) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(recheck(self.normalized(source))['classes'], classes)
+
+    def test_a_wrapping_sum_is_not_a_sum(self):
+        # uint8: t + 4 * pos wraps from position 57 on, so its comparison does not depend on
+        # B = 4 * pos - 250 alone; the operands are class terms, and evaluating them is what is left.
+        wrap = window(PRELUDE='u = txl.cast(t, "uint8") + txl.cast(pos * 4, "uint8")',
+                      EXTRA='with txl.if_(u < txl.cast(pos * 4, "uint8")), txl.then_():\n        txl.cuda.warp_sync()')
+        self.assertEqual(recheck(self.normalized(wrap))['classes'], 64)
+
+    def test_refusals(self):
+        cases = {
+            'two positions write a row': (window(ROW='pos // 2'), 'share written bytes'),
+            'last position writes outside': (window(ROW='pos + pos // 63'), 'outside'),
+            'first positions read before the tensor': (window(FIRST='t < 8', PRELUDE='kbase = pos - 7'), 'outside'),
+            'one key too many': (window(FIRST='t <= nkeys'), 'outside'),
+            'a global element as a destination': (
+                SCRIPT.replace('EXTRA', 'T.ptx.mov.b16(C[pos, h, t], out)'), 'global element'),
+            'a divisor from the CTA index': (
+                SCRIPT.replace('EXTRA', 'z = 100 // (pos - 40)'), 'division by zero'),
+        }
+        for name, (source, reason) in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(CtaRefuse) as refused:
+                    analyze_ctas(self.normalized(source))
+                self.assertIn(reason, str(refused.exception))
+
+    def test_a_variable_bound_twice_is_refused(self):
+        import tvm_tirx as tvm
+        func = self.normalized(window())
+        analysis = cc._Analysis(func)
+        var = tvm.tirx.Var('v', 'int32')
+        analysis.bind(var, tvm.tirx.const(1, 'int32'))
+        with self.assertRaises(CtaRefuse):
+            analysis.bind(var, tvm.tirx.const(2, 'int32'))
+
+    def test_representative_points_decide_like_every_ctas_points(self):
+        # The enumeration of every CTA (sites that are not sums) and of the representatives agree.
+        class NoShift:
+            def __init__(self, *_):
+                raise cc._NotAffine()
+        sources = [window(), window(ROW='pos // 2'), window(ROW='pos + pos // 63'), window(FIRST='t <= nkeys'),
+                   window(FIRST='kbase + t <= pos'), window(ROW='(pos * 5) % 64'), window(ROW='63 - pos')]
+        for source in sources:
+            func, out = self.normalized(source), []
+            for shift in (cc._Shift, NoShift):
+                with patch.object(cc, '_Shift', shift):
+                    try:
+                        out.append(analyze_ctas(func)['reps'])
+                    except CtaRefuse as error:
+                        out.append(str(error).split(' in [')[0].split(' outside')[0])
+            self.assertEqual(*out)
+
+    def test_seeded_bugs_keep_their_full_launch_verdict(self):
+        import tirx_harness
+        from harness_check import check, diagnostic
+        shapes = {'A': (64, 4, 16), 'B': (64, 2, 16), 'C': (64, 4, 16)}
+        cases = {
+            'clean': (window(), 8),
+            'shared race': (window(BARRIER='pass'), 8),
+            'shared race at one key count': (
+                window(BARRIER='with txl.if_(nkeys != 5), txl.then_():\n        txl.cuda.cta_sync()'), 8),
+            'shared race at one position': (
+                window(BARRIER='with txl.if_(pos != 37), txl.then_():\n        txl.cuda.cta_sync()'), 9),
+            'two positions write a row': (window(ROW='pos // 2'), None),
+        }
+        for name, (source, checked) in cases.items():
+            with self.subTest(name), patch('harness_check.static_shape', lambda p, spec=None: shapes[str(p.name)]):
+                func = self.normalized(source)
+                inputs = {n: np.zeros(s, dtype='uint16') for n, s in shapes.items()}
+                for mode in ('racecheck', 'synccheck'):
+                    gate = check(self.path, mode)
+                    full = getattr(tirx_harness, mode)(func, inputs).to_dict()
+                    self.assertEqual(gate['report']['verdict'], full['verdict'], mode)
+                    self.assertEqual(gate['failure_kind'], diagnostic({'tool': mode, 'report': full})['failure_kind'])
+                    if mode == 'racecheck':
+                        self.assertEqual(gate['report']['analysis_normalization'].get('checked_ctas'), checked)
+                        self.assertEqual(full['verdict'] == 'clean', name == 'clean')
+
+
+if __name__ == '__main__':
+    unittest.main()

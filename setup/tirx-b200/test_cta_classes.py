@@ -300,13 +300,38 @@ class ExactEvaluationTests(unittest.TestCase):
 
 
 class DisjointTests(unittest.TestCase):
+    @staticmethod
+    def disjoint(starts, owners, width):
+        checker_compat._disjoint_across_ctas(
+            *checker_compat._merged(np.array(starts), np.array(owners), width), 'C')
+
     def test_overlap_only_between_ctas(self):
-        ok = (np.array([0, 4, 100, 104, 8, 12, 108, 112]), np.array([0, 0, 0, 0, 1, 1, 1, 1]))
-        checker_compat._disjoint_across_ctas(*ok, 4, 'C')
-        checker_compat._disjoint_across_ctas(np.array([0, 0, 4]), np.array([0, 0, 1]), 4, 'C')
+        self.disjoint([0, 4, 100, 104, 8, 12, 108, 112], [0, 0, 0, 0, 1, 1, 1, 1], 4)
+        self.disjoint([0, 0, 4], [0, 0, 1], 4)
         for starts, owners in (([0, 4, 6], [0, 0, 1]), ([0, 0], [0, 1]), ([8, 0, 100, 2], [0, 0, 1, 2])):
             with self.assertRaises(CtaRefuse):
-                checker_compat._disjoint_across_ctas(np.array(starts), np.array(owners), 4, 'C')
+                self.disjoint(starts, owners, 4)
+
+    def test_agrees_with_a_byte_map(self):
+        rng, seen = np.random.default_rng(0), {True: 0, False: 0}
+        for _ in range(3000):
+            pieces, users = [], {}
+            for _ in range(rng.integers(1, 4)):  # one per site, of its own points and owners
+                n, width = int(rng.integers(1, 7)), int(rng.choice([1, 2, 4, 8]))
+                starts, owners = rng.integers(0, 90, n), rng.integers(0, 4, n)
+                pieces.append(checker_compat._merged(starts, owners, width))
+                for start, owner in zip(starts, owners):
+                    for byte in range(start, start + width):
+                        users.setdefault(byte, set()).add(owner)
+            shared = any(len(u) > 1 for u in users.values())
+            try:
+                checker_compat._disjoint_across_ctas(*(np.concatenate(p) for p in zip(*pieces)), 'C')
+                refused = False
+            except CtaRefuse:
+                refused = True
+            self.assertEqual(refused, shared, pieces)
+            seen[shared] += 1
+        self.assertGreater(min(seen.values()), 300)
 
 
 if __name__ == '__main__':
