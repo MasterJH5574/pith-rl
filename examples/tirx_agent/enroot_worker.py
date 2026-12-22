@@ -33,6 +33,7 @@ REGISTRY_ENTRIES = {'silu_and_mul_worker.py', 'add_rmsnorm_worker.py', 'mxfp8_qu
                     'fp8_blockwise_gemm_worker.py', 'gemm_swiglu_worker.py', 'gemv_decode_worker.py',
                     'grouped_gemm_worker.py', 'gdn_verify_worker.py',
                     'gdn_prefill_worker.py', 'kda_decode_worker.py', 'kda_prefill_worker.py',
+                    'mxfp8_gemm_worker.py', 'nvfp4_gemm_worker.py',
                     'gemm_mlp_m128_n14336_k4096_worker.py', 'gemv_decode_m16_n4096_k14336_worker.py',
                     'silu_and_mul_t512_d14336_worker.py', 'add_rmsnorm_t768_d7168_worker.py',
                     'mxfp8_quantize_t512_d14336_worker.py'}
@@ -48,7 +49,7 @@ JUDGE_FILES = {'b200_worker.py', 'native_reference.py', 'harness_benchmark_commo
                'fp8_blockwise_gemm_reference.py', 'gemm_swiglu_reference.py', 'gemv_decode_reference.py',
                'grouped_gemm_reference.py', 'gdn_verify_reference.py',
                'gdn_prefill_reference.py', 'kda_decode_reference.py',
-               'kda_prefill_reference.py',
+               'kda_prefill_reference.py', 'block_scaled_gemm.py', 'mxfp8_gemm_reference.py', 'nvfp4_gemm_reference.py',
                'gemm_mlp_m128_n14336_k4096_reference.py', 'gemv_decode_m16_n4096_k14336_reference.py',
                'silu_and_mul_t512_d14336_reference.py', 'add_rmsnorm_t768_d7168_reference.py',
                'mxfp8_quantize_t512_d14336_reference.py'} | REGISTRY_ENTRIES

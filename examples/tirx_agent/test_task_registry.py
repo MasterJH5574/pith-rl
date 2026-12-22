@@ -191,7 +191,8 @@ class CpuGateBudgetTests(unittest.TestCase):
                     'gqa_causal_prefill': 196, 'gqa_prefill_d256': 325, 'paged_gqa_decode': 180,
                     'gemm_mlp': 234, 'fp8_blockwise_gemm': 180,
                     'gemm_swiglu': 443, 'gemv_decode': 278, 'grouped_gemm': 180,
-                    'gdn_verify': 180, 'gdn_prefill': 237, 'kda_decode': 180, 'kda_prefill': 291}
+                    'gdn_verify': 180, 'gdn_prefill': 237, 'kda_decode': 180, 'kda_prefill': 291,
+                    'mxfp8_gemm': 180, 'nvfp4_gemm': 180}
         self.assertEqual({name: task_registry.command_timeout(name) for name in task_registry.tasks()}, expected)
         task = task_registry.get_task('silu_and_mul')
         for reference, seconds in ((None, 600), (16.1, 180), (90, 180), (90.1, 181), (250.2, 501), (300, 600), (900, 600)):
@@ -407,7 +408,8 @@ class RegistryRefusalTests(unittest.TestCase):
                          [*LEGACY, 'silu_and_mul', 'add_rmsnorm', 'mxfp8_quantize', 'nvfp4_quantize', 'gdn_decode', 'grouped_fp8_gemm',
                           'gqa_window_attention', 'gqa_causal_prefill', 'gqa_prefill_d256', 'gemm_mlp',
                           'fp8_blockwise_gemm', 'gemm_swiglu', 'gemv_decode', 'grouped_gemm',
-                          'gdn_verify', 'gdn_prefill', 'kda_decode', 'kda_prefill'])
+                          'gdn_verify', 'gdn_prefill', 'kda_decode', 'kda_prefill',
+                          'mxfp8_gemm', 'nvfp4_gemm'])
         ids = [s.task_id for t in task_registry.tasks().values() for s in t.shapes.values()]
         self.assertEqual(len(ids), len(set(ids)))
         for task in task_registry.tasks().values():

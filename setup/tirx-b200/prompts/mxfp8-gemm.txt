@@ -1,0 +1,19 @@
+Implement a dense MXFP8 GEMM on B200 (sm_100a), D = A @ B.T with M=2048, N=4096,
+K=2048. Inputs (contiguous, row-major): A uint8 [2048,2048], the FP8 E4M3 (e4m3fn)
+codes of A; SFA uint8 [2048,64], UE8M0 scale codes, SFA[m,j] for A[m,32j:32j+32];
+B uint8 [4096,2048], the E4M3 codes of B (K contiguous); SFB uint8 [4096,64], UE8M0
+scale codes, SFB[n,j] for B[n,32j:32j+32]. Both scale matrices are plain row-major
+(linear, not swizzled). Write BF16 D [2048,4096]:
+  D[m,n] = bf16( sum_k e4m3(A[m,k])*2^(SFA[m,k/32]-127) * e4m3(B[n,k])*2^(SFB[n,k/32]-127) )
+Every scale code lies in [97,157], or is 0 for a block whose 32 codes are all zero.
+E4M3 codes are never NaN and include subnormals. Accumulate in FP32 (any order).
+The independent evaluator accepts |D - ref| <= 0.5 BF16 ULP(|ref|+E) + E, with
+E = 2 gamma_K sum_k|products| (gamma_K = K u/(1-K u), u = 2^-24, K = 2048),
+against a float64 reference. Preserve the inputs and write every element of D.
+Choose instructions freely.
+
+Write /workspace/kernel.py exporting mxfp8_gemm(A,SFA,B,SFB,D) in one of the accepted forms described in
+/opt/tirx-docs/MXFP8_GEMM.md. That guide also describes the knowledge base and the checking
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+
+Budget: {max_turns} turns, {max_context} context tokens.

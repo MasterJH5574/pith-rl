@@ -1733,6 +1733,234 @@ class Fp8BlockwiseGemmTests(OracleContract, unittest.TestCase):
         pass  # the scale and code checks above cover the float inputs and NaN codes
 
 
+def e4m3_fields(codes):
+    """float32 values of E4M3 codes from their bit fields (independent of quant_formats' table)."""
+    codes = codes.astype('int32')
+    exponent, mantissa = (codes >> 3) & 15, codes & 7
+    magnitude = np.where(exponent == 0, np.ldexp(np.float32(mantissa), -9), np.ldexp(np.float32(8 + mantissa), exponent - 10))
+    return np.where(codes & 0x80, -magnitude, magnitude).astype('float32')
+
+
+def e2m1_fields(packed, high_first=False):
+    """float32 [R, 2C] of packed E2M1 bytes [R, C] from their bit fields, the low nibble first."""
+    nibbles = [packed & 0xF, packed >> 4]
+    codes = np.stack(nibbles[::-1] if high_first else nibbles, axis=-1).reshape(len(packed), -1).astype('int32')
+    exponent, mantissa = (codes >> 1) & 3, codes & 1
+    magnitude = np.where(exponent == 0, np.float32(mantissa) / 2, np.ldexp(np.float32(2 + mantissa), exponent - 2))
+    return np.where(codes & 8, -magnitude, magnitude).astype('float32')
+
+
+# How a kernel may misread a plain [rows, columns] scale matrix (columns = K / block).
+SCALE_READS = {
+    'plain': lambda s: s,
+    'transposed': lambda s: s.reshape(s.shape[::-1]).T,  # stored as [K / block, rows]
+    'swizzled': lambda s: s.reshape(-1, s.shape[1] // 4, 32, 4, 4).transpose(0, 3, 2, 1, 4).reshape(s.shape),  # 128 x 4 tiles
+    'first_k_block': lambda s: s[:, :1].repeat(s.shape[1], axis=1),
+    'doubled_block': lambda s: s[:, np.arange(s.shape[1]) // 2],  # one scale per 2 blocks, columns 0, 0, 1, 1, ..
+    'pair_first': lambda s: s[:, np.arange(s.shape[1]) // 2 * 2],  # the first scale of each pair for both
+    'word_reversed': lambda s: s.reshape(len(s), -1, 4)[..., ::-1].reshape(s.shape),  # bytes of each word reversed
+    'next_row': lambda s: np.roll(s, -1, axis=0),
+}
+
+
+def block_scaled_numpy(o, state, *, sfa='plain', sfb='plain', missing=(), flush=False, high_first=False, globals_='divide',
+                       partials=None, partial_dtype='float32', drop_last=0, truncate=False, alpha_error=0.0):
+    """The MXFP8 or NVFP4 GEMM from the task text in float32, independent of the oracle's decoding, with
+    switchable mistakes: a scale matrix misread (SCALE_READS) or ignored, E4M3 subnormals (codes or scales)
+    flushed, A's nibbles swapped, wrong use of the global scales, a narrower accumulator, dropped K
+    columns, a truncated output. `partials` is the K width of the FP32 partial sums (None: one matmul)."""
+    fp4 = o.BLOCK == 16
+    operands = []
+    for name, scale_name, read in (('A', 'SFA', sfa), ('B', 'SFB', sfb)):
+        codes = e2m1_fields(state[name], high_first and name == 'A') if fp4 else e4m3_fields(state[name])
+        if flush and not fp4:
+            codes = np.where(np.abs(codes) < 2.0**-6, 0, codes).astype('float32')
+        scales = SCALE_READS[read](state[scale_name])
+        if fp4:
+            scales = e4m3_fields(scales)
+            scales = np.where(scales < 2.0**-6, 0, scales).astype('float32') if flush else scales
+        else:
+            scales = np.ldexp(np.float32(1), scales.astype('int32') - 127)
+        if scale_name in missing:
+            scales = np.ones_like(scales)
+        operands.append(codes * scales.repeat(o.BLOCK, axis=1))
+    a, b = operands
+    width, k = partials or o.K, o.K - drop_last
+    out = np.zeros((o.M, o.N), dtype='float32')
+    for start in range(0, k, width):
+        part = slice(start, min(start + width, k))
+        out = (out + a[:, part] @ b[:, part].T).astype(partial_dtype).astype('float32')
+    if fp4:
+        ga, gb = (np.float32(1) if name in missing else state[name][0] for name in ('GA', 'GB'))
+        scale = ga * gb
+        out = out * (np.float32(1) / scale * np.float32(1 + alpha_error) if globals_ == 'divide' else scale)
+    if truncate:
+        return {**state, 'D': ((out.view('uint32') & np.uint32(0xFFFF0000)) >> 16).astype('uint16').view(BF16)}
+    return {**state, 'D': out.astype(BF16)}
+
+
+class BlockScaledGemm(OracleContract):
+    """What the MXFP8 and NVFP4 GEMM oracles share."""
+    ACCEPTED = {'one_matmul': {}, 'per_tile_partials': {'partials': 128}, 'per_block_partials': {'partials': 32}}
+    WRONG = {
+        'scale_of_a_ignored': ({'missing': ('SFA',)}, None),
+        'scale_of_b_ignored': ({'missing': ('SFB',)}, None),
+        **{f'{read}_scales_of_{operand[-1].lower()}': ({operand.lower(): read}, ['independent_scales'])
+           for operand in ('SFA', 'SFB') for read in SCALE_READS if read != 'plain'},
+        'first_k_block_scale': ({'sfa': 'first_k_block'}, ['random', 'scaled_rows_and_zero_blocks']),
+        'neighbour_row_scale': ({'sfb': 'next_row'}, ['scaled_rows_and_zero_blocks']),
+        'last_k_tile_dropped': ({'drop_last': 128}, None),
+        'bf16_accumulator': ({'partials': 128, 'partial_dtype': BF16}, ['cancellation']),
+    }
+
+    def kernel(self, **options):
+        return lambda state: block_scaled_numpy(self.oracle, state, **options)
+
+    def test_accumulation_orders_are_accepted_with_margin(self):
+        for name, options in self.ACCEPTED.items():
+            with self.subTest(kernel=name):
+                for case, inputs in self.oracle.cases(0):
+                    expected = self.oracle.reference(inputs)
+                    out = np.asarray(self.kernel(**options)(inputs)['D']).astype('float64')
+                    half_ulp = 0.5 * importlib.import_module('oracle_common').bf16_ulp(expected['D'])
+                    # Beyond the BF16 rounding, FP32 accumulation uses a small part of the allowance E.
+                    allowance = self.oracle.allowed_error(expected) - half_ulp
+                    excess = np.abs(out - expected['D']) - half_ulp
+                    self.assertTrue((excess <= allowance / 16).all(), case)
+
+    def test_wrong_kernels_are_rejected(self):
+        for name, (options, cases) in self.WRONG.items():
+            with self.subTest(kernel=name):
+                self.assert_rejected(self.kernel(**options), cases=cases)
+
+        def last_row_missing(before, after):
+            return {**after, 'D': np.concatenate([after['D'][:-1], before['D'][-1:]])}
+
+        def scale_written(before, after):
+            after['SFB'] = after['SFB'].copy()
+            after['SFB'][0, 0] ^= 1
+            return after
+        for name, change in (('last_row_missing', last_row_missing), ('input_written', scale_written)):
+            with self.subTest(kernel=name):
+                self.assert_rejected(mutate(self.oracle, change), cases=['random'])
+
+    def assert_contract(self, good, broken):
+        self.oracle.reference(good)
+        for name, change in broken.items():
+            inputs = {k: v.copy() for k, v in good.items()}
+            change(inputs)
+            with self.subTest(contract=name), self.assertRaises(ValueError):
+                self.oracle.reference(inputs)
+
+    def test_non_finite_inputs_are_outside_the_contract(self):
+        pass  # test_scale_contract_is_enforced covers the NaN codes and the global scales
+
+
+class Mxfp8GemmTests(BlockScaledGemm, unittest.TestCase):
+    TASK = 'mxfp8_gemm'
+    ACTIVE = True
+    WRONG = {**BlockScaledGemm.WRONG,
+             'one_k_block_scale_everywhere': ({'sfb': 'first_k_block'}, ['k_block_scales']),
+             'flushed_e4m3_subnormals': ({'flush': True}, ['e4m3_subnormal_codes']),
+             'truncated_output': ({'truncate': True}, ['e4m3_subnormal_codes'])}
+
+    def inputs(self):
+        o = self.oracle
+        return {'A': np.zeros((o.M, o.K), 'uint8'), 'SFA': np.full((o.M, o.KB), 127, 'uint8'),
+                'B': np.zeros((o.N, o.K), 'uint8'), 'SFB': np.full((o.N, o.KB), 127, 'uint8')}
+
+    def test_reference_values(self):
+        inputs = self.inputs()
+        inputs['A'][0, 0], inputs['SFA'][0, 0] = 0x40, 130  # 2.0 * 8
+        inputs['B'][5, 0], inputs['SFB'][5, 0] = 0x38, 126  # 1.0 * 0.5: D[0, 5] = 8
+        inputs['A'][3, 1000], inputs['SFA'][3, 31] = 0x01, 124  # E4M3 subnormal 2^-9 * 2^-3
+        inputs['B'][300, 1000], inputs['SFB'][300, 31] = 0xFE, 129  # -448 * 4
+        expected = self.oracle.reference(inputs)
+        self.assertEqual(expected['D'][0, 5], 8.0)
+        self.assertEqual(expected['D'][3, 300], 2.0**-12 * -448 * 4)
+        self.assertEqual(expected['sumabs'][3, 300], 2.0**-12 * 448 * 4)
+        # Half a BF16 ULP of 8 plus E = 2 gamma_2048 * 8.
+        self.assertAlmostEqual(self.oracle.allowed_error(expected)[0, 5], 2.0**-5 + 16 * 2048 / (2**24 - 2048), places=12)
+        self.assertEqual(np.count_nonzero(expected['D']), 2)
+
+    def test_scale_contract_is_enforced(self):
+        good = self.inputs()
+        good['A'][:, :32], good['SFA'][:, 0] = 0x80, 0  # a block of (negative) zeros may have scale code 0
+        self.assert_contract(good, {
+            'scale_too_large': lambda x: x['SFA'].__setitem__((3, 1), 158),
+            'scale_too_small': lambda x: x['SFB'].__setitem__((1, 2), 96),
+            'scale_nan': lambda x: x['SFB'].__setitem__((1, 2), 255),
+            'zero_scale_over_a_nonzero_code': lambda x: x['A'].__setitem__((7, 31), 1),
+            'e4m3_nan_code': lambda x: x['B'].__setitem__((0, 0), 0xFF)})
+
+    def test_operands_are_what_the_linear_quantizer_writes(self):
+        """mxfp8_quantize's Q (its oracle's reference) split into codes and scales is this task's A and SFA."""
+        o, quantizer = self.oracle, importlib.import_module('mxfp8_reference')
+        x = np.random.default_rng(3).normal(size=(quantizer.T, quantizer.D)).astype('float32').astype(BF16)
+        x[:, 64:96] = 0
+        q = quantizer.pack(*quantizer.reference({'X': x})['as_is'])
+        codes, scales = q[:x.size].reshape(x.shape), q[x.size:].reshape(len(x), -1)
+        decoded = o._dequantize(codes, scales)
+        self.assertTrue((scales[:, 2] == 0).all())
+        # A normal E4M3 code is within 1/16 of the value.
+        self.assertLess(np.abs(decoded - x.astype('float64')).max(), np.abs(x.astype('float64')).max() / 16)
+
+
+class Nvfp4GemmTests(BlockScaledGemm, unittest.TestCase):
+    TASK = 'nvfp4_gemm'
+    ACTIVE = True
+    ACCEPTED = {**BlockScaledGemm.ACCEPTED, 'approximate_reciprocal': {'alpha_error': 2.0**-22}}
+    WRONG = {**BlockScaledGemm.WRONG,
+             'swapped_nibbles_of_a': ({'high_first': True}, None),
+             'global_scale_of_a_ignored': ({'missing': ('GA',)}, None),
+             'global_scales_ignored': ({'missing': ('GA', 'GB')}, None),
+             'multiplied_by_global_scales': ({'globals_': 'multiply'}, None),
+             'flushed_e4m3_subnormal_scales': ({'flush': True}, ['e4m3_subnormal_scales']),
+             'truncated_output': ({'truncate': True}, ['e4m3_subnormal_scales'])}
+
+    def inputs(self):
+        o = self.oracle
+        return {'A': np.zeros((o.M, o.K // 2), 'uint8'), 'SFA': np.full((o.M, o.KB), 0x38, 'uint8'),
+                'GA': np.ones(1, 'float32'), 'B': np.zeros((o.N, o.K // 2), 'uint8'),
+                'SFB': np.full((o.N, o.KB), 0x38, 'uint8'), 'GB': np.ones(1, 'float32')}
+
+    def test_reference_values(self):
+        inputs = self.inputs()
+        inputs['GA'][0], inputs['GB'][0] = 4.0, 0.5  # divide by 2
+        inputs['A'][0, 0], inputs['SFA'][0, 0] = 0x50, 0x40  # element 1 is 3, scale 2
+        inputs['B'][5, 0], inputs['SFB'][5, 0] = 0xA7, 0x30  # element 0 is 6, element 1 is -1, scale 0.5
+        inputs['A'][3, 1000], inputs['SFA'][3, 125] = 0x01, 0x01  # element 2000 is 0.5, subnormal scale 2^-9
+        inputs['B'][300, 1000], inputs['SFB'][300, 125] = 0x0F, 0x7E  # -6 * 448
+        expected = self.oracle.reference(inputs)
+        self.assertEqual(expected['D'][0, 5], 3 * 2 * -1 * 0.5 / 2)
+        self.assertEqual(expected['D'][3, 300], 0.5 * 2.0**-9 * -6 * 448 / 2)
+        self.assertEqual(expected['sumabs'][3, 300], 0.5 * 2.0**-9 * 6 * 448 / 2)
+        # Half a BF16 ULP of 1.5 plus E = 2 gamma_4104 * 1.5.
+        self.assertAlmostEqual(self.oracle.allowed_error(expected)[0, 5], 2.0**-8 + 3 * 4104 / (2**24 - 4104), places=12)
+        self.assertEqual(np.count_nonzero(expected['D']), 2)
+
+    def test_scale_contract_is_enforced(self):
+        self.assert_contract(self.inputs(), {
+            'scale_nan': lambda x: x['SFA'].__setitem__((3, 1), 0x7F),
+            'negative_scale': lambda x: x['SFB'].__setitem__((1, 2), 0x81),
+            'zero_global_scale': lambda x: x['GA'].__setitem__(0, 0.0),
+            'large_global_scale': lambda x: x['GB'].__setitem__(0, 2.0**31),
+            'nan_global_scale': lambda x: x['GB'].__setitem__(0, np.nan)})
+
+    def test_operands_are_what_the_linear_quantizer_writes(self):
+        """nvfp4_quantize's Q (its oracle's reference) split into codes and scales is this task's A and SFA,
+        and G its GA: the decoded values are the quantizer's input."""
+        o, quantizer = self.oracle, importlib.import_module('nvfp4_reference')
+        x = np.random.default_rng(3).uniform(0.5, 1, size=(quantizer.T, quantizer.D)).astype('float32').astype(BF16)
+        g = np.array([2688.0], 'float32')
+        expected = quantizer.reference({'X': x, 'G': g})['as_is']
+        q = quantizer.pack(expected['codes'], expected['scales'])
+        packed, scales = q[:quantizer.DATA].reshape(len(x), -1), q[quantizer.DATA:].reshape(len(x), -1)
+        decoded = o._dequantize(packed, scales) / g[0]
+        # The largest E2M1 step below 6 is 2: at most 1/6 of the block's largest value, plus the scale's rounding.
+        self.assertLess(np.abs(decoded - x.astype('float64')).max(), 0.25)
+
+
 def swiglu_numpy(o, state, *, acc_dtype='float32', round_gu=False, swap_gate_up=False, approximate=False,
                  ftz_sigmoid=False):
     """The fused GEMM + SwiGLU from the spec in float32, with switchable mistakes: a narrower
