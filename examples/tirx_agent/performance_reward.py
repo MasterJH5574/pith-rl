@@ -47,6 +47,17 @@ for task, calibration in HARNESS_CALIBRATION['tasks'].items():
     CALIBRATION[task] = (calibration['reference_ms'], calibration['worker'],
                          calibration['worker_sha256'], calibration['reference_sha256'])
 
+# The stored PyTorch time of each task (GEMM has none: its baseline is a TIRx kernel), which the judge does not time
+# in an evaluation. Shown to the model as torch_ms and never part of a reward. rl/baseline_times.py derives it.
+BASELINE_TIMES = json.loads((_SETUP / 'baseline-times.json').read_text())['tasks']
+
+
+def baseline_ms(report):
+    """The reference's time for this report: its own, when its request timed one (calibration, and every
+    evaluation before 2026-12-23), else its task's stored one; None for a task without one."""
+    return report.get('baseline_ms') or BASELINE_TIMES.get(report.get('task_id'), {}).get('baseline_ms')
+
+
 # Not here: cpu_check_memory_exceeded, the trusted CPU analysis out of its memory on these
 # bytes. That is the checker's limit, not evidence against the kernel (a kernel that hit it
 # was its group's fastest on the B200), so it is not graded either (training.exclusion_causes).
@@ -78,6 +89,13 @@ class UnverifiedEvaluation(ValueError):
     never the candidate's: final_score leaves the episode ungraded."""
 
 
+def pinned_backends(task, r):
+    """The timer backends the calibration pins for this report: its requests timed the kernel and then the
+    reference, with the same number of samples each; a report without a baseline timed the kernel alone."""
+    pinned = HARNESS_CALIBRATION['tasks'][task]['timing_backends']
+    return pinned if 'baseline_ms' in r else pinned[:len(pinned) // 2]
+
+
 def score_evaluation(task, digest, r):
     """The score of a correct kernel from its own evaluation r, once r is verified as this calibration's.
     median_latency_ms is the evaluation's latency_ms, the median of its timed samples."""
@@ -87,7 +105,7 @@ def score_evaluation(task, digest, r):
                 or r.get('timer_id') != HARNESS_CALIBRATION['timer_id']
                 or any(r.get('trusted_source_hashes', {}).get(name) != pinned
                        for name, pinned in HARNESS_CALIBRATION['timing_sha256'].items())
-                or r.get('timing_backends') != HARNESS_CALIBRATION['tasks'][task]['timing_backends']):
+                or r.get('timing_backends') != pinned_backends(task, r)):
             raise UnverifiedEvaluation('Unverified harness timing identity or backend')
     elif ('_rc0_' in task or '_rc2_' in task or '_stable_' in task) and (r.get('compiler_version') != ('0.1.0' if '_stable_' in task else '0.1.0rc2' if '_rc2_' in task else '0.1.0rc0')
             or r.get('timer_id') != 'cuda-event-batch-rc0-v1'
@@ -103,7 +121,7 @@ def score_evaluation(task, digest, r):
     if wrong:
         raise UnverifiedEvaluation('Unverified source, task, device, correctness or benchmark version: '
                                    + ', '.join(wrong))
-    for field in ('latency_ms', 'baseline_ms'):
+    for field in ('latency_ms', *(('baseline_ms',) if 'baseline_ms' in r else ())):
         value = r.get(field)
         if not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
             raise UnverifiedEvaluation('Invalid timing')

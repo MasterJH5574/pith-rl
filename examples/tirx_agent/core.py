@@ -10,7 +10,8 @@ import time
 from copy import deepcopy
 
 from .episode_clock import WaitCapExceeded, excluded
-from .performance_reward import CALIBRATION, VERSION, final_score, no_incumbent_score, start_kernel_score
+from .performance_reward import (CALIBRATION, VERSION, baseline_ms, final_score, no_incumbent_score,
+                                 start_kernel_score)
 from .deferred_remeasure import Deferral
 from . import api_hints
 from . import finding_feedback as feedback
@@ -420,13 +421,13 @@ BEST_KEYS = ('latency_ms', START_SPEEDUP, 'speedup')
 
 def _timing(report, start_ms=None):
     """A passing report's latency and its speedup: over the start kernel's start_ms, or, without a start kernel
-    (None), over PyTorch with the PyTorch time, where that is the timed baseline (the registry tasks and
-    attention; GEMM's is a TIRx kernel)."""
+    (None), over PyTorch with the PyTorch time (performance_reward.baseline_ms: the task's stored one), where
+    that is the task's baseline (the registry tasks and attention; GEMM's is a TIRx kernel)."""
     timing = {'latency_ms': report['latency_ms']}
     if start_ms is not None:
         timing[START_SPEEDUP] = float(f'{start_ms / report["latency_ms"]:.3g}')
         return timing
-    torch_ms = report.get('baseline_ms')
+    torch_ms = baseline_ms(report)
     if str(report.get('baseline', '')).startswith('Torch') and torch_ms:
         timing.update(torch_ms=torch_ms, speedup=float(f'{torch_ms / report["latency_ms"]:.3g}'))
     return timing
@@ -1031,25 +1032,31 @@ def fit_observations(observations, tokenizer, frame, cap, framed_ids=None):
     return found, whole
 
 
+def check_report(report):
+    """Raise unless the report keeps the trusted evaluator's contract: boolean verdicts and, for a correct
+    kernel, a finite positive latency (and baseline, when its request timed one)."""
+    if not isinstance(report.get("correct"), bool):
+        raise ValueError("Evaluator must return a boolean correct field.")
+    if not isinstance(report.get("eligible", True), bool):
+        raise ValueError("Evaluator eligible field must be boolean.")
+    if report["correct"]:
+        timings = [float(report[key]) for key in ("latency_ms", "baseline_ms") if key == "latency_ms" or key in report]
+        if not all(math.isfinite(x) and x > 0 for x in timings):
+            raise ValueError("Evaluator timings must be finite and positive.")
+
+
 def compute_reward(report):
-    """Return versioned terminal credit, or the legacy score for unversioned reports."""
+    """Return versioned terminal credit, or the legacy score (over the report's own baseline_ms) for
+    unversioned reports: those of a task without a calibration, which no real run accepts."""
     if "performance_score" in report:
         score = report["performance_score"]
         if score["version"] != VERSION:
             raise ValueError("Unknown terminal reward version")
         return score["reward"]
-    if not isinstance(report.get("correct"), bool):
-        raise ValueError("Evaluator must return a boolean correct field.")
-    if not isinstance(report.get("eligible", True), bool):
-        raise ValueError("Evaluator eligible field must be boolean.")
-    if not report["correct"]:
+    check_report(report)
+    if not report["correct"] or not report.get("eligible", True):
         return -1.0
-    baseline, latency = float(report["baseline_ms"]), float(report["latency_ms"])
-    if not all(math.isfinite(x) and x > 0 for x in (baseline, latency)):
-        raise ValueError("Evaluator timings must be finite and positive.")
-    if not report.get("eligible", True):
-        return -1.0
-    return 1.0 + max(-0.5, min(1.0, math.log2(baseline / latency)))
+    return 1.0 + max(-0.5, min(1.0, math.log2(float(report["baseline_ms"]) / float(report["latency_ms"]))))
 
 
 # The evaluate tool's result for a workspace kernel.py the evaluator cannot take; none records a
@@ -1409,7 +1416,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       else None)
             if report is None:
                 report = deepcopy(await evaluate(source, deepcopy(task_metadata)))
-        compute_reward(report)  # Validate the trusted evaluator contract.
+        check_report(report)
         record = {"id": len(sample.metadata["tirx_candidates"]) + 1,
                   "sha256": digest,
                   "source": source,
@@ -1556,7 +1563,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             async def run():
                 nonlocal best
                 report = deepcopy(await evaluate(c["source"], deepcopy(task_metadata)))
-                compute_reward(report)  # Validate the trusted evaluator contract.
+                check_report(report)
                 # Kept at once: a later repeat may fail for want of a sandbox (finalize).
                 c["deferred_report"] = report
                 if (report["correct"] and report.get("eligible", True)

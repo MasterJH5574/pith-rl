@@ -1,8 +1,12 @@
 """Identity, failure and noise regressions for the versioned final score."""
 from hashlib import sha256
+import json
 import math
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import AsyncMock
+from . import performance_reward
 from .performance_reward import (CALIBRATION,COMPILER,DEVICE,VERSION,apply_reward_formula,final_score,
                                   group_advantages,resolve_reward,reward_terms,score_evaluation)
 TASK=next(iter(CALIBRATION))
@@ -189,6 +193,59 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):group_advantages(rows[:-1])
         rows[-1]=dict(rows[-1],task_id='other')
         with self.assertRaises(ValueError):group_advantages(rows)
+
+
+class BaselineTests(unittest.TestCase):
+    """An evaluation times the kernel alone; reports that also timed the reference stay readable."""
+    def report(self,task,timed):
+        reference,worker,worker_hash,oracle=CALIBRATION[task]
+        backends=performance_reward.HARNESS_CALIBRATION['tasks'][task]['timing_backends']
+        return dict(task_id=task,correct=True,eligible=True,numerically_correct=True,sha256=SHA,device_uuid=DEVICE,
+                    compiler_version=COMPILER,timer_id=performance_reward.HARNESS_CALIBRATION['timer_id'],
+                    trusted_source_hashes={worker:worker_hash,**performance_reward.HARNESS_CALIBRATION['timing_sha256']},
+                    reference_sha256=oracle,service_instance_id='i',service_request_id='r',latency_ms=.02,
+                    timing_backends=backends if timed else backends[:3],**({'baseline_ms':.05} if timed else {}))
+
+    def test_the_score_is_the_same_with_and_without_a_baseline(self):
+        for task in ('gemm_bf16_b200_open_nt_128_stable_harness_v12','silu_and_mul_bf16_b200_768_8192_v4'):
+            old,new=self.report(task,True),self.report(task,False)
+            self.assertEqual(score_evaluation(task,SHA,old),score_evaluation(task,SHA,new))
+            for wrong in (dict(old,timing_backends=new['timing_backends']),dict(new,timing_backends=old['timing_backends']),
+                          dict(new,timing_backends=['cuda_event']*3),dict(new,timing_backends=[]),dict(old,baseline_ms=0),
+                          dict(old,baseline_ms=None)):
+                with self.assertRaises(performance_reward.UnverifiedEvaluation):
+                    score_evaluation(task,SHA,wrong)
+
+    def test_every_active_task_shows_a_stored_pytorch_time(self):
+        from . import task_registry
+        stored=json.loads((performance_reward._SETUP/'baseline-times.json').read_text())
+        self.assertEqual((stored['device_uuid'],stored['compiler_version'],stored['timer_id']),
+                         (DEVICE,COMPILER,performance_reward.HARNESS_CALIBRATION['timer_id']))
+        shapes={shape.task_id for name,task in task_registry.tasks('active').items() if name!='gemm'
+                for shape in task.shapes.values()}
+        self.assertEqual(shapes-set(stored['tasks']),set())
+        for entry in stored['tasks'].values():
+            self.assertTrue(0<entry['min_ms']<=entry['p10_ms']<=entry['baseline_ms']<=entry['p90_ms']<=entry['max_ms'])
+
+    def test_the_stored_times_count_each_request_once(self):
+        import importlib.util
+        path=performance_reward._SETUP/'rl/baseline_times.py'
+        spec=importlib.util.spec_from_file_location('baseline_times',path);script=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        task='silu_and_mul_bf16_b200_768_8192_v4';good=self.report(task,True)
+        with tempfile.TemporaryDirectory() as root:
+            def write(name,content):
+                (Path(root)/name).parent.mkdir(parents=True,exist_ok=True);(Path(root)/name).write_text(json.dumps(content))
+            candidates=[dict(good,service_request_id=str(i),baseline_ms=ms) for i,ms in enumerate((.05,.06,.1))]
+            write('run/train/group-0-episode-0/episode.json',{'metadata':{'tirx_candidates':[{'report':r} for r in [
+                *candidates,dict(good,service_request_id='4',device_uuid='other'),self.report(task,False),
+                dict(good,service_request_id='5',reference_sha256='other'),dict(good,evaluation_reused_from={})]]}})
+            write('run/train/group-0-episode-0/evaluations/evaluation-001.json',candidates[0])  # the same request
+            write('harness-timing/1-silu/result.json',{'reports':[dict(good,service_request_id='6',baseline_ms=.052)]})
+            write('run/train/group-0-episode-1/episode.json',None)
+            rows=[row for name in script.files([root]) for row in script.read(name)]
+        self.assertEqual(script.summarize(rows),{task:{'baseline_ms':.056,'requests':4,'p10_ms':.05,'p90_ms':.1,'min_ms':.05,
+                                                       'max_ms':.1,'calibration_ms':.052,'calibration_requests':1}})
 
 
 class GateLogRewardTests(unittest.TestCase):

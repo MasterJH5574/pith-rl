@@ -6,12 +6,13 @@ import sys
 import time
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from .compaction import (EDIT_TOOL_NOTE, FACTS, prompt_text, LEDGER_HEADER, REWRITE, THINK_CLOSE, ledger_entries, tool_history, verify_tags, NOTE_TRUNCATED, NOTICE, PROMPT, STATE_FIRST, REASONING_DROPPED, RETRY_SYSTEM, STATE_NOTICE,
                          STATE_RESUME, STATE_TRUNCATED, TRUNCATED, VERSIONS, Checkpoint, bound_exchange,
                          fallback_note, prompt_version, state_block, unusable)
 from .core import (CUT_TURN_ELIDED, CUT_TURN_NOTE, FORECAST_CONTEXT, FORECAST_GENERATED, FORECAST_WRITE, LOW_CONTEXT,
-                   bounded_process, compute_reward, evaluate_messages, limit_lines, parse_action, run_episode,
+                   bounded_process, check_report, compute_reward, evaluate_messages, limit_lines, parse_action, run_episode,
                    tool_result)
 
 
@@ -550,6 +551,14 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                   'performance_score': {'reward': 1.5, 'reference_ms': .01}, 'evaluated_by': 'gpu'}
         self.assertEqual(tool_result(report, 3, self.BEST), {'candidate': 3, 'status': 'passed', 'latency_ms': 0.0075,
                          'torch_ms': 0.04, 'speedup': 5.33, 'best': {'candidate': 2, 'latency_ms': 0.0071, 'speedup': 5.63}})
+        # An evaluation times no baseline: the task's stored PyTorch time is shown.
+        task = 'silu_and_mul_bf16_b200_768_8192_v4'
+        with mock.patch.dict('examples.tirx_agent.performance_reward.BASELINE_TIMES', {task: {'baseline_ms': .06}}):
+            untimed = {k: v for k, v in report.items() if k != 'baseline_ms'} | {'task_id': task}
+            shown = tool_result(untimed, 3, {'id': 3, 'report': untimed})
+            self.assertEqual((shown['torch_ms'], shown['speedup'], shown['best']['speedup']), (.06, 8., 8.))
+            self.assertEqual(tool_result({**report, 'task_id': task}, 3, None)['torch_ms'], .04)  # its own, in an old report
+            self.assertNotIn('speedup', tool_result({**untimed, 'task_id': 'unknown'}, 3, None))
         # A baseline that is not Torch (GEMM's TIRx reference) is not shown as torch_ms.
         self.assertNotIn('torch_ms', tool_result({**report, 'baseline': 'trusted TIRx native_reference.py'}, 3, None))
 
@@ -1802,6 +1811,11 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                 parse_action(text)
         with self.assertRaises(ValueError):
             compute_reward({"correct": True, "baseline_ms": 1, "latency_ms": 0})
+        check_report({"correct": True, "latency_ms": 1.})  # an evaluation times no baseline
+        for wrong in ({"correct": True, "latency_ms": 0}, {"correct": True, "latency_ms": 1, "baseline_ms": 0},
+                      {"correct": 1, "latency_ms": 1}, {"correct": False, "eligible": None}):
+            with self.assertRaises(ValueError):
+                check_report(wrong)
 
 
 class CompactionTests(unittest.IsolatedAsyncioTestCase):
