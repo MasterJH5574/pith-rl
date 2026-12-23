@@ -237,6 +237,19 @@ class SentPathTest(unittest.TestCase):
                                                 'python', '/workspace/.tirx/run_kernel.py', kernel)
         self.assertEqual((request['arguments'][-2:], request['notes']), (['/workspace/.tirx/run_kernel.py', kernel], []))
 
+    def test_the_sanitizer_example_is_accepted(self):
+        # The help's own example, on a kernel of this workspace: its launch needs no script of the model's.
+        import shlex
+        # What run_kernel.py takes for a kernel.
+        kernel = self.ws.write('kernel.py', 'class k:\n    params, body, attrs = (), None, None\n')
+        shim = _module(BASE / 'kcoral_tools/shims/tool_shim.py', 'tool_shim_example')
+        example = shlex.split(shim.EXAMPLES['kcoral_compute_sanitizer'].replace('/workspace/kernel.py', kernel))
+        code, output, request = self.ws.prepare('kcoral_compute_sanitizer', *example)
+        self.assertEqual(code, 0, output)
+        self.assertEqual((request['arguments'], request['notes']),
+                         (['--tool', 'memcheck', 'python', '/workspace/.tirx/run_kernel.py', kernel, '--fill', '1'], []))
+        self.assertEqual(self.ws.names(), ['kernel.py'])
+
     def test_the_controller_maps_as_the_shim_does(self):
         from .gpu_run import harness_request
         buffer = io.BytesIO()

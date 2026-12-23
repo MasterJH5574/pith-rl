@@ -48,7 +48,8 @@ EXAMPLES = {
                    'python /workspace/.tirx/run_kernel.py /workspace/kernel.py --fill 1'),
     'kcoral_nsys': ('--send /workspace/kernel.py -o /workspace/profile.nsys-rep -f -- '
                     'python /workspace/.tirx/run_kernel.py /workspace/kernel.py --fill 1'),
-    'kcoral_compute_sanitizer': '--send /workspace/test.py -- --tool memcheck python test.py',
+    'kcoral_compute_sanitizer': ('--send /workspace/kernel.py -- --tool memcheck '
+                                 'python /workspace/.tirx/run_kernel.py /workspace/kernel.py --fill 1'),
     'kcoral_iket': '--send /workspace/test.py --output-dir /workspace/iket -- profile -- python test.py',
 }
 WHOLE_COMMAND = ('{tool}: a GPU tool runs on the GPU only as the last command of a run_command, with at most '
