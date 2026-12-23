@@ -546,6 +546,11 @@ def compare_case(printer, case, outputs):
             most = ', '.join(f'{m["index"]} ({m["failed"]})' for m in axis.get('most_failures', []))
             printer.add(f'    axis {axis["axis"]}: at {axis["indices_failing"]} of {axis["of"]} indices: {axis["indices"]}'
                         + (f'; most at {most}' if most else ''))
+        kept = part.get('still_initial')
+        if kept:
+            printer.add(f'    {kept["elements"]} of these {part["failed"]} still hold their value from before the launch'
+                        + ''.join(f'; axis {axis["axis"]}: at {axis["indices_holding"]} of {axis["of"]} indices: '
+                                  f'{axis["indices"]}' for axis in kept.get('axes', [])))
         for sample in part['samples']:
             printer.add(f'    {sample["index"]}: actual {sample["actual"]}, expected {sample["expected"]}')
 

@@ -141,7 +141,8 @@ class CaseTests(unittest.TestCase):
                 self.assertEqual((part['output'], part['failed'], part['samples'][0]['index'],
                                   part['samples'][0]['actual']),
                                  (output, 1, list(np.unravel_index(70, good.shape)), float(np.array(1e4, good.dtype))))
-                self.assertEqual(case.report({})['mismatches'][0]['failed'], good.size)  # never written: NaN
+                part, = case.report({})['mismatches']  # never written: NaN
+                self.assertEqual((part['failed'], part['still_initial']), (good.size, {'elements': good.size}))
 
     def test_a_changed_input_is_shown_and_a_failing_description_keeps_the_verdict(self):
         case = self.cases.registry_case(entry_of('silu_and_mul'))
@@ -226,6 +227,28 @@ class FailedWhereTests(unittest.TestCase):
             {'axis': 1, 'indices_failing': 3, 'of': 8, 'indices': '3-5'}], 'positions': [[2, 3], [2, 4], [2, 5]]}])
         for value in ('123', '77'):
             self.assertNotIn(value, json.dumps(found))
+
+    def test_elements_the_kernel_never_wrote(self):
+        before = {'X': np.zeros(4, 'float32'), 'D': np.full((4, 8), np.nan, 'float32')}
+        expected = {'D': np.ones((4, 8), 'float32')}
+        oracle, out = self.oracle(), expected['D'].copy()
+        out[1:3, 6:] = np.nan
+        out[0, 0] = 5
+        part, = self.failed_where(oracle, before, {**before, 'D': out}, expected)
+        self.assertEqual((part['failed'], part['still_initial']), (5, {'elements': 4, 'axes': [
+            {'axis': 0, 'indices_holding': 2, 'of': 4, 'indices': '1-2'},
+            {'axis': 1, 'indices_holding': 2, 'of': 8, 'indices': '6-7'}]}))
+        part, = self.failed_where(oracle, before, before, expected)  # nothing written: no ranges to repeat
+        self.assertEqual((part['failed'], part['still_initial']), (32, {'elements': 32}))
+        # An oracle that cannot assess the buffers before the launch: the rest of the detail stays.
+        assess = oracle.assess
+        def once(state, after, wanted):
+            if after['D'] is before['D']:
+                raise ValueError('x')
+            return assess(state, after, wanted)
+        oracle.assess = once
+        part, = self.failed_where(oracle, before, {**before, 'D': out}, expected)
+        self.assertEqual((part['failed'], 'still_initial' in part), (5, False))
 
     def test_trouble_of_the_detail_is_never_the_evaluations(self):
         oracle = self.oracle()

@@ -343,7 +343,7 @@ def memory_size(limit_bytes):
 MESSAGE_CHARS = 1500
 FINDINGS_SHOWN = 10
 FINDING_CHARS = 400
-WHERE_CHARS = 700  # one wrong output of a failed test case (at most public_case.PARTS of them)
+WHERE_CHARS = 1000  # one wrong output of a failed test case (at most public_case.PARTS of them)
 # Where each failure_kind stopped the evaluation. A CPU check's kind takes the stage of the check
 # that reported it (CHECK_STAGES); a failure of the whole CPU gate is cpu_check.
 STAGES = {'source_contract': 'source_rules', 'trace_error': 'trace', 'compile_error': 'compile',
@@ -391,15 +391,22 @@ def _clip(text, limit=MESSAGE_CHARS):
 
 def _failed_where(parts):
     """One bounded line per wrong output of a failed test case (public_case.failed_where): how many of its
-    checked elements fail, at which indices of each axis, and some of their positions."""
+    checked elements fail, at which indices of each axis, how many of them the kernel left as they were before
+    the launch, and some of their positions."""
+    def indices(axis, count):
+        return f"; axis {axis['axis']}: " + (f"all {axis['of']} indices" if count == axis['of'] else
+                                            f"{count} of {axis['of']} indices ({axis['indices']})")
     lines = []
     for part in parts:
         text = f"{part['output']} {part['shape']}: {part['failed']} of {part['checked']} checked elements are wrong"
         for axis in part['axes']:
-            text += f"; axis {axis['axis']}: " + (f"all {axis['of']} indices" if axis['indices_failing'] == axis['of'] else
-                                                 f"{axis['indices_failing']} of {axis['of']} indices ({axis['indices']})")
+            text += indices(axis, axis['indices_failing'])
             if axis.get('most_failures'):
                 text += ', most at ' + ', '.join(f"{most['index']} ({most['failed']})" for most in axis['most_failures'])
+        kept = part.get('still_initial')
+        if kept:
+            text += f"; {kept['elements']} of the wrong elements still hold their value from before the launch"
+            text += ''.join(indices(axis, axis['indices_holding']) for axis in kept.get('axes', []))
         lines.append(_clip(f"{text}; some positions: {', '.join(map(str, part['positions']))}", WHERE_CHARS))
     return lines
 

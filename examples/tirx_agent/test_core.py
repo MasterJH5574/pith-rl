@@ -608,9 +608,16 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(details['failed_where'], [
             'S (state) [1, 4, 128]: 96 of 512 checked elements are wrong; axis 0: all 1 indices; axis 1: 3 of '
             '4 indices (1-3), most at 3 (64); axis 2: 64 of 128 indices (64-127); some positions: [0, 1, 64], [0, 3, 127]'])
-        case['where'] = [{**part, 'positions': [[10**6] * 5] * 99}] * 6
+        kept = {'elements': 64, 'axes': [{'axis': 1, 'indices_holding': 1, 'of': 4, 'indices': '3'}]}
+        for initial, text in ((kept, '64 of the wrong elements still hold their value from before the launch; axis 1: 1 of '
+                                     '4 indices (3); some positions'),
+                              ({'elements': 96}, '; 96 of the wrong elements still hold their value from before the launch; '
+                                                 'some positions')):
+            case['where'] = [{**part, 'still_initial': initial}]
+            self.assertIn(text, tool_result(report, 1, None)['details']['failed_where'][0])
+        case['where'] = [{**part, 'still_initial': kept, 'positions': [[10**6] * 5] * 99}] * 6
         shown = tool_result(report, 1, None)['details']['failed_where']
-        self.assertLessEqual(max(map(len, shown)), 700)
+        self.assertLessEqual(max(map(len, shown)), 1000)
 
     def test_tool_result_of_a_gpu_fault_names_the_cuda_error(self):
         error = ('Traceback (most recent call last):\n  File "/opt/task_worker.py", line 191, in run\n'

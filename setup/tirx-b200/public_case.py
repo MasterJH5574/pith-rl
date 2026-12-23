@@ -53,7 +53,7 @@ class Case:
         with warnings.catch_warnings():
             # Warnings inside the trusted oracle (casts of NaN padding) say nothing about the kernel.
             warnings.simplefilter('ignore', RuntimeWarning)
-            report = watched(lambda: self.assess(after), frames) if detail else self.assess(after)
+            report = self.assess_watched(after, frames) if detail else self.assess(after)
             if detail and not report['ok']:
                 try:
                     report['mismatches'] = self.mismatches(report, frames, after)
@@ -61,10 +61,20 @@ class Case:
                     report['mismatches_unavailable'] = f'{type(error).__name__}: {error}'[:200]
         return {**report, 'case': self.name}
 
+    def assess_watched(self, after, frames):
+        return watched(lambda: self.assess(after), frames)
+
     def mismatches(self, report, frames, after):
         written = [name for name, _, _, role in self.buffers if role != 'input']
-        found = [difference(*part) for function, names, code in frames if function != 'same_bits'
-                 for part in parts(names, code, written)]
+        initial = []  # the same arrays of the oracle, for the buffers as they were before the launch
+        try:
+            self.assess_watched(self.before, initial)
+        except Exception:  # an oracle that cannot read them: the detail goes without still_initial
+            initial = []
+        wrong, untouched = ([part for function, names, code in seen if function != 'same_bits'
+                             for part in parts(names, code, written)] for seen in (frames, initial))
+        same = [part[0] for part in wrong] == [part[0] for part in untouched]
+        found = [difference(*part, initial=untouched[i][1] if same else None) for i, part in enumerate(wrong)]
         if report.get('padding_unchanged') is False:
             found += [padding(name, after[name], names['a'], names['b']) for function, names, _ in frames
                       if function == 'same_bits' for name in written if np.may_share_memory(after[name], names['a'])]
@@ -182,11 +192,28 @@ def ranges(indices):
     return text + (f', ... ({len(runs) - RANGES} more ranges)' if len(runs) > RANGES else '')
 
 
-def difference(output, actual, expected, failed, rows=None, start=None):
+def along_axes(mask, real, most=False):
+    """For each axis, at which of its indices `mask` holds; real: each axis's indices in the output. most: also the
+    indices with the most failures."""
+    axes = []
+    for axis in range(mask.ndim):
+        counts = mask.sum(axis=tuple(a for a in range(mask.ndim) if a != axis))
+        hit = np.flatnonzero(counts)
+        entry = {'axis': axis, 'indices_failing': len(hit), 'of': len(counts), 'indices': ranges(real[axis][hit])}
+        if most and counts[hit].min() != counts[hit].max():
+            top = hit[np.argsort(-counts[hit], kind='stable')[:MOST]]
+            entry['most_failures'] = [{'index': int(real[axis][i]), 'failed': int(counts[i])} for i in top]
+        axes.append(entry)
+    return axes
+
+
+def difference(output, actual, expected, failed, rows=None, start=None, initial=None):
     """The bounded description of one output's failed elements: how many, which indices of each axis they
     lie on, and SAMPLES of them evenly spaced over the failed ones in index order. rows: the mask of the
     output's rows that are checked, when the arrays hold only those. start: the arrays' first index in the
-    output, when they are a slice of it."""
+    output, when they are a slice of it. initial: `actual` before the launch; `still_initial` then counts the
+    failed elements that hold the same bits as then (which a kernel that never writes them leaves), and says
+    where they are unless it is all of them."""
     start = start or [0] * failed.ndim
     axis0 = np.arange(failed.shape[0]) + start[0] if rows is None else np.flatnonzero(rows)
     flat = np.flatnonzero(failed)
@@ -194,15 +221,15 @@ def difference(output, actual, expected, failed, rows=None, start=None):
               'failed': len(flat), 'checked': int(failed.size), 'axes': [], 'samples': []}
     if not len(flat):
         return result
-    for axis in range(failed.ndim):
-        counts = failed.sum(axis=tuple(a for a in range(failed.ndim) if a != axis))
-        hit = np.flatnonzero(counts)
-        real = axis0 if axis == 0 else np.arange(len(counts)) + start[axis]
-        entry = {'axis': axis, 'indices_failing': len(hit), 'of': len(counts), 'indices': ranges(real[hit])}
-        if counts[hit].min() != counts[hit].max():
-            most = hit[np.argsort(-counts[hit], kind='stable')[:MOST]]
-            entry['most_failures'] = [{'index': int(real[i]), 'failed': int(counts[i])} for i in most]
-        result['axes'].append(entry)
+    real = [axis0, *(np.arange(size) + first for size, first in zip(failed.shape[1:], start[1:]))]
+    result['axes'] = along_axes(failed, real, most=True)
+    if initial is not None and initial.shape == actual.shape and initial.dtype == actual.dtype:
+        kept = failed & (bits(actual) == bits(initial))
+        if kept.any():
+            where = {} if (kept == failed).all() else {'axes': [
+                {'axis': axis['axis'], 'indices_holding': axis['indices_failing'], 'of': axis['of'],
+                 'indices': axis['indices']} for axis in along_axes(kept, real)]}
+            result['still_initial'] = {'elements': int(kept.sum()), **where}
     for at in flat[np.unique(np.linspace(0, len(flat) - 1, SAMPLES).astype('int64'))]:
         index = np.unravel_index(at, failed.shape)
         values = [shown(array[index]) for array in (actual, expected)]
