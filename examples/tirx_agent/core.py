@@ -561,7 +561,7 @@ NEXT_STEPS = {
     'race_check': 'Inspect the finding and its source sites; repair the reported memory hazard and rerun '
                   'python /opt/harness_check.py racecheck /workspace/kernel.py before evaluating again.',
     'numerics': 'Compare the failing case with the kernel\'s indexing and arithmetic; python /opt/harness_check.py '
-                'numsim /workspace/kernel.py runs one case on the CPU.',
+                'numsim /workspace/kernel.py is a test you can use, on one CPU case.',
     'gpu_run': 'Inspect pointer bounds and alignment of emitted memory instructions, including vectorized accesses '
                'and shared-memory row strides, and any host code (outside the device entry) that touches device '
                'memory. CPU logical-access checks do not establish hardware vector alignment.',

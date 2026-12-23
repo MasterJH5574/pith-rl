@@ -42,8 +42,9 @@ INSTRUCTIONS = f"""GPU tools
   Nsight Compute, Compute Sanitizer and IKET on the GPU the same way, and the profilers' reports
   come back into the workspace.
 - python {PATH} FILE runs one kernel in FILE on inputs you choose and prints
-  the values it writes; --expect compares them, --bench times the kernel. --task-case runs it on
-  the inputs of the task's NumSim case and shows where its outputs differ from the expected ones.
+  the values it writes; --expect compares them, --bench times the kernel. --task-case is a
+  test you can use: it takes the inputs of the task's NumSim case and shows where the outputs
+  differ from the expected ones.
 - Each tool shows its usage with --help. GPU tools work from any command, script or pipeline;
   GPU runs go one at a time. They grade nothing and record no candidate."""
 

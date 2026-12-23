@@ -111,7 +111,7 @@ one native kernel; production Python tensor computation and arbitrary host
 callbacks are unsupported. CPU Torch is available for diagnostic prototypes.
 
 Use `python /opt/harness_check.py synccheck`, `racecheck`, `dump`, or `numsim`
-with `/workspace/kernel.py`. NumSim checks a uniform-score window-boundary case;
+with `/workspace/kernel.py`. `numsim` is a test you can use: it runs a uniform-score window-boundary case;
 on a mismatch, `report.mismatches` gives the failed elements per axis and a sample of them;
 GPU evaluation independently tests random, extreme, boundary and changed inputs.
 A defect that a CPU check proves fails the kernel; when a check does not finish,

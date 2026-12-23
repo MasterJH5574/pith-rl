@@ -69,10 +69,10 @@ running step and the file holds the finished ones. To isolate an API or layout q
 kernel, `--entry NAME` makes dump, synccheck, racecheck or probe (then without NumSim) check the file's
 kernel NAME, whatever its parameters, not the submission. A passing probe is CPU evidence only.
 
-NumSim checks one random unequal-groups case; GPU evaluation independently tests random, extreme,
-boundary and changed inputs. A defect that a CPU check proves fails the kernel; when a check does not
-finish, the GPU tests decide. The numerical tolerance is the one your task prompt states, against an
-independent float64 CPU reference.
+`numsim` is a test you can use: it runs one random unequal-groups case; GPU evaluation independently
+tests random, extreme, boundary and changed inputs. A defect that a CPU check proves fails the kernel;
+when a check does not finish, the GPU tests decide. The numerical tolerance is the one your task prompt
+states, against an independent float64 CPU reference.
 
 ## Knowledge base
 

@@ -374,10 +374,10 @@ NEXT_STEPS = {
     'checker_execution': 'Analysis did not establish a clean result. Inspect the engine error and failing '
                          'operation; do not treat this as numerical correctness.',
     'numerical_mismatch': 'The NumSim outputs differ from the expected outputs of the reported case; mismatches gives, '
-                          'for each output, the failed elements per axis and a sample of them. This is one '
-                          'CPU case, not the full GPU correctness suite.',
+                          'for each output, the failed elements per axis and a sample of them. numsim is a '
+                          'test you can use, on one case; evaluate runs other cases on the GPU.',
 }
-PASSED_STEP = 'This CPU result is not full GPU correctness; use evaluate on the actual task candidate.'
+PASSED_STEP = 'This is a CPU result; evaluate also runs the GPU tests.'
 # A check that passed with findings (a review verdict, or error-level findings none of which proves a
 # defect: diagnostic) says what they are.
 PASSED_WITH_FINDINGS_STEP = ('The findings are possible defects that the checker does not count as proof, such as a '

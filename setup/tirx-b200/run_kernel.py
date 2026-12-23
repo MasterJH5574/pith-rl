@@ -12,8 +12,8 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
                        launch. Python files in the same directory are sent with it, for imports.
   --entry NAME         the kernel to run (required only when FILE defines several).
   Inputs (every kernel parameter gets a value; unset parameters are filled with --fill):
-  --task-case          the inputs of the task's NumSim case (the one harness_check.py numsim runs), made
-                       on the GPU machine rather than sent with the run. The kernel must have the task's
+  --task-case          a test you can use: the inputs of the task's NumSim case (the one harness_check.py
+                       numsim runs), made on the GPU machine rather than sent with the run. The kernel must have the task's
                        parameters. The outputs are compared with the case's expected values: the result
                        says MATCH, or MISMATCH with, for each output, the failed elements per axis and a
                        sample of them. Not with the other input options or --profile.
@@ -537,7 +537,7 @@ def compare_case(printer, case, outputs):
     ok = report.pop('ok')
     printer.add(f'task case {report.pop("case")}: ' + ('MATCH' if ok else 'MISMATCH'))
     if ok:
-        printer.add('  This is one public case, not the full evaluation.')
+        printer.add('  The task case is a test you can use; evaluate runs other cases.')
     printer.add('  ' + ', '.join(f'{key}={value:.6g}' if isinstance(value, float) else f'{key}={value}'
                                  for key, value in report.items() if not isinstance(value, (dict, list))))
     for part in mismatches:
