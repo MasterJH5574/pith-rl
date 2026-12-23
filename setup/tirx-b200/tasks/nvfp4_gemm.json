@@ -13,9 +13,6 @@
       "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/cudnn/amax/dense_blockscaled_gemm_persistent_amax.py"
     ]},
   "cpu_gate": {
-    "seconds": 600,
-    "reference_seconds": 78.9,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/task-lowprec-gemm/cpu-gate-budget/5472945.0-nvfp4_gemm",
     "checks": ["synccheck", "racecheck"],
     "numsim": "nvfp4_gemm_reference.numsim_case (random), assessed by nvfp4_gemm_reference.assess"
   },

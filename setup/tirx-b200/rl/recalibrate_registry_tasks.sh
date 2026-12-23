@@ -7,10 +7,9 @@
 # allocation (a CPU step on the executor's node), and only while the judge has room.
 #
 # The staged measure changes no pinned hash (task_worker.py, the entries, the oracles, gpu_timing.py
-# and harness_benchmark_common.py are unchanged), so calibration_identity and every reference_ms stay
+# and harness_benchmark_common.py are unchanged), so every calibration pin and reference_ms stays
 # valid without this. Run it if parity shows a shift, or to pin the references to the staged path;
-# then move each printed entry into harness-calibration.json "tasks" (a new reference_ms changes the
-# task's calibration_identity, so earlier rechecks of it are no longer reused) and update the golden
+# then move each printed entry into harness-calibration.json "tasks" and update the golden
 # record (examples/tirx_agent/testdata/task_registry_golden.json).
 #
 # usage: recalibrate_registry_tasks.sh [TASK[:SHAPE] ...]   (default: every shape below)

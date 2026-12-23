@@ -9,9 +9,9 @@ import shlex
 import time
 from copy import deepcopy
 
-from .episode_clock import WaitCapExceeded
-from .performance_reward import CALIBRATION, VERSION, final_evaluation, no_incumbent_score, recheck_record
-from .deferred_remeasure import Deferral, remaining_horizon
+from .episode_clock import WaitCapExceeded, excluded
+from .performance_reward import CALIBRATION, VERSION, final_score, no_incumbent_score
+from .deferred_remeasure import Deferral
 from . import api_hints
 from . import finding_feedback as feedback
 
@@ -330,7 +330,7 @@ NOT_GRADED = ' This is a limit of the evaluation system, not a defect found in t
 # What happened, for each way the evaluation system can end an evaluation without a verdict.
 UNGRADED = {
     'cpu_check_budget_exceeded': 'The CPU safety checks did not finish within their {budget} limit.',
-    'cpu_check_memory_exceeded': 'The CPU safety checks ran out of memory twice.',
+    'cpu_check_memory_exceeded': 'The CPU safety checks ran out of memory.',
     'cpu_check_crashed': 'The CPU safety checker crashed twice.',
     'cpu_check_execution': 'The CPU safety checker stopped before finishing.',
     'cpu_check_output_exceeded': "The CPU safety checker's output exceeded the evaluation system's capture limit, "
@@ -420,25 +420,19 @@ EVALUATE_MESSAGES = ('v9', 'v10', 'v11')
 CPU_GATE_KILLED = 'The CPU safety checks reached their per-process CPU-time limit of {limit} s and were stopped.'
 # v10 and v11 add to cpu_check_memory_exceeded what the memory use grows with, nothing about how
 # the checks work.
-MEMORY_EXCEEDED_V10 = ('The CPU safety checks ran out of memory twice while analyzing this kernel; their memory use '
+MEMORY_EXCEEDED_V10 = ('The CPU safety checks ran out of memory while analyzing this kernel; their memory use '
                    'grows with the launch (the number of CTAs they simulate and the memory those CTAs access) and '
                    'with the program generated for the checks.')
 UNSUPPORTED = 'The CPU safety checker cannot analyze {operation}{where}{reason}.'
-# A gate run that ran out of memory or crashed, whose repeat was not started or gave no verdict either
-# (checked_evaluator._ungraded_retry, report['retry_outcome']): what happened to each run, under every
-# message version. The failure_kind and grade are those of the first run.
+# A gate run that crashed, whose repeat gave no verdict either (checked_evaluator._ungraded_retry,
+# report['retry_outcome']): what happened to each run, under every message version. The failure_kind and
+# grade are those of the first run.
 RETRY_OUTCOMES = {
-    ('cpu_check_memory_exceeded', 'skipped'): 'The CPU safety checks ran out of memory.',
-    ('cpu_check_memory_exceeded', 'timed_out'): 'The CPU safety checks ran out of memory, and their repeat on '
-                                                'the same kernel did not finish within its {budget} limit.',
-    ('cpu_check_crashed', 'skipped'): 'The CPU safety checker crashed.',
     ('cpu_check_crashed', 'timed_out'): 'The CPU safety checker crashed, and its repeat on the same kernel did '
                                         'not finish within its {budget} limit.',
     ('cpu_check_crashed', 'out_of_memory'): 'The CPU safety checker crashed, and its repeat on the same kernel '
                                             'ran out of memory.',
 }
-MEMORY_GROWTH = (' Their memory use grows with the launch (the number of CTAs they simulate and the memory those '
-                 'CTAs access) and with the program generated for the checks.')
 COMPILE_FAILED = ' Compiling the kernel also failed (see details.compile_error). The kernel was not graded.'
 # In place of NOT_GRADED after the v10/v11 memory messages and the checker_execution message. Under the
 # current gate a candidate whose CPU checks did not finish goes on to the GPU tests
@@ -490,7 +484,7 @@ NEXT_STEP_NOT_GRADED = ('No verdict was reached and nothing was found wrong with
                         'change the kernel if this repeats.')
 # "evaluate_next_step": "v2" splits the not_graded next_step by whether evaluating the same bytes again
 # can reach a verdict. The CPU gate answers the kinds below the same way for the same kernel.py (an
-# overrun is reused for repeated bytes; a memory or crash result is already the second attempt), so
+# overrun is reused for repeated bytes; more memory than the checks have, or a crash that a repeat met too), so
 # their next_step asks for a change; the other kinds (GPU faults, timeouts, worker limits) keep the v1
 # text. true is v1. The status and grade are unchanged.
 EVALUATE_NEXT_STEPS = (True, 'v2')
@@ -545,10 +539,8 @@ def next_step(shown, kind=None, version=True):
 # evaluated to a verdict (passed, or failed with failure_credit -1) answers with that evaluation's report
 # instead of a new one: the same task and inputs give the same verdict, and a repeat of a pass differs
 # only by timing noise. Its result says so (REUSED_RESULT), so the model neither reads an identical
-# latency as a remeasurement nor expects a second draw of a verdict. Like the final recheck reuse
-# (performance_reward.final_evaluation, rechecks_reused_from), the report records where it came from
-# (evaluation_reused_from). An evaluation without a verdict (not_graded) is always run again, and the
-# final rechecks never reuse an evaluate.
+# latency as a remeasurement nor expects a second draw of a verdict. The report records where it came from
+# (evaluation_reused_from). An evaluation without a verdict (not_graded) is always run again.
 REUSED_RESULT = ('kernel.py is byte-identical to candidate {candidate}, so this is candidate {candidate}\'s '
                  'result again; it was not evaluated again.')
 
@@ -609,8 +601,7 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 shown["message"] = MEMORY_EXCEEDED_V10 + CPU_NO_VERDICT
             retried = RETRY_OUTCOMES.get((kind, report.get('retry_outcome')))
             if retried:
-                growth = MEMORY_GROWTH if messages in ('v10', 'v11') and kind == 'cpu_check_memory_exceeded' else ''
-                shown['message'] = retried.format(budget=budget) + growth + (CPU_NO_VERDICT if growth else NOT_GRADED)
+                shown['message'] = retried.format(budget=budget) + NOT_GRADED
             # A CPU gate the per-process CPU-time limit killed (checked_evaluator's cpu_limit_kill) is
             # named under every message version, as a command's kill is (CPU_LIMIT_NOTE): v9 and v10
             # said only that the checker stopped before finishing until 2026-12-10.
@@ -961,7 +952,7 @@ def compute_reward(report):
 
 
 # The evaluate tool's result for a workspace kernel.py the evaluator cannot take; none records a
-# candidate, and at the episode's end each is a missing kernel.py.
+# candidate, and at the episode's end each is a missing kernel.py (a failed read after a second try: finalize).
 KERNEL_ERRORS = {
     'missing': 'Write /workspace/kernel.py before evaluating.',
     'too_large': '/workspace/kernel.py exceeds the 1 MB size limit the evaluator accepts. '
@@ -969,6 +960,9 @@ KERNEL_ERRORS = {
     'unreadable': '/workspace/kernel.py could not be read as UTF-8 text. '
                   'Write it as a regular text file before evaluating.',
 }
+# A read that timed out or failed: to the model the same as 'unreadable'.
+KERNEL_ERRORS['read_failed'] = KERNEL_ERRORS['unreadable']
+READ_RETRY_SECONDS = 5  # before the second try of a failed final read (finalize)
 
 
 # "export_check" (generate.py; off by default): an evaluate of a kernel.py that parses but exports
@@ -1019,14 +1013,15 @@ def missing_export(source, entry):
     return NO_EXPORT.format(entry=entry, line=last, inside=inside)
 
 
-async def read_kernel(environment):
-    """(source, None) of the workspace kernel.py, or (None, its KERNEL_ERRORS kind).
+async def read_kernel(environment, failures=None):
+    """(source, None) of the workspace kernel.py, or (None, its KERNEL_ERRORS kind). The reason of a read
+    that timed out or failed is added to the list failures.
 
     The sandboxes' artifact() (enroot_environment.py, environment.py; pinned, so handled here)
-    raises a bare RuntimeError for a file over its 1 MB read limit or a read that timed out (e.g. a
-    FIFO), and UnicodeDecodeError for bytes that are not UTF-8. Those are the model's file, never the
-    episode's or its group's end. The sandbox's own failures (SandboxInfrastructureError, a
-    RuntimeError subclass) and any other error still raise.
+    raises FileNotFoundError also for what is no regular file (e.g. a FIFO), a bare RuntimeError for
+    a file over its 1 MB read limit or a read that timed out or failed, and UnicodeDecodeError for bytes that
+    are not UTF-8. Those are the model's file, never the episode's or its group's end. The sandbox's
+    own failures (SandboxInfrastructureError, a RuntimeError subclass) and any other error still raise.
     """
     try:
         return await environment.artifact(), None
@@ -1037,8 +1032,10 @@ async def read_kernel(environment):
     except RuntimeError as error:
         if type(error) is RuntimeError and str(error).startswith('Artifact exceeds'):
             return None, 'too_large'
-        if type(error) is RuntimeError and str(error).startswith('Artifact read timed out'):
-            return None, 'unreadable'
+        if type(error) is RuntimeError and str(error).startswith('Artifact read failed'):
+            if failures is not None:
+                failures.append(str(error).removeprefix('Artifact read failed: '))
+            return None, 'read_failed'
         raise
 
 
@@ -1086,12 +1083,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     deferred_remeasure (deferred_remeasure.parse of the RL config; off when None): at the episode's
     end, candidates the judge left without a verdict for one of our reasons are measured again with
     backoff, and only the reward reads the later verdicts; the model's turns and tool results are
-    unchanged. At the first-correct boundary only the passing kernel's recheck slots are (its record
-    is tirx_deferred_remeasure_acquisition; deferred_remeasure.py).
+    unchanged. The first-correct boundary measures nothing again.
     first_correct_compaction (default True): the optimization phase (continuation_observation) starts
     from a summary unless acquisition already compacted and the window is below the trigger. False:
     it keeps the full history and compacts only at the normal trigger; the archived first-correct
-    sample, its recheck and the phase split are the same either way.
+    sample and the phase split are the same either way.
     edit_tool accepts and runs edit_file calls (edit_tool.py) with the default parser; the caller
     also lists edit_tool.EDIT_TOOL in tools and adds its instructions.
     drop_cut_turns (requires compaction) removes a turn cut at max_turn_tokens from the live
@@ -1125,10 +1121,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     /workspace/kernel.py before the episode: those bytes count as unchanged for kernel_probe and the
     forecast words them as FORECAST_EVALUATE. They are no incumbent; the finalizer evaluates them as
     any saved kernel.py when the episode never did.
-    start_grade (start_grade.load) is the grade of exactly those bytes, measured before the episode: every
-    evaluate of them returns its report and their final rechecks reuse its triple, without the CPU gate
-    or the judge. They are still no incumbent until evaluated, and tool_result shows what it shows of
-    any pass.
+    start_grade (start_grade.StartGrade) holds the grade of exactly those bytes, shared by the episodes that
+    start from them: every evaluate of them returns its report, without the CPU gate or the judge. They
+    are still no incumbent until evaluated, and tool_result shows what it shows of any pass.
     turn_cap_note reports max_turn_tokens as tokens_per_turn in every episode_progress (the caller
     states it in the instructions, turn_cap_instructions). observation_elision (OBSERVATION_ELISIONS)
     is how limit_lines cuts a command output over max_output_lines. finding_feedback
@@ -1208,7 +1203,6 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             sample.metadata.pop(key,None)
         sample.metadata["tirx_trace"] = []
         sample.metadata["tirx_events"] = []
-        sample.metadata["tirx_rechecks"] = []
         sample.metadata.pop("tirx_report", None)
         sample.metadata.pop("tirx_termination", None)
         sample.metadata.pop("tirx_best", None)
@@ -1296,13 +1290,13 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             report = deepcopy(earlier["report"])
             report["evaluation_reused_from"] = report.get("evaluation_reused_from") or {
                 "candidate": earlier["id"], "service_request_id": earlier["report"].get("service_request_id")}
-        elif start_grade is not None and digest == start_grade["sha256"]:
-            # The unchanged start kernel, graded before the episode (start_grade.py): no CPU gate, no
-            # judge request. The report says so in start_graded_from, which the model is not shown.
-            from .start_grade import evaluate_report
-            report = evaluate_report(start_grade)
         else:
-            report = deepcopy(await evaluate(source, deepcopy(task_metadata)))
+            # The unchanged start kernel's shared grade (start_grade.py): no CPU gate, no judge request of
+            # this episode. The report says so in start_graded_from, which the model is not shown.
+            report = (await start_grade.report() if start_grade is not None and digest == start_grade.sha256
+                      else None)
+            if report is None:
+                report = deepcopy(await evaluate(source, deepcopy(task_metadata)))
         compute_reward(report)  # Validate the trusted evaluator contract.
         record = {"id": len(sample.metadata["tirx_candidates"]) + 1,
                   "sha256": digest,
@@ -1321,10 +1315,13 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
 
     async def record_draft(event):
         """Keep the workspace kernel after a tool that may have changed it; its digest, or None."""
-        source, problem = await read_kernel(environment)
+        failures = []
+        source, problem = await read_kernel(environment, failures)
         if problem:
             if problem != 'missing':
                 event['artifact_error'] = problem  # Logs only; the model sees it when it evaluates.
+            if failures:
+                event['artifact_read_failures'] = failures
             return None
         digest = hashlib.sha256(source.encode()).hexdigest()
         event['artifact_sha256'] = digest
@@ -1355,30 +1352,45 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
 
     async def finalize(reason, status):
         if hasattr(deadline, 'disarm'):
-            deadline.disarm()  # the final evaluation and recheck are not cut short by the wait cap
-        if evaluate_final_candidate:
-            # A kernel.py the evaluator cannot take ends as a missing one.
-            source, problem = await read_kernel(environment)
-            if problem and problem != 'missing':
-                sample.metadata['tirx_terminal_artifact_error'] = problem
-            # Judge newly saved bytes once, without giving the model another turn
-            # or retrying an already failed candidate as a correctness lottery.
-            if source is not None and source != seeded_kernel:
-                digest = hashlib.sha256(source.encode()).hexdigest()
-                if not any(candidate['sha256'] == digest for candidate in sample.metadata['tirx_candidates']):
-                    sample.metadata['tirx_terminal_evaluation'] = await evaluate_candidate(source)
-        deferral = None
-        # The first-correct boundary defers only the recheck of its passing kernel (final_evaluation
-        # below); other candidates wait for the episode's end, which gets the horizon left.
-        deferral_key = ("tirx_deferred_remeasure_acquisition" if reason == 'first_correct'
-                        else "tirx_deferred_remeasure")
-        if deferred_remeasure is not None:
-            deferral = Deferral(**remaining_horizon(
-                deferred_remeasure, sample.metadata.get("tirx_deferred_remeasure_acquisition")
-                if reason != 'first_correct' else None))
-            if reason != 'first_correct':
-                await remeasure_candidates(deferral)
-                sample.metadata[deferral_key] = deferral.summary()
+            deadline.disarm()  # the final evaluation is not cut short by the wait cap
+        # The digest of kernel.py as the episode leaves it; unread, the last candidate stands for it.
+        final = next((c['sha256'] for c in reversed(sample.metadata['tirx_candidates'])
+                      if not evaluate_final_candidate), None)
+        from .environment import SandboxInfrastructureError
+        try:
+            if evaluate_final_candidate:
+                # A kernel.py the evaluator cannot take ends as a missing one. A read that failed is tried
+                # once more, as it may be ours; the sandbox answered its health check after each (else
+                # SandboxInfrastructureError), so one that fails again is the file's failure.
+                failures = []
+                source, problem = await read_kernel(environment, failures)
+                if problem == 'read_failed':
+                    # The reasons, one per failed try: two are a -1 without a correct kernel.
+                    sample.metadata['tirx_terminal_read_failures'] = failures
+                    with excluded('final_read_retry'):
+                        await asyncio.sleep(READ_RETRY_SECONDS)
+                        source, problem = await read_kernel(environment, failures)
+                if problem and problem != 'missing':
+                    sample.metadata['tirx_terminal_artifact_error'] = problem
+                # Judge newly saved bytes once, without giving the model another turn
+                # or retrying an already failed candidate as a correctness lottery.
+                if source is not None and source != seeded_kernel:
+                    final = hashlib.sha256(source.encode()).hexdigest()
+                    if not any(candidate['sha256'] == final for candidate in sample.metadata['tirx_candidates']):
+                        sample.metadata['tirx_terminal_evaluation'] = await evaluate_candidate(source)
+            if deferred_remeasure is not None and reason != 'first_correct':
+                # Not at the first-correct boundary: its kernel has passed, and the episode goes on.
+                deferral = Deferral(**deferred_remeasure)
+                try:
+                    await remeasure_candidates(deferral)
+                finally:
+                    sample.metadata["tirx_deferred_remeasure"] = deferral.summary()
+        except SandboxInfrastructureError as error:
+            # Ours: it costs the last kernel's evaluation, never the reward of an earlier correct one.
+            if best is None:
+                raise
+            sample.metadata['tirx_terminal_sandbox_failure'] = str(error)[:2000]
+            print(f'The final evaluation had no sandbox; graded on candidate {best["id"]}: {error}', flush=True)
         if best is None:
             if reason == 'wait_cap' and not sample.metadata["tirx_candidates"]:
                 # Our waits took the time before the model had a candidate: nothing to grade, so the
@@ -1387,42 +1399,15 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 return finish(reason, sample.Status.ABORTED, None)
             if task_metadata.get("task_id") in CALIBRATION:
                 # A deferred re-measure's verdict stands for the candidate's (remeasure_candidates).
-                score = no_incumbent_score(task_metadata["task_id"],
+                score = no_incumbent_score(task_metadata.get("task_id"),
                                            [{**c, "report": c.get("deferred_report", c["report"])}
-                                            for c in sample.metadata["tirx_candidates"]])
+                                            for c in sample.metadata["tirx_candidates"]], final)
                 sample.metadata["tirx_performance_score"] = score
                 return finish(reason, status if score["reward"] is not None else sample.Status.ABORTED, score["reward"])
             return finish(reason, status, -1.0)
-        # Recheck the immutable source, never the possibly modified workspace.
-        # A flaky winner fails conservatively; no silent fallback/retry lottery.
-        # The same bytes already rechecked earlier in this episode (the acquisition incumbent
-        # kept through optimization) reuse that complete triple instead of three new requests.
-        earlier = sample.metadata.setdefault("tirx_rechecks", [])
-        # The unchanged start kernel reuses its stored triple (start_grade) the same way.
-        stored = [start_grade["recheck"]] if start_grade is not None else []
-        report = deepcopy(await final_evaluation(evaluate, best["source"], task_metadata, [*earlier, *stored],
-                                                 deferral=deferral))
-        retried = (report.get("performance_score") or {}).get("recheck_retries") or {}
-        if retried.get("attempts"):
-            # The rechecks' retries of our failures (final_evaluation): already left out of the model's
-            # clock; at the first-correct boundary they also move the real-time cap, as a deferral does.
-            sample.metadata.setdefault("tirx_recheck_retries", []).append({"termination": reason, **retried})
-            if reason == 'first_correct' and hasattr(deadline, 'extend_cap'):
-                deadline.extend_cap(retried["used_seconds"])
-        if deferral is not None:
-            sample.metadata[deferral_key] = deferral.summary()
-            if reason == 'first_correct' and hasattr(deadline, 'extend_cap'):
-                # The optimization phase that follows keeps its time: the waits are not the model's,
-                # and the real-time cap moves by the deferral's own time (deferred_remeasure.py).
-                deadline.exclude('deferred_remeasure', deferral.slept)
-                deadline.extend_cap(deferral.used)
+        # The best kernel's own correct evaluation is its score (final_score): no judge request here.
+        report = final_score(task_metadata.get("task_id"), best["sha256"], deepcopy(best["report"]))
         reward = compute_reward(report)
-        if "performance_score" in report and "rechecks_reused_from" not in report["performance_score"]:
-            phase = "acquisition" if continuation_observation is None else "optimization"
-            earlier.append(recheck_record(task_metadata.get("task_id"), best["sha256"], report,
-                                          {"phase": phase, "termination": reason, "candidate_id": best["id"]}))
-        elif stored and stored[0] not in earlier and best["sha256"] == start_grade["sha256"]:
-            earlier.append(deepcopy(stored[0]))  # kept as any triple is, its origin naming the file's phase
         sample.metadata["tirx_best"] = deepcopy(best)
         sample.metadata["tirx_report"] = report
         if "performance_score" in report:
@@ -1434,8 +1419,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         max_candidates distinct bytes, all after the incumbent) whose evaluation ended without a
         verdict for one of our reasons (deferred_remeasure.deferrable), unless the same bytes reached
         a verdict in another evaluation. A later verdict is kept as the candidate's deferred_report;
-        the shown report stays. A pass faster than the incumbent becomes the incumbent the final
-        rechecks score."""
+        the shown report stays. A pass faster than the incumbent becomes the incumbent that is
+        scored."""
         nonlocal best
         from .deferred_remeasure import deferrable
         candidates = sample.metadata["tirx_candidates"]
@@ -1453,19 +1438,18 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
 
         def attempt(c):
             async def run():
-                return deepcopy(await evaluate(c["source"], deepcopy(task_metadata)))
+                nonlocal best
+                report = deepcopy(await evaluate(c["source"], deepcopy(task_metadata)))
+                compute_reward(report)  # Validate the trusted evaluator contract.
+                # Kept at once: a later repeat may fail for want of a sandbox (finalize).
+                c["deferred_report"] = report
+                if (report["correct"] and report.get("eligible", True)
+                        and (best is None or float(report["latency_ms"]) < float(best["report"]["latency_ms"]))):
+                    best = {**deepcopy(c), "report": report, "deferred": True}
+                return report
             return run
 
-        reports = await deferral.repeat_all({f"candidate {c['id']}": attempt(c) for c in chosen})
-        for c in chosen:
-            report = reports.get(f"candidate {c['id']}")
-            if report is None:
-                continue
-            compute_reward(report)  # Validate the trusted evaluator contract.
-            c["deferred_report"] = report
-            if (report["correct"] and report.get("eligible", True)
-                    and (best is None or float(report["latency_ms"]) < float(best["report"]["latency_ms"]))):
-                best = {**deepcopy(c), "report": report, "deferred": True}
+        await deferral.repeat_all({f"candidate {c['id']}": attempt(c) for c in chosen})
 
     def finish(reason, status, reward):
         sample.metadata["tirx_token_costs"] = costs()

@@ -70,18 +70,12 @@ def _reference_ms(score):
 
 
 def _latency(meta, candidate):
-    """A candidate's latency in the reward's own terms: the median of a complete three-fold recheck of
-    its bytes when this episode has one (the final grade or the acquisition's recheck), otherwise the
-    single evaluate's latency."""
+    """A candidate's latency in the reward's own terms: the final grade's when it graded these bytes,
+    otherwise the candidate's own evaluation's."""
     digest = candidate['sha256']
     score = meta.get('tirx_performance_score') or {}
     if score.get('sha256') == digest and score.get('median_latency_ms') and (score.get('reward') or -1) > 0:
         return float(score['median_latency_ms'])
-    for record in meta.get('tirx_rechecks', []):
-        checked = ((record.get('report') or {}).get('performance_score') or {})
-        if (record.get('sha256') == digest and checked.get('median_latency_ms')
-                and (checked.get('reward') or -1) > 0):
-            return float(checked['median_latency_ms'])
     return float(candidate['report']['latency_ms'])
 
 

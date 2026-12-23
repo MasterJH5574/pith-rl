@@ -13,9 +13,6 @@
       "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/deepgemm/fp8_gemm_1d1d.py"
     ]},
   "cpu_gate": {
-    "seconds": 600,
-    "reference_seconds": 86.1,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-v11-budget/repo/workspace/cpu-gate-budget/4165892.186-fp8_blockwise_gemm",
     "checks": ["synccheck", "racecheck"],
     "numsim": "fp8_blockwise_gemm_reference.numsim_case (random), assessed by fp8_blockwise_gemm_reference.assess"
   },

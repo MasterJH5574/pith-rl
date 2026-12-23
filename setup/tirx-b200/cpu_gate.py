@@ -136,7 +136,9 @@ ENVIRONMENT_ERRORS = re.compile(
     r'|NVRTC_ERROR_(?:OUT_OF_MEMORY|PROGRAM_CREATION_FAILURE|BUILTIN_OPERATION_FAILURE|INTERNAL_ERROR)'
     r'|cannot open source file|catastrophic error|nvcc: (?:not found|command not found)'
     r'|No such file or directory|Permission denied|out of memory|Cannot allocate memory'
-    r'|empty result is generated',
+    r'|empty result is generated'
+    # A failed allocation, only as a line of its own: a real compile error may quote these words.
+    r'|(?m:^(?:InternalError: )?std::bad_alloc$|^memory allocation of \d+ bytes failed$)',
     re.IGNORECASE)
 
 

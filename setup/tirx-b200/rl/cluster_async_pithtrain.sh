@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # The asynchronous multi-step PithTrain run (run_async_pithtrain.sh) on the two-node layout of the
-# PithTrain one-step: one srun step with --nodes=2 --ntasks-per-node=1 --gres=gpu:8, both tasks
-# running this script. cluster_one_step_pithtrain.sh does everything else unchanged: verification,
+# PithTrain one-step: one srun step with a task on each node, both running this script. cluster_one_step_pithtrain.sh does everything else unchanged: verification,
 # the node-local task rootfs, node-local outputs with copy-back to
 # workspace/async-pithtrain/<job>.<step>, the judge liveness probe and the two-node Ray cluster.
 #
-# With two groups in flight (TIRX_GROUPS_IN_FLIGHT=2) 40 episodes run at once, more tool sandboxes
-# than node 0 holds, so sandboxes spread over both nodes: TIRX_SANDBOX_SLOTS defaults to 24,24
-# (24,0 with one group, node 0 only, as before).
+# With one group in flight every sandbox runs on node 1 (TIRX_SANDBOX_SLOTS defaults to 0,24). With two
+# (TIRX_GROUPS_IN_FLIGHT=2) 40 episodes run at once, more tool sandboxes than one node's CPUs hold, so they
+# spread over both nodes (24,24) and node 0's step must leave them room: 800 GB
+# (cluster_one_step_pithtrain.sh, sandbox_memory.py).
 #
 # A preemptible run keeps its checkpoint off the node: TIRX_CHECKPOINT_ROOT names a durable
 # directory on shared storage (one committed checkpoint, about 300 GB, two while a save commits),
@@ -35,7 +35,7 @@ fi
 [[ ${TIRX_RESUME:-0} == 0 || ( ${TIRX_RESUME} == 1 && -n ${TIRX_CHECKPOINT_ROOT:-} ) ]] || {
   echo 'TIRX_RESUME=1 needs TIRX_CHECKPOINT_ROOT' >&2; exit 2; }
 if [[ -z ${TIRX_SANDBOX_SLOTS:-} ]]; then
-  if (( groups > 1 )); then export TIRX_SANDBOX_SLOTS=24,24; else export TIRX_SANDBOX_SLOTS=24,0; fi
+  if (( groups > 1 )); then export TIRX_SANDBOX_SLOTS=24,24; else export TIRX_SANDBOX_SLOTS=0,24; fi
 fi
 export TIRX_RUN_SCRIPT=run_async_pithtrain.sh TIRX_RESULTS_ROOT=workspace/async-pithtrain
 exec bash "$(dirname -- "${BASH_SOURCE[0]}")/cluster_one_step_pithtrain.sh" "$@"

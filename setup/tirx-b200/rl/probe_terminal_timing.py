@@ -10,7 +10,7 @@ import sys
 ROOT=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT))
 from examples.tirx_agent.checked_evaluator import CheckedEvaluator
-from examples.tirx_agent.performance_reward import score_rechecks
+from examples.tirx_agent.performance_reward import score_evaluation
 
 async def main():
     output=Path(sys.argv[1]).resolve(); output.mkdir(parents=True,exist_ok=True)
@@ -24,19 +24,17 @@ async def main():
     digest=hashlib.sha256(source.encode()).hexdigest()
     (output/'kernel.py').write_text(source)
     evaluator=CheckedEvaluator(output,runtime['tasks']['gemm']['source_image'],os.environ['TIRX_KCORAL_URL'],execution_runtime=runtime)
-    result={'status':'running','scope':'Nine fixed requests, three prespecified consecutive triples; diagnostic only', 'source_sha256':digest,'reports':[],'scores':[]}
+    result={'status':'running','scope':'Nine fixed requests; diagnostic only', 'source_sha256':digest,'reports':[],'scores':[]}
     try:
         for i in range(9):
             report=await evaluator(source,{'task_id':evaluator.gpu.task_id})
             result['reports'].append(report)
             if not report.get('correct') or not report.get('eligible'):
                 raise RuntimeError(report.get('failure_kind'))
-            if (i+1)%3==0:
-                result['scores'].append(score_rechecks(evaluator.gpu.task_id,digest,result['reports'][-3:]))
+            result['scores'].append(score_evaluation(evaluator.gpu.task_id,digest,report))
             (output/'result.json').write_text(json.dumps(result,indent=2))
             print(f"Request {i+1}/9: candidate={report['latency_ms']*1000:.3f} us baseline={report['baseline_ms']*1000:.3f} us",flush=True)
         result['status']='completed'
-        print('Stable triples:',sum(s['reward'] is not None for s in result['scores']),'/ 3',flush=True)
     except BaseException as e:
         result.update(status='failed',error=str(e));raise
     finally:

@@ -6,13 +6,15 @@ import tempfile
 import unittest
 import subprocess
 import os
+import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from .environment import DockerEnvironment, SandboxInfrastructureError, sandbox_runtime
 from .checked_evaluator import CheckedEvaluator
-from .core import run_episode
+from .core import bounded_process, run_episode
 from .test_core import Tokenizer, Sample
 
 
@@ -70,20 +72,18 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('--cpus-per-task=6', argv)
             self.assertEqual(argv[argv.index('--cpus') + 1], '6')
 
-    def placement_runtime(self, local, shared, slots=(2, 2)):
+    def placement_runtime(self, state, slots=(2, 2)):
         return {'validated': True, 'runtime_id': 'test', 'python': 'python', 'sandbox_cpus': 4, 'backend': 'enroot',
-                'state_directory': local,
+                'state_directory': state,
                 'tasks': {'gemm': {'source_image': 'img', 'rootfs': '/tmp/rootfs', 'node': 'n0'}},
                 'placement': {'nodes': [
-                    {'node': 'n0', 'slots': slots[0], 'state_directory': local},
-                    {'node': 'n1', 'slots': slots[1], 'state_directory': shared, 'shared_state': True}]}}
+                    {'node': node, 'slots': count, 'state_directory': state} for node, count in zip(('n0', 'n1'), slots)]}}
 
     async def test_sandboxes_spread_over_nodes_by_free_slots(self):
         from . import environment
         from .enroot_environment import EnrootEnvironment
-        with tempfile.TemporaryDirectory() as local, tempfile.TemporaryDirectory() as shared, \
-                patch.dict(environment._ACTIVE, clear=True):
-            runtime = self.placement_runtime(local, shared)
+        with tempfile.TemporaryDirectory() as local, patch.dict(environment._ACTIVE, clear=True):
+            runtime = self.placement_runtime(local)
             chosen = [environment.acquire_node(runtime)['node'] for _ in range(5)]
             # Alternate while both have room, then the least oversubscribed (n0 on a tie).
             self.assertEqual(chosen, ['n0', 'n1', 'n0', 'n1', 'n0'])
@@ -94,26 +94,50 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
             # One listed node, or a node without slots, keeps the unplaced executor as before.
             single = {**runtime, 'placement': {'nodes': runtime['placement']['nodes'][:1]}}
             self.assertIsInstance(environment.make_environment('img', task='gemm', runtime=single), EnrootEnvironment)
-            idle = self.placement_runtime(local, shared, slots=(24, 0))
+            idle = self.placement_runtime(local, slots=(24, 0))
             self.assertIsInstance(environment.make_environment('img', task='gemm', runtime=idle), EnrootEnvironment)
             self.assertIsInstance(environment.make_environment('img', task='gemm', runtime=runtime),
                                   environment.PlacedEnvironment)
 
-    async def test_unwritable_shared_state_falls_back_to_the_other_node(self):
+    async def test_one_node_other_than_this_one_takes_every_sandbox(self):
         from . import environment
         with tempfile.TemporaryDirectory() as local, patch.dict(environment._ACTIVE, clear=True):
-            runtime = self.placement_runtime(local, '/proc/no-such-state', slots=(1, 4))
-            self.assertEqual(environment.acquire_node(runtime)['node'], 'n0')
-            self.assertEqual(environment._ACTIVE, {'n0': 1, 'n1': 0})
-            only = {**runtime, 'placement': {'nodes': runtime['placement']['nodes'][1:]}}
+            runtime = self.placement_runtime(local, slots=(0, 24))
+            listed = {**runtime, 'placement': {'nodes': runtime['placement']['nodes'][1:]}}
+            for each in (runtime, listed):
+                env = environment.make_environment('img', task='gemm', runtime=each)
+                self.assertIsInstance(env, environment.PlacedEnvironment)
+                with patch.dict(os.environ, {'SLURM_JOB_ID': '1'}), \
+                        patch('asyncio.create_subprocess_exec', new=AsyncMock(side_effect=RuntimeError('stop'))) as spawn:
+                    with self.assertRaises(RuntimeError):
+                        await env.__aenter__()
+                self.assertIn('--nodelist=n1', spawn.call_args.args)
+            self.assertEqual([environment.acquire_node(runtime)['node'] for _ in range(30)], ['n1'] * 30)
             with self.assertRaises(SandboxInfrastructureError):
-                environment.acquire_node(only)
+                environment.acquire_node(self.placement_runtime(local, slots=(0, 0)))
+
+    def test_the_state_directory_is_made_and_removed_on_the_steps_node(self):
+        from .enroot_environment import STATE_COMMAND
+        with tempfile.TemporaryDirectory() as root:
+            for stderr_here in (False, True):  # another node's /tmp, or this process's own
+                state = Path(root) / 'run' / 'workers' / 'tirx-enroot-x' / 'sandbox'
+                if stderr_here:
+                    state.parent.mkdir(parents=True)
+                    (state.parent / 'worker.stderr').write_text('kept')
+                done = subprocess.run(['/bin/sh', '-c', STATE_COMMAND, str(state), '/bin/sh', '-c',
+                                       'mkdir "$1/workspace"; stat -c %a "$1"; cat; exit 7', 'worker', str(state)],
+                                      input='rpc', capture_output=True, text=True)
+                self.assertEqual((done.returncode, done.stdout, done.stderr), (7, '700\nrpc', ''))
+                self.assertEqual([p.name for p in (Path(root) / 'run' / 'workers').rglob('*')],
+                                 ['tirx-enroot-x', 'worker.stderr'] if stderr_here else [])
+            blocked = subprocess.run(['/bin/sh', '-c', STATE_COMMAND, '/proc/none/sandbox', 'echo', 'ran'],
+                                     capture_output=True, text=True)
+            self.assertEqual((blocked.returncode, blocked.stdout), (1, ''))
 
     async def test_placed_sandbox_runs_on_its_node_with_that_nodes_state(self):
         from . import environment
-        with tempfile.TemporaryDirectory() as local, tempfile.TemporaryDirectory() as shared, \
-                tempfile.TemporaryDirectory() as logs, patch.dict(environment._ACTIVE, clear=True):
-            runtime = self.placement_runtime(local, shared)
+        with tempfile.TemporaryDirectory() as local, tempfile.TemporaryDirectory() as logs, patch.dict(environment._ACTIVE, clear=True):
+            runtime = self.placement_runtime(local)
             environment.acquire_node(runtime)  # n0 is busier, so the next sandbox goes to n1
             env = environment.make_environment('img', task='gemm', runtime=runtime, log_dir=Path(logs) / 'commands')
             with patch.dict(os.environ, {'SLURM_JOB_ID': '1'}), \
@@ -122,7 +146,7 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
                     await env.__aenter__()
             argv = spawn.call_args.args
             self.assertIn('--nodelist=n1', argv)
-            self.assertTrue(argv[argv.index('--state') + 1].startswith(shared))
+            self.assertTrue(argv[argv.index('--state') + 1].startswith(local))
             self.assertEqual(argv[argv.index('--rootfs') + 1], '/tmp/rootfs')
             self.assertEqual(json.loads((Path(logs) / 'commands' / 'placement.json').read_text())['node'], 'n1')
             self.assertEqual(env.timing['sandbox_node'], 'n1')
@@ -133,9 +157,8 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_placed_sandbox_releases_its_slot_on_exit(self):
         from . import environment
-        with tempfile.TemporaryDirectory() as local, tempfile.TemporaryDirectory() as shared, \
-                patch.dict(environment._ACTIVE, clear=True):
-            env = environment.make_environment('img', task='gemm', runtime=self.placement_runtime(local, shared))
+        with tempfile.TemporaryDirectory() as local, patch.dict(environment._ACTIVE, clear=True):
+            env = environment.make_environment('img', task='gemm', runtime=self.placement_runtime(local))
             with patch('examples.tirx_agent.enroot_environment.EnrootEnvironment.__aenter__', new=AsyncMock()), \
                     patch('examples.tirx_agent.enroot_environment.EnrootEnvironment.__aexit__', new=AsyncMock()), \
                     patch('examples.tirx_agent.enroot_environment.EnrootEnvironment.run',
@@ -149,9 +172,8 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
     async def test_judge_build_is_placed_like_any_sandbox(self):
         from . import environment
         from .judge_build import build_judge_artifacts
-        with tempfile.TemporaryDirectory() as local, tempfile.TemporaryDirectory() as shared, \
-                patch.dict(environment._ACTIVE, clear=True):
-            runtime = self.placement_runtime(local, shared)
+        with tempfile.TemporaryDirectory() as local, patch.dict(environment._ACTIVE, clear=True):
+            runtime = self.placement_runtime(local)
             prepare = AsyncMock(return_value={'exit_code': 0})
             with patch('examples.tirx_agent.enroot_environment.EnrootEnvironment.__aenter__', new=AsyncMock()), \
                     patch('examples.tirx_agent.enroot_environment.EnrootEnvironment.__aexit__', new=AsyncMock()), \
@@ -194,8 +216,106 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(SandboxInfrastructureError):await env.artifact()
 
     async def test_real_missing_kernel_keeps_original_feedback(self):
-        with patch('examples.tirx_agent.environment.bounded_process',new=AsyncMock(side_effect=[response(1,'No such file'),response(output='true\n')])):
+        with patch('examples.tirx_agent.environment.bounded_process',new=AsyncMock(side_effect=[response(66,'No such file'),response(output='true\n')])):
             with self.assertRaises(FileNotFoundError):await DockerEnvironment('unused').artifact()
+
+    async def test_a_sandbox_that_does_not_start_is_not_the_models_time(self):
+        from . import enroot_environment, episode_clock
+        from .judge_build import build_judge_artifacts
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = {'validated': True, 'backend': 'enroot', 'runtime_id': 'test', 'sandbox_cpus': 4, 'python': 'python3',
+                       'state_directory': directory, 'tasks': {'gemm': {'source_image': 'img', 'rootfs': directory}}}
+
+            async def late(*command, **options):
+                now[0] += 1800.
+                return await start('sh', '-c', 'echo "Unable to create step" >&2', **options)
+            start, now = asyncio.create_subprocess_exec, [1000.]
+            clock = episode_clock.EpisodeClock(5400, now=lambda: now[0])
+            token = episode_clock.CLOCK.set(clock)
+            try:
+                with patch.dict(os.environ, SLURM_JOB_ID='7'), patch.object(asyncio, 'create_subprocess_exec', late), \
+                        patch.object(enroot_environment.time, 'time', lambda: now[0]):
+                    for i, enter in enumerate((
+                            lambda: enroot_environment.EnrootEnvironment('img', task='gemm', runtime=runtime).__aenter__(),
+                            lambda: build_judge_artifacts(runtime, 'img', 'gemm', {}, 'b200_worker.py'),
+                            lambda: CheckedEvaluator(Path(directory), 'img', 'url', execution_runtime=runtime)('x', {})), 1):
+                        with self.assertRaisesRegex(SandboxInfrastructureError, 'Unable to create step'):
+                            await enter()
+                        self.assertEqual(dict(clock.waits), {'sandbox_queue': 1800. * i})
+            finally:
+                episode_clock.CLOCK.reset(token)
+            self.assertEqual(clock.model_seconds(), 0.)
+            timing = json.loads((Path(directory) / 'preflight-001.timing.json').read_text())
+            self.assertEqual(timing['durations']['failed_start'], 1800.)
+
+    async def test_only_a_regular_kernel_file_is_read(self):
+        """The sandboxes' own shell command on real files: anything else is no kernel, at once."""
+        from . import enroot_worker
+        from .core import read_kernel
+        from .enroot_environment import EnrootEnvironment
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            live = subprocess.Popen(['sleep', '60'])  # its pagemap reads without end; /proc/self is a process that ended
+            self.addCleanup(live.wait)
+            self.addCleanup(live.kill)
+            (root / 'other.py').write_text('source\n')
+            os.mkfifo(root / 'pipe')
+            kernel = root / 'kernel.py'
+            argv = [part.replace('/workspace', directory) for part in enroot_worker.ARTIFACT_ARGV]
+            self.assertEqual(argv[2].count(str(kernel)), 1)
+
+            async def request(method):
+                return enroot_worker.execute(argv, timeout=5, limit=1_000_000)
+
+            async def docker(command, **options):
+                self.assertEqual(command[-3:], enroot_worker.ARTIFACT_ARGV)
+                return await bounded_process(argv, **{**options, 'timeout': 5})
+            sandbox = DockerEnvironment('unused')
+            sandbox.require_running = AsyncMock()
+            enroot = SimpleNamespace(request=request)
+            enroot.artifact = lambda: EnrootEnvironment.artifact(enroot)
+            made = {'file': lambda: kernel.write_text('source\n'), 'link to a file': lambda: kernel.symlink_to('other.py'),
+                    'pipe': lambda: os.mkfifo(kernel), 'link to a pipe': lambda: kernel.symlink_to('pipe'),
+                    'device': lambda: kernel.symlink_to('/dev/zero'), 'directory': kernel.mkdir,
+                    'unreadable': lambda: (kernel.write_text('source\n'), kernel.chmod(0)),
+                    **{f'link to {path}': lambda path=path: kernel.symlink_to(path)
+                       for path in ('/proc/self/mem', '/proc/self/attr/exec', '/proc/self/pagemap',
+                                    f'/proc/{live.pid}/pagemap')},
+                    'dangling link': lambda: kernel.symlink_to('none'), 'nothing': lambda: None}
+            for name, make in made.items():
+                make()
+                expected = ('source\n', None) if name in ('file', 'link to a file') else (None, 'missing')
+                with self.subTest(name), patch('examples.tirx_agent.environment.bounded_process', docker):
+                    for environment in (enroot, sandbox):
+                        started = time.monotonic()
+                        self.assertEqual(await read_kernel(environment), expected)
+                        self.assertLess(time.monotonic() - started, 4)
+                if name == 'directory':
+                    kernel.rmdir()
+                else:
+                    kernel.unlink(missing_ok=True)
+            # cat's own failure is the file's. One that is killed or not there may be ours, and so may the
+            # entry script's exit 1, before the shell.
+            kernel.write_text('source\n')
+            shell = list(argv)
+            argv[2] = shell[2].replace('cat "$p"', '(exit 1)')
+            self.assertNotEqual(argv, shell)
+            self.assertEqual(await read_kernel(enroot), (None, 'missing'))
+            for command, code in (([*shell[:2], shell[2].replace('cat "$p"', "sh -c 'kill -9 $$'")], 137),
+                                  ([*shell[:2], shell[2].replace('cat "$p"', 'no-such-program')], 127),
+                                  ([*shell[:2], shell[2].replace('readlink -f', "sh -c 'kill -9 $$'")], 137),
+                                  ([sys.executable, '-c', 'raise OSError', *shell], 1)):
+                argv[:] = command
+                for environment in (enroot, sandbox):
+                    with self.subTest(command), patch('examples.tirx_agent.environment.bounded_process', docker):
+                        self.assertEqual(await read_kernel(environment), (None, 'read_failed'))
+                        with self.assertRaisesRegex(RuntimeError, f'exit {code}$'):
+                            await environment.artifact()
+        self.assertIn('argv, limit = ARTIFACT_ARGV, 1_000_000', Path(enroot_worker.__file__).read_text())
+        self.assertEqual(enroot_worker.ARTIFACT_SECONDS, 60)
+        self.assertIn("seconds = min(args.timeout, ARTIFACT_SECONDS) if method == 'artifact' else args.timeout",
+                      Path(enroot_worker.__file__).read_text())
+        self.assertIn('argv, timeout=seconds, limit=limit,', Path(enroot_worker.__file__).read_text())
 
     async def test_command_timeout_in_live_sandbox_remains_feedback(self):
         timeout=response(124,timed_out=True)

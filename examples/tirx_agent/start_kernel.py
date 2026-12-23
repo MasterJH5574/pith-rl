@@ -15,7 +15,7 @@ The start kernel is not the episode's incumbent: the controller has no verdict o
 (an incumbent carries a judge report), so the episode runs as any other one, and the model's first
 passing evaluate (of the start kernel or of its own) becomes the incumbent. Unchanged and never evaluated,
 the start kernel is evaluated by the finalizer like any saved kernel.py. With "start_kernel_pregraded"
-(start_grade.py), those evaluations of the unchanged bytes return a grade measured once before the run.
+(start_grade.py), those evaluations of the unchanged bytes return a grade all episodes share.
 
 Variants live in setup/tirx-b200/start-kernels/variants.json, keyed by id
 ``<task>__start_<rung>_<sha256[:8]>``; each kernel's source is start-kernels/kernels/<sha256>.py. The

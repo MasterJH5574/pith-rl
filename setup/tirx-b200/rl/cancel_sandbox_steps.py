@@ -7,7 +7,7 @@ so its step holds 4 CPUs and 16 GB until its --time limit (four hours) ends it. 
 node then cannot start their sandboxes.
 
 node_local_output.sh calls this from its EXIT trap with the run's state directories, which name
-the run's own job and step (/tmp/tirx-run-<job>.<step>/output/workers, sandbox-state/<job>.<step>).
+the run's own job and step (/tmp/tirx-run-<job>.<step>/output/workers on every node).
 A step is cancelled only when it is a RUNNING pith-rl/tirx-enroot step of this allocation whose
 submit line passes --state under one of those directories, so another run's or another user's
 steps never match.

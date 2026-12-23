@@ -14,9 +14,6 @@
       "/opt/venv/lib/python3.12/site-packages/tirx_kernels/kda/kda_forward_portfolio_multishape.py"
     ]},
   "cpu_gate": {
-    "seconds": 600,
-    "reference_seconds": 145.4,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-kda/repo/workspace/cpu-gate-budget/4171480.2266-kda_prefill",
     "checks": ["synccheck", "racecheck"],
     "numsim": "kda_prefill_reference.numsim_case (random), assessed by kda_prefill_reference.assess"
   },

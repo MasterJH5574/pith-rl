@@ -51,6 +51,12 @@ STEP_MINUTES = 240
 # Time a sandbox step keeps beyond the seconds it must outlive: its start, the final evaluation's
 # reads and the step's teardown.
 STEP_MARGIN_SECONDS = 1800
+# Runs the worker (the arguments) with a state directory ($0) made on the step's own node, so the node needs
+# no storage shared with this process. Only mountpoints and small files lie in it: candidate files are in the
+# worker's private tmpfs. The shell is outside the worker's mount namespace, so removing the directory cannot
+# reach what the worker mounted there. On another node the parent goes too; here it holds the worker's stderr.
+STATE_COMMAND = ('mkdir -p -m 700 -- "$0" || exit 1; "$@"; status=$?; rm -rf -- "$0"; '
+                 'rmdir --ignore-fail-on-non-empty -- "${0%/*}"; exit "$status"')
 
 
 def step_minutes(seconds):
@@ -112,8 +118,8 @@ class EnrootEnvironment:
         allocation = os.environ.get('SLURM_JOB_ID')
         if not allocation:
             raise SandboxInfrastructureError('Enroot requires the authorized Slurm allocation')
-        # This directory must be shared with the worker node; only the empty
-        # mountpoint lives on disk. Candidate files live in the private tmpfs.
+        # On this host: the worker's stderr, which srun writes here. The sandbox's own directory is
+        # self.state / 'sandbox', at that path on the node of its step (STATE_COMMAND).
         state_parent = Path(self.runtime['state_directory'])
         state_parent.mkdir(parents=True, exist_ok=True)
         self.state = Path(tempfile.mkdtemp(prefix='tirx-enroot-', dir=state_parent))
@@ -123,9 +129,10 @@ class EnrootEnvironment:
                '--nodes=1', '--ntasks=1', f'--cpus-per-task={self.cpus}', '--cpu-bind=cores', '--gres=none',
                '--mem=' + str((self.memory + 1024**2 - 1) // 1024**2), f'--time={self.step_minutes}',
                '--job-name=pith-rl/tirx-enroot', '--input=0',
+               '/bin/sh', '-c', STATE_COMMAND, str(self.state / 'sandbox'),
                'unshare', '--user', '--map-root-user', '--mount', '--pid', '--mount-proc', '--fork', '--kill-child',
                self.runtime['python'], str(worker), '--enroot', self.runtime.get('enroot', '/usr/bin/enroot'),
-               '--rootfs', self.prepared['rootfs'], '--state', str(self.state),
+               '--rootfs', self.prepared['rootfs'], '--state', str(self.state / 'sandbox'),
                '--memory', str(self.memory), '--workspace-size', str(self.workspace_size),
                '--timeout', str(self.timeout), '--task', self.task, '--cpus', str(self.cpus),
                '--loader', json.dumps(TOOL_LOADER),
@@ -147,7 +154,7 @@ class EnrootEnvironment:
         elif layer := numsim_layer(self.runtime, self.task):
             cmd += ['--numsim-layer', layer['cache'], '--numsim-layer-sha256', layer['manifest_sha256']]
         if self.prepared.get('node'):
-            cmd.insert(cmd.index('unshare'), '--nodelist=' + self.prepared['node'])
+            cmd.insert(cmd.index('/bin/sh'), '--nodelist=' + self.prepared['node'])
         # Reserve distinct CPUs: overlapping workers otherwise compete with each
         # other and the trainer while compiling the native safety checker.
         launch_env = dict(os.environ)
@@ -170,6 +177,8 @@ class EnrootEnvironment:
             return self
         except BaseException:
             await self.__aexit__(None, None, None)
+            self.timing['start_failed'] = time.time()
+            episode_clock.exclude('sandbox_queue', self.timing['start_failed'] - self.timing['sandbox_enter_start'])
             raise
 
     async def _read(self, timeout):
@@ -308,11 +317,14 @@ class EnrootEnvironment:
         return {key: result[key] for key in ('exit_code', 'timed_out', 'truncated')} | {'output': output}
 
     async def artifact(self):
+        from .enroot_worker import ARTIFACT_MISSING
         result = await self.request('artifact')
         if result['timed_out']:
-            raise RuntimeError('Artifact read timed out')
-        if result['exit_code']:
+            raise RuntimeError('Artifact read failed: timed out')
+        if result['exit_code'] == ARTIFACT_MISSING:
             raise FileNotFoundError('kernel.py')
+        if result['exit_code']:
+            raise RuntimeError(f"Artifact read failed: exit {result['exit_code']}")
         if result['truncated']:
             raise RuntimeError('Artifact exceeds prototype\'s 1 MB limit')
         return result['stdout'].decode()

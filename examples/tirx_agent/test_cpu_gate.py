@@ -1,10 +1,13 @@
 """The trusted CPU gate and the model's checker tool bound their output; verdicts are unchanged."""
+import asyncio
+import contextlib
 import hashlib
 import os
 import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import types
@@ -492,7 +495,11 @@ class CheckerCrashDiagnosisTests(unittest.TestCase):
     def test_a_crash_tvm_rejects_on_compile_is_a_compile_error(self):
         import signal
         for error in ('Check failed: (a_ty is bool) is false',
-                      'NVRTC compilation failed:\ntvm_kernels.cu(405): error: identifier "v_8" is undefined'):
+                      'NVRTC compilation failed:\ntvm_kernels.cu(405): error: identifier "v_8" is undefined',
+                      # A real error that quotes an allocation failure's words is still the kernel's.
+                      'Check failed: unknown intrinsic "std::bad_alloc"',
+                      'NVRTC compilation failed:\ntvm_kernels.cu(9): error: #error directive: memory allocation '
+                      'of 64 bytes failed\n  #error memory allocation of 64 bytes failed\n  std::bad_alloc\n'):
             status, out = self.run_forked(self.crashing(), self.compiled(error))
             self.assertTrue(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status)
             checks = json.loads(out)
@@ -516,6 +523,8 @@ class CheckerCrashDiagnosisTests(unittest.TestCase):
                               self.compiled('Cannot find CUDA headers in /usr/local/cuda. Searched in: [].'),
                               self.compiled('NVRTC compilation failed:\ntvm_kernels.cu(3): catastrophic error: '
                                             'cannot open source file "cuda_fp8.h"'),
+                              self.compiled('std::bad_alloc'), self.compiled('InternalError: std::bad_alloc'),
+                              self.compiled('nvcc failed:\nmemory allocation of 1073741824 bytes failed\nAborted'),
                               self.compiled('some tool failed', compiler=None)):
             status, out = self.run_forked(self.crashing(), compile_check)
             self.assertTrue(os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGABRT, status)
@@ -806,12 +815,14 @@ class OverflowDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('details', shown)
 
 
-def killed_gate(exit_code=137, checks_seconds=599.76, clean=False, cpu_seconds=None, oom_kills=0, cpu_time_limit=None):
+def killed_gate(exit_code=137, checks_seconds=599.76, clean=False, cpu_seconds=None, oom_kills=0, cpu_time_limit=None,
+                message='Killed'):
     """An Enroot gate as the 2026-11-24 step-9 episode's: RLIMIT_CPU (enroot_entry.py) killed the
     checker at its budget; the shell exited 128 + SIGKILL and printed "Killed"; the worker's own
     wall-clock limit did not fire (timed_out False). clean: a gate that passed instead. cpu_seconds:
     the CPU time the worker reports for the gate's processes (none: a worker without it).
-    oom_kills: the OOM kills the worker counted in its step cgroup (None: a worker without it)."""
+    oom_kills: the OOM kills the worker counted in its step cgroup (None: a worker without it).
+    message: the gate's own last stderr line."""
     start = 1_700_000_000.0
     marks = (f'tirx-gate-timing registry_copy_start {start - 0.2}\ntirx-gate-timing registry_copy_done {start - 0.1}\n'
              f'tirx-gate-timing python_start {start}\n')
@@ -842,8 +853,23 @@ def killed_gate(exit_code=137, checks_seconds=599.76, clean=False, cpu_seconds=N
             if cpu_time_limit is not None:
                 used['cpu_time_limit'] = cpu_time_limit
             return {'exit_code': exit_code, 'timed_out': False, 'truncated': False, 'stdout': b'',
-                    'stderr': marks + f'Killed\ntirx-gate-timing python_done {start + checks_seconds}\n', **used}
+                    'stderr': marks + f'{message}\ntirx-gate-timing python_done {start + checks_seconds}\n', **used}
     return Gate()
+
+
+def check_out_of_memory():
+    """A gate that exits 0 with a check whose rustc build ran out of the sandbox's memory."""
+    gate = killed_gate(clean=True)
+    clean_request = gate.request
+
+    async def request(method, **kwargs):
+        checked = await clean_request(method, **kwargs)
+        checks = json.loads(checked['stdout'])
+        checks['synccheck'] = {**checks['synccheck'], 'report': {}, 'failure_kind': 'checker_execution',
+                               'error': 'Generated Rust build failed: memory allocation of 92280 bytes failed'}
+        return {**checked, 'stdout': json.dumps(checks).encode()}
+    gate.request = request
+    return gate
 
 
 class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
@@ -862,6 +888,11 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
             self.made = made
             report, gpu = self.cpu_side(report, evaluator.gpu)
             return report, made.call_count, gpu, timing
+
+    def gates(self):
+        """(files, memory, time limit) of each gate sandbox, in order."""
+        return [(Path(c.kwargs['log_dir']).name.removesuffix('.sandbox'), c.kwargs['memory'], c.kwargs['command_timeout'])
+                for c in self.made.call_args_list]
 
     def cpu_side(self, report, gpu):
         """(the CPU gate's report, the GPU's calls for a graded evaluation). A gate that could not finish
@@ -882,13 +913,13 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         # a kill at that limit too leaves the candidate ungraded.
         from .checked_evaluator import ESCALATION_CPUS, ESCALATION_SECONDS
         from .performance_reward import failure_credit
-        report, gates, gpu, timing = await self.evaluate(killed_gate(), killed_gate(checks_seconds=3599.))
+        report, gates, gpu, timing = await self.evaluate(killed_gate(), killed_gate(checks_seconds=1799.))
         self.assertEqual((report['failure_kind'], gates), ('cpu_check_budget_exceeded', 2))
         self.assertIsNone(failure_credit(report))
         self.assertEqual(report['budget_seconds'], ESCALATION_SECONDS)
         kills = [t['budget_kill'] for t in report['cpu_check_timeouts']]
         self.assertEqual([(k['exit_code'], k['elapsed_seconds'], k['elapsed_from'], k['budget_seconds']) for k in kills],
-                         [(137, 599.76, 'python_start', 600), (137, 3599., 'python_start', 3600)])
+                         [(137, 599.76, 'python_start', 600), (137, 1799., 'python_start', 1800)])
         self.assertEqual(timing['budget_kill']['budget_seconds'], 600)
         gpu.assert_not_called()
         # The first run has the task's budget and the runtime's CPUs; the escalated one 8 CPUs and its limit.
@@ -948,7 +979,7 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         escalated = report['cpu_gate_escalated']
         self.assertEqual(escalated['first_attempt']['budget_kill']['exit_code'], 152)
         self.assertEqual(escalated['first_attempt']['cpu_gate_time'], {'seconds': 599.8, 'limit_seconds': 600})
-        self.assertEqual(report['cpu_gate_time'], {'seconds': 300.0, 'limit_seconds': 3600})
+        self.assertEqual(report['cpu_gate_time'], {'seconds': 300.0, 'limit_seconds': 1800})
 
     async def test_an_overrun_costs_the_model_clock_the_budget_at_most(self):
         # The overrun first attempt produced no verdict, and the escalated run beyond the task's budget
@@ -965,9 +996,9 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
             return {kind: round(seconds, 2) for kind, seconds in clock.waits.items()}
         # Escalated run of 300 s, inside the 600 s budget: only the overrun attempt leaves.
         self.assertEqual(await waits(killed_gate(), killed_gate(clean=True)), {'cpu_gate_overrun': 599.76})
-        # Escalated run killed at 3599 s: its 2999 s beyond the budget leave too.
-        self.assertEqual(await waits(killed_gate(), killed_gate(checks_seconds=3599.)),
-                         {'cpu_gate_overrun': 3598.76})
+        # Escalated run killed at 1799 s: its 1199 s beyond the budget leave too.
+        self.assertEqual(await waits(killed_gate(), killed_gate(checks_seconds=1799.)),
+                         {'cpu_gate_overrun': 1798.76})
         self.assertEqual(await waits(killed_gate(clean=True)), {})
 
     async def test_a_crash_in_the_escalated_run_is_retried_with_the_escalated_resources(self):
@@ -1035,11 +1066,11 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
     async def test_kill_before_the_wall_clock_budget_is_still_the_budget(self):
         # The 2026-11-24 six-task step-1 silu candidate: RLIMIT_CPU counts every thread, so the
         # checker was killed at 629 s of wall time on its 649 s budget (97%).
-        report, gates, gpu, _ = await self.evaluate(killed_gate(checks_seconds=582.), killed_gate(checks_seconds=3250.))
+        report, gates, gpu, _ = await self.evaluate(killed_gate(checks_seconds=582.), killed_gate(checks_seconds=1650.))
         self.assertEqual((report['failure_kind'], gates), ('cpu_check_budget_exceeded', 2))
         gpu.assert_not_called()
 
-    async def test_checker_out_of_memory_twice_is_ungraded(self):
+    async def test_checker_out_of_memory_is_ungraded(self):
         # The 2026-11-24 six-task attention candidate: rustc building the generated program ran
         # out of the sandbox's memory, and the gate reported checker_execution with exit 0.
         def oom_gate():
@@ -1054,12 +1085,11 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                 return {**checked, 'stdout': json.dumps(checks).encode()}
             gate.request = request
             return gate
-        report, gates, gpu, _ = await self.evaluate(oom_gate(), oom_gate())
-        self.assertEqual((report['failure_kind'], report['exit_codes'], gates),
-                         ('cpu_check_crashed', ['checker_out_of_memory'] * 2, 2))
+        report, gates, gpu, _ = await self.evaluate(oom_gate())
+        self.assertEqual((report['failure_kind'], report['exit_code'], gates), ('cpu_check_memory_exceeded', 0, 1))
         gpu.assert_not_called()
 
-    async def test_rustc_killed_by_the_memory_limit_twice_is_ungraded(self):
+    async def test_rustc_killed_by_the_memory_limit_is_ungraded(self):
         # The v12p gqa_causal_prefill candidate 22cff218: rustc building the 84 MB generated checker
         # peaked above the 32 GB sandbox and the OOM killer's SIGKILL left it no output. The
         # harness names the signal; an older harness reports an empty log.
@@ -1079,9 +1109,9 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                         return {**checked, 'stdout': json.dumps(checks).encode()}
                     gate.request = request
                     return gate
-                report, gates, gpu, _ = await self.evaluate(oom_gate(), oom_gate())
-                self.assertEqual((report['failure_kind'], report['exit_codes'], gates),
-                                 ('cpu_check_crashed', ['checker_out_of_memory'] * 2, 2))
+                report, gates, gpu, _ = await self.evaluate(oom_gate())
+                self.assertEqual((report['failure_kind'], report['exit_code'], gates),
+                                 ('cpu_check_memory_exceeded', 0, 1))
                 gpu.assert_not_called()
 
     async def test_an_engine_error_keeps_its_message_for_the_logs(self):
@@ -1128,8 +1158,8 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_silent_rustc_kill_records_the_oom_kills(self):
         # The v12q qc-lc256b gqa_window_attention candidate 3ac49377 (5444594.0, episode 5): the
-        # escalated gate's builds failed with Rust's allocation abort, and its repeat's with an empty
-        # log (the OOM killer's SIGKILL). The worker's OOM-kill count of each run is kept as evidence.
+        # builds failed with Rust's allocation abort, or with an empty log (the OOM killer's SIGKILL).
+        # The worker's OOM-kill count is kept as evidence.
         key = 'ab' * 32
 
         def oom_gate(error, kills):
@@ -1144,12 +1174,11 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                 return {**checked, 'stdout': json.dumps(checks).encode(), 'oom_kills': kills}
             gate.request = request
             return gate
-        report, gates, gpu, _ = await self.evaluate(
-            oom_gate(f'Generated Rust build failed for {key}:\nmemory allocation of 136976 bytes failed', 0),
-            oom_gate(f'Generated Rust build failed for {key}:\n', 1))
-        self.assertEqual((report['failure_kind'], report['exit_codes'], report['oom_kills'], gates),
-                         ('cpu_check_crashed', ['checker_out_of_memory'] * 2, [0, 1], 2))
-        gpu.assert_not_called()
+        for error, kills in ((f'Generated Rust build failed for {key}:\nmemory allocation of 136976 bytes failed', 0),
+                             (f'Generated Rust build failed for {key}:\n', 1)):
+            report, gates, gpu, _ = await self.evaluate(oom_gate(error, kills))
+            self.assertEqual((report['failure_kind'], report['oom_kills'], gates), ('cpu_check_memory_exceeded', kills, 1))
+            gpu.assert_not_called()
 
     async def test_rustc_compile_error_is_not_out_of_memory(self):
         from .checked_evaluator import CHECKER_OOM
@@ -1161,24 +1190,23 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
     async def test_killed_by_the_memory_limit_is_out_of_memory(self):
         # The 2026-12-09 add_rmsnorm candidate (5231244.1568, episode 8): the gate's shell printed
         # "Killed" and exited 137 after 81 s of a 600 s budget, with little CPU time. That is the
-        # sandbox's memory limit, so it takes the out-of-memory path: one retry, then ungraded.
+        # sandbox's memory limit, so it takes the out-of-memory path: ungraded.
         from .core import tool_result
         from .performance_reward import failure_credit
         for reported in (1, None):  # the worker's OOM-kill count, or a worker without one
             with self.subTest(oom_kills=reported):
                 report, gates, gpu, timing = await self.evaluate(
-                    killed_gate(checks_seconds=81., cpu_seconds=150., oom_kills=reported),
-                    killed_gate(checks_seconds=80., cpu_seconds=150., oom_kills=reported))
+                    killed_gate(checks_seconds=81., cpu_seconds=150., oom_kills=reported))
                 self.assertEqual((report['failure_kind'], report['exit_code'], gates),
-                                 ('cpu_check_memory_exceeded', 137, 2))
-                self.assertEqual(report['memory_kill'], {'exit_code': 137, 'oom_kills': reported, 'memory_limit': '32g'})
+                                 ('cpu_check_memory_exceeded', 137, 1))
+                self.assertEqual(report['memory_kill'], {'exit_code': 137, 'oom_kills': reported, 'memory_limit': '64g'})
                 self.assertEqual(timing['memory_kill'], report['memory_kill'])
                 self.assertNotIn('cpu_limit_kill', report)
                 self.assertIsNone(failure_credit(report))
                 gpu.assert_not_called()
                 shown = tool_result(report, 1, None, messages='v10')
                 self.assertEqual(shown['status'], 'not_graded')
-                self.assertIn('ran out of memory twice while analyzing this kernel', shown['message'])
+                self.assertIn('ran out of memory while analyzing this kernel', shown['message'])
                 self.assertIn('grows with the launch (the number of CTAs they simulate and the memory those CTAs '
                               'access) and with the program generated for the checks.', shown['message'])
                 self.assertNotIn('generated program', shown['message'])
@@ -1186,66 +1214,67 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(shown['message'].endswith(' The CPU checks reached no verdict on this kernel.'))
                 self.assertNotIn('not graded', shown['message'])
                 self.assertEqual(tool_result(report, 1, None, messages='v9')['message'],
-                                 'The CPU safety checks ran out of memory twice. This is a limit of the evaluation '
+                                 'The CPU safety checks ran out of memory. This is a limit of the evaluation '
                                  'system, not a defect found in the kernel. The kernel was not graded.')
 
-    async def test_memory_kill_then_a_timed_out_repeat_keeps_the_memory_cause(self):
-        # The 2026-12-15 grouped_fp8_gemm candidate ab5e9f01 (5420118.486, episode 12, preflight-005):
-        # the first run was OOM-killed after 535 s; its repeat reached the 600 s limit. That was
-        # cpu_check_execution with an empty error; it is the first run's cause, the memory limit.
-        from .core import tool_result
-        from .performance_reward import failure_credit
-        report, gates, gpu, _ = await self.evaluate(killed_gate(checks_seconds=534.9, oom_kills=1), killed_gate())
-        self.assertEqual((report['failure_kind'], report['retry_outcome'], report['exit_code'], gates),
-                         ('cpu_check_memory_exceeded', 'timed_out', 137, 2))
-        self.assertEqual(report['first_attempt']['memory_kill'], {'exit_code': 137, 'oom_kills': 1, 'memory_limit': '32g'})
-        self.assertEqual(report['first_attempt']['cpu_gate_time'], {'seconds': 534.9, 'limit_seconds': 600})
-        self.assertEqual(report['retry']['budget_kill']['elapsed_seconds'], 599.76)
-        self.assertEqual(report['memory_kill'], report['first_attempt']['memory_kill'])
-        self.assertIn('reached its time limit', report['error'])
-        self.assertIsNone(failure_credit(report))
-        gpu.assert_not_called()
-        for messages in ('v9', 'v10', 'v11'):
-            shown = tool_result(report, 1, None, messages=messages)
-            self.assertEqual(shown['status'], 'not_graded')
-            self.assertTrue(shown['message'].startswith(
-                'The CPU safety checks ran out of memory, and their repeat on the same kernel did not finish '
-                'within its 600 s limit.'), shown['message'])
-            self.assertEqual('the number of CTAs they simulate' in shown['message'], messages != 'v9')
-
-    async def test_memory_kill_without_time_for_a_repeat_is_not_repeated(self):
-        # A repeat runs the same checks: with less model time left than the first run took, it would
-        # end at the episode's end, not at a verdict. The candidate keeps the memory cause at once.
+    @contextlib.contextmanager
+    def clock(self, left=5400., **options):
+        """The running episode's clock, with `left` seconds of the model's time."""
         from . import episode_clock
-        from .core import tool_result
         now = [0.]
-        clock = episode_clock.EpisodeClock(5400, cap_seconds=16200, now=lambda: now[0])
-        now[0] = 5400 - 100.  # 100 s of model time left; the first run took 535 s
+        clock = episode_clock.EpisodeClock(5400, cap_seconds=options.get('cap', 16200), now=lambda: now[0])
+        now[0] = 5400 - left
+        if options.get('disarm'):
+            clock.disarm()
         token = episode_clock.CLOCK.set(clock)
         try:
-            report, gates, gpu, _ = await self.evaluate(killed_gate(checks_seconds=534.9, oom_kills=1), killed_gate())
+            yield clock, now
         finally:
             episode_clock.CLOCK.reset(token)
-        self.assertEqual((report['failure_kind'], report['retry_outcome'], gates),
-                         ('cpu_check_memory_exceeded', 'skipped', 1))
-        self.assertNotIn('retry', report)
-        self.assertEqual(report['cpu_gate_time'], {'seconds': 534.9, 'limit_seconds': 600})
-        self.assertEqual(tool_result(report, 1, None, messages='v9')['message'],
-                         'The CPU safety checks ran out of memory. This is a limit of the evaluation system, '
-                         'not a defect found in the kernel. The kernel was not graded.')
-        # Enough time left, or the final recheck (a disarmed clock), repeats as before.
-        for left, disarm in ((600., False), (100., True)):
-            clock = episode_clock.EpisodeClock(5400, cap_seconds=16200, now=lambda: now[0])
-            now[0] = 5400 - left
-            if disarm:
-                clock.disarm()
-            token = episode_clock.CLOCK.set(clock)
-            try:
-                report, gates, _, _ = await self.evaluate(killed_gate(checks_seconds=534.9, oom_kills=1),
-                                                          killed_gate(clean=True))
-            finally:
-                episode_clock.CLOCK.reset(token)
-            self.assertTrue(report['correct'] and gates == 2)
+
+    def after(self, gate, now, seconds):
+        """The gate, which takes `seconds` of the clock's time."""
+        request = gate.request
+
+        async def slow(*args, **kwargs):
+            now[0] += seconds
+            return await request(*args, **kwargs)
+        gate.request = slow
+        return gate
+
+    async def test_a_crash_repeat_is_not_the_models_time_and_runs_with_little_of_it_left(self):
+        for code in (134, 139):
+            crash = lambda: killed_gate(exit_code=code, checks_seconds=244.)
+            for repeat, passed in ((killed_gate(clean=True), True), (crash(), False)):
+                with self.subTest(code=code, passed=passed), self.clock(left=100.) as (clock, now):
+                    report, gates, _, _ = await self.evaluate(self.after(crash(), now, 50.), self.after(repeat, now, 1000.))
+                    self.assertEqual((report['correct'], gates), (passed, 2))
+                    self.assertEqual(dict(clock.waits), {'cpu_gate_crash_retry': 1000.})
+                    self.assertEqual(clock.model_seconds(), 5350.)  # the first run is the model's
+
+    async def test_every_gate_run_is_in_the_time_record(self):
+        run = lambda seconds, **options: killed_gate(checks_seconds=seconds, **options)
+        report, gates, _, _ = await self.evaluate(run(599.76), run(200., exit_code=134), run(300., clean=True))
+        self.assertTrue(report['correct'] and gates == 3)
+        self.assertEqual([(r['attempt'], r.get('checks')) for r in report['cpu_gate_runs']],
+                         [('preflight-001', 599.76), ('preflight-001-escalated', 200.), ('preflight-001-escalated-retry1', 300.)])
+        self.assertTrue(all('total' in r for r in report['cpu_gate_runs']))
+        report, _, _, _ = await self.evaluate(run(300., clean=True))
+        self.assertNotIn('cpu_gate_runs', report)  # one run: cpu_gate_time
+
+    async def test_a_gate_without_a_sandbox_is_the_runs_to_retry_or_exclude(self):
+        from .environment import SandboxInfrastructureError
+
+        def absent():
+            gate = killed_gate(clean=True)
+
+            async def fail(*_, **__):
+                raise SandboxInfrastructureError('Enroot worker RPC failed')
+            gate.request = fail
+            return gate
+        for gates in ((absent(),), (killed_gate(exit_code=134, checks_seconds=50.), absent())):
+            with self.assertRaises(SandboxInfrastructureError):
+                await self.evaluate(*gates)
 
     async def test_a_crash_then_a_timed_out_repeat_keeps_the_crash(self):
         report, gates, _, _ = await self.evaluate(killed_gate(exit_code=134, checks_seconds=244.), killed_gate())
@@ -1253,15 +1282,42 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                          ('cpu_check_crashed', 'timed_out', 134, 2))
         self.assertEqual(report['first_attempt']['crash'], 134)
 
-    async def test_memory_kill_then_passing_reaches_the_gpu(self):
-        report, gates, gpu, _ = await self.evaluate(killed_gate(checks_seconds=81., oom_kills=1),
-                                                    killed_gate(clean=True))
-        self.assertTrue(report['correct'] and gates == 2)
-        gpu.assert_awaited_once()
+    async def test_a_gate_out_of_memory_is_not_repeated(self):
+        from .checked_evaluator import ESCALATION_SECONDS
+        from .performance_reward import failure_credit
+        killed = lambda: killed_gate(checks_seconds=81., oom_kills=1)
+        for gates in ((killed(),), (check_out_of_memory(),), (killed_gate(), killed()), (killed_gate(), check_out_of_memory())):
+            with self.subTest(gates=len(gates)):
+                report, count, gpu, _ = await self.evaluate(*gates)
+                self.assertEqual((report['failure_kind'], report['memory_limit'], count),
+                                 ('cpu_check_memory_exceeded', '64g', len(gates)))
+                self.assertIsNone(failure_credit(report))
+                self.assertNotIn('cpu_checks', report)
+                gpu.assert_not_called()
+        self.assertEqual(self.gates(), [('preflight-001', '64g', 600), ('preflight-001-escalated', '64g', ESCALATION_SECONDS)])
+
+    async def test_a_rust_allocation_abort_is_out_of_memory_not_a_crash(self):
+        aborted = lambda message: killed_gate(exit_code=134, checks_seconds=50., message=message)
+        report, gates, _, _ = await self.evaluate(aborted('memory allocation of 34359738368 bytes failed'))
+        self.assertEqual((report['failure_kind'], gates), ('cpu_check_memory_exceeded', 1))
+        # Exit 134 with any other message is still a crash, and is repeated once.
+        report, gates, _, _ = await self.evaluate(aborted('Aborted'), aborted('Aborted'))
+        self.assertEqual((report['failure_kind'], gates), ('cpu_check_crashed', 2))
+
+    async def test_a_crash_then_a_repeat_out_of_memory_keeps_the_crash(self):
+        from .core import tool_result
+        for repeat in (killed_gate(checks_seconds=81., oom_kills=1), check_out_of_memory()):
+            report, gates, _, _ = await self.evaluate(killed_gate(exit_code=134, checks_seconds=50.), repeat)
+            self.assertEqual((report['failure_kind'], report['retry_outcome'], gates), ('cpu_check_crashed', 'out_of_memory', 2))
+            self.assertEqual(report['retry']['attempt'], 'preflight-001-retry1')
+            self.assertEqual(tool_result(report, 1, None, messages='v11')['message'],
+                             'The CPU safety checker crashed, and its repeat on the same kernel ran out of memory. '
+                             'This is a limit of the evaluation system, not a defect found in the kernel. The kernel '
+                             'was not graded.')
 
     async def test_budget_and_cpu_time_kills_are_never_out_of_memory(self):
         # The budget and the CPU-time limit are decided first, even when the memory limit also fired.
-        report, gates, _, _ = await self.evaluate(killed_gate(oom_kills=1), killed_gate(checks_seconds=3500., oom_kills=1))
+        report, gates, _, _ = await self.evaluate(killed_gate(oom_kills=1), killed_gate(checks_seconds=1750., oom_kills=1))
         self.assertEqual((report['failure_kind'], gates), ('cpu_check_budget_exceeded', 2))
         report, gates, _, _ = await self.evaluate(killed_gate(checks_seconds=209.6, cpu_seconds=612.5, oom_kills=1))
         self.assertEqual((report['failure_kind'], gates), ('cpu_check_execution', 1))
@@ -1292,8 +1348,8 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         # An overrun's result shows its escalated run, against that run's limit.
         cases = (((killed_gate(clean=True),), 'passed', '300 s of 600 s limit', 600),
                  ((killed_gate(checks_seconds=209.6, cpu_seconds=612.5),), 'not_graded', '210 s of 600 s limit', 600),
-                 ((killed_gate(checks_seconds=599.76), killed_gate(checks_seconds=3599.)), 'not_graded',
-                  '3599 s of 3600 s limit', 3600))
+                 ((killed_gate(checks_seconds=599.76), killed_gate(checks_seconds=1799.)), 'not_graded',
+                  '1799 s of 1800 s limit', 1800))
         for gates, status, shown_time, limit in cases:
             report, _, _, _ = await self.evaluate(*gates)
             report.setdefault('latency_ms', 1.)  # the stub GPU report of a pass has no timing
@@ -1332,6 +1388,18 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(budget_kill(137, {'request_sent': 0., 'result_received': 600.06}, 600)['elapsed_from'],
                          'request_sent')
         self.assertIsNone(budget_kill(137, {}, 600))
+
+
+class AddressSpaceTests(unittest.TestCase):
+    def test_a_sandbox_of_more_than_32_gb_has_twice_its_memory(self):
+        from . import checked_evaluator, enroot_worker
+        from .enroot_environment import size_bytes
+        limit = {size: enroot_worker.address_space(size_bytes(size)) >> 30
+                 for size in ('16g', checked_evaluator.CPU_GATE_MEMORY)}
+        self.assertEqual(checked_evaluator.CPU_GATE_MEMORY, '64g')
+        self.assertEqual(limit, {'16g': 64, '64g': 128})
+        # It is the limit the sandbox's entry script gets.
+        self.assertIn("'/opt/tirx-exec.py', str(address_space(args.memory))", Path(enroot_worker.__file__).read_text())
 
 
 class GateCommandLineTests(unittest.TestCase):

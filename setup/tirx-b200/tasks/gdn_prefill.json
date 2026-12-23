@@ -16,9 +16,6 @@
       "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/gdn_prefill/gdn_prefill_sm100.py"
     ]},
   "cpu_gate": {
-    "seconds": 600,
-    "reference_seconds": 118.3,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-v11-budget/repo/workspace/cpu-gate-budget/4165892.186-gdn_prefill",
     "checks": ["synccheck", "racecheck"],
     "numsim": "gdn_prefill_reference.numsim_case (random), assessed by gdn_prefill_reference.assess"
   },

@@ -2,14 +2,14 @@
 
 python3 -m unittest examples.tirx_agent.test_deferred_remeasure -v
 """
+import contextlib
+import io
 import json
-from copy import deepcopy
 import unittest
 from hashlib import sha256
 from unittest.mock import AsyncMock, patch
 
 from .deferred_remeasure import DEFERRED, Deferral, deferrable, parse
-from .performance_reward import final_evaluation, recheck_retries
 from .test_core import Environment, Sample, Tokenizer
 from .test_performance_reward import SOURCE, TASK, reports
 
@@ -71,15 +71,15 @@ class DeferralTests(unittest.IsolatedAsyncioTestCase):
             seen.append(DEFERRED.get())
             return KILL
 
-        self.assertEqual(await deferral.repeat(attempt, 'a'), KILL)
+        self.assertEqual(await deferral.repeat_all({'a': attempt}), {'a': KILL})
         # 120 + 300 + 600 = 1020 s fits the 1200 s horizon; the next 1200 s does not.
         self.assertEqual(clock.slept, [120, 300, 600])
         self.assertEqual(seen, [True] * 3)
         self.assertFalse(DEFERRED.get())
         # The horizon is the episode's: a later item gets only what is left (180 s: one 120 s wait).
-        self.assertEqual(await deferral.repeat(attempt, 'b'), KILL)
+        self.assertEqual(await deferral.repeat_all({'b': attempt}), {'b': KILL})
         self.assertEqual(clock.slept, [120, 300, 600, 120])
-        self.assertIsNone(await deferral.repeat(attempt, 'c'))
+        self.assertEqual(await deferral.repeat_all({'c': attempt}), {})
         clock = Clock()
         deferral = Deferral([120, 300], 2400, 2, now=clock.now, sleep=clock.sleep)
         outcomes = {'a': [KILL, WRONG], 'b': [{'correct': True}]}
@@ -90,33 +90,6 @@ class DeferralTests(unittest.IsolatedAsyncioTestCase):
 
 async def _pop(items):
     return items.pop(0)
-
-
-class RecheckDeferralTests(unittest.IsolatedAsyncioTestCase):
-    async def test_a_recheck_slot_without_a_verdict_is_measured_again_later(self):
-        good = reports([.002, .00201, .00202])
-        clock = Clock()
-        # The slot's two quick repeats, its three retries of our failures 30, 60 and 120 s apart
-        # (performance_reward.RECHECK_OURS_DELAYS), then the deferral's 120 and 300 s.
-        evaluate = AsyncMock(side_effect=[good[0], good[1], *[KILL] * 7, good[2]])
-        deferral = Deferral([120, 300], 2400, 2, now=clock.now, sleep=clock.sleep)
-        r = await final_evaluation(evaluate, SOURCE, {'task_id': TASK}, deferral=deferral,
-                                   retries=recheck_retries(now=clock.now, sleep=clock.sleep))
-        self.assertEqual(evaluate.await_count, 10)
-        self.assertEqual(clock.slept, [30, 60, 120, 120, 300])
-        self.assertEqual(r['performance_score']['median_latency_ms'], .00201)
-        self.assertTrue(r['performance_score']['infrastructure_retries'][-1]['deferred'])
-        self.assertEqual(r['performance_score']['recheck_retries']['causes'], {'gpu_worker_cpu_limit': 3})
-        # Without a deferral the slot stays without a verdict, as before.
-        evaluate = AsyncMock(side_effect=[good[0], good[1], *[KILL] * 6])
-        r = await final_evaluation(evaluate, SOURCE, {'task_id': TASK},
-                                   retries=recheck_retries(now=clock.now, sleep=clock.sleep))
-        self.assertIsNone(r['performance_score']['reward'])
-        # A hang while the kernel ran is never retried nor deferred.
-        evaluate = AsyncMock(side_effect=[good[0], good[1], HANG, HANG, HANG])
-        r = await final_evaluation(evaluate, SOURCE, {'task_id': TASK},
-                                   deferral=Deferral([120], 2400, 2, now=clock.now, sleep=clock.sleep))
-        self.assertEqual(evaluate.await_count, 5)
 
 
 class EpisodeTests(unittest.IsolatedAsyncioTestCase):
@@ -150,8 +123,8 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_later_pass_is_scored_and_the_model_sees_the_same(self):
         good = self.passing()
-        result, calls, requests, clock = await self.episode([KILL, good[3], *good[:3]], parse(True))
-        self.assertEqual(len(calls), 5)
+        result, calls, requests, clock = await self.episode([KILL, good[1]], parse(True))
+        self.assertEqual(len(calls), 2)
         self.assertEqual(clock.slept, [120])
         self.assertIsNotNone(result.reward)
         self.assertEqual(result.metadata['tirx_performance_score']['median_latency_ms'], .00201)
@@ -169,6 +142,211 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((len(calls), clock.slept), (3, [120, 300]))
         self.assertEqual(result.reward, -1.)
 
+    async def test_an_episode_is_graded_on_its_last_kernel(self):
+        """core.run_episode with the finalizer: kernel.py is what the last command wrote."""
+        from .core import run_episode
+        class Files(Environment):
+            async def run(self, command):
+                self.source = command
+                return {'exit_code': 0, 'output': ''}
+        good = lambda source: self.reports_of(source)
+        cases = [  # commands and evaluates in order, the reports by kernel, the reward's sign (None: ungraded)
+            ('a ! b !', {'a': good, 'b': WRONG}, 1), ('a ! b !', {'a': good, 'b': KILL}, 1),
+            ('a ! b !', {'a': KILL, 'b': WRONG}, -1), ('a ! b !', {'a': WRONG, 'b': KILL}, None),
+            ('a ! b', {'a': WRONG, 'b': KILL}, None), ('a ! b', {'a': KILL, 'b': WRONG}, -1),
+            ('a ! b', {'a': WRONG, 'b': good}, 1), ('a ! b ! a', {'a': KILL, 'b': WRONG}, None),
+            ('a ! b ! a', {'a': WRONG, 'b': KILL}, -1), ('a ! b !', {'a': KILL, 'b': KILL}, None)]
+        for steps, outcomes, expected in cases:
+            with self.subTest(steps=steps, outcomes={k: 'good' if v is good else v for k, v in outcomes.items()}):
+                sample, tokenizer, judged = Sample(), Tokenizer(), []
+                sample.metadata['task_id'] = TASK
+                actions = ['{"name":"evaluate","arguments":{}}' if step == '!' else
+                           '{"name":"run_command","arguments":{"command":"%s"}}' % step for step in steps.split()]
+
+                async def infer(ids, remaining):
+                    tokens = tokenizer.encode(actions.pop(0))
+                    return {'text': '', 'meta_info': {'output_token_logprobs': [[-0.3, t, None] for t in tokens],
+                                                      'finish_reason': {'type': 'stop'}}}
+
+                async def evaluate(source, metadata):
+                    judged.append(source)
+                    return good(source) if outcomes[source] is good else outcomes[source]
+                result = await run_episode(None, sample, tokenizer, infer, Files(), evaluate,
+                                           max_turns=len(actions), evaluate_final_candidate=True)
+                self.assertEqual(judged, ['a', 'b'])
+                self.assertEqual(result.reward if result.reward is None or result.reward < 0 else 1, expected)
+                self.assertEqual(result.status == 'aborted', expected is None)
+
+    async def test_no_usable_final_kernel_is_a_failure(self):
+        """The final read finds no usable file, whatever was evaluated before; one that failed is tried once more."""
+        from . import episode_clock
+        from .core import run_episode
+        from .environment import SandboxInfrastructureError
+        from .training import exclusion_causes
+        timed_out, killed = (RuntimeError(f'Artifact read failed: {why}') for why in ('timed out', 'exit 137'))
+        missing, large = FileNotFoundError('kernel.py'), RuntimeError("Artifact exceeds prototype's 1 MB limit")
+        binary, dead = UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'no'), SandboxInfrastructureError('probe failed')
+        good = self.reports_of('a')
+        cases = [  # the evaluated kernel's report, the final reads, the reward's sign (None: ungraded, 'raises')
+            *((report, [error], sign) for error in (missing, large, binary)
+              for report, sign in ((None, -1), (WRONG, -1), (KILL, -1), (good, 1))),
+            *((report, [timed_out, killed], sign) for report, sign in ((None, -1), (WRONG, -1), (KILL, -1), (good, 1))),
+            # The second read works: the file is graded as any other, or is missing after all.
+            (WRONG, [timed_out, 'late'], None), (None, [killed, 'late'], None), (KILL, [timed_out, 'wrong'], -1),
+            (KILL, [timed_out, 'a'], None), (KILL, [timed_out, missing], -1), (WRONG, [killed, 'fast'], 1),
+            # No answer to the health check, at once or at the second read: the sandbox's failure.
+            (KILL, [dead], 'raises'), (KILL, [timed_out, dead], 'raises'), (None, [timed_out, dead], 'raises'),
+            (good, [timed_out, dead], 1)]
+        for report, reads, expected in cases:
+            with self.subTest(report=(report or {}).get('failure_kind', report and 'good'), reads=[str(r) for r in reads]):
+                now, pending, slept = [0.], [], []
+
+                async def sleep(seconds):
+                    slept.append(seconds)
+                    now[0] += seconds
+
+                class Files(Environment):
+                    async def run(self, command):
+                        self.source = command
+                        return {'exit_code': 0, 'output': ''}
+
+                    async def artifact(self):
+                        if not commands and submitted:
+                            now[0] += 60
+                            read = pending.pop(0)
+                            if isinstance(read, Exception):
+                                raise read
+                            return read
+                        return await super().artifact()
+                commands, submitted = (['a', '!'] if report else []) + ['submit'], []
+                pending.extend(reads)
+                sample, tokenizer = Sample(), Tokenizer()
+                sample.metadata['task_id'] = TASK
+
+                async def infer(ids, remaining):
+                    step = commands.pop(0)
+                    submitted.extend([True] * (step == 'submit'))
+                    tokens = tokenizer.encode('{"name":"evaluate","arguments":{}}' if step == '!' else
+                                              '{"name":"submit","arguments":{}}' if step == 'submit' else
+                                              '{"name":"run_command","arguments":{"command":"%s"}}' % step)
+                    return {'text': '', 'meta_info': {'output_token_logprobs': [[-0.3, t, None] for t in tokens],
+                                                      'finish_reason': {'type': 'stop'}}}
+
+                async def evaluate(source, metadata):
+                    return {'a': report, 'late': KILL, 'wrong': WRONG}.get(source) or self.reports_of(source)
+                clock = episode_clock.EpisodeClock(1000, now=lambda: now[0])
+                token = episode_clock.CLOCK.set(clock)
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()), patch('examples.tirx_agent.core.asyncio.sleep', sleep):
+                        result = await run_episode(None, sample, tokenizer, infer, Files(), evaluate, max_turns=9,
+                                                   deadline=clock, evaluate_final_candidate=True)
+                except SandboxInfrastructureError:
+                    self.assertEqual(expected, 'raises')
+                    continue
+                finally:
+                    episode_clock.CLOCK.reset(token)
+                self.assertEqual(pending, [])
+                self.assertEqual(result.reward if result.reward is None or result.reward < 0 else 1, expected)
+                self.assertEqual(result.status == 'aborted', expected is None)
+                self.assertEqual(exclusion_causes(result) is None, expected is not None)
+                self.assertEqual(clock.model_seconds(), 60.)  # the first read; the pause and the second are left out
+                self.assertEqual(slept, [5] * (len(reads) - 1))
+                self.assertEqual(result.metadata.get('tirx_terminal_read_failures'),
+                                 [{timed_out: 'timed out', killed: 'exit 137'}[r] for r in reads if r in (timed_out, killed)]
+                                 or None)
+
+    async def test_a_failed_final_sandbox_costs_no_reward(self):
+        """The last kernel's evaluation, its deferred repeat or the final read without a sandbox."""
+        from .core import run_episode
+        from .environment import SandboxInfrastructureError
+        good = self.reports_of('a')
+
+        async def episode(first, where):
+            class Files(Environment):
+                async def run(self, command):
+                    self.source = command
+                    return {'exit_code': 0, 'output': ''}
+
+                async def artifact(self):
+                    if where == 'read' and ended:
+                        raise SandboxInfrastructureError('Enroot worker disconnected')
+                    return await super().artifact()
+            ended = []  # the model submitted
+            commands = ['a', '!', 'b', '!'] if where == 'deferred' else ['a', '!', 'b']
+            sample, tokenizer, judged = Sample(), Tokenizer(), []
+            sample.metadata['task_id'] = TASK
+
+            async def infer(ids, remaining):
+                if not commands:
+                    ended.append(True)
+                step = commands.pop(0) if commands else 'none'
+                text = {'!': '{"name":"evaluate","arguments":{}}', 'none': '{"name":"submit","arguments":{}}'}.get(
+                    step, '{"name":"run_command","arguments":{"command":"%s"}}' % step)
+                tokens = tokenizer.encode(text)
+                return {'text': '', 'meta_info': {'output_token_logprobs': [[-0.3, t, None] for t in tokens],
+                                                  'finish_reason': {'type': 'stop'}}}
+
+            async def evaluate(source, metadata):
+                judged.append(source)
+                if source == 'a':
+                    return first
+                if where == 'deferred' and judged.count('b') == 1:
+                    return KILL
+                raise SandboxInfrastructureError('Unable to create step')
+            options = {'deferred_remeasure': {'delays_seconds': [0], 'horizon_seconds': 10, 'max_candidates': 2}
+                       } if where == 'deferred' else {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                return await run_episode(None, sample, tokenizer, infer, Files(), evaluate, max_turns=len(commands) + 1,
+                                         evaluate_final_candidate=True, **options)
+        for where in ('evaluate', 'deferred', 'read'):
+            with self.subTest(where=where):
+                result = await episode(good, where)
+                self.assertGreaterEqual(result.reward, 0)
+                self.assertEqual(result.metadata['tirx_best']['source'], 'a')
+                self.assertIn('tirx_terminal_sandbox_failure', result.metadata)
+                # Without a correct kernel the episode is excluded, as before.
+                with self.assertRaises(SandboxInfrastructureError):
+                    await episode(WRONG, where)
+
+    async def test_a_repeat_that_passed_counts_when_a_later_one_has_no_sandbox(self):
+        from .core import run_episode
+        from .environment import SandboxInfrastructureError
+
+        class Files(Environment):
+            async def run(self, command):
+                self.source = command
+                return {'exit_code': 0, 'output': ''}
+        sample, tokenizer, judged = Sample(), Tokenizer(), []
+        sample.metadata['task_id'] = TASK
+        commands = ['b', '!', 'c', '!']
+
+        async def infer(ids, remaining):
+            step = commands.pop(0)
+            tokens = tokenizer.encode('{"name":"evaluate","arguments":{}}' if step == '!' else
+                                      '{"name":"run_command","arguments":{"command":"%s"}}' % step)
+            return {'text': '', 'meta_info': {'output_token_logprobs': [[-0.3, t, None] for t in tokens],
+                                              'finish_reason': {'type': 'stop'}}}
+
+        async def evaluate(source, metadata):
+            judged.append(source)
+            if judged.count(source) == 1:
+                return KILL
+            if source == 'b':
+                raise SandboxInfrastructureError('Unable to create step')
+            return self.reports_of(source)
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = await run_episode(None, sample, tokenizer, infer, Files(), evaluate, max_turns=4,
+                                       evaluate_final_candidate=True, deferred_remeasure={
+                                           'delays_seconds': [0], 'horizon_seconds': 10, 'max_candidates': 2})
+        self.assertEqual(judged, ['b', 'c', 'c', 'b'])  # the newest first
+        self.assertGreaterEqual(result.reward, 0)
+        self.assertEqual(result.metadata['tirx_best']['source'], 'c')
+        self.assertEqual([a['correct'] for a in result.metadata['tirx_deferred_remeasure']['attempts']], [True])
+        self.assertIn('tirx_terminal_sandbox_failure', result.metadata)
+
+    def reports_of(self, source):
+        return reports([.002], source)[0]
+
     async def test_a_kernel_hang_or_no_deferral_sends_nothing_more(self):
         for outcomes, deferred in (([HANG], parse(True)), ([KILL], None)):
             with self.subTest(outcomes=outcomes, deferred=deferred):
@@ -182,10 +360,8 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result.metadata['tirx_deferred_remeasure']['attempts']), 4)
 
 
-# The first-correct recheck of v12q q-lc128 gemm_mlp episodes 1, 3, 10, 11 and 14 (2026-12-17 08:17-08:46
-# UTC): the kernel passed its evaluate, then the recheck's first slot was killed at the worker CPU limit
-# in a trusted phase with ~4 s user / ~215 s system CPU on every proven retry until the episode's proven
-# allowance ran out, and the episode was excluded as needing evaluator adjudication.
+# The judge-host burst of v12q q-lc128 gemm_mlp (2026-12-17 08:17-08:46 UTC): proven bytes killed at the
+# worker CPU limit in a trusted phase with ~4 s user / ~215 s system CPU on every proven retry.
 BURST = {**KILL, 'phase': 'trusted_plan', 'worker_step': 'measure', 'stage': 'gpu_worker',
          'worker_cpu_seconds': {'user': 3.836, 'system': 217.725}, 'host_pressure_suspected': True,
          'proven_budget': {'measure_seconds': 240, 'k': 3, 'slowest_seconds': 52.1},
@@ -194,196 +370,45 @@ BURST = {**KILL, 'phase': 'trusted_plan', 'worker_step': 'measure', 'stage': 'gp
 
 
 class FirstCorrectTests(unittest.IsolatedAsyncioTestCase):
-    """The first-correct boundary: its passing kernel's recheck deferred past a judge-host burst."""
-
-    def setUp(self):
-        from types import SimpleNamespace
-        self.clock = Clock()
-        # The deferral reads the same fake clock its sleeps advance (only that module's time).
-        patcher = patch('examples.tirx_agent.deferred_remeasure.time', SimpleNamespace(monotonic=self.clock.now))
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        # These tests are the deferral's: no short retries of our failures first (RecheckRetryTests).
-        patcher = patch('examples.tirx_agent.performance_reward.RECHECK_OURS_DELAYS', ())
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    async def phase(self, sample, env, outcomes, deferred, deadline, *, action='evaluate', continuation=None,
-                    measure_seconds=0):
-        """One run_episode phase: acquisition (stop_on_correct), or the optimization phase after it.
-        Each judge request takes measure_seconds of the fake clock."""
+    async def test_the_boundary_defers_nothing_and_the_end_has_the_whole_horizon(self):
+        # An earlier candidate the judge left without a verdict waits at the boundary: the kernel that ends
+        # acquisition has passed. A later one is measured again at the episode's end.
         from .core import run_episode
-        from .episode_clock import CLOCK
-        from .test_core import Tokenizer
         from .test_performance_reward import no_infer
-        calls = []
-
-        async def evaluate(source, metadata):
-            calls.append(DEFERRED.get())
-            self.clock.t += measure_seconds
-            return outcomes.pop(0)
-
-        token = CLOCK.set(deadline if hasattr(deadline, 'exclude') else None)
-        try:
-            with patch('examples.tirx_agent.deferred_remeasure.asyncio.sleep', self.clock.sleep):
-                await run_episode(None, sample, Tokenizer(), no_infer, env, evaluate, max_turns=1,
-                                  stop_on_correct=continuation is None, evaluate_final_candidate=True,
-                                  action_parser=lambda text: (action, {}), deferred_remeasure=deferred,
-                                  deadline=deadline, continuation_observation=continuation)
-        finally:
-            CLOCK.reset(token)
-        return calls
-
-    async def acquire(self, outcomes, deferred, deadline=None, measure_seconds=0):
-        from .test_core import Sample
-        sample, env = Sample(), Environment()
+        sample, env, clock, calls = Sample(), Environment(), Clock(), []
         sample.metadata['task_id'] = TASK
-        env.source = SOURCE
-        calls = await self.phase(sample, env, outcomes, deferred, deadline, measure_seconds=measure_seconds)
-        return sample, env, calls
 
-    async def test_a_burst_at_the_recheck_is_waited_out(self):
-        from .generate import optimization_follows
-        good = reports([.002, .002, .00201, .00202])
-        sample, _, calls = await self.acquire([good[0], BURST, BURST, good[1], good[2], good[3]], parse(True))
-        # The evaluate, the burst's slot, two deferred attempts (2 and 5 min later), then slots 2 and 3.
-        self.assertEqual(calls, [False, False, True, True, False, False])
-        self.assertEqual(self.clock.slept, [120, 300])
-        self.assertEqual(sample.metadata['tirx_termination'], 'first_correct')
-        self.assertTrue(sample.metadata['tirx_report']['correct'])
-        self.assertEqual(sample.metadata['tirx_performance_score']['median_latency_ms'], .00201)
-        self.assertGreater(sample.reward, -1)
-        self.assertTrue(optimization_follows(sample.metadata))
-        record = sample.metadata['tirx_deferred_remeasure_acquisition']
-        self.assertEqual((record['slept_seconds'], record['used_seconds'], len(record['attempts'])), (420, 420, 2))
+        async def phase(source, outcomes, **options):
+            env.source = source
+
+            async def evaluate(source, metadata):
+                calls.append(DEFERRED.get())
+                return outcomes.pop(0)
+            with patch('examples.tirx_agent.deferred_remeasure.asyncio.sleep', clock.sleep):
+                await run_episode(None, sample, Tokenizer(), no_infer, env, evaluate, max_turns=1,
+                                  evaluate_final_candidate=True, action_parser=lambda text: ('evaluate', {}),
+                                  deferred_remeasure=parse(True), **options)
+
+        await phase(SOURCE, reports([.002]), stop_on_correct=True)
+        self.assertEqual((sample.metadata['tirx_termination'], calls, clock.slept), ('first_correct', [False], []))
         self.assertNotIn('tirx_deferred_remeasure', sample.metadata)
-        self.assertEqual(len(sample.metadata['tirx_rechecks']), 1)
-
-    async def test_the_model_clock_and_its_cap_keep_the_optimization_phase(self):
-        # Each judge request takes 100 s: the burst's slot and the two deferred attempts, with 420 s of
-        # waits, take the episode past its 1000 s real-time cap. The cap moves by the deferral's own
-        # 620 s and the model clock leaves out the 420 s of waits, so the optimization phase runs its
-        # turn instead of ending at once as wait_cap.
-        from .episode_clock import EpisodeClock
-        good = reports([.002, .002, .00201, .00202])
-        episode = EpisodeClock(1000, 1000, now=self.clock.now)
-        sample, env, _ = await self.acquire([good[0], BURST, BURST, good[1], good[2], good[3]], parse(True),
-                                            episode, measure_seconds=100)
-        self.assertEqual(self.clock.t, 1020)
-        self.assertEqual(sample.metadata['tirx_deferred_remeasure_acquisition']['used_seconds'], 620)
-        self.assertEqual(episode.record()['excluded_seconds'], {'deferred_remeasure': 420})
-        self.assertEqual((episode.cap_seconds, episode.capped(), episode.model_seconds()), (1620, False, 600))
-        await self.phase(sample, env, [], parse(True), episode, action='finish',
-                         continuation={'phase': 'optimization', 'instruction': 'Optimize'})
-        self.assertNotIn(sample.metadata['tirx_termination'], ('wait_cap', 'wall_clock'))
-        self.assertGreater(sample.reward, -1)
-
-    async def test_a_wall_clock_deadline_moves_by_the_deferral(self):
-        # Wall mode: each judge request takes 100 s, so the deferral's own time is its 420 s of waits and
-        # its two 100 s attempts. The deadline, as generate.py sets it, ran out 550 s ago in that time
-        # (the fake clock takes no real time): moved by the waits alone it is still past; moved by the
-        # deferral's own time, as the model clock's cap is, the optimization phase gets its turn.
-        import time
-        from .generate import continuation_deadline
-        good = reports([.002, .002, .00201, .00202])
-        started = time.monotonic()
-        sample, env, _ = await self.acquire([good[0], BURST, BURST, good[1], good[2], good[3]], parse(True),
-                                            started + 3600, measure_seconds=100)
-        record = sample.metadata['tirx_deferred_remeasure_acquisition']
-        self.assertEqual((record['slept_seconds'], record['used_seconds']), (420, 620))
-        deadline = started - 550
-        self.assertEqual(continuation_deadline(deadline, sample.metadata), deadline + 620)
-        for name, moved, ended in (('unmoved', deadline, True), ('waits only', deadline + 420, True),
-                                   ('continuation_deadline', continuation_deadline(deadline, sample.metadata), False)):
-            with self.subTest(name):
-                copy = deepcopy(sample)
-                await self.phase(copy, env, [], parse(True), moved, action='finish',
-                                 continuation={'phase': 'optimization', 'instruction': 'Optimize'})
-                self.assertEqual(copy.metadata['tirx_termination'] == 'wall_clock', ended)
-
-    async def test_the_episode_end_gets_the_horizon_the_boundary_left(self):
-        # One episode: the boundary waits 120 + 300 + 600 s for its recheck; the optimization phase's
-        # new candidate is left without a verdict, and the end measures it again within the 1380 s left:
-        # 120 + 300 + 600 s fit, the next 1200 s do not. Those end waits are not on the model clock.
-        from .episode_clock import EpisodeClock
-        good = reports([.002, .002, .00201, .00202])
-        episode = EpisodeClock(5400, 16200, now=self.clock.now)
-        sample, env, _ = await self.acquire([good[0], *[BURST] * 3, good[1], good[2], good[3]], parse(True),
-                                            episode)
-        self.assertEqual(sample.metadata['tirx_deferred_remeasure_acquisition']['used_seconds'], 1020)
-        env.source = SOURCE + '\n# faster'
-        await self.phase(sample, env, [KILL] * 4, parse(True), episode,
-                         continuation={'phase': 'optimization', 'instruction': 'Optimize'})
+        faster = SOURCE + '\n# faster'
+        await phase(faster, [BURST, BURST, *reports([.001], faster)],
+                    continuation_observation={'phase': 'optimization', 'instruction': 'Optimize'})
+        self.assertEqual((calls[1:], clock.slept), ([False, True, True], [120, 300]))
         end = sample.metadata['tirx_deferred_remeasure']
-        self.assertEqual((end['horizon_seconds'], end['slept_seconds'], len(end['attempts'])), (1380, 1020, 3))
-        self.assertEqual(self.clock.slept, [120, 300, 600, 120, 300, 600])
-        self.assertEqual(episode.record()['excluded_seconds'], {'deferred_remeasure': 1020})
-        self.assertGreater(sample.reward, -1)  # the acquisition's incumbent, its recheck reused
-
-    async def test_recheck_retries_at_the_boundary_are_not_the_models_time(self):
-        # One short retry of the boundary recheck's burst slot: its 30 s wait and its 100 s request are
-        # left out of the model clock and move the real-time cap; a wall-clock deadline moves by them.
-        from .episode_clock import EpisodeClock
-        from .generate import continuation_deadline, optimization_follows
-        good = reports([.002, .002, .00201, .00202])
-        episode = EpisodeClock(1000, 1000, now=self.clock.now)
-        with patch('examples.tirx_agent.performance_reward.RECHECK_OURS_DELAYS', (30, 60, 120)):
-            sample, env, calls = await self.acquire([good[0], BURST, good[1], good[2], good[3]], None,
-                                                    episode, measure_seconds=100)
-        self.assertEqual((calls, self.clock.slept), ([False, False, True, False, False], [30]))
-        self.assertTrue(optimization_follows(sample.metadata))
-        self.assertEqual(sample.metadata['tirx_performance_score']['median_latency_ms'], .00201)
-        [retried] = sample.metadata['tirx_recheck_retries']
-        self.assertEqual((retried['termination'], retried['attempts'], retried['causes'], retried['used_seconds']),
-                         ('first_correct', 1, {'gpu_worker_cpu_limit': 1}, 130))
-        self.assertEqual(episode.record()['excluded_seconds'], {'recheck_retry': 130})
-        self.assertEqual((episode.cap_seconds, episode.model_seconds()), (1130, 400))
-        self.assertEqual(continuation_deadline(5000, sample.metadata), 5130)
-
-    async def test_without_a_deferral_the_episode_stays_ungraded(self):
-        good = reports([.002])
-        sample, _, calls = await self.acquire([good[0], BURST], None)
-        self.assertEqual((len(calls), self.clock.slept, sample.reward), (2, [], None))
-        self.assertEqual(sample.metadata['tirx_performance_score']['failure_kind'], 'gpu_worker_cpu_limit')
-
-    async def test_a_verdict_or_a_burst_past_the_horizon_is_kept(self):
-        from .generate import optimization_follows
-        good = reports([.002])
-        # A wrong answer after the burst is the kernel's verdict: the recheck fails conservatively.
-        sample, _, calls = await self.acquire([good[0], BURST, WRONG], parse(True))
-        self.assertEqual((len(calls), self.clock.slept, sample.reward), (3, [120], -1.))
-        self.assertFalse(optimization_follows(sample.metadata))
-        self.assertEqual(sample.metadata['tirx_termination'], 'first_correct_recheck_failed')
-        # No verdict within the horizon: never a positive reward, still excluded.
-        self.clock.slept = []
-        sample, _, calls = await self.acquire([good[0], *[BURST] * 5], parse(True))
-        self.assertEqual((len(calls), self.clock.slept, sample.reward), (6, [120, 300, 600, 1200], None))
-        self.assertEqual(sample.status, sample.Status.ABORTED)
-        # A hang while the kernel ran is never deferred.
-        self.clock.slept = []
-        sample, _, calls = await self.acquire([good[0], {**BURST, 'phase': 'candidate_run case 1'}], parse(True))
-        self.assertEqual((len(calls), self.clock.slept, sample.reward), (2, [], None))
-
-    async def test_remaining_horizon(self):
-        from .deferred_remeasure import remaining_horizon
-        config = parse(True)
-        self.assertEqual(remaining_horizon(config, None), config)
-        self.assertEqual(remaining_horizon(config, {'used_seconds': 2000})['horizon_seconds'], 400)
-        self.assertEqual(remaining_horizon(config, {'used_seconds': 9000})['horizon_seconds'], 0)
-        clock = Clock()
-        deferral = Deferral(**remaining_horizon(config, {'used_seconds': 2400}), now=clock.now, sleep=clock.sleep)
-        self.assertIsNone(await deferral.repeat(lambda: _pop([KILL]), 'a'))
-        self.assertEqual(clock.slept, [])
+        self.assertEqual((end['horizon_seconds'], end['slept_seconds'], len(end['attempts'])), (2400, 420, 2))
+        self.assertEqual(sample.metadata['tirx_performance_score']['median_latency_ms'], .001)
 
     def test_the_sandbox_step_outlives_the_episode(self):
         from .enroot_environment import STEP_MINUTES, step_minutes
         from .generate import episode_step_seconds
         v12o = {'episode_seconds': 5400, 'episode_clock': 'model', 'episode_wait_cap': 3}
-        # 16200 s cap + 2400 s horizon + 1800 s proven allowance + two 1800 s recheck retry horizons,
-        # then the step's 1800 s margin.
-        self.assertEqual(episode_step_seconds(v12o, parse(True)), 24000)
-        self.assertEqual(step_minutes(episode_step_seconds(v12o, parse(True))), 430)
-        self.assertEqual(episode_step_seconds({'episode_seconds': 2700}, None), 8100)
+        # 16200 s cap + 2400 s horizon + 1800 s proven allowance + a last CPU gate (600 s, its 1800 s restart
+        # and that restart's 1800 s memory repeat), then the step's 1800 s margin.
+        self.assertEqual(episode_step_seconds(v12o, parse(True)), 26400)
+        self.assertEqual(step_minutes(episode_step_seconds(v12o, parse(True))), 470)
+        self.assertEqual(episode_step_seconds({'episode_seconds': 2700}, None), 10500)
         self.assertEqual(step_minutes(4500), STEP_MINUTES)
         self.assertEqual(step_minutes(None), STEP_MINUTES)
 

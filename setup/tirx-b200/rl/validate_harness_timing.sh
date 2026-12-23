@@ -10,7 +10,7 @@ python="$PWD/workspace/runtime/controller-venv/bin/python"
 "$python" - <<'PY'
 import hashlib,json
 from pathlib import Path
-from examples.tirx_agent.performance_reward import score_rechecks,VERSION
+from examples.tirx_agent.performance_reward import score_evaluation,VERSION
 root=Path('.')
 runtime=json.loads(Path('workspace/runtime/tirx-enroot/validated/executor.json').read_text())
 for name,digest in runtime['execution_sha256'].items():
@@ -18,11 +18,10 @@ for name,digest in runtime['execution_sha256'].items():
 for task in ('gemm','attention'):
     data=json.loads(Path(f'workspace/harness-timing/2555920.67-{task}/result.json').read_text())
     assert data['status']=='completed'
-    for start in (0,3,6):
-        reports=data['reports'][start:start+3]
-        score=score_rechecks(reports[0]['task_id'],data['source_sha256'],reports)
+    for report in data['reports']:
+        score=score_evaluation(report['task_id'],data['source_sha256'],report)
         assert score['reward'] is not None and score['version']==VERSION
-    print(task,'three prespecified triples admitted with verified upstream timer')
+    print(task,'nine evaluations admitted with verified upstream timer')
 print('Promoted CPU executor identity unchanged')
 PY
 printf '{"status":"passed"}\n' > "$output/result.json"

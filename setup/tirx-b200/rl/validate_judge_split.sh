@@ -57,7 +57,7 @@ bash setup/tirx-b200/rl/calibrate_harness_timing.sh attention
 import json, sys
 from pathlib import Path
 from statistics import median
-from examples.tirx_agent.performance_reward import HARNESS_CALIBRATION, VERSION, score_rechecks
+from examples.tirx_agent.performance_reward import HARNESS_CALIBRATION, VERSION, score_evaluation
 step, output = sys.argv[1], Path(sys.argv[2])
 summary = {'build_identity': json.loads((output / 'build-identity' / 'summary.json').read_text()),
            'compare': {}, 'calibration': {}}
@@ -71,7 +71,7 @@ for task in ('gemm', 'attention'):
     assert data['status'] == 'completed'
     task_id = data['reports'][0]['task_id']
     calibration = HARNESS_CALIBRATION['tasks'][task_id]
-    scores = [score_rechecks(task_id, data['source_sha256'], data['reports'][start:start + 3]) for start in (0, 3, 6)]
+    scores = [score_evaluation(task_id, data['source_sha256'], report) for report in data['reports']]
     assert all(s['reward'] is not None and s['version'] == VERSION for s in scores)
     baselines = [r['baseline_ms'] for r in data['reports']]
     backends = [r['timing_backends'] for r in data['reports']]
@@ -81,6 +81,6 @@ for task in ('gemm', 'attention'):
         'baseline_relative_to_frozen': median(baselines) / calibration['reference_ms'] - 1,
         'latencies_ms': [r['latency_ms'] for r in data['reports']], 'rewards': [s['reward'] for s in scores],
         'lease_ms': [r.get('service_lease_ms') for r in data['reports']]}
-    print(task, 'three triples admitted;', summary['calibration'][task])
+    print(task, 'nine evaluations admitted;', summary['calibration'][task])
 (output / 'result.json').write_text(json.dumps({'status': 'passed', **summary}, indent=2) + '\n')
 PYCODE

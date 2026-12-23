@@ -1,20 +1,20 @@
-"""Operator-only: measure a task's reference-kernel CPU-gate time and derive its CPU-gate budget.
+"""Operator-only: measure how long a task's reference kernel takes in the CPU gate.
 
 Runs the production CPU gate (CheckedEvaluator._run_cpu_gate: a fresh Enroot sandbox per run, the
 image's prebuilt NumSim cache, the worker's gate command) on the task's reference kernel, sequentially,
-``--repeats`` times. Each run's time is its gate request (the command the budget bounds: the
+``--repeats`` times. Each run's time is its gate request (the command CPU_GATE_SECONDS bounds: the
 registry copy and cpu_gate.py), from the run's preflight-NNN.timing.json. Every run must hit the
-prebuilt NumSim cache (warm: no dependency build) and both checks must be clean; otherwise nothing is
-derived. The budget is task_registry.cpu_gate_budget(median run time) =
-clamp(ceil(4 x median), 600, 1800) seconds. The runs themselves may take up to 1800 s each.
+prebuilt NumSim cache (warm: no dependency build) and both checks must be clean; otherwise the
+measurement is refused.
 
-Nothing is graded or written into the registry: record the printed reference_seconds,
-reference_evidence and seconds in setup/tirx-b200/tasks/<task>.json by hand.
+No task needs this: the gate's limit is the same for every task (task_registry.CPU_GATE_SECONDS) and the
+registry records no gate time. It is a diagnostic, for a task whose clean kernels reach that limit or
+for a new image or node. A run may take up to the escalated limit (ESCALATION_SECONDS). Nothing is graded.
 
 usage (inside a CPU step of the allocation; see measure_cpu_gate_budget.sh):
   measure_cpu_gate_budget.py <executor.json> <output_dir> <task> [--shape LABEL] [--kernel PATH] [--repeats N]
 The kernel defaults to setup/tirx-b200/rl/controls/<task>.py, or <task>_<shape>.py with --shape (a
-non-default shape, gated in a sandbox of that shape; record its numbers in the shape's cpu_gate). The executor need not be activated (a
+non-default shape, gated in a sandbox of that shape). The executor need not be activated (a
 candidate's executor/executor.json works); it must list the task (promote_enroot_runtime.py lists
 every registry task) and use the prebuilt NumSim cache.
 """
@@ -31,11 +31,11 @@ import time
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 sys.path.insert(0, str(REPO))
-from examples.tirx_agent.checked_evaluator import CheckedEvaluator, gate_cpus  # noqa: E402
+from examples.tirx_agent.checked_evaluator import ESCALATION_SECONDS, CheckedEvaluator, gate_cpus  # noqa: E402
 from examples.tirx_agent.kcoral_evaluator import default_image  # noqa: E402
-from examples.tirx_agent.task_registry import CPU_GATE_MAX_SECONDS, cpu_gate_budget, get_task  # noqa: E402
+from examples.tirx_agent.task_registry import CPU_GATE_SECONDS, get_task  # noqa: E402
 
-# The duration that the budget bounds (worker --timeout around the gate command), then fallbacks.
+# The duration that the limit bounds (worker --timeout around the gate command), then fallbacks.
 GATE_DURATION = ('gate_request', 'checks')
 
 
@@ -48,12 +48,11 @@ def run_seconds(timing):
 
 
 def derive(runs):
-    """{'reference_seconds', 'cpu_gate_seconds'} from accepted runs, or a refusal reason."""
+    """{'median_seconds'} from accepted runs, or a refusal reason."""
     problems = [f"run {r['run']}: {r['problem']}" for r in runs if r.get('problem')]
     if problems:
         return {'refused': problems}
-    reference = round(statistics.median(r['seconds'] for r in runs), 1)
-    return {'reference_seconds': reference, 'cpu_gate_seconds': cpu_gate_budget(reference)}
+    return {'median_seconds': round(statistics.median(r['seconds'] for r in runs), 1)}
 
 
 def check_run(result, timing, digest):
@@ -101,15 +100,15 @@ async def main():
     if task.name not in runtime['tasks']:
         raise SystemExit(f'The executor does not list {task.name}; promote an image that carries it')
     if runtime.get('numsim_prebuilt', True) is False:
-        raise SystemExit('The executor disables the prebuilt NumSim cache; the budget needs a warm cache')
+        raise SystemExit('The executor disables the prebuilt NumSim cache; the measurement needs a warm cache')
     for entry in runtime['tasks'].values():
         entry['node'] = socket.gethostname()
     runtime |= {'runtime_id': 'cpu-gate-budget-measurement-only', 'validated': True, 'backend': 'enroot',
                 'state_directory': str(output / 'workers')}
     evaluator = CheckedEvaluator(output, default_image(runtime, task.name), 'http://unused',
                                  size=args.shape, task=task.name, execution_runtime=runtime)
-    # Measure without the current budget cutting the run short.
-    evaluator.cpu_gate_seconds = CPU_GATE_MAX_SECONDS
+    # Measure without the gate's limit cutting the run short.
+    evaluator.cpu_gate_seconds = ESCALATION_SECONDS
     runs = []
     for run in range(1, args.repeats + 1):
         stem = output / f'preflight-{run:03d}'
@@ -126,14 +125,13 @@ async def main():
         print(json.dumps(row), flush=True)
     summary = {'task': task.name, 'shape': shape.label, 'kernel': str(kernel), 'kernel_sha256': digest, 'host': socket.gethostname(),
                'runtime_id': json.loads(Path(args.executor).read_text()).get('runtime_id'),
-               'gate_cpus': gate_cpus(runtime) or 2, 'current_budget': shape.cpu_gate['seconds'],
-               'rule': 'clamp(ceil(4 x median gate seconds), 600, 1800)', 'runs': runs, **derive(runs)}
+               'gate_cpus': gate_cpus(runtime) or 2, 'limit_seconds': CPU_GATE_SECONDS, 'runs': runs, **derive(runs)}
     (output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
     if 'refused' in summary:
         print('refused: ' + '; '.join(summary['refused']), file=sys.stderr)
         raise SystemExit(1)
-    print(json.dumps({'task': task.name, 'reference_seconds': summary['reference_seconds'],
-                      'reference_evidence': args.evidence or str(output), 'seconds': summary['cpu_gate_seconds']}))
+    print(json.dumps({'task': task.name, 'median_seconds': summary['median_seconds'],
+                      'limit_seconds': CPU_GATE_SECONDS, 'evidence': args.evidence or str(output)}))
 
 
 if __name__ == '__main__':

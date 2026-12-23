@@ -245,7 +245,8 @@ class KernelTimeoutTests(unittest.TestCase):
         from .performance_reward import no_incumbent_score
         report, _, _ = run([('kill', 'candidate_run case 1')] * 2)
         ungraded, _, _ = run([('kill', 'trusted_setup')] * 3)
-        score = no_incumbent_score('gemm_bf16_b200_open_nt_128_v4', [{'report': ungraded}, {'report': report}])
+        score = no_incumbent_score('gemm_bf16_b200_open_nt_128_v4', [{'sha256': 'a', 'report': ungraded},
+                                                                         {'sha256': 'b', 'report': report}], 'b')
         self.assertEqual((score['reward'], score['failure_kind'], score['ungraded_candidates']),
                          (-1., 'no_verified_kernel', 1))
 

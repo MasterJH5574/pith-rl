@@ -73,10 +73,10 @@ class HoldLogTests(unittest.TestCase):
     def test_a_body_that_raises_still_writes_one_line_and_frees_the_slot(self):
         from .kcoral_evaluator import kcoral_slot
         with self.assertRaises(KeyError):
-            with kcoral_slot(.01, kind='recheck') as index:
+            with kcoral_slot(.01, kind='probe') as index:
                 raise KeyError('judge')
         [record] = self.records()
-        self.assertEqual((record['slot'], record['kind'], record['outcome']), (index, 'recheck', 'KeyError'))
+        self.assertEqual((record['slot'], record['kind'], record['outcome']), (index, 'probe', 'KeyError'))
         self.assertIsNotNone(record['released'])
         with kcoral_slot(.01) as again:
             self.assertEqual(again, index)  # released
@@ -388,24 +388,6 @@ class PrecheckTests(unittest.TestCase):
         slots.assert_not_called()
         self.assertGreaterEqual(clock.waits['judge_busy'], .2)
         self.assertIn('judge_silent_since', caught.exception.client_timing[0])
-
-
-class RecheckKindTests(unittest.IsolatedAsyncioTestCase):
-    async def test_final_evaluation_marks_its_measures_as_rechecks(self):
-        from .performance_reward import RECHECK, final_evaluation
-        seen = []
-
-        async def evaluate(source, metadata):
-            seen.append(RECHECK.get())
-            return {'correct': False, 'eligible': False, 'numerically_correct': False, 'failure_kind': 'numerics'}
-
-        try:
-            await final_evaluation(evaluate, 'source', {'task_id': 'gemm'})
-        except Exception:  # noqa: BLE001 - only the measures' context matters here
-            pass
-        self.assertTrue(seen)
-        self.assertTrue(all(seen))
-        self.assertFalse(RECHECK.get())
 
 
 class ReaderTests(unittest.TestCase):

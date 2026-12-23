@@ -223,16 +223,24 @@ class DeferredLaunch(unittest.TestCase):
     result = '/w/pithtrain-contexts/3185709.122/group-alignment.json'
     step0 = '/w/pithtrain-checkpoints/qwen38-27b-step0'
 
-    def test_one_step_command_is_unchanged(self):
-        expected = (
-            'env -u SLURM_OVERLAP srun --jobid=3280666 --partition=lowprio --exact '
-            '--nodes=2 --nodelist=fs-mbz-gpu-086,fs-mbz-gpu-266 --ntasks-per-node=1 --kill-on-bad-exit=1 '
-            '--cpus-per-task=32 --cpu-bind=cores --gres=gpu:8 --mem=1200G --time=480:00 '
-            '--job-name=pith-rl/tirx-one-step-pithtrain '
-            'bash pith-rl/tirx-rl-pithtrain/setup/tirx-b200/rl/cluster_one_step_pithtrain.sh '
-            + self.result + ' ' + self.step0)
+    def test_one_step_command(self):
+        side = ('--jobid=3280666 --partition=lowprio --exact --mpi=none --nodes=1 --nodelist={} --ntasks=1 '
+                '--kill-on-bad-exit=1 --cpus-per-task=32 --cpu-bind=cores --gres=gpu:8 --mem={} --time=480:00 '
+                '--job-name=pith-rl/tirx-one-step-pithtrain '
+                'bash pith-rl/tirx-rl-pithtrain/setup/tirx-b200/rl/cluster_one_step_pithtrain.sh '
+                + self.result + ' ' + self.step0)
+        # The trainer's node first, whatever the names' order: Slurm numbers the sides as they are given.
         self.assertEqual(self.defer.pithtrain_command('one-step-pithtrain', '3280666',
-            'fs-mbz-gpu-086,fs-mbz-gpu-266', self.result, self.step0), expected)
+            'fs-mbz-gpu-266,fs-mbz-gpu-086', self.result, self.step0),
+            'TIRX_STEP_NODES=fs-mbz-gpu-266,fs-mbz-gpu-086 env -u SLURM_OVERLAP srun '
+            + side.format('fs-mbz-gpu-266', '1500G') + ' : ' + side.format('fs-mbz-gpu-086', '300G'))
+
+    def test_the_trainers_memory_leaves_room_for_the_sandboxes_on_its_node(self):
+        for groups, slots, memory in ((1, None, '1500G'), (2, None, '800G'), (1, '0,24', '1500G'), (2, '0,24', '1500G'),
+                                      (1, '12,12', '800G')):
+            words = shlex.split(self.defer.pithtrain_command('async-pithtrain', '1', 'a,b', 'r', 's', 1, groups=groups,
+                                                             sandbox_slots=slots))
+            self.assertEqual([word for word in words if word.startswith('--mem=')], ['--mem=' + memory, '--mem=300G'])
 
     def test_async_command(self):
         command = self.defer.pithtrain_command('async-pithtrain', '3280666', 'fs-mbz-gpu-086,fs-mbz-gpu-266',
@@ -241,7 +249,7 @@ class DeferredLaunch(unittest.TestCase):
         self.assertEqual(words[:3], ['TIRX_ASYNC_STEPS=3', 'TIRX_SAVE_EVERY=2',
                                      'TIRX_PROMPT_DATA=setup/tirx-b200/rl/tasks.jsonl'])
         self.assertIn('--time=960:00', words)
-        self.assertIn('--nodelist=fs-mbz-gpu-086,fs-mbz-gpu-266', words)
+        self.assertIn('TIRX_STEP_NODES=fs-mbz-gpu-086,fs-mbz-gpu-266', words)
         self.assertEqual(words[-3:], ['pith-rl/tirx-rl-pithtrain/setup/tirx-b200/rl/cluster_async_pithtrain.sh',
                                       self.result, self.step0])
         plain = shlex.split(self.defer.pithtrain_command('async-pithtrain', '1', 'a,b', 'r', 's', 1))
@@ -254,8 +262,8 @@ class DeferredLaunch(unittest.TestCase):
         self.assertEqual(words[:2], ['TIRX_ASYNC_STEPS=3', 'TIRX_GROUPS_IN_FLIGHT=2'])
         self.assertIn('--time=1440:00', words)
         words = shlex.split(self.defer.pithtrain_command('async-pithtrain', '1', 'a,b', 'r', 's', 1, None, None,
-                                                         2, '24,16'))
-        self.assertEqual(words[:3], ['TIRX_ASYNC_STEPS=1', 'TIRX_GROUPS_IN_FLIGHT=2', 'TIRX_SANDBOX_SLOTS=24,16'])
+                                                         2, '24,24'))
+        self.assertEqual(words[:3], ['TIRX_ASYNC_STEPS=1', 'TIRX_GROUPS_IN_FLIGHT=2', 'TIRX_SANDBOX_SLOTS=24,24'])
         self.assertIn('--time=720:00', words)
 
     def test_resume_command(self):
@@ -292,7 +300,7 @@ class DeferredLaunch(unittest.TestCase):
                       ['--mode', 'async-pithtrain', '--steps', '2', '--nodes', 'a'],
                       ['--mode', 'async-pithtrain', '--steps', '2', '--groups-in-flight', '3'],
                       ['--mode', 'one-step-pithtrain', '--groups-in-flight', '2'],
-                      ['--mode', 'async-pithtrain', '--steps', '2', '--sandbox-slots', '0,24'],
+                      ['--mode', 'async-pithtrain', '--steps', '2', '--sandbox-slots', '0,0'],
                       ['--mode', 'async-pithtrain', '--steps', '2', '--sandbox-slots', '24'],
                       ['--mode', 'async-pithtrain', '--steps', '2', '--resume'],
                       ['--mode', 'async-pithtrain', '--steps', '2', '--checkpoint-root', 'relative'],

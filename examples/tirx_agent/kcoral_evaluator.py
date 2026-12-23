@@ -33,14 +33,14 @@ from . import episode_clock
 from .deferred_remeasure import DEFERRED, cpu_limit_unconfirmed, infra_failure
 from .environment import sandbox_runtime
 from .judge_build import build_judge_artifacts, describe
-from .performance_reward import COMPILER, DEVICE, RECHECK, RECHECK_RETRY
+from .performance_reward import COMPILER, DEVICE
 from . import task_registry
 from .task_registry import get_task
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 BUILD_ISOLATION = ('fresh sandbox on our CPUs as the judge lays it out: UID 65534, no GPU device or '
                    'network, readonly runtime and sources')
-# Recent builds kept per evaluator (about 0.5 MB each): enough for an incumbent's rechecks.
+# Recent builds kept per evaluator (about 0.5 MB each): enough for the kernels a model evaluates again.
 BUILD_CACHE_SIZE = 8
 # The judge worker's exit codes for SIGXCPU (soft limit) or SIGKILL (hard limit), directly or
 # via a wrapper. Neither can establish a kernel defect.
@@ -349,7 +349,7 @@ WORKER_RETRIED = {**{kind: 'worker_kill_retries' for kind in WORKER_KILLED},
 WORKER_KILL_RETRIES = 2
 
 # Bytes this evaluator (one episode) has already measured correct are "proven": a later evaluation
-# of them (the final rechecks, or the model evaluating them again) is not a test of whether the
+# of them (the model evaluating them again) is not a test of whether the
 # kernel finishes, so a judge-side limit must not take their verdict away. Their measure budget is
 # PROVEN_K x the slowest correct measure of those bytes, never below the usual wall backstop and at
 # most PROVEN_MAX_SECONDS, with the sandbox's CPU limit 30 s below it (the CPU clock too is inflated
@@ -621,7 +621,7 @@ HEAD_POLL_SECONDS = 0.05
 
 # The hold log: one JSON line per kcoral_slot wait, appended after the slot is released, to
 # $TIRX_RL_RUNTIME/kcoral-slot-holds/<UTC day of the release>.log (read by slot_holds.py). It records
-# every holder of ours (evaluations, rechecks, gpu_run, profiles, calibration, audits, probes),
+# every holder of ours (evaluations, gpu_run, profiles, calibration, audits, probes),
 # including those that leave no evaluation file. A wait that never got a slot (e.g. the episode cap)
 # is recorded with acquired and slot null, and released when the wait ended. Observability only: a
 # record that cannot be written (full quota, a missing directory) is dropped, and the slot's
@@ -631,8 +631,8 @@ SLOT_HOLD_DIRECTORY = 'kcoral-slot-holds'
 SLOT_POOL = 'kcoral'
 # A line is one write() of at most this many bytes, so concurrent appends from any host never interleave.
 SLOT_HOLD_LINE_BYTES = 4000
-# The holder kinds a caller passes; a process may name its own (TIRX_SLOT_KIND, e.g. calibrate).
-SLOT_KINDS = ('evaluate', 'recheck', 'gpu_run', 'profile', 'calibrate', 'probe', 'other')
+# The holder kinds a caller passes (older logs also have 'recheck'); a process may name its own (TIRX_SLOT_KIND, e.g. calibrate).
+SLOT_KINDS = ('evaluate', 'start_timing', 'gpu_run', 'profile', 'calibrate', 'probe', 'other')
 
 
 def _run_name():
@@ -933,7 +933,7 @@ class KcoralEvaluator:
         self.execution_runtime = execution_runtime if execution_runtime is not None else sandbox_runtime()
         self.image = image if image is not None else default_image(self.execution_runtime, task)
         # Builds of identical trusted bytes are reproducible (byte-identical libraries), so the
-        # three final rechecks of one kernel share one build; each still has its own judge request.
+        # evaluations of one kernel share one build; each still has its own judge request.
         self.builds = {}
         # sha256 -> {'slowest_seconds', 'measured_in'}: bytes measured correct (PROVEN_K).
         self.proven = {}
@@ -969,6 +969,17 @@ class KcoralEvaluator:
             stem.with_suffix('.py').write_text(source)
             return await self._evaluate(source, stem, large_compile, record_proof)
 
+    async def time_only(self, source, large_compile=False):
+        """A report with the timing of a kernel already known to be correct (start_grade.py), measured as an
+        evaluation measures it, and no verdict: no test case is judged. One request, not repeated."""
+        if self.staged is None:
+            raise ValueError(f'{self.task} has no staged measure, so its kernels cannot be only timed')
+        async with self.lock:
+            self.count += 1
+            stem = self.directory/f'timing-{self.count:03d}'
+            stem.with_suffix('.py').write_text(source)
+            return await self._evaluate_once(source, stem, large_compile, timing_only=True)
+
     async def _evaluate(self, source, stem, large_compile=False, record_proof=True):
         # A worker killed by its CPU-time limit reports no verdict. The same bytes have
         # passed in seconds and then been killed at ~100 s on the shared B200 host, so
@@ -984,12 +995,12 @@ class KcoralEvaluator:
         retried, attempt, hangs = {}, 0, []
         while True:
             attempt_stem = stem if attempt == 0 else stem.with_name(f'{stem.name}-retry{attempt}')
-            # A repeat of an attempt without a verdict (or a recheck slot's repeat) is a retry: it
+            # A repeat of an attempt without a verdict is a retry: it
             # goes to the front of our client queue (queue_key).
             clock = episode_clock.CLOCK.get()
             mark = clock.mark() if clock is not None else None
             report = await self._evaluate_once(source, attempt_stem, large_compile, budget,
-                                               retry=attempt > 0 or RECHECK_RETRY.get(),
+                                               retry=attempt > 0,
                                                launch_deadline=None if proof else self.launch_deadline)
             if mark is not None and infra_failure(report):
                 # The attempt failed for a reason of ours: its time is not the model's.
@@ -1134,7 +1145,7 @@ class KcoralEvaluator:
                 'error': BUILD_UNFINISHED.format(limit=limit)}
 
     async def _evaluate_once(self, source, stem, large_compile=False, measure_seconds=None, retry=False,
-                             launch_deadline=None):
+                             launch_deadline=None, timing_only=False):
         files={**self.files,'kernel.py':source}
         expected_hashes={**self.hashes,'kernel.py':hashlib.sha256(source.encode()).hexdigest()}
         build = await self._build(files, stem, large_compile)
@@ -1168,12 +1179,12 @@ class KcoralEvaluator:
             stem.with_suffix('.json').write_text(json.dumps(report,indent=2))
             return report
         report = await asyncio.to_thread(self._measure, source, stem, files, build, prepare_step, large_compile,
-                                         measure_seconds, retry, launch_deadline)
+                                         measure_seconds, retry, launch_deadline, timing_only)
         self.record_lease(expected_hashes['kernel.py'], report)
         return report
 
     def _measure(self, source, stem, files, build, prepare_step, large_compile, measure_seconds=None, retry=False,
-                 launch_deadline=None):
+                 launch_deadline=None, timing_only=False):
         # File uploads release the GPU lease and the module upload takes it. In the split measure
         # the cpu_only prepare run releases it again while the sandbox starts and imports, and the
         # measure run takes it back to load, test and time, so the lease is held for GPU work.
@@ -1184,6 +1195,8 @@ class KcoralEvaluator:
         if staged:
             judge_files[STAGED] = self.staged
             manifest['staged'] = True
+            if timing_only:
+                manifest['timing_only'] = True  # remote_executor._timing_only
             if launch_deadline is not None:
                 manifest['launch_deadline_seconds'] = launch_deadline  # remote_executor._launch_deadline
         if measure_seconds is not None:
@@ -1203,7 +1216,7 @@ class KcoralEvaluator:
         # Wall-clock (epoch) client timestamps; the slot wait is otherwise invisible in traces.
         timing = {'request_written': time.time(), 'busy_retries': BUSY_RETRIES.get()}
         lease = self.expected_lease(hashlib.sha256(source.encode()).hexdigest())
-        kind = 'recheck' if RECHECK.get() else 'evaluate'
+        kind = 'start_timing' if timing_only else 'evaluate'
         precheck_judge(self.url, kind, timing)  # an unreachable judge never holds a slot
         with kcoral_slot(timing=timing, lease_seconds=lease, retry=retry or BUSY_RETRIES.get() > 0,
                          kind=kind), \

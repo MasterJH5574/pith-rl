@@ -211,10 +211,10 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    self.assertEqual(cpu.call_count,2)
    argv=[c.args[0] for c in cpu.call_args_list]
    self.assertIn('--cpus=4',argv[0]); self.assertIn('timeout -k 2 600 python',argv[0][-1])
-   self.assertIn('--cpus=8',argv[1]); self.assertIn('timeout -k 2 3600 python',argv[1][-1])
-   self.assertEqual(cpu.call_args_list[1].kwargs['timeout'],3620)
+   self.assertIn('--cpus=8',argv[1]); self.assertIn('timeout -k 2 1800 python',argv[1][-1])
+   self.assertEqual(cpu.call_args_list[1].kwargs['timeout'],1820)
    self.assertEqual(report['failure_kind'],'cpu_check_budget_exceeded')
-   self.assertEqual(report['budget_seconds'],3600)
+   self.assertEqual(report['budget_seconds'],1800)
    self.assertEqual([t['attempt'] for t in report['cpu_check_timeouts']],['preflight-001','preflight-001-escalated'])
    self.assertEqual(report['cpu_gate_escalated']['first_attempt']['cpu_gate_time']['limit_seconds'],600)
    self.assertTrue((Path(root)/'preflight-001.json').exists())
@@ -237,7 +237,7 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    self.assertEqual((again['failure_kind'], again['cpu_checks_reused_from']), ('cpu_check_budget_exceeded', 'preflight-001'))
    self.assertTrue((Path(root)/'preflight-002.json').exists())
 
- async def test_cpu_gate_out_of_memory_twice_fails_the_candidate(self):
+ async def test_a_wrong_result_after_a_cpu_gate_out_of_memory_fails_the_candidate(self):
   import subprocess, tempfile
   from unittest.mock import AsyncMock
   from .checked_evaluator import CheckedEvaluator
@@ -246,31 +246,14 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
   with tempfile.TemporaryDirectory() as root:
    e=CheckedEvaluator(Path(root),'test-image','http://unused')
    e.gpu=AsyncMock(return_value={'correct':False,'eligible':False,'numerically_correct':False,'failure_kind':'correctness'})
-   with patch('examples.tirx_agent.checked_evaluator.subprocess.run',side_effect=[oom,oom]) as cpu:
+   with patch('examples.tirx_agent.checked_evaluator.subprocess.run',side_effect=[oom]) as cpu:
     report=await e('source',{})
-   self.assertEqual(cpu.call_count,2)
-   # Out of memory twice, the candidate goes on to the GPU tests: a wrong result there fails it.
+   self.assertEqual(cpu.call_count,1)
+   # The candidate goes on to the GPU tests: a wrong result there fails it.
    e.gpu.assert_awaited_once()
    self.assertEqual(report['failure_kind'],'correctness')
    self.assertEqual(report['cpu_gate_unfinished']['failure_kind'],'cpu_check_memory_exceeded')
    self.assertEqual(failure_credit(report),-1.)
-
- async def test_single_cpu_gate_out_of_memory_is_rechecked_then_graded_normally(self):
-  import hashlib, json, subprocess, tempfile
-  from unittest.mock import AsyncMock
-  from .checked_evaluator import CheckedEvaluator
-  with tempfile.TemporaryDirectory() as root:
-   e=CheckedEvaluator(Path(root),'test-image','http://unused')
-   e.gpu=AsyncMock(return_value={'correct':True})
-   src='kernel'; sha=hashlib.sha256(src.encode()).hexdigest()
-   checks={n:{'source_sha256':sha,'tool':n,'report':{'verdict':'clean'}} for n in ('synccheck','racecheck')}
-   oom=subprocess.CompletedProcess(['docker'],1,stdout='',stderr='MemoryError\n')
-   ok=subprocess.CompletedProcess(['docker'],0,stdout=json.dumps(checks),stderr='')
-   with patch('examples.tirx_agent.checked_evaluator.subprocess.run',side_effect=[oom,ok]) as cpu:
-    report=await e(src,{})
-   self.assertEqual(cpu.call_count,2)
-   self.assertTrue(report['correct'])
-   e.gpu.assert_awaited_once()
 
  async def test_single_cpu_timeout_escalates_and_grades(self):
   import hashlib, json, subprocess, tempfile
@@ -292,8 +275,8 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    self.assertNotIn('cpu_check_timeouts',report)
    escalated=report['cpu_gate_escalated']
    self.assertEqual((escalated['cpus'],escalated['limit_seconds'],escalated['attempt'],escalated['first_attempt']['attempt']),
-                    (8,3600,'preflight-001-escalated','preflight-001'))
-   self.assertEqual(report['cpu_gate_time']['limit_seconds'],3600)
+                    (8,1800,'preflight-001-escalated','preflight-001'))
+   self.assertEqual(report['cpu_gate_time']['limit_seconds'],1800)
    self.assertEqual(json.loads((Path(root)/'preflight-001.json').read_text())['cpu_gate_escalated'],escalated)
 
 class GpuFaultFeedbackTests(unittest.TestCase):
@@ -810,7 +793,7 @@ class KcoralAvailabilityTests(unittest.TestCase):
    client.execute.assert_not_called()
 
 def _follow_on_waiter(held,release,order):
- # Holds a slot, then re-requests the moment it frees it, as a recheck does.
+ # Holds a slot, then re-requests the moment it frees it, as a retry does.
  from examples.tirx_agent.kcoral_evaluator import kcoral_slot
  with kcoral_slot(.01):
   held.set();release.wait(10)
@@ -1334,7 +1317,30 @@ class LocalBuildJudgeTests(unittest.TestCase):
      evaluate(make_evaluator(directory),'source',Path(directory)/'evaluation',build=build)
     cls.assert_not_called()
 
- def test_rechecks_share_one_build_but_each_is_its_own_request(self):
+ def test_timing_only_asks_for_no_verdict_and_is_one_request(self):
+  import asyncio,tempfile
+  from . import kcoral_evaluator as module
+  timed={'compiler_version':COMPILER,'correct':False,'eligible':False,'numerically_correct':None,'failure_kind':None,
+         'timing_only':True,'latency_ms':0.007,'baseline_ms':0.04}
+  with tempfile.TemporaryDirectory() as directory:
+   evaluator=make_evaluator(directory,task='silu_and_mul')
+   async def fake(runtime,image,task,files,entry,*,large_compile=False,log_dir=None):
+    return ready_build(files,{name:b'x' for name in evaluator.shape.artifacts})
+   digests=ready_build({},{name:b'x' for name in evaluator.shape.artifacts})['artifact_sha256']
+   client=self.client({**timed,'task_id':evaluator.task_id,'reference_sha256':evaluator.hashes[evaluator.reference_name]},digests)
+   with patch.object(module,'Client') as cls, patch.object(module,'build_judge_artifacts',side_effect=fake):
+    cls.return_value.__enter__.return_value=client
+    report=asyncio.run(evaluator.time_only('source'))
+   [call]=client.execute.call_args_list
+   manifest=next(i for i in call.args[0].instructions if i['op']=='run')['args'][2]
+   self.assertEqual({k:v for k,v in manifest.items() if k!='artifact_sha256'},
+                    {'large_compile':False,'staged':True,'timing_only':True})
+   self.assertEqual((report['correct'],report['latency_ms'],report['service_request_id']),(False,0.007,'request-1'))
+   self.assertEqual(evaluator.proven,{})
+   with self.assertRaisesRegex(ValueError,'no staged measure'):
+    asyncio.run(make_evaluator(Path(directory)/'gemm').time_only('source'))
+
+ def test_evaluations_of_one_kernel_share_one_build_but_each_is_its_own_request(self):
   import asyncio,tempfile
   from . import kcoral_evaluator as module
   with tempfile.TemporaryDirectory() as directory:

@@ -71,8 +71,16 @@ SANDBOX_UID = 65534
 # The address-space limit (RLIMIT_AS, enroot_entry.py) of tool commands and CPU gates. Resident
 # memory is bounded by this worker's Slurm step cgroup (--memory; main refuses to start without
 # one). RLIMIT_AS counts reservations, not use: rustc building a large generated checker failed an
-# allocation at a 16 GiB limit with 12.3 GiB resident, and reserves up to about 4x what it uses.
+# allocation at a 16 GiB limit with 12.3 GiB resident, and reserves up to about 4x what it uses. A
+# sandbox of more than 32 GiB (a CPU gate) gets twice its memory.
 SANDBOX_ADDRESS_SPACE = 64 * 1024**3
+
+
+def address_space(memory):
+    """The RLIMIT_AS (bytes) of a sandbox with this much memory."""
+    return max(2 * memory, SANDBOX_ADDRESS_SPACE)
+
+
 # The judge sandbox's private directories and environment (kcoral.support.sandbox).
 JUDGE_PRIVATE = '/work/.kcoral'
 JUDGE_PRIVATE_DIRECTORIES = ('home', 'tmp', 'cache', 'cuda', 'triton', 'extensions', 'shm')
@@ -98,6 +106,16 @@ def become_sandbox_user(argv):
 BUILD_CACHE = Path('.cache/tirx-numsim/build')
 SEED_PARTS = ('cargo-target', 'dependencies')
 PREBUILT = Path('opt/tirx-numsim-build')
+# Reads the model's kernel. Only a regular file or a link to one, and none of /proc, /sys and /dev, where entries
+# that count as regular files fail to read or never end: a pipe or device would hold the read until its time
+# limit. Exit ARTIFACT_MISSING: there is no such file, or it cannot be read (any step's exit 1). Any other failure
+# (cat killed for memory, or this worker's entry script, whose exit 1 is outside this shell) may be ours
+# (core.read_kernel).
+ARTIFACT_MISSING = 66
+ARTIFACT_SECONDS = 60  # its wall-clock limit; it takes 0.1 s
+ARTIFACT_ARGV = ['/bin/sh', '-c', 'p=$(readlink -f /workspace/kernel.py) && '
+                 'case $p in /proc/*|/sys/*|/dev/*) false;; esac && test -f "$p" && test -r "$p" && cat "$p"; '
+                 f's=$?; test $s = 1 && exit {ARTIFACT_MISSING}; exit $s']
 # Stderr markers around the gate's registry copy and checker run (stdout carries only the checks).
 GATE_TIMING = 'tirx-gate-timing'
 GATE_COMMAND = (
@@ -687,7 +705,7 @@ def oom_kills():
 # How often execute samples the CPU time of a request's processes, and the share of the per-process
 # CPU-time limit (RLIMIT_CPU, enroot_entry.py) a process that then vanished must have reached to count
 # as killed at it (core.CPU_LIMIT_FRACTION). Between samples a process gains at most the interval
-# times its threads (the sandbox's CPUs, at most 8): 4 s, under 5% of any command limit (>= 180 s).
+# times its threads (the sandbox's CPUs, at most 8): 4 s, under 1% of a command's or a gate's limit.
 CPU_SAMPLE_SECONDS = .5
 CPU_LIMIT_FRACTION = .95
 
@@ -1287,7 +1305,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
     base = ['unshare', '--mount', '--pid', '--mount-proc', '--fork', '--kill-child',
         '--net', '--ipc', '--uts', args.enroot, 'start', '--root', '--rc', str(rc), rootfs.name,
         '/usr/bin/env', '-i', *sandbox_environment(args.task, args.cpus),
-        '/usr/bin/python3', '/opt/tirx-exec.py', str(max(args.memory, SANDBOX_ADDRESS_SPACE)),
+        '/usr/bin/python3', '/opt/tirx-exec.py', str(address_space(args.memory)),
         str(args.workspace_size), str(args.timeout)]  # last: RLIMIT_CPU, which a request may replace
     position = base.index(rootfs.name)
     # The image's /opt through a mount of its own: enroot mounts the view over <rootfs>/opt before the
@@ -1328,7 +1346,7 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
             if method == 'run':
                 argv, limit = ['/bin/bash', '-c', request['command']], 16000
             elif method == 'artifact':
-                argv, limit = ['/bin/cat', '/workspace/kernel.py'], 1_000_000
+                argv, limit = ARTIFACT_ARGV, 1_000_000
             elif method == 'snapshot':
                 argv = ['/bin/tar', '--exclude=./cargo', '--exclude=./.cache', '-C', '/workspace', '-cf', '-', '.']
                 limit = 64 * 1024**2
@@ -1339,11 +1357,13 @@ tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
                 raise ValueError('Unknown RPC method')
             # The CPU time of the request's processes, as judge_prepare reports it: each process runs
             # under RLIMIT_CPU (enroot_entry.py), so a kill at that limit is told apart from other kills
-            # by this time (core.cpu_limit_kill). --timeout is the wall-clock limit of every request.
-            cpu_seconds = cpu_time_limit(method, args.timeout, allotted_cpus)
+            # by this time (core.cpu_limit_kill). --timeout is the wall-clock limit of every request
+            # but the kernel's read.
+            seconds = min(args.timeout, ARTIFACT_SECONDS) if method == 'artifact' else args.timeout
+            cpu_seconds = cpu_time_limit(method, seconds, allotted_cpus)
             before = resource.getrusage(resource.RUSAGE_CHILDREN)
             killed_before = oom_kills()
-            result = execute(base[:-1] + [str(cpu_seconds)] + argv, timeout=args.timeout, limit=limit,
+            result = execute(base[:-1] + [str(cpu_seconds)] + argv, timeout=seconds, limit=limit,
                              env=environment, input_bytes=request.get('source', '').encode(), cpu_limit=cpu_seconds,
                              gpu=workspace if method == 'run' and request.get('gpu_channel') is True else None)
             result['cpu_time_limit'] = cpu_seconds

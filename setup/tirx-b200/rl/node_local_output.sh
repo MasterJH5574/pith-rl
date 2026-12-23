@@ -16,15 +16,14 @@ mkdir -p "$TIRX_RL_OUTPUT" "$TIRX_RAY_TEMP"
 TIRX_NODE_LOCAL_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 # A cancelled run leaves its sandbox steps running: Slurm kills their srun clients with this step,
-# but each worker waits on its stdin until its four-hour limit, holding 4 CPUs and 16 GB that the
-# next run on the node needs. Node 0, whose controller started every sandbox of the run, cancels
+# but each worker waits on its stdin until its step's time limit, holding CPUs and memory that the next
+# run on its node needs. Node 0, whose controller started every sandbox of the run on either node, cancels
 # the ones still running: cancel_sandbox_steps.py matches only this allocation's
 # pith-rl/tirx-enroot steps whose state directory is this run's (the directories name its step).
 cancel_sandbox_steps() {
   [[ ${SLURM_NODEID:-0} == 0 ]] || return 0
-  local roots=(--state-root "$TIRX_RL_OUTPUT/workers")
-  [[ -n ${TIRX_SANDBOX_SHARED_STATE:-} ]] && roots+=(--state-root "$TIRX_SANDBOX_SHARED_STATE")
-  timeout 60 python3 "$TIRX_NODE_LOCAL_DIR/cancel_sandbox_steps.py" --job "$SLURM_JOB_ID" "${roots[@]}" \
+  timeout 60 python3 "$TIRX_NODE_LOCAL_DIR/cancel_sandbox_steps.py" --job "$SLURM_JOB_ID" \
+    --state-root "$TIRX_RL_OUTPUT/workers" \
     || echo "Could not cancel this run's leftover sandbox steps" >&2
 }
 

@@ -24,7 +24,9 @@ next step). Outcomes of a finished episode:
   error      its generate raised (the run stops).
 ungraded is every finished episode that is not graded; ungraded_cause/<cause> counts them by cause
 (excluded failure kinds, 'aborted', 'error_<exception type>'). A cancelled episode (run stop)
-counts only as cancelled. contract_refusals counts the source_contract refusals of the finished
+counts only as cancelled. final_read_retried counts the finished episodes whose last read of
+kernel.py failed and was tried again, final_read_failed_twice those whose second try failed too (-1
+without a correct kernel; core.finalize, reasons in tirx_terminal_read_failures). contract_refusals counts the source_contract refusals of the finished
 episodes (candidates and tool results, contract_refusals.py) and contract_refusals_by_rule splits
 them by the rule each message names, so a change to the contract can be judged on what it refused.
 
@@ -53,7 +55,8 @@ AXIS = PREFIX + 'wall_time'
 FILE_NAME = 'rollout-progress.json'
 VERSION = 1
 DEFAULT_HEARTBEAT_SECONDS = 120.
-COUNTS = ('finished', 'graded', 'passed', 'ungraded', 'excluded', 'aborted', 'errors', 'cancelled')
+COUNTS = ('finished', 'graded', 'passed', 'ungraded', 'excluded', 'aborted', 'errors', 'cancelled',
+          'final_read_retried', 'final_read_failed_twice')
 
 
 def enabled():
@@ -196,6 +199,9 @@ class RolloutProgress:
                             self.counts[bucket] += 1
                         for cause in causes:
                             self.causes[cause_key(cause)] = self.causes.get(cause_key(cause), 0) + 1
+                    failures = len(meta.get('tirx_terminal_read_failures') or ())
+                    self.counts['final_read_retried'] += failures > 0
+                    self.counts['final_read_failed_twice'] += failures > 1
                     self.last_progress = now
                     for source, counts in episode_refusals(meta).items():
                         by_rule = self.contract.setdefault(source, {})

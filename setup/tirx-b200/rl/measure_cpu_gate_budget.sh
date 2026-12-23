@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# CPU-only: measure one task's reference-kernel CPU-gate time with a warm NumSim cache and print its
-# derived CPU-gate budget (measure_cpu_gate_budget.py). Nothing is graded or activated. Run on the
+# CPU-only: measure one task's reference-kernel CPU-gate time with a warm NumSim cache
+# (measure_cpu_gate_budget.py). Nothing is graded or activated. Run on the
 # node holding the executor's local extraction (the image's prebuilt NumSim cache is built for that
 # node's CPU), with 2 + gate_cpus free CPUs (the executor's sandbox_cpus without gate_cpus) and
 # 40 GB. Evidence:

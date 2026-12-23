@@ -91,16 +91,18 @@ def pithtrain_command(mode, allocation, nodes, context_result, pithtrain_load, s
             environment += f'TIRX_SOURCE_EXECUTOR={shlex.quote(executor)} '
     else:
         script, name, minutes, environment = 'cluster_one_step_pithtrain.sh', 'tirx-one-step-pithtrain', 480, ''
-    return (
-        environment + f'env -u SLURM_OVERLAP srun --jobid={allocation} --partition=lowprio --exact '
-        # A failed head task ends the worker's too, which would otherwise wait on it.
-        '--nodes=2 --nodelist=' + shlex.quote(nodes) + ' --ntasks-per-node=1 --kill-on-bad-exit=1 '
-        # Per node 32 CPUs / 1,200 GB: the trainer node keeps 96 CPUs and 412 GB for the
-        # sandbox steps (4 CPUs, 16 GB each), about 24 at once.
-        f'--cpus-per-task=32 --cpu-bind=cores --gres=gpu:8 --mem=1200G --time={minutes}:00 '
-        f'--job-name=pith-rl/{name} '
-        f'bash {shlex.quote(checkout)}/setup/tirx-b200/rl/{script} '
-        + shlex.quote(context_result) + ' ' + shlex.quote(pithtrain_load))
+    # Each node's --mem of its 1,575 GB: the engine's step leaves room for the sandboxes, and the trainer's has
+    # its node to itself unless sandboxes go there too, a second group's by default (cluster_one_step_pithtrain.sh).
+    slots = sandbox_slots or ('24,24' if groups > 1 else '0,24')
+    trainer_memory = '1500G' if int(slots.split(',')[0]) == 0 else '800G'
+    # A heterogeneous step: its options are given for each side. A failure on one side ends the other, which would
+    # otherwise wait on it. --mpi=none: nothing here is an MPI program, and Slurm's PMI server failed such a launch.
+    return (environment + 'TIRX_STEP_NODES=' + shlex.quote(nodes) + ' env -u SLURM_OVERLAP srun ' + ' : '.join(
+        f'--jobid={allocation} --partition=lowprio --exact --mpi=none --nodes=1 --nodelist={shlex.quote(node)} '
+        f'--ntasks=1 --kill-on-bad-exit=1 --cpus-per-task=32 --cpu-bind=cores --gres=gpu:8 --mem={memory} '
+        f'--time={minutes}:00 --job-name=pith-rl/{name} bash {shlex.quote(checkout)}/setup/tirx-b200/rl/{script} '
+        + shlex.quote(context_result) + ' ' + shlex.quote(pithtrain_load)
+        for node, memory in zip(nodes.split(','), (trainer_memory, '300G'), strict=True)))
 
 
 def main():
@@ -141,7 +143,7 @@ def main():
                         help='async-pithtrain: groups the rollout worker keeps in flight, and so groups per '
                         'optimizer step (default 1)')
     parser.add_argument('--sandbox-slots', help='async-pithtrain: sandbox steps per node, "<node 0>,<node 1>" '
-                        '(default 24,0 with one group, 24,24 with two)')
+                        '(default 0,24 with one group, 24,24 with two)')
     parser.add_argument('--checkpoint-root', help='async-pithtrain: durable checkpoint directory on shared '
                         'storage (absolute); each save commits there and then deletes the previous one')
     parser.add_argument('--resume', action='store_true', help='async-pithtrain: continue from the checkpoint '
@@ -188,8 +190,9 @@ def main():
             parser.error('--checkpoint-root is an absolute directory on shared storage under /mnt/weka/')
     if args.resume and args.checkpoint_root is None:
         parser.error('--resume requires --checkpoint-root')
-    if args.sandbox_slots is not None and not re.fullmatch(r'[1-9][0-9]*,[0-9]+', args.sandbox_slots):
-        parser.error('--sandbox-slots is "<node 0 slots >= 1>,<node 1 slots>"')
+    if args.sandbox_slots is not None and (not re.fullmatch(r'[0-9]+,[0-9]+', args.sandbox_slots)
+                                           or not any(map(int, args.sandbox_slots.split(',')))):
+        parser.error('--sandbox-slots is "<node 0 slots>,<node 1 slots>", not both 0')
     if mode == 'async-pithtrain' and (args.steps is None or args.steps < 1):
         parser.error('async-pithtrain requires --steps N >= 1')
     if args.save_every is not None and not 1 <= args.save_every <= args.steps:
@@ -319,8 +322,9 @@ def main():
                        ' --' + mode + ' ' + shlex.quote(args.context_input)
                        if mode in ('contexts-replay', 'sglang-replay', 'sglang-prefix', 'sglang-decode') else ''))
             if mode in ('one-step', 'startup', 'optimizer'):
-                # Node budget (128 CPUs, 1,612 GB): this step 32 CPUs / 1,100 GB leaves 96 CPUs and
-                # 512 GB for the rollout's sandbox steps (4 CPUs, 16 GB each): 24 at once.
+                # Node budget (128 CPUs, 1,575 GB): this step 32 CPUs / 1,100 GB leaves 96 CPUs and
+                # 474 GB for the rollout's sandbox steps: 24 at once with the config's sandbox_memory at 16g,
+                # 14 at 32 GB.
                 memory_gib = 1000 if mode == 'startup' else 1100
                 if mode == 'optimizer' and not args.initial_recovery:
                     memory_gib = 512

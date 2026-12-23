@@ -16,9 +16,9 @@ Per episode the wall time (manifest.json -> episode.json) is split into
   other        everything else (tokenization, snapshots, bookkeeping)
 Group wall time starts at the rollout start (first episode start unless --start is given).
 
-A final recheck of bytes already rechecked earlier in the episode reuses that triple and sends no
-judge request, so it leaves no evaluation files and adds nothing above. reused_rechecks counts
-those reused requests (episode.json: tirx_performance_score.rechecks_reused_from); they are not
+Episodes scored before b200-log1p-evaluation-v7 ended with three rechecks of the winner. One of bytes
+already rechecked earlier in the episode reused that triple and sent no judge request, so it left no
+evaluation files and adds nothing above. reused_rechecks counts those reused requests (episode.json: tirx_performance_score.rechecks_reused_from); they are not
 in judge_calls. pregraded_requests counts the requests a start-kernel episode did not send because the
 start kernel's stored grade answered them (start_grade.requests_saved); reused_rechecks leaves those out.
 

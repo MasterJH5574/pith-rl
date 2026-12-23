@@ -130,6 +130,18 @@ class CountTests(unittest.TestCase):
                          (4, 1, 1, 100.))
         self.assertEqual(record['ungraded_by_cause'], {})
 
+    def test_failed_final_reads_are_counted(self):
+        progress = RolloutProgress(heartbeat_seconds=3600, clock=Clock(), rollout=FakeRollout())
+        progress._ensure_thread = lambda: None
+        for passed, failures in ((True, None), (True, ['timed out']), (False, ['timed out', 'exit 137'])):
+            sample = graded(passed)
+            if failures:
+                sample.metadata['tirx_terminal_read_failures'] = failures
+            progress.episode_finished(args_for(), sample, [sample], None, 1.)
+        record = progress.items.queue[-1]
+        self.assertEqual((record['final_read_retried'], record['final_read_failed_twice']), (2, 1))
+        self.assertEqual(wandb_metrics(record)['rollout_progress/final_read_failed_twice'], 1)
+
     def test_cancelled_is_not_finished(self):
         progress = RolloutProgress(heartbeat_seconds=3600, clock=Clock(), rollout=FakeRollout())
         progress._ensure_thread = lambda: None

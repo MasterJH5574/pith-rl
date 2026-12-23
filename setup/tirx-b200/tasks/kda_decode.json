@@ -16,9 +16,6 @@
       "/opt/venv/lib/python3.12/site-packages/tirx_kernels/ported/flashinfer/kda/recurrent_kda_decode_one_warp.py"
     ]},
   "cpu_gate": {
-    "seconds": 600,
-    "reference_seconds": 51.9,
-    "reference_evidence": "/mnt/weka/home/hao.kang/pith-rl/tasks-kda/repo/workspace/cpu-gate-budget/4171480.2266-kda_decode",
     "checks": ["synccheck", "racecheck"],
     "numsim": "kda_decode_reference.numsim_case (random), assessed by kda_decode_reference.assess"
   },
