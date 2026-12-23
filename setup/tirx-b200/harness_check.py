@@ -2075,6 +2075,44 @@ def dump_report(func):
             'has_tcgen05_mma': 'tcgen05.mma' in str(dump.ptx)}
 
 
+# NumSim's error of a deadlock lists every blocked warp and wait, so its last 4,000 characters begin inside one of them:
+# a blockwise FP8 episode read "ctions=0/0; warp 4075 awaits mbarrier.try_wait key ..." without the word deadlock.
+ERROR_KEPT = 4000
+ERROR_CUT = '\n... [{count} characters left out] ...\n'
+
+
+def simulator_error(error):
+    """A checker's error text for the model's own check: a deadlock's in plain words first (deadlock_text), and the
+    start and the end of a long one."""
+    found = deadlock_text(error)
+    text = f'{found}\n{error}' if found else error
+    if len(text) <= ERROR_KEPT:
+        return text
+    cut = ERROR_CUT.format(count=len(text))  # as long as the count of what is left out, or longer
+    head = (ERROR_KEPT - len(cut)) * 3 // 4
+    tail = ERROR_KEPT - len(cut) - head
+    return text[:head] + ERROR_CUT.format(count=len(text) - head - tail) + text[-tail:]
+
+
+def deadlock_text(error):
+    """DEADLOCK_SEEN for an executor's deadlock message, with its first BLOCKED_WAITS_SHOWN different waits and the
+    statements that initialize their mbarriers; None for any other text."""
+    if not re.search(r'(?:^|: )executor deadlock after \d+ polls', error):
+        return None
+    warps, waits = DEADLOCK_WARPS.search(error), []
+    for part in error.split('; warp ')[1:]:
+        warp, mbarrier, named = part.split(' ', 1)[0], MBARRIER_AWAITED.search(part), NAMED_AWAITED.search(part)
+        if mbarrier or named:  # the same wait in another CTA is listed once
+            key = mbarrier.group(1, 3, 4, 5, 6, 7) if mbarrier else named.group(1, 3, 4)
+            if key not in [one[0] for one in waits]:
+                waits.append((key, f'warp {warp} waits' + (MBARRIER_HAS.format(*mbarrier.groups()) if mbarrier
+                                                           else NAMED_HAS.format(*named.groups()))))
+        if len(waits) == BLOCKED_WAITS_SHOWN:
+            break
+    text = DEADLOCK_SEEN.format(count=f': {len(warps[1].split(","))} warps were blocked' if warps else '')
+    return with_mbarriers(text + (f' For example, {"; ".join(one[1] for one in waits)}.' if waits else ''))
+
+
 def failure(identity, stage, exc, message=None):
     # `message` only rewords the error (explain); the stage and failure kind come from exc as before.
     if isinstance(exc, ModuleRefused):
@@ -2085,6 +2123,8 @@ def failure(identity, stage, exc, message=None):
     error = message or str(exc)
     # A name hint (explain, NAME_HINT) leads the error; a long error keeps it and its last characters.
     head = error.split('\n', 1)[0] if 'did you mean' in error.split('\n', 1)[0] else ''
+    if WARNINGS is not None and stage == 'checker_execution':
+        error = simulator_error(error)
     error = error if len(error) <= 4000 else (head + '\n' + error[-(3999 - len(head)):] if head else error[-4000:])
     result = {**identity, 'stage': stage, 'failure_kind': 'checker_unsupported' if isinstance(exc, CheckerUnsupportedError) else stage,
               'error': error}

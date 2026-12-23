@@ -19,6 +19,12 @@ ARRIVAL = ('completion source mode-aware-completions failed: completion source m
            'PhysicalCompletionActionId(111), barrier_id: PhysicalBarrierId { allocation_id: 2, byte_offset: 82088, '
            'target_global_cta_id: 2 }, generation: 0, kind: Arrival { warp_id: 10, arrival_count: 1 } } did not register '
            'generation 0: Ready { generation: Some(0), consumed_now: false }')
+DEADLOCK = ('NumSim artifact execution failed: NumSim kernel phase 0 failed: executor deadlock after 91 polls; blocked warps: [0, 1, 2]; warp 0 awaits mbarrier.try_wait key '
+            'mbarrier[allocation#0+82088][op=0]@cta[0]#path=[82088] phase 0; arrived=[2], missing=[], expected=[], '
+            'arrival_count=1/1, transactions=0/0; warp 1 awaits mbarrier.try_wait key mbarrier[allocation#0+82088][op=0]@cta[0]'
+            '#path=[82088] phase 0; arrived=[2], missing=[], expected=[], arrival_count=1/1, transactions=0/0; warp 2 awaits '
+            'mbarrier.try_wait key mbarrier[allocation#0+72][op=0]@cta[0]#path=[72] phase 1; arrived=[], missing=[], '
+            'expected=[], arrival_count=0/1, transactions=0/16')
 INIT = 'kernel.py:81 `txl.ptx.mbarrier.init.shared.b64(b_done.ptr_to([0]), txl.uint32(1))`'
 REINIT = ('mbarrier.init attempted on valid PhysicalBarrierId { allocation_id: 1, byte_offset: 24, target_global_cta_id: 1 } '
           'generation 0 (Pending) without mbarrier.inval; prior event: kernel:0/warp:8/seq:1/source:op:146/loops:[] at '
@@ -123,6 +129,30 @@ class ErrorStopTests(Checks):
                 self.assertEqual(tool.diagnostic(result), {'status': 'passed', 'stage': 'synccheck', 'failure_kind': None})
             tool.WARNINGS = []
             self.assertEqual(tool.diagnostic(result)['status'], 'passed')  # a review verdict: the check ran to its end
+
+
+class SimulatorErrorTests(Checks):
+    def test_a_deadlock_keeps_its_beginning(self):
+        long = DEADLOCK + '; warp 3 awaits x' * 400
+        sites = {82088: [INIT]}
+        printed = self.run_main('numsim', {'numsim': RuntimeError(long)}, sites=sites)[1]
+        start = ('The simulation stopped because no warp could continue: 3 warps were blocked. For example, warp 0 waits for '
+                 f'phase value 0 on the mbarrier at shared-memory byte 82088 of CTA 0 (initialized at {INIT}) (recorded: 1 of 1 '
+                 'arrivals, 0 of 0 transaction bytes); warp 2 waits for phase value 1 on the mbarrier at shared-memory byte 72 '
+                 'of CTA 0 (recorded: 0 of 1 arrivals, 0 of 16 transaction bytes).\nNumSim artifact execution failed: ')
+        self.assertEqual(printed['error'][:len(start)], start)
+        self.assertEqual(printed['reason'][:200], start[:200])
+        self.assertIn('characters left out] ...', printed['error'])
+
+    def test_the_length_and_the_gate(self):
+        with self.tool() as tool:
+            for text in ('x' * 4000, 'start' + 'x' * 5000 + 'end', DEADLOCK * 9):
+                tool.WARNINGS = []
+                kept = tool.failure({'tool': 'numsim'}, 'checker_execution', RuntimeError(text))['error']
+                self.assertLessEqual(len(kept), 4000)
+                self.assertEqual(kept[-3:], text[-3:])
+                tool.WARNINGS = None
+                self.assertEqual(tool.failure({'tool': 'numsim'}, 'checker_execution', RuntimeError(text))['error'], text[-4000:])
 
 
 class InitializedAgainTests(Checks):
