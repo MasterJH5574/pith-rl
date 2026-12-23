@@ -84,7 +84,9 @@ def verdict(envelope, error=None):
     report = json.loads(envelope['stdout']) if envelope['exit_code'] == 0 else None
     return {'exit_code': envelope['exit_code'], 'failure_kind': envelope.get('failure_kind'),
             'signal': envelope.get('signal'), 'phase': envelope.get('phase'),
-            'report': report and {k: v for k, v in report.items() if k not in PER_REQUEST}}
+            # The backends as a set: a request that also timed the reference (trees before 2026-12-23) lists more.
+            'report': report and {k: sorted(set(v)) if k == 'timing_backends' else v
+                                  for k, v in report.items() if k not in PER_REQUEST}}
 
 
 def summary_of(record):

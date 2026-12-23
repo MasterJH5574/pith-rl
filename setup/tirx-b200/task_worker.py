@@ -336,8 +336,22 @@ def phase(name, detail=''):
     _budget.enter(name)
 
 
+# Set in the measure's sandbox to time the task's Torch reference too, after the kernel (remote_executor
+# TIME_BASELINE_ENV). For calibration only: evaluations report no baseline_ms, and what they show the model of
+# PyTorch's time is stored (baseline-times.json).
+TIME_BASELINE_ENV = 'TIRX_TIME_BASELINE'
+
+
+def time_baseline(samples_ms, function, args):
+    """The report's baseline fields, or none when the request did not ask for them."""
+    if os.environ.get(TIME_BASELINE_ENV) != '1':
+        return {}
+    timing = samples_ms(function, args, number=50)
+    return {'baseline_ms': float(np.median(timing)), 'baseline_samples_ms': timing}
+
+
 def measure(oracle_name):
-    """GPU sandbox: load the prepared library, test every case and time it against Torch."""
+    """GPU sandbox: load the prepared library, test every case and time it."""
     import tvm_ffi
     import tvm_tirx as tvm
     import tvm_tirx.tirx
@@ -394,12 +408,13 @@ def measure(oracle_name):
                 'error': str(failure), 'correctness_cases': reports, 'input_seed': seed}
     phase('candidate_timing')
     measured = samples_ms(executable, args, number=50)
+    # Ours from here on, timed or not: a crash or a limit reached after the kernel is not the kernel's.
     phase('trusted_timing')
-    timing = samples_ms(oracle.torch_reference, tensors, number=50)
+    baseline = time_baseline(samples_ms, oracle.torch_reference, tensors)
     return {**report, 'numerically_correct': True, 'correct': True, 'eligible': True, 'failure_kind': None,
             'correctness_cases': reports, 'input_seed': seed, 'tolerance': oracle.TOLERANCE,
-            'latency_ms': float(np.median(measured)), 'baseline_ms': float(np.median(timing)),
-            'timing_backends': list(BACKENDS), 'candidate_samples_ms': measured, 'baseline_samples_ms': timing}
+            'latency_ms': float(np.median(measured)), **baseline,
+            'timing_backends': list(BACKENDS), 'candidate_samples_ms': measured}
 
 
 @contextlib.contextmanager

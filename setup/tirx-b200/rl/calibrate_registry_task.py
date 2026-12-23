@@ -13,6 +13,8 @@ harness-calibration.json "pending" into "tasks":
   median Torch baseline (baseline_ms) instead; choose one before activating the task.
 - worker, worker_sha256, reference_sha256: the shape's judge entry and oracle module, as the judge
   hashed them; timing_backends: the timer's backends, identical in every report.
+Its requests also time the Torch baseline, which evaluations do not; baseline_times.py then derives what a
+from-scratch episode shows of PyTorch's time (baseline-times.json) from them.
 Nothing is written into the registry; set the task's status to active by hand afterwards.
 
 --shape calibrates a non-default shape of the task (GEMM 1024); its control is rl/controls/<task>_<shape>.py.
@@ -91,7 +93,7 @@ async def main():
     runtime = sandbox_runtime()
     evaluator = CheckedEvaluator(output / 'evaluations', default_image(runtime, task.name),
                                  os.environ['TIRX_KCORAL_URL'], size=args.shape, task=task.name,
-                                 execution_runtime=runtime)
+                                 execution_runtime=runtime, time_baseline=True)
     (output / 'evaluations').mkdir(exist_ok=True)
     result = {'status': 'running', 'task': task.name, 'shape': shape.label, 'task_id': task_id, 'kernel': str(kernel),
               'source_sha256': digest(source), 'reference': args.reference, 'reports': [], 'triples': []}

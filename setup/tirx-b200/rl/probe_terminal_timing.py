@@ -23,7 +23,7 @@ async def main():
     source=episode['metadata']['tirx_best']['source']
     digest=hashlib.sha256(source.encode()).hexdigest()
     (output/'kernel.py').write_text(source)
-    evaluator=CheckedEvaluator(output,runtime['tasks']['gemm']['source_image'],os.environ['TIRX_KCORAL_URL'],execution_runtime=runtime)
+    evaluator=CheckedEvaluator(output,runtime['tasks']['gemm']['source_image'],os.environ['TIRX_KCORAL_URL'],execution_runtime=runtime,time_baseline=True)
     result={'status':'running','scope':'Nine fixed requests; diagnostic only', 'source_sha256':digest,'reports':[],'scores':[]}
     try:
         for i in range(9):

@@ -27,7 +27,7 @@ async def main():
     digest=hashlib.sha256(source.encode()).hexdigest()
     checks=evidence['reports'][0]['cpu_checks']
     assert all(checks[k]['source_sha256']==digest and checks[k]['report']['verdict']=='clean' for k in ('synccheck','racecheck'))
-    evaluator=KcoralEvaluator(output/'gpu',url=os.environ['TIRX_KCORAL_URL'],task=task)
+    evaluator=KcoralEvaluator(output/'gpu',url=os.environ['TIRX_KCORAL_URL'],task=task,time_baseline=True)
     result={'status':'running','scope':'Upstream harness timing calibration, fixed nine requests',
             'cpu_validation':str(original),'source_sha256':digest,'reports':[],'triples':[]}
     try:

@@ -366,7 +366,7 @@ the judge. It:
    `--profile`, `kcoral_python` and `kcoral_ncu` requests, and one kernel that never terminates.
 
 `summary.json` gives the verdicts per phase (they must be identical), `latency_ms`,
-`baseline_ms` and speedup per phase (median, min, max, stdev), evaluation wall time, the hang's
+`baseline_ms` (the load test asks for it; evaluations do not) and speedup per phase (median, min, max, stdev), evaluation wall time, the hang's
 result and every canary.
 
 ## Load test (2026-12-11, fs-mbz-gpu-136, 17:11-17:29Z, live judge)
