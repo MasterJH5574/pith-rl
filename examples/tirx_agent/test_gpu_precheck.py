@@ -110,6 +110,22 @@ class ShimFrictionTest(unittest.TestCase):
             self.assertEqual(code, 0, output)
             self.assertEqual((request['ncu_args'], request['application']),
                              (['--section', 'X'], ['python', '.tirx/run_kernel.py', 'k.py']))
+        # Options before and after a second '--' (stored run 1381, episode 11): all of them are ncu's.
+        app = ['python', '.tirx/run_kernel.py', 'k.py', '--fill', '1']
+        for tool, key, first, second in (('kcoral_ncu', 'ncu_args', ['--section', 'X'], ['-c', '1', '-k', 'regex:g']),
+                                         ('kcoral_nsys', 'nsys_args', ['--trace', 'cuda'], ['--sample', 'none'])):
+            code, output, request = self.ws.prepare(tool, '--send', 'k.py', '-o', 'r.nsys-rep', '-f', '--', *first, '--',
+                                                    *second, '--', *app)
+            self.assertEqual(code, 0, output)
+            self.assertEqual((request[key], request['application']), (first + second, app))
+            self.assertEqual(request['notes'], [f"{tool}: the {tool[7:]} options after '--' were applied: "
+                                                + ' '.join(first + second)])
+        # A '--' of the application's own stays: it does not follow an option.
+        code, output, request = self.ws.prepare('kcoral_ncu', '--send', 'a.py', '-o', 'r', '--', '-c', '1', '--', 'env',
+                                                'A=1', '--', 'python', 'a.py', '--', 'x')
+        self.assertEqual(code, 0, output)
+        self.assertEqual((request['ncu_args'], request['application']),
+                         (['-c', '1'], ['env', 'A=1', '--', 'python', 'a.py', '--', 'x']))
         # Options and an application ncu tells apart itself are left as they are.
         code, output, request = self.ws.prepare('kcoral_ncu', '-o', 'r', '--', '--set', 'full', './app')
         self.assertEqual((code, request['ncu_args'], request['application']), (0, [], ['--set', 'full', './app']))

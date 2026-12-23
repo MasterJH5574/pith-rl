@@ -156,7 +156,9 @@ def profiler_command_line(tool, argv, notes):
         sys.exit(f'{tool}: put {PROFILERS[tool]} options before \'--\' and the application after it, e.g.\n'
                  f'  python /workspace/.tirx/{tool}.py {EXAMPLES[tool]}')
     if '--' in inner[:start]:  # `OPTIONS -- APPLICATION`: the '--' ends the profiler's options
-        start = inner.index('--') + 1
+        end, start = start, inner.index('--') + 1
+        while inner[start].startswith('-') and '--' in inner[start:end]:  # `OPTIONS -- OPTIONS -- APPLICATION`
+            start = inner.index('--', start) + 1
     options, skip = [], False
     managed = {'-o', '--export', '--output', '-f', '--force-overwrite'}
     for token in inner[:start]:
