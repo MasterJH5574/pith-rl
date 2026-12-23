@@ -86,7 +86,8 @@ def library_state():
     for name, module in list(sys.modules.items()):
         if name != 'candidate' and isinstance(module, ModuleType):
             owners[id(module)] = module
-            owners.update((id(v), v) for v in list(vars(module).values()) if isinstance(v, type))
+            # type(v), not isinstance: that also reads v.__class__, and torch.distributed.reduce_op warns on any read.
+            owners.update((id(v), v) for v in list(vars(module).values()) if issubclass(type(v), type))
     return [(owner, dict(vars(owner))) for owner in owners.values()]
 
 

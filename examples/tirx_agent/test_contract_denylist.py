@@ -10,6 +10,7 @@ import sys
 import tempfile
 import types
 import unittest
+import warnings
 from unittest import mock
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
@@ -252,6 +253,20 @@ class LibraryCodeUnchanged(unittest.TestCase):
             path.write_text(source + 'holder = [txl]\nholder[0].before = make\n')
             with self.assertRaisesRegex(ValueError, 'replaced library code: tirx_kernels.tirx_lite.before'):
                 sys.modules['factory_contract'].load_kernel(str(path))
+
+    def test_reading_the_libraries_prints_no_library_warning(self):
+        """torch.distributed.reduce_op warns on any attribute read, __class__ included; on the checks' stderr, that
+        breaks a reader of their JSON under 2>&1."""
+        class Deprecated:
+            def __getattribute__(self, name):
+                warnings.warn('deprecated', FutureWarning)
+                return object.__getattribute__(self, name)
+        library = types.ModuleType('library')
+        library.reduce_op = Deprecated()
+        with mock.patch.dict(sys.modules, library=library), warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            self.load('')
+        self.assertEqual([str(w.message) for w in caught], [])
 
     def test_replaced_code_is_refused_however_it_is_reached(self):
         library = types.ModuleType('library')
