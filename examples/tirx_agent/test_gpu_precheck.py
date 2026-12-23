@@ -448,6 +448,31 @@ class RunKernelCheckTest(unittest.TestCase):
         self.assertIsNone(self.check('--set', 'Z=1', signature=False))
         self.assertIsNotNone(self.check('--set', 'Z=(', signature=False))
 
+    def test_a_kernel_that_does_not_trace_is_refused_here(self):
+        # Blockwise FP8 episodes 0, 3 and 6 spent 14 counted runs on such errors, each after minutes in the queue.
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / 'k.py'
+            def check(source, *argv):
+                file.write_text(source)
+                return self.kernel.check_arguments(self.kernel.command_line().parse_args([str(file), *argv]))
+            stubs = {name: mock.MagicMock() for name in ('tvm_tirx',)}
+            with mock.patch.dict(sys.modules, stubs), mock.patch.object(self.kernel, 'GPU_PYTHON', sys.version_info[:2]):
+                for argv in ((), ('--show', 'X'), ('--bench',)):
+                    text, code = check('def ptr_to(row, col):\n    pass\n\nptr_to([0, 0])\n', *argv)
+                    self.assertEqual(code, 1)
+                    self.assertTrue(text.startswith('run_kernel: TypeError: '), text)
+                    self.assertIn("missing 1 required positional argument: 'col'", text)
+                self.assertIn('SyntaxError: ', check('x = (\n')[0])
+                self.assertIn('NameError: ', check('sb0\n')[0])
+                self.assertIn('defines 0 kernels', check('x = 1\n')[0])
+                # These may differ on the GPU machine: the run goes there.
+                for source in ('import no_such_module\n', 'open("no_such_file")\n', 'raise MemoryError\n',
+                               'raise RuntimeError("cudaGetDeviceCount")\n', 'raise SystemExit(1)\n',
+                               'def f():\n    f()\nf()\n'):
+                    self.assertIsNone(check(source), source)
+                with mock.patch.object(self.kernel, 'GPU_PYTHON', (3, 0)):
+                    self.assertIsNone(check('sb0\n'))
+
     def test_a_child_out_of_memory_or_killed_lets_the_run_go_ahead(self):
         # An expression past the child's memory cap, or a child killed for any reason, is undecided:
         # no refusal and no text, and the run goes to the GPU with its arguments unchanged.

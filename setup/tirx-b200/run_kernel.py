@@ -1033,8 +1033,8 @@ def canary_stage(stdout):
 # here with the message the GPU run would print, and nothing goes to the GPU. The check follows the GPU
 # stages' own steps in their order, on CPU arrays of the declared shapes, and refuses only at a step
 # that fails whatever the kernel computes. At anything it cannot decide (an expression that may read
-# files, the environment or the clock; a kernel file that does not load here; a step whose outcome
-# depends on the values the kernel writes) it stops, and the run goes to the GPU.
+# files, the environment or the clock; a kernel file that does not load here for a reason that may
+# differ on the GPU machine, _certain_load_failure; a step whose outcome depends on the values the kernel writes) it stops, and the run goes to the GPU.
 
 CHECKED = 'run_kernel: checked before the GPU run: nothing ran on the GPU and the run was not counted.'
 CHECK_SECONDS = 20
@@ -1110,8 +1110,31 @@ def _check_signature(options, signature):
     try:
         entry, func = load(options.file, options.entry)
         return entry, parameters(func)
-    except (Exception, SystemExit):
+    except Exception as error:
+        if isinstance(error, RunError) and Path(options.file).is_file():
+            raise  # which kernel of FILE to run
+        if _certain_load_failure(error, options.file):
+            text = f'run_kernel: {type(error).__name__}: {explained(error, options.file)}'[:ERROR_CHARS]
+            raise _Fails((text, 1)) from None
         raise _Undecided('the kernel does not load here') from None  # the GPU machine reports what is wrong
+    except SystemExit:
+        raise _Undecided('the kernel does not load here') from None
+
+
+# 43 of 316 GPU runs of four arms waited for a slot, were counted, and then failed while the kernel was traced.
+LOAD_FAILURES = {'SyntaxError', 'IndentationError', 'TabError', 'TypeError', 'ValueError', 'AttributeError', 'KeyError',
+                 'IndexError', 'NameError', 'UnboundLocalError', 'AssertionError', 'LowLevelIRContractError'}
+
+
+def _certain_load_failure(error, path):
+    """Whether loading FILE fails on the GPU machine as it did here: an error of FILE's own Python or of the DSL
+    calls it makes. A missing module or file, memory and anything else may differ there."""
+    if sys.version_info[:2] != GPU_PYTHON or type(error).__name__ not in LOAD_FAILURES:
+        return False
+    file = os.path.realpath(path)
+    if isinstance(error, SyntaxError):
+        return os.path.realpath(error.filename or '') == file
+    return any(os.path.realpath(frame.filename) == file for frame in traceback.extract_tb(error.__traceback__))
 
 
 def _check_steps(options, signature=None):
@@ -1145,7 +1168,8 @@ def _check_steps(options, signature=None):
         name, expression = assignment(text, '--set')
         values[name] = _check_expression(expression, values, f'--set {name}=')
     if not values and not options.expect and not options.show and not options.save_only:
-        return  # every parameter filled with --fill: nothing here can fail whatever the kernel
+        _check_signature(options, signature)
+        return  # every parameter filled with --fill: only loading the kernel can fail for certain
     try:
         given = {name: widened(np.asarray(v)) if hasattr(v, 'dtype') else v for name, v in values.items()}
     except (MemoryError, RecursionError):
