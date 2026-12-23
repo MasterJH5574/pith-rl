@@ -844,14 +844,63 @@ def shared_arrays(nodes):
         if (str(getattr(getattr(place, 'op', None), 'name', '')) != 'tirx.ptr_byte_offset'
                 or not str(place.ty.scope).startswith('shared')):
             continue
+        if getattr(kind.dtype.dtype, 'lanes', 1) != 1:  # a byte of it is not known here
+            continue
         arrays.append((node.var, int(place.args[1].value), [int(extent.value) for extent in kind.shape],
                        (int(kind.dtype.dtype.bits) + 7) // 8, node.loc))
     return arrays
 
 
+LEAVING = ('Break', 'Continue', 'Return')
+
+
+def _leaves(statement):
+    """Whether a statement holds a break, continue or return."""
+    if statement is None:
+        return False
+    return type(statement).__name__ in LEAVING or any(_leaves(one) for one in getattr(statement, 'seq', None) or ()) or any(
+        _leaves(getattr(statement, name, None)) for name in ('body', 'then_case', 'else_case'))
+
+
+def _each_pass(statement, call):
+    """Whether `call` is a statement of this body itself or of loops in it, under no condition."""
+    if hasattr(statement, 'seq'):
+        return any(_each_pass(one, call) for one in statement.seq)
+    if type(statement).__name__ == 'For':
+        return _each_pass(statement.body, call)
+    return type(statement).__name__ == 'Evaluate' and statement.value.same_as(call)
+
+
+def index_values(index, call, nodes):
+    """The values that the index of the statement `call` takes: its constant, or a loop variable's constant range, plus or
+    times constants. None where they are not known: another variable, a range that is not constant, a statement that some
+    passes of the loop may skip."""
+    def value(one, variable, number):
+        if isinstance(getattr(one, 'value', None), int):
+            return one.value
+        if variable is not None and variable.same_as(one):
+            return number
+        kind = type(one).__name__
+        if kind not in ('Add', 'Sub', 'Mul'):
+            return None
+        a, b = value(one.a, variable, number), value(one.b, variable, number)
+        return None if a is None or b is None else a + b if kind == 'Add' else a - b if kind == 'Sub' else a * b
+    if value(index, None, None) is not None:
+        return [value(index, None, None)]
+    for loop in nodes:
+        if type(loop).__name__ != 'For' or value(index, loop.var, 0) is None:
+            continue
+        bounds = [getattr(one, 'value', None) for one in (loop.begin, loop.end, loop.step)]
+        if not all(isinstance(bound, int) for bound in bounds) or bounds[2] <= 0 or (
+                _leaves(loop.body) or not _each_pass(loop.body, call)):
+            return None
+        return [value(index, loop.var, number) for number in range(*bounds)[:4096]]
+    return None
+
+
 def mbarrier_sites(nodes, path, source):
     """{byte: [text]} of the statements among IR `nodes` that initialize an mbarrier of the shared-memory pool: the line
-    and, for a constant index outside its array, the index and the array."""
+    and, for an index outside its array, the index and the array. An index whose values are not known names no statement."""
     nodes, target, lines, sites = list(nodes), os.path.realpath(str(path)), source.splitlines(), {}
     arrays = shared_arrays(nodes)
     for node in nodes:
@@ -865,19 +914,18 @@ def mbarrier_sites(nodes, path, source):
         if array is None or line is None:
             continue
         _, start, shape, size, declared = array
-        index = [getattr(one, 'value', None) for one in element.indices]
-        text = _statement(lines, line)
         if len(shape) != 1:
             continue
-        if not isinstance(index[0], int):  # an index that a loop of the kernel gives: any element of the array
-            for i in range(shape[0]):
-                sites.setdefault(start + i * size, []).append(f'{text} (element {i})')
-            continue
-        if not 0 <= index[0] < shape[0]:
-            where = next(iter(location_lines(declared, target)), None)
-            text += (f' with index {index[0]}, which is outside the array\'s {shape[0]} element{"s" if shape[0] > 1 else ""}'
-                     + (f' ({_statement(lines, where)})' if where else ''))
-        sites.setdefault(start + index[0] * size, []).append(text)
+        constant = isinstance(getattr(element.indices[0], 'value', None), int)
+        for index in index_values(element.indices[0], node, nodes) or ():
+            text = _statement(lines, line)
+            if not 0 <= index < shape[0]:
+                where = next(iter(location_lines(declared, target)), None)
+                text += (f' with index {index}, which is outside the array\'s {shape[0]} element{"s" if shape[0] > 1 else ""}'
+                         + (f' ({_statement(lines, where)})' if where else ''))
+            elif not constant:
+                text += f' (element {index})'
+            sites.setdefault(start + index * size, []).append(text)
     return {byte: list(dict.fromkeys(found)) for byte, found in sites.items()}
 
 

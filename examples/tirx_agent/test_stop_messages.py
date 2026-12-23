@@ -177,7 +177,7 @@ class InitializedAgainTests(Checks):
             bind.var, bind.value = array, space(op=space(name='tirx.decl_tensor'), args=[place])
             body.append(bind)
         for array, index, line in inits:
-            element = space(source=arrays[array], indices=[space(value=index) if index is not None else space(name='i')])
+            element = space(source=arrays[array], indices=[space(value=index) if isinstance(index, int) else index])
             body.append(node('tirx.ptx.mbarrier_init', space(args=[space(args=[element])]), 1, line=line))
         return body
 
@@ -198,8 +198,35 @@ class InitializedAgainTests(Checks):
         self.assertEqual(printed['failure_kind'], 'checker_findings')
 
     def test_an_index_of_a_loop_of_the_kernel(self):
-        self.assertEqual(self.sites((1, None, 4)), {
-            24 + 8 * i: [f'kernel.py:4 `init(second.ptr_to([i]))` (element {i})'] for i in range(3)})
+        # Test doubles of the IR's nodes; the same cases on real TIR ran in the image.
+        kinds = {name: type(name, (types.SimpleNamespace,), {'same_as': lambda self, other: self is other})
+                 for name in ('Var', 'Add', 'For', 'SeqStmt', 'Evaluate', 'If', 'Break')}
+        number = lambda n: types.SimpleNamespace(value=n)  # noqa: E731
+
+        def sites(begin, end, shift=0, wrap=lambda one: [one], bound=number):
+            i = kinds['Var'](name='i')
+            nodes = self.nodes((1, kinds['Add'](a=i, b=number(shift)) if shift else i, 4))
+            nodes[-1].same_as = lambda other, call=nodes[-1]: other is call
+            body = kinds['SeqStmt'](seq=wrap(kinds['Evaluate'](value=nodes[-1])))
+            loop = kinds['For'](var=i, begin=number(begin), end=bound(end), step=number(1), body=body)
+            with self.tool() as tool, ir_modules():
+                return tool.mbarrier_sites([loop, *nodes], '/w/kernel.py', self.KERNEL)
+        element = lambda i: f'kernel.py:4 `init(second.ptr_to([i]))` (element {i})'  # noqa: E731
+        self.assertEqual(sites(0, 2), {24: [element(0)], 32: [element(1)]})
+        self.assertEqual(sites(2, 3), {40: [element(2)]})
+        self.assertEqual(sites(0, 2, shift=1), {32: [element(1)], 40: [element(2)]})
+        self.assertIn('with index 3, which is outside', sites(2, 4)[48][0])
+        # Not known: another variable, a range that is not constant, a pass that skips the statement.
+        self.assertEqual(self.sites((1, types.SimpleNamespace(name='i'), 4)), {})
+        self.assertEqual(sites(0, 2, bound=lambda n: types.SimpleNamespace(name='n')), {})
+        self.assertEqual(sites(0, 2, wrap=lambda one: [kinds['If'](then_case=kinds['SeqStmt'](seq=[one]), else_case=None)]), {})
+        self.assertEqual(sites(0, 2, wrap=lambda one: [kinds['If'](then_case=kinds['Break'](), else_case=None), one]), {})
+
+    def test_an_array_of_vectors_names_no_statement(self):
+        with self.tool() as tool, ir_modules():
+            nodes = self.nodes((0, 1, 3))
+            nodes[0].var.ty.dtype.dtype.lanes = 2
+            self.assertEqual(tool.mbarrier_sites(nodes, '/w/kernel.py', self.KERNEL), {})
 
     def test_an_unknown_barrier_gets_no_cause(self):
         report = {'verdict': 'error', 'findings': [error('mbarrier_reinit_without_inval', REINIT)]}
