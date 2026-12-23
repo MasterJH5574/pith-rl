@@ -124,14 +124,14 @@ one your task prompt states, against an independent float64 CPU reference.
 
 ## Diagnostic probe and failure feedback
 
-`python /opt/harness_check.py probe /workspace/kernel.py` runs dump/compilation,
-synccheck, racecheck, then one NumSim case, stopping at the first failure.
-It prints one JSON object, also saved as `/workspace/probe-report.json`: `status`,
-`stage` and `failure_kind` at the top level, each step's own result under
-`report.steps` (`dump`, `synccheck`, `racecheck`, `numsim`); steps after the
-first failure are absent. Each result has `report`, and `reason`: why it did not pass.
-While it runs, stderr names the running step and the file holds the finished ones.
-To isolate an API or layout question in a small kernel, `--entry NAME` makes
+`python /opt/harness_check.py probe /workspace/kernel.py` runs `dump` (compilation),
+`synccheck`, `racecheck`, then one `numsim` case, stopping at the first failure.
+It prints one JSON object, also saved as `/workspace/probe-report.json`: `status`, `stage`,
+`failure_kind` and the result of each step that ran under `report.steps`.
+A synccheck or racecheck that stops on an error proving no defect does not end the
+probe. Each result has `report`, and `reason`: why it did not pass. While it runs, stderr
+names the running step and the file holds the finished ones.
+For an API or layout question in a small kernel, `--entry NAME` makes
 dump, synccheck, racecheck or probe (then without NumSim) check the file's
 kernel NAME, whatever its parameters, not the submission. A passing probe is
 CPU evidence only.
