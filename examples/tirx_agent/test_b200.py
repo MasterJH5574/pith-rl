@@ -237,7 +237,7 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
    self.assertEqual((again['failure_kind'], again['cpu_checks_reused_from']), ('cpu_check_budget_exceeded', 'preflight-001'))
    self.assertTrue((Path(root)/'preflight-002.json').exists())
 
- async def test_cpu_gate_out_of_memory_twice_fails_the_candidate(self):
+ async def test_a_wrong_result_after_a_cpu_gate_out_of_memory_fails_the_candidate(self):
   import subprocess, tempfile
   from unittest.mock import AsyncMock
   from .checked_evaluator import CheckedEvaluator
@@ -246,31 +246,14 @@ class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
   with tempfile.TemporaryDirectory() as root:
    e=CheckedEvaluator(Path(root),'test-image','http://unused')
    e.gpu=AsyncMock(return_value={'correct':False,'eligible':False,'numerically_correct':False,'failure_kind':'correctness'})
-   with patch('examples.tirx_agent.checked_evaluator.subprocess.run',side_effect=[oom,oom]) as cpu:
+   with patch('examples.tirx_agent.checked_evaluator.subprocess.run',side_effect=[oom]) as cpu:
     report=await e('source',{})
-   self.assertEqual(cpu.call_count,2)
-   # Out of memory twice, the candidate goes on to the GPU tests: a wrong result there fails it.
+   self.assertEqual(cpu.call_count,1)
+   # The candidate goes on to the GPU tests: a wrong result there fails it.
    e.gpu.assert_awaited_once()
    self.assertEqual(report['failure_kind'],'correctness')
    self.assertEqual(report['cpu_gate_unfinished']['failure_kind'],'cpu_check_memory_exceeded')
    self.assertEqual(failure_credit(report),-1.)
-
- async def test_single_cpu_gate_out_of_memory_is_rechecked_then_graded_normally(self):
-  import hashlib, json, subprocess, tempfile
-  from unittest.mock import AsyncMock
-  from .checked_evaluator import CheckedEvaluator
-  with tempfile.TemporaryDirectory() as root:
-   e=CheckedEvaluator(Path(root),'test-image','http://unused')
-   e.gpu=AsyncMock(return_value={'correct':True})
-   src='kernel'; sha=hashlib.sha256(src.encode()).hexdigest()
-   checks={n:{'source_sha256':sha,'tool':n,'report':{'verdict':'clean'}} for n in ('synccheck','racecheck')}
-   oom=subprocess.CompletedProcess(['docker'],1,stdout='',stderr='MemoryError\n')
-   ok=subprocess.CompletedProcess(['docker'],0,stdout=json.dumps(checks),stderr='')
-   with patch('examples.tirx_agent.checked_evaluator.subprocess.run',side_effect=[oom,ok]) as cpu:
-    report=await e(src,{})
-   self.assertEqual(cpu.call_count,2)
-   self.assertTrue(report['correct'])
-   e.gpu.assert_awaited_once()
 
  async def test_single_cpu_timeout_escalates_and_grades(self):
   import hashlib, json, subprocess, tempfile

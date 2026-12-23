@@ -47,8 +47,8 @@ for task, calibration in HARNESS_CALIBRATION['tasks'].items():
     CALIBRATION[task] = (calibration['reference_ms'], calibration['worker'],
                          calibration['worker_sha256'], calibration['reference_sha256'])
 
-# Not here: cpu_check_memory_exceeded, the trusted CPU analysis out of its memory twice on the
-# same bytes. That is the checker's limit, not evidence against the kernel (a kernel that hit it
+# Not here: cpu_check_memory_exceeded, the trusted CPU analysis out of its memory on these
+# bytes. That is the checker's limit, not evidence against the kernel (a kernel that hit it
 # was its group's fastest on the B200), so it is not graded either (training.exclusion_causes).
 # Not here: cpu_check_budget_exceeded, the analysis over its time budget on these bytes.
 # That time is the checker's own cost (trace-time unrolled loops the re-roll misses, then NumSim's

@@ -25,9 +25,8 @@ config's "episode_clock": "model" it does not count:
                  (checked_evaluator.ESCALATION_SECONDS): the overrun attempt and the escalated run's
                  time beyond the budget, so the two cost the model the budget at most, as an
                  overrun did before.
-- cpu_gate_memory_retry  the repeat, with more memory, of a CPU gate that ran out of it
-                 (checked_evaluator._repeat_with_memory): its run and its waits, less those already left out.
-- cpu_gate_crash_retry  likewise the repeat of a CPU gate whose checker crashed.
+- cpu_gate_crash_retry  the repeat of a CPU gate whose checker crashed: its run and its waits, less those
+                 already left out.
 
 The model's own work stays counted: generation, its commands, the CPU gate's (for an overrun, up to
 the budget) and the judge's run time on its kernels, and its GPU runs. A hard cap on real time
@@ -48,7 +47,7 @@ import threading
 import time
 
 WAIT_KINDS = ('judge_slot', 'judge_queue', 'judge_busy', 'sandbox_queue', 'cpu_gate_overrun',
-              'cpu_gate_memory_retry', 'cpu_gate_crash_retry', 'judge_infra_failure', 'start_timing',
+              'cpu_gate_crash_retry', 'judge_infra_failure', 'start_timing',
               'final_read_retry')
 # Real time an episode may take, as a multiple of episode_seconds, however long it waited.
 DEFAULT_CAP_FACTOR = 2.0

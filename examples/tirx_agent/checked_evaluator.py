@@ -1,6 +1,5 @@
 """Isolated CPU/GPU evaluation, also usable without a trainer or Slime Sample."""
 import asyncio
-import contextlib
 import copy
 import hashlib
 import json
@@ -8,7 +7,6 @@ import re
 import subprocess
 import sys
 import time
-import weakref
 from . import episode_clock
 from .core import cpu_limit_kill, memory_kill
 from .kcoral_evaluator import KcoralEvaluator
@@ -21,37 +19,9 @@ from .task_registry import CPU_GATE_MEMORY, CPU_GATE_SECONDS, sandbox_shape
 # source size: clean add_rmsnorm candidates (1536 x 4160 x 2 BF16 rows) peaked at 12.7-24.9 GB and
 # were OOM-killed at the former 16 GB (2026-11-25 measurements, gate-overruns.md). Slurm makes a gate
 # wait when its node's memory is taken.
-#
-# The memory of the one repeat of a check that ran out of it (at the same memory a repeat finished 2 of
-# 30 times). Slurm starts it once its node has the memory free, so repeats cannot exhaust a node;
-# LARGE_GATES of them at a time in a run keeps them from holding the memory the other gates need.
-CPU_GATE_RETRY_MEMORY = '64g'
-LARGE_GATES = 1
-# The longest a repeat waits for its turn; the start of its sandbox is waited for as long (EnrootEnvironment).
-LARGE_GATE_WAIT_SECONDS = 1800
-LARGE_GATE_POLL_SECONDS = 5
-_large_gates = weakref.WeakKeyDictionary()  # event loop -> its semaphore (a run's episodes share one loop)
-
-
-@contextlib.asynccontextmanager
-async def large_gate_slot():
-    """One of the running loop's LARGE_GATES turns for a CPU gate at CPU_GATE_RETRY_MEMORY. Raises
-    SandboxInfrastructureError after LARGE_GATE_WAIT_SECONDS, or once the episode is at its real-time cap."""
-    slot = _large_gates.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(LARGE_GATES))
-    clock, end = episode_clock.CLOCK.get(), time.monotonic() + LARGE_GATE_WAIT_SECONDS
-    turn = asyncio.ensure_future(slot.acquire())
-    try:
-        while not turn.done():
-            if clock is not None and not clock.disarmed and clock.capped():
-                raise SandboxInfrastructureError('The episode is at its real-time cap')
-            if time.monotonic() >= end:
-                raise SandboxInfrastructureError(f'No turn for a {CPU_GATE_RETRY_MEMORY} CPU gate in '
-                                                 f'{LARGE_GATE_WAIT_SECONDS} s')
-            await asyncio.wait({turn}, timeout=LARGE_GATE_POLL_SECONDS)
-        yield
-    finally:
-        if not turn.cancel():  # it was granted
-            slot.release()
+# A gate that runs out of it is not repeated: with the same memory a repeat finished 2 of 30 times. Of 22
+# kernels that ran out at 32 GB, 10 fit in 64 GB and 11 did not; the six of those that were sampled were
+# still growing by 10-44 GB a minute, so twice the memory may rescue none (2026-12-23).
 
 
 # Stderr marks the Enroot worker's gate command prints (enroot_worker.GATE_COMMAND).
@@ -245,10 +215,6 @@ def checker_message(item):
     return None
 
 
-def _memory_of(attempt):
-    return {'memory_kill': attempt['memory_kill']} if attempt.get('memory_kill') else {}
-
-
 def check_passed(item):
     """Whether a CPU check of the gate passed: a clean verdict, or a review or error verdict whose findings
     the gate found all unproven (harness_check.diagnostic: no failure_kind, status passed). Such a check
@@ -367,7 +333,6 @@ class CheckedEvaluator:
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
         result = await self._run_cpu_gate(source, stem)
-        memory = CPU_GATE_MEMORY
         run, escalation = stem, None  # run: the files of the gate run whose result is used
         if result.returncode == 124:
             # The bytes exceed the budget: run the same checks again with the resources an
@@ -399,52 +364,35 @@ class CheckedEvaluator:
             self.cpu_overruns[source_hash] = copy.deepcopy(report), stem.name
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
-        if result.returncode and _out_of_memory(result):
-            # The gate ran out of its sandbox memory, e.g. serializing a huge findings list. Repeat
-            # once in a fresh sandbox with CPU_GATE_RETRY_MEMORY, at the limits of the attempt it
-            # repeats (_repeat_with_memory); a second failure leaves the candidate ungraded. A
-            # repeat that has no sandbox or ends without a verdict (out of memory again, or at its
-            # time limit) leaves the first run's cause: the candidate ran out of memory.
-            first = {'attempt': run.name, 'exit_code': result.returncode, **_memory(result), **self._gate_time(result)}
-            run, memory = run.with_name(run.name + '-retry1'), CPU_GATE_RETRY_MEMORY
-            result, problem = await self._repeat_with_memory(source, run, escalation is not None)
-            if problem:
-                return self._ungraded_retry(stem, source_hash, None, 'cpu_check_memory_exceeded', first, 'skipped', problem)
-            if result.returncode and _out_of_memory(result):
-                report = {'correct': False, 'eligible': False, 'numerically_correct': None,
-                          'failure_kind': 'cpu_check_memory_exceeded', 'stage': 'cpu_analysis',
-                          'exit_code': result.returncode, 'sha256': source_hash,
-                          'memory_limit': memory, 'first_attempt': first, **_memory(result),
-                          **self._gate_time(result),
-                          'error': 'CPU safety analysis ran out of its memory twice on these exact bytes; '
-                                   'GPU numerical evaluation was not run.'}
-                stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
-                return report
-            if result.returncode == 124:
-                return self._ungraded_retry(stem, source_hash, result, 'cpu_check_memory_exceeded', first, 'timed_out')
-            if _checker_crash(result) == 'checker_out_of_memory':
-                # A check inside the repeat ran out of memory too: the one memory retry is used.
-                return self._ungraded_retry(stem, source_hash, result, 'cpu_check_memory_exceeded', first, 'out_of_memory')
+        if (result.returncode and _out_of_memory(result)) or _checker_crash(result) == 'checker_out_of_memory':
+            # The gate, or a check inside it (e.g. rustc building the generated program of a long unrolled
+            # kernel), ran out of the sandbox's memory. That is the checker's limit, not a verdict on the
+            # kernel: the candidate has no CPU-check result.
+            report = {'correct': False, 'eligible': False, 'numerically_correct': None,
+                      'failure_kind': 'cpu_check_memory_exceeded', 'stage': 'cpu_analysis',
+                      'exit_code': result.returncode, 'sha256': source_hash, 'memory_limit': CPU_GATE_MEMORY,
+                      **_memory(result), **_oom_kills(result), **self._gate_time(result),
+                      'error': 'CPU safety analysis ran out of its memory on these exact bytes; '
+                               'GPU numerical evaluation was not run.'}
+            stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
+            return report
         if first := _checker_crash(result):
-            # The checker process itself died (SIGABRT or SIGSEGV), e.g. NumSim exhausting the
-            # sandbox's memory on a huge grid, or a check ran out of that memory (e.g. rustc
-            # building the generated program of a long unrolled kernel). That is the checker
-            # failing, not a verdict on the kernel: repeat once in a fresh sandbox, with
-            # CPU_GATE_RETRY_MEMORY when a check ran out of memory (or an earlier attempt did); a second crash
+            # The checker process itself died (SIGABRT or SIGSEGV). That is the checker failing, not a
+            # verdict on the kernel: repeat once in a fresh sandbox; a second crash
             # on these exact bytes leaves the candidate ungraded (excludable), as a reproduced
-            # budget overrun does. The repeat is not the model's time. One that has no sandbox with more
-            # memory, runs out of its memory or ends at its time limit leaves the first run's cause too.
+            # budget overrun does. The repeat is not the model's time. One that runs out of its memory or
+            # ends at its time limit leaves the first run's cause too.
             crash = {'attempt': run.name, 'exit_code': result.returncode, 'crash': first, **_oom_kills(result),
                      **self._gate_time(result)}
-            retry = run.with_name(run.name + '-retry1')
-            if first == 'checker_out_of_memory' or memory == CPU_GATE_RETRY_MEMORY:
-                result, problem = await self._repeat_with_memory(source, retry, escalation is not None)
-                if problem:
-                    return self._ungraded_retry(stem, source_hash, None, 'cpu_check_crashed', crash, 'skipped', problem)
-            else:
-                with episode_clock.excluded('cpu_gate_crash_retry'):
-                    result = await self._run_cpu_gate(source, retry, escalated=escalation is not None)
-            if second := _checker_crash(result):
+            with episode_clock.excluded('cpu_gate_crash_retry'):
+                result = await self._run_cpu_gate(source, run.with_name(run.name + '-retry1'),
+                                                  escalated=escalation is not None)
+            second = _checker_crash(result)
+            if result.returncode == 124:
+                return self._ungraded_retry(stem, source_hash, result, crash, 'timed_out')
+            if second == 'checker_out_of_memory' or (result.returncode and _out_of_memory(result)):
+                return self._ungraded_retry(stem, source_hash, result, crash, 'out_of_memory')
+            if second:
                 kills = [crash.get('oom_kills'), getattr(result, 'oom_kills', None)]
                 report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                           'failure_kind': 'cpu_check_crashed', 'stage': 'cpu_analysis',
@@ -454,9 +402,6 @@ class CheckedEvaluator:
                                    f'({first}, then {second}); GPU numerical evaluation was not run.'}
                 stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
                 return report
-            if result.returncode == 124 or (result.returncode and _out_of_memory(result)):
-                outcome = 'timed_out' if result.returncode == 124 else 'out_of_memory'
-                return self._ungraded_retry(stem, source_hash, result, 'cpu_check_crashed', crash, outcome)
         if result.returncode in SANDBOX_START_EXITS:
             raise SandboxInfrastructureError(
                 f'CPU evaluation sandbox could not start (exit {result.returncode}): {result.stderr[-2500:]}')
@@ -512,28 +457,20 @@ class CheckedEvaluator:
         stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         return report
 
-    def _ungraded_retry(self, stem, source_hash, result, kind, first, outcome, problem=None):
-        """The ungraded report of a gate whose first run ran out of memory or crashed (first) and whose
-        repeat gave no verdict either: retry_outcome 'skipped' (no sandbox for its problem, kept for the
-        logs), 'timed_out' (it reached its time limit) or 'out_of_memory'. The
-        candidate keeps the first run's cause, kind (cpu_check_memory_exceeded or cpu_check_crashed),
-        never an execution error."""
-        retry = None if outcome == 'skipped' else {
-            'attempt': first['attempt'] + '-retry1', 'exit_code': result.returncode, 'outcome': outcome,
-            **_killed(result), **_memory(result), **self._gate_time(result)}
-        what = 'ran out of its memory' if kind == 'cpu_check_memory_exceeded' else 'crashed'
-        then = {'skipped': 'it could not be repeated',
-                'timed_out': 'its repeat reached its time limit',
-                'out_of_memory': 'its repeat ran out of its memory'}[outcome]
+    def _ungraded_retry(self, stem, source_hash, result, first, outcome):
+        """The ungraded report of a gate whose first run crashed (first) and whose repeat gave no verdict
+        either: retry_outcome 'timed_out' (it reached its time limit) or 'out_of_memory'. The candidate keeps
+        the first run's cause, never an execution error."""
+        then = {'timed_out': 'reached its time limit', 'out_of_memory': 'ran out of its memory'}[outcome]
         report = {'correct': False, 'eligible': False, 'numerically_correct': None,
-                  'failure_kind': kind, 'stage': 'cpu_analysis', 'exit_code': first['exit_code'],
+                  'failure_kind': 'cpu_check_crashed', 'stage': 'cpu_analysis', 'exit_code': first['exit_code'],
                   'sha256': source_hash, 'first_attempt': first, 'retry_outcome': outcome,
-                  **({'retry': retry} if retry else {}), **({'retry_problem': problem} if problem else {}),
-                  **({'memory_limit': CPU_GATE_MEMORY, **_memory_of(first)} if kind == 'cpu_check_memory_exceeded' else {}),
+                  'retry': {'attempt': first['attempt'] + '-retry1', 'exit_code': result.returncode, 'outcome': outcome,
+                            **_killed(result), **_memory(result), **self._gate_time(result)},
                   **({'budget_seconds': getattr(result, 'limit_seconds', None) or self.cpu_gate_seconds}
                      if outcome == 'timed_out' else {}),
-                  **(self._gate_time(result) if retry else {k: first[k] for k in ('cpu_gate_time',) if k in first}),
-                  'error': f'CPU safety analysis {what} on these exact bytes and {then}; '
+                  **self._gate_time(result),
+                  'error': f'CPU safety analysis crashed on these exact bytes and its repeat {then}; '
                            'GPU numerical evaluation was not run.'}
         stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
         return report
@@ -555,26 +492,7 @@ class CheckedEvaluator:
         limit = getattr(run, 'limit_seconds', None) or self.cpu_gate_seconds
         return {'cpu_gate_time': {'seconds': round(seconds, 1), 'limit_seconds': limit}}
 
-    async def _repeat_with_memory(self, source, stem, escalated):
-        """(the result, None) of a preflight with CPU_GATE_RETRY_MEMORY, or (None, why) when it had no
-        sandbox: no turn (large_gate_slot), or one that did not start or failed. The first run settled that
-        the candidate is ungraded for a cause of ours, so that never ends the episode, and none of the
-        repeat's time, its waits included, is the model's."""
-        try:
-            with episode_clock.excluded('cpu_gate_memory_retry'):
-                async with large_gate_slot():
-                    result = await self._run_cpu_gate(source, stem, escalated, CPU_GATE_RETRY_MEMORY)
-        except SandboxInfrastructureError as error:
-            result, problem = None, str(error)
-        else:
-            problem = (f'exit {result.returncode}: {result.stderr[-2500:]}' if result.returncode in SANDBOX_START_EXITS
-                       else None)
-        if problem:
-            print(f'{stem}: no {CPU_GATE_RETRY_MEMORY} repeat of the CPU gate: {problem[-500:]}', flush=True)
-            return None, problem
-        return result, None
-
-    async def _run_cpu_gate(self, source, stem, escalated=False, memory=CPU_GATE_MEMORY):
+    async def _run_cpu_gate(self, source, stem, escalated=False):
         """One trusted CPU preflight in a fresh sandbox; a timeout is returned as exit 124. An escalated
         run has ESCALATION_SECONDS instead of the budget and at least ESCALATION_CPUS (_gate_cpus)."""
         seconds = ESCALATION_SECONDS if escalated else self.cpu_gate_seconds
@@ -586,7 +504,7 @@ class CheckedEvaluator:
         timing, env, checked, overflow = {'call_start': time.time()}, None, None, None
         argv = ['docker', 'run', '--rm', '-i', '--runtime=runc', '--network=none',
                 '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges',
-                '--user=65534:65534', f'--memory={memory}', f'--cpus={cpus}', '--pids-limit=256',
+                '--user=65534:65534', f'--memory={CPU_GATE_MEMORY}', f'--cpus={cpus}', '--pids-limit=256',
                 '-e', 'NVIDIA_VISIBLE_DEVICES=void', '-e', 'CUDA_VISIBLE_DEVICES=',
                 '--tmpfs', '/workspace:rw,exec,size=2g,mode=1777',
                 '--tmpfs', '/tmp:rw,exec,size=2g,mode=1777', '--entrypoint', '/bin/sh',
@@ -595,7 +513,7 @@ class CheckedEvaluator:
             try:
                 if runtime['backend'] == 'enroot':
                     env = make_environment(self.image, task=self.task, runtime=runtime,
-                            log_dir=stem.with_suffix('.sandbox'), memory=memory, workspace_size='2g',
+                            log_dir=stem.with_suffix('.sandbox'), memory=CPU_GATE_MEMORY, workspace_size='2g',
                             command_timeout=seconds, shape=self.shape)
                     async with env:
                         checked = await env.request('cpu_gate', source=source)
@@ -634,9 +552,9 @@ class CheckedEvaluator:
                         elif memory_kill(code, checked['timed_out'], checked.get('oom_kills')):
                             # A SIGKILL neither limit above explains: the step's memory limit, which
                             # the worker's OOM-kill count confirms (or, unreported, nothing else
-                            # explains). The OOM path retries it once, as a MemoryError.
+                            # explains). It takes the OOM path, as a MemoryError.
                             result.memory_kill = {'exit_code': code, 'oom_kills': checked.get('oom_kills'),
-                                                  'memory_limit': memory}
+                                                  'memory_limit': CPU_GATE_MEMORY}
                             timing['memory_kill'] = result.memory_kill
                     if isinstance(checked.get('oom_kills'), int):
                         # Processes the sandbox's memory limit killed, e.g. a check's rustc, whose

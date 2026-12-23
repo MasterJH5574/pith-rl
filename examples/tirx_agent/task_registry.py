@@ -63,7 +63,7 @@ CPU_GATE_SECONDS = 600
 COMMAND_SECONDS = 900
 # The memory of an episode's tool sandbox, unless the config sets another, and of a CPU gate's sandbox
 # (checked_evaluator). The gate has more: about 3% of the 32 GB sandboxes ran out of memory (84 of 2,990 steps,
-# 2026-12-20 to 12-22), and a gate that does costs a repeat, or the candidate its grade.
+# 2026-12-20 to 12-22), and a gate that does gives the candidate no CPU-check result.
 SANDBOX_MEMORY = '32g'
 CPU_GATE_MEMORY = '64g'
 TASK_FIELDS = {'name', 'status', 'summary', 'entry', 'parameters', 'prompt', 'sandbox', 'cpu_gate',

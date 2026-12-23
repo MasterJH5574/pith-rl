@@ -72,7 +72,7 @@ SANDBOX_UID = 65534
 # memory is bounded by this worker's Slurm step cgroup (--memory; main refuses to start without
 # one). RLIMIT_AS counts reservations, not use: rustc building a large generated checker failed an
 # allocation at a 16 GiB limit with 12.3 GiB resident, and reserves up to about 4x what it uses. A
-# sandbox of more than 32 GiB (a CPU gate and its memory retry) gets twice its memory.
+# sandbox of more than 32 GiB (a CPU gate) gets twice its memory.
 SANDBOX_ADDRESS_SPACE = 64 * 1024**3
 
 
