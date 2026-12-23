@@ -512,6 +512,26 @@ class RunKernelCheckTest(unittest.TestCase):
         self.assertIn(self.kernel.CHECKED, err.getvalue())
 
 
+    def test_a_long_compile_error_keeps_its_reason(self):
+        text = self.kernel.compile_text
+        ir = '\n'.join(f'v_{i} = T.decl_tensor()' for i in range(2000))
+        tvm = text('Unresolved call ir.Op(name="tirx.stack_alloca")\n\nError in codegen: cuda\n' + ir)
+        self.assertTrue(tvm.startswith('Unresolved call ir.Op(name="tirx.stack_alloca")'), tvm[:80])
+        self.assertTrue(tvm.endswith('v_1999 = T.decl_tensor()'))
+        self.assertIn('characters left out', tvm)
+        self.assertLess(len(tvm), self.kernel.ERROR_CHARS + 100)
+        warnings = '\n'.join(f'k.cu({i}): warning #177-D: unused' for i in range(200))
+        log = f'NVRTC compilation failed:\n{warnings}\nk.cu(9): error: identifier "v" is undefined\n{warnings}\n'
+        shown = text(log)
+        self.assertEqual(shown.splitlines()[:2], ['NVRTC compilation failed:', 'k.cu(9): error: identifier "v" is undefined'])
+        self.assertEqual(text('short: error: x'), 'short: error: x')
+        import io
+        for stage in ([], ['--stage', 'run']):  # the run's load can be where NVRTC compiles
+            out = io.StringIO()
+            with mock.patch.object(self.kernel, '_numpy', side_effect=RuntimeError(log)):
+                self.assertEqual(self.kernel.main(['k.py', '--cpu', *stage], stdout=out), 1)
+            self.assertIn('RuntimeError: NVRTC compilation failed:\nk.cu(9): error: identifier "v" is undefined\n', out.getvalue())
+
     def test_imports_that_evaluate_refuses_are_named_and_the_run_goes_ahead(self):
         import io
         from .test_harness_messages import HarnessTool

@@ -749,6 +749,20 @@ def channel_run(argv, options):
         return None
 
 
+def compile_text(text):
+    """A compile error in at most about ERROR_CHARS characters: NVRTC's error lines first (its log lists the warnings
+    before them), then the start, where TVM states the reason, and the end. An MXFP8 episode spent 8 turns on "Error in
+    codegen: cuda" and the IR below it: only the end was shown, without the reason."""
+    errors = re.findall(r'^.*(?:: (?:catastrophic )?error\b|errors? detected).*$', text, re.M)
+    if 'NVRTC compilation failed' in text and errors:
+        text = '\n'.join(['NVRTC compilation failed:', *errors, '', text])
+    if len(text) <= ERROR_CHARS:
+        return text
+    head = 2 * ERROR_CHARS // 3
+    tail = ERROR_CHARS - head
+    return f'{text[:head]}\n... [{len(text) - ERROR_CHARS} characters left out] ...\n{text[-tail:]}'
+
+
 def compile_stage(options, stdout):
     """Compile FILE's entry for sm_100a into OUT/kernel.so, with OUT/kernel.json describing it."""
     if options.task_case:
@@ -764,7 +778,7 @@ def compile_stage(options, stdout):
     try:
         executable = tvm.compile(tvm.IRModule({'main': func}), target=target)
     except Exception as error:
-        print(f'run_kernel: {entry} did not compile: {type(error).__name__}: {error}'[-ERROR_CHARS:], file=stdout)
+        print(f'run_kernel: {entry} did not compile: {type(error).__name__}: {compile_text(str(error))}', file=stdout)
         return COMPILE_FAILED
     out = Path(options.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -1557,7 +1571,8 @@ def main(argv=None, stdout=None):
     except Exception as error:
         text = traceback.format_exc()
         print(printer.text() + '\n' if printer.lines else '', end='', file=stdout)
-        print(f'run_kernel: {type(error).__name__}: {explained(error, options.file)}'[:ERROR_CHARS], file=stdout)
+        # Loading the compiled kernel runs NVRTC when the compile did not, so this can be its log too.
+        print(f'run_kernel: {type(error).__name__}: {compile_text(str(explained(error, options.file)))}', file=stdout)
         frames = [line for line in text.splitlines() if line.startswith('  File ') and 'run_kernel.py' not in line]
         if frames:
             print('last frames:\n' + '\n'.join(frames[-4:]), file=stdout)
