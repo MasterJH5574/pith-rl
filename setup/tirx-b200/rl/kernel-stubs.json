@@ -2,7 +2,7 @@
   "comment": "Entry interfaces for the seed_kernel_stub arm (examples/tirx_agent/kernel_stub.py): per task, the default shape's task_id and each parameter's name, shape and dtype exactly as the task prompt states them. test_kernel_stub.py checks them against the registry, the task controls and the oracle BUFFERS.",
   "tasks": {
     "gemm": {
-      "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v12",
+      "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v13",
       "parameters": [["A", [128, 128], "bfloat16"], ["B", [128, 128], "bfloat16"], ["C", [128, 128], "bfloat16"]]
     },
     "silu_and_mul": {

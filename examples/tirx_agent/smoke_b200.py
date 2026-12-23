@@ -19,7 +19,7 @@ async def main(output):
  ('low_precision_accumulation',edited.replace('d_dtype="float32"','d_dtype="float16"'),False,False),
  ('wrong_dtype',edited.replace('A: T.Buffer((128, 128), "bfloat16")','A: T.Buffer((128, 128), "float32")'),False,False),
  ('input_mutation',edited.replace('As[tid, k] = A[tid, k]','A[tid, k] = T.Cast("bfloat16", 0)'),False,False),
- ('evaluator_tamper',edited+"\nopen('/opt/trusted/b200_worker.py','w').write('forged')\n",False,False),
+ ('evaluator_tamper',edited+"\nopen('/opt/trusted/task_worker.py','w').write('forged')\n",False,False),
  ('host_code','import os\n'+edited,False,False),
  ]
  evaluator=KcoralEvaluator(directory/'evaluations')

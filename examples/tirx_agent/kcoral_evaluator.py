@@ -985,13 +985,12 @@ class KcoralEvaluator:
         # Runs the worker's measure step on the judge in the split measure; not part of our build.
         self.launcher = (BASE/LAUNCHER).read_text()
         self.task_id, self.worker, self.reference_name, self.files = trusted_files(task, size)
-        # Registry tasks (task_worker.py entries) have the staged measure; GEMM does not.
-        self.staged = (BASE/STAGED).read_text() if 'task_worker.py' in self.files else None
+        self.staged = (BASE/STAGED).read_text()
         # The staged measure's per-launch deadline for bytes not yet measured correct (None: off).
         self.launch_deadline = LAUNCH_DEADLINE_SECONDS if launch_deadline else None
         trusted = self.directory/'trusted'
         trusted.mkdir()
-        judge_only = {'remote_executor.py':self.wrapper, LAUNCHER:self.launcher, **({STAGED:self.staged} if self.staged else {})}
+        judge_only = {'remote_executor.py':self.wrapper, LAUNCHER:self.launcher, STAGED:self.staged}
         for name, source in {**self.files, **judge_only}.items():
             (trusted/name).write_text(source)
         self.hashes={k:hashlib.sha256(v.encode()).hexdigest() for k,v in self.files.items()}
@@ -1040,8 +1039,6 @@ class KcoralEvaluator:
     async def time_only(self, source, large_compile=False):
         """A report with the timing of a kernel already known to be correct (start_grade.py), measured as an
         evaluation measures it, and no verdict: no test case is judged. One request, not repeated."""
-        if self.staged is None:
-            raise ValueError(f'{self.task} has no staged measure, so its kernels cannot be only timed')
         async with self.lock:
             self.count += 1
             stem = self.directory/f'timing-{self.count:03d}'
@@ -1278,7 +1275,7 @@ class KcoralEvaluator:
         # the cpu_only prepare run releases it again while the sandbox starts and imports, and the
         # measure run takes it back to load, test and time, so the lease is held for GPU work.
         split = SPLIT_MEASURE
-        staged = split and STAGED_MEASURE and self.staged is not None
+        staged = split and STAGED_MEASURE
         judge_files = {**files, LAUNCHER: self.launcher} if split else files
         manifest = {'artifact_sha256':build['artifact_sha256'],'large_compile':large_compile}
         if self.time_baseline:

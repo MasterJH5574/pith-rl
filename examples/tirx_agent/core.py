@@ -430,7 +430,7 @@ BEST_KEYS = ('latency_ms', START_SPEEDUP, 'speedup')
 def _timing(report, start_ms=None):
     """A passing report's latency and its speedup: over the start kernel's start_ms, or, without a start kernel
     (None), over PyTorch with the PyTorch time (performance_reward.baseline_ms: the task's stored one), where
-    that is the task's baseline (GEMM's is a TIRx kernel)."""
+    that is the report's baseline (every task's; GEMM's was a TIRx kernel until its v13 task IDs)."""
     timing = {'latency_ms': report['latency_ms']}
     if start_ms is not None:
         timing[START_SPEEDUP] = float(f'{start_ms / report["latency_ms"]:.3g}')

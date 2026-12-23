@@ -86,8 +86,8 @@ def main():
                      "'limits':[l.split()[-3:-1] for l in open('/proc/self/limits') if l.startswith(('Max cpu','Max address','Max file size'))]}))\n")
             from examples.tirx_agent.enroot_environment import JUDGE_LOADER
             from examples.tirx_agent.enroot_worker import JUDGE_PREPARE_CPU
-            build = rpc('judge_prepare', files={'kernel.py': 'unused', 'factory_worker.py': probe},
-                        entry='factory_worker.py', loader=JUDGE_LOADER)
+            build = rpc('judge_prepare', files={'kernel.py': 'unused', 'gemm_worker.py': probe},
+                        entry='gemm_worker.py', loader=JUDGE_LOADER)
             results['judge_build_sandbox'] = build
             seen = json.loads(build['stdout'])
             expected = {'uid': 65534, 'gid': 65534, 'cwd': '/work', 'caps': [0] * 5, 'no_new_privs': '1',

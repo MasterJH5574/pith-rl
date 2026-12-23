@@ -52,7 +52,7 @@ BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 REGISTRY = BASE / 'tasks'
 HARNESS_CALIBRATION = BASE / 'harness-calibration.json'
 STATUSES = ('active', 'cpu_only')
-# The tasks whose CPU-gate, executor and judge handling predate the registry (hard-coded paths in
+# The tasks whose CPU-gate and executor handling predate the registry (hard-coded paths in
 # harness_check.py, enroot_worker.py and the image); every other task is driven by its registry file.
 LEGACY_TASKS = ('gemm',)
 # The time limit on one trusted CPU analysis of a candidate (the CPU gate), the same for every task. A

@@ -244,13 +244,6 @@ class DeviceCompileTests(unittest.TestCase):
         err.seek(0)
         self.assertEqual(json.loads(out.read()), {'prepared': True})
         self.assertIn(b'kernel print while tracing', err.read())
-        # The other worker entries wrap their prepare step the same way.
-        for name in ('b200_worker.py', 'task_worker.py'):
-            main = next(n for n in ast.parse((BASE / name).read_text()).body
-                        if isinstance(n, ast.FunctionDef) and n.name == 'main')
-            withs = [n for n in ast.walk(main) if isinstance(n, ast.With)
-                     and 'kernel_output_to_stderr' in ast.unparse(n.items[0].context_expr)]
-            self.assertTrue(withs and 'prepare(' in ast.unparse(withs[0]), name)
 
     def test_a_clean_build_compiles_the_cuda_source_and_exports(self):
         self.assertEqual(self.worker.prepare('stub_oracle'), {'prepared': True})

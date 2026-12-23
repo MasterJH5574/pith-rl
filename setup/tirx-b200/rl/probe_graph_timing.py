@@ -10,6 +10,7 @@ import sys
 ROOT=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT))
 from examples.tirx_agent.kcoral_evaluator import KcoralEvaluator
+from examples.tirx_agent.task_registry import get_task
 
 async def main():
     original=Path(sys.argv[1]); output=Path(sys.argv[2]); output.mkdir(parents=True,exist_ok=True)
@@ -22,8 +23,9 @@ async def main():
     assert all(checks[k]['source_sha256']==digest and checks[k]['report']['verdict']=='clean' for k in ('synccheck','racecheck'))
     evaluator=KcoralEvaluator(output/'gpu',url=os.environ['TIRX_KCORAL_URL'],task=task,time_baseline=True)
     evaluator.task_id=task+'_bf16_b200_graph_diagnostic_v1'
-    evaluator.files['b200_worker.py']=evaluator.files['b200_worker.py'].replace('task_id = TASK_IDS[size]', 'task_id = ' + repr(evaluator.task_id))
-    assert evaluator.task_id in evaluator.files[evaluator.worker]
+    module=evaluator.reference_name
+    evaluator.files[module]=evaluator.files[module].replace(get_task(task).shape().task_id, evaluator.task_id)
+    assert evaluator.task_id in evaluator.files[evaluator.worker]+evaluator.files[evaluator.reference_name]
     evaluator.files['gpu_timing.py']=Path(__file__).with_name('gpu_timing_graph_diagnostic.py').read_text()
     evaluator.hashes={k:hashlib.sha256(v.encode()).hexdigest() for k,v in evaluator.files.items()}
     for name,code in evaluator.files.items():(output/'gpu/trusted'/name).write_text(code)

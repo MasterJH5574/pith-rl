@@ -32,7 +32,8 @@ import time
 
 TRUSTED = '/opt/trusted'
 # The worker entries with a measure step (remote_executor.ENTRIES, with its registry task entries).
-ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'gemm_2048_worker.py',
+ENTRIES = {'probe_worker.py',
+           'gemm_worker.py', 'gemm_1024_worker.py', 'gemm_2048_worker.py',
            'silu_and_mul_worker.py', 'add_rmsnorm_worker.py', 'mxfp8_quantize_worker.py', 'nvfp4_quantize_worker.py',
            'gdn_decode_worker.py', 'grouped_fp8_gemm_worker.py', 'gqa_window_attention_worker.py',
            'gqa_causal_prefill_worker.py', 'gqa_prefill_d256_worker.py', 'paged_gqa_decode_worker.py',

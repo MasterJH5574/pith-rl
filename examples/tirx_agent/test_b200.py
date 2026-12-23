@@ -21,7 +21,7 @@ def setUpModule():
 def tearDownModule():
  ENVIRONMENT.stop();SLOTS.cleanup()
 
-ARTIFACTS={'prepare.json':b'{"identity": {}}','reference.so':b'reference','candidate.so':b'candidate'}
+ARTIFACTS={'prepare.json':b'{"identity": {}}','candidate.so':b'candidate'}
 
 def ready_build(files,artifacts=ARTIFACTS):
  """What our build returns when the worker's prepare step exported its libraries."""
@@ -37,7 +37,8 @@ def judge_hashes(evaluator,source):
  """The source hashes the judge reports: our trusted files, the candidate and the measure launcher."""
  import hashlib
  return {**evaluator.hashes,'kernel.py':hashlib.sha256(source.encode()).hexdigest(),
-         'measure_launcher.py':hashlib.sha256(evaluator.launcher.encode()).hexdigest()}
+         'measure_launcher.py':hashlib.sha256(evaluator.launcher.encode()).hexdigest(),
+         'staged_measure.py':hashlib.sha256(evaluator.staged.encode()).hexdigest()}
 
 def make_evaluator(directory,**kwargs):
  from .kcoral_evaluator import KcoralEvaluator
@@ -118,7 +119,7 @@ def gemm(A: txl.gptr(txl.bf16), B: txl.gptr(txl.bf16), C: txl.gptr(txl.bf16)):
 ''')
  def test_exploration_rejects_host_operations(self):
   attacks=[REFERENCE.replace('    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=128))','    import os\n    T.device_entry()'),
-           REFERENCE.replace('    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=128))',"    open('/opt/trusted/b200_worker.py', 'w')"),
+           REFERENCE.replace('    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=128))',"    open('/opt/trusted/gemm_worker.py', 'w')"),
            REFERENCE.replace('    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=128))',"    T.call_extern('int32', 'system', 'id')")]
   for source in attacks:
    with self.assertRaises(ValueError): exploration.validate(source)
@@ -135,7 +136,7 @@ def gemm(A: txl.gptr(txl.bf16), B: txl.gptr(txl.bf16), C: txl.gptr(txl.bf16)):
         wait_for_load()
 '''
   exploration.validate(source)
-  attacks=[source.replace('return txl.cuda.elect_sync() != txl.uint32(0)', "return open('/opt/trusted/b200_worker.py').read()"),
+  attacks=[source.replace('return txl.cuda.elect_sync() != txl.uint32(0)', "return open('/opt/trusted/gemm_worker.py').read()"),
            source.replace('        wait_for_load()', '        A[0] = txl.bfloat16(0)'),
            source.replace('def elected():', 'def gemm():')]
   for attack in attacks:
@@ -1233,7 +1234,8 @@ class LocalBuildJudgeTests(unittest.TestCase):
    cls.return_value.__enter__.return_value=client
    with self.assertRaisesRegex(RuntimeError,'submitted'):
     evaluate(evaluator,'source',Path(directory)/'evaluation',True)
-  manifest={'artifact_sha256':DIGESTS,'large_compile':True}
+  manifest={'artifact_sha256':DIGESTS,'large_compile':True,
+            **({'staged':True,'launch_deadline_seconds':module.LAUNCH_DEADLINE_SECONDS} if split else {})}
   return evaluator,client.execute.call_args.args[0],manifest
 
  def test_program_uploads_built_libraries_then_prepares_off_and_measures_on_the_gpu(self):
@@ -1241,21 +1243,22 @@ class LocalBuildJudgeTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as directory:
    evaluator,program,manifest=self.submitted(directory)
   ops=program.instructions
-  self.assertEqual([(i['op'],i['kind'],i['path']) for i in ops[:3]],
-                   [('upload','file',f'prepared/{name}') for name in sorted(ARTIFACTS)])
-  self.assertEqual((ops[3]['op'],ops[3]['kind']),('upload','module'))
+  self.assertEqual([(i['op'],i['kind'],i['path']) for i in ops[:2]],
+                   [('upload','file','prepared/candidate.so'),('upload','file','prepared/prepare.json')])
+  self.assertEqual((ops[2]['op'],ops[2]['kind']),('upload','module'))
   # module -> get_function(prepare, cpu_only) -> get_function(measure) -> run prepare -> run measure -> return
-  self.assertEqual([i['op'] for i in ops[4:]],['get_function','get_function','run','run','return'])
-  prepare,measure,run_prepare,run_measure,returned=ops[4:]
+  self.assertEqual([i['op'] for i in ops[3:]],['get_function','get_function','run','run','return'])
+  prepare,measure,run_prepare,run_measure,returned=ops[3:]
   self.assertEqual((prepare['name'],prepare.get('cpu_only')),('prepare_measure',True))
   self.assertEqual(measure['name'],'measure_prepared');self.assertFalse(measure.get('cpu_only',False))
-  self.assertEqual([prepare['module'],measure['module']],[{'$ref':ops[3]['id']}]*2)
+  self.assertEqual([prepare['module'],measure['module']],[{'$ref':ops[2]['id']}]*2)
   self.assertEqual(run_prepare['fn'],{'$ref':prepare['id']})
-  self.assertEqual(run_prepare['args'][1:],['b200_worker.py',manifest])
+  self.assertEqual(run_prepare['args'][1:],['gemm_worker.py',manifest])
   files=run_prepare['args'][0]
   self.assertEqual(files['kernel.py'],'source')
   self.assertEqual(files['measure_launcher.py'],(BASE/'measure_launcher.py').read_text())
-  self.assertEqual({k:v for k,v in files.items() if k!='measure_launcher.py'},{**evaluator.files,'kernel.py':'source'})
+  self.assertEqual(files['staged_measure.py'],(BASE/'staged_measure.py').read_text())
+  self.assertEqual({k:v for k,v in files.items() if k not in ('measure_launcher.py','staged_measure.py')},{**evaluator.files,'kernel.py':'source'})
   # measure_prepared gets prepare_measure's return value, by reference within the request.
   self.assertEqual((run_measure['fn'],run_measure['args']),({'$ref':measure['id']},[{'$ref':run_prepare['id']}]))
   self.assertEqual(returned,{'op':'return','key':'evaluation','value':{'$ref':run_measure['id']}})
@@ -1269,7 +1272,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
   self.assertEqual([f['name'] for f in functions],['measure_isolated'])
   self.assertNotIn('cpu_only',functions[0])
   self.assertEqual(len(runs),1)
-  self.assertEqual(runs[0]['args'][1:],['b200_worker.py',manifest])
+  self.assertEqual(runs[0]['args'][1:],['gemm_worker.py',manifest])
   self.assertEqual(runs[0]['args'][0],{**evaluator.files,'kernel.py':'source'})
   self.assertEqual(ops[-1],{'op':'return','key':'evaluation','value':{'$ref':runs[0]['id']}})
 
@@ -1283,8 +1286,8 @@ class LocalBuildJudgeTests(unittest.TestCase):
     with patch.object(module,'Client') as cls, patch.object(module,'SPLIT_MEASURE',split):
      cls.return_value.__enter__.return_value=client
      reports[split]=evaluate(evaluator,'source',Path(directory)/'evaluation')
-  launcher=reports[True]['trusted_source_hashes'].pop('measure_launcher.py')
-  self.assertEqual(launcher,__import__('hashlib').sha256((BASE/'measure_launcher.py').read_bytes()).hexdigest())
+  for name in ('measure_launcher.py','staged_measure.py'):  # only the split measure uploads them
+   self.assertEqual(reports[True]['trusted_source_hashes'].pop(name),__import__('hashlib').sha256((BASE/name).read_bytes()).hexdigest())
   for report in reports.values(): report.pop('service_request_id')
   self.assertEqual(reports[True],reports[False])
 
@@ -1363,7 +1366,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
   for large in (False,True):
    soft,hard=judge_build.PREPARE_CPU[large]
    self.assertLess(soft,hard);self.assertLess(hard,judge_build.BUILD_TIMEOUT[large])
-   self.assertIn(f'--cpu={soft}:{hard}',judge_build.docker_command('image',Path('/t'),Path('/l'),'b200_worker.py',large)[-1])
+   self.assertIn(f'--cpu={soft}:{hard}',judge_build.docker_command('image',Path('/t'),Path('/l'),'gemm_worker.py',large)[-1])
   spec=importlib.util.spec_from_file_location('enroot_worker',Path(__file__).with_name('enroot_worker.py'))
   worker=importlib.util.module_from_spec(spec);spec.loader.exec_module(worker)
   self.assertEqual(worker.JUDGE_PREPARE_CPU,judge_build.PREPARE_CPU)
@@ -1371,7 +1374,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as rootfs:
    for target in JUDGE_LOADER.values():
     path=Path(rootfs)/target.lstrip('/');path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'')
-   request={'files':{'kernel.py':'k','b200_worker.py':'w'},'entry':'b200_worker.py','loader':JUDGE_LOADER}
+   request={'files':{'kernel.py':'k','gemm_worker.py':'w'},'entry':'gemm_worker.py','loader':JUDGE_LOADER}
    for large in (False,True):
     with self.subTest(large_compile=large), patch.object(worker.subprocess,'run'), \
          patch.object(type(Path()),'rmdir'), patch.object(worker,'execute') as execute:
@@ -1421,8 +1424,6 @@ class LocalBuildJudgeTests(unittest.TestCase):
                     {'large_compile':False,'staged':True,'timing_only':True})
    self.assertEqual((report['correct'],report['latency_ms'],report['service_request_id']),(False,0.007,'request-1'))
    self.assertEqual(evaluator.proven,{})
-   with self.assertRaisesRegex(ValueError,'no staged measure'):
-    asyncio.run(make_evaluator(Path(directory)/'gemm').time_only('source'))
 
  def test_evaluations_of_one_kernel_share_one_build_but_each_is_its_own_request(self):
   import asyncio,tempfile
@@ -1474,11 +1475,11 @@ class LocalBuildJudgeTests(unittest.TestCase):
  def test_measure_verifies_and_mounts_the_uploaded_libraries(self):
   import os,tempfile
   executor=self.executor();calls=self.fake_sandbox(executor)
-  files={'kernel.py':'k','b200_worker.py':'w'}
+  files={'kernel.py':'k','gemm_worker.py':'w'}
   with tempfile.TemporaryDirectory() as directory, patch('tempfile.tempdir',tempfile.mkdtemp()):
    self.uploads(directory,ARTIFACTS);cwd=os.getcwd();os.chdir(directory)
    try:
-    envelope=executor.measure_isolated(files,'b200_worker.py',{'artifact_sha256':DIGESTS,'large_compile':True})
+    envelope=executor.measure_isolated(files,'gemm_worker.py',{'artifact_sha256':DIGESTS,'large_compile':True})
    finally:
     os.chdir(cwd)
   self.assertEqual(calls,[{'args':('measure',),'gpu':True,'timeout':875,'mounted':ARTIFACTS}])
@@ -1488,11 +1489,11 @@ class LocalBuildJudgeTests(unittest.TestCase):
 
  def test_forged_linked_or_unexpected_uploads_never_reach_the_gpu(self):
   import os,tempfile
-  partial={k:v for k,v in ARTIFACTS.items() if k!='reference.so'}
-  cases={'forged':(ARTIFACTS,{**DIGESTS,'candidate.so':'0'*64},'b200_worker.py','does not match'),
-         'missing':(partial,DIGESTS,'b200_worker.py','No such file'),
-         'set':(ARTIFACTS,DIGESTS,'silu_and_mul_worker.py','Unexpected prepared artifact set'),
-         'link':(ARTIFACTS,DIGESTS,'b200_worker.py','Too many levels|symbolic link')}
+  partial={'prepare.json':ARTIFACTS['prepare.json']}
+  cases={'forged':(ARTIFACTS,{**DIGESTS,'candidate.so':'0'*64},'gemm_worker.py','does not match'),
+         'missing':(partial,DIGESTS,'gemm_worker.py','No such file'),
+         'set':(ARTIFACTS,{**DIGESTS,'reference.so':'0'*64},'gemm_worker.py','Unexpected prepared artifact set'),
+         'link':(ARTIFACTS,DIGESTS,'gemm_worker.py','Too many levels|symbolic link')}
   for name,(uploaded,digests,entry,error) in cases.items():
    executor=self.executor();calls=self.fake_sandbox(executor)
    with self.subTest(name), tempfile.TemporaryDirectory() as directory, patch('tempfile.tempdir',tempfile.mkdtemp()):
@@ -1519,7 +1520,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
   def sandboxed(files,entry,args,*,gpu,large_compile,timeout,artifacts=None,wall=None):
    calls.append((args,gpu));return {'exit_code':0,'stdout':'{"prepared": true}','stderr':''},Box()
   executor._sandboxed=sandboxed
-  result=executor.prepare_isolated({'kernel.py':'k','b200_worker.py':'w'},'b200_worker.py')
+  result=executor.prepare_isolated({'kernel.py':'k','gemm_worker.py':'w'},'gemm_worker.py')
   self.assertEqual(calls,[(('prepare',),False)]);self.assertEqual(result['artifact_sha256'],DIGESTS)
 
  def test_build_and_judge_agree_on_entries_files_artifacts_and_loader(self):
@@ -1543,11 +1544,11 @@ class LocalBuildJudgeTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as rootfs:
    for target in JUDGE_LOADER.values():
     path=Path(rootfs)/target.lstrip('/');path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'')
-   files={'kernel.py':'k','b200_worker.py':'w'}
+   files={'kernel.py':'k','gemm_worker.py':'w'}
    bad=[{'files':files,'entry':'probe_worker.py','loader':JUDGE_LOADER},
-        {'files':{**files,'sitecustomize.py':'x'},'entry':'b200_worker.py','loader':JUDGE_LOADER},
-        {'files':files,'entry':'b200_worker.py','loader':{**JUDGE_LOADER,'libnvrtc.so.13':'/usr/local/cuda-13.4/lib64/libnvrtc.so.13'}},
-        {'files':files,'entry':'b200_worker.py','loader':{**JUDGE_LOADER,'libcuda.so.1':'/opt/trusted/kernel.py'}}]
+        {'files':{**files,'sitecustomize.py':'x'},'entry':'gemm_worker.py','loader':JUDGE_LOADER},
+        {'files':files,'entry':'gemm_worker.py','loader':{**JUDGE_LOADER,'libnvrtc.so.13':'/usr/local/cuda-13.4/lib64/libnvrtc.so.13'}},
+        {'files':files,'entry':'gemm_worker.py','loader':{**JUDGE_LOADER,'libcuda.so.1':'/opt/trusted/kernel.py'}}]
    with patch.object(worker.subprocess,'run') as run:
     for request in bad:
      with self.subTest(request=request), self.assertRaises(ValueError):
@@ -1582,21 +1583,20 @@ class LocalBuildJudgeTests(unittest.TestCase):
 
  def test_docker_build_matches_the_judge_sandbox_layout(self):
   from . import judge_build
-  command=judge_build.docker_command('image',Path('/t'),Path('/l'),'b200_worker.py',True)
+  command=judge_build.docker_command('image',Path('/t'),Path('/l'),'gemm_worker.py',True)
   for flag in ('--user=65534:65534','--network=none','--read-only','--cap-drop=ALL','/t:/opt/trusted:ro',
                'LD_LIBRARY_PATH=/run/judge-loader','CUDA_VISIBLE_DEVICES=','NVIDIA_VISIBLE_DEVICES=void'):
    self.assertIn(flag,command)
-  self.assertIn('--cpu=850:855',command[-1]);self.assertIn('/opt/trusted/b200_worker.py prepare',command[-1])
+  self.assertIn('--cpu=850:855',command[-1]);self.assertIn('/opt/trusted/gemm_worker.py prepare',command[-1])
   self.assertNotIn('--gpus',command)
 
  def test_workers_split_compile_from_timing(self):
-  for name in ('b200_worker.py',):
-   source=(BASE/name).read_text()
-   prepare=source[source.index('def prepare('):source.index('def measure(')]
-   measure=source[source.index('def measure('):source.index('def main(')]
-   self.assertIn('export_library',prepare);self.assertNotIn('samples_ms',prepare);self.assertNotIn('tvm.cuda(',prepare)
-   self.assertNotIn('tvm.compile(',measure);self.assertNotIn('load_kernel(',measure)
-   self.assertIn('samples_ms(',measure);self.assertIn('Executable(tvm_ffi.load_module(',measure)
+  source=(BASE/'task_worker.py').read_text()
+  prepare=source[source.index('def prepare('):source.index('def time_baseline(')]
+  measure=source[source.index('def measure('):source.index('def main(')]
+  self.assertIn('export_library',prepare);self.assertNotIn('import samples_ms',prepare);self.assertNotIn('tvm.cuda(',prepare)
+  self.assertNotIn('tvm.compile(',measure);self.assertNotIn('load_kernel(',measure)
+  self.assertIn('samples_ms(',measure);self.assertIn('Executable(tvm_ffi.load_module(',measure)
 
 # measure_launcher.main in a fresh process, with its trusted directory and preload list replaced.
 LAUNCH = r"""
@@ -1629,7 +1629,7 @@ class MeasureLauncherTests(unittest.TestCase):
  def launch(self,*args,stdin='go\n',preload=('noisy',),env=None,timeout=60,entry=ENTRY,extra=None):
   import json,os,subprocess,sys,tempfile
   with tempfile.TemporaryDirectory() as trusted:
-   Path(trusted,'b200_worker.py').write_text(entry)
+   Path(trusted,'gemm_worker.py').write_text(entry)
    # Writes to stdout at import, from Python and from C, as library loaders sometimes do.
    Path(trusted,'noisy.py').write_text("import os, sys\nprint('python noise')\nsys.stdout.flush()\nos.write(1, b'c noise\\n')\n")
    for name,source in (extra or {}).items(): Path(trusted,name).write_text(source)
@@ -1643,40 +1643,40 @@ class MeasureLauncherTests(unittest.TestCase):
 
  def test_ready_then_go_runs_the_entry_main_with_measure_argv(self):
   import json
-  out=self.launch('b200_worker.py','30')
+  out=self.launch('gemm_worker.py','30')
   self.assertEqual(out.returncode,0,out.stderr)
   ready,report=out.stdout.splitlines()
   self.assertTrue(ready.startswith('ready '))
   self.assertEqual(json.loads(ready[6:])['imported'],['noisy'])
   report=json.loads(report)
-  self.assertEqual(report['argv'],['/'.join([report['argv'][0].rsplit('/',1)[0],'b200_worker.py']),'measure'])
-  self.assertTrue(report['argv'][0].endswith('/b200_worker.py'))
+  self.assertEqual(report['argv'],['/'.join([report['argv'][0].rsplit('/',1)[0],'gemm_worker.py']),'measure'])
+  self.assertTrue(report['argv'][0].endswith('/gemm_worker.py'))
   self.assertTrue(report['noisy_loaded'])
   self.assertIsNone(report['bridge_env'])  # the deferral is undone before the worker runs
   self.assertIn('python noise',out.stderr);self.assertIn('c noise',out.stderr)
 
  def test_worker_exit_codes_pass_through(self):
-  out=self.launch('b200_worker.py','30',env={'ENTRY_EXIT':'70'})
+  out=self.launch('gemm_worker.py','30',env={'ENTRY_EXIT':'70'})
   self.assertEqual(out.returncode,70)
-  out=self.launch('b200_worker.py','30',env={'ENTRY_EXIT':'1'})
+  out=self.launch('gemm_worker.py','30',env={'ENTRY_EXIT':'1'})
   self.assertEqual(out.returncode,1);self.assertIn('uncaught worker error',out.stderr)
 
  def test_eof_or_timeout_before_go_exits_without_running_the_entry(self):
-  out=self.launch('b200_worker.py','30',stdin='')
+  out=self.launch('gemm_worker.py','30',stdin='')
   self.assertEqual((out.returncode,out.stdout.count('\n')),(0,1))
   self.assertTrue(out.stdout.startswith('ready '))
-  out=self.launch('b200_worker.py','0.5',stdin='hold')  # stdin stays open, and silent
+  out=self.launch('gemm_worker.py','0.5',stdin='hold')  # stdin stays open, and silent
   self.assertEqual(out.returncode,124);self.assertIn('no go within',out.stderr)
   self.assertEqual(out.stdout.count('\n'),1)
 
  def test_unknown_entry_or_command_is_refused(self):
   self.assertEqual(self.launch('kernel.py','30').returncode,2)
-  out=self.launch('b200_worker.py','30',stdin='start\n')
+  out=self.launch('gemm_worker.py','30',stdin='start\n')
   self.assertEqual(out.returncode,2);self.assertNotIn('argv',out.stdout)
 
  def test_self_check_refuses_to_report_ready_after_cuda_init(self):
   fake="import sys, types\ncuda = types.SimpleNamespace(is_initialized=lambda: True)\nsys.modules['torch'] = types.SimpleNamespace(cuda=cuda)\n"
-  out=self.launch('b200_worker.py','30',preload=('fake_torch',),extra={'fake_torch.py':fake})
+  out=self.launch('gemm_worker.py','30',preload=('fake_torch',),extra={'fake_torch.py':fake})
   self.assertEqual(out.returncode,75);self.assertEqual(out.stdout,'')
   self.assertIn('torch_cuda_initialized',out.stderr)
 
@@ -1697,7 +1697,7 @@ class MeasureLauncherTests(unittest.TestCase):
    self.skipTest('the TIRx runtime is not installed here')
   trusted={name:(BASE/name).read_text() for name in ('gpu_timing.py','factory_contract.py')}
   trusted['harness_benchmark_common.py']=(BASE/'upstream/benchmark_common.py').read_text()
-  out=self.launch('b200_worker.py','60',preload=None,extra=trusted,timeout=300)
+  out=self.launch('gemm_worker.py','60',preload=None,extra=trusted,timeout=300)
   self.assertEqual(out.returncode,0,out.stderr[-3000:])
   ready,report=out.stdout.splitlines()
   ready=json.loads(ready[6:])
@@ -1748,7 +1748,7 @@ class Box:
 def launch(files, program, *, gpu, large_compile, artifacts=None, wall=None):
     assert gpu and os.path.isdir(artifacts)
     launch.program, launch.artifacts = program, artifacts
-    if program == ('/opt/trusted/b200_worker.py', 'measure'):  # the single-run fallback
+    if program == ('/opt/trusted/gemm_worker.py', 'measure'):  # the single-run fallback
         return Box(), [sys.executable, '-c', 'print(\'{"single": true}\')'], {}, ['t']
     assert program[0] == '/opt/trusted/measure_launcher.py'
     return Box(), [sys.executable, '-c', open(sys.argv[5]).read(), mode], {}, ['t']
@@ -1762,10 +1762,10 @@ runner = os.fork()
 if runner == 0:
     os.close(done_r)
     os.chdir(sys.argv[6])
-    files = {'kernel.py': 'k', 'b200_worker.py': 'w', 'measure_launcher.py': 'l'}
+    files = {'kernel.py': 'k', 'gemm_worker.py': 'w', 'measure_launcher.py': 'l'}
     report = {}
     try:
-        prepared = executor.prepare_measure(files, 'b200_worker.py', {'artifact_sha256': digests, 'large_compile': False})
+        prepared = executor.prepare_measure(files, 'gemm_worker.py', {'artifact_sha256': digests, 'large_compile': False})
         report['prepared'] = True
         if action == 'drop':
             del prepared; gc.collect()  # kcoral clears its values; measure never runs
@@ -1869,7 +1869,7 @@ class SplitMeasureTests(unittest.TestCase):
  def test_launcher_gone_before_go_falls_back_to_a_single_run(self):
   # The lease wait outlasted the go timeout, or the launcher died: measure_prepared runs the
   # measure as measure_isolated within its lease and records the launcher's exit.
-  real=f'import sys\nsys.argv[1:]={[str(BASE/"measure_launcher.py"),str(BASE),"[]","b200_worker.py","0.3"]!r}\n'+LAUNCH
+  real=f'import sys\nsys.argv[1:]={[str(BASE/"measure_launcher.py"),str(BASE),"[]","gemm_worker.py","0.3"]!r}\n'+LAUNCH
   for mode,action,launcher,code,stderr in (('ok','kill',FAKE_LAUNCHER,-9,'importing\n'),
                                            ('real','late',real,124,'measure_launcher: no go within 0.3 s\n')):
    with self.subTest(action):
@@ -1893,16 +1893,16 @@ class SplitMeasureTests(unittest.TestCase):
   import os,tempfile,types
   executor=types.ModuleType('remote_executor');exec((BASE/'remote_executor.py').read_text(),executor.__dict__)
   executor._sandbox_launch=lambda *a,**k:self.fail('sandbox started')
-  files={'kernel.py':'k','b200_worker.py':'w','measure_launcher.py':'l'}
+  files={'kernel.py':'k','gemm_worker.py':'w','measure_launcher.py':'l'}
   with tempfile.TemporaryDirectory() as directory, patch('tempfile.tempdir',tempfile.mkdtemp()):
    (Path(directory)/'prepared').mkdir()
    for name,data in ARTIFACTS.items():(Path(directory)/'prepared'/name).write_bytes(data)
    cwd=os.getcwd();os.chdir(directory)
    try:
     with self.assertRaisesRegex(RuntimeError,'does not match'):
-     executor.prepare_measure(files,'b200_worker.py',{'artifact_sha256':{**DIGESTS,'candidate.so':'0'*64},'large_compile':False})
+     executor.prepare_measure(files,'gemm_worker.py',{'artifact_sha256':{**DIGESTS,'candidate.so':'0'*64},'large_compile':False})
     with self.assertRaisesRegex(ValueError,'launcher'):
-     executor.prepare_measure({'kernel.py':'k','b200_worker.py':'w'},'b200_worker.py',{'artifact_sha256':DIGESTS,'large_compile':False})
+     executor.prepare_measure({'kernel.py':'k','gemm_worker.py':'w'},'gemm_worker.py',{'artifact_sha256':DIGESTS,'large_compile':False})
     with self.assertRaisesRegex(ValueError,'Unknown trusted entry'):
      executor.prepare_measure(files,'measure_launcher.py',{'artifact_sha256':DIGESTS,'large_compile':False})
    finally:

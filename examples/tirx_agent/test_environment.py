@@ -179,7 +179,7 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
                     patch('examples.tirx_agent.enroot_environment.EnrootEnvironment.__aexit__', new=AsyncMock()), \
                     patch('examples.tirx_agent.enroot_environment.EnrootEnvironment.judge_prepare', new=prepare), \
                     patch.object(environment, 'acquire_node', wraps=environment.acquire_node) as acquire:
-                self.assertEqual(await build_judge_artifacts(runtime, 'img', 'gemm', {}, 'b200_worker.py'),
+                self.assertEqual(await build_judge_artifacts(runtime, 'img', 'gemm', {}, 'gemm_worker.py'),
                                  {'exit_code': 0})
             acquire.assert_called_once()
             self.assertEqual(environment._ACTIVE, {'n0': 0})
@@ -237,7 +237,7 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
                         patch.object(enroot_environment.time, 'time', lambda: now[0]):
                     for i, enter in enumerate((
                             lambda: enroot_environment.EnrootEnvironment('img', task='gemm', runtime=runtime).__aenter__(),
-                            lambda: build_judge_artifacts(runtime, 'img', 'gemm', {}, 'b200_worker.py'),
+                            lambda: build_judge_artifacts(runtime, 'img', 'gemm', {}, 'gemm_worker.py'),
                             lambda: CheckedEvaluator(Path(directory), 'img', 'url', execution_runtime=runtime)('x', {})), 1):
                         with self.assertRaisesRegex(SandboxInfrastructureError, 'Unable to create step'):
                             await enter()

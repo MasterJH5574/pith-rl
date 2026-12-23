@@ -24,12 +24,8 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--entry',default='probe_worker.py')
     parser.add_argument('--output',required=True)
-    parser.add_argument('--candidate')
     args=parser.parse_args()
     files={args.entry:(BASE/args.entry).read_text()}
-    if args.entry == 'b200_worker.py':
-        files.update({n:(BASE/n).read_text() for n in ['native_reference.py','factory_contract.py','exploration_contract.py','zoo_reference.py']})
-        files['kernel.py']=(Path(args.candidate) if args.candidate else BASE/'native_reference.py').read_text()
     Path(args.output).with_suffix('.request.json').write_text(json.dumps({'entry':args.entry,'files':files,'wrapper':(BASE/'remote_executor.py').read_text()},indent=2))
     result=run(files,args.entry)
     Path(args.output).write_text(json.dumps(result,indent=2))

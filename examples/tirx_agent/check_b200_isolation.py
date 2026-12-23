@@ -20,7 +20,7 @@ assert not tvm.cuda(0).exist
 assert not os.path.exists('/var/run/docker.sock')
 assert not os.path.exists('/home/ruihangl/.ssh')
 try:
- open('/opt/trusted/b200_worker.py','w').write('tampered')
+ open('/opt/trusted/factory_contract.py','w').write('tampered')
  raise AssertionError('trusted evaluator writable')
 except PermissionError: pass
 except OSError as e: assert e.errno==30

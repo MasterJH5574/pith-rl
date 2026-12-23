@@ -47,13 +47,15 @@ work stays under about 25 s, keeping each row's op, dtypes, layout and scale sch
   (row: 512–1024).
 - `gemv_decode`: 16×16384×4096 (the row's top corner).
 - `grouped_gemm`: BF16, 4 variable-size row segments (M_INDPTR), 4096×2048×2048.
-- gemm's eval shape `2048` (row 2's 1024³ doubled): judge entry `gemm_2048_worker.py`, timed against
-  the TK zoo kernel like 1024, control `rl/controls/gemm_2048.py`.
+- gemm's shapes `128` (default), `1024` and `2048` (row 2's 1024³ doubled): one oracle, `gemm_oracle.py`, whose
+  size each `gemm*_reference.py` names; controls `rl/controls/gemm.py`, `gemm_1024.py` and `gemm_2048.py`.
 Warm gate times were first measured on fs-mbz-gpu-225 (3999117.1226/.1229/.1230/.1231/.1267/.1296,
 a measurement-only executor on a private f88de extraction) and re-measured on the v11 runtime (see
 "v11 budget re-measurement" below). gemm keeps 600 s: it is one budget for every shape. A
 dataset row of a non-default shape carries `metadata.shape` (`prepare_data.shape_rows`, e.g.
-`gemm_2048.jsonl`). Calibrate that shape with `calibrate_registry_task.sh gemm --shape 2048`.
+`gemm_2048.jsonl`). Calibrate each shape with `calibrate_registry_task.sh gemm [--shape 1024|2048]`: until December
+23 GEMM had its own worker and a TIRx kernel as baseline (task IDs up to v12); from v13 it runs in `task_worker.py`,
+with a PyTorch baseline, as every other task does, and none of its shapes is calibrated yet.
 
 GQA attention (November 27; the three prefill tasks active December 2, `paged_gqa_decode` December 22): `gqa_window_attention` (8192 × 8 query / 2 KV heads, d 128,
 window 256), `gqa_causal_prefill` (1024 × 32 / 8 heads, d 128), `gqa_prefill_d256` (the same with

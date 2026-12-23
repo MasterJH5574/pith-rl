@@ -26,7 +26,8 @@ import time
 
 # The judge's trusted entry points and the files they may read: remote_executor.py's lists,
 # including the registry tasks' (REGISTRY_ENTRIES, REGISTRY_FILES there).
-REGISTRY_ENTRIES = {'silu_and_mul_worker.py', 'add_rmsnorm_worker.py', 'mxfp8_quantize_worker.py',
+REGISTRY_ENTRIES = {'gemm_worker.py', 'gemm_1024_worker.py', 'gemm_2048_worker.py',
+                    'silu_and_mul_worker.py', 'add_rmsnorm_worker.py', 'mxfp8_quantize_worker.py',
                     'nvfp4_quantize_worker.py', 'gdn_decode_worker.py', 'grouped_fp8_gemm_worker.py',
                     'gqa_window_attention_worker.py', 'gqa_causal_prefill_worker.py',
                     'gqa_prefill_d256_worker.py', 'paged_gqa_decode_worker.py', 'gemm_mlp_worker.py',
@@ -37,9 +38,10 @@ REGISTRY_ENTRIES = {'silu_and_mul_worker.py', 'add_rmsnorm_worker.py', 'mxfp8_qu
                     'gemm_mlp_m128_n14336_k4096_worker.py', 'gemv_decode_m16_n4096_k14336_worker.py',
                     'silu_and_mul_t512_d14336_worker.py', 'add_rmsnorm_t768_d7168_worker.py',
                     'mxfp8_quantize_t512_d14336_worker.py'}
-JUDGE_ENTRIES = {'b200_worker.py', 'factory_worker.py', 'gemm_2048_worker.py'} | REGISTRY_ENTRIES
-JUDGE_FILES = {'b200_worker.py', 'native_reference.py', 'harness_benchmark_common.py', 'kernel.py',
-               'gpu_timing.py', 'factory_worker.py', 'gemm_2048_worker.py', 'factory_contract.py', 'zoo_reference.py',
+JUDGE_ENTRIES = REGISTRY_ENTRIES
+JUDGE_FILES = {'gemm_oracle.py', 'gemm_reference.py', 'gemm_1024_reference.py', 'gemm_2048_reference.py',
+               'harness_benchmark_common.py', 'kernel.py',
+               'gpu_timing.py', 'factory_contract.py', 'zoo_reference.py',
                'exploration_contract.py', 'public_case.py',
                'task_worker.py', 'oracle_common.py', 'quant_formats.py', 'silu_mul_reference.py',
                'add_rmsnorm_reference.py', 'mxfp8_reference.py', 'nvfp4_reference.py',
@@ -54,7 +56,7 @@ JUDGE_FILES = {'b200_worker.py', 'native_reference.py', 'harness_benchmark_commo
                'silu_and_mul_t512_d14336_reference.py', 'add_rmsnorm_t768_d7168_reference.py',
                'mxfp8_quantize_t512_d14336_reference.py'} | REGISTRY_ENTRIES
 # What a prepare step exports for the judge's measure step (remote_executor.ARTIFACTS).
-JUDGE_ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
+JUDGE_ARTIFACTS = ('prepare.json', 'candidate.so')
 JUDGE_ARTIFACT_LIMIT = 64 * 1024**2
 # The prepare step's RLIMIT_CPU (soft, hard) and wall seconds, by large_compile: our build of the
 # candidate, not the judge measure's 90 s kernel budget. Copies of judge_build.PREPARE_CPU and

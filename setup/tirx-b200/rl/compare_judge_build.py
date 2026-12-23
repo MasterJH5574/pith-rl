@@ -5,7 +5,7 @@ usage: compare_judge_build.py OUTPUT CASE...   (cases from compare_judge_split.p
 Ours: the evaluator's build step (the worker's prepare step in a promoted Enroot sandbox,
 TIRX_ENROOT_CONFIG). Theirs: one kcoral request per case running the same step on the B200
 host as remote_executor.prepare_isolated, declared cpu_only, which returns the sha256 of
-each exported file. Every exported file (prepare.json, reference.so, candidate.so) must be
+each exported file. Every exported file (prepare.json, candidate.so) must be
 byte-identical. Results go to OUTPUT/summary.json.
 """
 import asyncio

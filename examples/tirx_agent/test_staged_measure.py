@@ -16,7 +16,6 @@ import os
 from pathlib import Path
 import shutil
 import signal
-import subprocess
 import sys
 import tempfile
 import types
@@ -403,57 +402,7 @@ class BaselineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             environment({'time_baseline': 'yes'})
         module = executor()
-        for name in ('b200_worker', 'task_worker'):
-            self.assertIn(f"TIME_BASELINE_ENV = '{module.TIME_BASELINE_ENV}'", (BASE / f'{name}.py').read_text())
-
-    def test_gemm_times_its_own_only_when_asked(self):
-        # Its own worker, measured with a stand-in that computes the answer on the CPU.
-        for task in ('gemm',):
-            with self.subTest(task=task):
-                plain, asked = (legacy_measure(task, flag) for flag in (False, True))
-                self.assertTrue(plain['correct'] and asked['correct'])
-                self.assertEqual((asked.pop('baseline_ms'), asked.pop('baseline_samples_ms')), (2., [1., 2., 3.]))
-                self.assertEqual([r.pop('timing_backends') for r in (plain, asked)], [['stub'] * 3, ['stub'] * 6])
-                self.assertEqual(plain, asked)
-
-
-# The answer of the task whose worker is its own, in NumPy.
-LEGACY_KERNEL = {
-    'gemm': '''
-import ml_dtypes
-def main(a, b, c):
-    a, b = (x.data.reshape(128, 128).astype('float32') for x in (a, b))
-    c.data.reshape(128, 128)[...] = (a @ b.T).astype(ml_dtypes.bfloat16)
-''',
-}
-
-
-def legacy_measure(task, time_baseline):
-    """The report of b200_worker's measure step on the stub GPU."""
-    import hashlib
-    worker, _, files = judge_files(task)
-    kernel = LEGACY_KERNEL[task]
-    files = {**files, 'kernel.py': kernel, worker: files[worker].replace("device='cuda'", "device='cpu'")}
-    prepare = {**prepared_identity(kernel), 'size': 128, 'generated_code': {}, 'candidate_mma': [],
-               'candidate_parameter_ranks': [2] * 3}
-    module = executor()
-    with tempfile.TemporaryDirectory() as stub, tempfile.TemporaryDirectory() as artifacts:
-        (Path(artifacts) / 'prepare.json').write_text(json.dumps(prepare))
-        for name in ('candidate.so', 'reference.so'):
-            (Path(artifacts) / name).write_text(kernel)
-        launch = stub_launch(stub_environment(stub), 1234, 60)
-        box, command, env, _ = launch(files, ('/opt/trusted/' + worker, 'measure'), gpu=True, large_compile=False,
-                                      artifacts=artifacts, env_extra=module._baseline_env({'time_baseline': time_baseline}))
-        for path in (box.root / 'trusted').iterdir():  # these two also name files below the directories
-            path.write_text(path.read_text().replace('/opt/trusted', str(box.root / 'trusted'))
-                            .replace('/opt/artifacts', artifacts))
-        try:
-            done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
-        finally:
-            box.close()
-    if done.returncode:
-        raise RuntimeError(done.stderr[-3000:])
-    return json.loads(done.stdout)
+        self.assertIn(f"TIME_BASELINE_ENV = '{module.TIME_BASELINE_ENV}'", (BASE / 'task_worker.py').read_text())
 
 
 class PhaseMarksTest(unittest.TestCase):

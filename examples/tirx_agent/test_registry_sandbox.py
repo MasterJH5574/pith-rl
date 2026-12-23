@@ -57,11 +57,10 @@ class JudgeTablesTests(unittest.TestCase):
         self.assertLessEqual(entries, self.executor.ENTRIES)
         self.assertLessEqual(files | {'kernel.py'}, self.executor.ALLOWED)
         self.assertEqual(self.launcher.ENTRIES, self.executor.ENTRIES)
-        legacy = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'gemm_2048_worker.py'}
-        self.assertEqual(self.executor.ENTRIES - legacy, entries - legacy)
+        self.assertEqual(self.executor.ENTRIES, entries | {'probe_worker.py'})
         self.assertEqual(self.executor.REGISTRY_ENTRIES, self.worker.REGISTRY_ENTRIES)
         registry_files = set()
-        for name in REGISTRY_TASKS:
+        for name in task_registry.tasks():
             registry_files |= set(task_registry.get_task(name).trusted_files)
         self.assertEqual(self.executor.REGISTRY_FILES, registry_files)
 
@@ -69,7 +68,7 @@ class JudgeTablesTests(unittest.TestCase):
         for task in task_registry.tasks().values():
             for shape in task.shapes.values():
                 with self.subTest(task=task.name, shape=shape.label):
-                    self.assertEqual(self.executor._expected_artifacts(shape.worker), set(shape.artifacts))
+                    self.assertEqual(set(self.executor.ARTIFACTS), set(shape.artifacts))
 
 
 class FakeParam:

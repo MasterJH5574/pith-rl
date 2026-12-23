@@ -16,7 +16,7 @@ single-run fallback is measure_isolated. validate_lease_split.sh starts the serv
 - G6 six concurrent requests per path: throughput, and the worker marks (one monotonic clock
   per host) show measure runs never overlap while prepares overlap other requests' measures.
 
-Workload: on an sm_100a server, the reference GEMM through b200_worker, as KcoralEvaluator
+Workload: on an sm_100a server, the reference GEMM through task_worker, as KcoralEvaluator
 sends it. Elsewhere (an H200) the sm_100a reference cannot run, so a validation-only worker
 under the operator probe name (probe_worker.py) times a BF16 128x128 NT GEMM with torch through
 the same imports, sandbox, launcher and harness timer, while the uploaded artifacts are still
@@ -54,12 +54,12 @@ from examples.tirx_agent.kcoral_evaluator import (KCORAL_HEADERS, LAUNCHER, Eval
                                                   KcoralEvaluator, check_judge, execute_or_busy, kcoral_slot)
 from kcoral.client import Client, Program
 
-ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
+ARTIFACTS = ('prepare.json', 'candidate.so')
 BUSY_ATTEMPTS = 10
 
-# Validation-only stand-in for b200_worker's measure step on a GPU that cannot run sm_100a.
+# Validation-only stand-in for task_worker's measure step on a GPU that cannot run sm_100a.
 PORTABLE_WORKER = r'''
-"""Validation stand-in: b200_worker's measure imports and timer, timing a torch NT GEMM."""
+"""Validation stand-in: task_worker's measure imports and timer, timing a torch NT GEMM."""
 import json, os, sys
 
 def measure():
@@ -355,7 +355,7 @@ def main():
     parser.add_argument('--url')
     parser.add_argument('--server-log-dir')
     parser.add_argument('--build-only', action='store_true', help='build and save the reference GEMM, then stop')
-    parser.add_argument('--artifacts', help='prebuilt prepare.json, reference.so, candidate.so (skips our build)')
+    parser.add_argument('--artifacts', help='prebuilt prepare.json, candidate.so (skips our build)')
     parser.add_argument('--measures', type=int, default=20)
     parser.add_argument('--timeline-requests', type=int, default=5)
     parser.add_argument('--concurrency', type=int, default=6)
@@ -400,7 +400,7 @@ def main():
     manifest = {'artifact_sha256': {k: hashlib.sha256(v).hexdigest() for k, v in artifacts.items()}, 'large_compile': False,
                 'time_baseline': True}
     if arch == 'sm_100a':
-        entry, files, workload = evaluator.worker, {**evaluator.files, 'kernel.py': reference}, 'reference GEMM via b200_worker'
+        entry, files, workload = evaluator.worker, {**evaluator.files, 'kernel.py': reference}, 'reference GEMM via task_worker'
     else:
         entry = 'probe_worker.py'
         files = {**evaluator.files, 'kernel.py': reference, 'probe_worker.py': PORTABLE_WORKER}
@@ -536,7 +536,7 @@ def remote(args, judge, summary, files, entry, manifest, artifacts, evaluator, r
         return judge.execute(label, judge.program(split, files, entry, manifest, artifacts, **extra))
 
     if entry != evaluator.worker:
-        raise SystemExit('--remote expects the sm_100a judge and the b200_worker reference GEMM')
+        raise SystemExit('--remote expects the sm_100a judge and the task_worker reference GEMM')
     # One warm-up per path, then alternate (order flipped every pair) so drift hits both alike.
     for split in (False, True):
         measure(split, 'warmup-' + ('split' if split else 'single'))
