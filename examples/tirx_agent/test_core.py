@@ -416,6 +416,39 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             parse_action(text + '<tool_call>submit</tool_call>')
 
+    def test_other_parameters_of_a_command_are_kept_out_of_it(self):
+        def call(*parameters, end='</function></tool_call>'):
+            return 'Fix.\n</think>\n\n<tool_call>\n<function=run_command>\n' + '\n'.join(
+                f'<parameter={name}>\n{value}\n</parameter>' for name, value in parameters) + '\n' + end
+        command = "cd /workspace && sed -i 's/a/b/' k.py | tail -3"
+        tags = "cat > t <<'E'\n<parameter=a>\n1\n</parameter>\n<parameter=b>\n2\n</parameter>\nE"
+        for text in (command, 'echo "</parameter>"', tags, 'x\n</parameter>\ny', '\n\nls\n\n'):
+            with self.subTest(command=text):
+                self.assertEqual(parse_action(call(('command', text))), ('run_command', {'command': text}))
+                # Run 5474515.1248, episode 15, turn 18: the closing tag and the timeout ran as shell text.
+                self.assertEqual(parse_action(call(('command', text), ('timeout', '300'))),
+                                 ('run_command', {'command': text, 'timeout': '300'}))
+                self.assertEqual(parse_action(call(('timeout', '300'), ('command', text), ('workdir', '/w'))),
+                                 ('run_command', {'command': text, 'timeout': '300', 'workdir': '/w'}))
+        glm = '<tool_call>run_command<arg_key>command</arg_key><arg_value>ls</arg_value>\n{}</tool_call>'
+        self.assertEqual(parse_action(glm.format('<arg_key>timeout</arg_key>\n<arg_value>9</arg_value>')),
+                         ('run_command', {'command': 'ls', 'timeout': '9'}))
+        with self.assertRaisesRegex(ValueError, 'one command parameter'):
+            parse_action(call(('timeout', '300')))
+
+    async def test_a_command_says_which_parameters_it_ignored(self):
+        def call(arguments):
+            return json.dumps({'name': 'run_command', 'arguments': arguments})
+        native = ('<tool_call>\n<function=run_command>\n<parameter=command>\nls\n</parameter>\n<parameter=timeout>\n300\n'
+                  '</parameter>\n</function>\n</tool_call>')
+        result, env, _, _ = await self.episode([
+            native, call({'command': 'pwd', 'timeout': 5, 'workdir': '/w'}), call({'command': 'a\0', 'timeout': 5}),
+            call({'command': 'ls'}), '{"name":"submit","arguments":{}}'], action_parser=parse_action)
+        self.assertEqual(env.commands, ['ls', 'pwd', 'ls'])
+        one = 'run_command takes only `command`; `timeout` was ignored.'
+        notes = [event['observation'].get('note') for event in result.metadata['tirx_events'][:4]]
+        self.assertEqual(notes, [one, 'run_command takes only `command`; `timeout` and `workdir` were ignored.', one, None])
+
     def test_thinking_example_is_not_executed(self):
         text = ('<think>I could call <tool_call>{"name":"submit","arguments":{}}</tool_call> '
                 'but first need evaluation.</think>\n'

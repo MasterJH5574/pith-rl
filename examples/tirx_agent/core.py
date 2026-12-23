@@ -129,6 +129,8 @@ OUTPUT_CUT_UNSIZED = ("[... output cut: the command printed more than the sandbo
                       "FILE.]\n")
 MEMORY_LIMIT_NOTE = ("A process of this command was killed because the sandbox ran out of memory (its limit is "
                      "{limit}); the output shows only what it printed before then.")
+# A run_command call with other parameters (run_command_arguments): the command runs without them.
+IGNORED_PARAMETERS = 'run_command takes only `command`; {names} ignored.'
 # Exit statuses of a process the CPU-time limit ended: the sandbox sets RLIMIT_CPU with soft = hard
 # (enroot_entry.py), so the kernel sends SIGKILL (SIGXCPU if the soft signal lands first); a shell
 # reports 128 + the signal, a directly executed program the negative signal.
@@ -730,6 +732,39 @@ def native_parameters(body, pattern):
     raise ValueError('Malformed native tool parameters')
 
 
+def run_command_arguments(body, opening, closing):
+    """The arguments of a native run_command call: {'command': ...}, and any other parameter under its name
+    (run_call leaves those out and says so). `opening` is the pattern of the parameter {name}'s start, `closing` of
+    a parameter's end. A command may contain these tags itself, so it ends at the first closing tag after which
+    only whole other parameters follow: without any, at the last one."""
+    value = rf'((?:(?!{closing}|{opening.format(name="[^<>]*")}).)*)'
+    other = re.compile(r'\s*' + opening.format(name=r'(?!command\b)(\w+)') + value + closing, re.DOTALL)
+
+    def others(text):
+        """({name: value} of the other parameters text starts with, the rest of text)."""
+        found = {}
+        while match := other.match(text):
+            found[match.group(1)] = match.group(2)
+            text = text[match.end():]
+        return found, text
+    before, text = others(body)
+    start = re.match(r'\s*' + opening.format(name='command'), text)
+    for end in re.compile(closing).finditer(text, start.end()) if start else ():
+        after, rest = others(text[end.end():])
+        if not rest.strip():
+            return {'command': text[start.end():end.start()], **before, **after}
+    raise ValueError('run_command needs one command parameter')
+
+
+def ignored_parameters(arguments):
+    """[the note naming a run_command call's parameters other than command], or []."""
+    names = [f'`{name}`' for name in arguments if name != 'command']
+    if not names:
+        return []
+    names = f'{names[0]} was' if len(names) == 1 else f'{", ".join(names[:-1])} and {names[-1]} were'
+    return [IGNORED_PARAMETERS.format(names=names)]
+
+
 # Format rejects in words the model can act on (every message version).
 NO_TOOL_CALL = 'No tool call found in this turn; call one of {tools}.'
 INCOMPLETE_CALL = ('The tool call is incomplete: the turn ended before its closing </tool_call> tag, so the call '
@@ -790,10 +825,8 @@ def parse_action(text, edit_tool=False):
         if glm_call:
             name, body = glm_call.groups()
             if name == 'run_command':
-                parameter = re.fullmatch(r'<arg_key>command</arg_key>\s*<arg_value>(.*?)</arg_value>', body, re.DOTALL)
-                if not parameter:
-                    raise ValueError('run_command needs one command parameter')
-                text = json.dumps({'name': name, 'arguments': {'command': parameter.group(1)}})
+                text = json.dumps({'name': name, 'arguments': run_command_arguments(
+                    body, r'<arg_key>{name}</arg_key>\s*<arg_value>', '</arg_value>')})
             elif not body.strip():
                 text = json.dumps({'name': name, 'arguments': {}})
             else:
@@ -808,10 +841,8 @@ def parse_action(text, edit_tool=False):
         if function:
             name, body = function.groups()
             if name == 'run_command':
-                parameter = re.fullmatch(r'<parameter=command>\n?(.*?)\n?</parameter>', body, re.DOTALL)
-                if not parameter:
-                    raise ValueError('run_command needs one command parameter')
-                text = json.dumps({'name': name, 'arguments': {'command': parameter.group(1)}})
+                text = json.dumps({'name': name, 'arguments': run_command_arguments(
+                    body, r'<parameter={name}>\n?', r'\n?</parameter>')})
             elif name in ('evaluate', 'submit') and not body.strip():
                 text = json.dumps({'name': name, 'arguments': {}})
             elif name == 'edit_file' and edit_tool:
@@ -1618,6 +1649,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             episode, or None)."""
             call_event['action'] = {'name': name, 'arguments': parameters}
             sample.metadata["tirx_trace"].append({"name": name, "arguments": parameters})
+            ignored = ignored_parameters(parameters) if name == 'run_command' else []
             if name == 'finish':
                 return None, ('model_finished_without_submit', sample.Status.COMPLETED)
             if name == "submit":
@@ -1636,7 +1668,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 # bash. That's the model's error, not the sandbox's: report it like a failed command.
                 observation = {"exit_code": 2, "timed_out": False, "truncated": False,
                                "output": "Command rejected: it contains a NUL byte (\\0), "
-                                         "which cannot appear in a shell command. Nothing ran."}
+                                         "which cannot appear in a shell command. Nothing ran.",
+                               **({"note": ' '.join(ignored)} if ignored else {})}
             else:
                 observation = await environment.run(parameters["command"])
                 # The run's CPU seconds and limits (the Enroot sandbox; None elsewhere): logs only.
@@ -1648,7 +1681,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 # The per-process CPU-time limit: the wall-clock limit on every allotted CPU when the
                 # worker reports it (enroot_worker.cpu_time_limit), else the wall-clock limit.
                 cpu_limit = used.get('cpu_time_limit_seconds', limit)
-                notes = []
+                notes = ignored
                 if observation.get("timed_out"):
                     # The sandbox killed the command at its time limit; say so in words, since a
                     # bare exit code with partial or empty output reads like a crash. The worker's
