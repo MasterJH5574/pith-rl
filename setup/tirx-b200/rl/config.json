@@ -6,7 +6,7 @@
   "episode_generated_tokens": 163840,
   "compaction": true,
   "low_context_tokens": 4096,
-  "turn_generation_tokens": 6144,
+  "turn_generation_tokens": 12288,
   "observation_lines": 120,
   "episode_seconds": 5400,
   "edit_tool": true,
