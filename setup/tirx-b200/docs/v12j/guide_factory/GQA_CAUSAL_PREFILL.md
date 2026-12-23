@@ -90,7 +90,7 @@ in this order and writes only `O`.
   not a library function). It runs on import, traces a nested `@txl.kernel()` or `@T.function`
   kernel with the parameters above and returns that Kernel or Function, which the evaluator compiles.
 
-Both forms accept only these module-level imports: `from __future__ import annotations`,
+Both forms accept only these module-level imports:
 `from tvm_tirx.backend.cuda.lang import SMEMPool`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`,
 `from tvm_tirx.script import tirx as T`, `import math` and `import tirx_kernels.tirx_lite as txl`.

@@ -76,7 +76,7 @@ correctness/timing worker; a defect found by a CPU check fails the kernel. Model
 separately. Submit ends the episode; a kernel changed since its last evaluation is
 evaluated once first.
 
-The authoring boundary accepts the imports `from __future__ import annotations`,
+The authoring boundary accepts the imports
 `from tvm_tirx.backend.cuda.lang import SMEMPool`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`,
 `from tvm_tirx.script import tirx as T`, `import math` and

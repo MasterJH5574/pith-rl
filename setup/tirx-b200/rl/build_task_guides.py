@@ -234,8 +234,13 @@ def _wrap(text, width):
     return '\n'.join(lines + [line])
 
 
+# Accepted by the contract, not named in the guides: with it, @txl.kernel() cannot read a parameter's annotation
+# (harness_check.FUTURE_ANNOTATIONS).
+UNLISTED_IMPORTS = {'from __future__ import annotations'}
+
+
 def render_boundary():
-    imports = _code(_contract().IMPORTS)
+    imports = _code(_contract().IMPORTS - UNLISTED_IMPORTS)
     return _wrap(f'The authoring boundary accepts the imports {imports}, one decorated <ENTRY> (buffers are '
                  'passed by position, so its parameters may have other names), and any other '
                  'Python but the routes /opt/exploration_contract.py denies: ' + '; '.join(denied_routes(compact=True))
@@ -243,7 +248,7 @@ def render_boundary():
 
 
 def render_forms_rules():
-    imports = _code(_contract().IMPORTS)
+    imports = _code(_contract().IMPORTS - UNLISTED_IMPORTS)
     return _wrap(f'Both forms accept only these module-level imports: {imports}. Any other Python is accepted but '
                  'the routes /opt/exploration_contract.py denies: ' + '; '.join(denied_routes(compact=True)) + '. The factory '
                  "form's one host call is `T.call_packed(\"runtime.cuTensorMapEncodeTiled\", ...)` (or "

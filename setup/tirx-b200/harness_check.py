@@ -800,6 +800,77 @@ def closest_names(message):
     return CLOSEST_NAMES.format(names=', '.join(f'`{name}`' for *_, name in kept[:NAMES_SHOWN]))
 
 
+# Load failures whose own text does not name the cause, each found from the source and, for a value's kind, the
+# kernel's live variables (trace_cause). API facts only.
+FUTURE_ANNOTATIONS = ('line {line}: `from __future__ import annotations`: remove this import. It turns every annotation '
+                      'into a string, and @txl.kernel() then reads the parameter annotation `{annotation}` (line '
+                      '{where}) as the name of a dtype.')
+POSITIONAL_TYPE = ('line {line}: `{code}`: the type is a keyword argument here: {call}(value, ty={type}). Passed by '
+                   'position it is not read as the type, so the result has no dtype and cannot be used as an operand.')
+ENDLESS = ('line {line}: `{code}`: `{name}` is a TIRx value, which Python cannot iterate over or unpack{how}: it has '
+           'no length that Python can see, so the iteration never ends. Name its elements by index: {name}[0], '
+           '{name}[1], ...')
+UNTYPED = re.compile(r"\), got Call\b|ir\.MissingType|(?:'Call' and '|and 'Call')")
+STOPPED = 'Loading the kernel did not finish: '
+
+
+def endless(value):
+    """Whether Python's iteration over a value indexes it without end: item access, but no iterator or length."""
+    kind = type(value)
+    return hasattr(kind, '__getitem__') and not hasattr(kind, '__iter__') and not hasattr(kind, '__len__')
+
+
+def trace_cause(source, exc, path):
+    """The cause of a load failure that its own text does not name (the messages above), or None."""
+    message, tree = str(exc), ast.parse(source)
+
+    def code(node):
+        return source.splitlines()[node.lineno - 1].strip()[:160]
+
+    unknown = re.search(r'unknown dtype `(.+)`', message, re.S)
+    future = next((n for n in tree.body if isinstance(n, ast.ImportFrom) and n.module == '__future__'), None)
+    if unknown and future:
+        for fn in ast.walk(tree):
+            for arg in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs if isinstance(fn, ast.FunctionDef) else ():
+                if arg.annotation is not None and ast.unparse(arg.annotation) == unknown[1]:
+                    return FUTURE_ANNOTATIONS.format(line=future.lineno, annotation=unknown[1][:160], where=arg.lineno)
+    if UNTYPED.search(message):
+        calls = sorted((n for n in ast.walk(tree) if isinstance(n, ast.Call) and len(n.args) > 1
+                        and ast.unparse(n.func) in ('txl.reinterpret', 'T.reinterpret')), key=lambda n: n.lineno)
+        if calls:
+            line = kernel_frames(exc, path)[-1][0]
+            # The call on the failing line, else the last one before it, else the first of the file.
+            call = next((n for n in calls if n.lineno <= line <= n.end_lineno), None) or next(
+                (n for n in reversed(calls) if n.lineno < line), calls[0])
+            text = POSITIONAL_TYPE.format(line=call.lineno, code=code(call), call=ast.unparse(call.func),
+                                          type=ast.unparse(call.args[1]))
+            return text if call.lineno <= line <= call.end_lineno else (
+                f'line {line}: `{source.splitlines()[line - 1].strip()[:160]}`: {message}\n{text}')
+    if isinstance(exc, TraceLimitExceeded) or 'too many values to unpack' in message:
+        frame, target = None, os.path.realpath(str(path))
+        for found, line in traceback.walk_tb(exc.__traceback__):
+            if os.path.realpath(found.f_code.co_filename) == target:
+                frame, at = found, line
+        uses = []
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.For, ast.comprehension)):
+                uses.append((node, node.iter))
+            elif isinstance(node, ast.Starred):
+                uses.append((node, node.value))
+            elif isinstance(node, ast.Assign) and isinstance(node.targets[0], (ast.Tuple, ast.List)):
+                uses.append((node, node.value))
+            elif isinstance(node, ast.Call) and ast.unparse(node.func) in ('list', 'tuple', 'enumerate', 'zip', 'map'):
+                uses.extend((node, arg) for arg in node.args)
+        for node, value in uses:
+            node = value if isinstance(node, ast.comprehension) else node
+            if frame and isinstance(value, ast.Name) and node.lineno <= at <= node.end_lineno and endless(
+                    frame.f_locals.get(value.id, frame.f_globals.get(value.id))):
+                how = f' (`*{value.id}`)' if isinstance(node, ast.Starred) else ''
+                text = ENDLESS.format(line=node.lineno, code=code(node), name=value.id, how=how)
+                return f'{text}\n{message}'
+    return None
+
+
 def explain_trace(source, exc, path):
     """A trace failure with the kernel line that raised it and, for the DSL errors in TRACE_RULES, the
     rule; a txl.ptx rejection list closest form first; a missing txl/T name with the closest
@@ -828,6 +899,9 @@ def explain_trace(source, exc, path):
     if not frames or re.search(r'\bline \d+|kernel\.py:\d+', message):
         return message if message != str(exc) else None
     line = frames[-1][0]
+    cause = trace_cause(source, exc, path)
+    if cause:
+        return cause
     rule = next((text for key, text in TRACE_RULES if key in message), None)
     return f'line {line}: `{code(line)}`: {message}' + (f'\nRule: {rule}' if rule else '')
 
@@ -1007,7 +1081,7 @@ def explain_contract(source, entry, parameters, message, line=None):
     tree = ast.parse(source)
     lines = source.splitlines()
     signature = f"{entry}({', '.join(parameters)})"
-    imports = '; '.join(sorted(IMPORTS))
+    imports = '; '.join(sorted(IMPORTS - {'from __future__ import annotations'}))  # FUTURE_ANNOTATIONS
     calls = 'any call but the routes the source contract denies'
 
     def at(node, text):
@@ -1502,7 +1576,7 @@ BOUNDED_COMPACT = ('over {budget} bytes: each check keeps its status, counts and
                    'full_report file.')
 COMPACT_TIERS = ((512, FALLBACK_FINDINGS), (256, 3), (128, 1), (64, 1))
 PASSED_STEP_FINDINGS = 2
-COMPACT_KEYS = ('status', 'kind', 'proven', 'where', 'message')
+COMPACT_KEYS = ('status', 'kind', 'proven', 'where', 'cause', 'message')
 
 
 def compact_finding(finding, keep):
@@ -1701,6 +1775,49 @@ def finding_where(finding, source_lines, operations):
     return text + (ANCHOR[anchor[0]].format(line=anchor[1]) if anchor else '')
 
 
+AFTER_COMMIT = ('kernel.py:{alloc} `{code}` allocates shared memory after `{commit_code}` (line {commit}), which '
+                'fixed the size of the shared memory: what is allocated later lies outside it. Call commit() after the last '
+                'allocation, or leave it out: it is then called at the end of the kernel.')
+
+
+def after_commit(source):
+    """AFTER_COMMIT for the first allocation from a txl.smem_pool() after its commit() in the source, or None.
+    finding_feedback.after_commit is the same, for evaluate."""
+    try:
+        functions = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef)]
+    except (SyntaxError, ValueError):
+        return None
+    lines = source.splitlines()
+    for fn in functions:
+        nodes, pools, commits = list(ast.walk(fn)), {}, {}
+        for n in sorted((n for n in nodes if isinstance(n, ast.Assign)), key=lambda n: n.lineno):
+            value = ast.unparse(n.value)
+            for target in n.targets:  # pool = txl.smem_pool(); and pool.pool, the pool it wraps
+                if value.startswith('txl.smem_pool('):
+                    pools[ast.unparse(target)] = pools[ast.unparse(target) + '.pool'] = ast.unparse(target)
+                elif value in pools:
+                    pools[ast.unparse(target)] = pools[value]
+        calls = sorted((n for n in nodes if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)),
+                       key=lambda n: n.lineno)
+        for n in calls:
+            used = [ast.unparse(n.func.value)] if n.func.attr.startswith(('alloc', 'commit')) else [
+                ast.unparse(arg) for arg in n.args[:1]]  # txl.Pipeline(pool, ...), txl.MBarrier(pool, ...)
+            pool = next((pools[name] for name in used if name in pools), None)
+            if pool and n.func.attr == 'commit' and not n.args and not n.keywords:
+                commits.setdefault(pool, n.lineno)
+            elif pool and n.lineno > commits.get(pool, n.lineno):
+                return AFTER_COMMIT.format(alloc=n.lineno, code=lines[n.lineno - 1].strip()[:120], commit=commits[pool],
+                                           commit_code=lines[commits[pool] - 1].strip()[:80])
+    return None
+
+
+def past_shared_memory(finding):
+    """Whether a finding is an access that starts at or past the end of the kernel's shared memory."""
+    found = re.search(r'pointer byte range \[(\d+), \d+\) exceeds (\d+) bytes', str(finding.get('message')))
+    return bool(finding.get('kind') == 'oob' and found and int(found[1]) >= int(found[2]) <= 1 << 18
+                and '\\"shared\\"' in json.dumps(finding.get('details')))
+
+
 def with_where(result, source):
     """The result with `where` on every finding of its report and of each probe step's report."""
     report = result.get('report')
@@ -1712,9 +1829,11 @@ def with_where(result, source):
                 with_where(step, source)
     findings = report.get('findings')
     if isinstance(findings, list):
-        lines, operations = source.splitlines(), operation_lines(findings)
+        lines, operations, late = source.splitlines(), operation_lines(findings), after_commit(source)
         report['findings'] = [{**{k: f[k] for k in ('status', 'kind') if k in f},
-                               'where': finding_where(f, lines, operations), **f} if isinstance(f, dict) else f
+                               'where': finding_where(f, lines, operations),
+                               **({'cause': late} if late and past_shared_memory(f) else {}), **f}
+                              if isinstance(f, dict) else f
                               for f in findings]
     return result
 

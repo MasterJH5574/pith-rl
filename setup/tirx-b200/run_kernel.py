@@ -146,6 +146,15 @@ def load(path, entry=None):
     return entry, kernels[entry]
 
 
+def explained(error, path):
+    """A load error with its line and cause as harness_check.py reports them, else the error itself."""
+    try:
+        from harness_check import explain_trace
+        return explain_trace(Path(path).read_text(), error, path) or error
+    except Exception:  # no harness_check here (the GPU side), or no kernel line in the traceback
+        return error
+
+
 def parameters(func):
     """[(name, shape or None for a scalar, declared dtype)] of a kernel's parameters."""
     found = []
@@ -1205,7 +1214,7 @@ def main(argv=None, stdout=None):
     except Exception as error:
         text = traceback.format_exc()
         print(printer.text() + '\n' if printer.lines else '', end='', file=stdout)
-        print(f'run_kernel: {type(error).__name__}: {error}'[:ERROR_CHARS], file=stdout)
+        print(f'run_kernel: {type(error).__name__}: {explained(error, options.file)}'[:ERROR_CHARS], file=stdout)
         frames = [line for line in text.splitlines() if line.startswith('  File ') and 'run_kernel.py' not in line]
         if frames:
             print('last frames:\n' + '\n'.join(frames[-4:]), file=stdout)

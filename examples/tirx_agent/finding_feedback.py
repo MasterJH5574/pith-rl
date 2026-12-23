@@ -18,6 +18,7 @@ it, and training and the logs keep the full report. Each part can be switched on
 
 Nothing here explains how the checks work; it describes the kernel's defect and where it is.
 """
+import ast
 import json
 import re
 
@@ -582,6 +583,49 @@ def blocked_wait_sites(finding, source=None, limit=2):
     return text + (f' (and {len(seen) - limit} more)' if len(seen) > limit else '')
 
 
+AFTER_COMMIT = ('kernel.py:{alloc} `{code}` allocates shared memory after `{commit_code}` (line {commit}), which '
+                'fixed the size of the shared memory: what is allocated later lies outside it. Call commit() after the last '
+                'allocation, or leave it out: it is then called at the end of the kernel.')
+
+
+def after_commit(source):
+    """AFTER_COMMIT for the first allocation from a txl.smem_pool() after its commit() in the source, or None.
+    harness_check.after_commit is the same, for the model's own check."""
+    try:
+        functions = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef)]
+    except (SyntaxError, ValueError):
+        return None
+    lines = source.splitlines()
+    for fn in functions:
+        nodes, pools, commits = list(ast.walk(fn)), {}, {}
+        for n in sorted((n for n in nodes if isinstance(n, ast.Assign)), key=lambda n: n.lineno):
+            value = ast.unparse(n.value)
+            for target in n.targets:  # pool = txl.smem_pool(); and pool.pool, the pool it wraps
+                if value.startswith('txl.smem_pool('):
+                    pools[ast.unparse(target)] = pools[ast.unparse(target) + '.pool'] = ast.unparse(target)
+                elif value in pools:
+                    pools[ast.unparse(target)] = pools[value]
+        calls = sorted((n for n in nodes if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)),
+                       key=lambda n: n.lineno)
+        for n in calls:
+            used = [ast.unparse(n.func.value)] if n.func.attr.startswith(('alloc', 'commit')) else [
+                ast.unparse(arg) for arg in n.args[:1]]  # txl.Pipeline(pool, ...), txl.MBarrier(pool, ...)
+            pool = next((pools[name] for name in used if name in pools), None)
+            if pool and n.func.attr == 'commit' and not n.args and not n.keywords:
+                commits.setdefault(pool, n.lineno)
+            elif pool and n.lineno > commits.get(pool, n.lineno):
+                return AFTER_COMMIT.format(alloc=n.lineno, code=lines[n.lineno - 1].strip()[:120], commit=commits[pool],
+                                           commit_code=lines[commits[pool] - 1].strip()[:80])
+    return None
+
+
+def past_shared_memory(finding):
+    """Whether a finding is an access that starts at or past the end of the kernel's shared memory."""
+    found = re.search(r'pointer byte range \[(\d+), \d+\) exceeds (\d+) bytes', str(finding.get('message')))
+    return bool(finding.get('kind') == 'oob' and found and int(found[1]) >= int(found[2]) <= 1 << 18
+                and '\\"shared\\"' in json.dumps(finding.get('details')))
+
+
 def finding_next_step(tool, finding, source=None, report_file=None):
     """The next_step of a failed CPU check whose first shown finding is `finding`."""
     text = NEXT_STEPS_BY_KIND[finding_class(finding)]
@@ -589,6 +633,9 @@ def finding_next_step(tool, finding, source=None, report_file=None):
         site = blocked_wait_sites(finding, source)
         if site:
             text += DEADLOCK_SITE.format(site=site)
+    late = after_commit(source or '') if finding and past_shared_memory(finding) else None
+    if late:
+        text = late
     if report_file:
         return text + REPORT_POINTER.format(path=report_file) + THEN_EVALUATE
     return text + RECHECK.get(tool, THEN_EVALUATE)

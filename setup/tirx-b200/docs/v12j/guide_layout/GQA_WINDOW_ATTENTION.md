@@ -11,8 +11,7 @@ example.
 
 ## Submission ABI
 
-The authoring boundary accepts the imports `from __future__ import annotations`,
-`from tvm_tirx.backend.cuda.lang import SMEMPool`,
+The authoring boundary accepts the imports `from tvm_tirx.backend.cuda.lang import SMEMPool`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`, `from tvm_tirx.script import tirx as T`,
 `import math` and `import tirx_kernels.tirx_lite as txl`, one decorated gqa_window_attention (buffers
 are passed by position, so its parameters may have other names), and any other Python but the routes
