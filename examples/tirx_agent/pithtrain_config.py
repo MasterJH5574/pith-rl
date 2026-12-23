@@ -15,13 +15,15 @@ dense_zero3_sweep.py).
 
 Optimizer settings mirror setup/tirx-b200/rl/run_one_step.sh (the Megatron arm): Adam lr 1e-6,
 constant schedule, weight decay 0, betas (0.9, 0.98). sequence_length covers the longest single
-sample, --rollout-max-context-len 32768, padded to a multiple of 2 x cp_size.
+sample: async_steps.SEQUENCE_LENGTH, which the RL config's context_tokens must equal
+(async_steps.require_training_context).
 """
 
 from pithtrain.contexts import training as pithtrain_training
 from pithtrain.modules.training import TrainingCfg, make_constant_scheduler
 from torch.optim import AdamW, Optimizer
 
+from examples.tirx_agent.async_steps import SEQUENCE_LENGTH
 from slime.backends.pithtrain_utils.config import PithTrainActorCfg
 
 def make_adam_optimizer(cfg: TrainingCfg) -> tuple[Optimizer, ...]:
@@ -40,7 +42,7 @@ def make_cfg() -> PithTrainActorCfg:
     training.optimizer = make_adam_optimizer
     training.scheduler = make_constant_scheduler
     training.lr = 1.0e-6
-    training.sequence_length = 32768
+    training.sequence_length = SEQUENCE_LENGTH
     return cfg
 
 

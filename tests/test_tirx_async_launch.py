@@ -47,10 +47,11 @@ def launched_arguments(steps=3, save_every=None, groups=None, **extra):
     """The driver's argv from run_async_pithtrain.sh, captured by a stand-in python."""
     with tempfile.TemporaryDirectory() as scratch:
         scratch = Path(scratch)
-        (scratch / 'python').write_text('#!/bin/sh\nprintf "%s\\0" "$@" > "$CAPTURE"\n')
+        (scratch / 'config.json').write_text(json.dumps({'context_tokens': 32768}))
+        (scratch / 'python').write_text('#!/bin/sh\n[ "$1" != -c ] || exec python3 "$@"\nprintf "%s\\0" "$@" > "$CAPTURE"\n')
         (scratch / 'python').chmod(0o755)
         env = dict(os.environ, PATH=f'{scratch}:{os.environ["PATH"]}', CAPTURE=str(scratch / 'argv'),
-                   TIRX_RL_OUTPUT='/tmp/out', TIRX_HF_CHECKPOINT='/ckpt', TIRX_PITHTRAIN_LOAD='/step0',
+                   TIRX_RL_OUTPUT='/tmp/out', TIRX_HF_CHECKPOINT='/ckpt', TIRX_PITHTRAIN_LOAD='/step0', TIRX_RL_CONFIG=str(scratch / 'config.json'),
                    TIRX_ASYNC_STEPS=str(steps))
         if save_every is not None:
             env['TIRX_SAVE_EVERY'] = str(save_every)
@@ -194,7 +195,8 @@ class LaunchScope(unittest.TestCase):
 
     def test_scripts_parse(self):
         for name in ('run_async_pithtrain.sh', 'cluster_async_pithtrain.sh', 'cluster_one_step_pithtrain.sh',
-                     'pithtrain_ray_node.sh', 'megatron_env.sh', 'node_local_output.sh', 'run_one_step_pithtrain.sh'):
+                     'pithtrain_ray_node.sh', 'megatron_env.sh', 'node_local_output.sh', 'run_one_step_pithtrain.sh',
+                     'rollout_args.sh', 'cluster_rollout_bench.sh', 'run_rollout_bench.sh'):
             self.assertEqual(subprocess.run(['bash', '-n', str(RL / name)]).returncode, 0, name)
 
 

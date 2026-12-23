@@ -41,7 +41,6 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
 : "${TIRX_RL_OUTPUT:?Provide a new persistent experiment directory}"
-: "${TIRX_HF_CHECKPOINT:?Provide the verified exact checkpoint}"
 : "${TIRX_PITHTRAIN_LOAD:?Provide the HF -> DCP step-0 root of the same checkpoint (it holds torch-dcp/)}"
 steps=${TIRX_ASYNC_STEPS:?Set the number of asynchronous updates}
 # With a durable root every update saves by default, so a preemption loses at most one step.
@@ -52,7 +51,6 @@ save_every=${TIRX_SAVE_EVERY:-$default_save_every}
   echo "Need 1 <= TIRX_SAVE_EVERY ($save_every) <= TIRX_ASYNC_STEPS ($steps)" >&2; exit 2; }
 groups=${TIRX_GROUPS_IN_FLIGHT:-1}
 [[ $groups =~ ^[12]$ ]] || { echo "TIRX_GROUPS_IN_FLIGHT ($groups) must be 1 or 2" >&2; exit 2; }
-prompt_data=${TIRX_PROMPT_DATA:-setup/tirx-b200/rl/gemm.jsonl}
 load=$TIRX_PITHTRAIN_LOAD save=$TIRX_RL_OUTPUT/checkpoint checkpoint_args=()
 if [[ -n ${TIRX_CHECKPOINT_ROOT:-} ]]; then
   save=$TIRX_CHECKPOINT_ROOT checkpoint_args=(--commit-checkpoints)
@@ -68,30 +66,23 @@ fi
 correction_args=(--use-tis
   --custom-tis-function-path examples.train_infer_mismatch_helper.mis.compute_mis_weights_with_cp
   --custom-config-path examples/train_infer_mismatch_helper/mis.yaml)
-async_args=(--rollout-function-path slime.rollout.fully_async_rollout.generate_rollout_fully_async
-  --eval-function-path slime.rollout.sglang_rollout.generate_rollout
+async_args=(--eval-function-path slime.rollout.sglang_rollout.generate_rollout
   --no-offload-train --train-env-vars '{"SLIME_ENABLE_EXPANDABLE_SEGMENTS":"1"}'
-  --update-weight-transport nccl --flush-cache-interval 0 --sglang-server-concurrency $((20 * groups))
+  --update-weight-transport nccl --flush-cache-interval 0
   --save-without-drain)
-exec python setup/tirx-b200/rl/one_step_driver.py \
-  --train-backend pithtrain --pithtrain-config examples.tirx_agent.pithtrain_config.cfg \
+# What the episodes are and how the engine serves them is a rollout-only run's (rollout_args.sh).
+source setup/tirx-b200/rl/rollout_args.sh "$groups"
+exec python setup/tirx-b200/rl/one_step_driver.py "${rollout_args[@]}" \
   --actor-num-nodes 1 --actor-num-gpus-per-node 8 \
-  --rollout-num-gpus 8 --rollout-num-gpus-per-engine 8 --num-gpus-per-node 8 \
-  --hf-checkpoint "$TIRX_HF_CHECKPOINT" --load "$load" \
-  --save "$save" --save-interval "$save_every" "${checkpoint_args[@]}" \
+  --load "$load" --save "$save" --save-interval "$save_every" "${checkpoint_args[@]}" \
   "${async_args[@]}" \
-  --custom-generate-function-path examples.tirx_agent.generate.generate \
-  --custom-reward-post-process-path examples.tirx_agent.training.post_process_rewards \
   --custom-rollout-log-function-path examples.tirx_agent.training.log_credit_metrics \
   --data-source-path examples.tirx_agent.one_step.BoundedGroupDataSource \
-  --prompt-data "$prompt_data" --input-key prompt --metadata-key metadata \
-  --num-rollout "$steps" --rollout-batch-size "$groups" --n-samples-per-prompt 20 --global-batch-size $((20 * groups)) \
-  --micro-batch-size 1 --rollout-max-context-len 32768 --rollout-max-response-len 8192 \
-  --rollout-temperature 1 --rollout-top-p 1 --rollout-top-k -1 \
+  --num-rollout "$steps" --micro-batch-size 1 \
   --advantage-estimator grpo --kl-coef 0 --entropy-coef 0 --eps-clip 0.2 --eps-clip-high 0.2 \
   --loss-type policy_loss "${correction_args[@]}" --clip-grad 1.0 \
   --rollout-data-postprocess-path examples.tirx_agent.one_step.guard_frozen_batch_pithtrain \
   --custom-pithtrain-before-optimizer-step-hook-path examples.tirx_agent.one_step.guard_optimizer_step_pithtrain \
-  --log-probs-chunk-size 128 --sglang-mem-fraction-static 0.8 \
+  --log-probs-chunk-size 128 \
   --eval-config setup/tirx-b200/rl/weight-sync-eval.json --eval-interval "$steps" --skip-eval-before-train \
   "$@"
