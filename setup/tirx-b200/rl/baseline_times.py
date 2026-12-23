@@ -16,6 +16,11 @@ Reads episode.json, result.json and evaluation-*.json under each ROOT and the ep
 (<episode>.tar.gz). To add a task, or after a change of the GPU, compiler, timer or an oracle, time it first with
 calibrate_registry_task.py, whose requests do time the reference.
 
+baseline-times.json (its calibration values and every spread) was derived on the cluster at 16:29 UTC on 2026-12-23, by
+job 5488017, with P=/mnt/weka/shrd/ci/haok/pith-rl and these ROOTs:
+    $P/*/workspace $P/image-v12r/gate*-checkout/workspace $P/salvage ~/pith-rl/*/workspace
+Runs since then have added, moved and archived requests under them, so the same command can now give other medians.
+
 usage: baseline_times.py OUTPUT.json ROOT... [--jobs N]
 """
 import argparse
