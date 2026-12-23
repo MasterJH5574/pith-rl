@@ -260,10 +260,21 @@ class CompileCauseTests(HarnessTool):
     def test_an_unknown_data_type(self):
         message = 'Unrecognized PTX data type e8m0\n\nError in codegen: cuda'
         source = 'import x\ntxl.cuda.encode(  # out of memory\n    f(d), a_dtype="float8_e4m3fn",\n    sfa_dtype="e8m0", sfb_dtype="e8m0")\n'
-        text = self.cause(source, message)
-        self.assertTrue(text.startswith('line 2: `txl.cuda.encode(`: sfa_dtype, sfb_dtype: "e8m0" is not a data type name of the '
-                                        'compiler. The names it accepts: float4_e2m1fn or e2m1, '), text)
+        def parse(name):
+            if name in ('tf32', 'e2m1'):
+                raise RuntimeError(f'Unrecognized PTX data type {name}')
+            return 0
+        said = 'line 2: `txl.cuda.encode(`: sfa_dtype, sfb_dtype: "e8m0" is not a data type name of the compiler.'
+        ffi = types.ModuleType('tvm_ffi')
+        ffi.get_global_func = {'tirx.intrinsics.cuda.PTXDTypeFromString': parse}.__getitem__
+        with mock.patch.dict(sys.modules, {'tvm_ffi': ffi, 'tvm_tirx': types.ModuleType('tvm_tirx')}):
+            text = self.cause(source, message)
+        self.assertTrue(text.startswith(said + ' Names it accepts include float4_e2m1fn, float6_e2m3fn or e2m3, '), text)
         self.assertIn('float8_e8m0fnu or ue8m0', text)
+        self.assertNotIn('tf32', text)
+        # A compiler that cannot be asked: no names.
+        with mock.patch.dict(sys.modules, {'tvm_ffi': None}):
+            self.assertEqual(self.cause(source, message), said + '\n')
         self.assertTrue(self.cause('SF = "e8m0"\nencode(SF)\n', message).startswith('line 1: `SF = "e8m0"`: "e8m0" is not'))
         self.assertTrue(self.cause('encode(SF)\n', message).startswith('"e8m0" is not'))
 

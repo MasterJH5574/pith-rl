@@ -1112,13 +1112,33 @@ def scope_cause(source, exc, path):
 
 
 # "Unrecognized PTX data type e8m0" names neither the statement nor the names that exist: a blockwise FP8 episode read the
-# compiler's files for nine turns. The names are those of the compiler's DTypeFromString (src/backend/cuda/codegen/ptx.cc).
-DATA_TYPE = ('{where}"{name}" is not a data type name of the compiler. The names it accepts: {names}; and a PTX type with its '
-             'dot, such as .u32.')
+# compiler's files for nine turns. The names are those of the compiler's DTypeFromString (src/backend/cuda/codegen/ptx.cc),
+# and only the ones that the installed compiler accepts are shown.
+DATA_TYPE = '{where}"{name}" is not a data type name of the compiler.{names}'
+DATA_TYPE_NAMES = ' Names it accepts include {names}.'
 DATA_TYPES = ('float4_e2m1fn e2m1', 'float6_e2m3fn e2m3', 'float6_e3m2fn e3m2', 'float8_e4m3fn e4m3', 'float8_e4m3fnuz',
-              'float8_e4m3b11fnuz', 'float8_e5m2 e5m2', 'float8_e8m0fnu ue8m0', 'bfloat16 bf16', 'float16 fp16',
+              'float8_e4m3b11fnuz', 'float8_e5m2 e5m2', 'float8_e5m2fn', 'float8_e5m2fnuz', 'float8_e8m0fnu ue8m0', 'bfloat16 bf16', 'float16 fp16',
               'float32 fp32', 'tf32', 'float64 fp64', 'int1', 'int4', 'uint4', 'int8', 'uint8', 'int16', 'uint16', 'int32',
               'uint32', 'int64', 'uint64')
+
+
+def accepted_data_types():
+    """DATA_TYPES without the names that the installed compiler refuses; empty when it cannot be asked."""
+    try:
+        import tvm_ffi
+        import tvm_tirx  # noqa: F401  (it loads the library that holds the function)
+        parse = tvm_ffi.get_global_func('tirx.intrinsics.cuda.PTXDTypeFromString')
+    except Exception:
+        return []
+
+    def accepted(name):
+        try:
+            parse(name)
+            return True
+        except Exception:
+            return False
+    groups = [[name for name in one.split() if accepted(name)] for one in DATA_TYPES]
+    return [' or '.join(group) for group in groups if group]
 
 
 def data_type_cause(source, message):
@@ -1137,8 +1157,8 @@ def data_type_cause(source, message):
         keywords = [node.arg for node, one in given if isinstance(node, ast.keyword) and one in ast.walk(call)]
         code = source.splitlines()[call.lineno - 1].split('#')[0].strip()[:120]
         where = f'line {call.lineno}: `{code}`: ' + (f'{", ".join(keywords)}: ' if keywords else '')
-    names = ', '.join(' or '.join(one.split()) for one in DATA_TYPES)
-    return DATA_TYPE.format(where=where, name=name, names=names)
+    names = ', '.join(accepted_data_types())
+    return DATA_TYPE.format(where=where, name=name, names=DATA_TYPE_NAMES.format(names=names) if names else '')
 
 
 # "no suitable conversion function from const CUtensorMap to const void *" is about generated code that the model does not
