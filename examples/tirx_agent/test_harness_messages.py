@@ -380,6 +380,11 @@ class MessageTests(HarnessTool):
                 self.assertEqual(run(mode)['dump_files'], text)
                 self.assertFalse(any((workspace / name).exists() for name in files))
                 self.assertNotIn('dump_files', run(mode))  # nothing there to remove
+                # A dump that wrote its files, which a dump beside it then removed, does not say that it wrote none.
+                tool.dump_report = dump
+                run('dump')
+                tool.dump_report = lambda func: (dump(func), tool.remove_dump(workspace))[0]
+                self.assertNotIn('dump_files', run(mode))
 
     def test_entry_keeps_every_other_rule(self):
         code, printed, _ = self.main(self.TEST_KERNEL.replace(BODY, '    w = getattr\n' + BODY), 'racecheck', '--entry', 'probe')

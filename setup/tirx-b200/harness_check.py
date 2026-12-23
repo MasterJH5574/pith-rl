@@ -2979,7 +2979,8 @@ def remove_dump(workspace):
 def note_removed(result, removed, workspace):
     """Say in a dump's result, or in a probe's dump step, that remove_dump's files were not written again."""
     dump = ((result.get('report') or {}).get('steps') or {}).get('dump') if result.get('tool') == 'probe' else result
-    if removed and isinstance(dump, dict) and not any((workspace / name).exists() for name in removed):
+    wrote = isinstance(dump, dict) and isinstance(dump.get('report'), dict)  # it may be removed again by a dump beside it
+    if removed and isinstance(dump, dict) and not wrote and not any((workspace / name).exists() for name in removed):
         dump['dump_files'] = DUMP_REMOVED.format(files=' and '.join(removed))
 
 
