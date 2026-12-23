@@ -8,6 +8,7 @@ import time
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from examples.tirx_agent import run_tool
 
@@ -853,6 +854,26 @@ class ChannelTest(unittest.TestCase):
             else:
                 self.assertIn(expected, reply['output'])
         self.assertEqual(runner.used, 0)
+
+    def test_the_controllers_environment_never_reaches_a_request(self):
+        from examples.tirx_agent import gpu_run
+        # Wherever the option stands: the shim moves a profiler's options after '--' before it.
+        app = ['--', 'python', 'a.py']
+        with mock.patch.dict('os.environ', {'CONTROLLER_ONLY': 'secret'}):
+            for tool, argv in (('kcoral_python', ['-e', 'CONTROLLER_ONLY', '--', 'a.py']),
+                               ('kcoral_python', ['-eCONTROLLER_ONLY', '--', 'a.py']),
+                               ('kcoral_ncu', ['-o', 'r', '--env=CONTROLLER_ONLY', *app]),
+                               ('kcoral_ncu', ['-o', 'r', '-fe', 'CONTROLLER_ONLY', *app]),
+                               ('kcoral_ncu', ['-o', 'r', '--', 'ncu', '-e', 'CONTROLLER_ONLY', *app[1:]]),
+                               ('kcoral_nsys', ['-o', 'r', '--', 'nsys', 'profile', '-e', 'CONTROLLER_ONLY', *app[1:]]),
+                               ('kcoral_compute_sanitizer', ['-e', 'CONTROLLER_ONLY', *app])):
+                with self.subTest(argv=argv):
+                    refused = gpu_run.harness_request(tool, argv, '/workspace')
+                    self.assertIsInstance(refused, str)
+                    self.assertIn('-e CONTROLLER_ONLY: give the variable as NAME=VALUE', refused)
+                    self.assertNotIn('secret', refused)
+            request = gpu_run.harness_request('kcoral_ncu', ['-o', 'r', '-e', 'A=1', *app], '/workspace')
+            self.assertEqual(request['env'], {'A': '1'})
 
     def test_a_tool_waits_a_bounded_time(self):
         spec_path = self.root / '.tirx/gpu_channel.py'

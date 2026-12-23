@@ -357,22 +357,10 @@ def harness_request(tool, argv, cwd, archive=b''):
     (the shim's request_for and use_sent_paths); or the text of its argument error. `-e NAME` must carry
     its value here: the controller's own environment is never read."""
     import contextlib
-    boundary = argv.index('--') if '--' in argv else len(argv)
-    wrapper = argv[:boundary]
-    for index, token in enumerate(wrapper):
-        value = None
-        if token in ('-e', '--env'):
-            value = wrapper[index + 1] if index + 1 < len(wrapper) else ''
-        elif token.startswith('--env='):
-            value = token[len('--env='):]
-        elif token.startswith('-e') and not token.startswith('--') and len(token) > 2:
-            value = token[2:]
-        if value is not None and '=' not in value:
-            return f'{tool}: -e {value}: give the variable as NAME=VALUE'
     shim, errors = _shim(), io.StringIO()
     try:
         with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(errors):
-            request, send, _ = shim.request_for(tool, argv, cwd)
+            request, send, _ = shim.request_for(tool, argv, cwd, own_environment=False)
             shim.use_sent_paths(tool, request, send, shim.archive_names(archive), cwd)
     except SystemExit as error:
         text = errors.getvalue().replace(' --remote REMOTE', '') or str(error.code)

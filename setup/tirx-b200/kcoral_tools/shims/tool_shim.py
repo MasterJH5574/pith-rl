@@ -314,15 +314,30 @@ def _absolute(path, cwd):
     return posixpath.normpath(posixpath.join(cwd, str(path)))
 
 
-def request_for(tool, argv, cwd):
+def valueless_environment(argv):
+    """The first `-e NAME` without a value among argv's options as the harness parses them (also `-fe NAME`), or None."""
+    import argparse
+    from evolution.remote.kcoral_tool import add_wrapper_args
+    parser = argparse.ArgumentParser(allow_abbrev=False, add_help=False)
+    add_wrapper_args(parser)
+    parser.add_argument('-f', action='store_true')
+    args, _ = parser.parse_known_args(with_remote(argv[:argv.index('--')] if '--' in argv else argv))
+    return next((entry for entry in args.env if '=' not in entry), None)
+
+
+def request_for(tool, argv, cwd, own_environment=True):
     """(request, --send paths, notes) of a tool's command line run in directory `cwd`: parsed as the
-    harness does, with its checks. The controller rebuilds every request this way from the argv and
+    harness does, with its checks. Without own_environment (the controller) `-e NAME` must carry its value: this
+    process's environment is not the workspace's. The controller rebuilds every request this way from the argv and
     directory the tool sent, so a request is never more than this command line allows. Argument
     errors exit (SystemExit) as argparse does."""
     notes = []
     if tool == 'kcoral_python':
         argv = python_arguments(argv, notes)
     argv = profiler_command_line(tool, argv, notes)
+    bare = None if own_environment else valueless_environment(argv)  # after the options were moved
+    if bare is not None:
+        sys.exit(f'{tool}: -e {bare}: give the variable as NAME=VALUE')
     parsed = module(tool).parse_args(with_remote(argv))
     request = {'tool': tool}
     if tool == 'kcoral_python':
