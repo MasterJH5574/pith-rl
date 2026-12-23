@@ -139,7 +139,7 @@ chmod 1777 /workspace
 tirx-harness skills install --dest /opt/tirx-docs --no-fetch --force
 mkdir -p /opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels
 cp -a /opt/venv/lib/python3.12/site-packages/tirx_kernels/. /opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/
-for file in factory_contract.py exploration_contract.py checker_compat.py harness_check.py public_case.py cpu_gate.py attention_reference.py zoo_reference.py; do
+for file in factory_contract.py exploration_contract.py checker_compat.py harness_check.py check_record.py public_case.py cpu_gate.py attention_reference.py zoo_reference.py; do
   cp "/input/$file" "/opt/$file"
 done
 # GEMM.md and ATTENTION.md are not baked in: every task's guide, these two included, is mounted from

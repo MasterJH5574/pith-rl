@@ -14,6 +14,8 @@ import types
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from .finding_feedback import check_record
+
 GATE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200/cpu_gate.py'
 TOOL = Path(__file__).resolve().parents[2] / 'setup/tirx-b200/harness_check.py'
 
@@ -201,6 +203,7 @@ class TraceLimitTests(unittest.TestCase):
 def load_tool(check):
     """The model-facing harness_check.py with check() replaced; its own imports stubbed."""
     stubs = {name: types.ModuleType(name) for name in ('factory_contract', 'checker_compat')}
+    stubs['check_record'] = check_record  # beside harness_check.py in /opt
     stubs['factory_contract'].load_kernel = stubs['factory_contract'].validate = None
     for name in ('CheckerUnsupportedError', 'normalize_for_checks', 'checked_loop_form', 'representative_check'):
         setattr(stubs['checker_compat'], name, None)

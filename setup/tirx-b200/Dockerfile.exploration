@@ -6,7 +6,7 @@ RUN pip install --no-cache-dir -r /opt/requirements-development.lock && pip chec
 RUN rm -rf /opt/trusted /opt/tirx-docs/local /opt/tirx-docs/legacy /opt/static_checks.py /opt/check_and_dump.py /opt/reference-static-checks.json
 COPY wiki/references/manuals/ptx_isa.rst /opt/tirx-docs/tirx-wiki/references/manuals/ptx_isa.rst
 COPY kernel-reference /opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels
-COPY factory_contract.py zoo_reference.py checker_compat.py exploration_contract.py harness_check.py public_case.py cpu_gate.py /opt/
+COPY factory_contract.py zoo_reference.py checker_compat.py exploration_contract.py harness_check.py check_record.py public_case.py cpu_gate.py /opt/
 # Keep the executable GEMM reference identical to the archived public checkout.
 COPY zoo_reference.py /opt/venv/lib/python3.12/site-packages/tirx_kernels/gemm/fp16_bf16_gemm.py
 COPY EXPLORATION.md /opt/tirx-docs/EXPLORATION.md

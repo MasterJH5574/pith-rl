@@ -18,7 +18,8 @@ import types
 import unittest
 from unittest import mock
 
-from . import finding_feedback, task_registry
+from . import task_registry
+from .finding_feedback import check_record
 
 # Loaded once, before tool()'s patch of sys.modules: a module first imported inside it is dropped and imported
 # again by the next test, which NumPy refuses.
@@ -274,9 +275,10 @@ class MessageTests(HarnessTool):
             self.assertEqual(tool.with_next_steps(probe)['next_step'], text)
             slow = {**finding, 'details': {**finding['details'], 'resource': 'wall_time',
                                            'limit': {'kind': 'milliseconds', 'value': 5000}}}
-            self.assertIn('(wall_time: 5000 ms)', tool.limit_reached(slow))
-            for other in ({**finding, 'details': {'reason': 'native_frontend_unsupported'}}, {'kind': 'data_race'}, None):
-                self.assertIsNone(tool.limit_reached(other))
+            cause = lambda one: tool.say(check_record.finding_record(one, check_record.Kernel()), 'cause')  # noqa: E731
+            self.assertIn('(wall_time: 5000 ms)', cause(slow))
+            for other in ({**finding, 'details': {'reason': 'native_frontend_unsupported'}}, {'kind': 'data_race'}):
+                self.assertIsNone(cause(other))
 
     def test_only_a_check_without_a_verdict_has_that_status(self):
         with self.tool() as tool:
@@ -1014,8 +1016,9 @@ class WhereAndStopTests(HarnessTool):
     stopped (engine_stop), and what a passed check's findings are. The gate's verdicts are unchanged."""
 
     def where(self, finding, *others):
-        with self.tool() as tool:
-            return tool.finding_where(finding, KERNEL_SOURCE.splitlines(), tool.operation_lines([finding, *others]))
+        kernel = check_record.Kernel(KERNEL_SOURCE)
+        operations = check_record.operation_lines([finding, *others], kernel)
+        return check_record.say(check_record.finding_record(finding, kernel, operations), 'where')
 
     def test_a_finding_with_its_operations_spans_names_their_lines(self):
         race = {'status': 'error', 'kind': 'data_race', 'message': 'race',
@@ -1042,11 +1045,11 @@ class WhereAndStopTests(HarnessTool):
                                  '32224 was materialized with zero', 'uninitialized_read', 'review')
         self.assertEqual(self.where(uninitialized),
                          'no kernel.py line recorded for the operation; the finding is attributed to the whole kernel '
-                         '(kernel.py:1), not to one statement')
+                         '(kernel.py:1 `@kernel`), not to one statement')
         element = {'status': 'error', 'kind': 'oob', 'message': 'out-of-bounds access',
                    'details': {'operation': {'source_op_id': 7, 'source': {
                        'source_op_id': 7, 'kind': 'TensorLoad', 'source_text': 'v[129]', 'source_span': None}}}}
-        self.assertEqual(self.where(element), 'no kernel.py line recorded for the operation; its TIR form: `v[129]`')
+        self.assertEqual(self.where(element), 'no kernel.py line recorded for the operation; its TIR form: `v[129]` (an element read)')
 
     def test_an_anchor_of_an_operation_is_its_line(self):
         # Blockwise FP8 (best start), episode 16: evaluate named line 85, the model's own check no line.
@@ -1055,7 +1058,6 @@ class WhereAndStopTests(HarnessTool):
         finding = {'status': 'incomplete', 'kind': 'analysis_incomplete', 'message': message, 'details': {
             'kind': 'analysis_incomplete', 'reason': 'native_frontend_unsupported', 'source_anchor': anchor}}
         self.assertEqual(self.where(finding), 'kernel.py:4 `b = 2`')
-        self.assertEqual(finding_feedback.where(finding, KERNEL_SOURCE), 'kernel.py:4 `b = 2`')
         # The line of an operation that the finding records itself comes first, and an anchor without a line adds none.
         finding['details']['operation'] = located(585, 3)
         self.assertEqual(self.where(finding), 'kernel.py:3 `a = 1`')
@@ -1072,8 +1074,7 @@ class WhereAndStopTests(HarnessTool):
                                'kernel:0/warp:16/seq:35/source:op:10638/loops:[]',
                     'details': {'operation': {'kernel_index': 0, 'source_op_id': 10638}}}
         self.assertEqual(self.where(overflow, other), 'no kernel.py line recorded for the operation')
-        with self.tool() as tool:
-            self.assertEqual(tool.operation_lines([other]), {(1, 10638): (4,)})
+        self.assertEqual(check_record.operation_lines([other], check_record.Kernel()), {(1, 10638): (4,)})
         # Its message names kernel 1: then the line of kernel 1's operation.
         overflow['message'] = overflow['message'].replace('kernel:0/', 'kernel:1/')
         overflow['details'] = {}
@@ -1088,23 +1089,26 @@ class WhereAndStopTests(HarnessTool):
         race = {'status': 'error', 'kind': 'data_race', 'message': 'r',
                 'details': {'current': {'access_kind': 'read', 'operation': located(1048, 5)}}}
         with self.tool() as tool:
-            stop = tool.engine_stop({'findings': [anchored(rule), race]}, KERNEL_SOURCE)
-            self.assertEqual(stop, 'The check stopped at an operation of the kernel (kernel.py:5 `c = a + b`). The '
+            def engine(*findings):
+                result = {'tool': 'racecheck', 'failure_kind': 'checker_execution', 'report': {'findings': list(findings)}}
+                return tool.say(tool.stop_record(result, KERNEL_SOURCE), 'engine')
+            stop = engine(anchored(rule), race)
+            self.assertEqual(stop, 'racecheck stopped at an operation of the kernel (kernel.py:5 `c = a + b`). The '
                                    'checker reported: ' + rule)
             # Legal PTX the engine does not model is stated as the checker's report, never as a rule.
             commit = 'warp 0 failed: tcgen05.commit requires one issuing lane, got 2'
-            self.assertEqual(tool.engine_stop({'findings': [anchored(commit)]}, KERNEL_SOURCE),
-                             'The check stopped at an operation of the kernel (no kernel.py line recorded for the '
-                             'operation; the finding is attributed to the whole kernel (kernel.py:1), not to one '
+            self.assertEqual(engine(anchored(commit)),
+                             'racecheck stopped at an operation of the kernel (no kernel.py line recorded for the '
+                             'operation; the finding is attributed to the whole kernel (kernel.py:1 `@kernel`), not to one '
                              'statement). The checker reported: ' + commit)
             # A proven engine error (checker_findings) or a check without one: nothing.
             proven = 'warp 6 failed: raw mxf8f6f4 descriptor requires UE8M0 scales and valid K/reserved bits'
-            self.assertIsNone(tool.engine_stop({'findings': [anchored(proven)]}, KERNEL_SOURCE))
+            self.assertIsNone(engine(anchored(proven)))
             result = {'tool': 'racecheck', 'failure_kind': 'checker_execution',
                       'report': {'verdict': 'error', 'summary': 'racecheck ERROR', 'findings': [anchored(rule), race]}}
             self.assertEqual(tool.with_facts(result, KERNEL_SOURCE)['report']['summary'],
                              'racecheck ERROR. ' + stop + '\n' + tool.INCOMPLETE)
-            for text in (stop, tool.ENGINE_STOP):
+            for text in (stop, check_record.ENGINE_STOP):
                 for word in ('breaks', 'rule', 'defect', 'not a', 'limit'):
                     self.assertNotIn(word, text.replace(rule, ''))
             # The class of every such kind is unchanged: the check did not finish.
@@ -1183,7 +1187,7 @@ class WhereAndStopTests(HarnessTool):
             tool.KERNEL_FILE, tool.KERNEL_PATH = 'pipeline.py', os.path.realpath(directory) + '/pipeline.py'
             spans = [{'kind': 'span', 'source_name': name, 'line': line} for name, line in (
                 (tool.KERNEL_PATH, 133), ('/opt/venv/lib/python3.12/site-packages/tvm_tirx/backend/cuda/lang/pipeline.py', 194))]
-            self.assertEqual(tool._span_chain({'kind': 'sequential', 'spans': spans}), (133,))
+            self.assertEqual(tool.checked_kernel('').chain({'kind': 'sequential', 'spans': spans}), (133,))
         shown = run(race, 'kernel2.py', 'checker_findings')
         self.assertEqual(shown['report']['findings'][0]['where'], 'write at kernel2.py:3 `a = 1`')
         self.assertEqual(shown['report']['findings'][0]['message'], race['message'])
@@ -1196,7 +1200,7 @@ class WhereAndStopTests(HarnessTool):
                          'no kernel2.py line recorded for the operation')
         # A line of another file than the checked one is still not a line of the kernel.
         self.assertEqual(run(race, 'kernel.py', 'checker_findings')['report']['findings'][0]['where'],
-                         'no kernel.py line recorded for the operation; its TIR form: `T.ptx.st(...)`')
+                         'no kernel.py line recorded for the operation; its TIR form: `T.ptx.st(...)` (a call of ptx.st)')
 
     def test_a_helper_statement_names_its_caller(self):
         op = located(585, 4)

@@ -136,7 +136,7 @@ SPEC_FILE_LIMIT = 4 * 1024**2
 # Through image v9 every registry task's guide was also mounted under this generic name. A task's
 # guide now has only its own name, and no pin may put task content under the generic one.
 GENERIC_GUIDE = '/opt/tirx-docs/EXPLORATION.md'
-IMAGE_TOOL_FILES = {'harness_check.py', 'cpu_gate.py', 'factory_contract.py', 'exploration_contract.py',
+IMAGE_TOOL_FILES = {'harness_check.py', 'check_record.py', 'cpu_gate.py', 'factory_contract.py', 'exploration_contract.py',
                     'checker_compat.py', 'public_case.py', 'tirx-exec.py'}
 
 
@@ -438,7 +438,7 @@ def opt_view(image_opt, view, files, binds=None, masks=()):
 # contract message can change by re-promoting an executor instead of rebuilding the image. An
 # executor promoted before gate pins existed pins none, and one promoted before the contracts were
 # pinned pins only LEGACY_GATE_FILES; their sandboxes keep the image's copies of the rest.
-GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py', 'factory_contract.py',
+GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py', 'check_record.py', 'factory_contract.py',
               'exploration_contract.py', 'public_case.py')
 LEGACY_GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py')
 

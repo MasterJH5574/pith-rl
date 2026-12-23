@@ -74,7 +74,9 @@ class NameHints(unittest.TestCase):
         from unittest import mock
         numsim = types.ModuleType('tirx_harness.numsim')
         numsim.UnsupportedTIRxError = type('UnsupportedTIRxError', (Exception,), {})
-        patcher = mock.patch.dict(sys.modules, {'tirx_harness': types.ModuleType('tirx_harness'), 'tirx_harness.numsim': numsim})
+        from .finding_feedback import check_record
+        patcher = mock.patch.dict(sys.modules, {
+            'check_record': check_record, 'tirx_harness': types.ModuleType('tirx_harness'), 'tirx_harness.numsim': numsim})
         patcher.start()
         self.addCleanup(patcher.stop)
         spec = importlib.util.spec_from_file_location('harness_check_for_hints', BASE / 'harness_check.py')

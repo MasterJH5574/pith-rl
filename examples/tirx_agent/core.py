@@ -443,23 +443,6 @@ def _timing(report, start_ms=None):
     return timing
 
 
-def _blocking_check(report, severity=False):
-    """(tool, item) of the CPU check that ended this evaluation, else (None, {}); with severity, the
-    one with the most severe verdict (finding_feedback.blocking_check)."""
-    return feedback.blocking_check(report, severity)
-
-
-def _finding(finding, source=None, operations=None):
-    # where: the finding's kernel.py lines (finding_feedback.location), which its clipped details may
-    # have cut.
-    shown = {'kind': finding.get('kind'), 'where': feedback.location(finding, source, operations),
-             'message': _clip(feedback.message_of(finding), FINDING_CHARS)}
-    if finding.get('details'):
-        details = json.dumps(finding['details'], default=str)
-        shown['details'] = json.loads(details) if len(details) <= FINDING_CHARS else _clip(details, FINDING_CHARS)
-    return shown
-
-
 def _cuda_error(text):
     """The line of an error text that names the CUDA error, else its last lines."""
     lines = [line.strip() for line in str(text).splitlines() if line.strip()]
@@ -524,36 +507,17 @@ def evaluate_messages(config):
 
 
 def unsupported_operation(check):
-    """{operation, line, reason, finding} of the first finding a CPU check could not analyze, from its
-    report: the operation's TIRx op name and its kernel.py line where the finding records them."""
+    """{operation, line, reason, limit, finding} of the first finding a CPU check could not analyze, from its
+    report: the operation's TIRx op name and its kernel.py line where the finding records them, or the checker's own limit."""
     findings = [f for f in ((check.get('report') or {}).get('findings') or [])
                 if isinstance(f, dict) and (f.get('status') == 'incomplete' or f.get('kind') == 'analysis_incomplete')]
     if not findings:
         return None
-    finding = findings[0]
-    details = finding.get('details') or {}
-    message = str(finding.get('message') or details.get('message') or '')
-    source = (details.get('operation') or {}).get('source') or {}
-    span = source.get('source_span') or (details.get('source_anchor') or {}).get('source_span') or {}
-    operation = source.get('op_name')
-    reason = details.get('reason')
-    called = re.search(r'Call\(([A-Za-z_][\w.]*)\(', message)
-    if not operation and called:
-        operation = called[1]
-    tail = re.search(r'\)->[^)]*\):\s*(.+)$', message)
-    if reason == 'native_frontend_unsupported' and tail:
-        reason = tail[1]
-    line = None
-    if str(span.get('source_name', '')).endswith('kernel.py') and span.get('line'):
-        line = f"kernel.py:{span['line']}"
-    limit = details.get('limit') if isinstance(details.get('limit'), dict) else {}
-    if reason == 'resource_limit' and isinstance(details.get('resource'), str):  # a limit of the checker, no operation
-        limit = details['resource'] + ('' if limit.get('value') is None else f": {limit['value']}" + (
-            ' ms' if limit.get('kind') == 'milliseconds' else ''))
-    else:
-        limit = None
-    shown = {'operation': operation, 'line': line, 'reason': reason, 'limit': limit, 'finding': _clip(message, FINDING_CHARS)}
-    return {k: v for k, v in shown.items() if v}
+    [record] = feedback.records(check, findings[:1])
+    line = f"kernel.py:{record['places'][0]['line']}" if record['places'] else None
+    shown = {**record['evidence']['unsupported'], 'line': line, 'limit': record['evidence'].get('limit'),
+             'finding': _clip(record['raw'] or (findings[0].get('details') or {}).get('message') or '', FINDING_CHARS)}
+    return {k: shown[k] for k in ('operation', 'line', 'reason', 'limit', 'finding') if shown[k]}
 
 
 # "evaluate_next_step" (generate.py; off by default): each evaluate result also says what its status and
@@ -694,7 +658,7 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     if report.get('correct') and report.get('eligible', True):
         shown.update(status='passed', **_timing(report, start_ms))
     else:
-        tool, check = _blocking_check(report, 'severity' in findings)
+        tool, check = feedback.blocking_check(report, 'severity' in findings)
         shown['status'] = 'failed' if failure_credit(report) == -1 else 'not_graded'
         if unchecked:
             shown.update(_timing(unchecked, start_ms))
@@ -749,8 +713,7 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                         'gpu_execution_unconfirmed') and error:
                 details['error'] = _clip(error)
             if unchecked:
-                checks = report.get('cpu_checks')
-                stop = feedback.engine_stop(checks, source) or feedback.no_verdict_stop(checks, source)
+                stop = feedback.no_verdict_stop(report.get('cpu_checks'), source)
                 reason = shown['message']
                 for ending in (NOT_GRADED, CPU_NO_VERDICT, COMPILE_FAILED):
                     reason = reason.removesuffix(ending)
@@ -774,8 +737,10 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 # counts those.
                 shown['message'] = (feedback.BLOCKS.format(tool=tool, total=counted) if marked
                                     else _clip(checked.get('summary') or f'{tool} reported findings'))
-                operations = feedback.operation_lines(checked.get('findings'))
-                details['findings'] = [_finding(f, source, operations) for f in listed[:FINDINGS_SHOWN]]
+                shown_findings = listed[:FINDINGS_SHOWN]
+                details['findings'] = [
+                    {'kind': f.get('kind'), **feedback.shown_finding(f, found, FINDING_CHARS, details=True)}
+                    for f, found in zip(shown_findings, feedback.records(check, shown_findings, source))]
                 details['findings_total'] = (check.get('proven_findings_total', len(listed)) if marked
                                              else checked.get('findings_total', len(listed)))
             elif kind == 'correctness' and isinstance(cases, list) and cases:
@@ -803,7 +768,7 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             # _evaluate_unfinished): where the engine stopped them, and what the checker reported or, at a
             # barrier or an access past the shared memory's end, saw.
             unfinished = (report.get('cpu_gate_unfinished') or {}).get('cpu_checks')
-            stop = feedback.engine_stop(unfinished, source) or feedback.no_verdict_stop(unfinished, source)
+            stop = feedback.no_verdict_stop(unfinished, source)
             if stop:
                 details['cpu_check'] = stop
         if details:
