@@ -212,5 +212,17 @@ class ProgressTests(unittest.TestCase):
             self.assertEqual(len(re.findall('^probe: ', err, re.M)), 5)
 
 
+class ProgressStreamTests(HarnessTool):
+    def test_the_shell_may_be_process_1(self):
+        """In the sandbox it is; its stderr is taken when the tool's own is stdout (2>&1)."""
+        with self.tool() as tool:
+            same, other = os.stat('/'), os.stat(__file__)
+            with (mock.patch.object(tool.os, 'fstat', lambda fd: same if fd in (1, 2) else other),
+                  mock.patch.object(tool.os, 'getppid', lambda: 1),
+                  mock.patch.object(tool.os, 'open', return_value=77) as opened):
+                self.assertEqual(tool.progress_stream(), 77)
+        self.assertEqual(opened.call_args[0][0], '/proc/1/fd/2')
+
+
 if __name__ == '__main__':
     unittest.main()

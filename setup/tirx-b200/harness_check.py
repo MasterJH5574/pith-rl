@@ -1439,7 +1439,7 @@ def progress_stream():
         if usable(2):
             return 2
         pid = os.getppid()
-        while pid > 1:
+        while pid:  # the sandbox runs the command's shell as process 1
             fd = os.open(f'/proc/{pid}/fd/2', os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK | os.O_NOCTTY)
             if usable(fd):
                 return fd
