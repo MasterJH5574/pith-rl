@@ -464,7 +464,11 @@ class CheckerCrashDiagnosisTests(unittest.TestCase):
     def test_a_crash_tvm_rejects_on_compile_is_a_compile_error(self):
         import signal
         for error in ('Check failed: (a_ty is bool) is false',
-                      'NVRTC compilation failed:\ntvm_kernels.cu(405): error: identifier "v_8" is undefined'):
+                      'NVRTC compilation failed:\ntvm_kernels.cu(405): error: identifier "v_8" is undefined',
+                      # A real error that quotes an allocation failure's words is still the kernel's.
+                      'Check failed: unknown intrinsic "std::bad_alloc"',
+                      'NVRTC compilation failed:\ntvm_kernels.cu(9): error: #error directive: memory allocation '
+                      'of 64 bytes failed\n  #error memory allocation of 64 bytes failed\n  std::bad_alloc\n'):
             status, out = self.run_forked(self.crashing(), self.compiled(error))
             self.assertTrue(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status)
             checks = json.loads(out)
@@ -488,6 +492,8 @@ class CheckerCrashDiagnosisTests(unittest.TestCase):
                               self.compiled('Cannot find CUDA headers in /usr/local/cuda. Searched in: [].'),
                               self.compiled('NVRTC compilation failed:\ntvm_kernels.cu(3): catastrophic error: '
                                             'cannot open source file "cuda_fp8.h"'),
+                              self.compiled('std::bad_alloc'), self.compiled('InternalError: std::bad_alloc'),
+                              self.compiled('nvcc failed:\nmemory allocation of 1073741824 bytes failed\nAborted'),
                               self.compiled('some tool failed', compiler=None)):
             status, out = self.run_forked(self.crashing(), compile_check)
             self.assertTrue(os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGABRT, status)
@@ -778,12 +784,14 @@ class OverflowDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('details', shown)
 
 
-def killed_gate(exit_code=137, checks_seconds=599.76, clean=False, cpu_seconds=None, oom_kills=0, cpu_time_limit=None):
+def killed_gate(exit_code=137, checks_seconds=599.76, clean=False, cpu_seconds=None, oom_kills=0, cpu_time_limit=None,
+                message='Killed'):
     """An Enroot gate as the 2026-11-24 step-9 episode's: RLIMIT_CPU (enroot_entry.py) killed the
     checker at its budget; the shell exited 128 + SIGKILL and printed "Killed"; the worker's own
     wall-clock limit did not fire (timed_out False). clean: a gate that passed instead. cpu_seconds:
     the CPU time the worker reports for the gate's processes (none: a worker without it).
-    oom_kills: the OOM kills the worker counted in its step cgroup (None: a worker without it)."""
+    oom_kills: the OOM kills the worker counted in its step cgroup (None: a worker without it).
+    message: the gate's own last stderr line."""
     start = 1_700_000_000.0
     marks = (f'tirx-gate-timing registry_copy_start {start - 0.2}\ntirx-gate-timing registry_copy_done {start - 0.1}\n'
              f'tirx-gate-timing python_start {start}\n')
@@ -814,7 +822,7 @@ def killed_gate(exit_code=137, checks_seconds=599.76, clean=False, cpu_seconds=N
             if cpu_time_limit is not None:
                 used['cpu_time_limit'] = cpu_time_limit
             return {'exit_code': exit_code, 'timed_out': False, 'truncated': False, 'stdout': b'',
-                    'stderr': marks + f'Killed\ntirx-gate-timing python_done {start + checks_seconds}\n', **used}
+                    'stderr': marks + f'{message}\ntirx-gate-timing python_done {start + checks_seconds}\n', **used}
     return Gate()
 
 
@@ -1256,6 +1264,14 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('cpu_checks', report)
                 gpu.assert_not_called()
         self.assertEqual(self.gates(), [('preflight-001', '64g', 600), ('preflight-001-escalated', '64g', ESCALATION_SECONDS)])
+
+    async def test_a_rust_allocation_abort_is_out_of_memory_not_a_crash(self):
+        aborted = lambda message: killed_gate(exit_code=134, checks_seconds=50., message=message)
+        report, gates, _, _ = await self.evaluate(aborted('memory allocation of 34359738368 bytes failed'))
+        self.assertEqual((report['failure_kind'], gates), ('cpu_check_memory_exceeded', 1))
+        # Exit 134 with any other message is still a crash, and is repeated once.
+        report, gates, _, _ = await self.evaluate(aborted('Aborted'), aborted('Aborted'))
+        self.assertEqual((report['failure_kind'], gates), ('cpu_check_crashed', 2))
 
     async def test_a_crash_then_a_repeat_out_of_memory_keeps_the_crash(self):
         from .core import tool_result

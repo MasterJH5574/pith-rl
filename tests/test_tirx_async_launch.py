@@ -262,8 +262,8 @@ class DeferredLaunch(unittest.TestCase):
         self.assertEqual(words[:2], ['TIRX_ASYNC_STEPS=3', 'TIRX_GROUPS_IN_FLIGHT=2'])
         self.assertIn('--time=1440:00', words)
         words = shlex.split(self.defer.pithtrain_command('async-pithtrain', '1', 'a,b', 'r', 's', 1, None, None,
-                                                         2, '24,16'))
-        self.assertEqual(words[:3], ['TIRX_ASYNC_STEPS=1', 'TIRX_GROUPS_IN_FLIGHT=2', 'TIRX_SANDBOX_SLOTS=24,16'])
+                                                         2, '24,24'))
+        self.assertEqual(words[:3], ['TIRX_ASYNC_STEPS=1', 'TIRX_GROUPS_IN_FLIGHT=2', 'TIRX_SANDBOX_SLOTS=24,24'])
         self.assertIn('--time=720:00', words)
 
     def test_resume_command(self):

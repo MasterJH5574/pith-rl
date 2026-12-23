@@ -102,7 +102,7 @@ python3 setup/tirx-b200/rl/defer_cpu_validation.py --array 3006977 --expected-al
   --context-result /mnt/weka/shrd/ci/haok/pith-rl/tirx-rl-integration/workspace/pithtrain-contexts/3185709.122/group-alignment.json
 ```
 
-It submits `TIRX_ASYNC_STEPS=3 TIRX_GROUPS_IN_FLIGHT=2 env -u SLURM_OVERLAP srun --jobid=3280666 … --nodelist=fs-mbz-gpu-086 … --mem=800G … cluster_async_pithtrain.sh <context result> <step-0 load> : … --nodelist=fs-mbz-gpu-266 … --mem=300G …` with the same script and arguments. Add `--sandbox-slots 24,16` (for example) to leave node 1 more room.
+It submits `TIRX_ASYNC_STEPS=3 TIRX_GROUPS_IN_FLIGHT=2 env -u SLURM_OVERLAP srun --jobid=3280666 … --nodelist=fs-mbz-gpu-086 … --mem=800G … cluster_async_pithtrain.sh <context result> <step-0 load> : … --nodelist=fs-mbz-gpu-266 … --mem=300G …` with the same script and arguments. **`memory-check` now refuses this two-group run**, also with `--sandbox-slots 24,16`, because each CPU gate gets 64 GB (the trainer node would need 24 × 32 + 2 × 64 = 896 GB and has 775 GB free). Two groups need more work first: only two 64 GB CPU gates fit on the trainer node at once, and a 16 GB judge build there cuts that to one. Until then use one group with the default slots `0,24`.
 
 **Afterwards, check:**
 - `driver-result.json`: `passed`, 3 updates, `weight_version: "4"`.

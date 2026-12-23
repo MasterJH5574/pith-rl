@@ -142,10 +142,13 @@ def _memory(result):
 
 
 def _out_of_memory(result):
-    """The gate ran out of its sandbox's memory: Python's MemoryError, or the memory cgroup's OOM
-    killer ending the checker (memory_kill: exit 137 with "Killed", that neither the budget nor the
-    CPU-time limit explains)."""
-    return 'MemoryError' in (result.stderr or '')[-2500:] or bool(getattr(result, 'memory_kill', None))
+    """The gate ran out of its sandbox's memory: Python's MemoryError, Rust's allocator aborting (exit
+    134 with its message; any other abort is a crash), or the memory cgroup's OOM killer ending the
+    checker (memory_kill: exit 137 with "Killed", that neither the budget nor the CPU-time limit
+    explains)."""
+    stderr = (result.stderr or '')[-2500:]
+    return ('MemoryError' in stderr or bool(getattr(result, 'memory_kill', None))
+            or (result.returncode == 134 and bool(re.search(r'memory allocation of \d+ bytes failed', stderr))))
 
 
 # How the checker reports running out of the sandbox's memory inside a check: Rust's allocator
