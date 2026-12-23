@@ -322,14 +322,32 @@ class MessageTests(HarnessTool):
             marked, now = saved('dump'), hashlib.sha256(kernel.read_bytes()).hexdigest()
             self.assertEqual(next(iter(marked)), 'outdated')
             self.assertTrue(marked['outdated'].startswith(
-                f"This report is not about the current kernel.py: its dump checked sha256 {sha256[:12]} at "
-                f"{first['checked']['at']}, and the file was {now[:12]} when racecheck started at "), marked['outdated'])
+                'When racecheck started at '), marked['outdated'])
+            self.assertTrue(marked['outdated'].endswith(f", kernel.py was sha256 {now[:12]}; this report's dump checked sha256 "
+                                                        f"{sha256[:12]} at {first['checked']['at']}."), marked['outdated'])
             self.assertEqual({k: v for k, v in marked.items() if k != 'outdated'}, first)
             self.assertNotIn('outdated', saved('racecheck'))
             self.assertNotIn('outdated', saved('synccheck'))
             self.assertEqual((workspace / 'notes-report.json').read_text(), '[1]')
             self.assertFalse(any('checked' in json.loads(line) or 'outdated' in json.loads(line)
                                  for line in out.getvalue().splitlines()))  # the printed result is this check's
+            kernel.write_text(GOOD)      # the earlier bytes again
+            run('racecheck')
+            self.assertEqual(saved('dump'), first)
+            kernel.write_text(GOOD + '# changed')
+            # A report that another check writes while this one marks it is kept.
+            replaced, read = json.dumps({**first, 'reason': 'new'}), Path.read_text
+            reads = []
+
+            def read_text(path, *args):
+                text = read(path, *args)
+                if path.name == 'dump-report.json' and not reads:
+                    reads.append(path.write_text(replaced))
+                return text
+            with mock.patch.object(Path, 'read_text', read_text):
+                tool.mark_outdated(kernel, 'racecheck', workspace)
+            self.assertEqual((workspace / 'dump-report.json').read_text(), replaced)
+            self.assertEqual(list(workspace.glob('*.tmp')), [])
             run('dump')                  # a new report takes its place
             self.assertEqual((saved('dump')['checked']['sha256'], 'outdated' in saved('dump')), (now, False))
 

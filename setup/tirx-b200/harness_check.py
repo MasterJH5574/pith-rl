@@ -2925,28 +2925,34 @@ def parser():
 # A grouped GEMM episode read the probe-report.json of an earlier kernel three times after standalone racechecks of
 # later ones: each command writes only its own report file. A report file therefore says which bytes it is about, and a
 # check marks the others that are about earlier bytes of the file it checks.
-OUTDATED = ('This report is not about the current {name}: its {tool} checked sha256 {then} at {at}, and the file was {now} '
-            'when {mode} started at {started}.')
+OUTDATED = "When {mode} started at {started}, {name} was sha256 {now}; this report's {tool} checked sha256 {then} at {at}."
 
 
 def mark_outdated(path, mode, workspace):
-    """Put `outdated` first in the finished report files of `workspace` that are about other bytes of the file `path`."""
+    """Put `outdated` first in the finished report files of `workspace` that are about other bytes of the file `path`, and
+    remove it from those that are about its present bytes again."""
     try:
         file, now = str(Path(path).resolve()), hashlib.sha256(Path(path).read_bytes()).hexdigest()
         for report in sorted(workspace.glob('*-report.json')):
             try:
-                result = json.loads(report.read_text())
+                read = report.read_text()
+                result = json.loads(read)
                 checked = result['checked']
-                if result['status'] == 'unfinished' or checked['file'] != file or checked['sha256'] == now:
+                current = checked['sha256'] == now
+                if result['status'] == 'unfinished' or checked['file'] != file or (current and 'outdated' not in result):
                     continue
             except (OSError, ValueError, KeyError, TypeError):
                 continue  # not a report of this tool
             result.pop('outdated', None)
             text = OUTDATED.format(name=Path(path).name, tool=result.get('tool'), then=checked['sha256'][:12],
                                    at=checked['at'], now=now[:12], mode=mode, started=time.strftime(CHECKED_AT))
-            temporary = report.with_name(report.name + '.tmp')
-            temporary.write_text(json.dumps({'outdated': text, **result}, separators=(',', ':')))
-            os.replace(temporary, report)
+            # Its own name: checks that run at the same time mark the same reports.
+            temporary = report.with_name(f'{report.name}.{os.getpid()}.tmp')
+            temporary.write_text(json.dumps({**({} if current else {'outdated': text}), **result}, separators=(',', ':')))
+            if report.read_text() == read:  # not a new report of a check that ended meanwhile
+                os.replace(temporary, report)
+            else:
+                temporary.unlink()
     except OSError:
         pass
 
