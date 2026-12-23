@@ -9,7 +9,7 @@
 #                      This is the route in use.
 #   "host port"        an SSH relay to Catalyst's sshd, with the dedicated forwarding key.
 # Without the file, straight to catalyst-fleet1.cs.cmu.edu:22 with the dedicated key.
-# A supervisor reconnects whenever ssh exits, rereading the route each time, with a backoff that starts
+# A supervisor reconnects whenever ssh exits or the route file names another route, with a backoff that starts
 # at TIRX_KCORAL_RECONNECT_MIN_SECONDS (2) and doubles up to TIRX_KCORAL_RECONNECT_MAX_SECONDS (10).
 # The judge client resubmits a request whose connection dropped, so an outage costs waiting, not the run.
 set -euo pipefail
@@ -60,7 +60,7 @@ port_bound() {
 # The reconnect loop, run in a background subshell. TERM stops it with its ssh. It also stops once
 # the wrapper is gone (killed without its EXIT trap), so it never outlives it.
 supervise() {
-  local parent=$1 delay=$min_delay ssh_pid status started route last_route='' target
+  local parent=$1 delay=$min_delay ssh_pid status started route last_route='' target used
   local -a identity
   trap 'trap - TERM; kill $(jobs -p) 2>/dev/null || true; wait 2>/dev/null || true; exit 0' TERM
   while kill -0 "$parent" 2>/dev/null; do
@@ -73,7 +73,7 @@ supervise() {
       [[ $route_mode == catalyst ]] || route="login node $ssh_host (judge port $judge_port)"
       [[ $route == "$last_route" ]] || log "connecting to the judge through $route"
       last_route=$route
-      started=$SECONDS
+      started=$SECONDS used="$ssh_host $ssh_port $judge_port"
       if [[ $route_mode == login ]]; then
         identity=() target=$ssh_host
       else
@@ -87,9 +87,14 @@ supervise() {
         -L "127.0.0.1:$TIRX_KCORAL_PORT:127.0.0.1:$judge_port" \
         "$target" &
       ssh_pid=$!
-      # Poll rather than block in wait, to notice a wrapper that died without its trap.
+      # Poll rather than block in wait, to notice a wrapper that died without its trap, and a new route:
+      # the ssh to a login node stays up when only the judge's port there has moved.
       while kill -0 "$ssh_pid" 2>/dev/null && kill -0 "$parent" 2>/dev/null; do
         sleep 1 & wait $! || true
+        if (( (SECONDS - started) % 10 == 0 )) && read_route && [[ "$ssh_host $ssh_port $judge_port" != "$used" ]]; then
+          log "the route file names another route; reconnecting"
+          kill "$ssh_pid" 2>/dev/null || true
+        fi
       done
       kill -0 "$parent" 2>/dev/null || kill "$ssh_pid" 2>/dev/null || true
       status=0

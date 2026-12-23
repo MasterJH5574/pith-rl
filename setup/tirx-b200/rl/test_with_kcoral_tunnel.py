@@ -299,6 +299,22 @@ class StubTunnelTests(TunnelTestBase):
                               r'relay-a:1111 exited with status 255 after \d+s; reconnecting in 1s')
         self.assert_clean()
 
+    def test_a_new_route_replaces_a_tunnel_that_is_still_up(self):
+        self.route.write_text('login login-node-1 28901\n')
+        proc = self.start_poller()
+        self.assertTrue(wait_for(lambda: len(self.connections()) == 1, 15))
+        self.route.write_text('login login-node-1\n')  # one being rewritten is not a new route
+        time.sleep(11)
+        self.assertEqual(len(self.connections()), 1)
+        self.route.write_text('login login-node-1 28902\n')
+        self.assertTrue(wait_for(lambda: len(self.connections()) == 2, 20))
+        self.assertTrue(self.healthy_after(time.time(), 10))
+        self.assertEqual(self.connections()[1]['forward'], f'127.0.0.1:{self.port}:127.0.0.1:28902')
+        code, err = self.finish(proc)
+        self.assertEqual(code, 0, err)
+        self.assertIn('the route file names another route; reconnecting', err)
+        self.assert_clean()
+
     def test_backs_off_while_the_route_is_down_and_recovers(self):
         self.route.write_text('relay 1111\n')
         proc = self.start_poller()
