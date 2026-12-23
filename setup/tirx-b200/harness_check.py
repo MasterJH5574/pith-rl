@@ -2357,8 +2357,8 @@ def outcome(result):
     at = at[0] if at else ''
     if result['status'] == 'passed':
         return 'passed'
-    if result.get('failure_kind') in ('checker_unsupported', 'checker_execution'):
-        return 'no verdict' + (f' from {at}' if at else '')
+    if result.get('failure_kind') in NO_VERDICT_KINDS:
+        return NO_VERDICT + (f' from {at}' if at else '')
     return 'failed' + (f' at {at}' if at else '')
 
 
@@ -3354,6 +3354,13 @@ MISMATCH_INITIAL = ('the NumSim outputs differ from the expected ones: {count} o
                     'value as before the launch; see report.')
 
 
+# The status of a check that ended without a verdict, as the model's command prints and saves it (one_shape). check() itself,
+# whose result the CPU gate and the grade read, says failed or unsupported. A SwiGLU probe read "status": "failed" and
+# "no verdict" in one result.
+NO_VERDICT = 'no verdict'
+NO_VERDICT_KINDS = ('checker_unsupported', 'checker_execution')
+
+
 def last_not_passed(report):
     """The last step of a probe's report that did not pass, which reason and the closing line name; None without one."""
     return next((step for step in reversed(list(report['steps'].values())) if isinstance(step, dict) and reason_of(step)),
@@ -3432,6 +3439,8 @@ def one_shape(result, whole=None):
         report = {**report, 'steps': {name: one_shape(step, steps.get(name)) if isinstance(step, dict) else step
                                       for name, step in report['steps'].items()}}
     first = {k: result[k] for k in ('not_the_submission', 'status') if k in result}
+    if first.get('status') in ('failed', 'unsupported') and result.get('failure_kind') in NO_VERDICT_KINDS:
+        first['status'] = NO_VERDICT
     return {**first, 'reason': reason_of(whole), **{k: v for k, v in result.items() if k not in first and k != 'reason'},
             'report': report}
 

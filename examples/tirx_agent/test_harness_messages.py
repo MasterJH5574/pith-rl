@@ -264,7 +264,8 @@ class MessageTests(HarnessTool):
             graded = {k: result[k] for k in ('failure_kind', 'status', 'stage')}
             self.assertEqual(graded['failure_kind'], 'checker_unsupported')
             shown = tool.one_shape(tool.with_where(tool.with_next_steps(tool.with_facts(result, '')), ''))
-            self.assertEqual({k: shown[k] for k in graded}, graded)
+            self.assertEqual({k: shown[k] for k in graded}, {**graded, 'status': 'no verdict'})
+            self.assertEqual({k: result[k] for k in graded}, graded)
             self.assertEqual(shown['reason'], 'no verdict: ' + text)
             self.assertEqual(shown['next_step'], text)
             self.assertEqual(shown['report']['findings'][0]['cause'], text)
@@ -276,6 +277,16 @@ class MessageTests(HarnessTool):
             self.assertIn('(wall_time: 5000 ms)', tool.limit_reached(slow))
             for other in ({**finding, 'details': {'reason': 'native_frontend_unsupported'}}, {'kind': 'data_race'}, None):
                 self.assertIsNone(tool.limit_reached(other))
+
+    def test_only_a_check_without_a_verdict_has_that_status(self):
+        with self.tool() as tool:
+            for before, kind, after in (('failed', 'checker_execution', 'no verdict'), ('unsupported', 'checker_unsupported', 'no verdict'),
+                                        ('failed', 'checker_findings', 'failed'), ('failed', 'trace_error', 'failed'),
+                                        ('failed', 'numerical_mismatch', 'failed'), ('passed', None, 'passed'),
+                                        ('unfinished', 'checker_execution', 'unfinished')):
+                result = {'tool': 'racecheck', 'status': before, 'failure_kind': kind, 'report': {'verdict': 'x', 'summary': 's'}}
+                shown = tool.one_shape(result)
+                self.assertEqual((shown['status'], result['status'], tool.one_shape(shown)), (after, before, shown), kind)
 
     def test_the_reason_keeps_a_rule_and_a_cause_whole(self):
         with self.tool() as tool:

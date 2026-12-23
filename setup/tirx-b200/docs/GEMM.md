@@ -173,8 +173,8 @@ GPU alignment faults return feedback. Other infrastructure errors remain distinc
 from an incorrect kernel. An alignment fault is an access whose address is not a
 multiple of its width.
 
-A synccheck or racecheck result has a `status` (`passed` or `failed`) and the
-checker's own `report.verdict`: `clean`, `review`, `error` or `incomplete`.
+A synccheck or racecheck result has a `status` (`passed`, `failed` or `no verdict`) and
+the checker's own `report.verdict`: `clean`, `review`, `error` or `incomplete`.
 `review` findings are possible defects that the checker does not count as proof,
 such as a read of bytes nothing wrote before it (`uninitialized_read`): by
 themselves they fail neither the check nor evaluate, whose GPU tests decide.
