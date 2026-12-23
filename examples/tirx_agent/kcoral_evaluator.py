@@ -48,6 +48,12 @@ KILLED_EXIT_CODES = {-24: 'gpu_worker_cpu_limit', 152: 'gpu_worker_cpu_limit',
                      -9: 'gpu_worker_killed', 137: 'gpu_worker_killed'}
 
 
+# What the model reads of a build that spent its CPU-time limit: the fact and the general cause.
+BUILD_UNFINISHED = ('Compiling the kernel did not finish within {limit} s of CPU time. A common cause is a Python value '
+                    'rebuilt from itself several times per step: each use repeats the whole earlier expression, so '
+                    'the generated source grows exponentially. A value stored in a TIR variable is not repeated.')
+
+
 def build_cpu_limit_reached(build, large_compile):
     """Whether our build of the candidate was killed at its CPU-time limit (judge_build.PREPARE_CPU).
     It runs on our CPUs without a GPU, and CPU time does not stretch with host load as wall time
@@ -1116,6 +1122,17 @@ class KcoralEvaluator:
                 'host_pressure_suspected': bool(cpu) and cpu.get('system', 0) > cpu.get('user', 0),
                 'error': 'The isolated evaluation worker exhausted its CPU allowance before reporting a numerical verdict.'}
 
+    def _unfinished_build(self, source, build, large_compile):
+        """The failed report of bytes our build spent its whole CPU-time limit on (build_cpu_limit_reached).
+        CPU time does not stretch with host load and the limit is far above any build that finished, so it
+        is the kernel's outcome, like a compile error: no retry, no deferred re-measure, no judge request."""
+        from .judge_build import PREPARE_CPU
+        limit = PREPARE_CPU[large_compile][0]
+        report = self._killed(source, build['exit_code'], build.get('worker_cpu_seconds'), 'prepare')
+        report.pop('host_pressure_suspected')
+        return {**report, 'failure_kind': 'compile_error', 'limit_kind': KILLED_EXIT_CODES[build['exit_code']],
+                'error': BUILD_UNFINISHED.format(limit=limit)}
+
     async def _evaluate_once(self, source, stem, large_compile=False, measure_seconds=None, retry=False,
                              launch_deadline=None):
         files={**self.files,'kernel.py':source}
@@ -1126,6 +1143,11 @@ class KcoralEvaluator:
         prepare_step = {'exit_code': build['exit_code'], 'worker_cpu_seconds': build.get('worker_cpu_seconds'),
                         'wall_seconds': build.get('wall_seconds'), 'host': 'local',
                         'reused_from': build.get('reused_from')}
+        if build_cpu_limit_reached(build, large_compile):
+            report = self._unfinished_build(source, build, large_compile)
+            report['worker_steps'] = {'prepare': prepare_step}
+            stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
+            return report
         if build['exit_code'] in KILLED_EXIT_CODES:
             report = self._killed(source, build['exit_code'], build.get('worker_cpu_seconds'), 'prepare')
             report['worker_steps'] = {'prepare': prepare_step}

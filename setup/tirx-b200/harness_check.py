@@ -366,7 +366,7 @@ def with_facts(result, source=''):
 # finish (e.g. a star-unpacked buffer whose iteration never stops, which grows by about 37 MB/s): it
 # ends as that kernel's trace_error. The GPU evaluation's prepare step runs the same load.
 TRACE_SECONDS = 450
-TRACE_BYTES = 8 * 1024**3
+TRACE_BYTES = 2 * 1024**3
 TRACE_POLL_SECONDS = 0.5
 
 
@@ -424,6 +424,72 @@ def bounded_load(path, *, entry, parameters, seconds=None, memory=None):
         stop_polling()  # again, in case the poll fired before the first stop_polling took effect
         # The kernel's frames stay on the traceback: explain_trace names the line that was running.
         raise TraceLimitExceeded(str(stop)).with_traceback(stop.__traceback__) from None
+
+
+# Code generation writes a shared subexpression out at every use, so an expression's size there is that
+# of its tree, which can be exponential in the IR's nodes: a Python value rebuilt from itself several
+# times per step (m = Select(m > x, m, x)) doubles it each step. Over 2,032 rollout kernels
+# (2026-12-22, diskcheck/why) the largest tree of a kernel whose checks finished has 2,992 nodes and the
+# p99 is 529; the four with a tree above EXPRESSION_NODES never finished compiling, after up to
+# 70 min of checks and a build killed at 600 s of CPU time.
+EXPRESSION_NODES = 2_000_000
+# The walk stops here and lets the kernel through: such a kernel is large because it has many nodes,
+# while the exponential ones have few (under 25,000).
+EXPRESSION_SECONDS = 5
+_CHILDREN = ('a', 'b', 'value', 'cond', 'condition', 'true_value', 'false_value', 'base', 'index', 'source',
+             'dest', 'buffer', 'begin', 'end', 'step', 'extent', 'min')
+_CHILD_LISTS = ('args', 'indices')
+
+
+class ExpressionTooLarge(RuntimeError):
+    """An expression of the kernel, written out, has more than EXPRESSION_NODES operations."""
+
+
+def _handle(value):
+    try:
+        return value.__chandle__()
+    except AttributeError:
+        return None
+
+
+def largest_expression(nodes, *, limit, seconds, clock=time.monotonic):
+    """The tree size of the largest expression among ``nodes`` (children before their users), or the first
+    size above ``limit``; None when the walk takes more than ``seconds``. An operand under a name not
+    listed in _CHILDREN counts as nothing, so a size is never overstated."""
+    started, sizes, largest = clock(), {}, 0
+    for number, node in enumerate(nodes):
+        if number % 1024 == 0 and clock() - started > seconds:
+            return None
+        size = 1
+        for name in _CHILDREN:
+            child = getattr(node, name, None)
+            if child is not None and not isinstance(child, (int, float, str, bool)):
+                size += sizes.get(_handle(child), 0)
+        for name in _CHILD_LISTS:
+            children = getattr(node, name, None)
+            if children is not None and not callable(children):
+                size += sum(sizes.get(_handle(child), 0) for child in children)
+        if size > limit:
+            return size
+        sizes[_handle(node)] = size
+        largest = max(largest, size)
+    return largest
+
+
+def check_expression_size(func):
+    """Raise ExpressionTooLarge for a kernel no compiler run can finish. Any trouble of the walk itself
+    lets the kernel through."""
+    try:
+        from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
+        size = largest_expression(post_order_nodes(func.body), limit=EXPRESSION_NODES, seconds=EXPRESSION_SECONDS)
+    except Exception:
+        return
+    if size is not None and size > EXPRESSION_NODES:
+        raise ExpressionTooLarge(
+            f'The kernel cannot be compiled: one expression has more than {EXPRESSION_NODES:,} operations once written '
+            'out. A common cause is a Python value rebuilt from itself several times per step: each use repeats '
+            'the whole earlier expression, so its size grows exponentially. A value stored in a TIR variable is '
+            'not repeated.')
 
 
 def registry_task():
@@ -1113,6 +1179,7 @@ def check_registry_task(path, mode, spec):
         validate(source, entry=entry, parameters=parameters)
         stage = 'trace_error'
         func = bounded_load(path, entry=entry, parameters=parameters)
+        check_expression_size(func)
         import numpy as np
         import tirx_harness
         inputs = {str(param.name): np.zeros(static_shape(param, spec), dtype=storage_dtype(param.dtype))
@@ -1307,6 +1374,7 @@ def check(path, mode):
         stage = 'trace_error'
         func = (bounded_load(path, entry='attention', parameters=('Q','K','V','O')) if attention
                 else bounded_load(path, entry='gemm', parameters=('A','B','C')))
+        check_expression_size(func)
         import numpy as np
         import tirx_harness
         inputs = {str(param.name): np.zeros(static_shape(param), dtype='uint16')
