@@ -1273,6 +1273,46 @@ class CompileCauseTests(HarnessTool):
                 self.assertEqual(explain(tool, found, message), message)
 
 
+class ModuleRulesTests(HarnessTool):
+    """dump and probe refuse a compiled kernel for what the GPU evaluation's prepare step refuses, in its words."""
+
+    REFUSED = 'Unsupported CUDA backend_config: ptxas=["-v", "--register-usage-level=5"]'
+
+    def run_with(self, found, call):
+        compiled = []
+        with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
+            kernel = Path(directory) / 'kernel.py'
+            kernel.write_text(GOOD)
+            tvm, tirx = types.ModuleType('tvm_tirx'), types.ModuleType('tvm_tirx.tirx')
+            tvm.target = types.SimpleNamespace(Target=dict)
+            tvm.IRModule, tvm.compile = dict, lambda module, target: 'executable'
+            tvm.tirx = tirx
+            contract = sys.modules['factory_contract']
+            contract.module_violations = lambda executable: found
+            tool.load_kernel = lambda path, entry, parameters: FakeFunc([FakeParam('X', [8], 'float32')])
+            tool.compile_device_source = compiled.append
+            tool.dump_report = lambda func: {'ok': bool(tool.compile_kernel(func))}
+            with mock.patch.dict(sys.modules, {'tvm_tirx': tvm, 'tvm_tirx.tirx': tirx}):
+                return call(tool, kernel, Path(directory)), compiled
+
+    def test_the_models_dump_and_probe_refuse_it(self):
+        for mode in ('dump', 'probe'):
+            def call(tool, kernel, workspace):
+                out = io.StringIO()
+                return tool.main([mode, str(kernel)], workspace, out), json.loads(out.getvalue())
+            (code, printed), compiled = self.run_with([self.REFUSED], call)
+            self.assertEqual((code, printed['stage'], printed['failure_kind'], compiled),
+                             (1, 'source_contract', 'source_contract', []), printed)
+            step = printed['report']['steps']['dump'] if mode == 'probe' else printed
+            self.assertEqual((step['error'], 'compiler' in step), (self.REFUSED, False))
+        (code, printed), compiled = self.run_with([], call)
+        self.assertEqual((printed['report']['steps']['dump']['status'], compiled), ('passed', ['executable']))
+
+    def test_the_gates_compile_is_unchanged(self):
+        result, compiled = self.run_with([self.REFUSED], lambda tool, kernel, _: tool.check(kernel, 'dump'))
+        self.assertEqual((result['status'], compiled), ('passed', ['executable']))
+
+
 class ShuffleWarningTests(HarnessTool):
     """A constant shfl_sync operand c that leaves lanes their own value is named, and nothing else changes."""
 

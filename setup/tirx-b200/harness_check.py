@@ -1631,6 +1631,10 @@ class TVMCompileError(RuntimeError):
     fails the same way."""
 
 
+class ModuleRefused(ValueError):
+    """The compiled kernel breaks a rule the GPU evaluation checks on it (factory_contract.module_violations)."""
+
+
 def compile_device_source(executable):
     """Compile each CUDA module tvm.compile left as raw source, as the GPU load does.
 
@@ -1676,9 +1680,14 @@ def compile_kernel(func):
     target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_100a'})
     try:
         executable = tvm.compile(tvm.IRModule({'main': func}), target=target)
+        if WARNINGS is not None:  # the model's own check: refuse what prepare refuses here, in the same words
+            from factory_contract import module_violations
+            refused = module_violations(executable)
+            if refused:
+                raise ModuleRefused('\n'.join(refused))
         compile_device_source(executable)
         return executable
-    except (MemoryError, OSError, RecursionError):
+    except (MemoryError, OSError, RecursionError, ModuleRefused):
         raise
     except Exception as exc:
         # NVRTC runs inside tvm.compile when CUDA code generation compiles the source (this image), or
@@ -1723,6 +1732,8 @@ def dump_report(func):
 
 def failure(identity, stage, exc, message=None):
     # `message` only rewords the error (explain); the stage and failure kind come from exc as before.
+    if isinstance(exc, ModuleRefused):
+        stage = 'source_contract'  # its failure kind in the GPU evaluation
     # A reworded source_contract error already names the line and rule; the contract's own traceback
     # (ast internals such as "malformed node or string ... <ast.BinOp>") would only repeat it.
     reworded = stage == 'source_contract' and message is not None and message != str(exc)
