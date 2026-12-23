@@ -352,10 +352,10 @@ def _shim():
     return importlib.import_module('tool_shim')
 
 
-def harness_request(tool, argv, cwd):
-    """The request of a harness tool's argv run in `cwd`, parsed by the tool's own code (the shim's
-    request_for); or the text of its argument error. `-e NAME` must carry its value here: the
-    controller's own environment is never read."""
+def harness_request(tool, argv, cwd, archive=b''):
+    """The request of a harness tool's argv run in `cwd` with these inputs, parsed by the tool's own code
+    (the shim's request_for and use_sent_paths); or the text of its argument error. `-e NAME` must carry
+    its value here: the controller's own environment is never read."""
     import contextlib
     boundary = argv.index('--') if '--' in argv else len(argv)
     wrapper = argv[:boundary]
@@ -372,7 +372,8 @@ def harness_request(tool, argv, cwd):
     shim, errors = _shim(), io.StringIO()
     try:
         with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(errors):
-            request, _, _ = shim.request_for(tool, argv, cwd)
+            request, send, _ = shim.request_for(tool, argv, cwd)
+            shim.use_sent_paths(tool, request, send, shim.archive_names(archive), cwd)
     except SystemExit as error:
         text = errors.getvalue().replace(' --remote REMOTE', '') or str(error.code)
         return text.rstrip() + f'\nExample:\n  python {TOOL_DIR}/{tool}.py {shim.EXAMPLES[tool]}'
@@ -710,7 +711,7 @@ class GpuRunner:
             async with self.lock:
                 result, writes = await self._run(argv, files, file, inputs, save)
         else:
-            parsed = harness_request(tool, argv, cwd)
+            parsed = harness_request(tool, argv, cwd, archive)
             if isinstance(parsed, str):
                 return {'exit_code': 2, 'output': parsed}
             async with self.lock:

@@ -11,8 +11,9 @@ profiler's own command line given after '--' (`-- ncu OPTIONS APP`) as capture o
 plain `-k NAME` as a kernel-name prefix, and sends run_kernel.py's FILE when the application is
 run_kernel.py. A Python interpreter named first after kcoral_python's '--' is left out (the arguments
 after '--' are Python's own), and a profiled run_kernel.py given by another path ending in
-.tirx/run_kernel.py or tk/run_kernel.py runs as /workspace/.tirx/run_kernel.py. Before a request
-goes to the GPU, gpu_precheck.py answers here one that is certain to fail there.
+.tirx/run_kernel.py or tk/run_kernel.py runs as /workspace/.tirx/run_kernel.py. A sent file named by its
+absolute path here is given by its path there (use_sent_paths). Before a request goes to the GPU,
+gpu_precheck.py answers here one that is certain to fail there.
 """
 import contextlib
 import io
@@ -353,6 +354,46 @@ def request_for(tool, argv, cwd):
     return request, list(args.send), notes
 
 
+def archive_names(archive):
+    """The names of the files in an inputs archive."""
+    import tarfile
+    if not archive:
+        return set()
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        return {posixpath.normpath(member.name) for member in tar if member.isfile()}
+
+
+def sent_as(path, send, names, cwd):
+    """The archive name of the sent file with this absolute path, or None: a file is sent under its
+    own name, a directory's files under their paths in it (pack_inputs)."""
+    path = posixpath.normpath(path)
+    for sent in (_absolute(item, cwd) for item in send):
+        name = posixpath.basename(sent) if path == sent else posixpath.relpath(path, sent)
+        if (path == sent or path.startswith(sent + '/')) and name in names:
+            return name
+    return None
+
+
+def use_sent_paths(tool, request, send, names, cwd):
+    """Gives a sent file that the request's command names by its absolute path here (an argument, or --option=PATH)
+    by its path on the GPU machine, which has no /workspace; and notes it. `names`: the inputs archive's. The shim
+    does this for its checks and the controller for the run. run_kernel.py's arguments are mapped there."""
+    key = 'application' if tool in PROFILERS else 'arguments'
+    if any(posixpath.basename(token) == 'run_kernel.py' for token in request[key]):
+        return
+    out = []
+    for token in request[key]:
+        option, equals, path = token.rpartition('=') if token.startswith('--') else ('', '', token)
+        name = sent_as(path, send, names, cwd) if path.startswith('/') else None
+        if name is not None:
+            note = f'{tool}: {path} was sent and is /work/{name} on the GPU machine; the command uses that path'
+            if note not in request['notes']:
+                request['notes'].append(note)
+            token = f'{option}{equals}/work/{name}'
+        out.append(token)
+    request[key] = out
+
+
 def resolved_environment(argv):
     """argv with each wrapper `-e NAME` (copy the local value) written as NAME=VALUE, from this
     sandbox's environment: the controller never reads its own environment for a request."""
@@ -458,6 +499,7 @@ def prepare(tool, argv):
     request, send, _ = request_for(tool, argv, os.getcwd())
     check_output(tool, request)
     archive = pack(tool, request, send)
+    use_sent_paths(tool, request, send, archive_names(archive), os.getcwd())
     refused = refusal(tool, request, send, archive)
     if refused is not None:
         print(refused[0], file=sys.stderr)
@@ -482,6 +524,7 @@ def main(tool):
         request, send, _ = request_for(tool, argv, os.getcwd())  # the harness's own argument errors
         check_output(tool, request)
         archive = pack(tool, request, send)
+        use_sent_paths(tool, request, send, archive_names(archive), os.getcwd())
         refused = refusal(tool, request, send, archive)
         if refused is not None:
             print(refused[0], file=sys.stderr)

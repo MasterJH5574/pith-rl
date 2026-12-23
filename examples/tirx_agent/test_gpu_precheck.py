@@ -8,6 +8,7 @@ request the checks cannot decide goes to the GPU as before.
 """
 import asyncio
 import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -43,6 +44,7 @@ class Workspace:
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
+        return str(path)
 
     def prepare(self, tool, *argv, cwd=None):
         """(exit code, output, request or None) of the shim's --prepare-request."""
@@ -188,6 +190,61 @@ class RemoteRunKernelApplicationTest(unittest.TestCase):
         for outcome in (sanitizer, iket):
             self.assertEqual((outcome['step'], outcome['returncode'], outcome['files'], outcome['missing']),
                              ('compile', 3, {}, []))
+
+
+class SentPathTest(unittest.TestCase):
+    """A sent file named by its absolute path in the sandbox runs from its path on the GPU machine."""
+
+    def setUp(self):
+        self.ws = Workspace()
+        self.addCleanup(self.ws.cleanup)
+        self.script = self.ws.write('dev/bench.py', 'print(1)\n')
+        self.data = self.ws.write('dev/data/x.npy', 'x')
+        self.shim = _module(BASE / 'kcoral_tools/shims/tool_shim.py', 'shim_under_test')
+
+    def note(self, tool, path, name):
+        return f'{tool}: {path} was sent and is /work/{name} on the GPU machine; the command uses that path'
+
+    def test_only_sent_files_are_mapped(self):
+        # Stored run 1185, episode 17: `--send PATH -- PATH` failed with "No such file or directory".
+        code, output, request = self.ws.prepare('kcoral_python', '--send', self.script, '--', self.script, 'bench.py',
+                                                '/opt/other.py', self.script + '.txt', '--input=' + self.script)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(request['arguments'], ['/work/bench.py', 'bench.py', '/opt/other.py', self.script + '.txt',
+                                                '--input=/work/bench.py'])
+        self.assertEqual(request['notes'], [self.note('kcoral_python', self.script, 'bench.py')])
+        # A directory's files are sent under their paths in it.
+        code, output, request = self.ws.prepare('kcoral_ncu', '--send', 'dev', '-o', 'r', '--', 'python', self.script,
+                                                self.data)
+        self.assertEqual((code, request['application']), (0, ['python', '/work/bench.py', '/work/data/x.npy']), output)
+        code, output, request = self.ws.prepare('kcoral_compute_sanitizer', '--send', self.script, '--', '--tool',
+                                                'memcheck', 'python', self.script)
+        self.assertEqual((code, request['arguments']), (0, ['--tool', 'memcheck', 'python', '/work/bench.py']), output)
+        # Not sent: refused as before, and code is never rewritten.
+        code, output, request = self.ws.prepare('kcoral_python', '--send', self.data, '--', self.script)
+        self.assertEqual((code, request), (1, None))
+        text = f'print(open({self.script!r}))'
+        code, output, request = self.ws.prepare('kcoral_python', '--send', self.script, '--', '-c', text)
+        self.assertEqual((request['arguments'], request['notes']), (['-c', text], []))
+
+    def test_run_kernel_keeps_its_paths(self):
+        kernel = self.ws.write('dev/k.py', 'k = 1\n')
+        code, output, request = self.ws.prepare('kcoral_compute_sanitizer', '--send', kernel, '--', '--tool', 'memcheck',
+                                                'python', '/workspace/.tirx/run_kernel.py', kernel)
+        self.assertEqual((request['arguments'][-2:], request['notes']), (['/workspace/.tirx/run_kernel.py', kernel], []))
+
+    def test_the_controller_maps_as_the_shim_does(self):
+        from .gpu_run import harness_request
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode='w') as tar:
+            tar.addfile(tarfile.TarInfo('bench.py'), io.BytesIO())
+        for send, cwd in (('/workspace/dev/bench.py', '/workspace'), ('bench.py', '/workspace/dev')):
+            argv = ['--send', send, '--', '/workspace/dev/bench.py']
+            request = harness_request('kcoral_python', argv, cwd, buffer.getvalue())
+            self.assertEqual(request['arguments'], ['/work/bench.py'])
+            self.assertEqual(request['notes'], [self.note('kcoral_python', '/workspace/dev/bench.py', 'bench.py')])
+            # A file that did not come is not named.
+            self.assertEqual(harness_request('kcoral_python', argv, cwd)['arguments'], ['/workspace/dev/bench.py'])
 
 
 class ShimPrecheckTest(unittest.TestCase):
