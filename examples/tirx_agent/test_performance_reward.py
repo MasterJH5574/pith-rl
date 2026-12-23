@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 from unittest.mock import AsyncMock
 from . import performance_reward
 from .performance_reward import (CALIBRATION,COMPILER,DEVICE,VERSION,apply_reward_formula,final_score,
@@ -234,14 +235,40 @@ class BaselineTests(unittest.TestCase):
         shapes={shape.task_id for name,task in task_registry.tasks('active').items() if name!='gemm'
                 for shape in task.shapes.values()}
         self.assertEqual(shapes-set(stored['tasks']),set())
-        for entry in stored['tasks'].values():
-            self.assertTrue(0<entry['min_ms']<=entry['p10_ms']<=entry['baseline_ms']<=entry['p90_ms']<=entry['max_ms'])
+        script=self.baseline_script()
+        self.assertEqual(stored['source'],script.SOURCE)
+        self.assertEqual({task:entry['baseline_ms'] for task,entry in stored['tasks'].items()
+                          if entry['baseline_from']=='calibration'},
+                         {'gdn_decode_fp32_b200_32_16_128_v2':.42086,'gdn_verify_fp32_b200_16_4_16_128_v2':.75774,
+                          'gdn_prefill_fp32_b200_3_4096_16_128_v2':276.56,'kda_decode_fp32_b200_32_16_128_v2':.42158})
+        for task,entry in stored['tasks'].items():
+            self.assertTrue(0<entry['min_ms']<=entry['p10_ms']<=entry['p90_ms']<=entry['max_ms'])
+            if task in script.FROM_CALIBRATION:  # may be below p10: most requests ran on a loaded host
+                self.assertEqual((entry['baseline_from'],entry['baseline_ms']),('calibration',entry['calibration_ms']))
+                self.assertTrue(entry['min_ms']<=entry['baseline_ms']<=entry['p90_ms'])
+            else:
+                self.assertEqual(entry['baseline_from'],'all requests')
+                self.assertTrue(entry['p10_ms']<=entry['baseline_ms']<=entry['p90_ms'])
 
-    def test_the_stored_times_count_each_request_once(self):
+    def test_the_stored_times_never_change_a_score(self):
+        for task in ('gdn_decode_fp32_b200_32_16_128_v2','gdn_verify_fp32_b200_16_4_16_128_v2',
+                     'gdn_prefill_fp32_b200_3_4096_16_128_v2','kda_decode_fp32_b200_32_16_128_v2'):
+            report=self.report(task,False)
+            score=score_evaluation(task,SHA,report)
+            self.assertNotIn('baseline_ms',report)
+            with mock.patch.dict(performance_reward.BASELINE_TIMES,{task:{'baseline_ms':1e6}}):
+                self.assertEqual(performance_reward.baseline_ms(report),1e6)
+                self.assertEqual(score_evaluation(task,SHA,report),score)
+
+    def baseline_script(self):
         import importlib.util
         path=performance_reward._SETUP/'rl/baseline_times.py'
         spec=importlib.util.spec_from_file_location('baseline_times',path);script=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(script)
+        return script
+
+    def test_the_stored_times_count_each_request_once(self):
+        script=self.baseline_script()
         task='silu_and_mul_bf16_b200_768_8192_v4';good=self.report(task,True)
         with tempfile.TemporaryDirectory() as root:
             def write(name,content):
@@ -254,8 +281,12 @@ class BaselineTests(unittest.TestCase):
             write('harness-timing/1-silu/result.json',{'reports':[dict(good,service_request_id='6',baseline_ms=.052)]})
             write('run/train/group-0-episode-1/episode.json',None)
             rows=[row for name in script.files([root]) for row in script.read(name)]
-        self.assertEqual(script.summarize(rows),{task:{'baseline_ms':.056,'requests':4,'p10_ms':.05,'p90_ms':.1,'min_ms':.05,
-                                                       'max_ms':.1,'calibration_ms':.052,'calibration_requests':1}})
+        rest={'requests':4,'p10_ms':.05,'p90_ms':.1,'min_ms':.05,'max_ms':.1,'calibration_ms':.052,'calibration_requests':1}
+        self.assertEqual(script.summarize(rows),{task:{'baseline_ms':.056,'baseline_from':'all requests',**rest}})
+        with mock.patch.object(script,'FROM_CALIBRATION',{task}):
+            self.assertEqual(script.summarize(rows),{task:{'baseline_ms':.052,'baseline_from':'calibration',**rest}})
+            with self.assertRaises(ValueError):  # never the median of all in its place
+                script.summarize([row for row in rows if not row[3]])
 
 
 class GateLogRewardTests(unittest.TestCase):

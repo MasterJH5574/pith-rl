@@ -1,5 +1,5 @@
 {
- "source": "rl/baseline_times.py: median baseline_ms over recorded judge requests",
+ "source": "rl/baseline_times.py: median time of the Torch reference over all recorded judge requests, or over the calibration requests alone where baseline_from is calibration",
  "derived_at": "2026-12-23",
  "device_uuid": "5cf3b76b-f314-4fc4-60bb-212145948d1a",
  "compiler_version": "0.1.1.dev17+g3b42a814f",
@@ -7,6 +7,7 @@
  "tasks": {
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v8": {
    "baseline_ms": 0.1238,
+   "baseline_from": "all requests",
    "requests": 172,
    "p10_ms": 0.10946,
    "p90_ms": 0.2933,
@@ -17,6 +18,7 @@
   },
   "fp8_blockwise_gemm_e4m3_b200_4096_2048_2048_v2": {
    "baseline_ms": 0.76658,
+   "baseline_from": "all requests",
    "requests": 548,
    "p10_ms": 0.74808,
    "p90_ms": 0.88936,
@@ -26,7 +28,8 @@
    "calibration_requests": 9
   },
   "gdn_decode_fp32_b200_32_16_128_v2": {
-   "baseline_ms": 0.70766,
+   "baseline_ms": 0.42086,
+   "baseline_from": "calibration",
    "requests": 145,
    "p10_ms": 0.41803,
    "p90_ms": 0.95498,
@@ -36,7 +39,8 @@
    "calibration_requests": 37
   },
   "gdn_prefill_fp32_b200_3_4096_16_128_v2": {
-   "baseline_ms": 522.6,
+   "baseline_ms": 276.56,
+   "baseline_from": "calibration",
    "requests": 23,
    "p10_ms": 261.5,
    "p90_ms": 601.23,
@@ -46,7 +50,8 @@
    "calibration_requests": 9
   },
   "gdn_verify_fp32_b200_16_4_16_128_v2": {
-   "baseline_ms": 1.758,
+   "baseline_ms": 0.75774,
+   "baseline_from": "calibration",
    "requests": 82,
    "p10_ms": 1.0215,
    "p90_ms": 1.9865,
@@ -57,6 +62,7 @@
   },
   "gemm_mlp_bf16_b200_128_14336_4096_v1": {
    "baseline_ms": 0.031456,
+   "baseline_from": "all requests",
    "requests": 16,
    "p10_ms": 0.030416,
    "p90_ms": 0.031648,
@@ -67,6 +73,7 @@
   },
   "gemm_mlp_bf16_b200_256_8192_4096_v2": {
    "baseline_ms": 0.02104,
+   "baseline_from": "all requests",
    "requests": 1580,
    "p10_ms": 0.020784,
    "p90_ms": 0.021904,
@@ -77,6 +84,7 @@
   },
   "gemm_swiglu_bf16_b200_4096_1024_2048_v2": {
    "baseline_ms": 0.70915,
+   "baseline_from": "all requests",
    "requests": 1079,
    "p10_ms": 0.70173,
    "p90_ms": 0.75091,
@@ -87,6 +95,7 @@
   },
   "gemma_add_rmsnorm_bf16_b200_1536_4096_v3": {
    "baseline_ms": 0.15689,
+   "baseline_from": "all requests",
    "requests": 74,
    "p10_ms": 0.15554,
    "p90_ms": 0.17829,
@@ -97,6 +106,7 @@
   },
   "gemma_add_rmsnorm_bf16_b200_768_7168_v1": {
    "baseline_ms": 0.2033,
+   "baseline_from": "all requests",
    "requests": 9,
    "p10_ms": 0.15008,
    "p90_ms": 0.28312,
@@ -107,6 +117,7 @@
   },
   "gemv_decode_bf16_b200_16_16384_4096_v2": {
    "baseline_ms": 0.030048,
+   "baseline_from": "all requests",
    "requests": 10,
    "p10_ms": 0.029969,
    "p90_ms": 0.030096,
@@ -117,6 +128,7 @@
   },
   "gemv_decode_bf16_b200_16_4096_14336_v1": {
    "baseline_ms": 0.028432,
+   "baseline_from": "all requests",
    "requests": 9,
    "p10_ms": 0.028383,
    "p90_ms": 0.028464,
@@ -127,6 +139,7 @@
   },
   "gqa_causal_prefill_bf16_b200_1024_32_8_128_v2": {
    "baseline_ms": 0.83687,
+   "baseline_from": "all requests",
    "requests": 1555,
    "p10_ms": 0.81035,
    "p90_ms": 1.0705,
@@ -137,6 +150,7 @@
   },
   "gqa_prefill_d256_bf16_b200_1024_32_8_256_v2": {
    "baseline_ms": 1.1635,
+   "baseline_from": "all requests",
    "requests": 1147,
    "p10_ms": 1.1172,
    "p90_ms": 1.4037,
@@ -147,6 +161,7 @@
   },
   "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v2": {
    "baseline_ms": 2.2042,
+   "baseline_from": "all requests",
    "requests": 1042,
    "p10_ms": 2.094,
    "p90_ms": 3.9381,
@@ -157,6 +172,7 @@
   },
   "grouped_fp8_gemm_e4m3_b200_4_16384_512_1024_v2": {
    "baseline_ms": 1.6184,
+   "baseline_from": "all requests",
    "requests": 708,
    "p10_ms": 1.6166,
    "p90_ms": 1.8105,
@@ -167,6 +183,7 @@
   },
   "grouped_gemm_bf16_b200_4_4096_2048_2048_v2": {
    "baseline_ms": 0.76438,
+   "baseline_from": "all requests",
    "requests": 9,
    "p10_ms": 0.76138,
    "p90_ms": 0.77806,
@@ -176,7 +193,8 @@
    "calibration_requests": 9
   },
   "kda_decode_fp32_b200_32_16_128_v2": {
-   "baseline_ms": 0.89819,
+   "baseline_ms": 0.42158,
+   "baseline_from": "calibration",
    "requests": 144,
    "p10_ms": 0.5284,
    "p90_ms": 0.98037,
@@ -187,6 +205,7 @@
   },
   "kda_prefill_fp32_b200_3_4096_16_128_v2": {
    "baseline_ms": 254.11,
+   "baseline_from": "all requests",
    "requests": 9,
    "p10_ms": 238.1,
    "p90_ms": 267.91,
@@ -197,6 +216,7 @@
   },
   "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1": {
    "baseline_ms": 0.96269,
+   "baseline_from": "all requests",
    "requests": 83,
    "p10_ms": 0.83513,
    "p90_ms": 1.0362,
@@ -207,6 +227,7 @@
   },
   "mxfp8_quantize_bf16_b200_2048_4096_v3": {
    "baseline_ms": 0.3312,
+   "baseline_from": "all requests",
    "requests": 9,
    "p10_ms": 0.3239,
    "p90_ms": 0.33666,
@@ -217,6 +238,7 @@
   },
   "mxfp8_quantize_bf16_b200_512_14336_v1": {
    "baseline_ms": 0.40597,
+   "baseline_from": "all requests",
    "requests": 9,
    "p10_ms": 0.33109,
    "p90_ms": 0.50264,
@@ -227,6 +249,7 @@
   },
   "nvfp4_gemm_e2m1_b200_2048_4096_4096_v1": {
    "baseline_ms": 2.2143,
+   "baseline_from": "all requests",
    "requests": 15,
    "p10_ms": 2.1761,
    "p90_ms": 2.6101,
@@ -237,6 +260,7 @@
   },
   "nvfp4_quantize_bf16_b200_512_4096_v2": {
    "baseline_ms": 0.41042,
+   "baseline_from": "all requests",
    "requests": 9,
    "p10_ms": 0.40574,
    "p90_ms": 0.44323,
@@ -247,6 +271,7 @@
   },
   "paged_gqa_decode_bf16_b200_16_16_4_256_p64_v1": {
    "baseline_ms": 4.0487,
+   "baseline_from": "all requests",
    "requests": 30,
    "p10_ms": 3.23,
    "p90_ms": 5.2778,
@@ -257,6 +282,7 @@
   },
   "silu_and_mul_bf16_b200_512_14336_v1": {
    "baseline_ms": 0.065152,
+   "baseline_from": "all requests",
    "requests": 9,
    "p10_ms": 0.064991,
    "p90_ms": 0.065568,
@@ -267,6 +293,7 @@
   },
   "silu_and_mul_bf16_b200_768_8192_v4": {
    "baseline_ms": 0.055856,
+   "baseline_from": "all requests",
    "requests": 141,
    "p10_ms": 0.055696,
    "p90_ms": 0.077184,

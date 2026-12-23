@@ -2,7 +2,8 @@
 
 Evaluations do not time the task's Torch reference (remote_executor.TIME_BASELINE_ENV); the torch_ms and speedup
 that a from-scratch episode shows come from this file (performance_reward.baseline_ms). They are information for the
-model and no part of a reward. A task's value is the median over every recorded request that timed it
+model and no part of a reward. A task's value (baseline_ms; baseline_from says which it is) is the median over the
+calibration requests alone for the tasks in FROM_CALIBRATION, and for every other over all recorded requests that timed it
 - on the judge's present GPU, with the pinned compiler, timer and timer backend;
 - with the task's present oracle, or an earlier one with the same Torch code and timed case (EARLIER).
 Each request counts once, whatever files hold it. The spread is kept beside it: PyTorch dispatches from the host's CPU,
@@ -42,9 +43,17 @@ EARLIER = {
     'gdn_verify_fp32_b200_16_4_16_128_v2': '5769dc4a',
     'kda_prefill_fp32_b200_3_4096_16_128_v2': 'eeb1b6f8',
 }
+# Shown at their calibration time: the CPUs of the judge's host were saturated during most of their recorded requests,
+# which slows PyTorch on these tasks, while the calibration ran on an unloaded host.
+FROM_CALIBRATION = {'gdn_decode_fp32_b200_32_16_128_v2', 'gdn_verify_fp32_b200_16_4_16_128_v2',
+                    'gdn_prefill_fp32_b200_3_4096_16_128_v2', 'kda_decode_fp32_b200_32_16_128_v2'}
 # Directories that hold no reports and many files.
 SKIPPED = {'.git', 'site-packages', 'node_modules', 'rootfs', 'sandboxes', 'commands', 'inference', 'trusted', 'gpu-runs',
            'runtime', 'venvs', 'opt', 'views'}
+
+
+SOURCE = ('rl/baseline_times.py: median time of the Torch reference over all recorded judge requests, or over the '
+          'calibration requests alone where baseline_from is calibration')
 
 
 def files(roots):
@@ -110,7 +119,10 @@ def summarize(rows):
         times, quiet = sorted(ms for ms, _ in timed), [ms for ms, calibration in timed if calibration]
         spread = {'p10_ms': times[len(times) // 10], 'p90_ms': times[(len(times) * 9 - 1) // 10],
                   'min_ms': times[0], 'max_ms': times[-1]}
-        out[task] = {'baseline_ms': rounded(median(times)), 'requests': len(times),
+        if task in FROM_CALIBRATION and not quiet:
+            raise ValueError(f'{task} is shown at its calibration time, and no calibration request was found')
+        shown, chosen = ('calibration', quiet) if task in FROM_CALIBRATION else ('all requests', times)
+        out[task] = {'baseline_ms': rounded(median(chosen)), 'baseline_from': shown, 'requests': len(times),
                      **{key: rounded(value) for key, value in spread.items()},
                      'calibration_ms': rounded(median(quiet)) if quiet else None, 'calibration_requests': len(quiet)}
     return out
@@ -130,7 +142,7 @@ def main():
         rows = [row for found in pool.map(read, files(args.roots), chunksize=8) for row in found]
     tasks = summarize(rows)
     args.output.write_text(json.dumps({
-        'source': 'rl/baseline_times.py: median baseline_ms over recorded judge requests',
+        'source': SOURCE,
         'derived_at': datetime.now(timezone.utc).strftime('%Y-%m-%d'), 'device_uuid': DEVICE,
         'compiler_version': COMPILER, 'timer_id': HARNESS_CALIBRATION['timer_id'], 'tasks': tasks}, indent=1) + '\n')
     for task, entry in tasks.items():
