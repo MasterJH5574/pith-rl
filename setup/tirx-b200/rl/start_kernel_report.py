@@ -4,7 +4,8 @@ For each episode of a start-kernel variant (examples/tirx_agent/start_kernel.py)
 directories (<run>/train/group-*-episode-*/episode.json):
 - status: graded or ungraded (excluded: no verdict), and the share of ungraded candidates;
 - final latency: the graded winner's scored latency (tirx_performance_score), or none;
-- speedup over the start: start latency (the variant's recorded latency_ms) / final latency, binned with
+- speedup over the start: start latency (what the reward compared with, tirx_start_reference, else the variant's
+  recorded latency_ms) / final latency, binned with
   the reward's 2% band (start_min_speedup): faster (> 1.02), same, slower (< 1/1.02), fail (graded, no correct kernel);
   start_measured_ms is the episode's own measure of the unchanged start bytes, when it evaluated them
   (a result answered from the start kernel's stored grade, start_grade.py, is not one: pregraded_candidates
@@ -104,7 +105,7 @@ def episode_row(path):
         return None
     variant = start_kernel.get_variant(variant_id)
     start_source = variant.source
-    start_ms = (record or {}).get('latency_ms', variant.latency_ms)
+    start_ms = (meta.get('tirx_start_reference') or record or {}).get('latency_ms', variant.latency_ms)
     score = meta.get('tirx_performance_score') or {}
     candidates = meta.get('tirx_candidates', [])
     graded = score.get('reward') is not None

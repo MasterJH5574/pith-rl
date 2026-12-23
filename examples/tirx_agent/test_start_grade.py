@@ -323,28 +323,65 @@ class SharedTimingTests(unittest.IsolatedAsyncioTestCase):
                 if kept:
                     self.assertEqual((await self.shared(measure))['report']['latency_ms'], latency)
                     continue
-                with self.assertRaisesRegex(ValueError, f'timed at {latency} ms, more than 1.5% off .* 0.1 ms'):
-                    await self.shared(measure)
+                refused = await self.shared(measure)
+                self.assertEqual(refused['report']['latency_ms'], latency)
+                self.assertRegex(refused['off'], f'timed at {latency} ms, more than 1.5% off .* 0.1 ms')
                 self.assertFalse(self.path.exists())
         # Stored before the recorded latency was corrected: measured again.
         await self.shared()
         corrected = dataclasses.replace(VARIANT, latency_ms=.2)
         self.assertIsNone(start_grade.read_timing(self.path, corrected, {'a': 'b'}))
-        # The episodes then evaluate the kernel themselves, and the log says why.
-        async def off():
-            return timed(.2)
+        # The group's evaluates of the kernel get that timing, its rewards compare with it, and the log says so.
         with redirect_stdout(io.StringIO()) as log:
-            store = self.root / 'other'
-            timing = start_grade.begin_timing(store, VARIANT, {'a': 'b'}, self.versions, off)
-            self.assertIsNone(await start_grade.StartGrade(VARIANT, correctness(), timing, {}).report())
+            grade = start_grade.StartGrade(VARIANT, correctness(), self.begin(self.timings(.2, .21), 'other'), {})
+            self.assertEqual((await grade.report())['latency_ms'], .2)
         self.assertIn('more than 1.5% off the recorded', log.getvalue())
-        self.assertEqual(list(store.glob('*.json')), [])
+        self.assertEqual(list((self.root / 'other').glob('*.json')), [])
+
+    def timings(self, *latencies):
+        async def measure():
+            self.calls += 1
+            latency = latencies[self.calls - 1]
+            if latency is None:
+                raise RuntimeError('judge down')
+            return timed(latency)
+        self.calls = 0
+        return measure
+
+    async def test_a_timing_off_the_recorded_latency_is_repeated_once(self):
+        for number, (latencies, source, used, calls) in enumerate((
+                ((.1, .2), 'recorded', .1, 1), ((.12, .1), 'recorded', .1, 2),  # passes; a glitch
+                ((.097, .0965), 'fresh', .0965, 2), ((.103, .104), 'fresh', .103, 2),  # drifted: the faster
+                ((.103, None), 'fresh', .103, 2), ((None, .1), 'recorded', .1, 1))):  # no repeat; no timing
+            with self.subTest(latencies=latencies), redirect_stdout(io.StringIO()):
+                grade = start_grade.StartGrade(VARIANT, correctness(),
+                                               self.begin(self.timings(*latencies), f's{number}'), {})
+                reference = await start_grade.reward_reference(VARIANT, grade)
+                self.assertEqual((reference['source'], reference['latency_ms'], reference['recorded_ms'], self.calls),
+                                 (source, used, .1, calls))
+                self.assertEqual(reference['timed_ms'], None if latencies[0] is None else used)
+                self.assertEqual(reference['reason'] is None, source == 'recorded' and latencies[0] is not None)
+                self.assertEqual(len(list((self.root / f's{number}').glob('*.json'))),
+                                 int(source == 'recorded' and latencies[0] is not None))
+        self.assertEqual((await start_grade.reward_reference(VARIANT, None))['source'], 'recorded')
+
+    async def test_a_group_keeps_its_first_outcome(self):
+        with redirect_stdout(io.StringIO()), mock.patch.object(start_grade, 'FAILED_SECONDS', 0):
+            for first in ((None,), (.103, .103)):  # untimed, and drifted
+                store = f'g{len(first)}'
+                begun = self.begin(self.timings(*first), store, group=0)
+                outcome = await begun
+                later = self.begin(self.timings(.1), store, group=1)
+                self.assertEqual((await later)[0]['report']['latency_ms'], .1)  # timed again for a new group
+                self.assertIs(self.begin(self.timings(.1), store, group=0), begun)
+                self.assertEqual(await begun, outcome)
 
     async def versions(self):
         return VERSIONS
 
-    def begin(self, measure=None):
-        return start_grade.begin_timing(self.path.parent, VARIANT, {'a': 'b'}, self.versions, measure or self.measure)
+    def begin(self, measure=None, store=None, group=None):
+        return start_grade.begin_timing(self.root / store if store else self.path.parent, VARIANT, {'a': 'b'},
+                                        self.versions, measure or self.measure, group)
 
     def stored(self):
         [path] = self.path.parent.glob('*.json')
@@ -585,6 +622,33 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.grade.record, {'used': False, 'reason': 'not timed: TimeoutError'})
         self.assertGreater(sample.reward, 0)
 
+    async def test_a_drifted_judge_is_graded_against_the_timing_the_model_is_told(self):
+        rewards = {}
+        for name, start, off, actions, new in (
+                ('3% faster judge, unchanged', .1 / 1.03, True, [EVALUATE], 9.),
+                ('3% slower judge, 4% faster kernel', .103, True, [EVALUATE, REWRITE, EVALUATE], .103 / 1.04),
+                ('3% faster judge, 1% faster kernel', .1 / 1.03, True, [REWRITE, EVALUATE], .1 / 1.03 / 1.01),
+                ('check passed', .101, False, [EVALUATE, REWRITE, EVALUATE], .1 / 1.04)):
+            grade = make_grade(start)
+            if off:
+                timing, _ = grade.timing.result()
+                timing['off'] = 'off the recorded latency'
+            sample, _, requests = await self.phase(actions + [LOOK], Evaluator(new), max_turns=len(actions) + 1,
+                                                   start_grade=grade)
+            meta = sample.metadata
+            meta.update(start_kernel=VARIANT.id, tirx_start_kernel=VARIANT.record(),
+                        tirx_start_reference=await start_grade.reward_reference(VARIANT, grade))
+            terms = performance_reward.reward_terms(performance_reward.resolve_reward(), meta)
+            self.assertEqual(terms['reference_ms'], start if off else .1)
+            self.assertEqual(terms.get('reference_source'), 'fresh' if off else None)
+            rewards[name] = performance_reward.apply_reward_formula(meta['tirx_performance_score'], terms)['reward']
+            if actions[0] == EVALUATE:
+                self.assertEqual(meta['tirx_candidates'][0]['report']['latency_ms'], start)
+                self.assertIn(str(start), requests[1])  # what the model reads as the start's latency
+        self.assertEqual([rewards[k] for k in ('3% faster judge, unchanged', '3% faster judge, 1% faster kernel')], [0., 0.])
+        for name in ('3% slower judge, 4% faster kernel', 'check passed'):
+            self.assertAlmostEqual(rewards[name], performance_reward.math.log(1.04))
+
     async def two_phases(self, actions, evaluator):
         sample, workspace, _ = await self.phase([EVALUATE], evaluator, max_turns=1, stop_on_correct=True,
                                                 start_grade=self.grade)
@@ -756,10 +820,10 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
             requests.append((variant.id, large_compile, judge_url, directory.parent.name))
             if fail:
                 raise RuntimeError('judge down')
-            return timed(variant.latency_ms)
+            return timed(variant.latency_ms * drift)
         with tempfile.TemporaryDirectory() as scratch, mock.patch.object(start_grade, 'time_kernel', time_kernel), \
                 mock.patch.object(start_grade, 'judge_versions', mock.AsyncMock(return_value={})):
-            scratch, fail = Path(scratch), True
+            scratch, fail, drift = Path(scratch), True, 1
             off, off_segments, asked = await self.run_generate(scratch / 'off')
             self.assertEqual((len(asked.sources), requests), (1, []))
             self.assertNotIn('tirx_start_grade', off.metadata)
@@ -772,6 +836,20 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
             start_grade._timings.clear()  # another run: it reads the file
             again, _, asked = await self.run_generate(scratch / 'again', start_kernel_pregraded=True)
             self.assertEqual((len(asked.sources), len(requests)), (0, 2))
+            drift = 1 / 1.03
+            start_grade._timings.clear()
+            for path in (scratch / 'runtime/start-timings').glob('*.json'):
+                path.unlink()
+            with redirect_stdout(io.StringIO()):
+                drifted, _, asked = await self.run_generate(scratch / 'drifted', start_kernel_pregraded=True)
+            self.assertEqual((len(asked.sources), len(requests)), (0, 4))
+        recorded = start_kernel.get_variant(VARIANT.id).latency_ms
+        for sample, source, timed_ms in ((off, 'recorded', None), (failed, 'recorded', None), (on, 'recorded', recorded),
+                                         (again, 'recorded', recorded), (drifted, 'fresh', recorded / 1.03)):
+            reference = sample.metadata['tirx_start_reference']
+            self.assertEqual((reference['source'], reference['recorded_ms'], reference['timed_ms']), (source, recorded, timed_ms))
+            self.assertEqual(sample.metadata['tirx_performance_score']['reward_formula']['reference_ms'], reference['latency_ms'])
+            self.assertEqual(sample.reward, 0.)  # unchanged, on any judge
         self.assertEqual(requests[1], (VARIANT.id, False, 'u', 'start-timings'))
         self.assertEqual({k: failed.metadata['tirx_start_grade'][k] for k in ('used', 'reason')},
                          {'used': False, 'reason': 'not timed: RuntimeError'})

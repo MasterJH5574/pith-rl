@@ -132,7 +132,8 @@ def final_score(task, digest, report):
 
 # The terminal reward of a correct kernel (TIRX_RL_CONFIG 'reward_formula', 'reward_options').
 # 'gate_log' (default): max(f, c + ln(ref / t)). From scratch, ref is the task's reference_ms (scratch_c, scratch_f).
-# On a start-kernel variant (start_kernel.py), ref is the variant's recorded start latency (start_c, start_f):
+# On a start-kernel variant (start_kernel.py), ref is the variant's recorded start latency (start_c, start_f),
+# or the group's own timing of the start kernel when that is off the recorded one (start_grade.reward_reference):
 # one constant for all twenty siblings, as reference_ms is, so timing noise of one measure cannot reorder
 # them. 'log1p' (legacy, named explicitly): log1p(reference_ms / t), the score score_evaluation records.
 # An incorrect kernel is -1 and an ungraded one is excluded under both; f > -1 keeps a correct kernel
@@ -171,13 +172,15 @@ def reward_terms(options, metadata):
     if start is None:
         return {'formula': 'gate_log', 'c': options['scratch_c'], 'f': options['scratch_f'],
                 'reference_ms': CALIBRATION[task][0], 'reference': 'task'}
-    reference = start['latency_ms']
+    used = metadata.get('tirx_start_reference') or {'source': 'recorded', **start}
+    reference = used['latency_ms']
     if (start.get('variant') != metadata.get('start_kernel') or not isinstance(reference, (int, float))
             or not math.isfinite(reference) or reference <= 0):
-        raise ValueError('A start-kernel episode needs its variant and recorded start latency')
+        raise ValueError('A start-kernel episode needs its variant and start latency')
     return {'formula': 'gate_log', 'c': options['start_c'], 'f': options['start_f'],
             'reference_ms': float(reference), 'reference': start['variant'],
-            'min_speedup': options['start_min_speedup']}
+            'min_speedup': options['start_min_speedup'],
+            **({'reference_source': 'fresh'} if used['source'] == 'fresh' else {})}
 
 
 def gate_log(terms, latency):
