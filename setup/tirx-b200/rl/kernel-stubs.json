@@ -87,6 +87,11 @@
       "parameters": [["X", [4096, 2048], "bfloat16"], ["W", [4, 2048, 2048], "bfloat16"], ["M_INDPTR", [5], "int32"],
                      ["Y", [4096, 2048], "bfloat16"]]
     },
+    "grouped_mxfp8_gemm": {
+      "task_id": "grouped_mxfp8_gemm_e4m3_b200_4_2048_2048_7168_v1",
+      "parameters": [["A", [2048, 7168], "uint8"], ["SFA", [2048, 224], "uint8"], ["B", [4, 2048, 7168], "uint8"],
+                     ["SFB", [4, 2048, 224], "uint8"], ["M_INDPTR", [5], "int32"], ["D", [2048, 2048], "bfloat16"]]
+    },
     "gqa_window_attention": {
       "task_id": "gqa_window_attention_bf16_b200_8192_8_2_128_w256_v2",
       "parameters": [["Q", [8192, 8, 128], "bfloat16"], ["K", [8192, 2, 128], "bfloat16"],

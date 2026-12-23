@@ -286,7 +286,7 @@ MMA using its K tile's first scales). Warm gates (5472945.0, fs-mbz-cpu-003, AMD
 node's Xeon, 4 gate CPUs, NumSim layer built there): medians 77.1 and 78.9 s, peak 2.0 GiB, so 600 s each.
 Oracle CPU per request at 2 BLAS threads there: 16.3 s and 25.8 s (fp8_blockwise_gemm: 23.3 s).
 
-New shapes and new references (December 23; none timed on the judge yet):
+New shapes, a new task and new references (December 23; none timed on the judge yet):
 - `nvfp4_quantize` `t512_d14336`: 512 rows at Llama 3.1 8B's MLP width, as `mxfp8_quantize` has. 896 blocks of
   16 per row, Q of 3,670,016 + 458,752 bytes. The oracle is the default shape's with other constants.
 - `paged_gqa_decode` `b64_hq32_hkv8_d128_p16`: 64 sequences, 32 query / 8 KV heads of dimension 128 (Llama 3.1
@@ -296,6 +296,10 @@ New shapes and new references (December 23; none timed on the judge yet):
 - `gqa_window_attention` `s8192_hq4_hkv1_d256_w512`: Gemma 3 1B's local layers, 4 query heads on one KV head of
   dimension 256 with a 512-position window, over the same 8192 positions and as many (query, key) pairs as the default
   shape. A 128-position tile of Q, K or V is 64 KiB instead of 32, and a query tile meets five key tiles instead of three.
+- `grouped_mxfp8_gemm` (`grouped_mxfp8_gemm_e4m3_b200_4_2048_2048_7168_v1`, cpu_only, for evaluation): `mxfp8_gemm`'s
+  operands in `grouped_gemm`'s segments, 2048 tokens through the up projections of four DeepSeek-V3 experts (K 7168,
+  N 2048). The timed case is `independent_scales` with fixed segments of 613, 290, 747 and 398 rows. `M_INDPTR` steers
+  the kernel, so the synccheck and racecheck need the case's real offsets, as for `grouped_gemm`.
 - `gemv_decode`, both shapes: the first controls took 155.6 and 608.4 µs, against 30.0 and 28.4 µs for PyTorch
   (cuBLAS, `baseline-times.json`). The new ones use `mma.sync`. The oracles, prompts, timed cases and task IDs are
   unchanged, so latencies measured before stay comparable, but `reference_ms` is still the old control's until step 5
@@ -304,7 +308,7 @@ New shapes and new references (December 23; none timed on the judge yet):
 
 Calibrate them with step 5 and `--shape`, then `python3 setup/tirx-b200/rl/record_calibration.py <evidence
 directory>...` writes the entries, PyTorch's time and the golden record. For a new shape, also set `CALIBRATED = True`
-on its test class (`test_task_oracles.py`, `test_attention_oracles.py`).
+on its test class (`test_task_oracles.py`, `test_attention_oracles.py`); for a new task, set its status to `active`.
 
 ## 1. Task specifications and promotion (CPU)
 

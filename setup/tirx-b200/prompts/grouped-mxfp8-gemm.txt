@@ -1,0 +1,24 @@
+Implement a grouped (segment) MXFP8 GEMM with variable group sizes on B200 (sm_100a).
+Inputs (contiguous, row-major): A uint8 [2048,7168] (M,K), the FP8 E4M3 (e4m3fn) codes
+of A; SFA uint8 [2048,224], UE8M0 scale codes, SFA[m,j] for A[m,32j:32j+32]; B uint8
+[4,2048,7168], the E4M3 codes of the 4 groups' weights, each stored as (N,K) with K
+contiguous; SFB uint8 [4,2048,224], UE8M0 scale codes, SFB[g,n,j] for
+B[g,n,32j:32j+32]; M_INDPTR int32 [5], offsets with 0 = M_INDPTR[0] <= M_INDPTR[1] <=
+... <= M_INDPTR[4] = 2048. Rows M_INDPTR[g] .. M_INDPTR[g+1]-1 of A belong to group g.
+Both scale matrices are plain row-major (linear, not swizzled). Write BF16 D [2048,2048]:
+  D[m,n] = bf16( sum_k e4m3(A[m,k])*2^(SFA[m,k/32]-127) * e4m3(B[g,n,k])*2^(SFB[g,n,k/32]-127) ),
+  g the group of row m
+Every scale code lies in [97,157], or is 0 for a block whose 32 codes are all zero.
+E4M3 codes are never NaN and include subnormals. Accumulate in FP32 (any order). Group
+boundaries are arbitrary (not aligned to any tile size), groups may be empty, and the
+sizes change between evaluations.
+The independent evaluator accepts |D - ref| <= 0.5 BF16 ULP(|ref|+E) + E, with
+E = 2 gamma_K sum_k|products| (gamma_K = K u/(1-K u), u = 2^-24, K = 7168),
+against a float64 reference. Preserve the inputs and write every element of D.
+Choose instructions freely.
+
+Write /workspace/kernel.py exporting grouped_mxfp8_gemm(A,SFA,B,SFB,M_INDPTR,D) in one of the accepted forms described in
+/opt/tirx-docs/GROUPED_MXFP8_GEMM.md. That guide also describes the knowledge base and the checking
+tools (Synccheck, Racecheck, NumSim, PTX dump). The workspace starts empty.
+
+Budget: {max_turns} turns, {max_context} context tokens.

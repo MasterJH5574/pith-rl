@@ -44,7 +44,7 @@ ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'gemm_2048_
            'silu_and_mul_t512_d14336_worker.py', 'add_rmsnorm_t768_d7168_worker.py',
            'mxfp8_quantize_t512_d14336_worker.py', 'nvfp4_quantize_t512_d14336_worker.py',
            'paged_gqa_decode_b64_hq32_hkv8_d128_p16_worker.py',
-           'gqa_window_attention_s8192_hq4_hkv1_d256_w512_worker.py'}
+           'gqa_window_attention_s8192_hq4_hkv1_d256_w512_worker.py', 'grouped_mxfp8_gemm_worker.py'}
 # What the measure steps import, in their order; none of these initializes CUDA on import.
 PRELOAD = ('numpy', 'ml_dtypes', 'torch', 'tvm_ffi', 'tvm_tirx', 'tvm_tirx.tirx', 'tvm_tirx.codegen',
            'harness_benchmark_common', 'gpu_timing', 'factory_contract', 'attention_reference')

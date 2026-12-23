@@ -831,6 +831,11 @@
       "worker": "gqa_window_attention_s8192_hq4_hkv1_d256_w512_worker.py",
       "reference_ms": null,
       "todo": "TODO(B200): calibrate with calibrate_registry_task.sh gqa_window_attention --shape s8192_hq4_hkv1_d256_w512 (control rl/controls/gqa_window_attention_s8192_hq4_hkv1_d256_w512.py), then record it with rl/record_calibration.py"
+    },
+    "grouped_mxfp8_gemm_e4m3_b200_4_2048_2048_7168_v1": {
+      "worker": "grouped_mxfp8_gemm_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): calibrate with calibrate_registry_task.sh grouped_mxfp8_gemm (control rl/controls/grouped_mxfp8_gemm.py), then record it with rl/record_calibration.py"
     }
   }
 }

@@ -6,6 +6,7 @@ loop the judge's measure step runs around the real candidate.
 import importlib
 from pathlib import Path
 import sys
+import types
 import unittest
 
 import ml_dtypes
@@ -1842,7 +1843,7 @@ class BlockScaledGemm(OracleContract):
             return after
         for name, change in (('last_row_missing', last_row_missing), ('input_written', scale_written)):
             with self.subTest(kernel=name):
-                self.assert_rejected(mutate(self.oracle, change), cases=['random'])
+                self.assert_rejected(mutate(self.oracle, change), cases=self.spec['cases'][:1])
 
     def assert_contract(self, good, broken):
         self.oracle.reference(good)
@@ -1904,6 +1905,84 @@ class Mxfp8GemmTests(BlockScaledGemm, unittest.TestCase):
         self.assertTrue((scales[:, 2] == 0).all())
         # A normal E4M3 code is within 1/16 of the value.
         self.assertLess(np.abs(decoded - x.astype('float64')).max(), np.abs(x.astype('float64')).max() / 16)
+
+
+class GroupedMxfp8GemmTests(BlockScaledGemm, unittest.TestCase):
+    TASK = 'grouped_mxfp8_gemm'
+    WRONG = {'scale_of_a_ignored': ({'missing': ('SFA',)}, None),
+             'scale_of_b_ignored': ({'missing': ('SFB',)}, None),
+             **{f'{read}_scales_of_{operand}': ({f'sf{operand}': read}, ['independent_scales'])
+                for operand in 'ab' for read in ('transposed', 'swizzled', 'first_k_block', 'doubled_block', 'word_reversed')},
+             'neighbour_row_scale': ({'sfb': 'next_row'}, ['unaligned_boundaries']),
+             'one_k_block_scale_everywhere': ({'sfb': 'first_k_block'}, ['k_block_scales']),
+             'flushed_e4m3_subnormals': ({'flush': True}, ['e4m3_subnormal_codes']),
+             'truncated_output': ({'truncate': True}, ['e4m3_subnormal_codes']),
+             'last_k_tile_dropped': ({'drop_last': 128}, None),
+             'bf16_accumulator': ({'partials': 128, 'partial_dtype': BF16}, ['cancellation']),
+             'first_weight_for_every_group': ({'groups': 'zero'}, ['random_groups', 'single_last_group']),
+             'boundaries_rounded_to_tiles': ({'groups': 'tiles'}, ['random_groups', 'unaligned_boundaries', 'independent_scales']),
+             'scales_of_the_first_weight': ({'groups': 'zero_scales'}, ['random_groups', 'independent_scales'])}
+
+    def kernel(self, *, groups='segments', sfa='plain', sfb='plain', **options):
+        """One MXFP8 GEMM per segment (block_scaled_numpy), with switchable mistakes in the group lookup."""
+        o = self.oracle
+
+        def run(state):
+            bounds = state['M_INDPTR'].astype('int64')
+            if groups == 'tiles':
+                bounds = np.append((bounds[:-1] + 64) // 128 * 128, o.M)
+            out = np.empty((o.M, o.N), BF16)
+            for g in range(o.G):
+                rows = slice(bounds[g], bounds[g + 1])
+                if bounds[g] >= bounds[g + 1]:
+                    continue
+                part = {'A': state['A'][rows], 'SFA': SCALE_READS[sfa](state['SFA'])[rows],
+                        'B': state['B'][0 if groups == 'zero' else g],
+                        'SFB': SCALE_READS[sfb](state['SFB'][0 if groups in ('zero', 'zero_scales') else g])}
+                dense = types.SimpleNamespace(BLOCK=o.BLOCK, K=o.K, M=len(part['A']), N=o.N)
+                out[rows] = block_scaled_numpy(dense, part, **options)['D']
+            return {**state, 'D': out}
+        return run
+
+    def inputs(self):
+        o = self.oracle
+        return {'A': np.zeros((o.M, o.K), 'uint8'), 'SFA': np.full((o.M, o.KB), 127, 'uint8'),
+                'B': np.zeros((o.G, o.N, o.K), 'uint8'), 'SFB': np.full((o.G, o.N, o.KB), 127, 'uint8'),
+                'M_INDPTR': np.array([0, 3, 3, 4, o.M], 'int32')}
+
+    def test_reference_values(self):
+        inputs = self.inputs()
+        inputs['A'][2, 0], inputs['SFA'][2, 0] = 0x40, 130  # 2.0 * 8, the last row of group 0
+        inputs['B'][0, 5, 0], inputs['SFB'][0, 5, 0] = 0x38, 126  # 1.0 * 0.5: D[2, 5] = 8
+        inputs['A'][3, 7000], inputs['SFA'][3, 218] = 0x01, 124  # E4M3 subnormal 2^-9 * 2^-3, group 2's row
+        inputs['B'][2, 300, 7000], inputs['SFB'][2, 300, 218] = 0xFE, 129  # -448 * 4
+        inputs['B'][1:, 5, 0] = inputs['B'][3, 300, 7000] = 0x38  # no row above belongs to these weights
+        expected = self.oracle.reference(inputs)
+        self.assertEqual(expected['D'][2, 5], 8.0)
+        self.assertEqual(expected['D'][3, 300], 2.0**-12 * -448 * 4)
+        self.assertEqual(expected['sumabs'][3, 300], 2.0**-12 * 448 * 4)
+        # Half a BF16 ULP of 8 plus E = 2 gamma_7168 * 8.
+        self.assertAlmostEqual(self.oracle.allowed_error(expected)[2, 5], 2.0**-5 + 16 * 7168 / (2**24 - 7168), places=12)
+        self.assertEqual(np.count_nonzero(expected['D']), 2)
+
+    def test_scale_contract_is_enforced(self):
+        good = self.inputs()
+        good['B'][1, :, :32], good['SFB'][1, :, 0] = 0x80, 0  # a block of (negative) zeros may have scale code 0
+        self.assert_contract(good, {
+            'scale_too_large': lambda x: x['SFA'].__setitem__((3, 1), 158),
+            'scale_too_small': lambda x: x['SFB'].__setitem__((3, 1, 2), 96),
+            # Group 1 is empty here; its weight is still within the contract.
+            'scale_nan': lambda x: x['SFB'].__setitem__((1, 1, 2), 255),
+            'zero_scale_over_a_nonzero_code': lambda x: x['B'].__setitem__((1, 7, 31), 1),
+            'e4m3_nan_code': lambda x: x['B'].__setitem__((1, 0, 0), 0xFF),
+            'offsets_decrease': lambda x: x['M_INDPTR'].__setitem__(1, 5),
+            'offsets_end_early': lambda x: x['M_INDPTR'].__setitem__(4, 2047)})
+
+    def test_every_seed_times_the_same_groups(self):
+        for seed in (0, 1):
+            *_, (name, inputs) = self.oracle.cases(seed)
+            self.assertEqual(name, 'independent_scales')
+            self.assertEqual(np.diff(inputs['M_INDPTR']).tolist(), list(self.oracle.TIMED_SIZES))
 
 
 class Nvfp4GemmTests(BlockScaledGemm, unittest.TestCase):
