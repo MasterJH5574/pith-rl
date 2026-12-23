@@ -579,6 +579,9 @@ def next_step(shown, kind=None, version=True):
 # (evaluation_reused_from). An evaluation without a verdict (not_graded) is always run again.
 REUSED_RESULT = ('kernel.py is byte-identical to candidate {candidate}, so this is candidate {candidate}\'s '
                  'result again; it was not evaluated again.')
+# The same bytes evaluated again (evaluate_reuse off, or no verdict the first time): the result is a new one, and
+# says that the source is not (GDN verify episodes 7, 11 and 14 read it as a changed kernel's).
+SAME_SOURCE = 'kernel.py is byte-identical to candidate {candidate}.'
 
 
 def reusable_evaluation(report):
@@ -597,7 +600,7 @@ CPU_CHECK_RERUN = '; a check that takes longer is run again with a {rerun} s lim
 
 
 def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu_time=False,
-                findings=frozenset(), source=None, report_files=None, start_ms=None):
+                findings=frozenset(), source=None, report_files=None, start_ms=None, same_as=None):
     """What the model sees for one evaluation: the candidate's id, its status (passed, failed or
     not_graded), for a failure its stage, message and details, for a pass its latency, and the
     fastest passing candidate so far (best: that candidate's record, or None). messages selects
@@ -606,7 +609,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     earlier candidate (evaluate_reuse) adds reused (REUSED_RESULT). findings is the finding_feedback
     setting (finding_feedback.PARTS), source the candidate's kernel.py (for the text of the lines a
     finding names) and report_files {tool: sandbox path} of the full reports written for it. start_ms is
-    the start kernel's latency in an episode that starts from one (START_SPEEDUP)."""
+    the start kernel's latency in an episode that starts from one (START_SPEEDUP). same_as is the last
+    earlier candidate with the same bytes, or None (SAME_SOURCE, for a report that was not reused)."""
     from .performance_reward import failure_credit
     from .start_grade import MARKER
 
@@ -720,6 +724,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     reused = (report.get('evaluation_reused_from') or {}).get('candidate')
     if reused is not None:
         shown['reused'] = REUSED_RESULT.format(candidate=reused)
+    elif same_as is not None:
+        shown['unchanged'] = SAME_SOURCE.format(candidate=same_as)
     gate = report.get('cpu_gate_time') or {}
     if (cpu_time and gate.get('seconds') is not None and gate.get('limit_seconds') and MARKER not in report
             and not (isinstance(unchecked, dict) and not report.get('correct'))):
@@ -1363,6 +1369,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             if no_export:
                 return {"error": no_export}
         digest = hashlib.sha256(source.encode()).hexdigest()
+        same_as = next((c["id"] for c in reversed(sample.metadata["tirx_candidates"]) if c["sha256"] == digest), None)
         earlier = next((c for c in reversed(sample.metadata["tirx_candidates"]) if evaluate_reuse
                         and c["sha256"] == digest and reusable_evaluation(c["report"])), None)
         if earlier is not None:
@@ -1391,7 +1398,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                         if 'report_file' in finding_feedback else None)
         return tool_result(report, record["id"], best, messages=evaluate_messages, next_steps=evaluate_next_step,
                            cpu_time=evaluate_cpu_time, findings=finding_feedback, source=source,
-                           report_files=report_files, start_ms=start_latency() if start_latency else None)
+                           report_files=report_files, start_ms=start_latency() if start_latency else None,
+                           same_as=same_as)
 
     async def record_draft(event):
         """Keep the workspace kernel after a tool that may have changed it; its digest, or None."""

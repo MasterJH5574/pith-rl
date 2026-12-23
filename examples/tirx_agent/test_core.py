@@ -843,7 +843,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             limit_lines(output, 120, 'v13')
 
     async def test_evaluate_reuse_answers_repeated_bytes_with_their_verdict(self):
-        from .core import REUSED_RESULT
+        from .core import REUSED_RESULT, SAME_SOURCE
         source = '# mock kernel, not TIRx'
         passed = {'correct': True, 'eligible': True, 'numerically_correct': True, 'baseline_ms': 2.,
                   'latency_ms': 1., 'service_request_id': 'r1'}
@@ -872,9 +872,22 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual({k: v for k, v in candidate['report'].items()
                                               if k != 'evaluation_reused_from'}, candidates[0]['report'])
                         self.assertIn(json.dumps(REUSED_RESULT.format(candidate=1))[1:-1], shown)
+                        self.assertNotIn('"unchanged"', shown)
                     else:
                         self.assertNotIn('evaluation_reused_from', candidates[-1]['report'])
                         self.assertNotIn('not evaluated again', shown)
+                        # Each new result names the last candidate with these bytes; the first has none.
+                        self.assertNotIn('"unchanged"', bytes(requests[2]).decode())
+                        self.assertIn('"unchanged": "' + SAME_SOURCE.format(candidate=1), shown)
+
+    async def test_a_source_evaluated_before_another_is_named_too(self):
+        # GDN verify episode 11: candidate 3 had candidate 1's bytes, not candidate 2's.
+        passed = {'correct': True, 'eligible': True, 'numerically_correct': True, 'baseline_ms': 2., 'latency_ms': 1.}
+        from .core import tool_result
+        shown = tool_result(passed, 3, {'id': 1, 'report': passed}, same_as=1)
+        self.assertEqual(shown['unchanged'], 'kernel.py is byte-identical to candidate 1.')
+        plain = tool_result(passed, 3, {'id': 1, 'report': passed})
+        self.assertEqual({k: v for k, v in shown.items() if k != 'unchanged'}, plain)
 
     async def test_observations_are_tool_results_and_records_stay_full(self):
         class LongEnvironment(Environment):
