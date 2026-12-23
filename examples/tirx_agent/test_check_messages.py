@@ -1,7 +1,13 @@
-"""harness_check.py's causes of a load failure and the late shared-memory allocation."""
+"""harness_check.py's causes of a load failure, the late shared-memory allocation, and the progress of a running check."""
+import json
+import os
 from pathlib import Path
+import re
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -137,6 +143,73 @@ class LateAllocationTests(HarnessTool):
                 finding = {**OVERRUN, **change}
                 self.assertNotIn('cause', tool.with_where({'report': {'findings': [finding]}}, LATE)['report']['findings'][0])
                 self.assertNotIn('commit', ff.finding_next_step('racecheck', finding, LATE))
+
+
+DRIVER = '''
+import json, sys, time, types
+from pathlib import Path
+sys.path.insert(0, {base!r})
+sys.modules['checker_compat'] = types.SimpleNamespace(CheckerUnsupportedError=ValueError, normalize_for_checks=None,
+                                                      checked_loop_form=None, representative_check=None)
+import harness_check as h
+h.load_kernel = lambda path, entry, parameters: None
+def step(path, mode, spec):
+    h.bounded_load(path, entry='k', parameters=())
+    time.sleep(60 if mode == {hang!r} else 0)
+    sha = h.hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    return dict(status='passed', failure_kind=None, stage=mode, source_sha256=sha, tool=mode, report=dict(ok=True))
+h.check_registry_task, h.registry_task = step, lambda: {{}}
+raise SystemExit(h.main(sys.argv[1:], Path({work!r})))
+'''
+
+
+class ProgressTests(unittest.TestCase):
+    def run_tool(self, mode, hang=None, redirect=''):
+        """(stdout, stderr, the report file) of a shell command running the tool, killed once it is in step hang."""
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / 'kernel.py').write_text('x = 1\n')
+            (work / 'driver.py').write_text(DRIVER.format(base=str(BASE), hang=hang, work=directory))
+            report = work / f'{mode}-report.json'
+            with (work / 'out').open('wb') as out, (work / 'err').open('wb') as err:
+                process = subprocess.Popen(
+                    ['bash', '-c', f'{sys.executable} {work}/driver.py {mode} {work}/kernel.py {redirect}; exit $?'],
+                    stdout=out, stderr=err, start_new_session=True)
+                deadline = time.time() + 60
+                while hang and time.time() < deadline and not (
+                        report.exists() and json.loads(report.read_text()).get('running') == hang
+                        and 'loaded' in (work / 'err').read_text()):
+                    time.sleep(.05)
+                if hang:
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait(60)
+            return (work / 'out').read_text(), (work / 'err').read_text(), json.loads(report.read_text())
+
+    def test_a_killed_probe_leaves_its_finished_steps(self):
+        for redirect in ('', '2>&1 | tail -n 5', '2>&1 | cat > /dev/null', '2>/dev/null'):
+            with self.subTest(redirect):
+                out, err, report = self.run_tool('probe', 'racecheck', redirect)
+                self.assertEqual(out, '')
+                self.assertIn('probe: synccheck passed; running racecheck (3 of 4)\n', err)
+                self.assertNotIn('{', err)
+                self.assertEqual((report['status'], report['running'], list(report['report']['steps'])),
+                                 ('unfinished', 'racecheck', ['dump', 'synccheck']))
+                self.assertEqual(report['report']['steps']['dump']['status'], 'passed')
+
+    def test_a_killed_check_says_where_it_was(self):
+        out, err, report = self.run_tool('racecheck', 'racecheck')
+        self.assertEqual((out, report['status'], report['running']), ('', 'unfinished', 'racecheck'))
+        self.assertIn('racecheck: the kernel is loaded; running racecheck\n', err)
+
+    def test_a_finished_command_prints_one_json_object_and_saves_the_final_report(self):
+        for redirect in ('', '2>&1', '2>&1 | cat'):
+            out, err, report = self.run_tool('probe', redirect=redirect)
+            printed = json.loads(out)
+            self.assertEqual(printed['status'], 'passed')
+            self.assertEqual((report['status'], list(report['report']['steps'])),
+                             ('passed', ['dump', 'synccheck', 'racecheck', 'numsim']))
+            self.assertNotIn('running', report)
+            self.assertEqual(len(re.findall('^probe: ', err, re.M)), 5)
 
 
 if __name__ == '__main__':

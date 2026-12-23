@@ -133,8 +133,8 @@ synccheck, racecheck, then one NumSim case, stopping at the first failure.
 It prints one JSON object, also saved as `/workspace/probe-report.json`: `status`,
 `stage` and `failure_kind` at the top level, and each step's own result under
 `report.steps` (`dump`, `synccheck`, `racecheck`, `numsim`); the steps after the
-first failure are absent. A single check prints `report` when it ran, or `error`
-when it stopped.
+first failure are absent. A single check prints `report`, or `error` if it stopped.
+While it runs, stderr names the running step and the file holds the finished ones.
 Use a small standalone kernel to isolate an API or layout question:
 `--entry NAME` makes dump, synccheck, racecheck or probe (then without NumSim)
 check the file's kernel NAME, whatever its parameters, not the submission. A

@@ -432,9 +432,12 @@ def bounded_load(path, *, entry, parameters, seconds=None, memory=None):
     signal.setitimer(signal.ITIMER_REAL, TRACE_POLL_SECONDS, TRACE_POLL_SECONDS)
     try:
         try:
-            return load_kernel(path, entry=entry, parameters=parameters)
+            func = load_kernel(path, entry=entry, parameters=parameters)
         finally:
             stop_polling()
+        if PROGRESS:
+            PROGRESS.loaded()
+        return func
     except _TraceStop as stop:
         stop_polling()  # again, in case the poll fired before the first stop_polling took effect
         # The kernel's frames stay on the traceback: explain_trace names the line that was running.
@@ -1420,11 +1423,85 @@ def failure(identity, stage, exc, message=None):
     return {**result, **diagnostic(result)}
 
 
+# How far the model's own command is (main sets it): the sandbox stops a command at its time limit, and one check
+# or probe can take longer. None in the CPU gate, whose output and files are unchanged.
+PROGRESS = None
+
+
+def progress_stream():
+    """A file descriptor for progress lines, or None: stderr, unless it is stdout's own file (2>&1), where the lines
+    would break a JSON reader, or /dev/null. Then the first other stderr of the processes that started this
+    one: the command's shell, whose stderr the sandbox captures."""
+    def usable(fd):
+        found, out, null = os.fstat(fd), os.fstat(1), os.stat(os.devnull)
+        return (found.st_dev, found.st_ino) not in ((out.st_dev, out.st_ino), (null.st_dev, null.st_ino))
+    try:
+        if usable(2):
+            return 2
+        pid = os.getppid()
+        while pid > 1:
+            fd = os.open(f'/proc/{pid}/fd/2', os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK | os.O_NOCTTY)
+            if usable(fd):
+                return fd
+            os.close(fd)
+            pid = int(Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+class Progress:
+    """The steps a running command has finished and the one it is in: a line on stream as each changes, and the report
+    file, which main replaces with the final report."""
+
+    def __init__(self, mode, path, artifact, stream, saved):
+        self.mode, self.artifact, self.stream, self.saved = mode, artifact, stream, saved
+        self.sha256 = hashlib.sha256(Path(path).read_bytes()).hexdigest() if Path(path).is_file() else None
+        self.running, self.steps, self.seen_load = mode, {}, False
+        if mode != 'probe':
+            self.line(f'{mode}: loading the kernel')
+            self.save()
+
+    def line(self, text):
+        if self.stream is not None:
+            try:
+                os.write(self.stream, (text + '\n').encode())
+            except OSError:
+                self.stream = None
+
+    def save(self):
+        result = {'status': 'unfinished', 'tool': self.mode, 'running': self.running, 'source_sha256': self.sha256}
+        if self.steps:
+            result['report'] = {'steps': self.steps}
+        temporary = self.artifact.with_name(self.artifact.name + '.tmp')
+        try:
+            result = self.saved(json.loads(json.dumps(result, default=str)))
+            temporary.write_text(json.dumps(result, separators=(',', ':')))
+            os.replace(temporary, self.artifact)
+        except OSError:
+            pass
+
+    def step(self, name, names, steps):
+        done = [f'{n} passed' for n in list(steps)[-1:]]
+        where = '' if steps else f'; finished steps are saved in {self.artifact}'
+        self.running, self.steps = name, dict(steps)
+        self.line(f'probe: {"; ".join([*done, f"running {name}"])} ({names.index(name) + 1} of {len(names)}){where}')
+        self.save()
+
+    def loaded(self):
+        if not self.seen_load:
+            self.seen_load = True
+            self.line(f'{self.mode}: the kernel is loaded' + ('' if self.mode == 'probe' else f'; running {self.mode}'))
+
+
 def check(path, mode, entry=None):
     """entry: a test kernel to check instead of the task's (main's --entry); the CPU gate never passes it."""
     if mode == 'probe':
         steps = {}
-        for name in ('dump', 'synccheck', 'racecheck', *(() if entry else ('numsim',))):
+        names = ('dump', 'synccheck', 'racecheck', *(() if entry else ('numsim',)))
+        for name in names:
+            if PROGRESS:
+                PROGRESS.step(name, names, steps)
             result = check(path, name, entry)
             steps[name] = result
             if result['status'] != 'passed':
@@ -1855,7 +1932,28 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     options = parser.parse_args(argv)
     if options.entry and options.mode == 'numsim':
         parser.error(NO_TEST_NUMSIM)
-    result = check(options.path, options.mode, *([options.entry] if options.entry else []))
+    global PROGRESS
+    artifact = str(workspace / (options.mode + '-report.json'))
+
+    label = {'not_the_submission': NOT_THE_SUBMISSION.format(name=options.entry)} if options.entry else {}
+
+    def saved(result):
+        """A result as the report file holds it: up to 50 findings and bounded strings."""
+        try:
+            source = Path(options.path).read_text()
+        except (OSError, UnicodeDecodeError):
+            source = ''
+        # Line text is quoted only from the bytes that were checked: kernel.py may have changed since.
+        if hashlib.sha256(source.encode()).hexdigest() != result.get('source_sha256'):
+            source = ''
+        result = with_where(with_next_steps(with_facts(result, source), options.entry), source)
+        return {**label, **bound_result(result, SAVED_BUDGET)}
+    PROGRESS = Progress(options.mode, options.path, Path(artifact), progress_stream() if stdout is None else None,
+                        saved)
+    try:
+        result = check(options.path, options.mode, *([options.entry] if options.entry else []))
+    finally:
+        PROGRESS = None
     # diagnostic's proven marks and unclassified kinds are for the CPU gate; the model's own check shows
     # the checker's findings as it reported them.
     result.pop('unclassified_finding_kinds', None)
@@ -1866,19 +1964,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     report = result.get('report', {})
     # A check fails on its failure_kind (diagnostic): a check whose findings are all unproven passes.
     failed = 'error' in result or result.get('failure_kind') is not None or report.get('ok') is False
-    try:
-        source = Path(options.path).read_text()
-    except (OSError, UnicodeDecodeError):
-        source = ''
-    # Line text is quoted only from the bytes that were checked: kernel.py may have changed since.
-    if hashlib.sha256(source.encode()).hexdigest() != result.get('source_sha256'):
-        source = ''
-    result = with_where(with_next_steps(with_facts(result, source), options.entry), source)
-    # Saved reports keep up to 50 findings and bounded strings; the printed result fits the tool output.
-    result = bound_result(result, SAVED_BUDGET)
-    label = {'not_the_submission': NOT_THE_SUBMISSION.format(name=options.entry)} if options.entry else {}
-    result = {**label, **result}
-    artifact = str(workspace / (options.mode + '-report.json'))
+    result = saved(result)  # the printed result is bounded further, to fit the tool output
     serialized = json.dumps(result, separators=(',', ':'), default=str)
     Path(artifact).write_text(serialized)
     history = workspace / 'harness-reports'
