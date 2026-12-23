@@ -102,7 +102,7 @@ class HarnessCheckRegistryTests(unittest.TestCase):
         self.addCleanup(sys.path.remove, str(BASE))
         self.calls = []
         self.checked = []  # the inputs of each synccheck and racecheck run
-        self.verdicts = []  # the verdicts of the next runs, an exception to raise; then clean
+        self.verdicts = []  # the verdicts of the next runs, or (verdict, findings), or an exception to raise; then clean
         self.analyzed_arch = None
 
     @contextlib.contextmanager
@@ -128,7 +128,8 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                 verdict = self.verdicts.pop(0) if self.verdicts else 'clean'
                 if isinstance(verdict, Exception):
                     raise verdict
-                return types.SimpleNamespace(to_dict=lambda: {'verdict': verdict, 'findings': []})
+                verdict, findings = verdict if isinstance(verdict, tuple) else (verdict, [])
+                return types.SimpleNamespace(to_dict=lambda: {'verdict': verdict, 'findings': findings})
             return run
         harness.synccheck, harness.racecheck = checker('synccheck'), checker('racecheck')
         numsim = types.ModuleType('tirx_harness.numsim')
@@ -235,8 +236,12 @@ class HarnessCheckRegistryTests(unittest.TestCase):
             self.assertEqual([x % 128 for x in lengths], [x % 128 for x in oracle.LENGTHS])
             self.assertTrue(short[0] == 0 and min(lengths) > 128 and max(lengths) > 256
                             and len(set(lengths)) == 3 and short[-1] <= oracle.TT)
+            unproven, unfinished = ('review', [{'kind': 'uninitialized_read', 'status': 'review'}]), (
+                'review', [{'kind': 'scope_mismatch', 'status': 'review'}])
             for verdicts, runs, verdict in (
-                    (['clean'], [short], 'clean'), (['review'], [short], 'review'),
+                    (['clean'], [short], 'clean'), ([unproven], [short], 'review'),
+                    ([unfinished, 'clean'], [short, oracle.CU], 'clean'),
+                    ([unfinished, unfinished], [short, oracle.CU], 'review'),
                     (['error', 'clean'], [short, oracle.CU], 'clean'),
                     (['error', 'error'], [short, oracle.CU], 'error'),
                     (['incomplete', 'clean'], [short, oracle.CU], 'clean'),

@@ -1402,13 +1402,15 @@ def control_input_runs(func, spec, zeros):
 
 def checked_on(runs, check):
     """(report, note) of the first of the runs (control_input_runs) whose report settles the kernel. An error, an
-    unfinished check or an exception on inputs before the last says nothing: a kernel need only accept the last."""
+    unfinished check or an exception on inputs before the last says nothing: a kernel need only accept the last. A
+    review report with a finding that kept the check from finishing (finding_class) is an unfinished check too."""
     for inputs, note in runs[:-1]:
         try:
             report = check(inputs)
         except Exception:
             continue
-        if report.get('verdict') in ('clean', 'review'):
+        if report.get('verdict') in ('clean', 'review') and not any(
+                finding_class(f) in ('unfinished', 'unclassified') for f in report.get('findings', [])):
             return report, note
     inputs, note = runs[-1]
     return check(inputs), note
