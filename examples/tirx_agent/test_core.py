@@ -210,10 +210,11 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertRegex(text, r"""raise RuntimeError\(f?['"]Artifact read failed""")
 
     async def test_unusable_kernel_is_a_tool_error_not_a_crash(self):
+        from unittest.mock import patch
         from .core import KERNEL_ERRORS
         for kind, errors in self.UNUSABLE.items():
             for error in errors:
-                with self.subTest(error=error):
+                with self.subTest(error=error), patch('examples.tirx_agent.core.READ_RETRY_SECONDS', 0):
                     result, env, _, requests = await self.episode([
                         '{"name":"run_command","arguments":{"command":"unusable"}}',
                         '{"name":"evaluate","arguments":{}}',
@@ -230,7 +231,11 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                     # is a read that failed twice.
                     self.assertEqual(result.metadata['tirx_termination'], 'submitted')
                     self.assertEqual((result.status, result.reward), ('completed', -1))
-                    self.assertEqual('tirx_terminal_read_retried' in result.metadata, kind == 'read_failed')
+                    reason = str(error).removeprefix('Artifact read failed: ')
+                    self.assertEqual(result.metadata.get('tirx_terminal_read_failures'),
+                                     [reason] * 2 if kind == 'read_failed' else None)
+                    self.assertEqual(result.metadata['tirx_events'][0].get('artifact_read_failures'),
+                                     [reason] if kind == 'read_failed' else None)
                     self.assertNotIn('tirx_terminal_evaluation', result.metadata)
                     self.assertEqual(result.metadata['tirx_terminal_artifact_error'], kind)
 

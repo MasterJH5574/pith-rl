@@ -969,6 +969,7 @@ KERNEL_ERRORS = {
 }
 # A read that timed out or failed: to the model the same as 'unreadable'.
 KERNEL_ERRORS['read_failed'] = KERNEL_ERRORS['unreadable']
+READ_RETRY_SECONDS = 5  # before the second try of a failed final read (finalize)
 
 
 # "export_check" (generate.py; off by default): an evaluate of a kernel.py that parses but exports
@@ -1019,8 +1020,9 @@ def missing_export(source, entry):
     return NO_EXPORT.format(entry=entry, line=last, inside=inside)
 
 
-async def read_kernel(environment):
-    """(source, None) of the workspace kernel.py, or (None, its KERNEL_ERRORS kind).
+async def read_kernel(environment, failures=None):
+    """(source, None) of the workspace kernel.py, or (None, its KERNEL_ERRORS kind). The reason of a read
+    that timed out or failed is added to the list failures.
 
     The sandboxes' artifact() (enroot_environment.py, environment.py; pinned, so handled here)
     raises FileNotFoundError also for what is no regular file (e.g. a FIFO), a bare RuntimeError for
@@ -1038,6 +1040,8 @@ async def read_kernel(environment):
         if type(error) is RuntimeError and str(error).startswith('Artifact exceeds'):
             return None, 'too_large'
         if type(error) is RuntimeError and str(error).startswith('Artifact read failed'):
+            if failures is not None:
+                failures.append(str(error).removeprefix('Artifact read failed: '))
             return None, 'read_failed'
         raise
 
@@ -1318,10 +1322,13 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
 
     async def record_draft(event):
         """Keep the workspace kernel after a tool that may have changed it; its digest, or None."""
-        source, problem = await read_kernel(environment)
+        failures = []
+        source, problem = await read_kernel(environment, failures)
         if problem:
             if problem != 'missing':
                 event['artifact_error'] = problem  # Logs only; the model sees it when it evaluates.
+            if failures:
+                event['artifact_read_failures'] = failures
             return None
         digest = hashlib.sha256(source.encode()).hexdigest()
         event['artifact_sha256'] = digest
@@ -1362,11 +1369,14 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 # A kernel.py the evaluator cannot take ends as a missing one. A read that failed is tried
                 # once more, as it may be ours; the sandbox answered its health check after each (else
                 # SandboxInfrastructureError), so one that fails again is the file's failure.
-                source, problem = await read_kernel(environment)
+                failures = []
+                source, problem = await read_kernel(environment, failures)
                 if problem == 'read_failed':
-                    sample.metadata['tirx_terminal_read_retried'] = True
+                    # The reasons, one per failed try: two are a -1 without a correct kernel.
+                    sample.metadata['tirx_terminal_read_failures'] = failures
                     with excluded('final_read_retry'):
-                        source, problem = await read_kernel(environment)
+                        await asyncio.sleep(READ_RETRY_SECONDS)
+                        source, problem = await read_kernel(environment, failures)
                 if problem and problem != 'missing':
                     sample.metadata['tirx_terminal_artifact_error'] = problem
                 # Judge newly saved bytes once, without giving the model another turn

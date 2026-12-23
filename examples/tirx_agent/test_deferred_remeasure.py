@@ -199,7 +199,11 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
             (good, [timed_out, dead], 1)]
         for report, reads, expected in cases:
             with self.subTest(report=(report or {}).get('failure_kind', report and 'good'), reads=[str(r) for r in reads]):
-                now, pending = [0.], []
+                now, pending, slept = [0.], [], []
+
+                async def sleep(seconds):
+                    slept.append(seconds)
+                    now[0] += seconds
 
                 class Files(Environment):
                     async def run(self, command):
@@ -233,7 +237,7 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
                 clock = episode_clock.EpisodeClock(1000, now=lambda: now[0])
                 token = episode_clock.CLOCK.set(clock)
                 try:
-                    with contextlib.redirect_stdout(io.StringIO()):
+                    with contextlib.redirect_stdout(io.StringIO()), patch('examples.tirx_agent.core.asyncio.sleep', sleep):
                         result = await run_episode(None, sample, tokenizer, infer, Files(), evaluate, max_turns=9,
                                                    deadline=clock, evaluate_final_candidate=True)
                 except SandboxInfrastructureError:
@@ -245,8 +249,11 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.reward if result.reward is None or result.reward < 0 else 1, expected)
                 self.assertEqual(result.status == 'aborted', expected is None)
                 self.assertEqual(exclusion_causes(result) is None, expected is not None)
-                self.assertEqual(clock.model_seconds(), 60.)  # the first read; the second is left out
-                self.assertEqual(result.metadata.get('tirx_terminal_read_retried'), len(reads) == 2 or None)
+                self.assertEqual(clock.model_seconds(), 60.)  # the first read; the pause and the second are left out
+                self.assertEqual(slept, [5] * (len(reads) - 1))
+                self.assertEqual(result.metadata.get('tirx_terminal_read_failures'),
+                                 [{timed_out: 'timed out', killed: 'exit 137'}[r] for r in reads if r in (timed_out, killed)]
+                                 or None)
 
     async def test_a_failed_final_sandbox_costs_no_reward(self):
         """The last kernel's evaluation, its deferred repeat or the final read without a sandbox."""
