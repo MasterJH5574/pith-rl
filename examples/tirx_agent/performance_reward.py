@@ -213,7 +213,8 @@ def group_advantages(outcomes, excluded=0):
     reward gradient in an all-equivalent group. Raw latency remains available.
 
     Scores of the gate_log formula (reward_formula) value a bucket with gate_log on its terms,
-    which all siblings must share.
+    which all siblings must share. On a start-kernel variant only the sources past start_min_speedup are
+    bucketed: the bar is narrower than a bucket, whose median would pay an unchanged kernel or nobody.
     """
     if excluded<0 or len(outcomes)+excluded!=20 or len(outcomes)<2:
         raise ValueError('Expected 20 siblings, graded or excluded')
@@ -234,6 +235,11 @@ def group_advantages(outcomes, excluded=0):
     times=sorted((median(x),h) for h,x in sources.items())
     reference=CALIBRATION[outcomes[0]['task_id']][0]
     credits={}
+    if terms is not None and terms.get('min_speedup'):
+        # A start kernel not made faster than the bar earns f, also when it is within 5% of one that was.
+        paid=[(t,h) for t,h in times if terms['reference_ms']/t>1+terms['min_speedup']]
+        credits={h:terms['f'] for _,h in times}
+        times=paid
     while times:
         first=times[0][0]
         end=next((i for i,(t,_) in enumerate(times) if t>first*1.05),len(times))

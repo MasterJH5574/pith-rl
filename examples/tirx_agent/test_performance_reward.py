@@ -284,6 +284,21 @@ class GateLogRewardTests(unittest.TestCase):
                                                        'tirx_start_kernel':variant.record()})
         self.assertEqual(terms['reference_ms'],variant.latency_ms)
 
+    def test_group_never_buckets_an_unpaid_start_kernel_with_a_paid_one(self):
+        terms={'formula':'gate_log','c':0.,'f':0.,'reference_ms':1.,'reference':'v','min_speedup':.02}
+        def advantages(*speedups):
+            rows=[apply_reward_formula(self.score(1/s,source=f'k{s}'),terms) for s in speedups]
+            return group_advantages(rows+[apply_reward_formula(self.score(1.,source='start'),terms)]*(20-len(rows)))
+        one=advantages(1.03)  # one kernel 3% faster, 19 unchanged: only it gains
+        self.assertGreater(one[0],0)
+        self.assertLess(max(one[1:]),0)
+        two=advantages(1.045,1.04,1.019)  # two within 5% of the start: neither it nor the 1.9% one shares their value
+        self.assertEqual(two[0],two[1])
+        self.assertGreater(two[0],0)
+        self.assertLess(max(two[2:]),0)
+        self.assertEqual(two[2],two[3])
+        self.assertEqual(advantages(1.02,1.01,.9),[0.]*20)  # nothing past the bar
+
     def test_group_buckets_within_five_percent_and_values_them_by_gate_log(self):
         terms=self.scratch()
         t=self.REF
