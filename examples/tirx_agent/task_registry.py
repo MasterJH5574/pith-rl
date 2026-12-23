@@ -61,9 +61,11 @@ CPU_GATE_SECONDS = 600
 # The time limit on one command the model runs in its episode sandbox. Longer than the gate's: the
 # model's own checker run does the gate's work on the tool sandbox's fewer CPUs.
 COMMAND_SECONDS = 900
-# The memory of a CPU gate's sandbox (checked_evaluator) and, unless the config sets another, of an episode's
-# tool sandbox: the model's own checker runs have what the gate's have.
-CPU_GATE_MEMORY = SANDBOX_MEMORY = '32g'
+# The memory of an episode's tool sandbox, unless the config sets another, and of a CPU gate's sandbox
+# (checked_evaluator). The gate has more: about 3% of the 32 GB sandboxes ran out of memory (84 of 2,990 steps,
+# 2026-12-20 to 12-22), and a gate that does costs a repeat, or the candidate its grade.
+SANDBOX_MEMORY = '32g'
+CPU_GATE_MEMORY = '64g'
 TASK_FIELDS = {'name', 'status', 'summary', 'entry', 'parameters', 'prompt', 'sandbox', 'cpu_gate',
                'oracle', 'trusted_files', 'default_shape', 'shapes', 'banned_paths'}
 SHAPE_FIELDS = {'task_id', 'prompt_fields', 'worker', 'reference', 'artifacts', 'generated_files'}

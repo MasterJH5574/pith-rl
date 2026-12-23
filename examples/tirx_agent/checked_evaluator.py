@@ -19,8 +19,8 @@ from .task_registry import CPU_GATE_MEMORY, CPU_GATE_SECONDS, sandbox_shape
 # The gate sandbox's memory (its Slurm step's cgroup) is CPU_GATE_MEMORY. Racecheck keeps shadow state
 # for every global byte a kernel touches, so its peak grows with the kernel's dynamic accesses, not its
 # source size: clean add_rmsnorm candidates (1536 x 4160 x 2 BF16 rows) peaked at 12.7-24.9 GB and
-# were OOM-killed at the former 16 GB (2026-11-25 measurements, gate-overruns.md). The tool
-# sandboxes have as much by default; Slurm makes a gate wait when its node's memory is taken.
+# were OOM-killed at the former 16 GB (2026-11-25 measurements, gate-overruns.md). Slurm makes a gate
+# wait when its node's memory is taken.
 #
 # The memory of the one repeat of a check that ran out of it (at the same memory a repeat finished 2 of
 # 30 times). Slurm starts it once its node has the memory free, so repeats cannot exhaust a node;

@@ -156,10 +156,8 @@ class TimeLimitTests(unittest.TestCase):
                         self.assertRaisesRegex(ValueError, 'cpu_gate fields'):
                     task_registry._load_task('silu_and_mul')
 
-    def test_sandbox_limits_default_to_900_s_and_the_gates_memory(self):
-        from .checked_evaluator import CPU_GATE_MEMORY
+    def test_sandbox_limits_default_to_900_s_and_32_gb(self):
         self.assertEqual(generate.sandbox_limits({}), (900, '32g'))
-        self.assertEqual(generate.SANDBOX_MEMORY, CPU_GATE_MEMORY)
         self.assertEqual(generate.sandbox_limits({'sandbox_command_seconds': 600, 'sandbox_memory': '16g'}),
                          (600, '16g'))
 
