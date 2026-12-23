@@ -128,7 +128,8 @@ OUTPUT_CUT_UNSIZED = ("[... output cut: the command printed more than the sandbo
                       "under /workspace and read it in parts, for example sed -n '1,100p' FILE or rg -n PATTERN "
                       "FILE.]\n")
 MEMORY_LIMIT_NOTE = ("A process of this command was killed because the sandbox ran out of memory (its limit is "
-                     "{limit}); the output shows only what it printed before then.")
+                     "{limit}); the output shows only what it printed before then. Only this command and the files "
+                     "under /workspace use this memory; the same command will need as much again.")
 # A run_command call with other parameters (run_command_arguments): the command runs without them.
 IGNORED_PARAMETERS = 'run_command takes only `command`; {names} ignored.'
 # Exit statuses of a process the CPU-time limit ended: the sandbox sets RLIMIT_CPU with soft = hard

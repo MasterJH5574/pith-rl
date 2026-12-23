@@ -1458,7 +1458,8 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                     self.last_run.update(oom_kills=self.oom_kills, memory_limit_bytes=16 * 1024**3)
                 return {'exit_code': self.exit_code, 'timed_out': False, 'truncated': False, 'output': ''}
         note = ("A process of this command was killed because the sandbox ran out of memory (its limit is 16 GiB); "
-                "the output shows only what it printed before then.")
+                "the output shows only what it printed before then. Only this command and the files under /workspace "
+                "use this memory; the same command will need as much again.")
         actions = ['{"name":"run_command","arguments":{"command":"python harness_check.py probe | tail"}}',
                    '{"name":"submit","arguments":{}}']
         for exit_code, messages in ((137, 'v10'), (0, 'v10'), (-9, 'v11')):
@@ -1488,7 +1489,8 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         cpu = ("A process of this command reached the sandbox's per-process CPU-time limit of 220 s (the CPU "
                "time of all its threads) and was killed; the output shows only what it printed before then.")
         memory = ("A process of this command was killed because the sandbox ran out of memory (its limit is 16 GiB); "
-                  "the output shows only what it printed before then.")
+                  "the output shows only what it printed before then. Only this command and the files under /workspace "
+                "use this memory; the same command will need as much again.")
         actions = ['{"name":"run_command","arguments":{"command":"python harness_check.py probe; echo exit=$?"}}',
                    '{"name":"submit","arguments":{}}']
         for exit_code, kills, oom_kills, note in ((0, 1, 0, cpu), (1, 2, 0, cpu), (137, 0, 0, None),
