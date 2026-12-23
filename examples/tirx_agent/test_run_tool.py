@@ -1346,13 +1346,14 @@ class DeviceInitTest(unittest.TestCase):
 
         # The same tool run with marks, garbage and none: the outcomes differ in their marks only.
         runner = _module('remote_runner')
-        program = [sys.executable, '-c', 'import sys; print("ran"); sys.exit(1)']
         outcomes = []
         for text in ('app_start %.4f\n', 'garbage! %.4f\n', None):
             with tempfile.TemporaryDirectory() as directory:
                 (Path(directory) / '.kcoral').mkdir()
-                if text:
-                    (Path(directory) / '.kcoral/tirx-marks').write_text(text % (time.monotonic() + 0.0005))
+                # Written by the program itself, so the mark falls inside the run on a slow machine too.
+                write = (f'open({str(Path(directory) / ".kcoral/tirx-marks")!r}, "w").write('
+                         f'{text!r} % time.monotonic()); ' if text else '')
+                program = [sys.executable, '-c', f'import sys, time; {write}print("ran"); sys.exit(1)']
                 box = mock.Mock(workspace=Path(directory))
                 with mock.patch.object(runner, '_command', return_value=(box, program, dict(os.environ))), \
                         mock.patch.object(runner, '_check_gpu', return_value=None), \
