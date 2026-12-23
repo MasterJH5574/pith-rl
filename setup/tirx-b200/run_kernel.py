@@ -1325,6 +1325,30 @@ def check_arguments(options, seconds=CHECK_SECONDS, signature=None):
     return (answer[0], answer[1]) if isinstance(answer, list) and len(answer) == 2 else None
 
 
+# Two MXFP8 episodes met evaluate's import rule only at their last turns: run_kernel accepts any import, which test
+# kernels may need. The first line is also in gpu_run.IMPORT_NOTE, which looks for it.
+IMPORT_NOTE = 'run_kernel: this run goes ahead; evaluate refuses these imports in kernel.py:'
+
+
+def import_note(path):
+    """IMPORT_NOTE and evaluate's own text for each import in FILE that its source rules refuse, else ''."""
+    import ast
+    try:
+        from exploration_contract import IMPORTS
+        source = Path(path).read_text()
+        tree = ast.parse(source)
+        refused = [('Imports must be module-level and allowlisted', node.lineno) for node in ast.walk(tree)
+                   if isinstance(node, (ast.Import, ast.ImportFrom))
+                   and (node not in tree.body or ast.unparse(node) not in IMPORTS)]
+        if not refused:
+            return ''
+        from harness_check import FIRST_OF, explain_violations
+        text = explain_violations(source, '', (), refused)  # without its count, which is of every rule in evaluate
+        return f'{IMPORT_NOTE}\n{text.replace(FIRST_OF.format(count=len(refused)), "")}'
+    except Exception:  # not a file of this Python, or no source rules here
+        return ''
+
+
 def command_line():
     """run_kernel.py's argument parser (the GPU stages parse their arguments with the same one)."""
     parser = argparse.ArgumentParser(prog='run_kernel.py', description=__doc__.split('\n\n')[0],
@@ -1384,6 +1408,9 @@ def main(argv=None, stdout=None):
             if refused is not None:
                 print(refused[0] + '\n' + CHECKED, file=stdout)
                 return refused[1]
+            note = import_note(options.file)
+            if note:
+                print(note, file=stdout, flush=True)
             if options.check_args:
                 return 0
             code = channel_run([arg for arg in arguments if arg != '--check-args'], options)

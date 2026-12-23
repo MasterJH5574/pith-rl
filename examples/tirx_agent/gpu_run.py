@@ -79,6 +79,8 @@ PYTHONS = ('python', 'python3', '/opt/venv/bin/python', '/opt/venv/bin/python3',
 SHELL_SYNTAX = set('|&;<>()')
 # The line run_kernel.py --check-args ends a refused run with (run_kernel.CHECKED).
 CHECKED = 'run_kernel: checked before the GPU run: nothing ran on the GPU and the run was not counted.'
+# The first line of what run_kernel.py says about imports before a run that goes ahead (run_kernel.IMPORT_NOTE).
+IMPORT_NOTE = 'run_kernel: this run goes ahead; evaluate refuses these imports in kernel.py:'
 # The channel request being served (serve): its RequestControl, read in the request's thread by execute.
 # A tool killed by a signal while its request waits for a slot withdraws it (gpu_channel.py); the
 # controller can stop it only until the program is sent, after which it runs and is counted.
@@ -415,7 +417,7 @@ class GpuRunner:
             return self.refused(f'run_kernel: {error}')
         if self.used + run_cost(argv) > self.limit:
             return self.refused(self.no_runs_left('run_kernel', run_cost(argv)))
-        checked = await self.check_arguments(environment, argv)
+        checked, note = await self.check_arguments(environment, argv)
         if checked is not None:
             return checked
         with tempfile.TemporaryDirectory() as scratch:
@@ -427,17 +429,21 @@ class GpuRunner:
             files = selected_files(tar.read_bytes(), file, inputs)
         async with self.lock:
             result, writes = await self._run(argv, files, file, inputs, save)
+        if note:
+            result = {**result, 'output': '\n'.join([note, *([result['output']] if result.get('output') else [])])}
         return await finish(environment, result, writes)
 
     async def check_arguments(self, environment, argv):
         """run_kernel's own check of its arguments, in the sandbox before the GPU run (run_kernel.py
-        --check-args): its result when the run is certain to fail on the GPU, which then does not run and
-        is not counted; else None. A check that does not finish or ends otherwise lets the run go ahead."""
+        --check-args): (its result when the run is certain to fail on the GPU, which then does not run and
+        is not counted, else None; what it says about FILE's imports). A check that does not finish or ends
+        otherwise lets the run go ahead."""
         result = await environment.run(f'python {TOOL_DIR}/run_kernel.py {shlex.join([*argv, "--check-args"])}')
-        if result.get('timed_out') or not result.get('exit_code') or CHECKED not in str(result.get('output') or ''):
-            return None
+        output = str(result.get('output') or '')
+        if result.get('timed_out') or not result.get('exit_code') or CHECKED not in output:
+            return None, output[output.index(IMPORT_NOTE):].strip() if IMPORT_NOTE in output else ''
         return {'exit_code': result['exit_code'], 'timed_out': False, 'truncated': bool(result.get('truncated')),
-                'output': str(result['output'])}
+                'output': output}, ''
 
     def no_runs_left(self, tool, cost):
         left = self.limit - self.used

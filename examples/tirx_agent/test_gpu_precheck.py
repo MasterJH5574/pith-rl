@@ -512,6 +512,32 @@ class RunKernelCheckTest(unittest.TestCase):
         self.assertIn(self.kernel.CHECKED, err.getvalue())
 
 
+    def test_imports_that_evaluate_refuses_are_named_and_the_run_goes_ahead(self):
+        import io
+        from .test_harness_messages import HarnessTool
+        with (tempfile.TemporaryDirectory() as directory, mock.patch.object(sys, 'path', [str(BASE), *sys.path]),
+              HarnessTool().tool() as tool, mock.patch.dict(sys.modules, harness_check=tool)):
+            file = Path(directory) / 'k.py'
+            for source, lines in (('import math\nimport tirx_kernels.tirx_lite as txl\n', []),
+                                  ('x = (\n', []),
+                                  ('import math\nimport numpy as np\n\ndef f():\n    import os\n', [2, 5])):
+                file.write_text(source)
+                for flags in ([], ['--check-args']):
+                    out = io.StringIO()
+                    with mock.patch.object(self.kernel, 'channel_run', return_value=0) as channel, \
+                            mock.patch.object(self.kernel, 'check_arguments', return_value=None):
+                        self.assertEqual(self.kernel.main([str(file), *flags], stdout=out), 0)
+                    self.assertEqual(channel.call_count, 0 if flags else 1)
+                    text = out.getvalue().splitlines()
+                    self.assertEqual(text[:1], [self.kernel.IMPORT_NOTE] if lines else [])
+                    self.assertEqual([int(line.split()[1][:-1]) for line in text[1:]], lines)
+                    if lines:
+                        self.assertIn('line 2: `import numpy as np`: this import is not allowed: imports must be at module '
+                                      'level and one of: from tvm_tirx', text[1])
+                        self.assertNotIn('violations in the file', out.getvalue())
+        self.assertEqual(self.kernel.import_note('no_such_file.py'), '')
+
+
 class GpuRunnerCheckTest(unittest.TestCase):
     """GpuRunner runs run_kernel's check in the sandbox before a whole-command run."""
 
@@ -536,7 +562,7 @@ class GpuRunnerCheckTest(unittest.TestCase):
 
     def test_a_certain_failure_is_not_sent_or_counted(self):
         kernel = _module(BASE / 'run_kernel.py', 'run_kernel_marker')
-        self.assertEqual(self.gpu_run.CHECKED, kernel.CHECKED)
+        self.assertEqual((self.gpu_run.CHECKED, self.gpu_run.IMPORT_NOTE), (kernel.CHECKED, kernel.IMPORT_NOTE))
         with tempfile.TemporaryDirectory() as directory:
             runner = self.gpu_run.GpuRunner('http://127.0.0.1:1', directory, limit=3)
             sandbox = self.Sandbox({'exit_code': 2, 'timed_out': False,
@@ -553,6 +579,22 @@ class GpuRunnerCheckTest(unittest.TestCase):
                 result = asyncio.run(runner(sandbox, ['/workspace/k.py']))
                 self.assertEqual(sandbox.snapshots, 1, other)
                 self.assertIn('could not read the workspace', result['output'])
+
+    def test_the_import_note_leads_the_result_of_the_run(self):
+        async def snapshot(path):
+            Path(path).write_bytes(b'')
+
+        async def run(argv, files, file, inputs, save):
+            return {'exit_code': 0, 'timed_out': False, 'truncated': False, 'output': 'ran k once'}, []
+        note = self.gpu_run.IMPORT_NOTE + '\nline 1: `import os`: this import is not allowed'
+        for said, output in (('warning\n' + note + '\n', note + '\nran k once'), ('', 'ran k once')):
+            with tempfile.TemporaryDirectory() as directory:
+                runner = self.gpu_run.GpuRunner('http://127.0.0.1:1', directory, limit=3)
+                sandbox = self.Sandbox({'exit_code': 0, 'timed_out': False, 'output': said})
+                sandbox.snapshot = snapshot
+                with (mock.patch.object(self.gpu_run, 'selected_files', return_value={}),
+                      mock.patch.object(runner, '_run', run)):
+                    self.assertEqual(asyncio.run(runner(sandbox, ['/workspace/k.py']))['output'], output)
 
 
 if __name__ == '__main__':
