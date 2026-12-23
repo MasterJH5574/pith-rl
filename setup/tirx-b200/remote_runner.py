@@ -922,6 +922,10 @@ SUMMARY_METRICS = (
     ('Launch Statistics', 'Registers Per Thread', 'registers/thread'),
     ('Launch Statistics', 'Dynamic Shared Memory Per Block', 'dynamic shared memory/block'),
 )
+# Metrics chosen with --metrics are in a section of their own: a summary without them read "none of these sections
+# measured", and an episode noted that chosen metrics are rejected.
+CHOSEN_METRICS = 'Command line profiler metrics'
+SUMMARY_OTHER = 12                      # metrics listed of a launch beside SUMMARY_METRICS
 
 
 def _application(application):
@@ -1066,7 +1070,8 @@ def _ncu_launches(details):
 
 def _ncu_summary(details):
     """A short text summary of an NCU report's details page: per profiled launch, its name, grid,
-    block, duration, throughputs, occupancy and resources (what its sections measured)."""
+    block, duration, throughputs, occupancy and resources (what its sections measured), and the metrics
+    chosen with --metrics; without any of these, the metrics of its other sections."""
     launches = _ncu_launches(details)
     lines, failed = [], False
     for key, launch in list(launches.items())[:SUMMARY_KERNELS]:
@@ -1079,9 +1084,16 @@ def _ncu_summary(details):
                 value, unit = found
                 failed = failed or 'nan' in value.lower()
                 parts.append(f'{label} {value} {unit}'.rstrip())
+        summarized = {name for _, name, _ in SUMMARY_METRICS}
+        others = [(n, v) for (s, n), v in launch['values'].items()
+                  if n not in summarized and (s == CHOSEN_METRICS or not parts)]
+        failed = failed or any('nan' in value.lower() for _, (value, _) in others[:SUMMARY_OTHER])
+        parts += [f'{n} {value} {unit}'.rstrip() for n, (value, unit) in others[:SUMMARY_OTHER]]
+        if len(others) > SUMMARY_OTHER:
+            parts.append(f'{len(others) - SUMMARY_OTHER} more metrics in the text form')
         name = launch['name'] if len(launch['name']) <= 80 else launch['name'][:77] + '...'
         lines.append(f'[{key}] {name} grid {launch["grid"]} block {launch["block"]}: '
-                     + ('; '.join(parts) or 'none of these sections measured; see the text form'))
+                     + ('; '.join(parts) or 'no table of metric values for this launch in the text form'))
     if len(launches) > SUMMARY_KERNELS:
         lines.append(f'... {len(launches) - SUMMARY_KERNELS} more profiled launches in the report')
     if failed:

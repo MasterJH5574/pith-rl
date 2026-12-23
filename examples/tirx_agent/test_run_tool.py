@@ -458,6 +458,18 @@ Processing [/work/capture.sqlite] with [/opt/nvidia/nsight-systems/x/reports/cud
  Time (%)  Name
 '''
 
+ROW = '''    sm__cycles_elapsed.avg                                                          cycle     68904.39
+'''
+CHOSEN = f'''[29] python3.12@127.0.0.1
+  gemm_swiglu_kernel (128, 1, 1)x(128, 1, 1), Context 1, Stream 7, Device 0, CC 10.0
+    Section: Command line profiler metrics
+    ------------------------------------------------------------------------- ----------- ------------
+    Metric Name                                                               Metric Unit Metric Value
+    ------------------------------------------------------------------------- ----------- ------------
+{ROW}    smsp__average_warps_issue_stalled_fixed_latency_per_issue_active.ratio                     (!) n/a
+    ------------------------------------------------------------------------- ----------- ------------
+'''
+
 
 class RemoteRunnerTest(unittest.TestCase):
     def test_profiler_summaries(self):
@@ -469,6 +481,19 @@ class RemoteRunnerTest(unittest.TestCase):
         self.assertIn('[1] other_kernel grid (1, 1, 1) block (128, 1, 1): duration (!) nan ns', summary)
         self.assertIn('nan values', summary)
         self.assertEqual(runner._ncu_summary('==PROF== no report'), '')
+        # SwiGLU episode 17's report of chosen metrics, whose summary said that no section was measured.
+        chosen = runner._ncu_summary(CHOSEN)
+        self.assertEqual(chosen, '[0] gemm_swiglu_kernel grid (128, 1, 1) block (128, 1, 1): sm__cycles_elapsed.avg '
+                         '68904.39 cycle; smsp__average_warps_issue_stalled_fixed_latency_per_issue_active.ratio (!) n/a')
+        many = CHOSEN.replace(ROW, ''.join(ROW.replace('elapsed.avg', f'elapse{n:02}.a') for n in range(20)))
+        self.assertIn('; 9 more metrics in the text form', runner._ncu_summary(many))
+        # Beside the default sections, the chosen metrics are added; another section alone is shown as it is.
+        both = DETAILS.split('    OPT ')[0] + CHOSEN.split('\n', 2)[2]
+        self.assertRegex(runner._ncu_summary(both), 'duration 25.25 us; .*; sm__cycles_elapsed.avg 68904.39 cycle')
+        self.assertIn(': sm__cycles_elapsed.avg 68904.39 cycle',
+                      runner._ncu_summary(CHOSEN.replace('Command line profiler metrics', 'Another Section')))
+        self.assertTrue(runner._ncu_summary('\n'.join(CHOSEN.splitlines()[:2])).endswith(
+            ': no table of metric values for this launch in the text form'))
         table = runner._nsys_summary(NSYS_STATS)
         self.assertTrue(table.startswith(' Time (%)'))
         self.assertIn('gemm_kernel', table)
