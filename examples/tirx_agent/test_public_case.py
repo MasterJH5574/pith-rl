@@ -183,8 +183,8 @@ class CaseTests(unittest.TestCase):
         self.assertFalse(np.shares_memory(case.values('k', params)['C'], case.before['C']))  # numsim writes to its arrays
         self.assertEqual(case.values('k', [('A', (256,), 'bfloat16'), *params[1:]])['A'].shape, (256,))
         for bad in (params[:2], [('A', (16, 16), 'float32'), *params[1:]], [('A', (8, 32), 'bfloat16'), *params[1:]],
-                    [('X', (16, 16), 'bfloat16'), *params[1:]], [('A', None, 'bfloat16'), *params[1:]]):
-            with self.subTest(bad=bad), self.assertRaisesRegex(self.cases.CaseError, 'task\'s parameters: A: bfloat16'):
+                    [('A', None, 'bfloat16'), *params[1:]], [('B', (16, 16), 'bfloat16'), ('X', (16, 16), 'bfloat16'), params[2]]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(self.cases.CaseError, 'by position: A: bfloat16'):
                 case.values('k', bad)
             if bad[0][0] == 'A':  # GEMM's case takes the kernel's own names
                 with self.subTest(bad=bad), self.assertRaisesRegex(self.cases.CaseError, 'task\'s '):
@@ -254,6 +254,50 @@ class FailedWhereTests(unittest.TestCase):
         oracle = self.oracle()
         oracle.assess = mock.Mock(side_effect=RuntimeError('no'))
         self.assertEqual(self.failed_where(oracle, {}, {}, None), [])
+
+
+class ParameterNamesTests(unittest.TestCase):
+    """Three KDA decode episodes named their parameters otherwise, which the source rules allow; needs no Torch."""
+
+    BUFFERS = [('X', (2, 4), 'float32', 'input'), ('S', (2,), 'float32', 'inout')]
+
+    def setUp(self):
+        sys.path.insert(0, str(BASE))
+        self.addCleanup(sys.path.remove, str(BASE))
+        self.cases = importlib.import_module('public_case')
+        self.kernel = load(BASE / 'run_kernel.py', 'run_kernel_under_test')
+
+    def test_other_names_are_taken_by_position(self):
+        before = {'X': np.arange(8, dtype='float32').reshape(2, 4), 'S': np.zeros(2, 'float32')}
+
+        def assess(after):
+            out, ref = after['S'], np.array([1, 2], 'float32')
+            ok = out == ref
+            return {'ok': bool(ok.all()), 'failed_elements': int((~ok).sum())}
+        case = self.cases.Case('c', self.BUFFERS, before, assess)
+        values = case.values('k', [('x', (8,), 'float32'), ('state', (2,), 'float32')])
+        self.assertEqual((list(values), values['x'].tolist()), (['x', 'state'], list(range(8))))
+        for written, shown in (([1, 2], 'MATCH'), ([1, 0], 'MISMATCH\n  The task\'s names are used below: X is x here, S is state here\n'
+                                                           '  failed_elements=1\n  S [2]: 1 of 2 checked elements fail\n')):
+            printer = self.kernel.Printer()
+            self.kernel.compare_case(printer, case, {'state': np.array(written, 'float32')})
+            self.assertTrue(printer.text().startswith('task case c: ' + shown), printer.text())
+            self.assertEqual('names are used' in printer.text(), shown != 'MATCH')
+
+    def test_the_parameter_that_differs_is_named(self):
+        for params, text in (
+                ([('X', (2, 4), 'float32')], 'it has 1 parameters, the task 2'),
+                ([('X', (2, 4), 'float32'), ('state', (4,), 'float32')],
+                 "parameter 2, state, is float32[4] here, and the task's S is float32[2]"),
+                ([('x', (2, 4), 'bfloat16'), ('S', (2,), 'float32')],
+                 "parameter 1, x, is bfloat16[2, 4] here, and the task's X is float32[2, 4]"),
+                ([('X', None, 'float32'), ('S', (2,), 'float32')],
+                 "parameter 1, X, is float32 (a scalar) here, and the task's X is float32[2, 4]"),
+                ([('S', (2, 4), 'float32'), ('X', (2,), 'float32')], 'S is parameter 1 here and parameter 2 of the task')):
+            with self.subTest(text=text), self.assertRaises(self.cases.CaseError) as refused:
+                self.cases.require_parameters(self.BUFFERS, 'k', params)
+            self.assertEqual(str(refused.exception), f"k does not have the task's parameters: {text}. The task's, by "
+                                                     'position: X: float32[2, 4], S: float32[2]')
 
 
 class NumsimPaddingTests(sandbox.HarnessCheckRegistryTests):
@@ -391,7 +435,8 @@ class CompareStageTests(unittest.TestCase):
                 text, code = kernel.check_arguments(options, signature=('k', params[1:]))
                 self.assertIsNone(kernel.check_arguments(options))  # k.py does not load: the GPU machine says why
             self.assertEqual(code, 2)
-            self.assertIn("--task-case: k does not have the task's parameters: X: bfloat16", text)
+            self.assertIn("--task-case: k does not have the task's parameters: it has 1 parameters, the task 2. The "
+                          "task's, by position: X: bfloat16", text)
             with mock.patch.object(cases, 'task_entry', side_effect=RuntimeError('no task')):
                 self.assertIsNone(kernel.check_arguments(options, signature=('k', params[1:])))
 

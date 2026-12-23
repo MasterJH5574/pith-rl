@@ -531,13 +531,17 @@ def compare(printer, name, actual, expected, atol, rtol):
 
 
 def compare_case(printer, case, outputs):
-    """Print the case's verdict on the outputs, then each output's failed elements (public_case.difference)."""
-    report = case.report(outputs)
+    """Print the case's verdict on the outputs, then each output's failed elements (public_case.difference), under the
+    task's names."""
+    report = case.report({case.names[name]: value for name, value in outputs.items()})
     mismatches = report.pop('mismatches', [])
     ok = report.pop('ok')
     printer.add(f'task case {report.pop("case")}: ' + ('MATCH' if ok else 'MISMATCH'))
     if ok:
         printer.add('  The task case is a test you can use; evaluate runs other cases.')
+    renamed = [f'{buffer} is {name} here' for name, buffer in case.names.items() if name != buffer]
+    if renamed and not ok:
+        printer.add('  The task\'s names are used below: ' + ', '.join(renamed))
     printer.add('  ' + ', '.join(f'{key}={value:.6g}' if isinstance(value, float) else f'{key}={value}'
                                  for key, value in report.items() if not isinstance(value, (dict, list))))
     for part in mismatches:

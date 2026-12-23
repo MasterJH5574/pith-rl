@@ -36,13 +36,15 @@ class Case:
 
     def __init__(self, name, buffers, before, assess):
         self.name, self.buffers, self.before, self.assess = name, buffers, before, assess
+        self.names = {name: name for name, *_ in buffers}  # {the kernel's parameter: buffer} (values)
 
     def values(self, entry, params):
-        """{parameter: array} for a kernel with these [(name, shape, dtype)], each buffer given with its
-        shape or flattened, as the GPU evaluation accepts them."""
+        """{parameter: array} for a kernel with these [(name, shape, dtype)], each buffer given by position with its
+        shape or flattened, as the GPU evaluation accepts them. `names` then maps the kernel's names to the buffers'."""
         require_parameters(self.buffers, entry, params)
+        self.names = {name: buffer for (name, *_), (buffer, *_) in zip(params, self.buffers)}
         # Copies: the simulator writes to the arrays it is given, and report() needs `before` as it was.
-        return {name: self.before[name].reshape(shape).copy() for name, shape, _ in params}
+        return {name: self.before[self.names[name]].reshape(shape).copy() for name, shape, _ in params}
 
     def report(self, after, detail=True):
         """assess()'s report with the case's name and, when it failed, `mismatches`. after: {parameter:
@@ -99,14 +101,21 @@ def failed_where(oracle, before, after, expected):
 
 
 def require_parameters(buffers, entry, params):
-    """CaseError unless a kernel with these [(name, shape, dtype)] takes the case's buffers."""
+    """CaseError unless a kernel with these [(name, shape, dtype)] takes the case's buffers: by position, under any
+    name but that of another of the task's buffers, as the source rules have it."""
     want = [(name, tuple(shape), dtype) for name, shape, dtype, _ in buffers]
-    fits = len(params) == len(want) and all(
-        name == other and dtype == str(kind) and declared is not None
-        and tuple(declared) in (shape, (int(np.prod(shape)),))
-        for (name, shape, dtype), (other, declared, kind) in zip(want, params))
-    if not fits:
-        raise CaseError(f'{entry} does not have the task\'s parameters: '
+    order = [name for name, *_ in want]
+    differs = '' if len(params) == len(want) else f'it has {len(params)} parameters, the task {len(want)}'
+    for i, ((name, shape, dtype), (other, declared, kind)) in enumerate(zip(want, params) if not differs else (), 1):
+        if other != name and other in order:
+            differs = f'{other} is parameter {i} here and parameter {order.index(other) + 1} of the task'
+        elif dtype != str(kind) or declared is None or tuple(declared) not in (shape, (int(np.prod(shape)),)):
+            differs = (f'parameter {i}, {other}, is {kind}{list(declared) if declared is not None else " (a scalar)"} here, '
+                       f'and the task\'s {name} is {dtype}{list(shape)}')
+        if differs:
+            break
+    if differs:
+        raise CaseError(f'{entry} does not have the task\'s parameters: {differs}. The task\'s, by position: '
                         + ', '.join(f'{name}: {dtype}{list(shape)}' for name, shape, dtype in want))
 
 
