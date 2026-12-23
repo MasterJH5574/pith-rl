@@ -261,16 +261,14 @@ ORDERS = {
         + DOCS + 'memory_proxies.md.',
     'copy not finished':
         'The write by cp.async was issued before the read by ldmatrix, but nothing shows that it had completed '
-        'by then; a barrier between threads does not wait for that. The thread that issued it has to wait for '
-        'its completion (cp.async.wait_group or cp.async.wait_all) before it signals or meets the thread of the '
-        'read by ldmatrix, or that thread has to wait on an mbarrier that the completion signals '
-        '(cp.async.mbarrier.arrive).'
+        'by then; a barrier between threads does not wait for that. The missing order is from its completion '
+        '(cp.async.wait_group or cp.async.wait_all) to the read by ldmatrix. cp.async.mbarrier.arrive signals to an '
+        "mbarrier that a thread's cp.async copies have finished."
         + DOCS + 'mbarrier.md.',
     'read, then copy':
-        'No synchronization orders the read by ldmatrix and the write by cp.async. The threads that execute them '
-        'need a barrier, or an mbarrier signal and wait, between the two accesses, or separate memory. cp.async '
-        'is asynchronous: if it comes first, the synchronization has to come after its completion '
-        '(cp.async.wait_group or cp.async.wait_all), not only after its issue.'
+        'No synchronization between threads, such as a barrier or an mbarrier signal and wait, orders the read by '
+        'ldmatrix and the write by cp.async. cp.async is asynchronous: if it comes first, the missing order is from '
+        'its completion (cp.async.wait_group or cp.async.wait_all), not only from its issue.'
         + DOCS + 'mbarrier.md.',
     'store, then tcgen05.cp':
         'The checker found no order from the write by st (generic memory proxy) to the read by tcgen05.cp (async '
@@ -298,21 +296,17 @@ ORDERS = {
         + DOCS + 'memory_proxies.md.',
     'copy issued first, read recorded first':
         'The write by cp.async was issued before the read by ldmatrix, but nothing shows that it had completed '
-        'by then; a barrier between threads does not wait for that. The thread that issued it has to wait for '
-        'its completion (cp.async.wait_group or cp.async.wait_all) before it signals or meets the thread of the '
-        'read by ldmatrix, or that thread has to wait on an mbarrier that the completion signals '
-        '(cp.async.mbarrier.arrive).'
+        'by then; a barrier between threads does not wait for that. The missing order is from its completion '
+        '(cp.async.wait_group or cp.async.wait_all) to the read by ldmatrix. cp.async.mbarrier.arrive signals to an '
+        "mbarrier that a thread's cp.async copies have finished."
         + DOCS + 'mbarrier.md.',
     'one copy, two lanes':
-        'Two threads write the same bytes with the same statement; give them separate addresses, or let only one '
-        'of them write.',
+        'Two threads write the same bytes with the same statement.',
     'global store, load':
-        'No synchronization orders the write by st and the read by ld. If different CTAs execute them, a barrier '
-        'or mbarrier of one CTA cannot order them; let only one of them access the element, or use separate '
-        'memory. If one CTA executes both, a barrier between the two accesses also orders them.',
+        'No synchronization orders the write by st and the read by ld. A barrier or mbarrier of one CTA orders '
+        'accesses of its own threads only, not those of different CTAs.',
     'one store, two lanes':
-        'Two threads write the same bytes with the same statement; give them separate addresses, or let only one '
-        'of them write.',
+        'Two threads write the same bytes with the same statement.',
     'copy, then mma read of another warp':
         'The checker found no order between the write by cp.async (generic memory proxy) and the read by '
         'tcgen05.mma (async proxy); a barrier or wait alone does not count. The write by cp.async may have been '
@@ -420,7 +414,7 @@ class RaceOrderTests(HarnessTool):
         other = {'kind': 'data_race', 'message': 'some new text'}
         with self.tool() as tool:
             for case, finding in RACES.items():
-                self.assertLessEqual(len(tool.race_step([finding, other], plain) + tool.RERUN_CHECK), 1024, case)
+                self.assertLessEqual(len(tool.race_step([finding, other], plain)), 1024, case)
 
     def test_an_issue_order_is_claimed_only_within_one_warp(self):
         later = 'which the same warp issued later'
@@ -511,7 +505,7 @@ class RaceOrderTests(HarnessTool):
                             with mock.patch.object(tool, 'race_next_step', lambda *args: None):
                                 before, old = self.printed(tool, result['tool'], result)
                             self.assertEqual((code, before), (1, 1))
-                            self.assertEqual(new['next_step'], order + tool.RERUN_CHECK)
+                            self.assertEqual(new['next_step'], order)
                             self.assertEqual(old['next_step'], tool.NEXT_STEPS['checker_findings'])
 
                             def rest(node):

@@ -359,20 +359,18 @@ ENGINE_STOP = 'The check stopped at an operation of the kernel ({where}). The ch
 ENGINE_MESSAGE_KEPT = 600
 
 
-# What to do next for each result of the model's own check (main); generic, nothing task-specific.
+# What each result of the model's own check (main) means, as facts; generic, nothing task-specific.
 # The CPU gate's results carry none, and verdicts and exit codes do not depend on it.
 NEXT_STEPS = {
     'source_contract': 'The error names the source rule that failed and, where it can be located, its line; '
                        'this has not reached GPU evaluation.',
-    'trace_error': 'Fix the reported Python/DSL API or launch-shape error, then rerun probe.',
-    'compile_error': 'Inspect the compiler error and original source; successful tracing alone is insufficient.',
-    'checker_unsupported': 'CPU analysis is incomplete, not proof of a bad numerical result. Inspect the '
-                           'unsupported operation; use a supported equivalent or report the coverage gap. Do not '
-                           'bypass checking.',
-    'checker_findings': 'Inspect the finding and source sites; repair the reported defect and rerun this '
-                        'checker.',
-    'checker_execution': 'Analysis did not establish a clean result. Inspect the engine error and failing '
-                         'operation; do not treat this as numerical correctness.',
+    'trace_error': 'The check stopped at the trace stage, which loads the file and traces its kernel; no later step '
+                   'ran.',
+    'compile_error': 'Tracing succeeded; compiling the kernel to CUDA and PTX failed.',
+    'checker_unsupported': 'The CPU analysis is incomplete, which is not evidence of a wrong result.',
+    # diagnostic lists the findings that prove a defect first.
+    'checker_findings': 'The check failed because its first finding proves a defect in the kernel.',
+    'checker_execution': 'The check reached no verdict: it neither clears the kernel nor proves a defect.',
     'numerical_mismatch': 'The NumSim outputs differ from the expected outputs of the reported case; mismatches gives, '
                           'for each output, the failed elements per axis and a sample of them. numsim is a '
                           'test you can use, on one case; evaluate runs other cases on the GPU.',
@@ -382,9 +380,8 @@ PASSED_STEP = 'This is a CPU result; evaluate also runs the GPU tests.'
 # defect: diagnostic) says what they are.
 PASSED_WITH_FINDINGS_STEP = ('The findings are possible defects that the checker does not count as proof, such as a '
                              'read of bytes nothing wrote before it (uninitialized_read); by themselves they fail '
-                             'neither this check nor evaluate, whose GPU tests decide. Each one names an access to inspect: '
-                             'fix it, or confirm the access is intended (for example padding that is read and then '
-                             'discarded). ' + PASSED_STEP)
+                             'neither this check nor evaluate, whose GPU tests decide. Such an access can be '
+                             'intended, for example padding that is read and then discarded. ' + PASSED_STEP)
 
 
 # The model's own check of a small test kernel (main's --entry NAME, never the CPU gate's or the GPU
@@ -2433,24 +2430,19 @@ RACE_PROXIES = ('The checker found no order between the two accesses, which use 
                 'order it accepts has a proxy fence (`fence.proxy.async`) as well as a synchronization of the threads; the '
                 'completion of an earlier bulk copy includes that fence.')
 RACE_UNFINISHED = ('{A} was issued before {b}, but nothing shows that it had completed by then; a barrier between threads '
-                   'does not wait for that. The thread that issued it has to wait for its completion{done} before it signals '
-                   'or meets the thread of {b}, or that thread has to wait on an mbarrier that the completion signals{signal}.')
-RACE_COPY_SIGNAL = ' (cp.async.mbarrier.arrive)'
+                   'does not wait for that. The missing order is from its completion{done} to {b}.{signal}')
+RACE_COPY_SIGNAL = " cp.async.mbarrier.arrive signals to an mbarrier that a thread's cp.async copies have finished."
 RACE_UNORDERED = 'The checker found no order between {a} and {b}. '
-RACE_UNSYNCED = ('No synchronization orders {a} and {b}. The threads that execute them need a barrier, or an mbarrier '
-                 'signal and wait, between the two accesses, or separate memory.')
-RACE_COMPLETION = (' {X} is asynchronous: if it comes first, the synchronization has to come after its completion{done}, not '
-                   'only after its issue.')
-RACE_GLOBAL = ('No synchronization orders {a} and {b}. If different CTAs execute them, a barrier or mbarrier of one CTA '
-               'cannot order them; let only one of them access the element, or use separate memory. If one CTA executes both, '
-               'a barrier between the two accesses also orders them.')
-RACE_SAME = ('Two threads write the same bytes with the same statement; give them separate addresses, or let only one of '
-             'them write.')
-RACE_LANES = ('Different threads of one warp execute {a} and {b}, and nothing orders them. They need a barrier between the '
-              'two accesses, or separate memory.')
-RACE_ACQUIRE = ('No release/acquire pair orders the two accesses. If one thread tells the other through memory that its '
-                'access is done, that signal needs release semantics and the read of it acquire semantics; a barrier '
-                'between the two accesses also orders them.')
+RACE_UNSYNCED = ('No synchronization between threads, such as a barrier or an mbarrier signal and wait, orders {a} and '
+                 '{b}.')
+RACE_COMPLETION = (' {X} is asynchronous: if it comes first, the missing order is from its completion{done}, not only from '
+                   'its issue.')
+RACE_GLOBAL = ('No synchronization orders {a} and {b}. A barrier or mbarrier of one CTA orders accesses of its own threads '
+               'only, not those of different CTAs.')
+RACE_SAME = 'Two threads write the same bytes with the same statement.'
+RACE_LANES = 'Different threads of one warp execute {a} and {b}, and nothing orders them.'
+RACE_ACQUIRE = ('No release/acquire pair orders the two accesses. A signal through memory orders them only when it is '
+                'written with release semantics and read with acquire semantics.')
 RACE_FIRST = 'About the first finding: '
 # What is missing in a few words, to stand before the two accesses in a line that may be cut.
 RACE_MISSING = {'missing_proxy_bridge': 'no generic/async proxy bridge orders the two accesses (see memory_proxies.md)',
@@ -2607,12 +2599,9 @@ def race_step(findings, report=None):
     return text and text + race_loops(findings[0], report)
 
 
-RERUN_CHECK = ' Then rerun this checker.'
-
-
 def race_next_step(result):
-    """race_step's text of a failed check whose first proven finding is a race (of a probe's first failed step), with
-    RERUN_CHECK; None for any other result."""
+    """race_step's text of a failed check whose first proven finding is a race (of a probe's first failed step); None for
+    any other result."""
     report = result.get('report') if isinstance(result.get('report'), dict) else {}
     if result.get('failure_kind') != 'checker_findings':
         return None
@@ -2621,8 +2610,7 @@ def race_next_step(result):
                  and step.get('failure_kind') == 'checker_findings')
         return race_next_step(next(steps, {}))
     findings = report.get('findings') if isinstance(report.get('findings'), list) else []
-    text = race_step([f for f in findings if isinstance(f, dict) and proven_defect(f)], report)
-    return text and text + RERUN_CHECK
+    return race_step([f for f in findings if isinstance(f, dict) and proven_defect(f)], report)
 
 
 def stop_note(stop):
@@ -2640,8 +2628,8 @@ def stop_text_growth(result):
     if note:
         grown += _size(result['next_step']) - _size(NEXT_STEPS['checker_execution'])
         grown += len(note) - len(INCOMPLETE) if result.get('tool') != 'probe' else 0
-    if str(result.get('next_step')).endswith(RERUN_CHECK):
-        grown += _size(result['next_step']) - _size(NEXT_STEPS['checker_findings'])
+    if result.get('failure_kind') == 'checker_findings' and isinstance(result.get('next_step'), str):
+        grown += max(0, _size(result['next_step']) - _size(NEXT_STEPS['checker_findings']))
     return grown
 
 

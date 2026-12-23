@@ -15,7 +15,6 @@ comes first, so a checkpoint cut at its length limit loses only the last ones.
    tried <change> (<file>, <how tested>) -> <exact error, status and stage, or latency>
    Copy error messages verbatim from the tool output.
 4. Next action: the exact command or edit to run first, with file paths.
-   If kernel.py has untested changes, the next action checks or evaluates it.
 5. Verified API facts: up to {summary_verified_names} exact names or call signatures that compiled
    or ran in this episode, one line each. Not facts you only read about.
 6. Constraints found during the episode that are not in the task prompt,

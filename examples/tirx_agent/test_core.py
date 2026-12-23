@@ -767,7 +767,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             '  Generated tokens are all tokens you produce over the episode, including reasoning and any\n'
             '  summaries of earlier conversation. Every tool result reports what is left of each. The\n'
             '  episode ends when any of them runs out, and is scored as above.'))
-        self.assertIn('scored as above.\n- A turn ends after 6144', turn_cap_instructions(stated, 6144, True))
+        self.assertIn('scored as above.\n- A turn ends after 6144', turn_cap_instructions(stated, 6144))
         prompt = task_prompt('gdn_decode', None, 180, 131072)
         self.assertTrue(budget_prompt(prompt, 180, 131072, 163840, 'v12').endswith(
             '\n\nBudget: 163840 generated tokens, 131072 context tokens, 180 turns.\n'))
@@ -804,18 +804,16 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         profile = json.loads((Path(__file__).resolve().parents[2]
                               / 'setup/tirx-b200/profiles/provider-neutral-coding.json').read_text())
         instructions = '\n'.join(item['text'] for item in profile['content']) + '\n\n' + EDIT_INSTRUCTIONS
-        stated = turn_cap_instructions(instructions, 6144, True)
+        stated = turn_cap_instructions(instructions, 6144)
         self.assertEqual(stated, instructions.replace(BUDGET_PARAGRAPH, BUDGET_PARAGRAPH + (
             '\n- A turn ends after 6144 generated tokens, reasoning included; a turn cut there runs no\n'
-            '  tool call. Record facts you derive in a notes file under /workspace, and build the kernel\n'
-            '  up in steps with edit_file rather than writing it whole in one turn.')))
+            '  tool call.')))
         self.assertTrue(stated.endswith('\n\n' + EDIT_INSTRUCTIONS))
-        # The v11 Budget paragraph is extended the same way; without the edit tool the advice names no tool.
-        v11 = turn_cap_instructions(budget_instructions(instructions, 112, 32768, 98304), 4096, False)
+        # The v11 Budget paragraph is extended the same way.
+        v11 = turn_cap_instructions(budget_instructions(instructions, 112, 32768, 98304), 4096)
         self.assertIn('scored as above.\n- A turn ends after 4096 generated tokens', v11)
-        self.assertIn('build the kernel\n  up in steps with small edits rather', v11)
         with self.assertRaises(ValueError):
-            turn_cap_instructions('No budget here.', 6144, True)
+            turn_cap_instructions('No budget here.', 6144)
 
     async def test_turn_cap_note_reports_tokens_per_turn(self):
         actions = ['{"name":"run_command","arguments":{"command":"write kernel"}}', '{"name":"submit","arguments":{}}']

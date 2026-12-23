@@ -277,16 +277,13 @@ def shown_progress(progress, version, turns, context, generated=None):
 
 
 # "turn_cap_note": true (generate.py; off by default) states the per-turn generation cap: a bullet at the
-# end of the system text's Budget paragraph (turn_cap_instructions), with generic advice to keep derived
-# facts in a workspace file and to build the kernel in steps, and tokens_per_turn in every episode_progress.
+# end of the system text's Budget paragraph (turn_cap_instructions), and tokens_per_turn in every episode_progress.
 TURN_CAP_BULLET = (
     '- A turn ends after {cap} generated tokens, reasoning included; a turn cut there runs no\n'
-    '  tool call. Record facts you derive in a notes file under /workspace, and build the kernel\n'
-    '  up in steps {steps} rather than writing it whole in one turn.')
-TURN_CAP_STEPS = ('with edit_file', 'with small edits')
+    '  tool call.')
 
 
-def turn_cap_instructions(instructions, cap, edit_tool):
+def turn_cap_instructions(instructions, cap):
     """The instructions with TURN_CAP_BULLET ending the Budget paragraph (of any version). Refuses
     text without exactly one Budget paragraph."""
     if instructions.count('\nBudget\n- ') != 1:
@@ -294,7 +291,7 @@ def turn_cap_instructions(instructions, cap, edit_tool):
     start = instructions.index('\nBudget\n- ')
     end = instructions.find('\n\n', start + 1)
     end = len(instructions) if end < 0 else end
-    bullet = TURN_CAP_BULLET.format(cap=cap, steps=TURN_CAP_STEPS[0 if edit_tool else 1])
+    bullet = TURN_CAP_BULLET.format(cap=cap)
     return instructions[:end] + '\n' + bullet + instructions[end:]
 
 
@@ -540,19 +537,17 @@ NEXT_STEP_NOT_GRADED = ('No verdict was reached and nothing was found wrong with
 # "evaluate_next_step": "v2" splits the not_graded next_step by whether evaluating the same bytes again
 # can reach a verdict. The CPU gate answers the kinds below the same way for the same kernel.py (an
 # overrun is reused for repeated bytes; more memory than the checks have, or a crash that a repeat met too), so
-# their next_step asks for a change; the other kinds (GPU faults, timeouts, worker limits) keep the v1
+# their next_step says so; the other kinds (GPU faults, timeouts, worker limits) keep the v1
 # text. true is v1. The status and grade are unchanged.
 EVALUATE_NEXT_STEPS = (True, 'v2')
 DETERMINISTIC_UNGRADED = ('cpu_check_budget_exceeded', 'cpu_check_memory_exceeded', 'cpu_check_output_exceeded',
                           'checker_unsupported', 'checker_execution', 'cpu_check_crashed')
 NEXT_STEP_NOT_GRADED_SAME = ('No verdict was reached and nothing was found wrong with the kernel. Evaluating the '
-                             'same kernel.py again gives the same result; change the kernel before evaluating '
-                             'again.')
+                             'same kernel.py again gives the same result.')
 NEXT_STEPS = {
     'source_rules': 'python /opt/harness_check.py probe /workspace/kernel.py includes the same check.',
     'trace': 'python /opt/harness_check.py probe /workspace/kernel.py includes the same check.',
-    'compile': 'Inspect the compiler error and the source lines it names. Check with python '
-               '/opt/harness_check.py dump /workspace/kernel.py.',
+    'compile': 'python /opt/harness_check.py dump /workspace/kernel.py compiles the kernel and reports compiler errors.',
     'sync_check': 'Inspect the finding and its source sites; repair the reported synchronization hazard and rerun '
                   'python /opt/harness_check.py synccheck /workspace/kernel.py before evaluating again.',
     'race_check': 'Inspect the finding and its source sites; repair the reported memory hazard and rerun '

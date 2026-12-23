@@ -502,7 +502,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     if not isinstance(turn_cap_note, bool):
         raise ValueError('turn_cap_note must be true or false')
     if turn_cap_note:
-        instructions = turn_cap_instructions(instructions, config['turn_generation_tokens'], edit_tool)
+        instructions = turn_cap_instructions(instructions, config['turn_generation_tokens'])
     image = runtime['images'][get_task(task).sandbox['image']]
     execution_runtime = sandbox_runtime()
     # "knowledge_base": the knowledge-base options (task_registry.KNOWLEDGE_BASE_OPTIONS) the sandbox

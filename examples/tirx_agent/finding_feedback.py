@@ -753,24 +753,19 @@ RACE_PROXIES = ('The checker found no order between the two accesses, which use 
                 'order it accepts has a proxy fence (`fence.proxy.async`) as well as a synchronization of the threads; the '
                 'completion of an earlier bulk copy includes that fence.')
 RACE_UNFINISHED = ('{A} was issued before {b}, but nothing shows that it had completed by then; a barrier between threads '
-                   'does not wait for that. The thread that issued it has to wait for its completion{done} before it signals '
-                   'or meets the thread of {b}, or that thread has to wait on an mbarrier that the completion signals{signal}.')
-RACE_COPY_SIGNAL = ' (cp.async.mbarrier.arrive)'
+                   'does not wait for that. The missing order is from its completion{done} to {b}.{signal}')
+RACE_COPY_SIGNAL = " cp.async.mbarrier.arrive signals to an mbarrier that a thread's cp.async copies have finished."
 RACE_UNORDERED = 'The checker found no order between {a} and {b}. '
-RACE_UNSYNCED = ('No synchronization orders {a} and {b}. The threads that execute them need a barrier, or an mbarrier '
-                 'signal and wait, between the two accesses, or separate memory.')
-RACE_COMPLETION = (' {X} is asynchronous: if it comes first, the synchronization has to come after its completion{done}, not '
-                   'only after its issue.')
-RACE_GLOBAL = ('No synchronization orders {a} and {b}. If different CTAs execute them, a barrier or mbarrier of one CTA '
-               'cannot order them; let only one of them access the element, or use separate memory. If one CTA executes both, '
-               'a barrier between the two accesses also orders them.')
-RACE_SAME = ('Two threads write the same bytes with the same statement; give them separate addresses, or let only one of '
-             'them write.')
-RACE_LANES = ('Different threads of one warp execute {a} and {b}, and nothing orders them. They need a barrier between the '
-              'two accesses, or separate memory.')
-RACE_ACQUIRE = ('No release/acquire pair orders the two accesses. If one thread tells the other through memory that its '
-                'access is done, that signal needs release semantics and the read of it acquire semantics; a barrier '
-                'between the two accesses also orders them.')
+RACE_UNSYNCED = ('No synchronization between threads, such as a barrier or an mbarrier signal and wait, orders {a} and '
+                 '{b}.')
+RACE_COMPLETION = (' {X} is asynchronous: if it comes first, the missing order is from its completion{done}, not only from '
+                   'its issue.')
+RACE_GLOBAL = ('No synchronization orders {a} and {b}. A barrier or mbarrier of one CTA orders accesses of its own threads '
+               'only, not those of different CTAs.')
+RACE_SAME = 'Two threads write the same bytes with the same statement.'
+RACE_LANES = 'Different threads of one warp execute {a} and {b}, and nothing orders them.'
+RACE_ACQUIRE = ('No release/acquire pair orders the two accesses. A signal through memory orders them only when it is '
+                'written with release semantics and read with acquire semantics.')
 RACE_FIRST = 'About the first finding: '
 # What is missing in a few words, to stand before the two accesses in a line that may be cut.
 RACE_MISSING = {'missing_proxy_bridge': 'no generic/async proxy bridge orders the two accesses (see memory_proxies.md)',
