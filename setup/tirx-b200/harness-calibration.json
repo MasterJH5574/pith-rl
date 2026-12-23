@@ -807,6 +807,11 @@
     }
   },
   "pending": {
+    "gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1": {
+      "worker": "gqa_varlen_prefill_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh gqa_varlen_prefill (control rl/controls/gqa_varlen_prefill.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
+    },
     "gemm_bf16_b200_open_nt_2048_stable_harness_v11": {
       "worker": "gemm_2048_worker.py",
       "reference_ms": null,

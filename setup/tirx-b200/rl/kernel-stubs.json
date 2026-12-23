@@ -118,6 +118,12 @@
       "parameters": [["A", [2048, 2048], "uint8"], ["SFA", [2048, 256], "uint8"], ["GA", [1], "float32"],
                      ["B", [4096, 2048], "uint8"], ["SFB", [4096, 256], "uint8"], ["GB", [1], "float32"],
                      ["D", [2048, 4096], "bfloat16"]]
+    },
+    "gqa_varlen_prefill": {
+      "task_id": "gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1",
+      "parameters": [["Q", [2048, 32, 128], "bfloat16"], ["K", [2048, 8, 128], "bfloat16"],
+                     ["V", [2048, 8, 128], "bfloat16"], ["CU_SEQLENS", [8], "int32"],
+                     ["O", [2048, 32, 128], "bfloat16"]]
     }
   }
 }

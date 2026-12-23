@@ -20,7 +20,7 @@ ARM_TASKS = {'attention', 'add_rmsnorm', 'silu_and_mul', 'mxfp8_quantize', 'nvfp
              'grouped_fp8_gemm', 'gdn_decode', 'gdn_prefill', 'gdn_verify', 'kda_decode', 'kda_prefill',
              'gemm_mlp', 'fp8_blockwise_gemm', 'gemm_swiglu', 'gemv_decode', 'grouped_gemm',
              'gqa_window_attention', 'gqa_causal_prefill', 'gqa_prefill_d256', 'paged_gqa_decode', 'mxfp8_gemm',
-             'nvfp4_gemm'}
+             'nvfp4_gemm', 'gqa_varlen_prefill'}
 PROMPT_DTYPES = {'bfloat16': ('BF16',), 'float32': ('FP32', 'float32'), 'int32': ('INT32', 'int32'),
                  'uint8': ('uint8',)}
 
