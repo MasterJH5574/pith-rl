@@ -123,5 +123,10 @@
     "sha256": "64400ebcf3fe0e284d1e1e7041e8ca06b10396723e1fa8b03e3e740221736536",
     "source": "rl/controls/gqa_causal_prefill.py (after tirx_kernels 0.1.3 ported/flashattention/flash_attention4.py) over packed sequences: each thread reads the sequence offsets, a CTA starts at the key tile of its first row's sequence, and rows mask their keys to first <= key <= row; one CTA per (128 rows, query head)",
     "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
+  },
+  "mla_decode": {
+    "sha256": "04911f3850bd0747a6e14d9226e738e858fa4d8f27a4f62385b75ef7c0939bf5",
+    "source": "Written for the task in TIRx-lite (tirx_kernels 0.1.3 has sparse MLA kernels only; FlashInfer include/flashinfer/attention/mla.cuh defines the math): the instruction sequence of rl/controls/gqa_causal_prefill.py (after ported/flashattention/flash_attention4.py) with the page table read by the producer, 32-key tiles of the latent cache read as K by Q K^T and as V by P V, and one CTA per (sequence, half of the output channels)",
+    "purpose": "Operator-only reference kernel (CPU-gate budget and B200 calibration); never copied into the rollout runtime or workspace."
   }
 }

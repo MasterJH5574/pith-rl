@@ -1,0 +1,31 @@
+{
+  "name": "mla_decode",
+  "status": "cpu_only",
+  "summary": "Paged MLA decode attention, 128 heads: 16 sequences of one BF16 query token (Q_NOPE [16, 128, 512], Q_PE [16, 128, 64]) against a BF16 paged latent cache (CKV [576, 64, 512], key and value, and KPE [576, 64, 64], key only; page table, lengths 256..4096), BF16 O [16, 128, 512].",
+  "entry": "mla_decode",
+  "parameters": ["Q_NOPE", "Q_PE", "CKV", "KPE", "PAGE_TABLE", "KV_LEN", "O"],
+  "prompt": "mla-decode.txt",
+  "sandbox": {"image": "gemm", "tirx_task": "mla_decode", "docs": "MLA_DECODE.md"},
+  "cpu_gate": {
+    "checks": ["synccheck", "racecheck"],
+    "numsim": "mla_decode_reference.numsim_case (random), assessed by mla_decode_reference.assess"
+  },
+  "oracle": {
+    "module": "mla_decode_reference.py",
+    "cases": ["random", "random_peaked", "random_large", "length_extremes", "newest_key_dominates", "uniform_mean", "head_scales", "positional_key_dominates", "negative_scores"],
+    "tolerance": "abs(O - float64 ref) <= 0.5 BF16 ULP(|ref| + E) + E, E = 2 [sum p_j eta_j (|v_j| + |o|) + 2 gamma_n sum p_j |v_j|] / l + 2^-126 n max|v|, eta_j = (1 + 2^-8) expm1(e_j) + 2^-8, e_j = 2 gamma_D c sum|q k_j| + 4u (|s_j| + |m|) + 2^-11 (u = 2^-24); inputs bit-identical"
+  },
+  "trusted_files": ["task_worker.py", "oracle_common.py", "attention_oracle.py", "mla_decode_reference.py"],
+  "default_shape": "b16_h128_c512_p64_page64",
+  "shapes": {
+    "b16_h128_c512_p64_page64": {
+      "task_id": "mla_decode_bf16_b200_16_128_512_64_p64_v1",
+      "prompt_fields": {},
+      "worker": "mla_decode_worker.py",
+      "reference": "mla_decode_reference.py",
+      "generated_files": {"mla_decode_worker.py": "import json\nfrom task_worker import main\nprint(json.dumps(main('mla_decode_reference')))\n"},
+      "artifacts": ["prepare.json", "candidate.so"]
+    }
+  },
+  "banned_paths": []
+}

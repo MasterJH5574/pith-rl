@@ -807,6 +807,11 @@
     }
   },
   "pending": {
+    "mla_decode_bf16_b200_16_128_512_64_p64_v1": {
+      "worker": "mla_decode_worker.py",
+      "reference_ms": null,
+      "todo": "TODO(B200): no judge timing yet; calibrate with calibrate_registry_task.sh mla_decode (control rl/controls/mla_decode.py), record worker_sha256/reference_sha256 and timing_backends, then move this entry into tasks"
+    },
     "gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1": {
       "worker": "gqa_varlen_prefill_worker.py",
       "reference_ms": null,
