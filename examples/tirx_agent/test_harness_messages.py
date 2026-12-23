@@ -1129,6 +1129,43 @@ class WhereAndStopTests(HarnessTool):
             tool.main(['racecheck', str(workspace / 'kernel.py')], workspace, out)
         self.assertEqual(json.loads(out.getvalue())['report']['findings'][0]['where'], 'write at kernel.py:3')
 
+    def test_a_check_of_another_file_names_that_file(self):
+        # SwiGLU episode 9 checked kernel2.py: its wait had no line, and it changed another barrier.
+        def at(op_id, line):
+            op = located(op_id, line)
+            op['source']['source_span']['source_name'] = '/workspace/kernel2.py'
+            return op
+        exit_wait = {'status': 'error', 'kind': 'mbarrier_invalid_phase', 'message':
+                     'mbarrier wait phase for PhysicalBarrierId { allocation_id: 0, byte_offset: 32, '
+                     'target_global_cta_id: 0 } must be 0 or 1, got 2', 'details': {'operation': at(717, 4)}}
+        race = {'status': 'error', 'kind': 'data_race', 'message': 'race: open("kernel.py") /workspace/kernel.py:9',
+                'details': {'prior': {'access_kind': 'write', 'operation': at(585, 3)}}}
+        nowhere = {'status': 'error', 'kind': 'data_race', 'message': 'race', 'details': {}}
+
+        def run(finding, name, kind):
+            def check(path, mode):
+                tool.WARNINGS.append('kernel.py:4: a warning')
+                return {'source_sha256': hashlib.sha256(KERNEL_SOURCE.encode()).hexdigest(), 'tool': mode, 'status': 'failed',
+                        'stage': mode, 'failure_kind': kind, 'report': {'verdict': 'error', 'findings': [finding]}}
+            with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
+                tool.check, workspace, out = check, Path(directory), io.StringIO()
+                (workspace / name).write_text(KERNEL_SOURCE)
+                tool.main(['synccheck', str(workspace / name)], workspace, out)
+                return json.loads(out.getvalue())
+        shown = run(race, 'kernel2.py', 'checker_findings')
+        self.assertEqual(shown['report']['findings'][0]['where'], 'write at kernel2.py:3 `a = 1`')
+        self.assertEqual(shown['report']['findings'][0]['message'], race['message'])
+        self.assertIn('kernel2.py:3', shown['reason'])
+        self.assertEqual(shown['warnings'], ['kernel2.py:4: a warning'])
+        shown = run(exit_wait, 'kernel2.py', 'checker_execution')
+        self.assertIn('kernel2.py:4 `b = 2`', shown['next_step'])
+        self.assertNotIn('kernel.py', shown['next_step'])
+        self.assertEqual(run(nowhere, 'kernel2.py', 'checker_findings')['report']['findings'][0]['where'],
+                         'no kernel2.py line recorded for the operation')
+        # A line of another file than the checked one is still not a line of the kernel.
+        self.assertEqual(run(race, 'kernel.py', 'checker_findings')['report']['findings'][0]['where'],
+                         'no kernel.py line recorded for the operation; its TIR form: `T.ptx.st(...)`')
+
     def test_a_helper_statement_names_its_caller(self):
         op = located(585, 4)
         op['source']['source_span'] = {'kind': 'sequential', 'spans': [

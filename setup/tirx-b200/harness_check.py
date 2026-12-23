@@ -2606,14 +2606,30 @@ WHERE_ROLES = {'reader_operation': 'read', 'writer_operation': 'write', 'blocked
 OPERATION_ID = re.compile(r'kernel:(\d+)/warp:\d+/seq:\d+/source:op:(\d+)')
 MESSAGE_ACCESS = re.compile(r'\bkind:(load|store)\b')
 NO_LINE = 'no kernel.py line recorded for the operation'
+# The name of the file that main checks. The texts of this file say kernel.py; for a check of /workspace/kernel2.py
+# file_named puts the file's own name before their line numbers. A SwiGLU episode read "no kernel.py line recorded"
+# for a wait at line 133 of its kernel2.py and changed another barrier.
+KERNEL_FILE = 'kernel.py'
+KERNEL_PLACE = re.compile(r'(?<![\w/.-])kernel\.py(?=:\d)|(?<=\bno )kernel\.py(?= line recorded)')
 TIR_FORM = '; its TIR form: `{text}`'
 CALLED_FROM = ' (called from {lines})'
 ANCHOR = {'kernel': '; the finding is attributed to the whole kernel (kernel.py:{line}), not to one statement',
           'launch': '; the finding is attributed to the launch (kernel.py:{line}), not to one statement'}
 
 
+def file_named(node):
+    """A result, or a text of it, with KERNEL_FILE as the file of its line numbers. The checker's own details stay."""
+    if KERNEL_FILE == 'kernel.py':
+        return node
+    if isinstance(node, dict):
+        return {k: v if k == 'details' else file_named(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [file_named(value) for value in node]
+    return KERNEL_PLACE.sub(lambda _: KERNEL_FILE, node) if isinstance(node, str) else node
+
+
 def _span_chain(span):
-    """The kernel.py lines of a source span, outermost call first: the last is the statement itself, the
+    """The kernel.py (KERNEL_FILE) lines of a source span, outermost call first: the last is the statement itself, the
     others the lines it is called from (a helper's statement)."""
     if not isinstance(span, dict):
         return ()
@@ -2621,7 +2637,7 @@ def _span_chain(span):
         return tuple(line for part in span.get('spans') or [] for line in _span_chain(part))
     line = span.get('line')
     named = str(span.get('source_name') or '')
-    return (line,) if (named == 'kernel.py' or named.endswith('/kernel.py')) and isinstance(line, int) and line > 0 else ()
+    return (line,) if named.rsplit('/', 1)[-1] == KERNEL_FILE and isinstance(line, int) and line > 0 else ()
 
 
 def _int(value):
@@ -3490,7 +3506,8 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     options = parser().parse_args(argv)
     if options.entry and options.mode == 'numsim':
         parser().error(NO_TEST_NUMSIM)
-    global PROGRESS, WARNINGS
+    global PROGRESS, WARNINGS, KERNEL_FILE
+    KERNEL_FILE = Path(options.path).name
     artifact = str(workspace / (options.mode + '-report.json'))
 
     label = {'not_the_submission': NOT_THE_SUBMISSION.format(name=options.entry)} if options.entry else {}
@@ -3504,7 +3521,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
         # Line text is quoted only from the bytes that were checked: kernel.py may have changed since.
         if hashlib.sha256(source.encode()).hexdigest() != result.get('source_sha256'):
             source = ''
-        result = with_where(with_next_steps(with_facts(result, source), options.entry, source), source)
+        result = file_named(with_where(with_next_steps(with_facts(result, source), options.entry, source), source))
         return {**label, **bound_result(result, SAVED_BUDGET)}
     WARNINGS = warnings = []
     MBARRIERS.clear()
@@ -3523,7 +3540,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
         PROGRESS = WARNINGS = None
     note_removed(result, removed, workspace)
     if warnings:
-        label['warnings'] = warnings
+        label['warnings'] = file_named(warnings)
     # diagnostic's proven marks and unclassified kinds are for the CPU gate; the model's own check shows
     # the checker's findings as it reported them.
     result.pop('unclassified_finding_kinds', None)
