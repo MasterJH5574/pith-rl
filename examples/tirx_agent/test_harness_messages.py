@@ -251,6 +251,13 @@ class MessageTests(HarnessTool):
                          'functions defined: helper, quantize. The file ends at line 14, inside `def quantize(...)`.')
         self.assertEqual(plain['error'], 'Export mxfp8_quantize = native_factory(...)')
 
+    def test_a_quoted_line_loses_its_comment_and_no_string(self):
+        with self.tool() as tool:
+            for line, code in (('x = 1  # one', 'x = 1'), ("p = f('a#b', 1)  # c", "p = f('a#b', 1)"),
+                               ('p = "it\\"s #1"  # \'c\'', 'p = "it\\"s #1"'), ("it's # c", "it's"),
+                               ('# only', ''), ('', '')):
+                self.assertEqual(tool.uncommented(line), code)
+
     def test_unrecognized_or_unlocatable_messages_are_unchanged(self):
         for source in ('x' * 100001,):
             with self.subTest(size=len(source)):

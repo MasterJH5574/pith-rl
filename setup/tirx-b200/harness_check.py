@@ -1065,6 +1065,11 @@ OUT_OF_SCOPE = ('line {declared}: `{declaration}`: the variable declared here is
                 '{block} that declares it. A variable exists only inside the block that declares it.')
 
 
+def uncommented(line):
+    """A source line without its comment; a # inside a string of that line is no comment."""
+    return re.match(r'''(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^#])*''', line)[0].rstrip()
+
+
 def host_call_cause(source, message):
     """HOST_CALL when code generation met a host call in the GPU code, else None."""
     found = UNRESOLVED_CALL.search(message)
@@ -1078,7 +1083,7 @@ def host_call_cause(source, message):
             entry = min((line for line, name in calls if name == 'device_entry'), default=None)
             line = min((line for line, name in calls if name == call and entry and line > entry), default=None)
             if line:
-                code = source.splitlines()[line - 1].split('#')[0].strip()[:160]
+                code = uncommented(source.splitlines()[line - 1]).strip()[:160]
                 return HOST_CALL.format(where=f'line {line}: `{code}`: ', call=call, entry=f' (line {entry})')
     return HOST_CALL.format(where='', call=call, entry='')
 
@@ -1107,7 +1112,7 @@ def scope_cause(source, exc, path):
     used, declared = map(line_of, found.groups())
     if not used or not declared:
         return None
-    lines = [line.split('#')[0] for line in source.splitlines()]
+    lines = [uncommented(line) for line in source.splitlines()]
     blocks = re.findall(r'\.(then_case|else_case|body)\b', found[2])
     return OUT_OF_SCOPE.format(declared=declared, declaration=lines[declared - 1].strip()[:120], used=used,
                                use=lines[used - 1].strip()[:120],
@@ -1186,7 +1191,7 @@ def tensor_map_value_cause(source, message):
         return None
     line, number, name = uses[0]
     others = ranges(sorted({one[0] for one in uses[1:]} - {line}))
-    return TENSOR_MAP_VALUE.format(line=line, code=source.splitlines()[line - 1].split('#')[0].strip()[:160], number=number,
+    return TENSOR_MAP_VALUE.format(line=line, code=uncommented(source.splitlines()[line - 1]).strip()[:160], number=number,
                                    name=name, others=f' The same at line {others}.' if others else '')
 
 
