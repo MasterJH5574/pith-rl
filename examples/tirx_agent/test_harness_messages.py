@@ -205,6 +205,11 @@ class MessageTests(HarnessTool):
         self.assertGreater(len(error), 400)
         self.assertEqual(line, KERNEL_PROBE_FAILED.format(stage='source_contract', error=error))
 
+    def test_a_syntax_error_shows_its_line_and_the_caret(self):
+        result, _ = self.run_check(GOOD.replace(BODY, '    x = [1, 2\n' + BODY))
+        self.assertEqual(result['failure_kind'], 'source_contract')
+        self.assertRegex(result['error'], r"^'\[' was never closed \(<unknown>, line \d+\)\n    x = \[1, 2\n        \^$")
+
     def test_good_source_passes(self):
         result, plain = self.run_check(GOOD)
         self.assertEqual(result['status'], 'passed', result)
@@ -247,7 +252,7 @@ class MessageTests(HarnessTool):
         self.assertEqual(plain['error'], 'Export mxfp8_quantize = native_factory(...)')
 
     def test_unrecognized_or_unlocatable_messages_are_unchanged(self):
-        for source in (GOOD + '\ndef broken(:\n', 'x' * 100001):
+        for source in ('x' * 100001,):
             with self.subTest(size=len(source)):
                 result, plain = self.run_check(source)
                 self.assert_same_verdict(result, plain)

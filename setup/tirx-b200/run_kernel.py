@@ -189,8 +189,23 @@ def load(path, entry=None):
     return entry, kernels[entry]
 
 
+def syntax_place(error):
+    """A SyntaxError with its source line and the caret, as Python prints them. A causal prefill episode saw only
+    "invalid syntax (micro.py, line 38)", took another word of the file for the cause and lost a second run."""
+    lines = ''.join(traceback.format_exception_only(type(error), error)).splitlines()
+    place = [line for line in lines if line.startswith('    ')]
+    return '\n'.join([str(error), *place])
+
+
 def explained(error, path):
     """A load error with its line and cause as harness_check.py reports them, else the error itself."""
+    if isinstance(error, SyntaxError):
+        try:
+            from harness_check import explain_syntax
+            cause = explain_syntax(Path(path).read_text(), error)
+        except Exception:  # no harness_check here (the GPU side)
+            cause = None
+        return syntax_place(error) + (f'\n{cause}' if cause else '')
     try:
         from harness_check import explain_trace
         return explain_trace(Path(path).read_text(), error, path) or error
@@ -1574,7 +1589,8 @@ def main(argv=None, stdout=None):
         print(printer.text() + '\n' if printer.lines else '', end='', file=stdout)
         # Loading the compiled kernel runs NVRTC when the compile did not, so this can be its log too.
         print(f'run_kernel: {type(error).__name__}: {compile_text(str(explained(error, options.file)))}', file=stdout)
-        frames = [line for line in text.splitlines() if line.startswith('  File ') and 'run_kernel.py' not in line]
+        frames = [line for line in text.splitlines() if line.startswith('  File ') and 'run_kernel.py' not in line
+                  and '"<frozen ' not in line]
         if frames:
             print('last frames:\n' + '\n'.join(frames[-4:]), file=stdout)
         return 1

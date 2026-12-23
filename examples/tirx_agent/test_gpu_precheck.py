@@ -493,6 +493,10 @@ class RunKernelCheckTest(unittest.TestCase):
                     self.assertTrue(text.startswith('run_kernel: TypeError: '), text)
                     self.assertIn("missing 1 required positional argument: 'col'", text)
                 self.assertIn('SyntaxError: ', check('x = (\n')[0])
+                # Causal prefill episode 4, turn 75: the line and the caret, as Python prints them.
+                text = check('txl = None\ntxl.ptx.st.global.u64(1, 2)\n')[0]
+                self.assertIn('run_kernel: SyntaxError: invalid syntax (k.py, line 2)\n'
+                              '    txl.ptx.st.global.u64(1, 2)\n               ^^^^^^', text)
                 self.assertIn('NameError: ', check('sb0\n')[0])
                 self.assertIn('defines 0 kernels', check('x = 1\n')[0])
                 # These may differ on the GPU machine: the run goes there.

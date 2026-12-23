@@ -1031,13 +1031,15 @@ def explain(source, entry, parameters, stage, exc, path=None):
     try:
         if stage == 'source_contract':
             if isinstance(exc, SyntaxError):
-                return explain_syntax(source, exc) or message
+                return explain_syntax(source, exc) or syntax_place(exc)
             parameters = parameters or ()  # None for a test kernel: nothing below names its parameters
             violations = getattr(exc, 'violations', None) or [(message, None)]
             if len(violations) > 1:
                 return explain_violations(source, entry, tuple(parameters), violations)
             return explain_contract(source, entry, tuple(parameters), message, violations[0][1]) or message
         if stage == 'trace_error':
+            if isinstance(exc, SyntaxError):
+                return syntax_place(exc)
             text = (explain_trace(source, exc, path) if path is not None else None) or message
             found = name_hint(source, exc) if isinstance(exc, (AttributeError, NameError)) else ''
             return f'{found}\n{text}' if found else text
@@ -1299,6 +1301,12 @@ def explain_violations(source, entry, parameters, violations):
     if len(shown) > len(selected):
         out.append(MORE_VIOLATIONS.format(count=len(shown) - len(selected)))
     return '\n'.join(out)
+
+
+def syntax_place(exc):
+    """A SyntaxError with its source line and the caret, as Python prints them (run_kernel.syntax_place is the same)."""
+    lines = ''.join(traceback.format_exception_only(type(exc), exc)).splitlines()
+    return '\n'.join([str(exc), *(line for line in lines if line.startswith('    '))])
 
 
 def explain_syntax(source, exc):
