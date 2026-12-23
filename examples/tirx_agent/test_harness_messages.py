@@ -1273,6 +1273,70 @@ class CompileCauseTests(HarnessTool):
                 self.assertEqual(explain(tool, found, message), message)
 
 
+def node(op, *args, line=None, **fields):
+    space = types.SimpleNamespace
+    loc = space(source_name=space(name='/w/kernel.py'), start_line=line) if line else None
+    return space(op=space(name=op), args=[space(value=arg) if isinstance(arg, (int, str)) else arg for arg in args], loc=loc,
+                 **fields)
+
+
+@contextlib.contextmanager
+def ir_modules(**table):
+    """The two library modules the walks of the traced kernel use; a kernel's body is its list of nodes."""
+    names = ['tirx_harness.numsim.transpiler', 'tirx_harness.numsim.transpiler.native_frontend', 'tvm_tirx',
+             'tvm_tirx.backend', 'tvm_tirx.backend.cuda', 'tvm_tirx.backend.cuda.ptx', 'tvm_tirx.backend.cuda.ptx.table']
+    modules = {name: types.ModuleType(name) for name in names}
+    modules[names[1]].post_order_nodes = lambda body: body
+    modules[names[-1]].TABLE = {name: types.SimpleNamespace(slots=range(slots)) for name, slots in table.items()}
+    with mock.patch.dict(sys.modules, modules):
+        yield
+
+
+class UncompilableCallTests(HarnessTool):
+    """A call that tracing accepts and code generation cannot compile, grouped GEMM's txl.ptx.cp_async_cg(...), is refused
+    with its line in the model's own check only."""
+
+    SOURCE = 'import txl\n\ntxl.ptx.cp_async_cg(dst, src, 16)  # out of memory\nz = txl.fma(a, b, c)\n'
+    POINTER = types.SimpleNamespace(name='v')
+    UNRESOLVED = 'Unresolved call ir.Op(loc=UnknownLoc(), ty=T.Missing(), index=42, name="prim.fma", doc="")'
+
+    def refuse(self, nodes, compiled=None, own=True):
+        with self.tool() as tool, ir_modules(cp_async_cg=6, mov=2):
+            func = types.SimpleNamespace(body=nodes)
+            calls = []
+
+            def compile_kernel(given):
+                calls.append(given)
+                if compiled:
+                    error = tool.TVMCompileError(compiled)
+                    error.func = given
+                    raise error
+            tool.compile_kernel = compile_kernel
+            tool.WARNINGS = [] if own else None
+            try:
+                tool.refuse_uncompilable(func, '/w/kernel.py', self.SOURCE)
+                return None, len(calls)
+            except tool.NotCompilable as error:
+                result = tool.failure({'source_sha256': 's', 'tool': 'synccheck'}, 'trace_error', error,
+                                      tool.explain(self.SOURCE, 'k', (), 'trace_error', error, path='/w/kernel.py'))
+                self.assertEqual((result['failure_kind'], result['error']), ('trace_error', str(error)))
+                return str(error), len(calls)
+
+    def test_a_table_entry_called_without_its_modifiers(self):
+        raw = node('tirx.ptx.cp_async_cg', self.POINTER, self.POINTER, 16, line=3)
+        text, compiles = self.refuse([node('tirx.add'), raw])
+        self.assertEqual(text.split(' Tracing')[0], (
+            'line 3: `txl.ptx.cp_async_cg(dst, src, 16)`: cp_async_cg is the name of an entry of the PTX instruction table, '
+            'not an instruction with its modifiers.'))
+        self.assertEqual(compiles, 0)
+        self.assertEqual(self.refuse([raw], own=False), (None, 0))
+        for fine in (node('tirx.ptx.cp_async_cg', self.POINTER, 16, 16, *['async', 'cg', 'shared', 'global', '', ''], '', line=3),
+                     node('tirx.ptx.mov', self.POINTER, 1, 'b32', '', 'pred', line=3),
+                     node('tirx.ptx.addr', self.POINTER, 16, line=3),  # not of the table
+                     node('tirx.ptx.cp_async_cg', self.POINTER, 16)):  # no line of the kernel
+            self.assertEqual(self.refuse([fine]), (None, 0))
+
+
 class ModuleRulesTests(HarnessTool):
     """dump and probe refuse a compiled kernel for what the GPU evaluation's prepare step refuses, in its words."""
 

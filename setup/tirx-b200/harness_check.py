@@ -689,6 +689,50 @@ def note_warnings(func, path):
         return
 
 
+# A call that tracing accepts and code generation cannot turn into CUDA code. The model's own checks refuse it as a trace
+# error with the line, before a checker runs; the CPU gate and the GPU evaluation judge such a kernel as before.
+RAW_PTX = ('line {line}: `{code}`: {name} is the name of an entry of the PTX instruction table, not an instruction with its '
+           'modifiers. Tracing accepts this form without a check, and it cannot be compiled. An instruction is written '
+           'txl.ptx["<PTX instruction>"](operands...), or with a dot for each modifier.')
+
+
+class NotCompilable(ValueError):
+    """A call of the kernel that code generation cannot compile (RAW_PTX)."""
+
+
+def raw_ptx(node):
+    """Whether an IR node is a call of a PTX table entry without the modifier strings that end every call txl.ptx makes."""
+    name = str(getattr(getattr(node, 'op', None), 'name', ''))
+    if not name.startswith('tirx.ptx.'):
+        return False
+    from tvm_tirx.backend.cuda.ptx.table import TABLE
+    entry = TABLE.get(name.removeprefix('tirx.ptx.'))
+    if entry is None:
+        return False
+    ending = list(node.args)[-(len(entry.slots) + 1):]
+    return len(ending) <= len(entry.slots) or not all(isinstance(getattr(arg, 'value', None), str) for arg in ending)
+
+
+def refuse_uncompilable(func, path, source):
+    """Raise NotCompilable, in the model's own check, for a call of the traced kernel that cannot be compiled. Trouble of
+    the search, or a call without a kernel line, lets the kernel through to the checks and the compiler."""
+    if WARNINGS is None:
+        return
+    refused = None
+    try:
+        from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
+        nodes = list(post_order_nodes(func.body))
+        node, target, lines = next(filter(raw_ptx, nodes), None), os.path.realpath(str(path)), source.splitlines()
+        if node is not None:
+            line = location_lines(node.loc, target)[0]
+            refused = RAW_PTX.format(line=line, code=lines[line - 1].split('#')[0].strip()[:160],
+                                     name=str(node.op.name).removeprefix('tirx.ptx.'))
+    except Exception:
+        return
+    if refused:
+        raise NotCompilable(refused)
+
+
 def registry_task():
     """The installed registry entry of this sandbox's TIRX_TASK, or None for GEMM and attention."""
     task = os.environ.get('TIRX_TASK', '')
@@ -1571,6 +1615,7 @@ def check_registry_task(path, mode, spec):
         func = bounded_load(path, entry=entry, parameters=parameters)
         check_expression_size(func)
         note_warnings(func, path)
+        refuse_uncompilable(func, path, source)
         import numpy as np
         import tirx_harness
         inputs = {str(param.name): np.zeros(static_shape(param, spec, i), dtype=storage_dtype(param.dtype))
@@ -1862,6 +1907,7 @@ def check(path, mode, entry=None):
                 else bounded_load(path, entry='gemm', parameters=('A','B','C')))
         check_expression_size(func)
         note_warnings(func, path)
+        refuse_uncompilable(func, path, source)
         import numpy as np
         import tirx_harness
         inputs = {str(param.name): np.zeros(static_shape(param), dtype='uint16')
