@@ -822,7 +822,9 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     if best:
         timing = _timing(best['report'], start_ms)
         shown['best'] = {'candidate': best['id'], **{k: timing[k] for k in BEST_KEYS if k in timing}}
-    if next_steps and not unchecked:
+    # "Nothing was found wrong with the kernel" is false beside `unchanged`, which names a failure of the same bytes.
+    failed_before = shown['status'] == 'not_graded' and same_as is not None and failure_credit(same_as['report']) == -1
+    if next_steps and not unchecked and not failed_before:
         step = next_step(shown, kind, next_steps, report.get('evaluated_by'))
         if kind == 'checker_findings' and shown.get('status') == 'failed' and findings & {'next_step', 'report_file'}:
             step = feedback.checker_next_step(tool, check, findings, source,

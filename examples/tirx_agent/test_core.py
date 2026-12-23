@@ -374,6 +374,11 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                                              '(numerics: case random failed).')
         self.assertEqual(tool_result(passed, 9, None, same_as=same_source(records, 'b'))['unchanged'],
                          'kernel.py is byte-identical to candidate 8.')
+        # Its next step, that nothing was found wrong with the kernel, would contradict that.
+        timeout = {'correct': False, 'failure_kind': 'gpu_timeout', 'evaluated_by': 'gpu'}
+        for first, step in ((records[1], False), (records[4], True), (None, True)):
+            shown = tool_result(timeout, 9, None, messages='v11', next_steps='v2', same_as=first)
+            self.assertEqual('next_step' in shown, step)
 
     async def test_a_graded_pass_is_the_incumbent_beside_a_faster_unchecked_pass(self):
         class ChangingEnvironment(Environment):
