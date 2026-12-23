@@ -1296,6 +1296,45 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                 gpu.assert_not_called()
         self.assertEqual(self.gates(), [('preflight-001', '64g', 600), ('preflight-001-escalated', '64g', ESCALATION_SECONDS)])
 
+    async def test_every_ending_of_the_escalated_run(self):
+        # NVFP4 5483315.0 episode 10: 600 s, then two runs of 46 min that both died of memory, then the GPU.
+        def finding():
+            gate = killed_gate(clean=True)
+            clean = gate.request
+
+            async def request(method, **kwargs):
+                checked = await clean(method, **kwargs)
+                race = json.loads(checked['stdout'])['racecheck']
+                race.update(status='failed', failure_kind='checker_findings',
+                            report={'verdict': 'error', 'findings': [{'kind': 'data_race', 'proven': True}]})
+                return {**checked, 'stdout': json.dumps({'racecheck': race}).encode()}
+            gate.request = request
+            return gate
+        crash = lambda code, **options: killed_gate(exit_code=code, checks_seconds=1000., message='Aborted', **options)
+        memory, crashed = 'cpu_check_memory_exceeded', 'cpu_check_crashed'
+        for name, gates, kind, runs in (
+                ('time', [killed_gate(checks_seconds=1799.)], 'cpu_check_budget_exceeded', 2),
+                ('killed for memory', [killed_gate(checks_seconds=1000., oom_kills=1)], memory, 2),
+                ('a check out of memory', [check_out_of_memory()], memory, 2),
+                ('failed allocation', [killed_gate(exit_code=134, checks_seconds=1000.,
+                                                   message='memory allocation of 92280 bytes failed')], memory, 2),
+                ('abort after an OOM kill', [crash(134, oom_kills=1)], memory, 2),
+                ('segfault after an OOM kill', [crash(139, oom_kills=2)], memory, 2),
+                ('crash, then crash', [crash(134, oom_kills=0), crash(134, oom_kills=0)], crashed, 3),
+                ('crash, then memory', [crash(134), killed_gate(checks_seconds=1000., oom_kills=1)], crashed, 3),
+                ('crash, then clean', [crash(139), killed_gate(clean=True)], None, 3),
+                ('proven defect', [finding()], 'checker_findings', 2),
+                ('clean', [killed_gate(clean=True)], None, 2)):
+            with self.subTest(name):
+                # evaluate() (cpu_side) requires exactly one GPU run after every ending without a verdict.
+                report, count, gpu, _ = await self.evaluate(killed_gate(), *gates)
+                self.assertEqual((report.get('failure_kind'), count), (kind, runs))
+                self.assertEqual(report['correct'], kind is None)
+                self.assertEqual(gpu.await_count, int(kind is None))
+        # The first, short run is as before: a crash with an OOM kill is repeated once.
+        report, count, _, _ = await self.evaluate(crash(134, oom_kills=1), killed_gate(clean=True))
+        self.assertTrue(report['correct'] and count == 2)
+
     async def test_a_rust_allocation_abort_is_out_of_memory_not_a_crash(self):
         aborted = lambda message: killed_gate(exit_code=134, checks_seconds=50., message=message)
         report, gates, _, _ = await self.evaluate(aborted('memory allocation of 34359738368 bytes failed'))

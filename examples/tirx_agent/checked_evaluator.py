@@ -366,10 +366,12 @@ class CheckedEvaluator:
             self.cpu_overruns[source_hash] = copy.deepcopy(report), stem.name
             stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
             return report
-        if (result.returncode and _out_of_memory(result)) or _checker_crash(result) == 'checker_out_of_memory':
+        if (result.returncode and _out_of_memory(result)) or _checker_crash(result) == 'checker_out_of_memory' or (
+                escalation and _checker_crash(result) and getattr(result, 'oom_kills', None)):
             # The gate, or a check inside it (e.g. rustc building the generated program of a long unrolled
             # kernel), ran out of the sandbox's memory. That is the checker's limit, not a verdict on the
-            # kernel: the candidate has no CPU-check result.
+            # kernel: the candidate has no CPU-check result. A crash of the escalated run with an OOM kill in
+            # its sandbox counts too, so that no second long run follows.
             report = {'correct': False, 'eligible': False, 'numerically_correct': None,
                       'failure_kind': 'cpu_check_memory_exceeded', 'stage': 'cpu_analysis',
                       'exit_code': result.returncode, 'sha256': source_hash, 'memory_limit': CPU_GATE_MEMORY,
