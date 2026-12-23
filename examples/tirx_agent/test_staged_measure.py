@@ -309,7 +309,7 @@ class PhaseMarksTest(unittest.TestCase):
     def test_a_correct_measure_marks_every_phase_in_order(self):
         envelope = measure('silu_and_mul', {}, True)
         marks, cases = envelope['marks'], len(json.loads(envelope['stdout'])['correctness_cases'])
-        each = ['cross_checked', 'copied_in', 'launched', 'copied_out', 'assessed']
+        each = ['copied_in', 'launched', 'copied_out', 'assessed']
         self.assertEqual([name for name, _ in marks['phases']],
                          ['go', 'bridge_ready', 'loaded', 'buffers_ready',
                           *(name for i in range(cases) for name in (f'case {i + 1}', *each)),
@@ -397,6 +397,65 @@ class RunCasesTests(unittest.TestCase):
                         self.assertEqual(len(old[2]), len(new[2]))
                         for a, b in zip(old[2], new[2]):
                             self.assertTrue(bool((a == b).all()) or bool((a.isnan() & b.isnan()).any()))
+        finally:
+            sys.path.remove(str(BASE))
+
+    def test_a_reference_disagreement_never_fails_a_kernel(self):
+        # The Torch cross-check runs on the failing case only: with a wrong CPU reference the kernel that
+        # disagrees with it is not graded, and Torch is not run for the cases that pass.
+        sys.path.insert(0, str(BASE))
+        try:
+            import importlib
+            import numpy as np
+            import staged_measure
+            oracle = importlib.import_module('silu_mul_reference')
+            cases = [(name, *staged_measure.derive_case(oracle, inputs)) for name, inputs in oracle.cases(7)]
+            outputs = [n for n, _, _, role in oracle.BUFFERS if role != 'input']
+            torch_reference, used = oracle.torch_reference, []
+
+            def counted(*tensors):
+                used.append(1)
+                return torch_reference(*tensors)
+
+            def zeros(state):
+                return {**state, **{n: np.zeros_like(state[n]) for n in outputs}}
+
+            with mock.patch.object(oracle, 'torch_reference', counted):
+                reports, failure, _ = staged_measure.run_cases(oracle, cases, zeros, 'cpu')
+                self.assertFalse(failure['ok'])
+                self.assertEqual(len(used), 1)
+            with mock.patch.object(oracle, 'torch_reference',
+                                   lambda *t: {n: v * 0 + 7 for n, v in torch_reference(*t).items()}):
+                with self.assertRaisesRegex(RuntimeError, 'oracle disagreement'):
+                    staged_measure.run_cases(oracle, cases, zeros, 'cpu')
+
+            # The references disagree on the first case only. The kernel agrees with the CPU reference
+            # there, so that case passes; a later failure, where they agree, is the kernel's.
+            def right(state):
+                tensors = [staged_measure.to_torch(state[n], 'cpu') for n in staged_measure.parameter_names(oracle)]
+                dtypes = {n: d for n, _, d, _ in oracle.BUFFERS}
+                return {**state, **{n: staged_measure.from_torch(v, dtypes[n])
+                                    for n, v in torch_reference(*tensors).items()}}
+
+            first = cases[0][1]
+
+            def wrong_on_first(*tensors):
+                out = torch_reference(*tensors)
+                names = staged_measure.parameter_names(oracle)
+                same = all(staged_measure.from_torch(t, str(first[n].dtype)).tobytes() == first[n].tobytes()
+                           for t, n in zip(tensors, names) if n not in outputs)
+                return {n: v * 0 + 7 for n, v in out.items()} if same else out
+
+            for wrong_at in (None, 3):
+                calls = [0]
+
+                def run(state, calls=calls, wrong_at=wrong_at):
+                    calls[0] += 1
+                    return zeros(state) if calls[0] == wrong_at else right(state)
+
+                with mock.patch.object(oracle, 'torch_reference', wrong_on_first):
+                    reports, failure, _ = staged_measure.run_cases(oracle, cases, run, 'cpu')
+                self.assertEqual((failure is None, len(reports)), (wrong_at is None, wrong_at or len(cases)))
         finally:
             sys.path.remove(str(BASE))
 
