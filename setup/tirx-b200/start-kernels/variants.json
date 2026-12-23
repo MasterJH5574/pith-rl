@@ -91,6 +91,20 @@
       "sha256": "957081aaf29465125c5a5dc95832a7dac58b01438763bbe74aee825b56c68d20",
       "latency_ms": 0.044832,
       "latency_source": "harness-calibration.json reference_ms: the task control kernel (rl/controls), its header docstring removed"
+    },
+    "mxfp8_gemm__start_slow_9dcae04b": {
+      "task": "mxfp8_gemm",
+      "rung": "slow",
+      "sha256": "9dcae04b82423684e53538194a4564b936f1a456f19c1196c965552b1d8b8f12",
+      "latency_ms": 0.464816,
+      "latency_source": "v12r-g7c12-lc128 5474515.880 group-0-episode-19: median of the final rechecks of eb938d47, the same kernel with its comments"
+    },
+    "nvfp4_gemm__start_slow_ec7070e1": {
+      "task": "nvfp4_gemm",
+      "rung": "slow",
+      "sha256": "ec7070e1412285b13e26d84fc11042b99c26f2b1752bbc639aa4f2adff5b845b",
+      "latency_ms": 0.41227250000000004,
+      "latency_source": "v12r-g7c12-lc128 5474515.949 group-0-episode-15: median of the final rechecks of 8fc03f12, the same kernel with its comments"
     }
   }
 }
