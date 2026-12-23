@@ -928,7 +928,8 @@ def race_step(findings, report=None):
 
 
 # ---------------------------------------------------------------------------------------------
-# Next steps by kind of defect: what is wrong in the kernel, never how the checker works.
+# Next steps by kind of defect: what is wrong in the kernel, never how the checker works, and not which fix to
+# choose where several are possible.
 
 KIND_CLASSES = {
     'data_race': 'race', 'alias_stale_read': 'race',
@@ -967,13 +968,11 @@ def finding_class(finding):
 
 NEXT_STEPS_BY_KIND = {
     # race_order's text takes this one's place when the finding says which order is missing.
-    'race': 'Two accesses to the same memory, at least one a write, are not ordered. Order them at the reported '
-            'lines (a barrier or wait between the write and the other access, or separate buffers for the two).',
+    'race': 'Two accesses to the same memory, at least one a write, are not ordered.',
     'oob': 'An access at the reported line reaches outside its buffer. Check its index and the loop or '
            'thread range that produces it against the buffer\'s shape.',
     'uninitialized': 'The kernel reads memory (the reported byte range) that nothing has written before the '
-                     'read. Make sure the write that fills it happens, and is ordered, before the read, or do '
-                     'not read it.',
+                     'read.',
     'deadlock': 'The kernel stops making progress: threads wait at a barrier or wait operation that is never '
                 'completed. Check that every thread expected at that wait reaches it and that every arrival '
                 'or transfer it waits for is issued.',
@@ -981,20 +980,18 @@ NEXT_STEPS_BY_KIND = {
                'it is waited on). Check its initialization count, the arrivals per phase and the phase each '
                'wait expects at the reported lines.',
     'divergence': 'An operation that every thread of a warp must execute together is reached by only part '
-                  'of the warp. Make all threads of the warp reach it under the same condition.',
+                  'of the warp.',
     'launch': 'The launch configuration is invalid for this kernel (grid, block or shared-memory size). '
               'Check the launch parameters against the kernel\'s requirements.',
     'alignment': 'An access at the reported line is not aligned to its width. Check the address computation '
                  'and the alignment of the buffer offset for that access.',
-    'other': 'Repair the reported defect at its source lines.',
+    'other': '',  # the finding's own message says all there is
 }
 DEADLOCK_SITE = ' The warps are blocked waiting at {site}.'
 REPORT_POINTER = ' The full report is in {path}.'
-RECHECK = {'synccheck': ' Then rerun python /opt/harness_check.py synccheck /workspace/kernel.py before '
-                        'evaluating again.',
-           'racecheck': ' Then rerun python /opt/harness_check.py racecheck /workspace/kernel.py before '
-                        'evaluating again.'}
-THEN_EVALUATE = ' Then evaluate again.'
+# Without a report file: the command that shows the check's report.
+RECHECK = {'synccheck': ' python /opt/harness_check.py synccheck /workspace/kernel.py runs the same check.',
+           'racecheck': ' python /opt/harness_check.py racecheck /workspace/kernel.py runs the same check.'}
 
 
 def blocked_wait_sites(finding, source=None, limit=2):
@@ -1068,8 +1065,8 @@ def finding_next_step(tool, finding, source=None, report_file=None, others=(), r
     if late:
         text = late
     if report_file:
-        return text + REPORT_POINTER.format(path=report_file) + THEN_EVALUATE
-    return text + RECHECK.get(tool, THEN_EVALUATE)
+        return (text + REPORT_POINTER.format(path=report_file)).strip()
+    return (text + RECHECK.get(tool, '')).strip()
 
 
 # Without the next_step part, the stage's generic text, pointing at the report file instead of a rerun.
@@ -1087,8 +1084,8 @@ def checker_next_step(tool, check, parts, source=None, report_file=None):
                                  check.get('report'))
     text = GENERIC_STEPS.get(tool, NEXT_STEPS_BY_KIND['other'])
     if report_file:
-        return text + REPORT_POINTER.format(path=report_file) + THEN_EVALUATE
-    return text + RECHECK.get(tool, THEN_EVALUATE)
+        return (text + REPORT_POINTER.format(path=report_file)).strip()
+    return (text + RECHECK.get(tool, '')).strip()
 
 
 # ---------------------------------------------------------------------------------------------

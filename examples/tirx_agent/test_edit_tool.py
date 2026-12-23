@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from .core import bounded_process, parse_action, run_episode
-from .edit_tool import (EDIT_TOOL, INSTRUCTIONS, WORKFLOW_NOTE, MAX_COMMAND_BYTES, configure, edit_command, edit_file,
+from .edit_tool import (EDIT_TOOL, INSTRUCTIONS, TOOL_LINE, WORKFLOW_NOTE, MAX_COMMAND_BYTES, configure, edit_command, edit_file,
                         edit_observation)
 from .test_core import Environment, Sample, Tokenizer
 from .tool_grammar import harmony_structure
@@ -248,26 +248,32 @@ class EditParseTests(unittest.TestCase):
                          {'path': 'string', 'old_string': 'string', 'new_string': 'string'})
 
 
+BASE = 'Tools\n- run_command: runs.\n- evaluate: checks.'
+
+
 class EditEpisodeTests(unittest.IsolatedAsyncioTestCase):
     def test_configure_is_unchanged_without_the_key(self):
         for config in ({}, {'edit_tool': False}):
             self.assertEqual(configure(config, TOOLS, 'base'), (False, TOOLS, 'base'))
-        enabled, tools, instructions = configure({'edit_tool': True}, TOOLS, 'base')
+        enabled, tools, instructions = configure({'edit_tool': True}, TOOLS, BASE)
         self.assertTrue(enabled)
         self.assertEqual([t['function']['name'] for t in tools], ['run_command', 'edit_file', 'evaluate', 'submit'])
-        self.assertEqual(instructions, 'base\n\n' + INSTRUCTIONS)
+        listed = 'Tools\n- run_command: runs.\n' + TOOL_LINE + '- evaluate: checks.'
+        self.assertEqual(instructions, listed + '\n\n' + INSTRUCTIONS)
+        with self.assertRaises(ValueError):  # no list of tools to name it in
+            configure({'edit_tool': True}, TOOLS, 'base')
         self.assertEqual(len(TOOLS), 3)
         with self.assertRaises(ValueError):
             configure({'edit_tool': 'yes'}, TOOLS, 'base')
 
     def test_workflow_note_only_with_its_switch(self):
-        plain = configure({'edit_tool': True}, TOOLS, 'base')
+        plain = configure({'edit_tool': True}, TOOLS, BASE)
         for config in ({'edit_tool': True, 'workflow_note': False}, {'edit_tool': True}):
-            self.assertEqual(configure(config, TOOLS, 'base'), plain)
-            self.assertNotIn(WORKFLOW_NOTE, configure(config, TOOLS, 'base')[2])
-        enabled, tools, instructions = configure({'edit_tool': True, 'workflow_note': True}, TOOLS, 'base')
+            self.assertEqual(configure(config, TOOLS, BASE), plain)
+            self.assertNotIn(WORKFLOW_NOTE, configure(config, TOOLS, BASE)[2])
+        enabled, tools, instructions = configure({'edit_tool': True, 'workflow_note': True}, TOOLS, BASE)
         self.assertEqual((enabled, tools), plain[:2])
-        self.assertEqual(instructions, 'base\n\n' + INSTRUCTIONS + '\n\n' + WORKFLOW_NOTE)
+        self.assertEqual(instructions, plain[2] + '\n\n' + WORKFLOW_NOTE)
         self.assertEqual(instructions.count(WORKFLOW_NOTE), 1)
         for config in ({'workflow_note': True}, {'edit_tool': False, 'workflow_note': True},
                        {'edit_tool': True, 'workflow_note': 'yes'}, {'edit_tool': True, 'workflow_note': 1}):

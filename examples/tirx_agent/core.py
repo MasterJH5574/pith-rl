@@ -531,12 +531,12 @@ def unsupported_operation(check):
     return {k: v for k, v in shown.items() if v}
 
 
-# "evaluate_next_step" (generate.py; off by default): each evaluate result also says what to do next,
-# by status and stage. Generic process guidance, nothing task-specific; the verdict is unchanged.
-NEXT_STEP_PASSED = ('The kernel passed every GPU test case. Faster is better: change the kernel and evaluate each '
-                    'new version; the fastest passing candidate is scored.')
-NEXT_STEP_NOT_GRADED = ('No verdict was reached and nothing was found wrong with the kernel. Evaluate again, or '
-                        'change the kernel if this repeats.')
+# "evaluate_next_step" (generate.py; off by default): each evaluate result also says what its status and
+# stage mean and which check covers the failure. Facts, not what to do next: a stage has several possible
+# causes and fixes. Nothing task-specific; the verdict is unchanged.
+NEXT_STEP_PASSED = 'The kernel passed every GPU test case.'
+NEXT_STEP_NOT_GRADED = ('No verdict was reached and nothing was found wrong with the kernel. The same kernel.py may '
+                        'get a verdict if evaluated again.')
 # "evaluate_next_step": "v2" splits the not_graded next_step by whether evaluating the same bytes again
 # can reach a verdict. The CPU gate answers the kinds below the same way for the same kernel.py (an
 # overrun is reused for repeated bytes; more memory than the checks have, or a crash that a repeat met too), so
@@ -548,23 +548,18 @@ DETERMINISTIC_UNGRADED = ('cpu_check_budget_exceeded', 'cpu_check_memory_exceede
 NEXT_STEP_NOT_GRADED_SAME = ('No verdict was reached and nothing was found wrong with the kernel. Evaluating the '
                              'same kernel.py again gives the same result; change the kernel before evaluating '
                              'again.')
-NEXT_STEP_DEFAULT = 'Fix the reported problem, then evaluate again.'
 NEXT_STEPS = {
-    'source_rules': 'Fix the reported source rule at its line, check with python /opt/harness_check.py probe '
-                    '/workspace/kernel.py, then evaluate again.',
-    'trace': 'Fix the reported Python/DSL API or launch-shape error, check with python /opt/harness_check.py '
-             'probe /workspace/kernel.py, then evaluate again.',
-    'compile': 'Inspect the compiler error and the source lines it names; successful tracing alone is '
-               'insufficient. Check with python /opt/harness_check.py dump /workspace/kernel.py.',
+    'source_rules': 'python /opt/harness_check.py probe /workspace/kernel.py includes the same check.',
+    'trace': 'python /opt/harness_check.py probe /workspace/kernel.py includes the same check.',
+    'compile': 'Inspect the compiler error and the source lines it names. Check with python '
+               '/opt/harness_check.py dump /workspace/kernel.py.',
     'sync_check': 'Inspect the finding and its source sites; repair the reported synchronization hazard and rerun '
                   'python /opt/harness_check.py synccheck /workspace/kernel.py before evaluating again.',
     'race_check': 'Inspect the finding and its source sites; repair the reported memory hazard and rerun '
                   'python /opt/harness_check.py racecheck /workspace/kernel.py before evaluating again.',
-    'numerics': 'Compare the failing case with the kernel\'s indexing and arithmetic; python /opt/harness_check.py '
-                'numsim /workspace/kernel.py is a test you can use, on one CPU case.',
-    'gpu_run': 'Inspect pointer bounds and alignment of emitted memory instructions, including vectorized accesses '
-               'and shared-memory row strides, and any host code (outside the device entry) that touches device '
-               'memory. CPU logical-access checks do not establish hardware vector alignment.',
+    'numerics': 'python /opt/harness_check.py numsim /workspace/kernel.py is a test you can use, on one CPU case.',
+    'gpu_run': 'The kernel crashed on the GPU. Out-of-bounds and misaligned accesses are common causes, not the '
+               'only ones.',
 }
 
 
@@ -577,7 +572,8 @@ def next_step_setting(config):
 
 
 def next_step(shown, kind=None, version=True):
-    """The next_step of a tool_result (evaluate_next_step); kind is the report's failure_kind."""
+    """The next_step of a tool_result (evaluate_next_step), or None where there is nothing to add to its message;
+    kind is the report's failure_kind."""
     if shown.get('status') == 'passed':
         return NEXT_STEP_PASSED
     if shown.get('status') == 'not_graded':
@@ -585,9 +581,9 @@ def next_step(shown, kind=None, version=True):
             return NEXT_STEP_NOT_GRADED_SAME
         return NEXT_STEP_NOT_GRADED
     if kind == 'kernel_timeout':
-        # The gpu_run text is about memory faults, which a kernel that did not finish need not have.
-        return NEXT_STEP_DEFAULT
-    return NEXT_STEPS.get(shown.get('stage'), NEXT_STEP_DEFAULT)
+        # The gpu_run text is about crashes, and a kernel that did not finish did not crash.
+        return None
+    return NEXT_STEPS.get(shown.get('stage'))
 
 
 # "evaluate_reuse" (generate.py; off by default): an evaluate of kernel.py bytes this episode has already
@@ -758,10 +754,12 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
         timing = _timing(best['report'], start_ms)
         shown['best'] = {'candidate': best['id'], **{k: timing[k] for k in BEST_KEYS if k in timing}}
     if next_steps and not (isinstance(unchecked, dict) and not report.get('correct')):
-        shown['next_step'] = next_step(shown, kind, next_steps)
+        step = next_step(shown, kind, next_steps)
         if kind == 'checker_findings' and shown.get('status') == 'failed' and findings & {'next_step', 'report_file'}:
-            shown['next_step'] = feedback.checker_next_step(tool, check, findings, source,
-                                                            (shown.get('details') or {}).get('full_report'))
+            step = feedback.checker_next_step(tool, check, findings, source,
+                                              (shown.get('details') or {}).get('full_report'))
+        if step:
+            shown['next_step'] = step
     return shown
 
 
@@ -1805,7 +1803,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 hint = hint.replace('Use exactly one supplied native function', 'Use the supplied native functions'
                                     ).replace(' or multiple calls', '')
             if cut:
-                hint = 'Keep reasoning short: decide the next step and make the tool call for it.'
+                hint = ('Reasoning counts toward this limit. A tool call runs only if it is complete before the '
+                        'limit.')
             return {"error": str(exc), "hint": hint}
 
         try:

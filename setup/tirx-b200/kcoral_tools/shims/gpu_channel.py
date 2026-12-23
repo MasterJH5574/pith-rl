@@ -7,8 +7,8 @@ and answers with response.json: the output, the exit code and the files to save.
 sandbox side: it writes the request, waits for the answer (with time limits, so a command never hangs
 on a controller or worker that is gone), saves the files and returns the output and exit code.
 
-While it waits it prints, ahead of the run's output (_show_wait), that the wait does not count toward the sandbox's per-command time limit
-(the worker pauses that limit while a request is out) and, when the controller reports it, the
+While it waits it prints, ahead of the run's output (_show_wait), that it waits (the worker pauses the sandbox's
+per-command time limit while a request is out; the tools' --help says so) and, when the controller reports it, the
 request's place in the queue for a GPU slot. A tool stopped by SIGTERM, SIGINT or SIGHUP while it
 waits (a `timeout` around it) writes `cancel` in its request directory: a request not yet sent to the
 GPU is withdrawn, so nothing runs and nothing is counted; one already sent runs to its end and counts,
@@ -38,8 +38,7 @@ try:
 except ValueError:
     CANCEL_SECONDS = 5.0
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
-WAITING = ("[{tool}: waiting for a GPU. Time spent waiting for or running on the GPU does not count toward "
-           "the sandbox's per-command time limit.]")
+WAITING = '[{tool}: waiting for a GPU]'
 QUEUED = '[{tool}: queued for a GPU slot, position {position}]'
 QUEUED_UNORDERED = '[{tool}: queued for a GPU slot]'
 WITHDRAWN = '{tool}: stopped by {signal} before the run reached the GPU; nothing ran and the run was not counted.'

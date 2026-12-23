@@ -7,7 +7,7 @@ import time
 import unittest
 from types import SimpleNamespace
 
-from .compaction import (EDIT_TOOL_NOTE, FACTS, prompt_text, LEDGER_HEADER, REWRITE, THINK_CLOSE, ledger_entries, tool_history, verify_tags, NOTE_TRUNCATED, NOTICE, PROMPT, STATE_FIRST, REASONING_DROPPED, RETRY_SYSTEM, STATE_NOTICE,
+from .compaction import (FACTS, prompt_text, LEDGER_HEADER, REWRITE, THINK_CLOSE, ledger_entries, tool_history, verify_tags, NOTE_TRUNCATED, NOTICE, PROMPT, STATE_FIRST, REASONING_DROPPED, RETRY_SYSTEM, STATE_NOTICE,
                          STATE_RESUME, STATE_TRUNCATED, TRUNCATED, VERSIONS, Checkpoint, bound_exchange,
                          fallback_note, prompt_version, state_block, unusable)
 from .core import (CUT_TURN_ELIDED, CUT_TURN_NOTE, FORECAST_CONTEXT, FORECAST_GENERATED, FORECAST_WRITE, LOW_CONTEXT,
@@ -1993,7 +1993,7 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         return self.summaries[0][0], self.tokenizer.decode(result.tokens[:len(result.tokens) - result.response_length])
 
     async def test_v2_request_and_resume_are_unchanged(self):
-        request, resumed = await self.compacted_once(Checkpoint(.5, max_compactions=1, edit_tool=True))
+        request, resumed = await self.compacted_once(Checkpoint(.5, max_compactions=1))
         self.assertTrue(request.endswith('<|im_start|>user\n' + prompt_text(PROMPT) + '<|im_end|>\n<|im_start|>assistant\n'))
         # v2 repeats the task prompt as the objective of the resume message.
         self.assertIn('\nVerified incumbent from tool feedback: null\nCurrent objective: Write a kernel.<|im_end|>', resumed)
@@ -2004,16 +2004,11 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         v3 = prompt_text(VERSIONS['v3'])
         self.assertTrue(request.endswith('<|im_start|>user\n' + v3 + '<|im_end|>\n<|im_start|>assistant\n'))
         self.assertNotIn(prompt_text(PROMPT), request)
-        self.assertNotIn(EDIT_TOOL_NOTE, request)
         self.assertIn('Continuation note from this episode:\n1. Next action\n- evaluate kernel.py\n'
                       'Verified incumbent from tool feedback: null<|im_end|>', resumed)
         self.assertNotIn('Current objective', resumed)
         self.assertEqual(resumed.count('Write a kernel.'), 1)
         self.assertTrue(resumed.startswith('<|im_start|>system\nUse tools.'))
-
-    async def test_v3_with_edit_tool_offers_edit_file_for_the_next_action(self):
-        request, _ = await self.compacted_once(Checkpoint(.5, max_compactions=1, prompt='v3', edit_tool=True))
-        self.assertIn(prompt_text(VERSIONS['v3']).rstrip('\n') + '\n\n' + EDIT_TOOL_NOTE + '\n<|im_end|>', request)
 
     async def test_v3_second_segment_resume_has_the_verified_incumbent_and_no_objective(self):
         result, checkpoint, _, notice = await self.optimization_after_acquisition_compaction(('x' * 100, 'length'), 'v3')
@@ -2374,7 +2369,7 @@ class CompactionPromptTests(unittest.TestCase):
 
     def test_v2_request_is_the_v2_file(self):
         self.assertEqual(Checkpoint().request(), prompt_text(PROMPT))
-        self.assertEqual(Checkpoint(edit_tool=True).request(), prompt_text(PROMPT))
+        self.assertEqual(Checkpoint().request(), prompt_text(PROMPT))
         self.assertTrue(PROMPT.name.endswith('compaction-v2.txt'))
 
     def test_v3_orders_the_note_and_bans_restatement_and_budgets(self):
@@ -2740,13 +2735,13 @@ class ControllerFixTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_facts_template_replaces_the_request_and_caps_the_summary(self):
         notes = [('1. kernel.py\n- not written\n6. Next action\n- write kernel.py and probe it', 'stop')]
-        checkpoint = Checkpoint(.5, max_compactions=1, prompt='v3', summary_template='facts', edit_tool=True)
+        checkpoint = Checkpoint(.5, max_compactions=1, prompt='v3', summary_template='facts')
         self.assertEqual(checkpoint.summary_tokens, 1024)
         await self.episode(lambda n, r: (self.command(n, 3000), 'stop'), lambda n: notes[n], checkpoint,
                            max_turns=6, max_context=20000)
         request, cap = self.summaries[0]
-        self.assertTrue(request.endswith('<|im_start|>user\n' + prompt_text(FACTS).rstrip('\n') + '\n\n'
-                                         + EDIT_TOOL_NOTE + '\n<|im_end|>\n<|im_start|>assistant\n'))
+        self.assertTrue(request.endswith('<|im_start|>user\n' + prompt_text(FACTS)
+                                         + '<|im_end|>\n<|im_start|>assistant\n'))
         self.assertEqual(cap, 1024)
         text = prompt_text(FACTS)
         sections = ['1. kernel.py', '2. Last result', '3. Errors already fixed', '4. Dead ends', '5. Facts',
@@ -2992,7 +2987,7 @@ class ControllerFixTests(unittest.IsolatedAsyncioTestCase):
         live = self.tokenizer.decode(result.tokens)
         self.assertNotIn('thinking', live)
         self.assertIn(CUT_TURN_NOTE.format(cap=1000), live)
-        self.assertIn('Keep reasoning short: decide the next step and make the tool call for it.', live)
+        self.assertIn('A tool call runs only if it is complete before the limit.', live)
         self.assertEqual(result.metadata['tirx_termination'], 'submitted')
 
     def warnings(self, result):

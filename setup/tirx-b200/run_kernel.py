@@ -68,8 +68,8 @@ FILE, the Python files beside it and --inputs (32 MiB in all); --set expressions
 machine, so read inputs from those files rather than from other paths. The saved .npz is kept
 only when it is at most 4 MiB. A GPU run may wait while the GPU is busy. A run that hangs is
 stopped at its limit. Waiting for a GPU, and the run itself, do not count toward the sandbox's
-per-command time limit. A run stopped while it waits is withdrawn and not counted; one already on
-the GPU finishes and counts, and the tool prints where its output is written.
+per-command time limit, but they do count toward a `timeout` you put around the command. A run stopped
+while it waits is withdrawn and not counted; one already on the GPU finishes and counts, and the tool prints where its output is written.
 """
 import argparse
 import importlib.util

@@ -37,13 +37,13 @@ EDIT_TOOL = {"type": "function", "function": {"name": "edit_file",
 ARGUMENTS = frozenset(EDIT_TOOL['function']['parameters']['required'])
 
 INSTRUCTIONS = (
-    "File edits: to change part of an existing file, call edit_file with the exact current text "
-    "(old_string) and its replacement (new_string) instead of rewriting the whole file through "
-    "run_command. Copy old_string exactly from a recent read, including indentation, and keep it "
-    "short but unique: the lines you change plus a line of context. Several separate changes are "
-    "several edit_file calls. The result shows the edited lines with line numbers, so there is no "
-    "need to print the file again. Use run_command (for example a heredoc or cp) to create a new "
-    "file or to replace most of one.")
+    "File edits: edit_file changes part of a file without rewriting the rest. Keep old_string short but "
+    "unique: the lines you change plus a line of context. The result shows the edited lines, so there is no "
+    "need to print the file again. Use run_command (for example a heredoc or cp) to create a new file or to "
+    "replace most of one.")
+# The entry of edit_file in the instructions' list of tools, before that of evaluate.
+TOOL_LINE = '- edit_file: replaces one exact piece of text in a file under /workspace.\n'
+NEXT_TOOL = '- evaluate: '
 
 # With "workflow_note": true (needs edit_tool), the paragraph after INSTRUCTIONS; an A/B arm.
 WORKFLOW_NOTE = (
@@ -129,7 +129,7 @@ done(True, "Edited %s at line %d; the file now has %d lines. Edited region:\n%s"
 
 def configure(config, tools, instructions):
     """(enabled, tools, instructions) for an RL config: unchanged unless "edit_tool" is true, which
-    lists edit_file after run_command and appends INSTRUCTIONS; "workflow_note": true (requires
+    lists edit_file after run_command, in the tools and (TOOL_LINE) in the instructions, and appends INSTRUCTIONS; "workflow_note": true (requires
     edit_tool) appends WORKFLOW_NOTE as the paragraph right after them."""
     enabled = config.get('edit_tool', False)
     if not isinstance(enabled, bool):
@@ -142,6 +142,9 @@ def configure(config, tools, instructions):
     if not enabled:
         return False, tools, instructions
     added = INSTRUCTIONS + ('\n\n' + WORKFLOW_NOTE if workflow else '')
+    if instructions.count('\n' + NEXT_TOOL) != 1:
+        raise ValueError('The instructions lack the list of tools that edit_tool extends')
+    instructions = instructions.replace('\n' + NEXT_TOOL, '\n' + TOOL_LINE + NEXT_TOOL)
     return True, [tools[0], EDIT_TOOL, *tools[1:]], instructions + '\n\n' + added
 
 
