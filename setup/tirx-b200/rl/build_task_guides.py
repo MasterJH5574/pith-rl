@@ -127,10 +127,12 @@ synccheck, racecheck, then one NumSim case, stopping at the first failure.
 It prints one JSON object, also saved as `/workspace/probe-report.json`: `status`,
 `stage` and `failure_kind` at the top level, and each step's own result under
 `report.steps` (`dump`, `synccheck`, `racecheck`, `numsim`); the steps after the
-first failure are absent. A single check prints its result with `report` when it
-ran, or with `error` when it stopped.
-Use a small standalone candidate to isolate an API or layout question. A passing
-probe is CPU evidence only; `evaluate` remains the full task GPU test.
+first failure are absent. A single check prints `report`, or `error` if it stopped.
+While it runs, stderr names the running step and the file holds the finished ones.
+Use a small standalone kernel to isolate an API or layout question:
+`--entry NAME` makes dump, synccheck, racecheck or probe (then without NumSim)
+check the file's kernel NAME, whatever its parameters, not the submission. A
+passing probe is CPU evidence only; `evaluate` remains the full task GPU test.
 '''
 
 NOTES = '''The CPU checks model these float32 scalar math intrinsics: `txl.exp`,
@@ -175,8 +177,9 @@ FORMS = '''## Submission ABI
 
 Export `<ENTRY>` from `/workspace/kernel.py` in one of two forms. Its kernel takes `<PARAMETERS>`
 in this order and writes only `<OUTPUT>`.
-- Inline form: a module-level `def <SIGNATURE>` decorated with `@txl.kernel()` or `@T.function`.
-  Other functions are helpers that run while it is traced.
+- Inline form: a module-level `def <SIGNATURE>` decorated with `@txl.kernel()` or `@T.function`; its
+  parameters go by position and may have other names. Other functions are helpers that run while it is
+  traced.
 - Factory form: no module-level `def <ENTRY>`, but one module-level assignment `<ENTRY> = make(...)`,
   where `make` is any function defined in the file (written `native_factory(...)` elsewhere; it is
   not a library function). It runs on import, traces a nested `@txl.kernel()` or `@T.function`
@@ -210,7 +213,8 @@ def denied_routes(compact=False):
     return [
         'other imports, and imports inside functions',
         'names starting with `__` and attributes starting with `_`',
-        'assigning into ' + _code(c.IMPORT_NAMES) + ', and writing an input',
+        'assigning into ' + _code(c.IMPORT_NAMES) + ' or replacing library code in any other way, and writing an input',
+        'class patterns in a `match`',
         'the host-call, channel and parse-later names ' + listed(c.DENIED_NAMES, 'DENIED_NAMES')
         + ', `call_cpacked*` and `*_lowered`',
         'the host routes the libraries hold ' + listed(c.HOST_LEAVES, 'HOST_LEAVES') + ', wherever read',
@@ -232,15 +236,21 @@ def _wrap(text, width):
     return '\n'.join(lines + [line])
 
 
+# Accepted by the contract, not named in the guides: with it, @txl.kernel() cannot read a parameter's annotation
+# (harness_check.FUTURE_ANNOTATIONS).
+UNLISTED_IMPORTS = {'from __future__ import annotations'}
+
+
 def render_boundary():
-    imports = _code(_contract().IMPORTS)
-    return _wrap(f'The authoring boundary accepts the imports {imports}, one decorated <ENTRY>, and any other '
+    imports = _code(_contract().IMPORTS - UNLISTED_IMPORTS)
+    return _wrap(f'The authoring boundary accepts the imports {imports}, one decorated <ENTRY> (buffers are '
+                 'passed by position, so its parameters may have other names), and any other '
                  'Python but the routes /opt/exploration_contract.py denies: ' + '; '.join(denied_routes(compact=True))
                  + '. The source is at most 100 KB. Native factory submissions use the separate ABI below.', 80) + '\n'
 
 
 def render_forms_rules():
-    imports = _code(_contract().IMPORTS)
+    imports = _code(_contract().IMPORTS - UNLISTED_IMPORTS)
     return _wrap(f'Both forms accept only these module-level imports: {imports}. Any other Python is accepted but '
                  'the routes /opt/exploration_contract.py denies: ' + '; '.join(denied_routes(compact=True)) + '. The factory '
                  "form's one host call is `T.call_packed(\"runtime.cuTensorMapEncodeTiled\", ...)` (or "

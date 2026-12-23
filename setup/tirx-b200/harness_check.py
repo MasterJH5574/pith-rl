@@ -317,15 +317,30 @@ PASSED_WITH_FINDINGS_STEP = ('The findings are possible defects that the checker
                              'discarded). ' + PASSED_STEP)
 
 
-def with_next_steps(result):
-    """The result with next_step on it and on each probe step (from its failure_kind)."""
+# The model's own check of a small test kernel (main's --entry NAME, never the CPU gate's or the GPU
+# evaluation's): it skips the entry-name and parameter rules only.
+TEST_KERNEL_STEP = (' To check a small test kernel with another name or other parameters, add --entry NAME (dump, '
+                    'synccheck, racecheck and probe); that is not a check of the submission.')
+ENTRY_REFUSALS = ('The file has no export', 'the module-level assignment to', 'the entry must have ',
+                  "the entry's parameters are out of order")
+NOT_THE_SUBMISSION = ('--entry {name}: this result is for the test kernel {name}, not a check of the submission. '
+                      "evaluate accepts only the task's own entry.")
+NO_TEST_NUMSIM = ("numsim runs the task's own numerical case on the task's buffers, so it does not take --entry; use "
+                  'dump, synccheck, racecheck or probe for a test kernel')
+
+
+def with_next_steps(result, entry=None):
+    """The result with next_step on it and on each probe step (from its failure_kind); entry: main's --entry."""
     report = result.get('report')
     if isinstance(report, dict) and isinstance(report.get('steps'), dict):
-        report['steps'] = {name: with_next_steps(step) for name, step in report['steps'].items()}
+        report['steps'] = {name: with_next_steps(step, entry) for name, step in report['steps'].items()}
     if 'failure_kind' in result:
         found = (result['failure_kind'] is None and isinstance(report, dict)
                  and report.get('verdict') in ('review', 'error') and bool(report.get('findings')))
         result['next_step'] = NEXT_STEPS.get(result['failure_kind'], PASSED_WITH_FINDINGS_STEP if found else PASSED_STEP)
+        if not entry and result['failure_kind'] == 'source_contract' and any(
+                text in str(result.get('error')) for text in ENTRY_REFUSALS):
+            result['next_step'] += TEST_KERNEL_STEP
     return result
 
 
@@ -417,9 +432,12 @@ def bounded_load(path, *, entry, parameters, seconds=None, memory=None):
     signal.setitimer(signal.ITIMER_REAL, TRACE_POLL_SECONDS, TRACE_POLL_SECONDS)
     try:
         try:
-            return load_kernel(path, entry=entry, parameters=parameters)
+            func = load_kernel(path, entry=entry, parameters=parameters)
         finally:
             stop_polling()
+        if PROGRESS:
+            PROGRESS.loaded()
+        return func
     except _TraceStop as stop:
         stop_polling()  # again, in case the poll fired before the first stop_polling took effect
         # The kernel's frames stay on the traceback: explain_trace names the line that was running.
@@ -511,16 +529,16 @@ def storage_dtype(dtype):
 
 
 def task_shapes(spec):
-    """{parameter: its shape in the task oracle's BUFFERS}, or {} when the oracle cannot be read."""
+    """The buffer shapes of the task oracle in parameter order, or [] when the oracle cannot be read."""
     try:
         import importlib
         oracle = importlib.import_module(spec['oracle']['module'].removesuffix('.py'))
-        return {name: tuple(buffer[1]) for name, buffer in zip(spec['parameters'], oracle.BUFFERS)}
+        return [tuple(buffer[1]) for buffer in oracle.BUFFERS]
     except Exception:
-        return {}
+        return []
 
 
-def static_shape(param, spec=None):
+def static_shape(param, spec=None, position=0):
     """A parameter's shape as ints. The checkers allocate every parameter at its declared shape, so a
     symbolic (dynamic) dimension is reported as such instead of int()'s TypeError on a Var."""
     try:
@@ -535,7 +553,7 @@ def static_shape(param, spec=None):
                 dims.append('?')
         symbolic = [str(i) for i, d in enumerate(dims) if d == '?']
         declared = '(' + ', '.join(dims) + (',)' if len(dims) == 1 else ')')
-        want = task_shapes(spec).get(name) if spec else None
+        want = next(iter(task_shapes(spec)[position:]), None) if spec else None
         task = f'; the task spec gives it the static shape {want}' if want else ''
         raise ValueError(f'Parameter {name} has a symbolic size in dimension{"s" if len(symbolic) > 1 else ""} '
                          f'{", ".join(symbolic) or "?"} (declared shape {declared}, ? = symbolic){task}. '
@@ -563,6 +581,7 @@ def explain(source, entry, parameters, stage, exc, path=None):
         if stage == 'source_contract':
             if isinstance(exc, SyntaxError):
                 return explain_syntax(source, exc) or message
+            parameters = parameters or ()  # None for a test kernel: nothing below names its parameters
             violations = getattr(exc, 'violations', None) or [(message, None)]
             if len(violations) > 1:
                 return explain_violations(source, entry, tuple(parameters), violations)
@@ -850,6 +869,77 @@ def closest_names(message):
     return CLOSEST_NAMES.format(names=', '.join(f'`{name}`' for *_, name in kept[:NAMES_SHOWN]))
 
 
+# Load failures whose own text does not name the cause, each found from the source and, for a value's kind, the
+# kernel's live variables (trace_cause). API facts only.
+FUTURE_ANNOTATIONS = ('line {line}: `from __future__ import annotations`: remove this import. It turns every annotation '
+                      'into a string, and @txl.kernel() then reads the parameter annotation `{annotation}` (line '
+                      '{where}) as the name of a dtype.')
+POSITIONAL_TYPE = ('line {line}: `{code}`: the type is a keyword argument here: {call}(value, ty={type}). Passed by '
+                   'position it is not read as the type, so the result has no dtype and cannot be used as an operand.')
+ENDLESS = ('line {line}: `{code}`: `{name}` is a TIRx value, which Python cannot iterate over or unpack{how}: it has '
+           'no length that Python can see, so the iteration never ends. Name its elements by index: {name}[0], '
+           '{name}[1], ...')
+UNTYPED = re.compile(r"\), got Call\b|ir\.MissingType|(?:'Call' and '|and 'Call')")
+STOPPED = 'Loading the kernel did not finish: '
+
+
+def endless(value):
+    """Whether Python's iteration over a value indexes it without end: item access, but no iterator or length."""
+    kind = type(value)
+    return hasattr(kind, '__getitem__') and not hasattr(kind, '__iter__') and not hasattr(kind, '__len__')
+
+
+def trace_cause(source, exc, path):
+    """The cause of a load failure that its own text does not name (the messages above), or None."""
+    message, tree = str(exc), ast.parse(source)
+
+    def code(node):
+        return source.splitlines()[node.lineno - 1].strip()[:160]
+
+    unknown = re.search(r'unknown dtype `(.+)`', message, re.S)
+    future = next((n for n in tree.body if isinstance(n, ast.ImportFrom) and n.module == '__future__'), None)
+    if unknown and future:
+        for fn in ast.walk(tree):
+            for arg in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs if isinstance(fn, ast.FunctionDef) else ():
+                if arg.annotation is not None and ast.unparse(arg.annotation) == unknown[1]:
+                    return FUTURE_ANNOTATIONS.format(line=future.lineno, annotation=unknown[1][:160], where=arg.lineno)
+    if UNTYPED.search(message):
+        calls = sorted((n for n in ast.walk(tree) if isinstance(n, ast.Call) and len(n.args) > 1
+                        and ast.unparse(n.func) in ('txl.reinterpret', 'T.reinterpret')), key=lambda n: n.lineno)
+        if calls:
+            line = kernel_frames(exc, path)[-1][0]
+            # The call on the failing line, else the last one before it, else the first of the file.
+            call = next((n for n in calls if n.lineno <= line <= n.end_lineno), None) or next(
+                (n for n in reversed(calls) if n.lineno < line), calls[0])
+            text = POSITIONAL_TYPE.format(line=call.lineno, code=code(call), call=ast.unparse(call.func),
+                                          type=ast.unparse(call.args[1]))
+            return text if call.lineno <= line <= call.end_lineno else (
+                f'line {line}: `{source.splitlines()[line - 1].strip()[:160]}`: {message}\n{text}')
+    if isinstance(exc, TraceLimitExceeded) or 'too many values to unpack' in message:
+        frame, target = None, os.path.realpath(str(path))
+        for found, line in traceback.walk_tb(exc.__traceback__):
+            if os.path.realpath(found.f_code.co_filename) == target:
+                frame, at = found, line
+        uses = []
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.For, ast.comprehension)):
+                uses.append((node, node.iter))
+            elif isinstance(node, ast.Starred):
+                uses.append((node, node.value))
+            elif isinstance(node, ast.Assign) and isinstance(node.targets[0], (ast.Tuple, ast.List)):
+                uses.append((node, node.value))
+            elif isinstance(node, ast.Call) and ast.unparse(node.func) in ('list', 'tuple', 'enumerate', 'zip', 'map'):
+                uses.extend((node, arg) for arg in node.args)
+        for node, value in uses:
+            node = value if isinstance(node, ast.comprehension) else node
+            if frame and isinstance(value, ast.Name) and node.lineno <= at <= node.end_lineno and endless(
+                    frame.f_locals.get(value.id, frame.f_globals.get(value.id))):
+                how = f' (`*{value.id}`)' if isinstance(node, ast.Starred) else ''
+                text = ENDLESS.format(line=node.lineno, code=code(node), name=value.id, how=how)
+                return f'{text}\n{message}'
+    return None
+
+
 def explain_trace(source, exc, path):
     """A trace failure with the kernel line that raised it and, for the DSL errors in TRACE_RULES, the
     rule; a txl.ptx rejection list closest form first; a missing txl/T name with the closest
@@ -878,6 +968,9 @@ def explain_trace(source, exc, path):
     if not frames or re.search(r'\bline \d+|kernel\.py:\d+', message):
         return message if message != str(exc) else None
     line = frames[-1][0]
+    cause = trace_cause(source, exc, path)
+    if cause:
+        return cause
     rule = next((text for key, text in TRACE_RULES if key in message), None)
     return f'line {line}: `{code(line)}`: {message}' + (f'\nRule: {rule}' if rule else '')
 
@@ -966,6 +1059,7 @@ FACTORY_CALLS = ' The factory form also accepts tuple/list/str/bool and the one 
 FACTORY_ONLY_PACKED = (' The tensor-map host encode T.call_packed("runtime.cuTensorMapEncodeTiled", ...) is accepted '
                        'only in the factory form.')
 FUNCTIONS_SHOWN = 8
+SCRIPT_NAMES_SHOWN = 8
 # The deny rules of the source contract (exploration_contract.deny_violations): each text names the route.
 DENIED = {
     'Denied name': ('{name} is not accepted in kernel source: it builds a host call or a host channel, or parses later '
@@ -981,9 +1075,16 @@ DENIED = {
                            "resolve in the parser's namespace, where it is a library module."),
     'Denied exception': ('{name} is not accepted in kernel source: it is not an Exception, so raised while the '
                          'kernel is traced it would end the evaluation without a result.'),
+    'Denied class pattern': ('{name}: class patterns are not accepted in a match statement; compare values or use '
+                             'isinstance instead.'),
     'Denied launch stream': ('{name} is not accepted: the evaluator times the kernel on the current stream, so the '
                              'launch must use it (leave stream unset).'),
 }
+# Accepted spellings of what a refused getattr or inline tensor-map call_packed was used for.
+PTX_BY_NAME = (' A PTX instruction whose name is computed while tracing takes the subscript form with an f-string, '
+               'such as txl.ptx[f"redux_sync.{op}.s32"](...).')
+INLINE_TENSOR_MAP = (FACTORY_ONLY_PACKED + ' In the inline form use txl.cu_tensor_map_encode_tiled(descriptor, dtype, '
+                     'rank, data, *operands), with the operands in the same order.')
 BINDING_RULES = {
     'assign an attribute of an import': ('{name} assigns into an imported library, which would change library code '
                                          'for the rest of the evaluation; assign local names instead.'),
@@ -1019,15 +1120,37 @@ def file_end(tree, lines):
     return FILE_ENDS.format(line=last, inside=inside)
 
 
+def script_names(tree, node):
+    """For a refused import of tvm_tirx.tirx or of names from it: where T and txl have the names the file uses
+    through it, '' when they have none of them (some, such as div, are in neither)."""
+    module = 'tvm_tirx.tirx'
+    if isinstance(node, ast.ImportFrom) and node.module == module and not node.level:
+        used = [a.name for a in node.names]
+    else:
+        prefix = 'tvm_tirx.' if isinstance(node, ast.ImportFrom) and node.module == 'tvm_tirx' and not node.level else ''
+        roots = {a.asname or a.name for a in node.names if prefix + a.name == module}
+        used = [n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and ast.unparse(n.value) in roots]
+    if not used:
+        return ''
+    try:
+        existing = live_dsl_names()
+    except Exception:
+        return ''
+    found = [' and '.join(f'{root}.{name}' for root in ('T', 'txl') if f'{root}.{name}' in existing)
+             for name in dict.fromkeys(used)]
+    found = [text for text in found if text][:SCRIPT_NAMES_SHOWN]
+    return f" Accepted spellings of names used from {module}: {'; '.join(found)}." if found else ''
+
+
 def explain_contract(source, entry, parameters, message, line=None):
     """The rule behind one contract message, at its line (`line`, the line the contract recorded,
     else the first node it can apply to); None when it is not recognized or cannot be located."""
     import re
-    from exploration_contract import IMPORTS
+    from exploration_contract import IMPORTS, dsl_aliases, dsl_chain
     tree = ast.parse(source)
     lines = source.splitlines()
     signature = f"{entry}({', '.join(parameters)})"
-    imports = '; '.join(sorted(IMPORTS))
+    imports = '; '.join(sorted(IMPORTS - {'from __future__ import annotations'}))  # FUTURE_ANNOTATIONS
     calls = 'any call but the routes the source contract denies'
 
     def at(node, text):
@@ -1089,7 +1212,8 @@ def explain_contract(source, entry, parameters, message, line=None):
         node = first(lambda n: True) if line is not None else None
         if node is not None and on_line(node):
             if message.startswith(('Factory permits', 'Factory imports')) and isinstance(node, (ast.Import, ast.ImportFrom)):
-                return at(node, f'this import is not allowed. The only allowed imports are: {imports}.') + ' ' + preamble
+                return at(node, f'this import is not allowed. The only allowed imports are: {imports}.'
+                          + script_names(tree, node)) + ' ' + preamble
             if message.startswith('Factory permits'):
                 return at(node, 'not allowed at module level. Module level may hold only the allowed imports, '
                                 'docstrings, assignments and functions.') + ' ' + preamble
@@ -1098,9 +1222,8 @@ def explain_contract(source, entry, parameters, message, line=None):
     match = re.match(r'Unsupported attribute: (.+)$', message)
     if match:
         node = first(lambda n: isinstance(n, ast.Attribute) and n.attr == match.group(1))
-        only = FACTORY_ONLY_PACKED if match.group(1) == 'call_packed' else ''
         return node and at(node, f'attribute .{match.group(1)} is refused: attributes starting with _ are, except '
-                           'self._x in a method of a class defined in this file; rename this attribute.' + only)
+                           'self._x in a method of a class defined in this file; rename this attribute.')
     if message.startswith('Private names are unsupported'):
         node = first(lambda n: isinstance(n, ast.Name) and n.id.startswith('__'))
         return node and at(node, f'names starting with __ (here {node.id}) are not allowed: they reach the module\'s '
@@ -1108,16 +1231,23 @@ def explain_contract(source, entry, parameters, message, line=None):
     if message.startswith('Imports must be module-level'):
         node = first(lambda n: isinstance(n, (ast.Import, ast.ImportFrom))
                      and (n not in tree.body or ast.unparse(n) not in IMPORTS))
-        return node and at(node, f'this import is not allowed: imports must be at module level and one of: {imports}.')
+        return node and at(node, f'this import is not allowed: imports must be at module level and one of: {imports}.'
+                           + script_names(tree, node))
     if message.startswith('Use @T.function or @txl.kernel') and fn:
         return at(fn, f'{entry} must be decorated with exactly one of @txl.kernel() or @T.function.')
     match = re.match(r'(Denied [\w. ]+?): (.+)$', message, re.S)
     if match and match.group(1) in DENIED:
         kind, name = match.groups()
-        node = first(lambda n: (isinstance(n, ast.keyword) or isinstance(n, ast.expr)) and (
+        node = first(lambda n: isinstance(n, (ast.keyword, ast.expr, ast.pattern)) and (
             ast.unparse(n)[:80] == name or getattr(n, 'attr', None) == name or getattr(n, 'id', None) == name
             or type(n).__name__ == name))
         text = DENIED[kind].format(name=name)
+        call = next((n for n in ast.walk(tree) if isinstance(n, ast.Call) and n.func is node and n.args), None)
+        chain = call and dsl_chain(call.args[0], dsl_aliases(tree)) or ''
+        if name == 'getattr' and chain.startswith(('txl.ptx', 'T.ptx')):
+            text += PTX_BY_NAME
+        if call and name == 'call_packed' and getattr(call.args[0], 'value', None) == 'runtime.cuTensorMapEncodeTiled':
+            text += INLINE_TENSOR_MAP
         return node and at(node, text)
     match = re.match(r'Cannot (assign an attribute of an import|write an input): (.+)$', message, re.S)
     if match:
@@ -1126,8 +1256,17 @@ def explain_contract(source, entry, parameters, message, line=None):
                      or getattr(n, 'id', None) == name or getattr(n, 'name', None) == name)
         return node and at(node, BINDING_RULES[kind].format(name=name))
     if message.startswith('Expected exactly') and fn:
-        return at(fn, f'the entry must be def {signature}: exactly these parameters, in this order, with no '
-                      'defaults, *args or **kwargs.')
+        args = fn.args
+        own = [a.arg for a in args.args]
+        if args.defaults or args.kw_defaults or args.vararg or args.kwarg or args.kwonlyargs or args.posonlyargs:
+            return at(fn, f'the entry must have {len(parameters)} plain parameters, as in def {signature}: no defaults, '
+                          '*args, **kwargs, keyword-only or positional-only parameters.')
+        if len(own) != len(parameters):
+            return at(fn, f'the entry must have {len(parameters)} parameters and has {len(own)}.')
+        moved = [f'{name} is parameter {i} here and parameter {parameters.index(name) + 1} of the task'
+                 for i, name in enumerate(own, 1) if name in parameters and parameters[i - 1] != name]
+        return at(fn, f"the entry's parameters are out of order: {'; '.join(moved)}. The buffers are passed by position, "
+                      f'as in def {signature}; other names are accepted.')
     if message.startswith('Export one ') and len(entries) > 1:
         return at(entries[1], f'{entry} is defined more than once at module level.')
     return None
@@ -1153,10 +1292,11 @@ def run_numsim(case, func, normalized, inputs):
 
 
 def check_registry_task(path, mode, spec):
-    """The same checks for a registry task: its entry and buffers, and its oracle's NumSim case."""
+    """The same checks for a registry task: its entry and buffers, and its oracle's NumSim case. A test
+    kernel (check's entry) has a spec of its name and parameters None: no parameter rule, no oracle."""
     source = Path(path).read_text()
     identity = {'source_sha256': hashlib.sha256(source.encode()).hexdigest(), 'tool': mode}
-    entry, parameters = spec['entry'], tuple(spec['parameters'])
+    entry, parameters = spec['entry'], spec['parameters'] and tuple(spec['parameters'])
     stage = 'source_contract'
     try:
         validate(source, entry=entry, parameters=parameters)
@@ -1165,8 +1305,8 @@ def check_registry_task(path, mode, spec):
         check_expression_size(func)
         import numpy as np
         import tirx_harness
-        inputs = {str(param.name): np.zeros(static_shape(param, spec), dtype=storage_dtype(param.dtype))
-                  for param in func.params}
+        inputs = {str(param.name): np.zeros(static_shape(param, spec, i), dtype=storage_dtype(param.dtype))
+                  for i, param in enumerate(func.params)}
         if mode in ('synccheck', 'racecheck', 'numsim'):
             stage = 'checker_execution'
             analysis_func, refolded = checked_loop_form(path, source, func, entry=entry, parameters=parameters)
@@ -1335,18 +1475,96 @@ def failure(identity, stage, exc, message=None):
     return {**result, **diagnostic(result)}
 
 
-def check(path, mode):
+# How far the model's own command is (main sets it): the sandbox stops a command at its time limit, and one check
+# or probe can take longer. None in the CPU gate, whose output and files are unchanged.
+PROGRESS = None
+
+
+def progress_stream():
+    """A file descriptor for progress lines, or None: stderr, unless it is stdout's own file (2>&1), where the lines
+    would break a JSON reader, or /dev/null. Then the first other stderr of the processes that started this
+    one: the command's shell, whose stderr the sandbox captures."""
+    def usable(fd):
+        found, out, null = os.fstat(fd), os.fstat(1), os.stat(os.devnull)
+        return (found.st_dev, found.st_ino) not in ((out.st_dev, out.st_ino), (null.st_dev, null.st_ino))
+    try:
+        if usable(2):
+            return 2
+        pid = os.getppid()
+        while pid:  # the sandbox runs the command's shell as process 1
+            fd = os.open(f'/proc/{pid}/fd/2', os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK | os.O_NOCTTY)
+            if usable(fd):
+                return fd
+            os.close(fd)
+            pid = int(Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+class Progress:
+    """The steps a running command has finished and the one it is in: a line on stream as each changes, and the report
+    file, which main replaces with the final report."""
+
+    def __init__(self, mode, path, artifact, stream, saved):
+        self.mode, self.artifact, self.stream, self.saved = mode, artifact, stream, saved
+        self.sha256 = hashlib.sha256(Path(path).read_bytes()).hexdigest() if Path(path).is_file() else None
+        self.running, self.steps, self.seen_load = mode, {}, False
+        if mode != 'probe':
+            self.line(f'{mode}: loading the kernel')
+            self.save()
+
+    def line(self, text):
+        if self.stream is not None:
+            try:
+                os.write(self.stream, (text + '\n').encode())
+            except OSError:
+                self.stream = None
+
+    def save(self):
+        result = {'status': 'unfinished', 'tool': self.mode, 'running': self.running, 'source_sha256': self.sha256}
+        if self.steps:
+            result['report'] = {'steps': self.steps}
+        temporary = self.artifact.with_name(self.artifact.name + '.tmp')
+        try:
+            result = self.saved(json.loads(json.dumps(result, default=str)))
+            temporary.write_text(json.dumps(result, separators=(',', ':')))
+            os.replace(temporary, self.artifact)
+        except OSError:
+            pass
+
+    def step(self, name, names, steps):
+        done = [f'{n} passed' for n in list(steps)[-1:]]
+        where = '' if steps else f'; finished steps are saved in {self.artifact}'
+        self.running, self.steps = name, dict(steps)
+        self.line(f'probe: {"; ".join([*done, f"running {name}"])} ({names.index(name) + 1} of {len(names)}){where}')
+        self.save()
+
+    def loaded(self):
+        if not self.seen_load:
+            self.seen_load = True
+            self.line(f'{self.mode}: the kernel is loaded' + ('' if self.mode == 'probe' else f'; running {self.mode}'))
+
+
+def check(path, mode, entry=None):
+    """entry: a test kernel to check instead of the task's (main's --entry); the CPU gate never passes it."""
     if mode == 'probe':
         steps = {}
-        for name in ('dump', 'synccheck', 'racecheck', 'numsim'):
-            result = check(path, name)
+        names = ('dump', 'synccheck', 'racecheck', *(() if entry else ('numsim',)))
+        for name in names:
+            if PROGRESS:
+                PROGRESS.step(name, names, steps)
+            result = check(path, name, entry)
             steps[name] = result
             if result['status'] != 'passed':
                 break
         return {**{k: result[k] for k in ('status', 'stage', 'failure_kind')},
                 'source_sha256': result['source_sha256'], 'tool': mode,
                 'report': {'ok': all(x['status'] == 'passed' for x in steps.values()),
-                           'steps': steps, 'scope': 'CPU compile/checker/numerical probe; no GPU evaluation'}}
+                           'steps': steps, 'scope': 'CPU compile/checker probe of a test kernel; no numerical check'
+                           if entry else 'CPU compile/checker/numerical probe; no GPU evaluation'}}
+    if entry:
+        return check_registry_task(path, mode, {'entry': entry, 'parameters': None})
     spec = registry_task()
     if spec is not None:
         return check_registry_task(path, mode, spec)
@@ -1457,7 +1675,7 @@ BOUNDED_COMPACT = ('over {budget} bytes: each check keeps its status, counts and
                    'full_report file.')
 COMPACT_TIERS = ((512, FALLBACK_FINDINGS), (256, 3), (128, 1), (64, 1))
 PASSED_STEP_FINDINGS = 2
-COMPACT_KEYS = ('status', 'kind', 'proven', 'where', 'message')
+COMPACT_KEYS = ('status', 'kind', 'proven', 'where', 'cause', 'message')
 
 
 def compact_finding(finding, keep):
@@ -1658,6 +1876,49 @@ def finding_where(finding, source_lines, operations):
     return text + (ANCHOR[anchor[0]].format(line=anchor[1]) if anchor else '')
 
 
+AFTER_COMMIT = ('kernel.py:{alloc} `{code}` allocates shared memory after `{commit_code}` (line {commit}), which '
+                'fixed the size of the shared memory: what is allocated later lies outside it. Call commit() after the last '
+                'allocation, or leave it out: it is then called at the end of the kernel.')
+
+
+def after_commit(source):
+    """AFTER_COMMIT for the first allocation from a txl.smem_pool() after its commit() in the source, or None.
+    finding_feedback.after_commit is the same, for evaluate."""
+    try:
+        functions = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef)]
+    except (SyntaxError, ValueError):
+        return None
+    lines = source.splitlines()
+    for fn in functions:
+        nodes, pools, commits = list(ast.walk(fn)), {}, {}
+        for n in sorted((n for n in nodes if isinstance(n, ast.Assign)), key=lambda n: n.lineno):
+            value = ast.unparse(n.value)
+            for target in n.targets:  # pool = txl.smem_pool(); and pool.pool, the pool it wraps
+                if value.startswith('txl.smem_pool('):
+                    pools[ast.unparse(target)] = pools[ast.unparse(target) + '.pool'] = ast.unparse(target)
+                elif value in pools:
+                    pools[ast.unparse(target)] = pools[value]
+        calls = sorted((n for n in nodes if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)),
+                       key=lambda n: n.lineno)
+        for n in calls:
+            used = [ast.unparse(n.func.value)] if n.func.attr.startswith(('alloc', 'commit')) else [
+                ast.unparse(arg) for arg in n.args[:1]]  # txl.Pipeline(pool, ...), txl.MBarrier(pool, ...)
+            pool = next((pools[name] for name in used if name in pools), None)
+            if pool and n.func.attr == 'commit' and not n.args and not n.keywords:
+                commits.setdefault(pool, n.lineno)
+            elif pool and n.lineno > commits.get(pool, n.lineno):
+                return AFTER_COMMIT.format(alloc=n.lineno, code=lines[n.lineno - 1].strip()[:120], commit=commits[pool],
+                                           commit_code=lines[commits[pool] - 1].strip()[:80])
+    return None
+
+
+def past_shared_memory(finding):
+    """Whether a finding is an access that starts at or past the end of the kernel's shared memory."""
+    found = re.search(r'pointer byte range \[(\d+), \d+\) exceeds (\d+) bytes', str(finding.get('message')))
+    return bool(finding.get('kind') == 'oob' and found and int(found[1]) >= int(found[2]) <= 1 << 18
+                and '\\"shared\\"' in json.dumps(finding.get('details')))
+
+
 def with_where(result, source):
     """The result with `where` on every finding of its report and of each probe step's report."""
     report = result.get('report')
@@ -1669,9 +1930,11 @@ def with_where(result, source):
                 with_where(step, source)
     findings = report.get('findings')
     if isinstance(findings, list):
-        lines, operations = source.splitlines(), operation_lines(findings)
+        lines, operations, late = source.splitlines(), operation_lines(findings), after_commit(source)
         report['findings'] = [{**{k: f[k] for k in ('status', 'kind') if k in f},
-                               'where': finding_where(f, lines, operations), **f} if isinstance(f, dict) else f
+                               'where': finding_where(f, lines, operations),
+                               **({'cause': late} if late and past_shared_memory(f) else {}), **f}
+                              if isinstance(f, dict) else f
                               for f in findings]
     return result
 
@@ -1688,8 +1951,33 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=['probe', 'synccheck', 'racecheck', 'dump', 'numsim'])
     parser.add_argument('path', nargs='?', default='/workspace/kernel.py')
+    parser.add_argument('--entry', metavar='NAME', help='check the test kernel NAME of the file, with any parameters, '
+                        'instead of the submission (dump, synccheck, racecheck, probe)')
     options = parser.parse_args(argv)
-    result = check(options.path, options.mode)
+    if options.entry and options.mode == 'numsim':
+        parser.error(NO_TEST_NUMSIM)
+    global PROGRESS
+    artifact = str(workspace / (options.mode + '-report.json'))
+
+    label = {'not_the_submission': NOT_THE_SUBMISSION.format(name=options.entry)} if options.entry else {}
+
+    def saved(result):
+        """A result as the report file holds it: up to 50 findings and bounded strings."""
+        try:
+            source = Path(options.path).read_text()
+        except (OSError, UnicodeDecodeError):
+            source = ''
+        # Line text is quoted only from the bytes that were checked: kernel.py may have changed since.
+        if hashlib.sha256(source.encode()).hexdigest() != result.get('source_sha256'):
+            source = ''
+        result = with_where(with_next_steps(with_facts(result, source), options.entry), source)
+        return {**label, **bound_result(result, SAVED_BUDGET)}
+    PROGRESS = Progress(options.mode, options.path, Path(artifact), progress_stream() if stdout is None else None,
+                        saved)
+    try:
+        result = check(options.path, options.mode, *([options.entry] if options.entry else []))
+    finally:
+        PROGRESS = None
     # diagnostic's proven marks and unclassified kinds are for the CPU gate; the model's own check shows
     # the checker's findings as it reported them.
     result.pop('unclassified_finding_kinds', None)
@@ -1700,17 +1988,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     report = result.get('report', {})
     # A check fails on its failure_kind (diagnostic): a check whose findings are all unproven passes.
     failed = 'error' in result or result.get('failure_kind') is not None or report.get('ok') is False
-    try:
-        source = Path(options.path).read_text()
-    except (OSError, UnicodeDecodeError):
-        source = ''
-    # Line text is quoted only from the bytes that were checked: kernel.py may have changed since.
-    if hashlib.sha256(source.encode()).hexdigest() != result.get('source_sha256'):
-        source = ''
-    result = with_where(with_next_steps(with_facts(result, source)), source)
-    # Saved reports keep up to 50 findings and bounded strings; the printed result fits the tool output.
-    result = bound_result(result, SAVED_BUDGET)
-    artifact = str(workspace / (options.mode + '-report.json'))
+    result = saved(result)  # the printed result is bounded further, to fit the tool output
     serialized = json.dumps(result, separators=(',', ':'), default=str)
     Path(artifact).write_text(serialized)
     history = workspace / 'harness-reports'
@@ -1726,7 +2004,8 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
             name: {**step, 'report': printed_report(step['report'])}
             if name in ('synccheck', 'racecheck') and isinstance(step, dict) and isinstance(step.get('report'), dict)
             else step for name, step in steps.items()}}
-    printed = bound_result(result, PRINTED_BUDGET - 400, compact=True)
+    budget = PRINTED_BUDGET - 400 - (_size(label) if label else 0)
+    printed = {**label, **bound_result(result, budget, compact=True)}
     printed['full_report'] = artifact
     printed['archived_report'] = str(archived)
     print(json.dumps(printed, separators=(',', ':'), default=str), file=stdout)

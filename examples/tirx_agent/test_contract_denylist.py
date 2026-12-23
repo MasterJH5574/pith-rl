@@ -5,9 +5,13 @@ installed), and the compiled-library checks (factory_contract.undefined_symbols,
 library_violations)."""
 import importlib.util
 from pathlib import Path
+import math
 import sys
 import tempfile
+import types
 import unittest
+import warnings
+from unittest import mock
 
 BASE = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 
@@ -55,6 +59,20 @@ class DenyRules(unittest.TestCase):
             return [message for message, _ in getattr(exc, 'violations', [(str(exc), None)])]
         return []
 
+    def test_annotations_are_set_whole_or_by_entry(self):
+        def factory(lines):
+            return FACTORY.format(body='').replace('    return txl.kernel()(k)', lines + '    return txl.kernel()(k)')
+        self.assertEqual(self.found(factory('    k.__annotations__["A"] = txl.Tensor((32,), "float32")\n')), [])
+        self.assertEqual(self.found(factory('    for name in ("A", "B"):\n'
+                                            '        k.__annotations__[name] = txl.Tensor((32,), "float32")\n')), [])
+        for line in ('x = k.__annotations__', 'x = k.__annotations__["A"]', 'k.__annotations__["A"][0] = 1',
+                     'k.__annotations__.update({})', 'del k.__annotations__["A"]', 'k.__annotations__["A"] += 1',
+                     'v = []\n    v.__annotations__["A"] = 1',  # not a function the source defines
+                     'txl.__annotations__["A"] = 1', 'k.__globals__["A"] = 1', 'k.__dict__["A"] = 1',
+                     'k.__annotations__[k.__globals__] = 1', 'k.__annotations__["A"] = k.__globals__'):
+            with self.subTest(line=line):
+                self.assertTrue(self.found(factory(f'    {line}\n')))
+
     def test_ordinary_kernels_pass(self):
         body = ('    v = txl.local_scalar("float32", T.exp2(T.float32(0)))\n'
                 '    txl.ptx.ld.global_.f32(v, A.ptr_to([t]))\n'
@@ -85,6 +103,60 @@ class DenyRules(unittest.TestCase):
             'class Box:\n    def __init__(self, n):\n        self._n = n\n        self._buf = [n]\n\n\ndef fill(A, v):\n    A[0] = v\n\n@txl', 1)
         source = head.replace('@txl.kernel()', '@txl.kernel(check_ir=False)').format(body=ordinary, config=', cooperative=True')
         self.assertEqual(self.found(source), [])
+
+    def test_parameters_go_by_position(self):
+        """The evaluator zips the buffers with the parameters, so other names pass in both forms; another count, a
+        default, a star or keyword-only parameter, and a task name in another position do not."""
+        head = 'def gemm(A: txl.Tensor((32,), "float32"), B: txl.Tensor((32,), "float32"), C: txl.Tensor((32,), "float32")):'
+
+        def names(*new):
+            signature = ', '.join(f'{name}: txl.Tensor((32,), "float32")' for name in new)
+            return KERNEL.format(body='', config='').replace(head, f'def gemm({signature}):')
+        for new in ('abc', ('x', 'y', 'out'), ('A', 'weights', 'C')):
+            self.assertEqual(self.found(names(*new)), [], new)
+        refusal = "Expected exactly 3 parameters in the order ('A', 'B', 'C') without defaults"
+        for new in ('BAC', ('x', 'A', 'C'), ('C', 'y', 'z')):
+            self.assertEqual(self.found(names(*new)), [refusal], new)
+        for signature in ('a, b', 'a, b, c, d', 'a, b, c=1', '*a', 'a, b, *c', 'a, b, *, c', 'a, b, c, **d', 'a, b, c, /'):
+            with self.subTest(signature=signature):
+                self.assertEqual(self.found(KERNEL.format(body='', config='').replace(head, f'def gemm({signature}):')),
+                                 [refusal])
+        self.assertEqual(self.found(FACTORY.format(body='').replace('def k(A, B, C)', 'def k(a, b, c)')
+                                    .replace('{"A"', '{"a"').replace('"B"', '"b"').replace('"C"', '"c"')), [])
+
+    def test_the_input_write_rule_uses_the_kernels_own_names(self):
+        source = KERNEL.format(body='    x[0] = t\n    y[0] = t\n    out[0] = t\n', config='')
+        for old, new in (('A: txl', 'x: txl'), ('B: txl', 'y: txl'), ('C: txl', 'out: txl')):
+            source = source.replace(old, new)
+        self.assertEqual(self.found(source), ['Cannot write an input: x', 'Cannot write an input: y'])
+        # A local that has a task's name is not an input.
+        self.assertEqual(self.found(source.replace('x[0] = t', 'A = [0]\n    A[0] = t').replace('    y[0] = t\n', '')), [])
+
+    def test_a_test_kernel_skips_only_the_entry_and_parameter_rules(self):
+        """parameters None (harness_check.py --entry)."""
+        def found(source, entry='probe'):
+            try:
+                self.validate(source, entry=entry, parameters=None)
+            except ValueError as exc:
+                return [message for message, _ in getattr(exc, 'violations', [(str(exc), None)])]
+            return []
+        probe = lambda body, config='': HEADER + (  # noqa: E731
+            '@txl.kernel()\ndef probe(x: txl.Tensor((32,), "float32"), o: txl.Tensor((32,), "float32")):\n'
+            f'    txl.device_entry(launch=txl.cuda.LaunchConfig(grid=1, block=32{config}))\n{body}')
+        self.assertEqual(found(probe('')), [])
+        self.assertEqual(found(probe('    x[0] = 1\n')), [])  # which parameter is an input is not known
+        self.assertEqual(found(FACTORY.format(body='').replace('gemm = make', 'probe = make')), [])
+        for source, message in ((probe('    w = eval\n'), 'Denied builtin: eval'),
+                                (probe('    w = T.Call\n'), 'Denied name: Call'),
+                                (probe('    w = txl.entry.sys\n'), 'Denied host route: sys'),
+                                (probe('    w = x._data\n'), 'Unsupported attribute: _data'),
+                                (probe('    txl.max = 0\n'), 'Cannot assign an attribute of an import: txl.max'),
+                                (probe('', ', stream=0'), 'Denied launch stream: stream=0'),
+                                (probe('').replace('@txl.kernel()\n', ''), 'Use @T.function or @txl.kernel'),
+                                ('import os\n' + probe(''), 'Imports must be module-level and allowlisted')):
+            with self.subTest(message=message):
+                self.assertEqual(found(source), [message])
+        self.assertEqual(found(probe(''), entry='other'), ['Export other = native_factory(...)'])
 
     def test_each_route_is_refused(self):
         kernel = lambda body: KERNEL.format(body=body, config='')
@@ -123,6 +195,9 @@ class DenyRules(unittest.TestCase):
             kernel('    txl.cuda.cta_sync = t\n'): 'Cannot assign an attribute of an import: txl.cuda.cta_sync',
             kernel('    r = txl.ring\n    r.RingState = t\n'): 'Cannot assign an attribute of an import: r.RingState',
             kernel('    A[0] = t\n'): 'Cannot write an input: A',
+            # an attribute read that is not an ast.Attribute; the first parameter before a /
+            kernel('    match t:\n        case int(real=w):\n            pass\n'): 'Denied class pattern: int(real=w)',
+            'class Box:\n    def get(self, /, other):\n        return other._x\n\n' + kernel(''): 'Unsupported attribute: _x',
             # the launch stream
             KERNEL.format(body='', config=', stream=0'): 'Denied launch stream: stream=0',
             KERNEL.format(body='', config=', **{"stream": 0}'): "Denied launch stream: **{'stream': 0}",
@@ -133,6 +208,89 @@ class DenyRules(unittest.TestCase):
         # The factory's literal tensor-map encode stays the one accepted call_packed.
         self.assertIn('Only native tensor-map host encoding is allowed',
                       self.found(FACTORY.format(body='').replace('"runtime.cuTensorMapEncodeTiled"', '"getpid"')))
+
+
+class LibraryCodeUnchanged(unittest.TestCase):
+    """load_kernel refuses a source that replaces library code (factory_contract.replaced_code), and nothing else."""
+
+    HEAD = 'import math\n\n\ndef make():\n    def k(A, B, C):\n        pass\n    return k\n\n\n'
+    CLASS = ('class Box:\n    count = 0\n\n    def __init__(self, n):\n        self.n, self._m = n, 0\n\n'
+             '    def add(self, by):\n        self.n += by\n        for self.last in range(3):\n            pass\n'
+             '        return self\n\n\n')
+
+    setUp = DenyRules.setUp
+
+    def load(self, body):
+        contract = sys.modules['factory_contract']
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'kernel.py'
+            path.write_text(self.HEAD + self.CLASS + body + '\ngemm = make()\n')
+            self.addCleanup(sys.modules.pop, 'candidate', None)
+            contract.load_kernel(str(path))
+            return sys.modules['candidate']
+
+    def test_own_objects_are_assigned_as_in_plain_python(self):
+        module = self.load('box = Box(2).add(3)\nother = Box(1)\nother.n = box.n + 1\nother.tag = "x"\nBox.count += 1\n'
+                           'make.note = 1\nholder = [Box(0)]\nholder[0].n -= 4\ndel other.tag\n')
+        self.assertEqual((module.box.n, module.box.last, module.other.n, module.Box.count, module.make.note,
+                          module.holder[0].n, hasattr(module.other, 'tag')), (5, 2, 6, 1, 1, -4, False))
+
+    def test_what_a_library_patches_when_first_imported_is_not_the_kernels(self):
+        """tvm_tirx sets sys.excepthook on import, and the CPU checks load the kernel before anything imports it."""
+        stub = 'import sys\nbefore = sys.excepthook\nsys.excepthook = lambda *error: before(*error)\n'
+        source = 'import tirx_kernels.tirx_lite as txl\n' + self.HEAD + 'gemm = make()\n'
+        with (tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules),
+              mock.patch('sys.excepthook', sys.excepthook), mock.patch.object(sys, 'path', [tmp, *sys.path])):
+            for name in [n for n in sys.modules if n.split('.')[0] == 'tirx_kernels']:
+                del sys.modules[name]
+            package = Path(tmp) / 'tirx_kernels'
+            package.mkdir()
+            (package / '__init__.py').write_text('')
+            (package / 'tirx_lite.py').write_text(stub)
+            path = Path(tmp) / 'kernel.py'
+            path.write_text(source)
+            self.assertEqual(sys.modules['factory_contract'].load_kernel(str(path)).__name__, 'k')
+            path.write_text(source + 'holder = [txl]\nholder[0].before = make\n')
+            with self.assertRaisesRegex(ValueError, 'replaced library code: tirx_kernels.tirx_lite.before'):
+                sys.modules['factory_contract'].load_kernel(str(path))
+
+    def test_reading_the_libraries_prints_no_library_warning(self):
+        """torch.distributed.reduce_op warns on any attribute read, __class__ included; on the checks' stderr, that
+        breaks a reader of their JSON under 2>&1."""
+        class Deprecated:
+            def __getattribute__(self, name):
+                warnings.warn('deprecated', FutureWarning)
+                return object.__getattribute__(self, name)
+        library = types.ModuleType('library')
+        library.reduce_op = Deprecated()
+        with mock.patch.dict(sys.modules, library=library), warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            self.load('')
+        self.assertEqual([str(w.message) for w in caught], [])
+
+    def test_replaced_code_is_refused_however_it_is_reached(self):
+        library = types.ModuleType('library')
+        exec('class Buffer:\n    def size(self):\n        return 1\n    @property\n    def shape(self):\n        return 2\n'
+             '    @classmethod\n    def make(cls):\n        return cls()\n    @staticmethod\n    def unit():\n        return 1\n\n\n'
+             'def check():\n    return 1\n\n\nready = False\nbuffer = Buffer()\n', library.__dict__)
+        library.part = types.ModuleType('part')
+        original = [(owner, dict(vars(owner))) for owner in (library, library.Buffer)]
+        # math.held stands for any library object that leads to another module.
+        with mock.patch.dict(sys.modules, library=library), mock.patch.object(math, 'held', [library], create=True):
+            for body in ('m = math.held[0]\nm.check = make\n', 'def f(m):\n    m.check = make\n\n\nf(math.held[0])\n',
+                         'm = math.held[0]\ndel m.check\n', 'm = math.held[0]\nm.Buffer = Box\n',
+                         'for m in math.held:\n    m.Buffer.size = make\n', 'm = math.held[0]\nm.Buffer.shape = 1\n',
+                         'm = math.held[0]\nm.Buffer.make = 1\n', 'm = math.held[0]\nm.Buffer.unit = 1\n',
+                         'm = math.held[0]\nm.part = 1\n'):
+                with self.subTest(body=body), self.assertRaisesRegex(ValueError, 'replaced library code: library|Buffer'):
+                    self.load(body)
+                for owner, before in original:
+                    for name, value in before.items():
+                        if vars(owner).get(name) is not value:
+                            setattr(owner, name, value)
+            # Not code: a field of a library object the kernel uses, and a value (TIRx sets its own _initialized
+            # flag while it loads a kernel).
+            self.load('m = math.held[0]\nm.buffer.leader = True\nm.ready = True\n')
 
 
 class RouteReachability(unittest.TestCase):

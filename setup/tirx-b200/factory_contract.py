@@ -9,9 +9,14 @@ import ast
 import sys
 import importlib.util
 from pathlib import Path
+from types import ModuleType
+
+CODE = (ModuleType, classmethod, staticmethod, property)
 
 
 def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
+    """Check either form. The evaluator passes the buffers by position, so a kernel's own parameter names may
+    differ from parameters; None skips the parameter rule (exploration_contract.validate)."""
     if len(source) > 100000:
         raise ValueError('Source exceeds 100 KB')
     tree = ast.parse(source)
@@ -31,7 +36,7 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     # Native factories may create helpers, trace decorated kernels, attach pointer annotations and encode
     # tensor maps. Any Python is accepted except the routes the inline form denies too, and here: the one
     # host call is the literal tensor-map encode, and the one attribute assignment besides other values'
-    # is a function's __annotations__.
+    # is a function's __annotations__, whole or by entry.
     from exploration_contract import (IMPORTS, IMPORT_NAMES, binding_violations, deny_violations,
                                       own_private_attributes, raise_violations)
     functions = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
@@ -49,7 +54,10 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
 
     packed_calls = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)
                     and ast.unparse(n.func) in {'T.call_packed', 'txl.call_packed'}}
-    annotations = {id(t) for n in ast.walk(tree) if isinstance(n, ast.Assign) for t in n.targets
+    # f.__annotations__ = {...}, or one entry of it: f.__annotations__["A"] = ...
+    targets = [t.value if isinstance(t, ast.Subscript) else t
+               for n in ast.walk(tree) if isinstance(n, ast.Assign) for t in n.targets]
+    annotations = {id(t) for t in targets
                    if isinstance(t, ast.Attribute) and t.attr == '__annotations__' and isinstance(t.value, ast.Name)
                    and t.value.id in functions}
     own = own_private_attributes(tree)
@@ -72,13 +80,42 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C')):
     raise_violations(violations)
     return tree
 
+def library_state():
+    """[(owner, copy of its namespace)] for every loaded module and every class one holds, but the candidate's."""
+    owners = {}
+    for name, module in list(sys.modules.items()):
+        if name != 'candidate' and isinstance(module, ModuleType):
+            owners[id(module)] = module
+            # type(v), not isinstance: that also reads v.__class__, and torch.distributed.reduce_op warns on any read.
+            owners.update((id(v), v) for v in list(vars(module).values()) if issubclass(type(v), type))
+    return [(owner, dict(vars(owner))) for owner in owners.values()]
+
+
+def replaced_code(state):
+    """The names of the functions, classes and modules in a library_state that are no longer the same object."""
+    return [f'{owner.__name__}.{name}' for owner, before in state for name, value in before.items()
+            if vars(owner).get(name) is not value and (callable(value) or isinstance(value, CODE))]
+
+
 def load_kernel(path, *, entry='gemm', parameters=('A', 'B', 'C')):
     source = Path(path).read_text()
     validate(source, entry=entry, parameters=parameters)
     spec = importlib.util.spec_from_file_location('candidate', path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
+    # The prepare step's own compile and checks run library code next, so a kernel must leave it as it was. The
+    # source rules refuse the direct ways to assign into a library; this covers any other (a list, an argument).
+    # The source's imports (allowlisted above) run first: a library may patch others when it is first imported
+    # (tvm_tirx sets sys.excepthook, typing_extensions typing's functions), which is not the kernel's doing.
+    for node in ast.parse(source).body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            exec(compile(ast.Module([node], []), str(path), 'exec'), {})
+    state, replaced = library_state(), replaced_code
     spec.loader.exec_module(module)
+    changed = replaced(state)
+    if changed:
+        raise ValueError('The kernel source replaced library code: ' + ', '.join(changed[:5]) + '; define your own '
+                         'function or class instead')
     func = getattr(module, entry)
     return getattr(func, 'func', func)
 

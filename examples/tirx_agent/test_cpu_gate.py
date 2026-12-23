@@ -1402,6 +1402,41 @@ class AddressSpaceTests(unittest.TestCase):
         self.assertIn("'/opt/tirx-exec.py', str(address_space(args.memory))", Path(enroot_worker.__file__).read_text())
 
 
+class FreshGateProcessTests(unittest.TestCase):
+    """The gate's process imports no TIRx library before it loads the kernel; what a library changes when it is
+    first imported there (tvm_tirx sets sys.excepthook) must not be taken for the kernel's doing."""
+    LIBRARIES = ('tvm_ffi', 'tvm_tirx', 'tirx_kernels')
+    LOAD = """if True:
+        import json, sys
+        sys.path.insert(0, sys.argv[1])
+        import cpu_gate
+        early = sorted(m for m in sys.modules if m.startswith(('tvm', 'tirx')))
+        assert not early, f'loaded before the kernel: {early}'
+        from harness_check import bounded_load
+        path, entry, parameters = sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
+        bounded_load(path, entry=entry, parameters=tuple(parameters))
+        assert 'tvm_tirx' in sys.modules, 'the kernel did not load the real libraries'
+        print('loaded')
+        """
+
+    def test_a_start_kernel_loads_in_a_process_that_imported_only_the_gate(self):
+        missing = [name for name in self.LIBRARIES if importlib.util.find_spec(name) is None]
+        if missing:
+            self.skipTest(f'needs the real TIRx libraries of the sandbox image; missing here: {", ".join(missing)}')
+        setup = GATE.parent
+        kernels = {}  # one start kernel of each task
+        for variant in json.loads((setup / 'start-kernels/variants.json').read_text())['variants'].values():
+            kernels.setdefault(variant['task'], variant['sha256'])
+        self.assertTrue(kernels)
+        for task, sha in kernels.items():
+            spec = json.loads((setup / f'tasks/{task}.json').read_text())
+            with self.subTest(task=task):
+                run = subprocess.run(
+                    [sys.executable, '-c', self.LOAD, str(setup), str(setup / f'start-kernels/kernels/{sha}.py'),
+                     spec['entry'], json.dumps(spec['parameters'])], capture_output=True, text=True, timeout=600)
+                self.assertEqual((run.returncode, run.stdout), (0, 'loaded\n'), run.stderr[-3000:])
+
+
 class GateCommandLineTests(unittest.TestCase):
     """The gate runs only as evaluate's step (`cpu_gate.py --gate`); run by hand in the model's sandbox
     (r ep1 t98: `cd /opt && python cpu_gate.py --help` emptied /workspace/kernel.py) it refuses and
@@ -1409,7 +1444,8 @@ class GateCommandLineTests(unittest.TestCase):
 
     def test_only_the_gate_flag_runs_the_gate(self):
         gate = load_gate(flood)
-        for argv in ([], ['--help'], ['-h'], ['kernel.py'], ['--gate', 'x'], ['--gate=1']):
+        for argv in ([], ['--help'], ['-h'], ['kernel.py'], ['--gate', 'x'], ['--gate=1'],
+                     ['--gate', '--entry', 'probe'], ['--entry', 'probe']):
             ran, err = [], io.StringIO()
             with self.subTest(argv=argv), patch('sys.stderr', err):
                 self.assertEqual(gate.script(argv, run=lambda: ran.append(1)), 2)
@@ -1418,6 +1454,22 @@ class GateCommandLineTests(unittest.TestCase):
         ran = []
         self.assertEqual(gate.script(['--gate'], run=lambda: ran.append(1)), 0)
         self.assertEqual(ran, [1])
+
+    def test_the_gate_and_the_workers_check_only_the_tasks_entry(self):
+        """The gate's checks name no entry, so harness_check checks the task's own (GateOrderTests' check stand-ins
+        take a path and a mode only), and no trusted file reads a test kernel's name."""
+        seen = []
+
+        def check(*args, **kwargs):
+            seen.append((args[1:], kwargs))
+            return {'source_sha256': 'x', 'tool': args[1], 'status': 'unsupported', 'stage': args[1],
+                    'failure_kind': 'checker_unsupported'}
+        load_gate(check).checks_and_diagnosis('kernel.py')
+        self.assertEqual(seen, [((mode,), {}) for mode in ('racecheck', 'synccheck', 'dump')])
+        for name in ('cpu_gate', 'task_worker', 'attention_worker', 'b200_worker', 'staged_measure', 'profile_worker'):
+            source = GATE.with_name(f'{name}.py').read_text()
+            self.assertNotIn('--entry', source, name)
+            self.assertNotIn('parameters=None', source, name)
 
     def test_a_refused_run_leaves_the_workspace_kernel_untouched(self):
         import subprocess

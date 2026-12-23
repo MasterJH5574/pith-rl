@@ -15,29 +15,30 @@ element. No instruction family or originality is required. There is no starter o
 Export `gdn_decode` from `/workspace/kernel.py` in one of two forms. Its kernel takes
 `(Q, K, V, A, B, A_LOG, DT_BIAS, S)` in this order and writes only `S`.
 - Inline form: a module-level `def gdn_decode(Q, K, V, A, B, A_LOG, DT_BIAS, S)` decorated with
-  `@txl.kernel()` or `@T.function`. Other functions are helpers that run while it is traced.
+  `@txl.kernel()` or `@T.function`; its parameters go by position and may have other names. Other
+  functions are helpers that run while it is traced.
 - Factory form: no module-level `def gdn_decode`, but one module-level assignment
   `gdn_decode = make(...)`, where `make` is any function defined in the file (written
   `native_factory(...)` elsewhere; it is not a library function). It runs on import, traces a nested
   `@txl.kernel()` or `@T.function` kernel with the parameters above and returns that Kernel or Function,
   which the evaluator compiles.
 
-Both forms accept only these module-level imports: `from __future__ import annotations`,
-`from tvm_tirx.backend.cuda.lang import SMEMPool`,
+Both forms accept only these module-level imports: `from tvm_tirx.backend.cuda.lang import SMEMPool`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`, `from tvm_tirx.script import tirx as T`,
 `import math` and `import tirx_kernels.tirx_lite as txl`. Any other Python is accepted but the routes
 /opt/exploration_contract.py denies: other imports, and imports inside functions; names starting with
 `__` and attributes starting with `_`; assigning into `SMEMPool`, `T`, `math`, `mma_shared_layout` and
-`txl`, and writing an input; the host-call, channel and parse-later names in its DENIED_NAMES,
-`call_cpacked*` and `*_lowered`; the host routes the libraries hold in its HOST_LEAVES, wherever read;
-the builtins `__import__`, `compile`, `delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`,
-`locals`, `open`, `quit`, `setattr` and `vars` and the exceptions `BaseException`, `BaseExceptionGroup`,
-`GeneratorExit`, `KeyboardInterrupt` and `SystemExit`; the generator and coroutine attributes `ag_code`,
-`ag_frame`, `cr_code`, `cr_frame`, `gi_code` and `gi_frame`; a `stream=` other than `None`; inside a
-`@T.function`, the names `Axis`, `Tx`, `script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines
-them. The factory form's one host call is `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (or
-`txl.call_packed`) with that literal first argument, and it may assign a function's `__annotations__`.
-The source is at most 100 KB; a literal `__all__` is accepted.
+`txl` or replacing library code in any other way, and writing an input; class patterns in a `match`; the
+host-call, channel and parse-later names in its DENIED_NAMES, `call_cpacked*` and `*_lowered`; the host
+routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__import__`, `compile`,
+`delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
+`vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
+and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
+`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
+`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. The factory form's one host call is
+`T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (or `txl.call_packed`) with that literal first
+argument, and it may assign a function's `__annotations__`. The source is at most 100 KB; a literal
+`__all__` is accepted.
 
 ## Checking tools
 
@@ -63,8 +64,10 @@ kernel changed since its last evaluation is evaluated once first.
 then one NumSim case, stopping at the first failure. It prints one JSON object, also saved as
 `/workspace/probe-report.json`: `status`, `stage` and `failure_kind` at the top level, and each step's
 own result under `report.steps` (`dump`, `synccheck`, `racecheck`, `numsim`); the steps after the first
-failure are absent. A single check prints its result with `report` when it ran, or with `error` when it
-stopped. Use a small standalone candidate to isolate an API or layout question. A passing probe is CPU
+failure are absent. A single check prints `report`, or `error` if it stopped. While it runs, stderr
+names the running step and the file holds the finished ones. Use a small standalone kernel to isolate an
+API or layout question: `--entry NAME` makes dump, synccheck, racecheck or probe (then without NumSim)
+check the file's kernel NAME, whatever its parameters, not the submission. A passing probe is CPU
 evidence only; `evaluate` remains the full task GPU test.
 
 NumSim checks one random case; GPU evaluation independently tests random, extreme, boundary and changed

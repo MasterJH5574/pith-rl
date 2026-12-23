@@ -182,6 +182,9 @@ def deny_violations(tree, packed_calls=frozenset()):
                 found.append(('Denied name: ' + n.attr, n))
             elif n.attr in HOST_LEAVES and not ptx_modifier(n, aliases):
                 found.append(('Denied host route: ' + n.attr, n))
+        # case C(name=x) reads the attribute name, which is a string in the tree that no rule above sees.
+        if isinstance(n, ast.MatchClass):
+            found.append(('Denied class pattern: ' + ast.unparse(n)[:80], n))
         if isinstance(n, ast.keyword) and n.arg == LAUNCH_STREAM and not (
                 isinstance(n.value, ast.Constant) and n.value.value is None):
             found.append(('Denied launch stream: ' + ast.unparse(n)[:80], n))
@@ -213,8 +216,8 @@ def own_private_attributes(tree):
         if not isinstance(cls, ast.ClassDef):
             continue
         for method in cls.body:
-            if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and method.args.args:
-                first = method.args.args[0].arg
+            if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and (method.args.posonlyargs or method.args.args):
+                first = (method.args.posonlyargs or method.args.args)[0].arg
                 own |= {id(n) for n in ast.walk(method) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
                         and n.value.id == first and n.attr.startswith('_') and not n.attr.startswith('__')
                         and n.attr not in PRIVATE_ROUTES}
@@ -248,7 +251,8 @@ def binding_violations(tree, inputs=(), entry=None):
     """[(message, node)] for assigning an attribute of an import or an alias of one (T.x = f would replace library
     code that the prepare step's own compile and checks run next, task_worker.py:238-245) and writing an input
     (a subscript store rooted at one of inputs: the evaluator times 50 launches on the same buffers without
-    restoring them, task_worker.py:392, so a kernel that changes its inputs changes the work it is timed on)."""
+    restoring them, task_worker.py:392, so a kernel that changes its inputs changes the work it is timed on). An
+    import reached any other way (a list, an argument) is refused when the source runs: factory_contract.replaced_code."""
     aliases = dsl_aliases(tree)
     found = []
     for n in ast.walk(tree):
@@ -264,10 +268,25 @@ def binding_violations(tree, inputs=(), entry=None):
     return found
 
 
+def entry_parameters(fn, parameters):
+    """The entry's own parameter names, or None when they do not fit the task's parameters: another count, a
+    default, *args, a keyword- or positional-only parameter, or a task name in another position (K, Q, V, O for
+    Q, K, V, O, almost surely a mistake). Any other names fit: the evaluator passes the buffers by position."""
+    args = fn.args
+    names = [n.arg for n in args.args]
+    if (len(names) != len(parameters) or args.defaults or args.kw_defaults or args.vararg or args.kwarg
+            or args.kwonlyargs or args.posonlyargs
+            or any(name != own and name in parameters for name, own in zip(names, parameters))):
+        return None
+    return names
+
+
 def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names=()):
     """Check the inline form. A file without exactly one module-level def of the entry raises ValueError at
     once; otherwise every violation found is raised together (ContractViolations). Module-level assignments
-    to metadata_names (the literal __all__ factory_contract checks) are skipped."""
+    to metadata_names (the literal __all__ factory_contract checks) are skipped. parameters None (only
+    harness_check.py --entry, a test kernel) skips the parameter rule and, as no input is known, the input
+    writes; every other rule applies."""
     if len(source) > 100000:
         raise ValueError('Source exceeds 100 KB')
     tree = ast.parse(source)
@@ -276,17 +295,17 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names
         and n.targets[0].id in metadata_names)]
     entries = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == entry]
     if len(entries) != 1:
-        raise ValueError(f'Export one {entry}{parameters}, using @T.function or @txl.kernel')
+        raise ValueError(f'Export one {entry}{parameters or "(...)"}, using @T.function or @txl.kernel')
     violations = []
 
     def refuse(message, node):
         violations.append((message, getattr(node, 'lineno', None)))
 
     fn = entries[0]
-    args = fn.args
-    if ([n.arg for n in args.args] != list(parameters) or args.defaults
-            or args.kw_defaults or args.vararg or args.kwarg or args.kwonlyargs or args.posonlyargs):
-        refuse(f'Expected exactly {parameters} without defaults', fn)
+    names = () if parameters is None else entry_parameters(fn, parameters)
+    if names is None:
+        refuse(f'Expected exactly {len(parameters)} parameters in the order {parameters} without defaults', fn)
+        names = parameters
     decorators = [ast.unparse(n.func if isinstance(n, ast.Call) else n) for n in fn.decorator_list]
     if decorators not in [['T.function'], ['txl.kernel']]:
         refuse('Use @T.function or @txl.kernel', fn)
@@ -298,7 +317,7 @@ def validate(source, *, entry='gemm', parameters=('A', 'B', 'C'), metadata_names
             refuse('Private names are unsupported', n)
         if isinstance(n, ast.Attribute) and n.attr.startswith('_') and id(n) not in own:
             refuse('Unsupported attribute: ' + n.attr, n)
-    for message, node in binding_violations(tree, parameters[:-1], entry=fn) + deny_violations(tree):
+    for message, node in binding_violations(tree, names[:-1], entry=fn) + deny_violations(tree):
         refuse(message, node)
     raise_violations(violations)
     return tree
