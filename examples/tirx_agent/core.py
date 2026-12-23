@@ -281,16 +281,13 @@ def shown_progress(progress, version, turns, context, generated=None):
 
 
 # "turn_cap_note": true (generate.py; off by default) states the per-turn generation cap: a bullet at the
-# end of the system text's Budget paragraph (turn_cap_instructions), with generic advice to keep derived
-# facts in a workspace file and to build the kernel in steps, and tokens_per_turn in every episode_progress.
+# end of the system text's Budget paragraph (turn_cap_instructions), and tokens_per_turn in every episode_progress.
 TURN_CAP_BULLET = (
     '- A turn ends after {cap} generated tokens, reasoning included; a turn cut there runs no\n'
-    '  tool call. Record facts you derive in a notes file under /workspace, and build the kernel\n'
-    '  up in steps {steps} rather than writing it whole in one turn.')
-TURN_CAP_STEPS = ('with edit_file', 'with small edits')
+    '  tool call.')
 
 
-def turn_cap_instructions(instructions, cap, edit_tool):
+def turn_cap_instructions(instructions, cap):
     """The instructions with TURN_CAP_BULLET ending the Budget paragraph (of any version). Refuses
     text without exactly one Budget paragraph."""
     if instructions.count('\nBudget\n- ') != 1:
@@ -298,7 +295,7 @@ def turn_cap_instructions(instructions, cap, edit_tool):
     start = instructions.index('\nBudget\n- ')
     end = instructions.find('\n\n', start + 1)
     end = len(instructions) if end < 0 else end
-    bullet = TURN_CAP_BULLET.format(cap=cap, steps=TURN_CAP_STEPS[0 if edit_tool else 1])
+    bullet = TURN_CAP_BULLET.format(cap=cap)
     return instructions[:end] + '\n' + bullet + instructions[end:]
 
 
@@ -378,11 +375,14 @@ UNGRADED = {
     # began the launch, or failed its check after it.
     'kernel_deadline': 'The GPU did not start the kernel, or failed a health check after the run.',
     'gpu_execution_unconfirmed': 'The GPU run raised an error that a second run did not reproduce.',
-    'gpu_evaluator_error': "The GPU evaluator's own code raised an error while running the kernel.",
 }
 # A hang in the kernel and a stall of the service look the same, so this message names both.
 GPU_TIMEOUT = ('The GPU run did not finish within its time limit, so no verdict was reached. The cause may be '
                'the kernel or the evaluation service. The kernel was not graded.')
+# A tensor map that the encode call refused is a failure of the kernel (kcoral_evaluator.refused_tensor_map). What is left
+# here is any other host error, and one of the evaluator looks the same as one of the kernel's own host code.
+GPU_OTHER_ERROR = ("The GPU run stopped with an error that is not a CUDA error; it can come from the kernel's host code or "
+                   'from the evaluator. The kernel was not graded.')
 # The CPU checks load the candidate as /workspace/kernel.py, the GPU build as kernel.py.
 KERNEL_FRAME = re.compile(r'^  File "[^"]*kernel\.py", line (\d+), in [^\n]*\n(?:    ([^\n]*))?', re.MULTILINE)
 KERNEL_FAILURES = ('source_contract', 'trace_error', 'compile_error')
@@ -466,6 +466,12 @@ def _cuda_error(text):
     named = [line for line in lines if re.search(r'cuda', line, re.IGNORECASE)
              and re.search(r'error|failure|illegal|misaligned', line, re.IGNORECASE)]
     return _clip(named[-1] if named else '\n'.join(lines[-3:]))
+
+
+def _other_error(text):
+    """An error that names no CUDA error, without traceback frames and directories: they are the evaluator's."""
+    text = re.sub(r'^[ \t]*(?:Traceback \(most recent.*|File ".*(?:\n    .*)?)(?:\n|$)', '', str(text), flags=re.MULTILINE)
+    return _clip(re.sub(r'(?<![\w.])/(?:[\w.+-]+/)+', '', text))
 
 
 def verified_incumbent(result):
@@ -553,40 +559,33 @@ def unsupported_operation(check):
     return {k: v for k, v in shown.items() if v}
 
 
-# "evaluate_next_step" (generate.py; off by default): each evaluate result also says what to do next,
-# by status and stage. Generic process guidance, nothing task-specific; the verdict is unchanged.
-NEXT_STEP_PASSED = ('The kernel passed every GPU test case. Faster is better: change the kernel and evaluate each '
-                    'new version; the fastest passing candidate is scored.')
-NEXT_STEP_NOT_GRADED = ('No verdict was reached and nothing was found wrong with the kernel. Evaluate again, or '
-                        'change the kernel if this repeats.')
+# "evaluate_next_step" (generate.py; off by default): each evaluate result also says what its status and
+# stage mean and which check covers the failure. Facts, not what to do next: a stage has several possible
+# causes and fixes. Nothing task-specific; the verdict is unchanged.
+NEXT_STEP_PASSED = 'The kernel passed every GPU test case.'
+NEXT_STEP_NOT_GRADED = ('No verdict was reached and nothing was found wrong with the kernel. This outcome can '
+                        'differ between evaluations of the same kernel.py.')
 # "evaluate_next_step": "v2" splits the not_graded next_step by whether evaluating the same bytes again
 # can reach a verdict. The CPU gate answers the kinds below the same way for the same kernel.py (an
 # overrun is reused for repeated bytes; more memory than the checks have, or a crash that a repeat met too), so
-# their next_step asks for a change; the other kinds (GPU faults, timeouts, worker limits) keep the v1
+# their next_step says so; the other kinds (GPU faults, timeouts, worker limits) keep the v1
 # text. true is v1. The status and grade are unchanged.
 EVALUATE_NEXT_STEPS = (True, 'v2')
 DETERMINISTIC_UNGRADED = ('cpu_check_budget_exceeded', 'cpu_check_memory_exceeded', 'cpu_check_output_exceeded',
                           'checker_unsupported', 'checker_execution', 'cpu_check_crashed')
 NEXT_STEP_NOT_GRADED_SAME = ('No verdict was reached and nothing was found wrong with the kernel. Evaluating the '
-                             'same kernel.py again gives the same result; change the kernel before evaluating '
-                             'again.')
-NEXT_STEP_DEFAULT = 'Fix the reported problem, then evaluate again.'
+                             'same kernel.py again gives the same result.')
 NEXT_STEPS = {
-    'source_rules': 'Fix the reported source rule at its line, check with python /opt/harness_check.py probe '
-                    '/workspace/kernel.py, then evaluate again.',
-    'trace': 'Fix the reported Python/DSL API or launch-shape error, check with python /opt/harness_check.py '
-             'probe /workspace/kernel.py, then evaluate again.',
-    'compile': 'Inspect the compiler error and the source lines it names; successful tracing alone is '
-               'insufficient. Check with python /opt/harness_check.py dump /workspace/kernel.py.',
+    'source_rules': 'python /opt/harness_check.py probe /workspace/kernel.py includes the same check.',
+    'trace': 'python /opt/harness_check.py probe /workspace/kernel.py includes the same check.',
+    'compile': 'python /opt/harness_check.py dump /workspace/kernel.py compiles the kernel and reports compiler errors.',
     'sync_check': 'Inspect the finding and its source sites; repair the reported synchronization hazard and rerun '
                   'python /opt/harness_check.py synccheck /workspace/kernel.py before evaluating again.',
     'race_check': 'Inspect the finding and its source sites; repair the reported memory hazard and rerun '
                   'python /opt/harness_check.py racecheck /workspace/kernel.py before evaluating again.',
-    'numerics': 'Compare the failing case with the kernel\'s indexing and arithmetic; python /opt/harness_check.py '
-                'numsim /workspace/kernel.py is a test you can use, on one CPU case.',
-    'gpu_run': 'Inspect pointer bounds and alignment of emitted memory instructions, including vectorized accesses '
-               'and shared-memory row strides, and any host code (outside the device entry) that touches device '
-               'memory. CPU logical-access checks do not establish hardware vector alignment.',
+    'numerics': 'python /opt/harness_check.py numsim /workspace/kernel.py is a test you can use, on one CPU case.',
+    'gpu_run': 'The kernel crashed on the GPU. Out-of-bounds and misaligned accesses are common causes, not the '
+               'only ones.',
 }
 
 
@@ -598,18 +597,27 @@ def next_step_setting(config):
     return version
 
 
-def next_step(shown, kind=None, version=True):
-    """The next_step of a tool_result (evaluate_next_step); kind is the report's failure_kind."""
+# The errors that the gpu_run text is true for: a launch the GPU refused, or stopped for its time, did not crash.
+MEMORY_FAULT = re.compile(r'illegal ?(memory access|address)|misaligned ?address', re.IGNORECASE)
+
+
+def next_step(shown, kind=None, version=True, evaluated_by=None):
+    """The next_step of a tool_result (evaluate_next_step), or None where there is nothing to add to its message;
+    kind and evaluated_by are the report's."""
     if shown.get('status') == 'passed':
         return NEXT_STEP_PASSED
+    if kind == 'gpu_evaluator_error':
+        return None  # nothing says whether the kernel is at fault
     if shown.get('status') == 'not_graded':
         if version == 'v2' and kind in DETERMINISTIC_UNGRADED:
             return NEXT_STEP_NOT_GRADED_SAME
         return NEXT_STEP_NOT_GRADED
-    if kind == 'kernel_timeout':
-        # The gpu_run text is about memory faults, which a kernel that did not finish need not have.
-        return NEXT_STEP_DEFAULT
-    return NEXT_STEPS.get(shown.get('stage'), NEXT_STEP_DEFAULT)
+    stage = shown.get('stage')
+    if stage == 'gpu_run' and not MEMORY_FAULT.search(str(shown.get('message'))):
+        return None
+    if stage == 'source_rules' and evaluated_by == 'gpu':
+        return None  # a rule of the compiled module, which only the GPU worker checks
+    return NEXT_STEPS.get(stage)
 
 
 # "evaluate_reuse" (generate.py; off by default): an evaluate of kernel.py bytes this episode has already
@@ -698,6 +706,10 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
         if shown['status'] == 'not_graded':
             if kind == 'gpu_timeout':
                 shown['message'] = GPU_TIMEOUT
+            elif kind == 'gpu_evaluator_error':
+                shown['message'] = GPU_OTHER_ERROR
+                if error:
+                    details['error'] = _other_error(error)
             else:
                 budget = f"{report['budget_seconds']} s" if report.get('budget_seconds') else 'time'
                 shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + (
@@ -811,10 +823,12 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
         timing = _timing(best['report'], start_ms)
         shown['best'] = {'candidate': best['id'], **{k: timing[k] for k in BEST_KEYS if k in timing}}
     if next_steps and not unchecked:
-        shown['next_step'] = next_step(shown, kind, next_steps)
+        step = next_step(shown, kind, next_steps, report.get('evaluated_by'))
         if kind == 'checker_findings' and shown.get('status') == 'failed' and findings & {'next_step', 'report_file'}:
-            shown['next_step'] = feedback.checker_next_step(tool, check, findings, source,
-                                                            (shown.get('details') or {}).get('full_report'))
+            step = feedback.checker_next_step(tool, check, findings, source,
+                                              (shown.get('details') or {}).get('full_report'))
+        if step:
+            shown['next_step'] = step
     return shown
 
 
@@ -1880,7 +1894,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 hint = hint.replace('Use exactly one supplied native function', 'Use the supplied native functions'
                                     ).replace(' or multiple calls', '')
             if cut:
-                hint = 'Keep reasoning short: decide the next step and make the tool call for it.'
+                hint = 'Reasoning counts toward this limit. A turn cut there runs no tool call.'
             return {"error": str(exc), "hint": hint}
 
         try:

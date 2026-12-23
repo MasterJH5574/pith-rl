@@ -115,9 +115,9 @@ txl.ptx.tcgen05.wait__st.sync.aligned()                                         
 - **Register count.** `.32x32b`, `.16x64b`, `.16x32bx2`: `num` registers; `.16x128b`: `2 num`;
   `.16x256b`: `4 num` (*tcgen05.ld*, table of vector sizes). `.pack::16b` (ld) packs two 16-bit
   elements of adjacent columns into one register; `.unpack::16b` (st) does the reverse.
-- **Asynchronous.** Both are asynchronous (*Asynchronous Operations*). The destination registers of a
-  `tcgen05.ld` may be read only after `tcgen05.wait::ld`. Data written by `tcgen05.st` is in tensor
-  memory only after `tcgen05.wait::st`. Each `wait` covers all prior `ld` (or `st`) of the executing
+- **Asynchronous.** Both are asynchronous (*Asynchronous Operations*). The tensor memory that a
+  `tcgen05.ld` reads may be overwritten, by any thread, only after `tcgen05.wait::ld`. Data written
+  by `tcgen05.st` is in tensor memory only after `tcgen05.wait::st`. Each `wait` covers all prior `ld` (or `st`) of the executing
   thread and is itself a warp collective.
 
 ## Matrix multiply: `tcgen05.mma`

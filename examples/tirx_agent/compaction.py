@@ -115,8 +115,6 @@ SECTION = re.compile(r'^\s*(?:[#*_]+\s*)?(\d)\.\s*[*_]*\s*([A-Za-z][^:*\n]*)')
 NAME = re.compile(r'[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)+|[A-Za-z_]\w*(?=\()|/[\w.+\-/]+')
 WINDOW_REQUEST = ("Call earlier parts of this episode 'earlier in this episode' or 'window N' (this is "
                   "context window {n}). All windows belong to this one episode.")
-EDIT_TOOL_NOTE = ('edit_file is available: give a next action that changes part of an existing file '
-                  'as an edit_file call with its path and the exact text to replace.')
 NOTICE = ('The controller may summarize earlier conversation when context space becomes limited. Your '
           'workspace files and evaluation records persist. Compaction does not reset the task or the budget.')
 # With report_windows: the notice states the cap, and episode_progress counts the compactions left.
@@ -1267,11 +1265,10 @@ class Checkpoint:
 
     `prompt` names the summary request (VERSIONS). Under v2 the resume message ends with
     `Current objective:` and the task prompt again. Under v3 it omits that line: the task prompt
-    is already the resumed context's user message. `edit_tool` adds EDIT_TOOL_NOTE to the v3
-    request.
+    is already the resumed context's user message.
     """
     def __init__(self, trigger_fraction=.8, *, max_compactions=2, summary_tokens=2048, tail_tokens=1536,
-                 prompt='v2', edit_tool=False, report_windows=False, turn_tokens=None, tail_bound=False,
+                 prompt='v2', report_windows=False, turn_tokens=None, tail_bound=False,
                  retry=False, state=False, truncation_note='v11', summary_order='v3',
                  summary_template='v3', resume_wording='episode', summary_overflow='truncate',
                  thinking=False, think_tokens=THINK_TOKENS, ledger=False, ledger_tokens=LEDGER_TOKENS,
@@ -1331,7 +1328,6 @@ class Checkpoint:
         self.prompt = prompt
         self.environment_facts = environment_facts
         self.read_facts = read_facts
-        self.edit_tool = edit_tool
         self.report_windows = report_windows
         self.fraction = trigger_fraction
         self.turn_tokens = turn_tokens
@@ -1488,8 +1484,6 @@ class Checkpoint:
         if cap is not None:
             text = REQUEST_LENGTH.sub(lambda m: m.group(0) if int(m.group(1).replace(',', '')) <= cap
                                       else f'at most about {cap:,} tokens', text)
-        if self.prompt != 'v2' and self.edit_tool:
-            text = text.rstrip('\n') + '\n\n' + EDIT_TOOL_NOTE + '\n'
         if self.environment_facts:
             text = text.rstrip('\n') + '\n\n' + ENVIRONMENT_REQUEST + '\n'
         if self.resume_wording == 'window':

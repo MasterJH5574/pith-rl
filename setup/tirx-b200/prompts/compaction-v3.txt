@@ -8,7 +8,6 @@ reports the current budget.
 Use these sections in this order, with short bullets. The most important
 come first, so a checkpoint cut at its length limit loses only the last ones.
 1. Next action: the exact command or edit to run first, with file paths.
-   If kernel.py has untested changes, the next action checks or evaluates it.
 2. Workspace: the files in /workspace that matter. Whether kernel.py exists,
    what it implements, and whether it differs from the evaluated version.
 3. Best verified result: candidate, latency and speedup, and the conditions

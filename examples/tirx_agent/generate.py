@@ -502,7 +502,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     if not isinstance(turn_cap_note, bool):
         raise ValueError('turn_cap_note must be true or false')
     if turn_cap_note:
-        instructions = turn_cap_instructions(instructions, config['turn_generation_tokens'], edit_tool)
+        instructions = turn_cap_instructions(instructions, config['turn_generation_tokens'])
     image = runtime['images'][get_task(task).sandbox['image']]
     execution_runtime = sandbox_runtime()
     # "knowledge_base": the knowledge-base options (task_registry.KNOWLEDGE_BASE_OPTIONS) the sandbox
@@ -622,7 +622,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 BUSY_RETRIES.reset(token)
 
     # "compaction_prompt": "v3" selects the v3 summary request and resume message (compaction.py);
-    # absent or "v2" keeps v2. With "edit_tool" the v3 request may name edit_file as the next action.
+    # absent or "v2" keeps v2.
     # "max_compactions" (default 2) caps the summaries per episode; past it a full context ends the
     # episode (context_limit). "report_windows" states that cap in the compaction notice, counts the
     # compactions left in episode_progress and holds the low-context warning while one remains.
@@ -724,7 +724,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # "trigger_fraction", "summary_tokens", "tail_tokens", "last_exchange_tokens": compaction_limits.
     limit_options = compaction_limits(config)
     limit_options.update(summary_options(config, switches['summary_thinking']))
-    checkpoint = (Checkpoint(**limit_options, prompt=summary_prompt, edit_tool=edit_tool,
+    checkpoint = (Checkpoint(**limit_options, prompt=summary_prompt,
                              max_compactions=config.get('max_compactions', 2),
                              report_windows=config.get('report_windows', False),
                              turn_tokens=config['turn_generation_tokens'],

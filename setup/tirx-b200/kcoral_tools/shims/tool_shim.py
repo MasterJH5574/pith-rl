@@ -39,7 +39,8 @@ NOTE = ('In this workspace: the server is implicit (no --remote). The tool works
         'compute-sanitizer and iket runs count as two. kcoral_ncu and kcoral_nsys print a short summary '
         'of the report and save its text form beside it, with .txt added; with the application '
         'python /workspace/.tirx/run_kernel.py FILE ..., they profile that kernel\'s launch. Waiting for a GPU, '
-        "and the run itself, do not count toward the sandbox's per-command time limit. A run stopped while it "
+        "and the run itself, do not count toward the sandbox's per-command time limit, but they do count toward a "
+        '`timeout` you put around the command. A run stopped while it '
         'waits is withdrawn and not counted; one already on the GPU finishes and counts, and the tool prints '
         'where its output is written.')
 EXAMPLES = {

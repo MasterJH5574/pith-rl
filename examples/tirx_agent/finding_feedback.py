@@ -780,24 +780,20 @@ RACE_PROXIES = ('The checker found no order between the two accesses, which use 
                 'order it accepts has a proxy fence (`fence.proxy.async`) as well as a synchronization of the threads; the '
                 'completion of an earlier bulk copy includes that fence.')
 RACE_UNFINISHED = ('{A} was issued before {b}, but nothing shows that it had completed by then; a barrier between threads '
-                   'does not wait for that. The thread that issued it has to wait for its completion{done} before it signals '
-                   'or meets the thread of {b}, or that thread has to wait on an mbarrier that the completion signals{signal}.')
-RACE_COPY_SIGNAL = ' (cp.async.mbarrier.arrive)'
+                   'does not wait for that. The missing order is from its completion{done} to {b}.{signal}')
+RACE_COPY_SIGNAL = " cp.async.mbarrier.arrive signals to an mbarrier that a thread's cp.async copies have finished."
 RACE_UNORDERED = 'The checker found no order between {a} and {b}. '
-RACE_UNSYNCED = ('No synchronization orders {a} and {b}. The threads that execute them need a barrier, or an mbarrier '
-                 'signal and wait, between the two accesses, or separate memory.')
-RACE_COMPLETION = (' {X} is asynchronous: if it comes first, the synchronization has to come after its completion{done}, not '
-                   'only after its issue.')
-RACE_GLOBAL = ('No synchronization orders {a} and {b}. If different CTAs execute them, a barrier or mbarrier of one CTA '
-               'cannot order them; let only one of them access the element, or use separate memory. If one CTA executes both, '
-               'a barrier between the two accesses also orders them.')
-RACE_SAME = ('Two threads write the same bytes with the same statement; give them separate addresses, or let only one of '
-             'them write.')
-RACE_LANES = ('Different threads of one warp execute {a} and {b}, and nothing orders them. They need a barrier between the '
-              'two accesses, or separate memory.')
-RACE_ACQUIRE = ('No release/acquire pair orders the two accesses. If one thread tells the other through memory that its '
-                'access is done, that signal needs release semantics and the read of it acquire semantics; a barrier '
-                'between the two accesses also orders them.')
+RACE_UNSYNCED = ('No synchronization between threads, such as a barrier or an mbarrier signal and wait, orders {a} and '
+                 '{b}.')
+RACE_COMPLETION = (' {X} is asynchronous: if it comes first, the missing order is from its completion{done}, not only from '
+                   'its issue.')
+RACE_GLOBAL = ('No synchronization orders {a} and {b}. A barrier of one CTA orders only accesses of that CTA\'s threads; no '
+               'barrier or mbarrier orders accesses of CTAs in different clusters.')
+RACE_SAME = 'Two threads write overlapping bytes with the same statement, and nothing orders the writes.'
+RACE_LANES = 'Different threads of one warp execute {a} and {b}, and nothing orders them.'
+RACE_ACQUIRE = ('No synchronization orders the two accesses, at least one of which is atomic. A signal through memory orders '
+                'them only with release semantics or a fence on the writing side and acquire semantics or a fence on the '
+                'reading side; within one CTA, a barrier between them also does.')
 RACE_FIRST = 'About the first finding: '
 # What is missing in a few words, to stand before the two accesses in a line that may be cut.
 RACE_MISSING = {'missing_proxy_bridge': 'no generic/async proxy bridge orders the two accesses (see memory_proxies.md)',
@@ -957,7 +953,8 @@ def race_step(findings, report=None):
 
 
 # ---------------------------------------------------------------------------------------------
-# Next steps by kind of defect: what is wrong in the kernel, never how the checker works.
+# Next steps by kind of defect: what is wrong in the kernel, never how the checker works, and not which fix to
+# choose where several are possible.
 
 KIND_CLASSES = {
     'data_race': 'race', 'alias_stale_read': 'race',
@@ -996,13 +993,11 @@ def finding_class(finding):
 
 NEXT_STEPS_BY_KIND = {
     # race_order's text takes this one's place when the finding says which order is missing.
-    'race': 'Two accesses to the same memory, at least one a write, are not ordered. Order them at the reported '
-            'lines (a barrier or wait between the write and the other access, or separate buffers for the two).',
+    'race': 'Two accesses to the same memory, at least one a write, are not ordered.',
     'oob': 'An access at the reported line reaches outside its buffer. Check its index and the loop or '
            'thread range that produces it against the buffer\'s shape.',
     'uninitialized': 'The kernel reads memory (the reported byte range) that nothing has written before the '
-                     'read. Make sure the write that fills it happens, and is ordered, before the read, or do '
-                     'not read it.',
+                     'read.',
     'deadlock': 'The kernel stops making progress: threads wait at a barrier or wait operation that is never '
                 'completed. Check that every thread expected at that wait reaches it and that every arrival '
                 'or transfer it waits for is issued.',
@@ -1010,20 +1005,18 @@ NEXT_STEPS_BY_KIND = {
                'it is waited on). Check its initialization count, the arrivals per phase and the phase each '
                'wait expects at the reported lines.',
     'divergence': 'An operation that every thread of a warp must execute together is reached by only part '
-                  'of the warp. Make all threads of the warp reach it under the same condition.',
+                  'of the warp.',
     'launch': 'The launch configuration is invalid for this kernel (grid, block or shared-memory size). '
               'Check the launch parameters against the kernel\'s requirements.',
     'alignment': 'An access at the reported line is not aligned to its width. Check the address computation '
                  'and the alignment of the buffer offset for that access.',
-    'other': 'Repair the reported defect at its source lines.',
+    'other': '',  # the finding's own message says all there is
 }
 DEADLOCK_SITE = ' The warps are blocked waiting at {site}.'
 REPORT_POINTER = ' The full report is in {path}.'
-RECHECK = {'synccheck': ' Then rerun python /opt/harness_check.py synccheck /workspace/kernel.py before '
-                        'evaluating again.',
-           'racecheck': ' Then rerun python /opt/harness_check.py racecheck /workspace/kernel.py before '
-                        'evaluating again.'}
-THEN_EVALUATE = ' Then evaluate again.'
+# Without a report file: the command that shows the check's report.
+RECHECK = {'synccheck': ' python /opt/harness_check.py synccheck /workspace/kernel.py runs the same check.',
+           'racecheck': ' python /opt/harness_check.py racecheck /workspace/kernel.py runs the same check.'}
 
 
 def blocked_wait_sites(finding, source=None, limit=2):
@@ -1097,8 +1090,8 @@ def finding_next_step(tool, finding, source=None, report_file=None, others=(), r
     if late:
         text = late
     if report_file:
-        return text + REPORT_POINTER.format(path=report_file) + THEN_EVALUATE
-    return text + RECHECK.get(tool, THEN_EVALUATE)
+        return (text + REPORT_POINTER.format(path=report_file)).strip()
+    return (text + RECHECK.get(tool, '')).strip()
 
 
 # Without the next_step part, the stage's generic text, pointing at the report file instead of a rerun.
@@ -1116,8 +1109,8 @@ def checker_next_step(tool, check, parts, source=None, report_file=None):
                                  check.get('report'))
     text = GENERIC_STEPS.get(tool, NEXT_STEPS_BY_KIND['other'])
     if report_file:
-        return text + REPORT_POINTER.format(path=report_file) + THEN_EVALUATE
-    return text + RECHECK.get(tool, THEN_EVALUATE)
+        return (text + REPORT_POINTER.format(path=report_file)).strip()
+    return (text + RECHECK.get(tool, '')).strip()
 
 
 # ---------------------------------------------------------------------------------------------

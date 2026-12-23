@@ -35,7 +35,11 @@ def tool_files():
     return files
 
 
-INSTRUCTIONS = f"""GPU tools
+INSTRUCTIONS = f"""Testing tools: run them with run_command. They grade nothing and record no candidate.
+- python /opt/harness_check.py MODE /workspace/kernel.py checks the kernel on the CPU. MODE is dump
+  (traces and compiles it, and writes the CUDA and PTX code), synccheck (synchronization), racecheck
+  (data races), numsim (runs one numerical case in a simulator) or probe (these four in
+  turn, up to the first failure).
 - python {DIRECTORY}/kcoral_python.py --send FILE -- SCRIPT.py runs any Python script
   on a B200 GPU and returns its output. kcoral_nsys.py, kcoral_ncu.py,
   kcoral_compute_sanitizer.py and kcoral_iket.py in the same directory run Nsight Systems,
@@ -45,8 +49,8 @@ INSTRUCTIONS = f"""GPU tools
   the values it writes; --expect compares them, --bench times the kernel. --task-case is a
   test you can use: it takes the inputs of the task's NumSim case and shows where the outputs
   differ from the expected ones.
-- Each tool shows its usage with --help. GPU tools work from any command, script or pipeline;
-  GPU runs go one at a time. They grade nothing and record no candidate."""
+- Each tool shows its usage with --help. The GPU tools work from any command, script or
+  pipeline; GPU runs go one at a time."""
 
 SCRIPT = r'''
 import base64, gzip, hashlib, io, os, sys, tarfile

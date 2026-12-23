@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from .compaction import (EDIT_TOOL_NOTE, FACTS, prompt_text, LEDGER_HEADER, REWRITE, THINK_CLOSE, ledger_entries, tool_history, verify_tags, NOTE_TRUNCATED, NOTICE, PROMPT, STATE_FIRST, REASONING_DROPPED, RETRY_SYSTEM, STATE_NOTICE,
+from .compaction import (FACTS, prompt_text, LEDGER_HEADER, REWRITE, THINK_CLOSE, ledger_entries, tool_history, verify_tags, NOTE_TRUNCATED, NOTICE, PROMPT, STATE_FIRST, REASONING_DROPPED, RETRY_SYSTEM, STATE_NOTICE,
                          STATE_RESUME, STATE_TRUNCATED, TRUNCATED, VERSIONS, Checkpoint, bound_exchange,
                          fallback_note, prompt_version, state_block, unusable)
 from .core import (CUT_TURN_ELIDED, CUT_TURN_NOTE, FORECAST_CONTEXT, FORECAST_GENERATED, FORECAST_WRITE, LOW_CONTEXT,
@@ -792,6 +792,19 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             shown = tool_result({'correct': False, 'failure_kind': kind, 'error': 'x', 'evaluated_by': 'gpu'}, 8, None)
             self.assertEqual((shown['status'], shown['stage']), ('not_graded', 'gpu_run'))
             self.assertIn('The kernel was not graded.', shown['message'])
+        # The recorded case: the kernel's own tensor-map setup was refused, which no CUDA error names.
+        refused = ('Traceback (most recent call last):\n  File "/trusted/task_worker.py", line 380, in run\n'
+                   '    executable(*args)\nRuntimeError: Check failed: box_dim[0] * tensor_dtype_bytes <= 128 (256 vs. 128) '
+                   ': the box is too wide (/opt/evaluator/lib/host.cc)')
+        for next_steps in (True, 'v2'):
+            shown = tool_result({'correct': False, 'failure_kind': 'gpu_evaluator_error', 'error': refused,
+                                 'evaluated_by': 'gpu'}, 8, None, next_steps=next_steps)
+            self.assertEqual(shown, {
+                'candidate': 8, 'status': 'not_graded', 'stage': 'gpu_run', 'best': None,
+                'message': "The GPU run stopped with an error that is not a CUDA error; it can come from the kernel's host "
+                           'code or from the evaluator. The kernel was not graded.',
+                'details': {'error': 'RuntimeError: Check failed: box_dim[0] * tensor_dtype_bytes <= 128 (256 vs. 128) '
+                                     ': the box is too wide (host.cc)'}})
         shown = tool_result({'correct': False, 'failure_kind': 'gpu_timeout', 'evaluated_by': 'gpu'}, 9, None)
         self.assertIn('The cause may be the kernel or the evaluation service', shown['message'])
 
@@ -845,7 +858,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             '  Generated tokens are all tokens you produce over the episode, including reasoning and any\n'
             '  summaries of earlier conversation. Every tool result reports what is left of each. The\n'
             '  episode ends when any of them runs out, and is scored as above.'))
-        self.assertIn('scored as above.\n- A turn ends after 6144', turn_cap_instructions(stated, 6144, True))
+        self.assertIn('scored as above.\n- A turn ends after 6144', turn_cap_instructions(stated, 6144))
         prompt = task_prompt('gdn_decode', None, 180, 131072)
         self.assertTrue(budget_prompt(prompt, 180, 131072, 163840, 'v12').endswith(
             '\n\nBudget: 163840 generated tokens, 131072 context tokens, 180 turns.\n'))
@@ -882,18 +895,16 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         profile = json.loads((Path(__file__).resolve().parents[2]
                               / 'setup/tirx-b200/profiles/provider-neutral-coding.json').read_text())
         instructions = '\n'.join(item['text'] for item in profile['content']) + '\n\n' + EDIT_INSTRUCTIONS
-        stated = turn_cap_instructions(instructions, 6144, True)
+        stated = turn_cap_instructions(instructions, 6144)
         self.assertEqual(stated, instructions.replace(BUDGET_PARAGRAPH, BUDGET_PARAGRAPH + (
             '\n- A turn ends after 6144 generated tokens, reasoning included; a turn cut there runs no\n'
-            '  tool call. Record facts you derive in a notes file under /workspace, and build the kernel\n'
-            '  up in steps with edit_file rather than writing it whole in one turn.')))
+            '  tool call.')))
         self.assertTrue(stated.endswith('\n\n' + EDIT_INSTRUCTIONS))
-        # The v11 Budget paragraph is extended the same way; without the edit tool the advice names no tool.
-        v11 = turn_cap_instructions(budget_instructions(instructions, 112, 32768, 98304), 4096, False)
+        # The v11 Budget paragraph is extended the same way.
+        v11 = turn_cap_instructions(budget_instructions(instructions, 112, 32768, 98304), 4096)
         self.assertIn('scored as above.\n- A turn ends after 4096 generated tokens', v11)
-        self.assertIn('build the kernel\n  up in steps with small edits rather', v11)
         with self.assertRaises(ValueError):
-            turn_cap_instructions('No budget here.', 6144, True)
+            turn_cap_instructions('No budget here.', 6144)
 
     async def test_turn_cap_note_reports_tokens_per_turn(self):
         actions = ['{"name":"run_command","arguments":{"command":"write kernel"}}', '{"name":"submit","arguments":{}}']
@@ -1046,6 +1057,22 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tool_result(ungraded, 1, None, messages='v10', next_steps=True)['next_step'], NEXT_STEP_NOT_GRADED)
         for text in (NEXT_STEP_PASSED, NEXT_STEP_NOT_GRADED, *NEXT_STEPS.values()):
             self.assertNotRegex(text.lower(), r'rmsnorm|silu|gemm|attention|quant|gdn|kda')
+
+    def test_a_next_step_is_shown_only_where_it_is_true(self):
+        from .core import NEXT_STEPS
+        def step(kind, error, by='gpu'):
+            return tool_result({'correct': False, 'failure_kind': kind, 'evaluated_by': by, 'error': error}, 1, None,
+                               messages='v10', next_steps='v2').get('next_step')
+        for error in ('CUDA error: an illegal memory access was encountered (cudaErrorIllegalAddress)',
+                      'cudaErrorIllegalAddress (700)', 'cudaErrorMisalignedAddress (716)', 'CUDA: misaligned address'):
+            self.assertEqual(step('gpu_runtime_error', error), NEXT_STEPS['gpu_run'], error)
+        for kind, error in (('gpu_runtime_error', 'cudaErrorLaunchOutOfResources: too many resources requested'),
+                            ('gpu_runtime_error', 'cudaErrorInvalidConfiguration: invalid configuration argument'),
+                            ('gpu_runtime_error', 'cudaErrorLaunchTimeout: the launch timed out'),
+                            ('runtime_crash', 'The kernel crashed the evaluation process with SIGSEGV while loading')):
+            self.assertIsNone(step(kind, error), error)
+        self.assertEqual(step('source_contract', 'a rule', 'cpu_gate'), NEXT_STEPS['source_rules'])
+        self.assertIsNone(step('source_contract', 'a rule of the module'))
 
     def test_evaluate_next_step_v2_splits_not_graded_by_retry(self):
         from .core import (DETERMINISTIC_UNGRADED, NEXT_STEP_NOT_GRADED, NEXT_STEP_NOT_GRADED_SAME, NEXT_STEPS,
@@ -2077,7 +2104,7 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         return self.summaries[0][0], self.tokenizer.decode(result.tokens[:len(result.tokens) - result.response_length])
 
     async def test_v2_request_and_resume_are_unchanged(self):
-        request, resumed = await self.compacted_once(Checkpoint(.5, max_compactions=1, edit_tool=True))
+        request, resumed = await self.compacted_once(Checkpoint(.5, max_compactions=1))
         self.assertTrue(request.endswith('<|im_start|>user\n' + prompt_text(PROMPT) + '<|im_end|>\n<|im_start|>assistant\n'))
         # v2 repeats the task prompt as the objective of the resume message.
         self.assertIn('\nVerified incumbent from tool feedback: null\nCurrent objective: Write a kernel.<|im_end|>', resumed)
@@ -2088,16 +2115,11 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         v3 = prompt_text(VERSIONS['v3'])
         self.assertTrue(request.endswith('<|im_start|>user\n' + v3 + '<|im_end|>\n<|im_start|>assistant\n'))
         self.assertNotIn(prompt_text(PROMPT), request)
-        self.assertNotIn(EDIT_TOOL_NOTE, request)
         self.assertIn('Continuation note from this episode:\n1. Next action\n- evaluate kernel.py\n'
                       'Verified incumbent from tool feedback: null<|im_end|>', resumed)
         self.assertNotIn('Current objective', resumed)
         self.assertEqual(resumed.count('Write a kernel.'), 1)
         self.assertTrue(resumed.startswith('<|im_start|>system\nUse tools.'))
-
-    async def test_v3_with_edit_tool_offers_edit_file_for_the_next_action(self):
-        request, _ = await self.compacted_once(Checkpoint(.5, max_compactions=1, prompt='v3', edit_tool=True))
-        self.assertIn(prompt_text(VERSIONS['v3']).rstrip('\n') + '\n\n' + EDIT_TOOL_NOTE + '\n<|im_end|>', request)
 
     async def test_v3_second_segment_resume_has_the_verified_incumbent_and_no_objective(self):
         result, checkpoint, _, notice = await self.optimization_after_acquisition_compaction(('x' * 100, 'length'), 'v3')
@@ -2458,7 +2480,7 @@ class CompactionPromptTests(unittest.TestCase):
 
     def test_v2_request_is_the_v2_file(self):
         self.assertEqual(Checkpoint().request(), prompt_text(PROMPT))
-        self.assertEqual(Checkpoint(edit_tool=True).request(), prompt_text(PROMPT))
+        self.assertEqual(Checkpoint().request(), prompt_text(PROMPT))
         self.assertTrue(PROMPT.name.endswith('compaction-v2.txt'))
 
     def test_v3_orders_the_note_and_bans_restatement_and_budgets(self):
@@ -2824,13 +2846,13 @@ class ControllerFixTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_facts_template_replaces_the_request_and_caps_the_summary(self):
         notes = [('1. kernel.py\n- not written\n6. Next action\n- write kernel.py and probe it', 'stop')]
-        checkpoint = Checkpoint(.5, max_compactions=1, prompt='v3', summary_template='facts', edit_tool=True)
+        checkpoint = Checkpoint(.5, max_compactions=1, prompt='v3', summary_template='facts')
         self.assertEqual(checkpoint.summary_tokens, 1024)
         await self.episode(lambda n, r: (self.command(n, 3000), 'stop'), lambda n: notes[n], checkpoint,
                            max_turns=6, max_context=20000)
         request, cap = self.summaries[0]
-        self.assertTrue(request.endswith('<|im_start|>user\n' + prompt_text(FACTS).rstrip('\n') + '\n\n'
-                                         + EDIT_TOOL_NOTE + '\n<|im_end|>\n<|im_start|>assistant\n'))
+        self.assertTrue(request.endswith('<|im_start|>user\n' + prompt_text(FACTS)
+                                         + '<|im_end|>\n<|im_start|>assistant\n'))
         self.assertEqual(cap, 1024)
         text = prompt_text(FACTS)
         sections = ['1. kernel.py', '2. Last result', '3. Errors already fixed', '4. Dead ends', '5. Facts',
@@ -3076,7 +3098,7 @@ class ControllerFixTests(unittest.IsolatedAsyncioTestCase):
         live = self.tokenizer.decode(result.tokens)
         self.assertNotIn('thinking', live)
         self.assertIn(CUT_TURN_NOTE.format(cap=1000), live)
-        self.assertIn('Keep reasoning short: decide the next step and make the tool call for it.', live)
+        self.assertIn('A turn cut there runs no tool call.', live)
         self.assertEqual(result.metadata['tirx_termination'], 'submitted')
 
     def warnings(self, result):

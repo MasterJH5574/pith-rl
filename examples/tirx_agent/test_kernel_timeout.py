@@ -166,9 +166,9 @@ class KernelTimeoutTests(unittest.TestCase):
         self.assertEqual(shown['message'], 'The kernel did not finish within the time limit while running test case 1, '
                                            'in 2 separate runs. No result was produced.')
         self.assertEqual(json.loads((root / 'evaluation.json').read_text())['failure_kind'], 'kernel_timeout')
-        # The gpu_run next step is about memory faults; a kernel that did not finish gets the generic one.
-        from .core import NEXT_STEP_DEFAULT, next_step
-        self.assertEqual(next_step(shown, 'kernel_timeout', 'v2'), NEXT_STEP_DEFAULT)
+        # The gpu_run next step is about crashes; a kernel that did not finish gets none.
+        from .core import next_step
+        self.assertIsNone(next_step(shown, 'kernel_timeout', 'v2'))
 
     def test_a_wall_timeout_while_the_kernel_is_timed_twice_is_a_failure(self):
         report, calls, _ = run([('timeout', 'candidate_timing')] * 3)

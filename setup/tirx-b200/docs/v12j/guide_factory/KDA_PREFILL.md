@@ -58,10 +58,8 @@ Choose your implementation approach. The public indexes and source are
 searchable. When using code from elsewhere, verify its dtype, physical layouts,
 supported shapes, entry interface and dependencies against the actual task.
 Successful importing or tracing at a different shape is not evidence of
-correctness for this task. Make targeted edits to existing files with
-`edit_file` rather than regenerating hundreds of unchanged lines. Inspect changed
-lines and run a trace/compile check immediately after editing, before making
-further changes.
+correctness for this task. `edit_file` replaces text in an existing file, so a
+change does not need the unchanged lines again.
 CPU-only Torch is installed: use it in `run_command` for reference imports and
 small numerical models. There is no GPU in this development container. Do not
 install packages or substitute fake modules; report dependency failures.
@@ -78,7 +76,7 @@ python /opt/harness_check.py dump /workspace/kernel.py
 python /opt/harness_check.py numsim /workspace/kernel.py
 ```
 
-Read the returned findings and repair errors. `incomplete` is not `clean`.
+Each command prints its result. `incomplete` is not `clean`.
 When NumSim's outputs differ from the expected ones, `report.mismatches` gives, for
 each output, the failed elements per axis and a sample of them.
 Dump writes `/workspace/kernel.cuda` and `/workspace/kernel.ptx`; inspect narrow
@@ -165,13 +163,13 @@ run, but a kernel that passes them is not scored. Compilation alone cannot estab
 Review-level findings do not block evaluate by themselves; a finding that proves a
 defect does.
 GPU alignment faults return feedback. Other infrastructure errors remain distinct
-from an incorrect kernel. Check generated instruction widths and pointer alignment.
+from an incorrect kernel. An alignment fault is an access whose address is not a
+multiple of its width.
 
 A synccheck or racecheck result has a `status` (`passed` or `failed`) and the
 checker's own `report.verdict`: `clean`, `review`, `error` or `incomplete`.
 `review` findings are possible defects that the checker does not count as proof,
 such as a read of bytes nothing wrote before it (`uninitialized_read`): by
 themselves they fail neither the check nor evaluate, whose GPU tests decide.
-Each one still names an access to inspect: fix it, or confirm that the access is
-intended (for example padding that is read and then discarded). `incomplete`
-means the analysis did not finish; it is not `clean`.
+Such an access can be intended, for example padding that is read and then
+discarded. `incomplete` means the analysis did not finish; it is not `clean`.

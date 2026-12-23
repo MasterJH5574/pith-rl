@@ -152,7 +152,8 @@ class RunToolTest(unittest.TestCase):
 
     def test_help_says_gpu_waits_do_not_count_toward_the_command_limit(self):
         # Models read the 220 s per-command limit as covering the GPU tools and wrapped them in `timeout`.
-        sentence = "Waiting for a GPU, and the run itself, do not count toward the sandbox's per-command time limit."
+        sentence = "Waiting for a GPU, and the run itself, do not count toward the sandbox's per-command time " \
+                   "limit, but they do count toward a `timeout` you put around the command."
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / '.tirx'
             subprocess.run(run_tool.write_command(root=str(root)), shell=True, check=True)
@@ -1156,10 +1157,8 @@ class CancelTest(unittest.TestCase):
         result = self.run_command("export TIRX_GPU_COMMAND_PID=$$; timeout 2 python3 .tirx/kcoral_python.py -- "
                                   "-c 'print(1)'; echo rc=$?", runner)
         output = result['output']
-        self.assertIn("[kcoral_python: waiting for a GPU. Time spent waiting for or running on the GPU does not "
-                      "count toward the sandbox's per-command time limit.]", output)
         # Before the run's own output, which is on stdout too: a command's stderr is shown after all of it.
-        self.assertTrue(result['stdout'].startswith(b'[kcoral_python: waiting for a GPU.'), result['stdout'])
+        self.assertTrue(result['stdout'].startswith(b'[kcoral_python: waiting for a GPU]\n'), result['stdout'])
         self.assertIn('[kcoral_python: queued for a GPU slot, position 1]', output)
         self.assertIn('kcoral_python: stopped by SIGTERM before the run reached the GPU; nothing ran and the run '
                       'was not counted.', output)
@@ -1180,8 +1179,7 @@ class CancelTest(unittest.TestCase):
     def test_the_wait_lines_stay_out_of_a_pipe_or_file_of_the_command(self):
         result = self.run_command("export TIRX_GPU_COMMAND_PID=$$; python3 .tirx/kcoral_python.py -- -c 'print(1)' > o; "
                                   "python3 .tirx/kcoral_python.py -- -c 'print(1)' | head -n 2; echo; cat o", self.runner())
-        wait = "[kcoral_python: waiting for a GPU. Time spent waiting for or running on the GPU does not count toward the " \
-               "sandbox's per-command time limit.]\n"
+        wait = '[kcoral_python: waiting for a GPU]\n'
         out = [f'[GPU runs used: {n} of 40; {40 - n} left]\nran on the GPU\n' for n in (1, 2)]
         self.assertEqual((result['stdout'].decode().replace('\n\n', '\n'), result['stderr']),
                          (wait * 2 + out[1] + out[0], b''))

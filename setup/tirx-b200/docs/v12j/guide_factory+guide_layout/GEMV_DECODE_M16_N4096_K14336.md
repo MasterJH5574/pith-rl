@@ -48,13 +48,13 @@ python /opt/harness_check.py dump /workspace/kernel.py
 python /opt/harness_check.py numsim /workspace/kernel.py
 ```
 
-Read the returned findings and repair errors. `incomplete` is not `clean`. When NumSim's outputs differ
-from the expected ones, `report.mismatches` gives, for each output, the failed elements per axis and a
-sample of them. Dump writes `/workspace/kernel.cuda` and `/workspace/kernel.ptx`; inspect narrow
-sections with rg/sed. These commands have no GPU access. `evaluate` separately runs trusted CPU checks
-and then the isolated kcoral GPU correctness/timing worker; a defect found by a CPU check fails the
-kernel. Model-issued checks and evaluator checks are logged separately. Submit ends the episode; a
-kernel changed since its last evaluation is evaluated once first.
+Each command prints its result. `incomplete` is not `clean`. When NumSim's outputs differ from the
+expected ones, `report.mismatches` gives, for each output, the failed elements per axis and a sample of
+them. Dump writes `/workspace/kernel.cuda` and `/workspace/kernel.ptx`; inspect narrow sections with
+rg/sed. These commands have no GPU access. `evaluate` separately runs trusted CPU checks and then the
+isolated kcoral GPU correctness/timing worker; a defect found by a CPU check fails the kernel.
+Model-issued checks and evaluator checks are logged separately. Submit ends the episode; a kernel
+changed since its last evaluation is evaluated once first.
 
 `python /opt/harness_check.py probe /workspace/kernel.py` runs `dump` (compilation), `synccheck`,
 `racecheck`, then one `numsim` case, stopping at the first failure. It prints one JSON object, also
@@ -105,9 +105,8 @@ If you use public source, record its path and your changes in source comments.
 Choose your implementation approach. The public indexes and source are searchable. When using code from
 elsewhere, verify its dtype, physical layouts, supported shapes, entry interface and dependencies
 against the actual task. Successful importing or tracing at a different shape is not evidence of
-correctness for this task. Make targeted edits to existing files with `edit_file` rather than
-regenerating hundreds of unchanged lines. Inspect changed lines and run a trace/compile check
-immediately after editing, before making further changes. CPU-only Torch is installed: use it in
-`run_command` for reference imports and small numerical models. There is no GPU in this development
-container. Do not install packages or substitute fake modules; report dependency failures. Each command
-starts with an empty `/tmp`; only `/workspace` persists.
+correctness for this task. `edit_file` replaces text in an existing file, so a change does not need the
+unchanged lines again. CPU-only Torch is installed: use it in `run_command` for reference imports and
+small numerical models. There is no GPU in this development container. Do not install packages or
+substitute fake modules; report dependency failures. Each command starts with an empty `/tmp`; only
+`/workspace` persists.

@@ -91,8 +91,8 @@ class ReadFactsTests(unittest.TestCase):
 
     def test_the_request_splits_verified_from_read_facts(self):
         from .compaction import READ_FACTS, STATE_FIRST, prompt_text
-        on = Checkpoint(prompt='v3', summary_order='state_first', read_facts=True, edit_tool=True).request()
-        off = Checkpoint(prompt='v3', summary_order='state_first', edit_tool=True).request()
+        on = Checkpoint(prompt='v3', summary_order='state_first', read_facts=True).request()
+        off = Checkpoint(prompt='v3', summary_order='state_first').request()
         self.assertTrue(on.startswith(prompt_text(READ_FACTS).rstrip('\n')))
         self.assertTrue(off.startswith(prompt_text(STATE_FIRST).rstrip('\n')))
         self.assertEqual(on.removeprefix(prompt_text(READ_FACTS).rstrip('\n')),
