@@ -897,7 +897,7 @@ def explain(source, entry, parameters, stage, exc, path=None):
             return f'{found}\n{text}' if found else text
         if stage == 'compile_error':
             cause = (host_call_cause(source, message) or scope_cause(source, exc, path)
-                     or unresolved_cause(source, message))
+                     or unresolved_cause(source, message) or data_type_cause(source, message))
             return f'{cause}\n{message}' if cause else message
     except Exception:
         pass
@@ -962,6 +962,36 @@ def scope_cause(source, exc, path):
     return OUT_OF_SCOPE.format(declared=declared, declaration=lines[declared - 1].strip()[:120], used=used,
                                use=lines[used - 1].strip()[:120],
                                block='txl.if_ branch' if blocks and blocks[-1] != 'body' else 'block')
+
+
+# "Unrecognized PTX data type e8m0" names neither the statement nor the names that exist: a blockwise FP8 episode read the
+# compiler's files for nine turns. The names are those of the compiler's DTypeFromString (src/backend/cuda/codegen/ptx.cc).
+DATA_TYPE = ('{where}"{name}" is not a data type name of the compiler. The names it accepts: {names}; and a PTX type with its '
+             'dot, such as .u32.')
+DATA_TYPES = ('float4_e2m1fn e2m1', 'float6_e2m3fn e2m3', 'float6_e3m2fn e3m2', 'float8_e4m3fn e4m3', 'float8_e4m3fnuz',
+              'float8_e4m3b11fnuz', 'float8_e5m2 e5m2', 'float8_e8m0fnu ue8m0', 'bfloat16 bf16', 'float16 fp16',
+              'float32 fp32', 'tf32', 'float64 fp64', 'int1', 'int4', 'uint4', 'int8', 'uint8', 'int16', 'uint16', 'int32',
+              'uint32', 'int64', 'uint64')
+
+
+def data_type_cause(source, message):
+    """DATA_TYPE when code generation met a data type name it does not know, with the call that gives it, else None."""
+    found = re.search(r'Unrecognized PTX data type (\S+)', message)
+    if not found:
+        return None
+    name, where, tree = found[1], '', ast.parse(source)
+    given = [(node, value) for node in ast.walk(tree) for value in ast.iter_child_nodes(node)
+             if isinstance(value, ast.Constant) and value.value == name]
+    if given:
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+        value = given[0][1]
+        # The innermost call that holds the name, else the statement that does.
+        call = max((n for n in calls if value in ast.walk(n)), key=lambda n: (n.lineno, n.col_offset), default=value)
+        keywords = [node.arg for node, one in given if isinstance(node, ast.keyword) and one in ast.walk(call)]
+        code = source.splitlines()[call.lineno - 1].split('#')[0].strip()[:120]
+        where = f'line {call.lineno}: `{code}`: ' + (f'{", ".join(keywords)}: ' if keywords else '')
+    names = ', '.join(' or '.join(one.split()) for one in DATA_TYPES)
+    return DATA_TYPE.format(where=where, name=name, names=names)
 
 
 # API feedback for a trace that failed on a T/txl name that does not exist: the closest existing names, first
