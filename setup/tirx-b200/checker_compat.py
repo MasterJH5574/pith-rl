@@ -16,10 +16,29 @@ class CheckerUnsupportedError(ValueError):
     pass
 
 
+def share_ptx_table():
+    """Group tvm-tirx's PTX table once, not once for every PTX call it prints.
+
+    The checkers print each IR node for their source map, and the printer resolves every PTX call
+    through a new PTXNamespace. The grouping depends only on the fixed table and nothing changes
+    it, so the default namespaces can share one and print the same text.
+    """
+    from tvm_tirx.backend.cuda.ptx import engine
+    original=engine.PTXNamespace.__init__
+    if getattr(original,'shares_table',False):return
+    shared=engine.PTXNamespace()
+    def init(self,table=None):
+        if table is None:self.__dict__.update(shared.__dict__)
+        else:original(self,table)
+    init.shares_table=True
+    engine.PTXNamespace.__init__=init
+
+
 def normalize_for_checks(func):
     import tvm_tirx as tvm
     from tvm_ffi import structural_equal
     from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
+    share_ptx_table()
     nodes=list(post_order_nodes(func.body))
     # Parameters are independently allocated by our judge. Only fresh allocations
     # are added; a view/decl_tensor is not evidence of distinct backing storage.
@@ -210,6 +229,8 @@ _ADDITIVE = ('events_in_current_run', 'total_events', 'loop_steps', 'backtrack_n
 # step-heavy launch (gqa_prefill_d256 6c60ed: 4.7 M counts, 0.56 s).
 _SEARCH_MS_PER_COUNT = {'backtrack_nodes': 4.0, 'total_events': 0.0005, 'loop_steps': 0.0005}
 WALL_SAFETY = 2
+# The most CTAs whose estimated search, one visited state each, is inside the 30 s limit (_split_classes).
+SPLIT_CTAS = 3750
 
 
 # Plans of the kernels this process analyzed, by task and the normalized function's structural
@@ -235,7 +256,9 @@ def representative_check(mode, func, inputs, normalization):
     reduced result is used as is; one with findings only through carried_report, which keeps the
     data races and uninitialized reads of the representatives, each a defect of that CTA of the
     launch, in the launch's own ids. A refusal, any other result, non-zero inputs, and search usage
-    that could reach a limit on the full launch all return None, and the caller checks every CTA."""
+    that could reach a limit all return None, and the caller checks every CTA. The usage is that of
+    the search that ran, on the representatives: a launch whose own search would end incomplete at a
+    limit, and hence ungraded, is graded by it."""
     import tirx_harness
     from tvm_ffi import structural_equal
     if any(np.asarray(value).any() for value in inputs.values()):
@@ -259,7 +282,10 @@ def representative_check(mode, func, inputs, normalization):
         report = getattr(tirx_harness, mode)(plan['reduced'], dict(inputs)).to_dict()
     except Exception:  # an analysis or reduced-launch fault is never a verdict
         return None
-    if not _within_limits(report, plan['max_class']):
+    # The limits bound the search that ran, and that search covers every class. Whether the full
+    # launch's own search would have ended inside them (scale = the largest class) says nothing about
+    # a CTA: it only decides between this result and an incomplete one.
+    if not _within_limits(report, 1):
         return None
     if report.get('verdict') != 'clean':
         try:
@@ -534,6 +560,11 @@ _ALLOWED = _PURE | {
     'tirx.ptx.cp_async_cg', 'tirx.ptx.cp_async_cg_src_size', 'tirx.ptx.cp_async_ca_src_size',
     'tirx.ptx.cp_async_commit_group', 'tirx.ptx.cp_async_wait_group', 'tirx.ptx.cp_async_wait_all',
 }
+# Loads and stores with an ordering: racecheck reports no race between two of them, so a value read may
+# depend on when the warps get there, and a branch on it differ between CTAs. A plain access that races is
+# reported in either order.
+_LOADS_STORES = {'tirx.ptx.ld', 'tirx.ptx.ld_vec', 'tirx.ptx.st', 'tirx.ptx.st_vec'}
+_ORDERED = {'acquire', 'release', 'relaxed', 'volatile', 'mmio'}
 # Thread queries of a 1-D block (tirx-lite blocks are one-dimensional).
 _THREAD_CALLS = {'tirx.cuda.linear_thread_id': 'tid', 'tirx.cuda.warp_id': 'warp', 'tirx.cuda.lane_id': 'lane',
                  'tirx.cuda.thread_idx': 'tid'}
@@ -617,6 +648,9 @@ class _Analysis:
         self.ncta = self.grid[0] * self.grid[1] * self.grid[2]
         self.nthreads = self.block[0]
         self.lets = {}        # Var -> value expr
+        self.loop_of = {}     # loop Var -> its For
+        self.bound = set()    # every Var a let or a loop binds
+        self.deadline = time.monotonic() + ANALYSIS_SECONDS
         self.tensors = {}     # Var -> dict(kind, shape, dtype, esize, backing, offset)
         for param in func.params:
             shape, dtype, scope = _tensor_type(param)
@@ -638,14 +672,33 @@ class _Analysis:
         self.local_stores = {}   # local tensor Var -> list of (order, in_scope, indices, value)
         self.local_loads = {}    # local tensor Var -> first load order
         self.local_reads = {}    # local tensor Var -> [(order, scope)] of every read
+        self.barrier_counts = []  # the thread count of every counted named barrier
         self.order = 0
         self.sites = []          # dict(tensor, indices|offset, write, width, loops)
         self.key_terms = {}      # str -> expr
         self.loops = []
+        self.mixed = {}          # node -> expression mixing the CTA index with other values (resolve_keys)
+        self.derived = {}        # (coefficient, printed term, its variables)... -> [(coefficient, term)]
+        self._deps = {}          # node -> deps(node)
+        self._columns = {}       # node -> value of a CTA-index-only expression, one per CTA
+        self._reads = {}         # node -> _reads_memory(node)
+        self._has_value = {}     # node -> _defined(node)
+        self._visited = (None, set())  # (statement number, nodes expr visited in it)
+        self._splits = {}        # node -> _split(node)
+        self._intervals = {}     # node -> (lo, hi) of an integer expression over the launch, or None
 
     # ---- dependency classification ----------------------------------------------------------
     def deps(self, expr):
         """Set of {'b', 'x'}: the CTA index, or anything else that varies (threads, loops, memory)."""
+        # Remembered per node: a let's value is shared by every use, so walking it at each one would
+        # take time exponential in the nesting. Nodes live as long as the function; a let is bound
+        # before its first use.
+        known = self._deps.get(_key(expr))
+        if known is None:
+            known = self._deps[_key(expr)] = frozenset(self._deps_of(expr))
+        return known
+
+    def _deps_of(self, expr):
         name = _cls(expr)
         if name in ('IntImm', 'FloatImm', 'StringImm'):
             out = set()
@@ -677,7 +730,10 @@ class _Analysis:
         return out
 
     def collect_key(self, expr):
-        """Record the maximal CTA-index-only subterms of a non-address expression."""
+        """Record that the value of a non-address expression must be the same in every CTA of a class.
+
+        One that depends on the CTA index alone is a class term. One that mixes it with thread, loop
+        or memory values is kept for resolve_keys, once the whole kernel is known."""
         d = self.deps(expr)
         if 'b' not in d:
             return
@@ -686,24 +742,266 @@ class _Analysis:
             # the variables' identities, in order, cannot.
             self.key_terms.setdefault((str(expr), tuple(_vars(expr))), expr)
             return
+        self.mixed.setdefault(_key(expr), expr)
+
+    def resolve_keys(self):
+        """The class terms that make every mixed expression (collect_key) equal in a class's CTAs.
+
+        Every value other than the CTA index is the same in two CTAs of a class at the same thread and
+        iteration (the proof's induction). An integer expression that is a sum B + X of CTA-index
+        terms and other terms, with every intermediate value inside its type on the whole launch
+        (affine), then has the same value in both when B has: B is its one class term. So is
+        B1 - B2 of a comparison of two such sums, whose truth depends on (B1 - B2) + (X1 - X2). Any
+        other node is equal when its operands are."""
+        seen, todo = set(), list(self.mixed.values())
+        while todo:
+            if time.monotonic() > self.deadline:
+                raise CtaRefuse('analysis over its time budget')
+            expr = todo.pop()
+            if _key(expr) in seen:
+                continue
+            seen.add(_key(expr))
+            d = self.deps(expr)
+            if 'b' not in d:
+                continue
+            if d == {'b'}:
+                self.collect_key(expr)
+                continue
+            name = _cls(expr)
+            terms = None
+            if name in _COMPARISONS and _is_int(expr.a) and _is_int(expr.b):
+                left, right = self.affine(expr.a), self.affine(expr.b)
+                if left is not None and right is not None:
+                    terms = left + [(-c, t) for c, t in right]
+            elif _is_int(expr):
+                terms = self.affine(expr)
+            if terms is not None:
+                if terms:
+                    self.derived.setdefault(tuple((c, str(t), tuple(_vars(t))) for c, t in terms), terms)
+                continue
+            if name == 'Var':
+                # A let whose value mixes the CTA index with other values: decompose its value.
+                if _key(expr) in self.lets:
+                    todo.append(self.lets[_key(expr)])
+            elif name == 'TensorLoad':
+                # A global load's address is an enumerated site, and its value is the representative's
+                # (independence): only an index into the CTA's own memory must be equal.
+                if self.tensors.get(_key(expr.source), {}).get('kind') != 'global':
+                    todo.extend(expr.indices)
+            else:
+                todo.extend(_children(expr))
+
+    # ---- sums of CTA-index terms and other terms ------------------------------------------------
+    def column(self, term):
+        """The exact value of a CTA-index-only expression in every CTA (int64), range-checked."""
+        k = _key(term)
+        if k not in self._columns:
+            bx, by, bz = _cta_arrays(self.grid, np.arange(self.ncta, dtype=np.int64))
+            value = _Eval(self, {'bx': bx, 'by': by, 'bz': bz})(term)
+            self._columns[k] = np.broadcast_to(np.asarray(value), (self.ncta,)).astype(np.int64)
+        return self._columns[k]
+
+    def total(self, terms):
+        """The sum of coefficient x column over (coefficient, CTA-index-only term) pairs."""
+        out = np.zeros(self.ncta, dtype=np.int64)
+        for coefficient, term in terms:
+            values = self.column(term)
+            if values.size and max(abs(int(values.min())), abs(int(values.max()))) * abs(coefficient) > 2 ** 60:
+                raise CtaRefuse('value too large to evaluate exactly')
+            out = _exact(out + values * coefficient)
+        return out
+
+    def affine(self, expr):
+        """[(coefficient, CTA-index-only term)] when the integer `expr` is their sum plus terms free of
+        the CTA index, exactly, in every CTA, thread and iteration; None when that is not shown. The
+        sum is exact because every node's value is bounded inside its type (interval)."""
+        if self.interval(expr) is None:
+            return None
+        terms = self._split(expr)
+        return None if terms is None else [(c, t) for c, t in terms if c]
+
+    def _split(self, expr):
+        """affine's terms before the range check, one per CTA-index node, remembered per node: a let used
+        twice would otherwise double them at each level."""
+        k = _key(expr)
+        if k not in self._splits:
+            terms = self._split_of(expr)
+            if terms is not None:
+                merged = {}
+                for c, t in terms:
+                    merged[_key(t)] = (merged[_key(t)][0] + c if _key(t) in merged else c, t)
+                terms = list(merged.values())
+            self._splits[k] = terms
+        return self._splits[k]
+
+    def _split_of(self, expr):
+        d = self.deps(expr)
+        if 'b' not in d:
+            return []
+        if not _is_int(expr):
+            return None
+        if d == {'b'}:
+            return [(1, expr)]
         name = _cls(expr)
         if name == 'Var':
-            # A let whose value mixes the CTA index with other values: decompose its value.
+            return self._split(self.lets[_key(expr)]) if _key(expr) in self.lets else None
+        if name == 'Cast':
+            return self._split(expr.value)
+        if name in ('Add', 'Sub'):
+            left, right = self._split(expr.a), self._split(expr.b)
+            if left is None or right is None:
+                return None
+            return left + (right if name == 'Add' else [(-c, t) for c, t in right])
+        if name in ('Mul', 'LShift'):
+            value, by = expr.a, expr.b
+            if name == 'Mul' and _cls(value) == 'IntImm':
+                value, by = by, value
+            if _cls(by) != 'IntImm':
+                return None
+            by = int(by.value)
+            if name == 'LShift':
+                if not 0 <= by < 63:
+                    return None
+                by = 2 ** by
+            terms = self._split(value)
+            return None if terms is None else [(c * by, t) for c, t in terms]
+        return None
+
+    def interval(self, expr):
+        """(lo, hi) bounding every value the integer or bool `expr` takes in the launch, with it and every
+        node it is computed from inside its own type, so that no operation wraps; None when not shown."""
+        k = _key(expr)
+        if k not in self._intervals:
+            self._intervals[k] = None
+            try:
+                bounds = self._interval(expr)
+            except CtaRefuse:
+                bounds = None
+            if bounds is not None and _in_type(*bounds, str(getattr(expr, 'ty', None))):
+                self._intervals[k] = bounds
+        return self._intervals[k]
+
+    def _interval(self, expr):
+        name = _cls(expr)
+        if name == 'IntImm':
+            return int(expr.value), int(expr.value)
+        if self.deps(expr) == {'b'}:
+            values = self.column(expr)
+            return int(values.min()), int(values.max())
+        if name == 'Var':
             if _key(expr) in self.lets:
-                self.collect_key(self.lets[_key(expr)])
-            return
+                return self.interval(self.lets[_key(expr)])
+            loop = self.loop_of.get(_key(expr))
+            if loop is None:
+                return None
+            begin, end = self.interval(loop.begin), self.interval(loop.end)
+            if begin is None or end is None:
+                return None
+            return begin[0], max(begin[0], end[1] - 1)
+        if name == 'Call':
+            op = _op(expr)
+            if op in _THREAD_CALLS:
+                if op == 'tirx.cuda.thread_idx' and str(expr.args[0].value) != 'x':
+                    return None
+                top = self.nthreads - 1
+                return 0, {'tid': top, 'warp': top // 32, 'lane': min(top, 31)}[_THREAD_CALLS[op]]
+            if op == 'prim.if_then_else':
+                return self._union(*expr.args)
+            return None
+        if name == 'Select':
+            return self._union(expr.condition, expr.true_value, expr.false_value)
+        if name == 'Cast':
+            return self.interval(expr.value) if _is_int(expr) and _is_int(expr.value) else None
         if name == 'TensorLoad':
-            for i in expr.indices:
-                self.collect_key(i)
-            return
-        for child in _children(expr):
-            self.collect_key(child)
+            if self.is_zero(expr):
+                return 0, 0
+            return self.interval(self.assigned_once(expr))
+        if name in _BIN:
+            if not (_is_int(expr) and _is_int(expr.a) and _is_int(expr.b)):
+                return None
+            a, b = self.interval(expr.a), self.interval(expr.b)
+            if a is None or b is None:
+                return None
+            if name in ('Add', 'Sub', 'Mul', 'Min', 'Max'):
+                f = {'Add': lambda x, y: x + y, 'Sub': lambda x, y: x - y, 'Mul': lambda x, y: x * y,
+                     'Min': min, 'Max': max}[name]
+                corners = [f(x, y) for x in a for y in b]
+                return min(corners), max(corners)
+            if b[0] != b[1]:
+                return None
+            by = b[0]
+            if name in ('LShift', 'RShift'):
+                width = _INT.fullmatch(_dtype(expr.a))
+                if width is None or not 0 <= by < int(width[2]):
+                    return None
+                return (a[0] << by, a[1] << by) if name == 'LShift' else (a[0] >> by, a[1] >> by)
+            if name in ('FloorDiv', 'Div', 'FloorMod', 'Mod'):
+                if by <= 0 or (name in ('Div', 'Mod') and a[0] < 0):
+                    return None
+                if name in ('FloorDiv', 'Div'):
+                    return a[0] // by, a[1] // by
+                return (a[0] % by, a[1] % by) if a[0] // by == a[1] // by else (0, by - 1)
+            if name == 'BitwiseAnd' and by >= 0:
+                return 0, by if a[0] < 0 else min(by, a[1])
+        return None
+
+    def is_zero(self, e):
+        """Whether the element is one zero_locals proved 0, read at its only index."""
+        if _key(e.source) not in self.zero:
+            return False
+        if any(_cls(i) != 'IntImm' or int(i.value) != 0 for i in e.indices):
+            raise CtaRefuse('address computed from another element of a local')
+        return True
+
+    def assigned_once(self, e):
+        """The expression whose value every read of local element `e` sees; refuses when that is not shown."""
+        if _key(e.source) in self.touched:
+            raise CtaRefuse('address computed from a local an operation may write')
+        stores = self.local_stores.get(_key(e.source), [])
+        if len(stores) != 1:
+            raise CtaRefuse('address computed from a local assigned more than once')
+        order, top, indices, value, scope = stores[0]
+        # An index that reads memory can name another element at the read than at the store.
+        if any(_reads_memory(i, self._reads) for i in e.indices):
+            raise CtaRefuse('address computed from a local indexed by memory')
+        # Assigned once, and read only after that assignment within the loops and branches that
+        # enclose it: every read sees the value it assigned in the same iterations.
+        reads = self.local_reads.get(_key(e.source), [])
+        if any(when <= order or where[:len(scope)] != scope for when, where in reads):
+            raise CtaRefuse('address computed from a local not assigned once up front')
+        # The same element: the same index expressions over the same variables. Printed forms do
+        # not identify them: tirx-lite names every loop variable alike, so loc[j] in a nested loop
+        # prints as the loc[i] the outer loop stored.
+        if ([str(i) for i in indices] != [str(i) for i in e.indices]
+                or [_vars(i) for i in indices] != [_vars(i) for i in e.indices]):
+            raise CtaRefuse('address computed from another element of a local')
+        return value
+
+    def _union(self, condition, *values):
+        bounds = [self.interval(v) for v in values]
+        if any(b is None for b in bounds):
+            return None
+        return min(b[0] for b in bounds), max(b[1] for b in bounds)
 
     # ---- traversal ----------------------------------------------------------------------------
     def run(self):
         self.stmt(self.region.body)
         self.zero = self.zero_locals()
+        self.whole_cta_barriers()
+        self.resolve_keys()
         return self
+
+    def whole_cta_barriers(self):
+        """Refuse a counted named barrier (bar.sync id, count) unless its count is all threads of the CTA.
+
+        With fewer, which warps meet can depend on the order they arrive, hence on when their copies land,
+        and that differs between CTAs and between the reduced and the full launch (the engine completes
+        copies by a queue all CTAs share). Four warps on a barrier of two were clean in racecheck on the
+        representative and a data race in the full launch (2026-12-23). A barrier of the whole CTA needs
+        every thread once, whatever the order."""
+        for count in self.barrier_counts:
+            if self.interval(count) != (self.nthreads, self.nthreads):
+                raise CtaRefuse('named barrier not shown to count the whole CTA')
 
     def scope(self):
         """The ids of the loops and if-branches enclosing the current statement, outermost first."""
@@ -772,13 +1070,22 @@ class _Analysis:
             for e in (s.begin, s.end):
                 self.collect_key(e)
                 self.expr(e)
+            self.bound_once(s.var)
+            self.loop_of[_key(s.var)] = s
             self.loops.append(('for', s, self.order))
             self.stmt(s.body)
             self.loops.pop()
         else:
             raise CtaRefuse(f'statement {name}')
 
+    def bound_once(self, var):
+        """Refuse a variable bound at two places: its uses are resolved after the traversal, by variable."""
+        if _key(var) in self.bound:
+            raise CtaRefuse('variable bound more than once')
+        self.bound.add(_key(var))
+
     def bind(self, var, value):
+        self.bound_once(var)
         if _cls(value) == 'Call' and _op(value) in ('tirx.alloc_tensor', 'tirx.decl_tensor'):
             self.tensor_def(var, value)
             return
@@ -787,9 +1094,12 @@ class _Analysis:
             return
         self.expr(value)
         self.lets[_key(var)] = value
-        d = self.deps(value)
-        if 'b' in d and d != {'b'}:
-            # Mixed: its CTA-dependent part reaches every use; keep it in the class key.
+        # Each use of a let outside a global address is collected there (through deps and resolve_keys,
+        # which look through lets), and each global address is enumerated. Computing it, used or not,
+        # matters in two ways: the memory it reads (expr above collects the indices, and
+        # lazy_condition what decides whether they are read), and an operand value with no result (a
+        # division by zero ends the checker), for which its operands are class terms.
+        if not _defined(value, self._has_value):
             self.collect_key(value)
 
     def tensor_def(self, var, call):
@@ -812,6 +1122,7 @@ class _Analysis:
                     if any(self._is_global_ptr(a) for a in ptr.args[:1]):
                         raise CtaRefuse('global view with a varying offset')
                     self.collect_key(ptr.args[1])
+                    self.expr(ptr.args[1])
                 offset = ptr.args[1]
                 ptr = ptr.args[0]
             if (_cls(ptr) == 'Call' and _op(ptr) == 'tirx.reinterpret' and len(ptr.args) == 1
@@ -863,6 +1174,16 @@ class _Analysis:
         name = _cls(e)
         if name in ('IntImm', 'FloatImm', 'StringImm', 'Var'):
             return
+        # A statement's expression is a graph: `m = Select(m < q, q, m)` repeated names m twice at each
+        # step, so visiting every path takes time exponential in the steps. A second visit of a node in
+        # the same statement, hence the same loops and branches, records nothing new.
+        if self._visited[0] != self.order:
+            self._visited = (self.order, set())
+        if _key(e) in self._visited[1]:
+            return
+        self._visited[1].add(_key(e))
+        if time.monotonic() > self.deadline:
+            raise CtaRefuse('analysis over its time budget')
         if name == 'TensorLoad':
             info = self.tensors.get(_key(e.source))
             if info is None:
@@ -876,6 +1197,7 @@ class _Analysis:
                 self.collect_key(i)
                 self.expr(i)
             return
+        self.lazy_condition(e)
         if name == 'Call':
             self.call(e)
             return
@@ -884,12 +1206,36 @@ class _Analysis:
         for child in _children(e):
             self.expr(child)
 
+    def lazy_condition(self, e):
+        """The checker evaluates only the operand that the condition of a select (or the first operand
+        of And and Or) picks. When an operand reads memory or can fail, the condition decides an
+        effect whether or not the value is used, so it is a class term like a branch's."""
+        name = _cls(e)
+        if _partial(e):  # whether it fails is an effect too: its operands are class terms
+            self.collect_key(e.a)
+            self.collect_key(e.b)
+            return
+        if name == 'Select':
+            condition, picked = e.condition, (e.true_value, e.false_value)
+        elif name == 'Call' and _op(e) == 'prim.if_then_else':
+            condition, picked = e.args[0], tuple(e.args)[1:]
+        elif name in ('And', 'Or'):
+            condition, picked = e.a, (e.b,)
+        else:
+            return
+        if any(_reads_memory(p, self._reads) or not _defined(p, self._has_value) for p in picked):
+            self.collect_key(condition)
+
     def call(self, e):
         op = _op(e)
         if not _allowed(op):
             raise CtaRefuse(f'operation {op}')
         if any(_cls(a) == 'StringImm' and '%' in str(a.value) for a in e.args):
             raise CtaRefuse(f'register name passed to {op}')
+        if op == 'tirx.ptx.bar_sync_count':
+            self.barrier_counts.append(e.args[1])  # settled by whole_cta_barriers, once every store is known
+        if op in _LOADS_STORES and any(_cls(a) == 'StringImm' and str(a.value) in _ORDERED for a in e.args):
+            raise CtaRefuse(f'ordered access {op}')
         if op == 'tirx.cuda.block_idx':
             return
         if op in ('tirx.address_of', 'tirx.tensor_data_ptr', 'tirx.ptr_byte_offset'):
@@ -901,9 +1247,19 @@ class _Analysis:
             self.memory_op(e)
             return
         for a in e.args:
+            self._refuse_global_operand(op, a)
             self._mark_operand(op, a)
-            self.collect_key(a)
+            # A pure value function has no effect of its own: whatever uses its result collects it.
+            if op not in _PURE:
+                self.collect_key(a)
             self.expr(a)
+
+    def _refuse_global_operand(self, op, a):
+        """An element of a global tensor as an instruction's own operand: it may be the destination,
+        which writes global memory without an address operand."""
+        if (op not in _PURE and _cls(a) == 'TensorLoad'
+                and self.tensors.get(_key(a.source), {}).get('kind') == 'global'):
+            raise CtaRefuse(f'global element as an operand of {op}')
 
     def _local_target(self, a):
         """The key of the local tensor an operand names (an element or the Var), else None."""
@@ -1003,12 +1359,14 @@ class _Analysis:
             elif _cls(a) == 'StringImm':
                 continue
             elif i in dest_positions:
+                self._refuse_global_operand(op, a)
                 # A load's destination is written, not read: only its element index is evaluated.
                 self._mark_operand(op, a, expose=predicated)
                 for index in (a.indices if _cls(a) == 'TensorLoad' else []):
                     self.collect_key(index)
                     self.expr(index)
             else:
+                self._refuse_global_operand(op, a)
                 self._mark_operand(op, a)
                 self.collect_key(a)
                 self.expr(a)
@@ -1048,6 +1406,7 @@ class _Analysis:
     def expr_address(self, e):
         """Inside a global address: only check the operations; the CTA index is allowed here."""
         name = _cls(e)
+        self.lazy_condition(e)
         if name == 'Call':
             if not _allowed(_op(e)):
                 raise CtaRefuse(f'operation {_op(e)}')
@@ -1072,6 +1431,54 @@ def _vars(expr):
             walk(child)
     walk(expr)
     return found
+
+
+_COMPARISONS = ('EQ', 'NE', 'LT', 'LE', 'GT', 'GE')
+
+
+def _is_int(expr):
+    return _INT.fullmatch(str(getattr(expr, 'ty', None))) is not None
+
+
+def _in_type(lo, hi, dtype):
+    if dtype == 'bool':
+        return 0 <= lo and hi <= 1
+    match = _INT.fullmatch(dtype)
+    if match is None:
+        return False
+    bits = int(match[2])
+    low, high = (0, 2 ** bits - 1) if match[1] else (-2 ** (bits - 1), 2 ** (bits - 1) - 1)
+    # Within int64 with room to spare too: columns and enumerated addresses are int64.
+    return max(low, -2 ** 62) <= lo and hi <= min(high, 2 ** 62)
+
+
+def _reads_memory(expr, known):
+    """Whether computing the expression loads an element. A let it names was computed at its binding.
+    `known` remembers the answer per node: a shared operand is one node under many."""
+    k = _key(expr)
+    if k not in known:
+        known[k] = _cls(expr) == 'TensorLoad' or any(_reads_memory(child, known) for child in _children(expr))
+    return known[k]
+
+
+def _partial(expr):
+    """An integer division or modulo by anything but a positive constant: no result for a zero divisor."""
+    return _cls(expr) in ('Div', 'Mod', 'FloorDiv', 'FloorMod') and not (
+        _cls(expr.b) == 'IntImm' and int(expr.b.value) > 0)
+
+
+def _defined(value, known):
+    """Whether every operand value gives this let's value a result: no integer division or modulo by
+    anything but a positive constant, and no operation outside the pure value functions. `known` as
+    in _reads_memory."""
+    k = _key(value)
+    if k not in known:
+        name = _cls(value)
+        known[k] = not (
+            _partial(value) or name == 'Call' and _op(value) not in _PURE and _op(value) not in _THREAD_CALLS
+            and _op(value) != 'tirx.cuda.block_idx'
+        ) and all(_defined(child, known) for child in _children(value))
+    return known[k]
 
 
 def _lanes(value):
@@ -1238,26 +1645,9 @@ class _Eval:
         return _fit(_exact(r), _dtype(e))
 
     def local_value(self, e):
-        if _key(e.source) in self.a.zero:
+        if self.a.is_zero(e):
             return np.int64(0)
-        if _key(e.source) in self.a.touched:
-            raise CtaRefuse('address computed from a local an operation may write')
-        stores = self.a.local_stores.get(_key(e.source), [])
-        if len(stores) != 1:
-            raise CtaRefuse('address computed from a local assigned more than once')
-        order, top, indices, value, scope = stores[0]
-        # Assigned once, and read only after that assignment within the loops and branches that
-        # enclose it: every read sees the value it assigned in the same iterations.
-        reads = self.a.local_reads.get(_key(e.source), [])
-        if any(when <= order or where[:len(scope)] != scope for when, where in reads):
-            raise CtaRefuse('address computed from a local not assigned once up front')
-        # The same element: the same index expressions over the same variables. Printed forms do
-        # not identify them: tirx-lite names every loop variable alike, so loc[j] in a nested loop
-        # prints as the loc[i] the outer loop stored.
-        if ([str(i) for i in indices] != [str(i) for i in e.indices]
-                or [_vars(i) for i in indices] != [_vars(i) for i in e.indices]):
-            raise CtaRefuse('address computed from another element of a local')
-        return self(value)
+        return self(self.a.assigned_once(e))
 
 
 # ---- the proof ----------------------------------------------------------------------------------
@@ -1267,21 +1657,25 @@ def _cta_arrays(grid, ids):
 
 
 def _key_values(analysis):
+    """(CTA ids, the distinct columns of the class terms and of resolve_keys's sums)."""
     ids = np.arange(analysis.ncta, dtype=np.int64)
     bx, by, bz = _cta_arrays(analysis.grid, ids)
-    columns = []
+    columns = {}
     for _, term in sorted(analysis.key_terms.items(), key=lambda item: item[0]):
         ev = _Eval(analysis, {'bx': bx, 'by': by, 'bz': bz})
-        value = ev(term)
-        value = np.broadcast_to(np.asarray(value), ids.shape)
-        columns.append(value.astype(np.float64) if value.dtype.kind == 'f' else value.astype(np.int64))
-    return ids, columns
+        value = np.broadcast_to(np.asarray(ev(term)), ids.shape)
+        value = value.astype(np.float64) if value.dtype.kind == 'f' else value.astype(np.int64)
+        columns.setdefault((value.dtype.kind, value.tobytes()), value)
+    for _, terms in sorted(analysis.derived.items(), key=lambda item: item[0]):
+        value = analysis.total(terms)
+        columns.setdefault((value.dtype.kind, value.tobytes()), value)
+    return ids, list(columns.values())
 
 
-def _site_addresses(analysis, site, ids):
-    """(addresses int64 [n_cta, n_points], valid bool [n_cta, n_points]) of one site over the given CTAs,
-    for every thread and every iteration of its enclosing loops, narrowed by the guards that
-    evaluate exactly."""
+def _site_points(analysis, site, ids):
+    """(evaluator, valid bool [n_cta, n_points]) of one site over the given CTAs: every thread and every
+    iteration of its enclosing loops, narrowed by the guards that evaluate exactly; (None, None) when
+    no loop of it runs."""
     bx, by, bz = _cta_arrays(analysis.grid, ids)
     shape = (len(ids), 1)
     env = {'bx': bx.reshape(shape), 'by': by.reshape(shape), 'bz': bz.reshape(shape)}
@@ -1316,17 +1710,33 @@ def _site_addresses(analysis, site, ids):
         except CtaRefuse:
             continue
         valid = valid & (value if taken else ~value)
+    return ev, valid
+
+
+def _site_indices(analysis, site, ev, valid):
+    """The site's index arrays over its points, each checked to lie in its dimension at every valid one."""
+    shape_ = site['info']['shape']
+    if len(site['indices']) != len(shape_):
+        raise CtaRefuse('index rank mismatch')
+    out = []
+    for i, extent in zip(site['indices'], shape_):
+        index = np.asarray(ev(i), dtype=np.int64)
+        used = np.broadcast_to(index, valid.shape)[valid]
+        if used.size and (used.min() < 0 or used.max() >= extent):
+            raise CtaRefuse(f'index of {site["tensor"].name} in [{used.min()}, {used.max()}] outside [0, {extent})')
+        out.append(index)
+    return out
+
+
+def _site_addresses(analysis, site, ids):
+    """(addresses int64 [n_cta, n_points], valid bool [n_cta, n_points]) of one site (_site_points)."""
+    ev, valid = _site_points(analysis, site, ids)
+    if ev is None:
+        return None, None
     info = site['info']
     if site['indices'] is not None:
-        shape_ = info['shape']
-        if len(site['indices']) != len(shape_):
-            raise CtaRefuse('index rank mismatch')
         flat = np.int64(0)
-        for i, extent in zip(site['indices'], shape_):
-            index = np.asarray(ev(i), dtype=np.int64)
-            used = np.broadcast_to(index, valid.shape)[valid]
-            if used.size and (used.min() < 0 or used.max() >= extent):
-                raise CtaRefuse(f'index of {site["tensor"].name} in [{used.min()}, {used.max()}] outside [0, {extent})')
+        for index, extent in zip(_site_indices(analysis, site, ev, valid), info['shape']):
             flat = flat * extent + index
         address = info['offset'] + flat * info['esize']
     else:
@@ -1366,11 +1776,141 @@ def _site_chunks(analysis, site, ids, rep_of):
         start += len(chunk)
 
 
+class _Shift:
+    """One site whose address in every CTA is its representative's plus a constant, by its affine form.
+
+    Every index (or the byte offset) of the site is a sum B + X (_Analysis.affine): B of CTA-index
+    terms, X equal in a CTA and its representative at the same thread and iteration. The loops and
+    branches around the site are class terms, so both also execute the same points. The site's index k
+    in CTA c is then its representative's plus B_k(c) - B_k(r), and only the representatives' points
+    need to be enumerated, or none when the bounds of the indices over the launch settle it."""
+
+    def __init__(self, analysis, site, rep_of):
+        self.analysis, self.site = analysis, site
+        info = site['info']
+        if site['indices'] is not None:
+            if len(site['indices']) != len(info['shape']):
+                raise CtaRefuse('index rank mismatch')
+            strides, stride = [], info['esize']
+            for extent in reversed(info['shape']):
+                strides.append(stride)
+                stride *= extent
+            self.parts = list(zip(site['indices'], strides[::-1], info['shape']))
+        else:
+            self.parts = [(site['offset'], 1, None)] if site['offset'] is not None else []
+        self.moves, self.shift = [], np.zeros(analysis.ncta, dtype=np.int64)
+        for expr, stride, _ in self.parts:
+            terms = analysis.affine(expr) if 'b' in analysis.deps(expr) else []
+            if terms is None:
+                raise _NotAffine()
+            base = analysis.total(terms)
+            self.moves.append(base - base[rep_of])
+            self.shift = _exact(self.shift + self.moves[-1] * stride)
+
+    def in_bounds(self, size):
+        """Whether the indices' bounds over the whole launch already keep every access inside."""
+        lo = hi = self.site['info']['offset']
+        for expr, stride, extent in self.parts:
+            bounds = self.analysis.interval(expr)
+            if bounds is None or extent is not None and not (0 <= bounds[0] and bounds[1] < extent):
+                return False
+            lo, hi = lo + bounds[0] * stride, hi + bounds[1] * stride
+        return 0 <= lo and hi + self.site['width'] <= size
+
+    def points(self, reps):
+        """Yield (representatives, addresses, valid) over their points, in chunks, and check that every
+        CTA's indices stay inside through the representatives' extremes (self.active is filled)."""
+        analysis, site = self.analysis, self.site
+        self.active = np.zeros(analysis.ncta, dtype=bool)  # per representative id
+        self.extremes = [(np.zeros(analysis.ncta, dtype=np.int64), np.zeros(analysis.ncta, dtype=np.int64))
+                         for _ in range(len(self.parts) + 1)]
+        step, start = max(1, CHUNK_POINTS // max(1, analysis.nthreads)), 0
+        while start < len(reps):
+            if time.monotonic() > analysis.deadline:
+                raise CtaRefuse('analysis over its time budget')
+            chunk = reps[start:start + step]
+            try:
+                ev, valid = _site_points(analysis, site, chunk)
+            except _TooLarge:
+                if step == 1:
+                    raise CtaRefuse('iteration space too large to enumerate')
+                step = max(1, step // 4)
+                continue
+            start += len(chunk)
+            if ev is None:
+                continue
+            if site['indices'] is not None:
+                values = _site_indices(analysis, site, ev, valid)
+            else:
+                values = [np.asarray(ev(expr), dtype=np.int64) for expr, _, _ in self.parts]
+            address = np.int64(site['info']['offset'])
+            for value, (_, stride, _) in zip(values, self.parts):
+                address = address + value * stride
+            address = np.broadcast_to(np.asarray(address, dtype=np.int64), valid.shape)
+            active = valid.any(axis=1)
+            self.active[chunk] = active
+            for (low, high), value in zip(self.extremes, [*values, address]):
+                value = np.broadcast_to(value, valid.shape)
+                low[chunk] = np.where(active, np.where(valid, value, np.iinfo(np.int64).max).min(axis=1), 0)
+                high[chunk] = np.where(active, np.where(valid, value, np.iinfo(np.int64).min).max(axis=1), 0)
+            yield chunk, address, valid
+
+    def check_bounds(self, rep_of, size, name):
+        """After points(): every active CTA's indices and bytes are inside the tensor."""
+        active = self.active[rep_of]
+        limits = [*(extent for _, _, extent in self.parts), None]
+        for (low, high), move, extent in zip(self.extremes, [*self.moves, self.shift], limits):
+            low, high = low[rep_of] + move, high[rep_of] + move
+            if extent is not None and np.any(active & ((low < 0) | (high >= extent))):
+                raise CtaRefuse(f'index of {name} outside [0, {extent})')
+        if np.any(active & ((low < 0) | (high + self.site['width'] > size))):
+            raise CtaRefuse(f'access outside {name}')
+        return active
+
+
+def _split_classes(first, inverse):
+    """(first CTA per class, class per CTA) with large classes cut into pieces, each with its own
+    representative, which is as sound as one: a piece's CTAs are equivalent too.
+
+    _within_limits bounds the full launch's search by the representatives' usage times the largest
+    class. With 16 classes of 2 CTAs and one of 992 that is about 16 times the launch, and synccheck
+    then falls back to simulating every CTA. Pieces of at most launch / (4 x classes) keep the bound
+    near the launch for at most 5 times the representatives. Launches past SPLIT_CTAS exceed the
+    search time estimate whatever the classes, and those within it need no pieces."""
+    ncta, classes = len(inverse), len(first)
+    sizes = np.bincount(inverse, minlength=classes)
+    if ncta > SPLIT_CTAS or classes * int(sizes.max()) <= SPLIT_CTAS:
+        return first, inverse
+    order = np.argsort(inverse, kind='stable')
+    rank = np.empty(ncta, dtype=np.int64)  # position of a CTA within its class
+    rank[order] = np.arange(ncta) - np.repeat(np.cumsum(sizes) - sizes, sizes)
+    for pieces in (4, 2, 1):
+        size = max(1, -(-ncta // (pieces * classes)))
+        if int((-(-sizes // size)).sum()) <= ncta // 2:
+            _, first, inverse = np.unique(inverse * ncta + rank // size, return_index=True, return_inverse=True)
+            return first, inverse.reshape(-1)
+    return first, inverse
+
+
+class _NotAffine(Exception):
+    pass
+
+
+def _merged(starts, owners, width):
+    """(start, end, owner) of each owner's accesses of `width` bytes, its touching ones joined."""
+    o = np.lexsort((starts, owners))
+    starts, owners = starts[o], owners[o]
+    ends = starts + width
+    new = np.ones(len(starts), dtype=bool)
+    new[1:] = (owners[1:] != owners[:-1]) | (starts[1:] > ends[:-1])
+    heads = np.nonzero(new)[0]
+    return starts[heads], np.maximum.reduceat(ends, heads), owners[heads]
+
+
 def analyze_ctas(func):
     """{'grid', 'reps' (CTA ids), 'class_of' (rep id per CTA), 'classes', 'max_class', 'key_terms'}
     when checking one CTA per class has the full launch's verdict; raises CtaRefuse otherwise."""
-    analysis = _Analysis(func)
-    analysis.deadline = time.monotonic() + ANALYSIS_SECONDS
+    analysis = _Analysis(func)  # its deadline starts here
     analysis.run()
     if analysis.ncta < MIN_REDUCTION:
         raise CtaRefuse('single CTA')
@@ -1381,6 +1921,7 @@ def analyze_ctas(func):
         inverse = inverse.reshape(-1)
     else:
         first, inverse = np.array([0]), np.zeros(analysis.ncta, dtype=np.int64)
+    first, inverse = _split_classes(first, inverse)
     reps = np.sort(first)
     rep_of = first[inverse]
     if analysis.ncta - len(reps) < MIN_REDUCTION:
@@ -1397,8 +1938,47 @@ def analyze_ctas(func):
             align *= 2
         translation = np.zeros(analysis.ncta, dtype=np.int64)  # shared by every site of this backing
         known = np.zeros(analysis.ncta, dtype=bool)
+        width = max(s['width'] for s in sites)
         intervals, kept = [], 0
         for site in sites:
+            try:
+                shift = _Shift(analysis, site, rep_of)
+            except _NotAffine:
+                shift = None
+            if shift is not None:
+                aligned = not np.any(shift.shift % align)
+                if backing not in written:
+                    if aligned and shift.in_bounds(size):
+                        continue
+                    for _ in shift.points(reps):
+                        pass
+                    active = shift.check_bounds(rep_of, size, name)
+                    if np.any(active & (shift.shift % align != 0)):
+                        raise CtaRefuse(f'{name}: read-only access moves off its alignment')
+                    continue
+                pieces = [_merged(address[valid], np.broadcast_to(chunk[:, None], valid.shape)[valid], width)
+                          for chunk, address, valid in shift.points(reps) if valid.any()]
+                active = shift.check_bounds(rep_of, size, name)
+                both = active & known
+                if np.any(translation[both] != shift.shift[both]):
+                    raise CtaRefuse(f'{name}: sites move by different amounts')
+                translation = np.where(active & ~known, shift.shift, translation)
+                known |= active
+                if pieces:
+                    # Each representative's joined intervals, moved to every CTA of its class.
+                    first_, last_, owner = (np.concatenate(p) for p in zip(*pieces))
+                    count = np.bincount(owner, minlength=analysis.ncta)
+                    begin = np.cumsum(count) - count
+                    order = np.argsort(owner, kind='stable')
+                    times = count[rep_of]
+                    kept += int(times.sum())
+                    if kept > MAX_WRITE_POINTS:
+                        raise CtaRefuse(f'{name}: too many written addresses to compare')
+                    cta = np.repeat(ids, times)
+                    within = np.arange(len(cta)) - np.repeat(np.cumsum(times) - times, times)
+                    piece = order[begin[rep_of[cta]] + within]
+                    intervals.append((first_[piece] + shift.shift[cta], last_[piece] + shift.shift[cta], cta))
+                continue
             for chunk, address, valid, rep_address in _site_chunks(analysis, site, ids, rep_of):
                 active = valid.any(axis=1)
                 lo = np.where(valid, address, np.iinfo(np.int64).max).min(axis=1)
@@ -1425,35 +2005,42 @@ def analyze_ctas(func):
                 known[fresh] = True
                 if backing in written:
                     rows, cols = np.nonzero(valid)
-                    intervals.append((address[rows, cols], chunk[rows]))
+                    intervals.append(_merged(address[rows, cols], chunk[rows], width) if len(rows) else
+                                     (np.zeros(0, dtype=np.int64),) * 3)
                     kept += len(rows)
                     if kept > MAX_WRITE_POINTS:
                         raise CtaRefuse(f'{name}: too many written addresses to compare')
         if np.any(translation[known] % align):
             raise CtaRefuse(f'{name}: translation breaks alignment')
         if backing in written and intervals:
-            width = max(s['width'] for s in sites)
-            starts = np.concatenate([a for a, _ in intervals])
-            owners = np.concatenate([o for _, o in intervals])
-            _disjoint_across_ctas(starts, owners, width, name)
+            _disjoint_across_ctas(*(np.concatenate(p) for p in zip(*intervals)), name)
     classes = np.bincount(np.searchsorted(reps, rep_of), minlength=len(reps))
     return {'grid': analysis.grid, 'reps': [int(r) for r in reps], 'rep_of': rep_of,
             'warps_per_cta': -(-analysis.nthreads // 32),
             'classes': len(reps), 'max_class': int(classes.max()),
-            'key_terms': sorted({text for text, _ in analysis.key_terms})}
+            'key_terms': sorted({text for text, _ in analysis.key_terms}
+                                | {' + '.join(f'{c}*({t})' for c, t, _ in terms) for terms in analysis.derived})}
 
 
-def _disjoint_across_ctas(starts, owners, width, name):
-    """CtaRefuse when two different CTAs touch a common byte of a written tensor. Every access is
-    taken as `width` bytes (the widest access on the tensor), which only adds bytes."""
-    # Merge each CTA's own intervals (sorted by CTA, then start; equal widths keep ends sorted).
+def _disjoint_across_ctas(starts, ends, owners, name):
+    """CtaRefuse when two different CTAs touch a common byte of a written tensor. Every access was
+    taken as the widest access on the tensor (_merged), which only adds bytes."""
+    if not len(starts):
+        return
+    # Merge each CTA's own intervals (sorted by CTA, then start).
     o = np.lexsort((starts, owners))
-    s2, w2 = starts[o], owners[o]
-    ends = s2 + width
+    s2, e2, w2 = starts[o], ends[o], owners[o]
+    # The furthest end so far within the CTA: ends of one CTA's intervals need not be sorted. Offsetting
+    # each CTA by more than the address range keeps the running maximum inside it.
+    span = int(e2.max()) - int(s2.min()) + 1
+    rank = np.cumsum(np.r_[0, w2[1:] != w2[:-1]]).astype(np.int64)
+    if (int(rank[-1]) + 1) * span > 2 ** 62:
+        raise CtaRefuse(f'{name}: too many written addresses to compare')
+    furthest = np.maximum.accumulate(e2 + rank * span) - rank * span
     new = np.ones(len(s2), dtype=bool)
-    new[1:] = (w2[1:] != w2[:-1]) | (s2[1:] >= ends[:-1])
+    new[1:] = (w2[1:] != w2[:-1]) | (s2[1:] >= furthest[:-1])
     heads = np.nonzero(new)[0]
-    g_start, g_end = s2[heads], np.maximum.reduceat(ends, heads)
+    g_start, g_end = s2[heads], np.maximum.reduceat(e2, heads)
     # A CTA's merged intervals are disjoint, so any overlap left in start order is between two CTAs.
     o = np.argsort(g_start, kind='stable')
     g_start, g_end = g_start[o], g_end[o]
@@ -1475,6 +2062,10 @@ def reduced_function(func, grid, reps):
             return tvm.tirx.const(values[lo], 'int32')
         if len(set(values[lo:hi])) == 1:
             return tvm.tirx.const(values[lo], 'int32')
+        step = values[lo + 1] - values[lo]
+        if all(b - a == step for a, b in zip(values[lo:hi], values[lo + 1:hi])):
+            # Evenly spaced coordinates (every value between two block indices, so none overflows).
+            return values[lo] + (index - lo) * step
         mid = (lo + hi) // 2
         return tvm.tirx.Select(index < mid, table(values, index, lo, mid), table(values, index, mid, hi))
 
