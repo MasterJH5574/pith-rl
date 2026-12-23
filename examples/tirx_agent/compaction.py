@@ -1012,7 +1012,8 @@ STATE_RECORDS = ('v1', 'v2')
 RECORD_HEADER = ('Controller record of this episode (checked by the controller against the sandbox and the '
                  'evaluation records at this compaction, not written by you). Where your note disagrees with '
                  'this record, the record is correct:')
-RECORD_RESULT_KEYS = ('candidate', 'status', 'stage', 'message', 'latency_ms', 'torch_ms', 'speedup')
+RECORD_RESULT_KEYS = ('candidate', 'status', 'stage', 'message', 'latency_ms', 'speedup_over_start_kernel', 'torch_ms',
+                      'speedup')
 RECORD_MESSAGE_CHARS = 400
 REATTACH_KERNEL_ONLY = ('Restored by the controller after this compaction (not a tool result, not a turn): the '
                         'current /workspace/kernel.py, read from the sandbox now.')
@@ -1090,7 +1091,7 @@ def last_evaluation(metadata):
 
 
 def latest_best(metadata):
-    """The best passing candidate ({'candidate', 'latency_ms', 'speedup'}) the latest evaluate result
+    """The best passing candidate (tool_result's best) the latest evaluate result
     that reports one named, or None."""
     for event in reversed(list(_calls(metadata.get('tirx_events', [])))):
         action, body = event.get('action') or {}, _body(event)
@@ -1149,7 +1150,8 @@ def verified_record(metadata, kernel, *, tools, turns_used, turns_total, generat
                          'is unchanged since then' if sha == digest else 'has changed since then')
                 lines.append(f"  {KERNEL} {state} (evaluated bytes: sha256 {sha[:16]}).")
         if best is not None:
-            timing = ', '.join(f'{k} {best[k]}' for k in ('latency_ms', 'speedup') if k in best)
+            timing = ', '.join(f'{k} {best[k]}' for k in ('latency_ms', 'speedup_over_start_kernel', 'speedup')
+                               if k in best)
             lines.append(f"- Best passing candidate so far: candidate {best['candidate']}"
                          + (f' ({timing}).' if timing else '.'))
         elif evaluation is not None:

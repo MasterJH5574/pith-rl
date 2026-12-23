@@ -394,10 +394,19 @@ def _kernel_frames(traceback):
             for m in KERNEL_FRAME.finditer(traceback or '')][-5:]
 
 
-def _timing(report):
-    """A passing report's latency and, where the timed baseline is PyTorch (the registry tasks
+# The timing of a pass as the model sees it, in this order. speedup_over_start_kernel: in an episode that starts from
+# a correct kernel (start_kernel.py), the start kernel's latency over this one's.
+START_SPEEDUP = 'speedup_over_start_kernel'
+TIMING_KEYS = ('latency_ms', START_SPEEDUP, 'torch_ms', 'speedup')
+BEST_KEYS = ('latency_ms', START_SPEEDUP, 'speedup')
+
+
+def _timing(report, start_ms=None):
+    """A passing report's latency, its speedup over the start kernel's start_ms (None: no start kernel) and, where the timed baseline is PyTorch (the registry tasks
     and attention; GEMM's is a TIRx kernel), the PyTorch time and the speedup over it."""
     timing = {'latency_ms': report['latency_ms']}
+    if start_ms is not None:
+        timing[START_SPEEDUP] = float(f'{start_ms / report["latency_ms"]:.3g}')
     torch_ms = report.get('baseline_ms')
     if str(report.get('baseline', '')).startswith('Torch') and torch_ms:
         timing.update(torch_ms=torch_ms, speedup=float(f'{torch_ms / report["latency_ms"]:.3g}'))
@@ -433,7 +442,7 @@ def verified_incumbent(result):
     """The passing candidate a tool_result reports as the best so far, as compaction keeps it;
     None when the result is not that candidate's pass."""
     if result.get('status') == 'passed' and result.get('candidate') == (result.get('best') or {}).get('candidate'):
-        return {k: result[k] for k in ('candidate', 'latency_ms', 'torch_ms', 'speedup') if k in result}
+        return {k: result[k] for k in ('candidate', *TIMING_KEYS) if k in result}
     return None
 
 
@@ -588,7 +597,7 @@ CPU_CHECK_RERUN = '; a check that takes longer is run again with a {rerun} s lim
 
 
 def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu_time=False,
-                findings=frozenset(), source=None, report_files=None):
+                findings=frozenset(), source=None, report_files=None, start_ms=None):
     """What the model sees for one evaluation: the candidate's id, its status (passed, failed or
     not_graded), for a failure its stage, message and details, for a pass its latency, and the
     fastest passing candidate so far (best: that candidate's record, or None). messages selects
@@ -596,7 +605,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     adds cpu_check_time (CPU_CHECK_TIME) when a gate run gave the report its time. A report reused from an
     earlier candidate (evaluate_reuse) adds reused (REUSED_RESULT). findings is the finding_feedback
     setting (finding_feedback.PARTS), source the candidate's kernel.py (for the text of the lines a
-    finding names) and report_files {tool: sandbox path} of the full reports written for it."""
+    finding names) and report_files {tool: sandbox path} of the full reports written for it. start_ms is
+    the start kernel's latency in an episode that starts from one (START_SPEEDUP)."""
     from .performance_reward import failure_credit
     from .start_grade import MARKER
 
@@ -608,10 +618,10 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     # candidate.
     unchecked = report.get('gpu_unchecked_pass')
     if isinstance(unchecked, dict) and not report.get('correct'):
-        shown.update(status='passed', **_timing(unchecked))
+        shown.update(status='passed', **_timing(unchecked, start_ms))
         kind = None
     elif report.get('correct') and report.get('eligible', True):
-        shown.update(status='passed', **_timing(report))
+        shown.update(status='passed', **_timing(report, start_ms))
     else:
         tool, check = _blocking_check(report, 'severity' in findings)
         shown['status'] = 'failed' if failure_credit(report) == -1 else 'not_graded'
@@ -718,8 +728,8 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             shown['cpu_check_time'] += CPU_CHECK_RERUN.format(rerun=ESCALATION_SECONDS)
     shown['best'] = None
     if best:
-        timing = _timing(best['report'])
-        shown['best'] = {'candidate': best['id'], **{k: timing[k] for k in ('latency_ms', 'speedup') if k in timing}}
+        timing = _timing(best['report'], start_ms)
+        shown['best'] = {'candidate': best['id'], **{k: timing[k] for k in BEST_KEYS if k in timing}}
     if next_steps and not (isinstance(unchecked, dict) and not report.get('correct')):
         shown['next_step'] = next_step(shown, kind, next_steps)
         if kind == 'checker_findings' and shown.get('status') == 'failed' and findings & {'next_step', 'report_file'}:
@@ -1120,7 +1130,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       evaluate_cpu_time=False, turn_cap_note=False, observation_elision='v10',
                       finding_feedback=frozenset(),
                       evaluate_reuse=False, deferred_remeasure=None, export_check=False, start_kernel=None,
-                      start_grade=None):
+                      start_grade=None, start_latency=None):
     """infer(input_ids, max_new_tokens) -> raw SGLang response; it raises ContextOverflow for a request
     that does not fit the server's input limit, which ends the episode at the context limit.
     max_context is the window the server accepts: every request keeps its input and max_new_tokens
@@ -1189,6 +1199,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     start_grade (start_grade.StartGrade) holds the grade of exactly those bytes, shared by the episodes that
     start from them: every evaluate of them returns its report, without the CPU gate or the judge. They
     are still no incumbent until evaluated, and tool_result shows what it shows of any pass.
+    start_latency() is the latency in ms that a pass's speedup over the start kernel is stated against
+    (start_grade.shown_reference); None states none.
     turn_cap_note reports max_turn_tokens as tokens_per_turn in every episode_progress (the caller
     states it in the instructions, turn_cap_instructions). observation_elision (OBSERVATION_ELISIONS)
     is how limit_lines cuts a command output over max_output_lines. finding_feedback
@@ -1379,7 +1391,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                         if 'report_file' in finding_feedback else None)
         return tool_result(report, record["id"], best, messages=evaluate_messages, next_steps=evaluate_next_step,
                            cpu_time=evaluate_cpu_time, findings=finding_feedback, source=source,
-                           report_files=report_files)
+                           report_files=report_files, start_ms=start_latency() if start_latency else None)
 
     async def record_draft(event):
         """Keep the workspace kernel after a tool that may have changed it; its digest, or None."""

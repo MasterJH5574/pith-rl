@@ -20,7 +20,8 @@ the start kernel is evaluated by the finalizer like any saved kernel.py. With "s
 Variants live in setup/tirx-b200/start-kernels/variants.json, keyed by id
 ``<task>__start_<rung>_<sha256[:8]>``; each kernel's source is start-kernels/kernels/<sha256>.py. The
 recorded start latency (``latency_ms``) is the kernel's median rollout latency on the judge it was
-measured on (``latency_source``); analysis only, never shown to the model.
+measured on (``latency_source``). The model is shown no latency of it; the result of a passing evaluate
+states that kernel's speedup over it (start_grade.shown_reference, core.START_SPEEDUP).
 
 The kernels are stored without comments or docstrings (strip_comments) to keep the start neutral: a
 comment written in an earlier episode must not point the model at a reference file or a pattern.

@@ -624,6 +624,34 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(start_grade.requests_saved(stored.metadata), 1)
         self.assertEqual(start_grade.requests_saved(real.metadata), 0)
 
+    async def test_a_pass_states_its_speedup_over_the_start(self):
+        for start_latency in (None, lambda: .1):
+            sample, _, requests = await self.phase([EVALUATE, LOOK], Evaluator(.05), max_turns=2,
+                                                   start_latency=start_latency)
+            result = sample.metadata['tirx_events'][0]['observation']['tool_result']
+            if start_latency is None:
+                self.assertNotIn('start_kernel', json.dumps(result))
+                continue
+            self.assertEqual(list(result)[:4], ['candidate', 'status', 'latency_ms', 'speedup_over_start_kernel'])
+            self.assertEqual((result['speedup_over_start_kernel'], result['best']['speedup_over_start_kernel']), (2., 2.))
+            self.assertIn('"speedup_over_start_kernel": 2.0', requests[-1])
+
+    async def test_the_shown_reference_never_waits(self):
+        recorded = VARIANT.latency_ms
+        self.assertEqual(start_grade.shown_reference(VARIANT, None), recorded)
+        grade = make_grade(.2)
+        self.assertEqual(start_grade.shown_reference(VARIANT, grade), recorded)  # a timing near the recorded one
+        timing = grade.timing.result()[0]
+        grade.timing = asyncio.get_running_loop().create_future()
+        self.assertEqual(start_grade.shown_reference(VARIANT, grade), recorded)
+        grade.timing.set_result(({**timing, 'off': 'timed off'}, None))
+        self.assertEqual(start_grade.shown_reference(VARIANT, grade), .2)
+        self.assertEqual((await start_grade.reward_reference(VARIANT, grade))['latency_ms'], .2)
+        failed = asyncio.get_running_loop().create_future()
+        failed.set_result((None, 'not timed: E'))
+        grade.timing = failed
+        self.assertEqual(start_grade.shown_reference(VARIANT, grade), recorded)
+
     async def test_the_start_is_no_incumbent_until_it_is_evaluated(self):
         stored = Evaluator(9.)
         sample, _, requests = await self.phase([LOOK, LOOK], stored, max_turns=2, start_grade=self.grade,

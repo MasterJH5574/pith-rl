@@ -350,6 +350,13 @@ async def reward_reference(variant, grade):
             'recorded_ms': variant.latency_ms, 'timed_ms': timed, 'reason': timing['off'] if fresh else reason}
 
 
+def shown_reference(variant, grade):
+    """The latency an evaluate result states a kernel's speedup over the start kernel against: reward_reference's,
+    without waiting for the group's timing (the recorded one until it is there)."""
+    timing = grade.timing.result()[0] if grade is not None and grade.timing.done() else None
+    return timing['report']['latency_ms'] if timing and 'off' in timing else variant.latency_ms
+
+
 def configure(config, variant, image, runtime, output, directory=CORRECTNESS, group=None):
     """(StartGrade or None, the episode's tirx_start_grade record or None) for "start_kernel_pregraded" and the
     episode's start-kernel variant (None: not a start-kernel episode, so nothing to share). Begins the timing

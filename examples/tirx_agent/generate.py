@@ -33,7 +33,7 @@ from . import episode_clock, inference_records, kernel_stub, start_kernel
 from .rollout_progress import track as track_rollout_progress
 from .episode_clock import EpisodeClock, WaitCapExceeded
 from . import gpu_run, run_tool
-from .start_grade import configure as configure_start_grade, reward_reference
+from .start_grade import configure as configure_start_grade, reward_reference, shown_reference
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
                           open_sandbox, sandbox_runtime)
 from .task_registry import (COMMAND_SECONDS, SANDBOX_MEMORY, get_task, knowledge_base, require_runnable, row_shape, sandbox_shape,
@@ -833,7 +833,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
     if stub is not None:
         phase_options['seeded_kernel'] = stub
     if start is not None:
-        phase_options.update(start_kernel=start.source, start_grade=start_grade)
+        phase_options.update(start_kernel=start.source, start_grade=start_grade,
+                             start_latency=lambda: shown_reference(start, start_grade))
     try:
         async with open_sandbox(lambda: make_environment(image, task=task, runtime=execution_runtime,
                                     log_dir=directory / 'commands', memory=sandbox_memory, workspace_size='4g',
@@ -875,7 +876,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                                   - sample.metadata['tirx_token_costs']['generated_tokens'])
                 passed = tool_result(best['report'], best['id'], best, messages=messages,
                                      next_steps=phase_options['evaluate_next_step'],
-                                     cpu_time=phase_options['evaluate_cpu_time'])
+                                     cpu_time=phase_options['evaluate_cpu_time'],
+                                     start_ms=shown_reference(start, start_grade) if start is not None else None)
                 # A first-correct turn of several calls continues with a response for each call.
                 results = sample.metadata.get('tirx_first_correct_results')
                 ids = continuation_ids(phase_options, tokenizer)
