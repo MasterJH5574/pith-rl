@@ -17,7 +17,8 @@ pipeline, run in the sandbox as before (the shims then explain the whole-command
 
 What evaluate depends on is untouched: its requests upload remote_executor.py and its own files
 exactly as before; run requests upload remote_runner.py, run_kernel.py and the timing helpers,
-never an oracle, reference, test input or evaluation worker. Both kinds take kcoral's exclusive
+never a test input of an evaluation. A run_kernel --task-case request also uploads the task's public NumSim
+case (case_files), which the task's sandbox already shows the model. Both kinds take kcoral's exclusive
 GPU lease for their GPU work, so a run never overlaps an evaluation's timed work, and both share
 our client's in-flight slots and lease turns (kcoral_evaluator.kcoral_slot, KCORAL_HEADERS):
 a run can delay an evaluation but not change what it measures or decides.
@@ -94,6 +95,9 @@ DEVICE_FAILED = ('{tool}: the GPU service failed before running your command; th
 COMPILE_CUDA_WARNING = re.compile(
     r'^\S*torch/cuda/__init__\.py:\d+: UserWarning: CUDA initialization: .*cudaGetDeviceCount.*\n'
     r'(?:  return torch\._C\._cuda_getDeviceCount\(\) > 0\n?)?', re.MULTILINE)
+# A --task-case run whose comparison (remote_runner.compare_case) did not finish: ours, not the kernel's.
+NOT_COMPARED = ('run_kernel: the launch finished, but the comparison of its outputs with the task case did not; this '
+                'says nothing about the kernel.')
 CRASH_SIGNALS = {4: 'SIGILL', 5: 'SIGTRAP', 6: 'SIGABRT', 7: 'SIGBUS', 8: 'SIGFPE', 9: 'SIGKILL',
                  11: 'SIGSEGV', 24: 'SIGXCPU', 31: 'SIGSYS'}
 
@@ -200,7 +204,7 @@ def absolute_arguments(argv, cwd):
     if cwd == WORKSPACE:
         return list(argv)
     valued = {'--entry', '--set', '--inputs', '--fill', '--raw', '--show', '--expect', '--atol', '--rtol', '--save',
-              '--reps', '--ctas'}
+              '--save-only', '--reps', '--ctas'}
     out, expect, positional = [], None, False
     for arg in argv:
         if expect is not None:
@@ -225,6 +229,7 @@ def _parser():
     parser.add_argument('file')
     parser.add_argument('--inputs')
     parser.add_argument('--save', default=DEFAULT_SAVE)
+    parser.add_argument('--task-case', action='store_true')
     return parser
 
 
@@ -355,12 +360,25 @@ def harness_request(tool, argv, cwd):
     return request
 
 
+def case_files(task, size=None):
+    """{name: text} of the task's public NumSim case for run_kernel --task-case: public_case.py, the oracle
+    modules the task's sandbox mounts under /opt (task_registry.task_mounts), and the task's entry. GEMM's
+    case needs no oracle, and its trusted files, a reference kernel among them, are never sent."""
+    from .task_registry import LEGACY_TASKS, get_task
+    spec = get_task(task)
+    names = {'gemm': (), 'attention': ('attention_reference.py',)}[task] if task in LEGACY_TASKS else spec.trusted_files
+    entry = {'name': task, 'parameters': list(spec.parameters), 'oracle': {'module': spec.shape(size).oracle.get('module')}}
+    return {**{name: (BASE / name).read_text() for name in ('public_case.py', *names)},
+            'public_case.json': json.dumps(entry)}
+
+
 class GpuRunner:
     """The episode's GPU runs: one at a time (a lock), counted against `limit`, each recorded under
     `directory`. Reached by a whole command (__call__, tool) or from inside any command through the
     request channel (serve)."""
 
-    def __init__(self, url, directory, *, limit=DEFAULT_LIMIT, launch_deadline=True, precompile=False):
+    def __init__(self, url, directory, *, limit=DEFAULT_LIMIT, launch_deadline=True, precompile=False, task=None,
+                 size=None):
         self.url = url
         self.directory = Path(directory)
         self.limit = limit
@@ -371,6 +389,7 @@ class GpuRunner:
                            if precompile else None)
         self.used = 0
         self.trusted = {name: path.read_text() for name, path in TRUSTED.items()}
+        self.case = case_files(task, size) if task else None  # run_kernel --task-case
         self.module = (BASE / 'remote_runner.py').read_text()
         self.lock = asyncio.Lock()
 
@@ -711,6 +730,13 @@ class GpuRunner:
             lines.append(f'run_kernel: the {what} was stopped at its time limit; the kernel may not terminate.')
         elif signal in CRASH_SIGNALS:
             lines.append(f'run_kernel: the {what} process ended with {CRASH_SIGNALS[signal]}.')
+        case = envelope.get('case') or {}
+        if case.get('exit_code') in (0, 1, 2):
+            lines.append(case.get('stdout', '').rstrip())
+            code, stderr = case['exit_code'], case.get('stderr', '')
+        elif envelope.get('task_case'):
+            lines.append(NOT_COMPARED)
+            code = 1
         if envelope.get('step') == 'compile':
             stderr = COMPILE_CUDA_WARNING.sub('', stderr)
         if code not in (0, 2) and stderr.strip():
@@ -723,14 +749,21 @@ class GpuRunner:
         manifest = {'files': {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}}
         if self.launch_deadline:
             manifest['launch_deadline'] = True  # remote_runner.compile_user
+        trusted, case = self.trusted, self.case is not None and _parser().parse_known_args(args)[0].task_case
+        if case:
+            manifest['task_case'] = True  # remote_runner.run_user
+            trusted = {**trusted, **self.case}
         p = Program()
         for name, data in sorted(files.items()):
             p.upload_file(blob=data, path='user/' + name)
         m = p.upload(kind='module', source=self.module)
         compile_ = p.get_function(module=m, name='compile_user', cpu_only=True)
         run = p.get_function(module=m, name='run_user')
-        r = p.run(fn=run, args=[p.run(fn=compile_, args=[self.trusted, manifest, args]), self.trusted, manifest, args])
-        p.return_(key='run', value=r)
+        prepared = p.run(fn=compile_, args=[trusted, manifest, args])
+        p.return_(key='run', value=p.run(fn=run, args=[prepared, trusted, manifest, args]))
+        if case:  # after the lease, and after the launch's own result is returned
+            compare = p.get_function(module=m, name='compare_case', cpu_only=True)
+            p.return_(key='rendered', value=p.run(fn=compare, args=[trusted, prepared, args]))
         return self.execute(p, REQUEST_SECONDS, GPU_RUN_LEASE_SECONDS['run_kernel'],
                             'profile' if '--profile' in args else 'gpu_run')
 
@@ -832,7 +865,7 @@ class GpuRunner:
 
 def rendered_outcome(results, service):
     """The request's outcome: the 'run' result with what the cpu_only rendering after it returned
-    (remote_runner.render_profile). When kcoral stopped that rendering itself (it saw a CUDA call, or could
+    (remote_runner.render_profile, compare_case). When kcoral stopped that rendering itself (it saw a CUDA call, or could
     not watch for one), the capture stands without its text form: the request completed, and `service`
     keeps the error as render_error. Any other failure, such as a GPU error found while the lease was
     given up, stays the request's."""

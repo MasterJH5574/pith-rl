@@ -1458,5 +1458,68 @@ class ExpressionTest(unittest.TestCase):
             self.run_kernel.evaluate('[Y for v in range(2)]', {}, '--show')
         self.assertIn("NameError: name 'Y' is not defined", str(caught.exception))
 
+
+class RawInputTest(unittest.TestCase):
+    """--inputs arrays whose .npz lost their ml_dtypes type: |V2 is bfloat16, anything else is refused."""
+
+    def setUp(self):
+        try:
+            import ml_dtypes
+            import numpy as np
+        except ImportError:
+            self.skipTest('numpy or ml_dtypes is not installed here')
+        self.np, self.ml = np, ml_dtypes
+        self.kernel = _module('run_kernel')
+
+    def loaded(self, **arrays):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'x.npz'
+            self.np.savez(path, **arrays)
+            with self.np.load(path) as archive:
+                return {key: archive[key] for key in archive.files}
+
+    def test_bf16_arrays_keep_their_bits_and_read_as_values(self):
+        np, bf16 = self.np, self.ml.bfloat16
+        bits = np.arange(2**16, dtype='uint16').reshape(256, 256)
+        X = self.loaded(X=bits.view(bf16))['X']
+        self.assertEqual(X.dtype.str, '|V2')  # what np.savez makes of bfloat16
+        stored = self.kernel.to_storage('X', (256, 256), 'bfloat16', X, False)
+        self.assertEqual((stored.dtype, stored.tobytes()), (np.dtype('uint16'), bits.tobytes()))
+        host = self.kernel.device_value('X', (256, 256), 'bfloat16', X, False)
+        self.assertEqual((host.dtype, host.tobytes()), (np.dtype(bf16), bits.tobytes()))
+        values = self.loaded(X=np.array([1.5, -2.0], dtype=bf16))
+        self.assertEqual(self.kernel.widened(values['X']).tolist(), [1.5, -2.0])
+        self.assertEqual(self.kernel.evaluate('X * 2', values, '--set Y=').tolist(), [3.0, -4.0])
+        self.assertEqual(self.kernel.to_storage('X', (2,), 'bfloat16', values['X'], True).dtype, np.dtype('uint16'))
+
+    def test_shape_and_other_types_are_refused_with_the_reason(self):
+        np, bf16, refused = self.np, self.ml.bfloat16, self.kernel.RunError
+        X = self.loaded(X=np.ones((4, 8), dtype=bf16))['X']
+        with self.assertRaisesRegex(refused, r'has shape \(8, 4\); the value given has shape \(4, 8\)'):
+            self.kernel.to_storage('X', (8, 4), 'bfloat16', X, False)
+        with self.assertRaisesRegex(refused, r'declared float32; the array given has dtype \|V2'):
+            self.kernel.to_storage('X', (4, 8), 'float32', X, False)
+        fp8 = self.loaded(X=np.ones(4, dtype=self.ml.float8_e4m3fn))['X']
+        with self.assertRaisesRegex(refused, r'dtype \|V1, 1-byte elements .* --raw X'):
+            self.kernel.to_storage('X', (4,), 'float8_e4m3fn', fp8, False)
+        self.assertEqual(self.kernel.to_storage('X', (4,), 'float8_e4m3fn', fp8, True).tolist(), [0x38] * 4)
+        self.assertEqual(self.kernel.widened(fp8).tolist(), [0x38] * 4)  # with --raw, prints show the bytes
+        pair = np.zeros(4, dtype=[('a', 'u1'), ('b', 'u1')])
+        for bad, shown in ((pair, 'V2'), (np.array(['a', 'b', 'c', 'd']), '<U1')):
+            with self.subTest(dtype=bad.dtype), self.assertRaisesRegex(refused, shown):
+                self.kernel.to_storage('X', (4,), 'bfloat16', bad, False)
+
+    def test_the_check_before_a_run_accepts_them(self):
+        np = self.np
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'x.npz'
+            np.savez(path, X=np.ones((4, 8), dtype=self.ml.bfloat16))
+            options = self.kernel.command_line().parse_args(['k.py', '--inputs', str(path), '--expect', 'Y=X * 2'])
+            check = lambda dtype: self.kernel.check_arguments(options, signature=(
+                'k', [('X', (4, 8), dtype), ('Y', (4, 8), 'bfloat16')]))
+            self.assertIsNone(check('bfloat16'))
+            self.assertIn('declared float32; the array given has dtype |V2', check('float32')[0])
+
+
 if __name__ == '__main__':
     unittest.main()

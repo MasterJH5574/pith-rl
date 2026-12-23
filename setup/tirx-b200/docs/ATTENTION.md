@@ -69,6 +69,8 @@ python /opt/harness_check.py numsim /workspace/kernel.py
 ```
 
 Read the returned findings and repair errors. `incomplete` is not `clean`.
+When NumSim's outputs differ from the expected ones, `report.mismatches` gives, for
+each output, the failed elements per axis and a sample of them.
 Dump writes `/workspace/kernel.cuda` and `/workspace/kernel.ptx`; inspect narrow
 sections with rg/sed. These commands have no GPU access. `evaluate` separately
 runs trusted CPU checks and then the isolated kcoral GPU
@@ -108,6 +110,7 @@ callbacks are unsupported. CPU Torch is available for diagnostic prototypes.
 
 Use `python /opt/harness_check.py synccheck`, `racecheck`, `dump`, or `numsim`
 with `/workspace/kernel.py`. NumSim checks a uniform-score window-boundary case;
+on a mismatch, `report.mismatches` gives the failed elements per axis and a sample of them;
 GPU evaluation independently tests random, extreme, boundary and changed inputs.
 A defect that a CPU check proves fails the kernel; when a check does not finish,
 the GPU tests decide. Numerical tolerance is

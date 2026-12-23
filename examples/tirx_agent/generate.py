@@ -841,7 +841,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 env = gpu_run.RunnerEnvironment(env, gpu_run.GpuRunner(config['judge_url'], directory / 'gpu-runs',
                                                                        limit=gpu_run_limit,
                                                                        launch_deadline=launch_deadline,
-                                                                       precompile=precompile_python))
+                                                                       precompile=precompile_python,
+                                                                       task=task, size=sandbox_shape(task, shape)))
             if stub is not None:
                 await kernel_stub.seed(env, stub)
                 (directory / 'kernel-stub.py').write_text(stub)

@@ -137,7 +137,7 @@ SPEC_FILE_LIMIT = 4 * 1024**2
 # guide now has only its own name, and no pin may put task content under the generic one.
 GENERIC_GUIDE = '/opt/tirx-docs/EXPLORATION.md'
 IMAGE_TOOL_FILES = {'harness_check.py', 'cpu_gate.py', 'factory_contract.py', 'exploration_contract.py',
-                    'checker_compat.py', 'tirx-exec.py'}
+                    'checker_compat.py', 'public_case.py', 'tirx-exec.py'}
 
 
 # Knowledge-base files (task_registry.knowledge_base_mounts) may replace or add documents anywhere
@@ -419,7 +419,7 @@ def opt_view(image_opt, view, files, binds=None, masks=()):
 # executor promoted before gate pins existed pins none, and one promoted before the contracts were
 # pinned pins only LEGACY_GATE_FILES; their sandboxes keep the image's copies of the rest.
 GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py', 'factory_contract.py',
-              'exploration_contract.py')
+              'exploration_contract.py', 'public_case.py')
 LEGACY_GATE_FILES = ('cpu_gate.py', 'checker_compat.py', 'harness_check.py')
 
 
