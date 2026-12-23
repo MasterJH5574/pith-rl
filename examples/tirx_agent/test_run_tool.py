@@ -855,6 +855,54 @@ class ChannelTest(unittest.TestCase):
                 self.assertIn(expected, reply['output'])
         self.assertEqual(runner.used, 0)
 
+    def test_other_forms_of_profiler_and_sanitizer_options_from_real_episodes(self):
+        from examples.tirx_agent import gpu_run
+        run = ['python', '/workspace/.tirx/run_kernel.py', 'kernel.py', '--fill', '1']
+
+        def ncu(*options, application=run):
+            request = gpu_run.harness_request('kcoral_ncu', ['-o', 'p.ncu-rep', '-f', *options, '--', *application],
+                                              '/workspace')
+            self.assertIsInstance(request, dict, request)
+            return request['ncu_args'], request['application'], request['notes']
+
+        names = ['gpu__time_duration.sum', 'sm__cycles_elapsed.avg']
+        joined = ['--metrics', ','.join(names)]
+        self.assertEqual(ncu('-e', names[0], '-e', names[1]), (joined, run, [
+            'kcoral_ncu: the metrics given with -e were passed as --metrics NAME,NAME; -e sets an environment variable.']))
+        stalled = 'smsp__average_warps_issue_stalled_*'
+        self.assertEqual(ncu('-e', names[0], '-e', stalled)[0], ['--metrics', f'{names[0]},{stalled}'])
+        self.assertEqual(ncu('--metrics', names[0], '--metrics', names[1]), (joined, run, [
+            'kcoral_ncu: the --metrics options were joined into one, --metrics NAME,NAME; ncu takes it once.']))
+        self.assertEqual(ncu('--launch-count', '1', '-m', ','.join(names)), (['--launch-count', '1', *joined], run, [
+            'kcoral_ncu: the metrics given with -m were passed as --metrics NAME,NAME; ncu has no -m.']))
+        self.assertEqual(ncu('-c', '1', '-s', 'SpeedOfLight', '-s', 'Occupancy'), (
+            ['-c', '1', '--section', 'SpeedOfLight', '--section', 'Occupancy'], run,
+            ["kcoral_ncu: -s was read as --section for SpeedOfLight, Occupancy; ncu's -s is --launch-skip."]))
+        self.assertEqual(ncu(application=[*run, '--', '--set', 'full']), (['--set', 'full'], run, [
+            "kcoral_ncu: the ncu options after the application were applied: --set full. Put them before '--'."]))
+        # The forms ncu takes stay as given, without a note, and so does what cannot be placed.
+        for options in (['-s', '2', '-c', '1'], ['--metrics', joined[1]], ['--metrics', 'group:x,y'], ['-m', 'full']):
+            self.assertEqual(ncu(*options), (options, run, []))
+        for application in (['python', 'a.py', '--', '--set', 'full'], [*run, '--', '--bogus', 'full'],
+                            [*run, '--', '-e', 'A=1']):
+            self.assertEqual(ncu(application=application), ([], application, []))
+        request = gpu_run.harness_request('kcoral_ncu', ['-o', 'p', '-e', 'a__b=1', '-e', 'A=x.y', '--', *run], '/workspace')
+        self.assertEqual((request['ncu_args'], request['env'], request['notes']), ([], {'a__b': '1', 'A': 'x.y'}, []))
+        self.assertIn('give the variable as NAME=VALUE',
+                      gpu_run.harness_request('kcoral_ncu', ['-o', 'p', '-e', 'a__b', '--', *run], '/workspace'))
+
+        def sanitizer(*arguments):
+            request = gpu_run.harness_request('kcoral_compute_sanitizer', ['--', *arguments], '/workspace')
+            return request['arguments'], request['notes']
+
+        options = ['--tool', 'memcheck', '--error-exitcode', '9']
+        self.assertEqual(sanitizer(*options, '/work/san_all.py', '--n', '3'), (
+            [*options, 'python', '/work/san_all.py', '--n', '3'],
+            ['kcoral_compute_sanitizer: the application was run as `python /work/san_all.py`.']))
+        for given in ([*options, 'python', '/work/san_all.py'], ['--log-file', 'x.py', 'python', 'a.py'],
+                      [*options, './app'], ['--bogus', 'a.py'], ['--help']):
+            self.assertEqual(sanitizer(*given), (given, []))
+
     def test_the_controllers_environment_never_reaches_a_request(self):
         from examples.tirx_agent import gpu_run
         # Wherever the option stands: the shim moves a profiler's options after '--' before it.

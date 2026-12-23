@@ -8,10 +8,12 @@ command, redirected, inside a script) this only checks the arguments and prints 
 `--prepare-request` is the controller's mode: it writes the parsed request and the packed inputs
 under .tirx/request/ for the controller to send. For kcoral_ncu and kcoral_nsys it first applies a
 profiler's own command line given after '--' (`-- ncu OPTIONS APP`) as capture options, matches a
-plain `-k NAME` as a kernel-name prefix, and sends run_kernel.py's FILE when the application is
-run_kernel.py. A Python interpreter named first after kcoral_python's '--' is left out (the arguments
-after '--' are Python's own), and a profiled run_kernel.py given by another path ending in
-.tirx/run_kernel.py or tk/run_kernel.py runs as /workspace/.tirx/run_kernel.py. A sent file named by its
+plain `-k NAME` as a kernel-name prefix, reads other forms of ncu's options (ncu_options), and sends
+run_kernel.py's FILE when the application is run_kernel.py. A script given to
+kcoral_compute_sanitizer without `python` runs with it. A Python interpreter named first after
+kcoral_python's '--' is left out (the arguments after '--' are Python's own), and a profiled
+run_kernel.py given by another path ending in .tirx/run_kernel.py or tk/run_kernel.py runs as
+/workspace/.tirx/run_kernel.py. A sent file named by its
 absolute path here is given by its path there (use_sent_paths). Before a request goes to the GPU,
 gpu_precheck.py answers here one that is certain to fail there.
 """
@@ -180,6 +182,81 @@ def profiler_command_line(tool, argv, notes):
     return [*argv[:boundary], *options, '--', *inner[start:]]
 
 
+METRIC = re.compile(r'(\w+:)?[a-z][a-z0-9]*__[\w.*]+')  # ncu's unit__name.rollup
+
+
+def _options_end(tool, arguments):
+    """Where the tool's own options end in `arguments`, or None when the pre-check refuses or cannot place one."""
+    import gpu_precheck
+    try:
+        return gpu_precheck.check_options(tool, arguments)
+    except Exception:
+        return None
+
+
+def ncu_options(argv, notes):
+    """kcoral_ncu's argv with the forms of an ncu option that can mean one thing only written as ncu takes them:
+    metrics given with -e (a name with a dot or * is no variable's), with -m or by several --metrics as one --metrics
+    list, `-s NAME` as `--section NAME`, and ncu options after run_kernel.py's arguments and a second '--',
+    which run_kernel.py does not take, before the first one."""
+    if '--' not in argv:
+        return argv
+    boundary = argv.index('--')
+    given, application = argv[:boundary], argv[boundary + 1:]
+    if '--' in application and any(posixpath.basename(token) == 'run_kernel.py' for token in application[:2]):
+        end = application.index('--')
+        trailing = application[end + 1:]
+        if trailing and _options_end('kcoral_ncu', trailing) == len(trailing):
+            notes.append(f"kcoral_ncu: the ncu options after the application were applied: {shlex.join(trailing)}. "
+                         "Put them before '--'.")
+            given, application = [*given, *trailing], application[:end]
+    out, metrics, forms, sections, at = [], [], [], [], None
+    tokens = iter(given)
+    for token in tokens:
+        name, equals, value = token.partition('=')
+        if name not in ('-e', '--env', '-m', '--metrics', '-s'):
+            out.append(token)
+            continue
+        if not equals:
+            value = next(tokens, None)
+            if value is None:
+                out.append(token)
+                continue
+        listed = value.split(',')
+        if name == '--metrics' or name == '-m' and all(map(METRIC.fullmatch, listed)) or name in ('-e', '--env') and all(
+                METRIC.fullmatch(metric) and re.search('[.*]', metric) for metric in listed):
+            at = len(out) if at is None else at
+            metrics.append(value)
+            forms.append(name)
+        elif name == '-s' and re.fullmatch(r'[A-Z]\w*', value):
+            out += ['--section', value]
+            sections.append(value)
+        else:
+            out += [token] if equals else [token, value]
+    if metrics:
+        out[at:at] = ['--metrics', ','.join(metrics)]
+    if '-e' in forms or '--env' in forms:
+        notes.append('kcoral_ncu: the metrics given with -e were passed as --metrics NAME,NAME; -e sets an environment '
+                     'variable.')
+    elif '-m' in forms:
+        notes.append('kcoral_ncu: the metrics given with -m were passed as --metrics NAME,NAME; ncu has no -m.')
+    elif len(forms) > 1:
+        notes.append('kcoral_ncu: the --metrics options were joined into one, --metrics NAME,NAME; ncu takes it once.')
+    if sections:
+        notes.append(f"kcoral_ncu: -s was read as --section for {', '.join(sections)}; ncu's -s is --launch-skip.")
+    return [*out, '--', *application]
+
+
+def sanitizer_python(arguments, notes):
+    """compute-sanitizer's arguments with `python` before a script given as the application itself, which the
+    sanitizer cannot start ("Error launching target app.")."""
+    end = _options_end('kcoral_compute_sanitizer', arguments)
+    if end is None or end >= len(arguments) or not arguments[end].endswith('.py'):
+        return arguments
+    notes.append(f'kcoral_compute_sanitizer: the application was run as `python {arguments[end]}`.')
+    return [*arguments[:end], 'python', *arguments[end:]]
+
+
 def kernel_name_prefix(ncu_args, notes):
     """A plain `-k NAME` (or --kernel-name NAME) as a prefix match of kernel names (regex:^NAME)."""
     out, rewrite = [], False
@@ -335,6 +412,8 @@ def request_for(tool, argv, cwd, own_environment=True):
     if tool == 'kcoral_python':
         argv = python_arguments(argv, notes)
     argv = profiler_command_line(tool, argv, notes)
+    if tool == 'kcoral_ncu':
+        argv = ncu_options(argv, notes)
     bare = None if own_environment else valueless_environment(argv)  # after the options were moved
     if bare is not None:
         sys.exit(f'{tool}: -e {bare}: give the variable as NAME=VALUE')
@@ -354,7 +433,7 @@ def request_for(tool, argv, cwd, own_environment=True):
         request.update(application=application, export=output, force_overwrite=args.force_overwrite)
     elif tool == 'kcoral_compute_sanitizer':
         args, forwarded = parsed
-        forwarded = trusted_run_kernel(tool, forwarded, notes)
+        forwarded = trusted_run_kernel(tool, sanitizer_python(forwarded, notes), notes)
         request.update(arguments=forwarded, fetch=args.fetch, force_overwrite=args.force_overwrite,
                        output_dir=_absolute(args.output_dir, cwd) if args.output_dir else None)
     else:  # kcoral_iket
