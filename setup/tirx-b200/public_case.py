@@ -225,17 +225,22 @@ def registry_case(entry):
     return Case(name, buffers, {names[buffer]: array for buffer, array in state.items()}, assess)
 
 
-def control_inputs(entry, dtypes):
+def control_inputs(entry, dtypes, short=False):
     """[(position, buffer, array)] of a registry task's control inputs, every input of one of these dtypes, as its
-    public case holds them: what synccheck and racecheck run a kernel on, beside zeros in every other buffer."""
+    public case holds them: what synccheck and racecheck run a kernel on, beside zeros in every other buffer.
+    short: the smaller values its oracle sets for those checks (CHECK_INPUTS) instead, [] for a task without."""
     oracle = importlib.import_module(entry['oracle']['module'].removesuffix('.py'))
-    control = [(i, name) for i, (name, _, dtype, role) in enumerate(oracle.BUFFERS) if role != 'output' and dtype in dtypes]
-    if not control:
-        return []
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', RuntimeWarning)
-        _, inputs = oracle.numsim_case()
-    return [(i, entry['parameters'][i], np.ascontiguousarray(inputs[name])) for i, name in control]
+    control = [(i, name, dtype) for i, (name, _, dtype, role) in enumerate(oracle.BUFFERS)
+               if role != 'output' and dtype in dtypes]
+    if short:
+        inputs = getattr(oracle, 'CHECK_INPUTS', None)
+        if inputs is None:
+            return []
+    elif control:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', RuntimeWarning)
+            _, inputs = oracle.numsim_case()
+    return [(i, entry['parameters'][i], np.ascontiguousarray(inputs[name], dtype=dtype)) for i, name, dtype in control]
 
 
 def _bf16_case(name, values, assess):

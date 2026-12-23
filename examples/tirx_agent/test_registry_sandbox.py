@@ -101,6 +101,8 @@ class HarnessCheckRegistryTests(unittest.TestCase):
         sys.path.insert(0, str(BASE))
         self.addCleanup(sys.path.remove, str(BASE))
         self.calls = []
+        self.checked = []  # the inputs of each synccheck and racecheck run
+        self.verdicts = []  # the verdicts of the next runs, an exception to raise; then clean
         self.analyzed_arch = None
 
     @contextlib.contextmanager
@@ -121,9 +123,12 @@ class HarnessCheckRegistryTests(unittest.TestCase):
         def checker(mode):
             def run(func, inputs):
                 calls.append((mode, {k: (str(v.dtype), v.shape) for k, v in inputs.items()}))
-                self.checked = inputs
+                self.checked.append(inputs)
                 self.analyzed_arch = json.loads(func.attrs['backend_config'])['cuda']['arch']
-                return types.SimpleNamespace(to_dict=lambda: {'verdict': 'clean', 'findings': []})
+                verdict = self.verdicts.pop(0) if self.verdicts else 'clean'
+                if isinstance(verdict, Exception):
+                    raise verdict
+                return types.SimpleNamespace(to_dict=lambda: {'verdict': verdict, 'findings': []})
             return run
         harness.synccheck, harness.racecheck = checker('synccheck'), checker('racecheck')
         numsim = types.ModuleType('tirx_harness.numsim')
@@ -197,25 +202,55 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                 control = [name for name, _, dtype, role in oracle.BUFFERS if role != 'output' and dtype == 'int32']
                 # An integer input of another width needs a place in harness_check.CONTROL_DTYPES.
                 self.assertLessEqual({dtype for _, _, dtype, _ in oracle.BUFFERS}, {'bfloat16', 'float32', 'uint8', 'int32'})
-                case = oracle.numsim_case()[1] if control else {}
+                case = {**(oracle.numsim_case()[1] if control else {}), **getattr(oracle, 'CHECK_INPUTS', {})}
                 with self.tool(task, self.untouched) as tool, contextlib.ExitStack() as stack:
                     if not control:  # such a task's check does not make its case
                         stack.enter_context(mock.patch.object(oracle, 'numsim_case', side_effect=AssertionError))
                     for mode in ('synccheck', 'racecheck'):
                         report = tool.check(kernel, mode)['report']
+                        checked, = self.checked
+                        self.checked.clear()
                         for name, *_ in oracle.BUFFERS:
                             if name in control:
-                                np.testing.assert_array_equal(self.checked[name], case[name])
-                                self.assertTrue(self.checked[name].any())
+                                np.testing.assert_array_equal(checked[name], case[name])
+                                self.assertTrue(checked[name].any())
                             else:
-                                self.assertFalse(self.checked[name].any(), name)
+                                self.assertFalse(checked[name].any(), name)
                         self.assertEqual('inputs' in report, bool(control))
                 if control:
                     steered[task] = control
-                    self.assertIn(', '.join(control), report['inputs'])
+                    for name in control:
+                        self.assertIn(name, report['inputs'])
         self.assertEqual(steered, {'gdn_prefill': ['CU_SEQLENS'], 'kda_prefill': ['CU_SEQLENS'],
                                    'grouped_gemm': ['M_INDPTR'], 'grouped_fp8_gemm': ['M_INDICES'],
                                    'paged_gqa_decode': ['PAGE_TABLE', 'KV_LEN']})
+
+    def test_a_short_run_settles_only_a_kernel_without_an_error(self):
+        for task in ('gdn_prefill', 'kda_prefill'):
+            oracle = importlib.import_module(f'{task}_reference')
+            short = oracle.CHECK_INPUTS['CU_SEQLENS']
+            # Starts and lengths are the task's own modulo 128, every length above 128, one above 256.
+            lengths = [b - a for a, b in zip(short, short[1:])]
+            self.assertEqual([x % 128 for x in short], [x % 128 for x in oracle.CU])
+            self.assertEqual([x % 128 for x in lengths], [x % 128 for x in oracle.LENGTHS])
+            self.assertTrue(short[0] == 0 and min(lengths) > 128 and max(lengths) > 256
+                            and len(set(lengths)) == 3 and short[-1] <= oracle.TT)
+            for verdicts, runs, verdict in (
+                    (['clean'], [short], 'clean'), (['review'], [short], 'review'),
+                    (['error', 'clean'], [short, oracle.CU], 'clean'),
+                    (['error', 'error'], [short, oracle.CU], 'error'),
+                    (['incomplete', 'clean'], [short, oracle.CU], 'clean'),
+                    ([RuntimeError('engine'), 'clean'], [short, oracle.CU], 'clean')):
+                with (self.subTest(task=task, verdicts=verdicts), tempfile.TemporaryDirectory() as directory,
+                      self.tool(task, self.untouched) as tool):
+                    kernel = Path(directory) / 'kernel.py'
+                    kernel.write_text('kernel source')
+                    self.verdicts[:] = verdicts
+                    self.checked.clear()
+                    report = tool.check(kernel, 'racecheck')['report']
+                    self.assertEqual([tuple(inputs['CU_SEQLENS']) for inputs in self.checked], runs)
+                    self.assertEqual(report['verdict'], verdict)
+                    self.assertEqual("the numsim case's" in report['inputs'], len(runs) == 2)
 
     def test_gemm_and_attention_never_read_the_registry(self):
         for task in task_registry.LEGACY_TASKS + ('',):

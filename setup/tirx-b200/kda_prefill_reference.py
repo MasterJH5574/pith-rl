@@ -59,6 +59,11 @@ NS, H, D = 3, 16, 128
 LENGTHS = (1000, 2048, 1048)
 TT = sum(LENGTHS)
 CU = (0, 1000, 3048, 4096)
+# The control input synccheck and racecheck run a kernel on first (public_case.control_inputs): the task's own takes
+# racecheck more memory than its sandbox has on some correct kernels. Every start and length equals CU's modulo 128,
+# the lengths differ, all are above 128 and one is above 256. No case has these lengths and a kernel need not accept
+# them, so an error found on them counts only if CU gives one too.
+CHECK_INPUTS = {'CU_SEQLENS': (0, 360, 616, 768)}
 OUTPUT_BYTES = TT * H * D * 2
 OUT_BYTES = OUTPUT_BYTES + NS * H * D * D * 4
 EPS = 1e-6

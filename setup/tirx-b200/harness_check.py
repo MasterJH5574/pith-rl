@@ -1367,33 +1367,51 @@ def run_numsim(case, func, normalized, inputs):
 # The dtypes of an input that can steer a kernel: lengths, offsets, page numbers, group indices. An 8-bit input
 # holds FP8, FP4 or scale codes, and a uint16 buffer in NumSim BF16 bits: data, which stays zero.
 CONTROL_DTYPES = ('int32', 'uint32', 'int64', 'uint64')
-INPUTS_CHECKED = 'Checked with the numsim case\'s {names}; every other buffer holds zeros.'
+INPUTS_CHECKED = 'Checked with {values}; every other buffer holds zeros.'
 
 
-def give_control_inputs(func, spec, inputs):
-    """Put the task's own control inputs (public_case.control_inputs) into `inputs`, the zeros synccheck and
-    racecheck run the kernel on; returns the names of the parameters that got one.
+def control_input_runs(func, spec, zeros):
+    """[(inputs, note)]: the inputs synccheck and racecheck run the kernel on, in order, and what the report says of
+    them. `zeros` for a kernel without an integer parameter, whose check ends there: what it was.
 
-    Which code a kernel runs depends on these values: with lengths of 0 its loops over them never run, and a
-    race inside them was called clean. The task's entry takes its buffers by position, as the GPU evaluation
-    passes them; a test kernel (--entry) takes those it declares under the task's name. Either way the dtype and
-    element count must be the buffer's: any other parameter keeps the zeros. A kernel without an integer
-    parameter ends here at once, and its check is what it was."""
-    if not any(str(param.dtype) in CONTROL_DTYPES for param in func.params):
-        return []
-    task = registry_task()
+    Which code a kernel runs depends on the task's control inputs (public_case.control_inputs): with lengths of 0
+    its loops over them never run, and a race inside them was called clean. Its last inputs have the public case's
+    values. A task may have smaller ones for a first run, which only a kernel without an error there ends with
+    (checked_on). The task's entry takes its buffers by position, as the GPU evaluation passes them; a test kernel
+    (--entry) takes those it declares under the task's name. Either way the dtype and element count must be the
+    buffer's: any other parameter keeps the zeros."""
+    task = registry_task() if any(str(param.dtype) in CONTROL_DTYPES for param in func.params) else None
     if task is None:
-        return []
+        return [(zeros, None)]
     from public_case import control_inputs
-    given = []
-    for position, buffer, array in control_inputs(task, CONTROL_DTYPES):
-        for i, param in enumerate(func.params):
-            name = str(param.name)
-            if ((i == position if spec['parameters'] else name == buffer)
-                    and str(param.dtype) == str(array.dtype) and inputs[name].size == array.size):
-                inputs[name] = array.reshape(inputs[name].shape).copy()
-                given.append(name)
-    return given
+    runs = []
+    for short in (True, False):
+        inputs, given = dict(zeros), []
+        for position, buffer, array in control_inputs(task, CONTROL_DTYPES, short):
+            for i, param in enumerate(func.params):
+                name = str(param.name)
+                if ((i == position if spec['parameters'] else name == buffer)
+                        and str(param.dtype) == str(array.dtype) and zeros[name].size == array.size):
+                    inputs[name] = array.reshape(zeros[name].shape).copy()
+                    given.append(f'{name} = {array.tolist()}' if short else name)
+        if given:
+            values = ', '.join(given) if short else f"the numsim case's {', '.join(given)}"
+            runs.append((inputs, INPUTS_CHECKED.format(values=values)))
+    return runs or [(zeros, None)]
+
+
+def checked_on(runs, check):
+    """(report, note) of the first of the runs (control_input_runs) whose report settles the kernel. An error, an
+    unfinished check or an exception on inputs before the last says nothing: a kernel need only accept the last."""
+    for inputs, note in runs[:-1]:
+        try:
+            report = check(inputs)
+        except Exception:
+            continue
+        if report.get('verdict') in ('clean', 'review'):
+            return report, note
+    inputs, note = runs[-1]
+    return check(inputs), note
 
 
 def check_registry_task(path, mode, spec):
@@ -1412,20 +1430,18 @@ def check_registry_task(path, mode, spec):
         import tirx_harness
         inputs = {str(param.name): np.zeros(static_shape(param, spec, i), dtype=storage_dtype(param.dtype))
                   for i, param in enumerate(func.params)}
-        given = []
         if mode in ('synccheck', 'racecheck', 'numsim'):
             stage = 'checker_execution'
-            if mode != 'numsim':
-                given = give_control_inputs(func, spec, inputs)
             analysis_func, refolded = checked_loop_form(path, source, func, entry=entry, parameters=parameters)
             normalized, normalization = normalize_for_checks(with_target_arch(analysis_func))
             normalization['verified_refolded_loops'] = refolded
         if mode in ('synccheck', 'racecheck'):
-            report = (representative_check(mode, normalized, inputs, normalization)
-                      or getattr(tirx_harness, mode)(normalized, inputs).to_dict())
+            report, note = checked_on(control_input_runs(func, spec, inputs), lambda inputs: (
+                representative_check(mode, normalized, inputs, normalization)
+                or getattr(tirx_harness, mode)(normalized, inputs).to_dict()))
             report['analysis_normalization'] = normalization
-            if given:
-                report['inputs'] = INPUTS_CHECKED.format(names=', '.join(given))
+            if note:
+                report['inputs'] = note
         elif mode == 'numsim':
             from public_case import registry_case
             report = {**run_numsim(registry_case(spec), func, normalized, inputs),

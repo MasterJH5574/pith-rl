@@ -103,7 +103,7 @@ class ControlInputTests(unittest.TestCase):
         self.path.write_text(source)
         with mock.patch.dict(os.environ, {'TIRX_TASK': task}):
             if zeros:
-                with mock.patch.object(harness_check, 'give_control_inputs', lambda *args: []):
+                with mock.patch.object(harness_check, 'control_input_runs', lambda func, spec, zeros: [(zeros, None)]):
                     return harness_check.check(self.path, mode, entry)
             return harness_check.check(self.path, mode, entry)
 
@@ -121,6 +121,25 @@ class ControlInputTests(unittest.TestCase):
                     after = self.check(task, kernel(task, **changes), mode)
                     self.assertEqual((after['status'], after['report']['verdict']), ('failed', 'error'), after)
                     self.assertIn(kind, {finding['kind'] for finding in after['report']['findings']})
+
+    def test_an_error_on_the_short_inputs_needs_one_on_the_tasks_own(self):
+        # The sequence lengths are the contract's: a kernel may hold them as constants, and on other lengths its
+        # sequences then overlap in the output.
+        fixed = ('txl.ptx.ld.global_.s32(first, CU_SEQLENS.ptr_to([cta]))\n'
+                 '    txl.assign(last, first + txl.Select(cta == 0, 1000, txl.Select(cta == 1, 2048, 1048)))')
+        result = self.check('gdn_prefill', kernel('gdn_prefill', BOUNDS=fixed), 'racecheck')
+        self.assertEqual((result['status'], result['report']['verdict']), ('passed', 'clean'), result)
+        self.assertIn("the numsim case's CU_SEQLENS", result['report']['inputs'])
+        short = {'CU_SEQLENS': oracle_of('gdn_prefill').CU}
+        with mock.patch.object(oracle_of('gdn_prefill'), 'CHECK_INPUTS', short):  # the short run is the task's own
+            result = self.check('gdn_prefill', kernel('gdn_prefill', BOUNDS=fixed), 'racecheck')
+        self.assertIn('CU_SEQLENS = [0, 1000, 3048, 4096]', result['report']['inputs'])
+        # A kernel that is clean on the short inputs ends there.
+        result = self.check('gdn_prefill', kernel('gdn_prefill'), 'racecheck')
+        self.assertIn('CU_SEQLENS = [0, 360, 616, 768]', result['report']['inputs'])
+        # A test kernel (--entry) too.
+        result = self.check('gdn_prefill', kernel('gdn_prefill', entry='part'), 'racecheck', entry='part')
+        self.assertIn('CU_SEQLENS = [0, 360, 616, 768]', result['report']['inputs'])
 
     def test_a_test_kernel_gets_the_values_of_the_buffers_it_declares(self):
         broken = kernel('grouped_gemm', entry='part', BARRIER='pass')

@@ -258,7 +258,7 @@ def representative_check(mode, func, inputs, normalization):
     launch, in the launch's own ids. A refusal, any other result, non-zero inputs, and search usage
     that could reach a limit all return None, and the caller checks every CTA. The proof reads every
     unwritten tensor as zeros (obligation 3, zero_locals), so inputs with any other value, such as a
-    task's control inputs (harness_check.give_control_inputs), are never reduced. The usage is that of
+    task's control inputs (harness_check.control_input_runs), are never reduced. The usage is that of
     the search that ran, on the representatives: a launch whose own search would end incomplete at a
     limit, and hence ungraded, is graded by it."""
     import tirx_harness
