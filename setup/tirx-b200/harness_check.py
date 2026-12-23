@@ -2953,6 +2953,29 @@ def mark_outdated(path, mode, workspace):
 
 CHECKED_AT = '%Y-%m-%d %H:%M:%S'
 
+# An MXFP8 episode read for 17 turns the kernel.cuda of an earlier source, which a dump that failed to compile had left.
+DUMP_FILES = ('kernel.cuda', 'kernel.ptx')
+DUMP_REMOVED = '{files} of an earlier dump: removed when this one started. This dump wrote none.'
+
+
+def remove_dump(workspace):
+    """Remove the files an earlier dump wrote, so that they never stand for a source that did not compile; their names."""
+    removed = []
+    for name in DUMP_FILES:
+        try:
+            (workspace / name).unlink()
+            removed.append(name)
+        except OSError:
+            pass
+    return removed
+
+
+def note_removed(result, removed, workspace):
+    """Say in a dump's result, or in a probe's dump step, that remove_dump's files were not written again."""
+    dump = ((result.get('report') or {}).get('steps') or {}).get('dump') if result.get('tool') == 'probe' else result
+    if removed and isinstance(dump, dict) and not any((workspace / name).exists() for name in removed):
+        dump['dump_files'] = DUMP_REMOVED.format(files=' and '.join(removed))
+
 
 def main(argv=None, workspace=Path('/workspace'), stdout=None):
     options = parser().parse_args(argv)
@@ -2977,6 +3000,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     WARNINGS = warnings = []
     started = time.strftime(CHECKED_AT)
     mark_outdated(options.path, options.mode, workspace)
+    removed = remove_dump(workspace) if options.mode in ('dump', 'probe') else []
     progress = None
     try:
         PROGRESS = progress = Progress(options.mode, options.path, Path(artifact),
@@ -2987,6 +3011,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
                   'source_sha256': None, 'error': f'{type(exc).__name__}: {exc}'}
     finally:
         PROGRESS = WARNINGS = None
+    note_removed(result, removed, workspace)
     if warnings:
         label['warnings'] = warnings
     # diagnostic's proven marks and unclassified kinds are for the CPU gate; the model's own check shows

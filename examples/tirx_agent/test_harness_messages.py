@@ -333,6 +333,36 @@ class MessageTests(HarnessTool):
             run('dump')                  # a new report takes its place
             self.assertEqual((saved('dump')['checked']['sha256'], 'outdated' in saved('dump')), (now, False))
 
+    def test_a_failed_dump_leaves_no_files_of_an_earlier_source(self):
+        with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
+            workspace, files = Path(directory), ('kernel.cuda', 'kernel.ptx')
+            (workspace / 'kernel.py').write_text(GOOD)
+
+            def dump(func):
+                for name in files:
+                    (workspace / name).write_text('code')
+                return {'ok': True}
+
+            def refuse(func):
+                raise tool.TVMCompileError('no code')
+
+            def run(mode):
+                out = io.StringIO()
+                tool.main([mode, str(workspace / 'kernel.py')], workspace, out)
+                result = json.loads(out.getvalue())
+                return result['report']['steps']['dump'] if mode == 'probe' else result
+            text = ('kernel.cuda and kernel.ptx of an earlier dump: removed when this one started. This dump wrote none.')
+            for mode in ('dump', 'probe'):
+                tool.dump_report = dump
+                self.assertNotIn('dump_files', run(mode))
+                self.assertNotIn('dump_files', run('dump'))  # written again
+                run('racecheck')
+                self.assertTrue(all((workspace / name).exists() for name in files))
+                tool.dump_report = refuse
+                self.assertEqual(run(mode)['dump_files'], text)
+                self.assertFalse(any((workspace / name).exists() for name in files))
+                self.assertNotIn('dump_files', run(mode))  # nothing there to remove
+
     def test_entry_keeps_every_other_rule(self):
         code, printed, _ = self.main(self.TEST_KERNEL.replace(BODY, '    w = getattr\n' + BODY), 'racecheck', '--entry', 'probe')
         self.assertEqual((code, printed['failure_kind']), (1, 'source_contract'))
