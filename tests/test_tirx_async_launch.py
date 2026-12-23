@@ -196,7 +196,7 @@ class LaunchScope(unittest.TestCase):
     def test_scripts_parse(self):
         for name in ('run_async_pithtrain.sh', 'cluster_async_pithtrain.sh', 'cluster_one_step_pithtrain.sh',
                      'pithtrain_ray_node.sh', 'megatron_env.sh', 'node_local_output.sh', 'run_one_step_pithtrain.sh',
-                     'rollout_args.sh', 'cluster_rollout_bench.sh', 'run_rollout_bench.sh'):
+                     'launch_env.sh', 'rollout_args.sh', 'cluster_rollout_bench.sh', 'run_rollout_bench.sh'):
             self.assertEqual(subprocess.run(['bash', '-n', str(RL / name)]).returncode, 0, name)
 
 
