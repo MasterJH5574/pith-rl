@@ -342,7 +342,7 @@ class NumsimPaddingTests(sandbox.HarnessCheckRegistryTests):
                         printer = kernel.Printer()
                         kernel.compare_case(printer, case, {output: wrong})
                         self.assertEqual(': MATCH' in printer.text(), report['ok'])
-                        self.assertEqual('not the full evaluation' in printer.text(), report['ok'])
+                        self.assertEqual('evaluate runs other cases' in printer.text(), report['ok'])
                         self.assertEqual('(padding, must not change)' in printer.text(), damage is padding)
 
 
