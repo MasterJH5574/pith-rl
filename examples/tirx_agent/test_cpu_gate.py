@@ -981,6 +981,20 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(escalated['first_attempt']['cpu_gate_time'], {'seconds': 599.8, 'limit_seconds': 600})
         self.assertEqual(report['cpu_gate_time'], {'seconds': 300.0, 'limit_seconds': 1800})
 
+    async def test_the_report_says_which_inputs_a_check_ran_on(self):
+        gate = killed_gate(clean=True)
+        clean_request = gate.request
+
+        async def request(method, **kwargs):
+            checked = await clean_request(method, **kwargs)
+            checks = json.loads(checked['stdout'])
+            checks['racecheck']['report'].update(inputs='Checked with N = [1].', native={'access_count': 1})
+            return {**checked, 'stdout': json.dumps(checks).encode()}
+        gate.request = request
+        report, *_ = await self.evaluate(gate)
+        self.assertEqual(report['cpu_checks']['racecheck']['report'], {'verdict': 'clean', 'inputs': 'Checked with N = [1].'})
+        self.assertEqual(report['cpu_checks']['synccheck']['report'], {'verdict': 'clean'})
+
     async def test_an_overrun_costs_the_model_clock_the_budget_at_most(self):
         # The overrun first attempt produced no verdict, and the escalated run beyond the task's budget
         # is the checker's cost: both leave the model's clock, which an overrun charged the budget before.
