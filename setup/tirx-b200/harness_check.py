@@ -1364,6 +1364,38 @@ def run_numsim(case, func, normalized, inputs):
     return case.report({buffer: np.asarray(result.outputs[name]) for name, buffer in written.items()})
 
 
+# The dtypes of an input that can steer a kernel: lengths, offsets, page numbers, group indices. An 8-bit input
+# holds FP8, FP4 or scale codes, and a uint16 buffer in NumSim BF16 bits: data, which stays zero.
+CONTROL_DTYPES = ('int32', 'uint32', 'int64', 'uint64')
+INPUTS_CHECKED = 'Checked with the numsim case\'s {names}; every other buffer holds zeros.'
+
+
+def give_control_inputs(func, spec, inputs):
+    """Put the task's own control inputs (public_case.control_inputs) into `inputs`, the zeros synccheck and
+    racecheck run the kernel on; returns the names of the parameters that got one.
+
+    Which code a kernel runs depends on these values: with lengths of 0 its loops over them never run, and a
+    race inside them was called clean. The task's entry takes its buffers by position, as the GPU evaluation
+    passes them; a test kernel (--entry) takes those it declares under the task's name. Either way the dtype and
+    element count must be the buffer's: any other parameter keeps the zeros. A kernel without an integer
+    parameter ends here at once, and its check is what it was."""
+    if not any(str(param.dtype) in CONTROL_DTYPES for param in func.params):
+        return []
+    task = registry_task()
+    if task is None:
+        return []
+    from public_case import control_inputs
+    given = []
+    for position, buffer, array in control_inputs(task, CONTROL_DTYPES):
+        for i, param in enumerate(func.params):
+            name = str(param.name)
+            if ((i == position if spec['parameters'] else name == buffer)
+                    and str(param.dtype) == str(array.dtype) and inputs[name].size == array.size):
+                inputs[name] = array.reshape(inputs[name].shape).copy()
+                given.append(name)
+    return given
+
+
 def check_registry_task(path, mode, spec):
     """The same checks for a registry task: its entry and buffers, and its oracle's NumSim case. A test
     kernel (check's entry) has a spec of its name and parameters None: no parameter rule, no oracle."""
@@ -1380,8 +1412,11 @@ def check_registry_task(path, mode, spec):
         import tirx_harness
         inputs = {str(param.name): np.zeros(static_shape(param, spec, i), dtype=storage_dtype(param.dtype))
                   for i, param in enumerate(func.params)}
+        given = []
         if mode in ('synccheck', 'racecheck', 'numsim'):
             stage = 'checker_execution'
+            if mode != 'numsim':
+                given = give_control_inputs(func, spec, inputs)
             analysis_func, refolded = checked_loop_form(path, source, func, entry=entry, parameters=parameters)
             normalized, normalization = normalize_for_checks(with_target_arch(analysis_func))
             normalization['verified_refolded_loops'] = refolded
@@ -1389,6 +1424,8 @@ def check_registry_task(path, mode, spec):
             report = (representative_check(mode, normalized, inputs, normalization)
                       or getattr(tirx_harness, mode)(normalized, inputs).to_dict())
             report['analysis_normalization'] = normalization
+            if given:
+                report['inputs'] = INPUTS_CHECKED.format(names=', '.join(given))
         elif mode == 'numsim':
             from public_case import registry_case
             report = {**run_numsim(registry_case(spec), func, normalized, inputs),
@@ -2219,7 +2256,8 @@ def stop_text_growth(result):
     return grown
 
 
-PRINTED_KEYS = ('verdict', 'findings', 'findings_total', 'findings_truncated', 'summary', 'analysis_normalization')
+PRINTED_KEYS = ('verdict', 'findings', 'findings_total', 'findings_truncated', 'summary', 'inputs',
+                'analysis_normalization')
 
 
 def printed_report(report):

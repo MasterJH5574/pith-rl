@@ -1,7 +1,8 @@
 """A task's public NumSim case: its buffers, its verdict on what a kernel wrote, and where they differ.
 
 harness_check.py numsim simulates this case on the CPU and run_kernel.py --task-case runs it on the GPU;
-both report through Case. Only the fixed case of the task's own files is here (an oracle's numsim_case(), or
+both report through Case. harness_check.py synccheck and racecheck take only the case's control inputs
+(control_inputs). Only the fixed case of the task's own files is here (an oracle's numsim_case(), or
 the one case of GEMM and attention, which have no such oracle), and nothing here grades: the GPU
 evaluation draws its own cases from a secret seed (task_worker.py) and never imports this file.
 
@@ -222,6 +223,19 @@ def registry_case(entry):
     def assess(after):
         return oracle.assess(state, {buffer: after[names[buffer]] for buffer in state}, expected)
     return Case(name, buffers, {names[buffer]: array for buffer, array in state.items()}, assess)
+
+
+def control_inputs(entry, dtypes):
+    """[(position, buffer, array)] of a registry task's control inputs, every input of one of these dtypes, as its
+    public case holds them: what synccheck and racecheck run a kernel on, beside zeros in every other buffer."""
+    oracle = importlib.import_module(entry['oracle']['module'].removesuffix('.py'))
+    control = [(i, name) for i, (name, _, dtype, role) in enumerate(oracle.BUFFERS) if role != 'output' and dtype in dtypes]
+    if not control:
+        return []
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        _, inputs = oracle.numsim_case()
+    return [(i, entry['parameters'][i], np.ascontiguousarray(inputs[name])) for i, name in control]
 
 
 def _bf16_case(name, values, assess):

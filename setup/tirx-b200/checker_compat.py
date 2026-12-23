@@ -256,7 +256,9 @@ def representative_check(mode, func, inputs, normalization):
     reduced result is used as is; one with findings only through carried_report, which keeps the
     data races and uninitialized reads of the representatives, each a defect of that CTA of the
     launch, in the launch's own ids. A refusal, any other result, non-zero inputs, and search usage
-    that could reach a limit all return None, and the caller checks every CTA. The usage is that of
+    that could reach a limit all return None, and the caller checks every CTA. The proof reads every
+    unwritten tensor as zeros (obligation 3, zero_locals), so inputs with any other value, such as a
+    task's control inputs (harness_check.give_control_inputs), are never reduced. The usage is that of
     the search that ran, on the representatives: a launch whose own search would end incomplete at a
     limit, and hence ungraded, is graded by it."""
     import tirx_harness
@@ -1018,7 +1020,7 @@ class _Analysis:
     def zero_locals(self):
         """Scalar locals that hold 0 wherever they are read.
 
-        The gate checks a kernel on all-zero inputs (representative_check), and a global tensor that
+        Only all-zero inputs are ever reduced (representative_check), and a global tensor that
         no site writes keeps those zeros: nothing else in the allowlist writes global memory. A
         scalar local whose every write is a plain load from such a tensor, or a store of the literal
         0, and whose first write runs unconditionally, at top level, before any read, therefore holds

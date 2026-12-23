@@ -121,6 +121,7 @@ class HarnessCheckRegistryTests(unittest.TestCase):
         def checker(mode):
             def run(func, inputs):
                 calls.append((mode, {k: (str(v.dtype), v.shape) for k, v in inputs.items()}))
+                self.checked = inputs
                 self.analyzed_arch = json.loads(func.attrs['backend_config'])['cuda']['arch']
                 return types.SimpleNamespace(to_dict=lambda: {'verdict': 'clean', 'findings': []})
             return run
@@ -184,6 +185,37 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                 self.assertEqual(numsim['status'], 'passed', numsim)
                 self.assertEqual(numsim['report']['case'], oracle.numsim_case()[0])
                 self.assertEqual((wrong['status'], wrong['failure_kind']), ('failed', 'numerical_mismatch'))
+
+    def test_checks_run_on_the_public_cases_integer_inputs_and_zeros(self):
+        steered = {}
+        for task in REGISTRY_TASKS:
+            spec = task_registry.get_task(task)
+            oracle = importlib.import_module(spec.oracle['module'].removesuffix('.py'))
+            with self.subTest(task=task), tempfile.TemporaryDirectory() as directory:
+                kernel = Path(directory) / 'kernel.py'
+                kernel.write_text('kernel source')
+                control = [name for name, _, dtype, role in oracle.BUFFERS if role != 'output' and dtype == 'int32']
+                # An integer input of another width needs a place in harness_check.CONTROL_DTYPES.
+                self.assertLessEqual({dtype for _, _, dtype, _ in oracle.BUFFERS}, {'bfloat16', 'float32', 'uint8', 'int32'})
+                case = oracle.numsim_case()[1] if control else {}
+                with self.tool(task, self.untouched) as tool, contextlib.ExitStack() as stack:
+                    if not control:  # such a task's check does not make its case
+                        stack.enter_context(mock.patch.object(oracle, 'numsim_case', side_effect=AssertionError))
+                    for mode in ('synccheck', 'racecheck'):
+                        report = tool.check(kernel, mode)['report']
+                        for name, *_ in oracle.BUFFERS:
+                            if name in control:
+                                np.testing.assert_array_equal(self.checked[name], case[name])
+                                self.assertTrue(self.checked[name].any())
+                            else:
+                                self.assertFalse(self.checked[name].any(), name)
+                        self.assertEqual('inputs' in report, bool(control))
+                if control:
+                    steered[task] = control
+                    self.assertIn(', '.join(control), report['inputs'])
+        self.assertEqual(steered, {'gdn_prefill': ['CU_SEQLENS'], 'kda_prefill': ['CU_SEQLENS'],
+                                   'grouped_gemm': ['M_INDPTR'], 'grouped_fp8_gemm': ['M_INDICES'],
+                                   'paged_gqa_decode': ['PAGE_TABLE', 'KV_LEN']})
 
     def test_gemm_and_attention_never_read_the_registry(self):
         for task in task_registry.LEGACY_TASKS + ('',):
