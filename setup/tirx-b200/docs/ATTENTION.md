@@ -114,8 +114,8 @@ Use `python /opt/harness_check.py synccheck`, `racecheck`, `dump`, or `numsim`
 with `/workspace/kernel.py`. `numsim` is a test you can use: it runs a uniform-score window-boundary case;
 on a mismatch, `report.mismatches` gives the failed elements per axis and a sample of them;
 GPU evaluation independently tests random, extreme, boundary and changed inputs.
-A defect that a CPU check proves fails the kernel; when a check does not finish,
-the GPU tests still run, but a kernel that passes them is not scored.
+A defect that a CPU check proves fails the kernel; when evaluate's check does not
+finish, the GPU tests still run, but a kernel that passes them is not scored.
 Numerical tolerance is
 atol=rtol=0.01 against an independently computed BF16-rounded reference.
 
@@ -151,9 +151,9 @@ The native rc0 checker does not support vectorized For nodes yet. Our adapter
 scalarizes only simple, independent stores into ordinary contiguous tensors.
 It rejects opaque calls, unproved aliases and read/write overlap. Large literal
 loops are refolded only when fully expanding the result reproduces the original
-IR. GPU compilation always uses your original function. A CPU check that is
-unsupported or does not finish does not block evaluate: the GPU tests still run, but
-a kernel that passes them is not scored. Compilation alone cannot establish safety.
+IR. GPU compilation always uses your original function. evaluate runs synccheck
+and racecheck. If one is unsupported or does not finish there, the GPU tests still
+run, but a kernel that passes them is not scored. Compilation alone cannot establish safety.
 Review-level findings do not block evaluate by themselves; a finding that proves a
 defect does.
 GPU alignment faults return feedback. Other infrastructure errors remain distinct

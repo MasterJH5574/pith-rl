@@ -72,9 +72,9 @@ kernel, `--entry NAME` makes dump, synccheck, racecheck or probe (then without N
 kernel NAME, whatever its parameters, not the submission. A passing probe is CPU evidence only.
 
 `numsim` is a test you can use: it runs one random case; GPU evaluation independently tests random,
-extreme, boundary and changed inputs. A defect that a CPU check proves fails the kernel; when a check
-does not finish, the GPU tests still run, but a kernel that passes them is not scored. The numerical
-tolerance is the one your task prompt states, against an independent float64 CPU reference.
+extreme, boundary and changed inputs. A defect that a CPU check proves fails the kernel; when evaluate's
+check does not finish, the GPU tests still run, but a kernel that passes them is not scored. The
+numerical tolerance is the one your task prompt states, against an independent float64 CPU reference.
 
 ## Knowledge base
 

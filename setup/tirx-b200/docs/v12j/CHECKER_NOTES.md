@@ -13,9 +13,9 @@ removed in this version. Use documented `T.cuda.cta_sync()` / PTX barriers for s
 The native rc0 checker does not support vectorized For nodes yet. Our adapter scalarizes only simple,
 independent stores into ordinary contiguous tensors. It rejects opaque calls, unproved aliases and
 read/write overlap. Large literal loops are refolded only when fully expanding the result reproduces the
-original IR. GPU compilation always uses your original function. A CPU check that is unsupported or does
-not finish does not block evaluate: the GPU tests still run, but a kernel that passes them is not
-scored. Compilation alone cannot establish safety. Review-level findings do not block evaluate by
+original IR. GPU compilation always uses your original function. evaluate runs synccheck and racecheck.
+If one is unsupported or does not finish there, the GPU tests still run, but a kernel that passes them
+is not scored. Compilation alone cannot establish safety. Review-level findings do not block evaluate by
 themselves; a finding that proves a defect does. GPU alignment faults return feedback. Other
 infrastructure errors remain distinct from an incorrect kernel. Check generated instruction widths and
 pointer alignment.
