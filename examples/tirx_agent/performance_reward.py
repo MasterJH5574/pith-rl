@@ -7,7 +7,8 @@ from statistics import median, pstdev, mean
 # Part of every score, so scores of another rule are never normalized or compared with these: until v6 the
 # latency was the median of three further requests (rechecks) of the winner; until v7 an episode without a
 # correct kernel was -1 when any of its kernels failed; until v8 it was when its last one had, though another
-# never got a verdict, which now leaves it ungraded (no_incumbent_score).
+# never got a verdict, which now leaves it ungraded (no_incumbent_score); until v8, too, a kernel whose own
+# tensor map was refused at run time had no verdict (kcoral_evaluator.refused_tensor_map).
 VERSION = 'b200-log1p-evaluation-v9'
 _SETUP = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 # The judge's physical B200 and the TIRx version it reports. Our sandbox image builds the kernels the
@@ -67,7 +68,8 @@ def baseline_ms(report):
 # frontend emit and rustc, super-linear in program size; the simulation itself takes seconds), not
 # evidence against the kernel, so it is unknown like a single cpu_check_timeout: the candidate is
 # not graded (training.exclusion_causes), until the checker no longer pays that cost.
-# gpu_execution_error: a CUDA error the kernel causes while it runs (kcoral_evaluator.execution_kind).
+# gpu_execution_error: a CUDA error the kernel causes while it runs (kcoral_evaluator.execution_kind), or its
+# own tensor map refused by the encode call (refused_tensor_map).
 # runtime_crash: the measure crashed by a signal while the candidate's code ran (remote_executor
 # phase lines), e.g. its host code writing through a GPU pointer.
 # kernel_timeout: the measure reached its CPU-time or wall limit while the candidate's kernel ran or

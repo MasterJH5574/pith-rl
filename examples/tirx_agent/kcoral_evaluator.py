@@ -215,8 +215,9 @@ ENVIRONMENT_CUDA_ERRORS = (
     'cudaErrorNoDevice', 'no CUDA-capable device', 'cudaErrorInsufficientDriver', 'driver version is insufficient',
     'cudaErrorSystemDriverMismatch', 'cudaErrorSystemNotReady', 'system not yet initialized',
     'cudaErrorMemoryAllocation', 'out of memory', 'cudaErrorDeviceUninitialized', 'fallen off the bus')
-# Other CUDA errors are run once more (execution_verdict); an error that names no CUDA error came
-# from the evaluator's own code and leaves the candidate ungraded (gpu_evaluator_error).
+# Other CUDA errors are run once more (execution_verdict); an error that names no CUDA error leaves the
+# candidate ungraded (gpu_evaluator_error), unless it is the kernel's own refused tensor map
+# (refused_tensor_map).
 
 
 def execution_kind(error):
@@ -228,6 +229,56 @@ def execution_kind(error):
     if any(name in text for name in KERNEL_CUDA_ERRORS):
         return 'gpu_execution_error'
     return None if re.search(r'cuda', text, re.IGNORECASE) else 'gpu_evaluator_error'
+
+
+# The checks runtime.cuTensorMapEncodeTiled (tvm-tirx src/backend/cuda/runtime/cuda_device_api.cc at release.json's
+# commit) makes on the tensor map a kernel's host code sets up, by the setting each one refuses: the whole text after
+# "Check failed: <condition>". No other check of the runtime has these texts. Left out, so ungraded: the checks on
+# what the compiler may have chosen (the argument count, the data type, the descriptor's own address).
+_INDEX = r'\[\d\]'
+TENSOR_MAP_CHECKS = {
+    'tensorRank': (r'tensorRank must be non-zero', r'cuTensorMapEncodeTiled only supports up to 5D tensors',
+                   r'tensorRank must be greater than or equal to 3 when interleave is not NONE'),
+    'globalAddress': (r'globalAddress must be 32-byte aligned',),
+    'globalDim': (rf'globalDim{_INDEX} must be non-zero', rf'globalDim{_INDEX} must be less than or equal to 2\^32',
+                  r'globalDim\[0\] must be a multiple of 128 for packed 16U4/16U6 align16 formats',
+                  r'globalDim\[0\] must be a multiple of 2 for packed 16U4 align8 format'),
+    'globalStrides': (rf'globalStrides{_INDEX} must be non-negative', r'global strides must be multiple of 16',
+                      rf'globalStrides{_INDEX} must be less than 2\^40',
+                      rf'globalStrides{_INDEX} must be a multiple of 32'),
+    'boxDim': (rf'boxDim{_INDEX} must be non-zero', rf'boxDim{_INDEX} must be less than or equal to 256',
+               r'boxDim\[0\] must be 128 for packed 16U4/16U6 align16 formats',
+               r'boxDim\[0\] \* elementSizeInBytes\(tensorDataType\) must be a multiple of 16 bytes',
+               r'CU_TENSOR_MAP_SWIZZLE_(32|64|128)B implies the bounding box inner dimension will be <= \1\.'),
+    'elementStrides': (rf'elementStrides{_INDEX} must be non-zero',
+                       rf'elementStrides{_INDEX} must be less than or equal to 8',
+                       r'elementStrides\[0\] must be one for non-interleaved tiled TMA'),
+    'interleave': (r'Unsupported interleave enum value: -?\d+',
+                   r'packed 16U6 align16 formats require interleave NONE for 128B swizzles'),
+    'swizzle': (r'Unsupported swizzle enum value: -?\d+', r'CU_TENSOR_MAP_INTERLEAVE_32B requires CU_TENSOR_MAP_SWIZZLE_32B',
+                r'CU_TENSOR_MAP_DATA_TYPE_16U4_ALIGN16B supports only NONE, 128B, or 128B_ATOM_32B swizzle'),
+    'l2Promotion': (r'Unsupported l2Promotion enum value: -?\d+',),
+    'oobFill': (r'Unsupported oobFill enum value: -?\d+',
+                r'CU_TENSOR_MAP_FLOAT_OOB_FILL_NAN_REQUEST_ZERO_FMA requires a floating-point tensorDataType',
+                r'CU_TENSOR_MAP_FLOAT_OOB_FILL_NAN_REQUEST_ZERO_FMA is not supported for packed tensorDataType')}
+_CHECK_FAILED = r'Check failed: (?:[^\n]+ \(-?\d+ vs\. -?\d+\) : |\([^\n]+\) is false: )'
+# The one check with no text of its own, so known by its condition: the address of the tensor the map is over. The
+# worker's buffers are aligned to 256 bytes, so only the kernel's own offset can misalign it.
+_ADDRESS_CHECK = r'Check failed: \(reinterpret_cast<uint64_t>\(tensor_ptr\) & 0b1111\) == 0 \(\d+ vs\. 0\) :'
+
+
+def refused_tensor_map(error, phase):
+    """The setting of the kernel's tensor map that its encode call refused, or None when this error does not
+    prove one. phase is the worker's last phase line: candidate_run covers the kernel's call and the sync after
+    it, and nothing else in that process encodes a tensor map. A worker without phase lines proves nothing.
+    (One refused only while timed, after the same call passed the tests, is unclear and not covered.)"""
+    if not str(phase or '').startswith('candidate_run '):
+        return None
+    text = str(error or '').strip()
+    if re.fullmatch(_ADDRESS_CHECK, text):
+        return 'globalAddress'
+    return next((setting for setting, checks in TENSOR_MAP_CHECKS.items()
+                 for check in checks if re.fullmatch(_CHECK_FAILED + check, text)), None)
 
 
 # What the model reads for a runtime_crash (core.tool_result shows the report's error).
@@ -1085,8 +1136,14 @@ class KcoralEvaluator:
         """Classify an exception raised while running the candidate (execution_kind). An error only
         a second run can attribute is run once more: the same error again is the kernel's; anything
         else (another outcome, or a pass) leaves it ungraded, so neither a GPU fault nor a kernel
-        that fails only sometimes is graded on one run."""
+        that fails only sometimes is graded on one run. A tensor map its own encode call refused is
+        the kernel's in one run: the check reads nothing but the kernel's settings."""
         kind = execution_kind(report.get('error'))
+        setting = refused_tensor_map(report.get('error'), report.get('phase')) if kind == 'gpu_evaluator_error' else None
+        if setting:
+            kind = 'gpu_execution_error'
+            report.update(refused_tensor_map=setting, worker_error=report['error'],
+                          error=f"cuTensorMapEncodeTiled refused the kernel's tensor map for its {setting}: {report['error']}")
         if kind is None:
             proven = hashlib.sha256(source.encode()).hexdigest() in self.proven
             again = await self._evaluate_once(source, stem.with_name(f'{stem.name}-rerun'), large_compile, retry=True,
@@ -1352,6 +1409,8 @@ class KcoralEvaluator:
                           'error': envelope['stderr'][-4000:], 'exit_code': envelope['exit_code']}
         else:
             report=json.loads(envelope['stdout'])
+            if report.get('failure_kind') == 'execution' and envelope.get('phase'):
+                report['phase'] = envelope['phase']  # where it was raised (refused_tensor_map)
         report = self._check_identity(report, source)
         report['service_request_id']=result.request_id
         report['service_instance_id']=health['instance_id']
