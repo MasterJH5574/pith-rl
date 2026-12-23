@@ -117,12 +117,12 @@ TOOL_CASES = [
     ('tool-ncu', f'python {T}kcoral_ncu.py --send {S}affine.py --send {S}gpu_probe.py -o /workspace/prof/affine.ncu-rep '
      '--launch-count 1 --section SpeedOfLight -- python gpu_probe.py', 0,
      ['kcoral_ncu: report saved to /workspace/prof/affine.ncu-rep',
-      'summary saved to /workspace/prof/affine.ncu-rep.txt', 'captured with'], []),
+      'text form saved to /workspace/prof/affine.ncu-rep.txt', 'captured with'], []),
     ('tool-ncu-details', 'head -c 3000 /workspace/prof/affine.ncu-rep.txt', 0, ['Duration'], []),
     ('tool-nsys', f'python {T}kcoral_nsys.py --send {S}affine.py --send {S}gpu_probe.py '
      '-o /workspace/prof/affine.nsys-rep -- python gpu_probe.py', 0,
      ['kcoral_nsys: report saved to /workspace/prof/affine.nsys-rep',
-      'summary saved to /workspace/prof/affine.nsys-rep.txt', 'captured with', 'max error 0.0'], []),
+      'text form saved to /workspace/prof/affine.nsys-rep.txt', 'captured with', 'max error 0.0'], []),
     ('tool-nsys-summary', 'head -c 3000 /workspace/prof/affine.nsys-rep.txt', 0, ['cuda_gpu_kern_sum'], []),
     ('tool-sanitizer', f'python {T}kcoral_compute_sanitizer.py --send {S}affine.py --send {S}gpu_probe.py -- '
      '--tool memcheck python gpu_probe.py', 0, ['ERROR SUMMARY: 0 errors', 'max error 0.0'], []),
