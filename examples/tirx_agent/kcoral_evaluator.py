@@ -267,6 +267,12 @@ _CHECK_FAILED = r'Check failed: (?:[^\n]+ \(-?\d+ vs\. -?\d+\) : |\([^\n]+\) is 
 _ADDRESS_CHECK = r'Check failed: \(reinterpret_cast<uint64_t>\(tensor_ptr\) & 0b1111\) == 0 \(\d+ vs\. 0\) :'
 
 
+def in_own_phase(report):
+    """Whether this report's error was raised in one of our own measure phases (trusted_*). A report without a
+    phase (a worker without phase lines) is not known to be."""
+    return str(report.get('phase') or '').startswith('trusted_')
+
+
 def refused_tensor_map(error, phase):
     """The setting of the kernel's tensor map that its encode call refused, or None when this error does not
     prove one. phase is the worker's last phase line: candidate_run covers the kernel's call and the sync after
@@ -1137,8 +1143,16 @@ class KcoralEvaluator:
         a second run can attribute is run once more: the same error again is the kernel's; anything
         else (another outcome, or a pass) leaves it ungraded, so neither a GPU fault nor a kernel
         that fails only sometimes is graded on one run. A tensor map its own encode call refused is
-        the kernel's in one run: the check reads nothing but the kernel's settings."""
+        the kernel's in one run: the check reads nothing but the kernel's settings.
+
+        A CUDA error raised in one of our own phases (in_own_phase) is never the kernel's by itself: every
+        worker syncs after the kernel before such a phase begins, so the kernel's own fault is raised
+        before it. It is run once more too, and only a kernel fault in the kernel's own phase of that run
+        is graded."""
         kind = execution_kind(report.get('error'))
+        ours = in_own_phase(report)
+        if ours and kind == 'gpu_execution_error':
+            kind = None
         setting = refused_tensor_map(report.get('error'), report.get('phase')) if kind == 'gpu_evaluator_error' else None
         if setting:
             kind = 'gpu_execution_error'
@@ -1149,9 +1163,16 @@ class KcoralEvaluator:
             again = await self._evaluate_once(source, stem.with_name(f'{stem.name}-rerun'), large_compile, retry=True,
                                               launch_deadline=None if proven else self.launch_deadline)
             same = again.get('failure_kind') == 'execution' and same_error(report.get('error'), again.get('error'))
-            kind = 'gpu_execution_error' if same else 'gpu_execution_unconfirmed'
+            if ours:
+                fault = not in_own_phase(again) and (again.get('failure_kind') == 'gpu_runtime_error' or (
+                    again.get('failure_kind') == 'execution' and execution_kind(again.get('error')) == 'gpu_execution_error'))
+                # The same error outside the kernel's run twice: the GPU's or our own code's, not graded.
+                kind = ('gpu_execution_error' if fault else
+                        'gpu_environment_error' if same and in_own_phase(again) else 'gpu_execution_unconfirmed')
+            else:
+                kind = 'gpu_execution_error' if same and not in_own_phase(again) else 'gpu_execution_unconfirmed'
             report['execution_rerun'] = {'failure_kind': again.get('failure_kind'),
-                                         'error': str(again.get('error') or '')[-500:],
+                                         'error': str(again.get('error') or '')[-500:], 'phase': again.get('phase'),
                                          'service_request_id': again.get('service_request_id')}
         report.update(failure_kind=kind, stage='gpu_execution')
         stem.with_suffix('.json').write_text(json.dumps(report, indent=2))
@@ -1406,7 +1427,10 @@ class KcoralEvaluator:
                           'failure_kind': 'gpu_runtime_error' if kind == 'gpu_execution_error' else kind,
                           'stage': 'gpu_execution', 'sha256': expected_hashes['kernel.py'], 'task_id': self.task_id,
                           'reference_sha256': self.hashes[self.reference_name],
+                          'phase': envelope.get('phase'),
                           'error': envelope['stderr'][-4000:], 'exit_code': envelope['exit_code']}
+                if kind == 'gpu_execution_error' and in_own_phase(report):
+                    report['failure_kind'] = 'execution'  # not the kernel's by itself: _execution_verdict decides
         else:
             report=json.loads(envelope['stdout'])
             if report.get('failure_kind') == 'execution' and envelope.get('phase'):
