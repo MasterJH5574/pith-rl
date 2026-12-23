@@ -33,7 +33,7 @@ from . import episode_clock, inference_records, kernel_stub, start_kernel
 from .rollout_progress import track as track_rollout_progress
 from .episode_clock import EpisodeClock, WaitCapExceeded
 from . import gpu_run, run_tool
-from .start_grade import configure as configure_start_grade
+from .start_grade import configure as configure_start_grade, reward_reference
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
                           open_sandbox, sandbox_runtime)
 from .task_registry import (COMMAND_SECONDS, SANDBOX_MEMORY, get_task, knowledge_base, require_runnable, row_shape, sandbox_shape,
@@ -511,7 +511,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
     # background, when no stored one fits this setup. Without either, and by default, the kernel is
     # evaluated in the episode. A stored failure of any start kernel stops the run here.
     start_grade, grade_record = configure_start_grade(config, start, image, execution_runtime,
-                                                      Path(os.environ['TIRX_RL_OUTPUT']) / 'start-timings')
+                                                      Path(os.environ['TIRX_RL_OUTPUT']) / 'start-timings',
+                                                      group=(evaluation, sample.group_index))
     if grade_record is not None:
         sample.metadata['tirx_start_grade'] = grade_record
         changed = grade_record.get('correctness_changed')
@@ -893,6 +894,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         score = sample.metadata.get('tirx_performance_score')
         if reward_options is not None and score is not None:
             # After both phases: the end of each scores in log1p (final_score).
+            if start is not None and score.get('reward') is not None:
+                sample.metadata['tirx_start_reference'] = await reward_reference(start, start_grade)
             score = apply_reward_formula(score, reward_terms(reward_options, sample.metadata))
             sample.metadata['tirx_performance_score'], sample.reward = score, score['reward']
         return export_episode(sample, allow_crossing=crossing, credit_mode=credit[0], credit_options=credit[1])

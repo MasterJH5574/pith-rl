@@ -780,6 +780,18 @@ def test_fresh_batch_guard_skips_episodes_without_actions():
     assert admit_batch(data, 40)['failed']
 
 
+def test_a_group_of_different_reward_terms_is_withheld_and_the_other_group_still_trains():
+    mixed, trained = [sibling(i, 0) for i in range(20)], [sibling(i, 1) for i in range(20, 40)]
+    mixed[3].metadata['tirx_performance_score']['reward_formula'] = {'formula': 'gate_log', 'reference_ms': .1}
+    rows = [row for s in mixed + trained for row in export_episode(s)]
+    training._excluded_streak[0] = 0
+    advantages = post_process_rewards(ARGS, rows)[1]
+    assert advantages[:20] == [0.] * 20 and all(row.remove_sample for row in rows[:20])
+    assert rows[0].metadata['tirx_withheld'] == 'siblings graded under different reward terms'
+    assert advantages[20:] == group_advantages([s.metadata['tirx_performance_score'] for s in trained])
+    assert not any(row.remove_sample for row in rows[20:])
+
+
 def test_fresh_batch_guard_admits_a_withheld_group_and_passes_an_all_withheld_batch():
     import torch
     from examples.tirx_agent.one_step import admit_batch

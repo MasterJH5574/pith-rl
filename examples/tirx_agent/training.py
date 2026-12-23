@@ -265,7 +265,7 @@ def post_process_rewards(args, samples):
         if sample.rollout_id in episodes and episodes[sample.rollout_id] != record:
             raise ValueError('Segments disagree on their episode score or policy')
         episodes[sample.rollout_id] = record
-    advantages, withheld = {}, set()
+    advantages, withheld = {}, {}  # withheld: {group: why}
     for group_id in sorted(groups.keys() | excluded.keys()):
         episodes, dropped = groups.get(group_id, {}), excluded.get(group_id, set())
         if dropped & episodes.keys():
@@ -276,10 +276,17 @@ def post_process_rewards(args, samples):
             raise ValueError('The initial smoke group must use a single frozen policy')
         advantages.update({(group_id,i):0. for i in dropped})
         if len(dropped) > MAX_UNGRADED_PER_GROUP:
-            withheld.add(group_id)
+            withheld[group_id] = f'{len(dropped)} excluded siblings'
             advantages.update({(group_id,i):0. for i in episodes})
             print(f'Group {group_id} withheld from training: {len(dropped)} excluded siblings, above '
                   f'{MAX_UNGRADED_PER_GROUP}: {sorted(dropped)}', flush=True)
+            continue
+        if any(score.get('reward_formula') != next(iter(episodes.values()))[0].get('reward_formula')
+               for score, _, _ in episodes.values()):
+            # E.g. parts of a requeued group that timed the start kernel on a drifted judge (start_grade.py).
+            withheld[group_id] = 'siblings graded under different reward terms'
+            advantages.update({(group_id,i):0. for i in episodes})
+            print(f'Group {group_id} withheld from training: {withheld[group_id]}', flush=True)
             continue
         ids = list(episodes)
         values = group_advantages([episodes[i][0] for i in ids], excluded=len(dropped))
@@ -300,7 +307,7 @@ def post_process_rewards(args, samples):
                          sum(map(len, excluded.values())) + sum(map(len, groups.values())), causes)
     for sample in samples:
         if sample.group_index in withheld and 'tirx_excluded' not in sample.metadata:
-            sample.metadata['tirx_withheld'] = f'{len(excluded[sample.group_index])} excluded siblings'
+            sample.metadata['tirx_withheld'] = withheld[sample.group_index]
             sample.remove_sample = True  # BatchBuilder.convert zeroes its loss mask after this hook
     def advantage(sample):
         credit = sample.metadata.get('tirx_credit')
