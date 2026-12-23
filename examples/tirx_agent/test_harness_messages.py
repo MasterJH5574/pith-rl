@@ -1142,6 +1142,69 @@ class ExplainedContractTests(HarnessTool):
             self.assertIsNone(names("module 'numpy' has no attribute 'thread_id'"))
             self.assertIsNone(names("'KTile' object has no attribute 'ptr_to'"))
 
+class CompileCauseTests(HarnessTool):
+    """The kernel's mistake behind a compiler text that names no kernel line (blockwise FP8 and causal prefill)."""
+
+    UNRESOLVED = 'Unresolved call ir.Op(loc=UnknownLoc(), ty=T.Missing(), index=56, name="{}", doc="", args_info=())'
+
+    def test_a_host_call_after_device_entry(self):
+        source = ('import tirx_kernels.tirx_lite as txl\n\n@txl.kernel()\ndef k(A):\n{}'
+                  '    txl.device_entry(launch=None)\n    t = txl.thread_id()\n{}')
+        maps = '    a_map = txl.stack_alloca("tensormap", 1)\n    txl.cu_tensor_map_encode_tiled(a_map, "uint8", 2)\n'
+        late = source.format('', maps)
+        after = ': the statements after txl.device_entry are compiled for the GPU.\n'
+        with self.tool() as tool:
+            def explain(text, op):
+                message = self.UNRESOLVED.format(op)
+                shown = tool.explain(text, 'k', (), 'compile_error', RuntimeError(message), path='/w/kernel.py')
+                self.assertTrue(shown.endswith(message))
+                return shown[:-len(message)]
+            self.assertEqual(explain(late, 'tirx.stack_alloca'),
+                             'line 7: `a_map = txl.stack_alloca("tensormap", 1)`: txl.stack_alloca is a host call and must '
+                             'come before txl.device_entry (line 5)' + after)
+            self.assertTrue(explain(late, 'tirx.cuda.tensormap_encode_tiled').startswith(
+                'line 8: `txl.cu_tensor_map_encode_tiled(a_map, "uint8", 2)`: txl.cu_tensor_map_encode_tiled is a host call'))
+            # The call is not after device_entry in the text (a helper): the rule without lines.
+            self.assertEqual(explain(source.format(maps, ''), 'tirx.stack_alloca'),
+                             'txl.stack_alloca is a host call and must come before txl.device_entry' + after)
+            self.assertEqual(explain(late, 'tirx.other'), '')
+
+    def test_a_variable_used_outside_its_branch(self):
+        space, path = types.SimpleNamespace, '/w/kernel.py'
+        def at(line, **fields):
+            return space(loc=space(source_name=space(name=path), start_line=line), **fields)
+        source = '\n'.join(['with txl.if_(t == 0), txl.then_():', '    idesc = txl.alloc_local((1,), "uint32")',
+                            'with txl.if_(t == 0), txl.then_():', '    txl.ptx[MMA](t0, a, b, idesc[0])'])
+        func = space(body=space(seq=[at(1, then_case=space(seq=[at(2, var=space())])),
+                                     at(3, then_case=space(seq=[at(4, value=space(args=[space()]))]))]))
+        ill = ('TIR is ill-formed: tensor v is used at <root>.body.seq[1].then_case.seq[0].value.args[0] but its declaration '
+               'is no longer in-scope. It was declared at <root>.body.seq[0].then_case.seq[0].var.')
+        text = 'NVRTC compilation failed:\ntvm_kernels.cu(588): error: identifier "v_ptr_5" is undefined'
+        def explain(tool, found, message=text):
+            def check(obj, assert_mode):
+                if found:
+                    raise RuntimeError(found)
+            analysis = types.ModuleType('analysis')
+            analysis.check_well_formed = check
+            tirx = types.ModuleType('tvm_tirx.tirx')
+            tirx.analysis = analysis
+            error = tool.TVMCompileError(message)
+            error.func = func
+            with mock.patch.dict(sys.modules, {'tvm_tirx': types.ModuleType('tvm_tirx'), 'tvm_tirx.tirx': tirx}):
+                return tool.explain(source, 'k', (), 'compile_error', error, path=path)
+        with self.tool() as tool:
+            self.assertEqual(explain(tool, ill), (
+                'line 2: `idesc = txl.alloc_local((1,), "uint32")`: the variable declared here is used at line 4 '
+                '(`txl.ptx[MMA](t0, a, b, idesc[0])`), outside the txl.if_ branch that declares it. A variable exists only '
+                'inside the block that declares it.\n' + text))
+            error = tool.TVMCompileError(text)
+            for message, shown in (('line 2: why\n' + text, 'line 2: why\n' + text), (None, text)):
+                result = tool.failure({'source_sha256': 's', 'tool': 'dump'}, 'compile_error', error, message)
+                self.assertEqual((result['error'], result['compiler'], result['failure_kind']), (shown, 'tvm', 'compile_error'))
+            for found, message in ((None, text), ('TIR is ill-formed: something else', text), (ill, 'another error')):
+                self.assertEqual(explain(tool, found, message), message)
+
+
 class ShuffleWarningTests(HarnessTool):
     """A constant shfl_sync operand c that leaves lanes their own value is named, and nothing else changes."""
 

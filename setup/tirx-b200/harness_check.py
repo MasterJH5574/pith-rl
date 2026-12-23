@@ -753,7 +753,8 @@ def explain(source, entry, parameters, stage, exc, path=None):
     """The error text of a failed check: for a source_contract failure, the contract's rule with the
     offending line and this task's entry (every violation, when the contract found several); for a
     trace failure raised from the kernel file, its line and, for the DSL errors below, the rule;
-    otherwise (or when unrecognized) the original message."""
+    for a compile failure, the kernel's mistake behind it when it is one of the two below, before the
+    compiler's text; otherwise (or when unrecognized) the original message."""
     message = str(exc)
     try:
         if stage == 'source_contract':
@@ -768,9 +769,72 @@ def explain(source, entry, parameters, stage, exc, path=None):
             text = (explain_trace(source, exc, path) if path is not None else None) or message
             found = name_hint(source, exc) if isinstance(exc, (AttributeError, NameError)) else ''
             return f'{found}\n{text}' if found else text
+        if stage == 'compile_error':
+            cause = host_call_cause(source, message) or scope_cause(source, exc, path)
+            return f'{cause}\n{message}' if cause else message
     except Exception:
         pass
     return message
+
+
+# Two mistakes that tracing accepts and only the compiler reports, in words that name no kernel line. Four
+# episodes put the tensor maps after txl.device_entry and read "Unresolved call ... tirx.stack_alloca" (one took
+# it for a fault of the library); three used a tensor outside the txl.if_ branch that declares it and read
+# 'identifier "v_ptr_5" is undefined'.
+HOST_CALLS = {'tirx.stack_alloca': 'stack_alloca', 'tirx.cuda.tensormap_encode_tiled': 'cu_tensor_map_encode_tiled'}
+HOST_CALL = ('{where}txl.{call} is a host call and must come before txl.device_entry{entry}: the statements after '
+             'txl.device_entry are compiled for the GPU.')
+OUT_OF_SCOPE = ('line {declared}: `{declaration}`: the variable declared here is used at line {used} (`{use}`), outside the '
+                '{block} that declares it. A variable exists only inside the block that declares it.')
+
+
+def host_call_cause(source, message):
+    """HOST_CALL when code generation met a host call in the GPU code, else None."""
+    found = re.search(r'Unresolved call ir\.Op\([^\n]*?name="([\w.]+)"', message)
+    call = HOST_CALLS.get(found[1]) if found else None
+    if call is None:
+        return None
+    for function in ast.walk(ast.parse(source)):
+        if isinstance(function, ast.FunctionDef):
+            calls = [(n.lineno, n.func.attr) for n in ast.walk(function)
+                     if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)]
+            entry = min((line for line, name in calls if name == 'device_entry'), default=None)
+            line = min((line for line, name in calls if name == call and entry and line > entry), default=None)
+            if line:
+                code = source.splitlines()[line - 1].strip()[:160]
+                return HOST_CALL.format(where=f'line {line}: `{code}`: ', call=call, entry=f' (line {entry})')
+    return HOST_CALL.format(where='', call=call, entry='')
+
+
+def scope_cause(source, exc, path):
+    """OUT_OF_SCOPE when NVRTC met an undefined identifier and TIR's own check says that the traced kernel
+    uses a variable outside its scope, else None. exc.func: the function compile_kernel was given."""
+    if not re.search(r'identifier "\w+" is undefined', str(exc)) or getattr(exc, 'func', None) is None:
+        return None
+    from tvm_tirx.tirx import analysis
+    try:
+        analysis.check_well_formed(exc.func, assert_mode=True)
+        return None
+    except RuntimeError as error:
+        found = re.search(r'is used at <root>(\S+) but its declaration is no longer in-scope\. It was declared at '
+                          r'<root>(\S+?)\.?(?:\s|$)', str(error))
+    if not found:
+        return None
+
+    def line_of(access):  # the kernel line of the innermost node on the access path that has one
+        node, line, target = exc.func, None, os.path.realpath(str(path))
+        for name, index in re.findall(r'\.(\w+)|\[(\d+)\]', access):
+            node = getattr(node, name) if name else node[int(index)]
+            line = next(iter(location_lines(getattr(node, 'loc', None), target)), line)
+        return line
+    used, declared = map(line_of, found.groups())
+    if not used or not declared:
+        return None
+    lines = source.splitlines()
+    blocks = re.findall(r'\.(then_case|else_case|body)\b', found[2])
+    return OUT_OF_SCOPE.format(declared=declared, declaration=lines[declared - 1].strip()[:120], used=used,
+                               use=lines[used - 1].strip()[:120],
+                               block='txl.if_ branch' if blocks and blocks[-1] != 'body' else 'block')
 
 
 # API feedback for a trace that failed on a T/txl name that does not exist: the closest existing names, first
@@ -1595,7 +1659,9 @@ def compile_kernel(func):
     except Exception as exc:
         # NVRTC runs inside tvm.compile when CUDA code generation compiles the source (this image), or
         # in compile_device_source; either way its log leads with the errors.
-        raise TVMCompileError(nvrtc_errors_first(str(exc))) from exc
+        error = TVMCompileError(nvrtc_errors_first(str(exc)))
+        error.func = func  # for scope_cause
+        raise error from exc
 
 
 def compile_check(path):
@@ -1616,7 +1682,7 @@ def compile_check(path):
         stage = 'compile_error'
         compile_kernel(func)
     except Exception as exc:
-        return failure(identity, stage, exc)
+        return failure(identity, stage, exc, explain(source, entry, parameters, stage, exc, path=path))
     return {**identity, 'status': 'passed', 'stage': 'compile', 'failure_kind': None}
 
 
@@ -1651,7 +1717,7 @@ def failure(identity, stage, exc, message=None):
     if isinstance(exc, TVMCompileError):
         # TVM states the diagnostic first and then prints the offending IR.
         result['compiler'] = 'tvm'
-        result['error'] = str(exc)[:4000]
+        result['error'] = (message or str(exc))[:4000]
     return {**result, **diagnostic(result)}
 
 
