@@ -1394,16 +1394,15 @@ def address_space(message):
     choices = next((one.choices for one in entry.slots if one.name == 'space'), ())
     if not fixed and not choices:
         return None
+    import keyword
     text = SPACE_OF_FORM['fixed' if fixed else 'unnamed' if space == 'generic' else 'named'].format(operand=name, space=space)
-    return text + ('.' if fixed else SPACE_CHOICES.format(s='' if len(choices) == 1 else 's',
-                                                         choices=', '.join('.' + one for one in choices)))
+    return text + ('.' if fixed else SPACE_CHOICES.format(s='' if len(choices) == 1 else 's', choices=', '.join(
+        '.' + one + (f' (txl.ptx attribute .{one}_)' if keyword.iskeyword(one) else '') for one in choices)))
 
 
 # In seven of the 20 blockwise FP8 median-start episodes a staged tile was used as the view of one stage, and
 # "'KTile' object has no attribute 'ptr_to'" does not say what the object is.
-STAGED_TILE = ('`{name}` is a KTile, what pool.alloc returns for a shape of three dimensions, here {shape}, with a swizzle. '
-               'It names no address itself: `{name}[stage]` is a KTileView, one stage of it, with the methods {methods} '
-               'and the attributes {attributes}.')
+STAGED_TILE = '`{name}` is a KTile of shape {shape}. `{name}[stage]` is a KTileView, one stage of it, with {methods}.'
 
 
 def staged_tile(exc, source, line):
@@ -1421,9 +1420,8 @@ def staged_tile(exc, source, line):
                for name, value in public.items() if inspect.isfunction(value)]
     used = next((ast.unparse(n.value) for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Attribute)
                  and n.attr == exc.name and n.lineno <= line <= n.end_lineno), 'the object')
-    return STAGED_TILE.format(name=used[:60], shape=tile.shape, methods=', '.join(methods),
-                              attributes=', '.join(name for name in public if name not in
-                                                   {method.split('(')[0] for method in methods}))
+    attributes = [name for name in public if name not in {method.split('(')[0] for method in methods}]
+    return STAGED_TILE.format(name=used[:60], shape=tile.shape, methods=', '.join([*methods, *attributes]))
 
 
 LOW_LEVEL_IR_RULE = ('Rule: a txl kernel may not read or write a tensor in global or shared memory by element '

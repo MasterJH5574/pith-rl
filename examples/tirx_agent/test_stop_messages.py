@@ -319,7 +319,7 @@ class TraceCauseTests(HarnessTool):
                      'one, as here, it is a generic address. The instruction takes the address-space modifiers .shared, '
                      '.shared::cta.'),
                     ('named', 'global', "the address space of 'addr' is the modifier .global of the instruction. "
-                     'The instruction takes the address-space modifier .global.'),
+                     'The instruction takes the address-space modifier .global (txl.ptx attribute .global_).'),
                     ('fixed', 'global', "'addr' of this instruction is always a global address."), ('silent', 'generic', None)):
                 text = self.raised(f'fail("{name}", "{space}")\n', {'fail': fail})
                 self.assertTrue(text.startswith(f'line 1: `fail("{name}", "{space}")`: {name}: operand'), text)
@@ -333,9 +333,8 @@ class TraceCauseTests(HarnessTool):
         with mock.patch.dict(sys.modules, {'smem_under_test': smem}):
             text = self.raised('desc = f(a_sm.ptr_to([0, 0, 0]))\n', {'a_sm': smem.KTile(), 'f': print})
             self.assertEqual(text, (
-                "line 1: `desc = f(a_sm.ptr_to([0, 0, 0]))`: 'KTile' object has no attribute 'ptr_to'\n`a_sm` is a KTile, what "
-                'pool.alloc returns for a shape of three dimensions, here (2, 128, 64), with a swizzle. It names no address '
-                "itself: `a_sm[stage]` is a KTileView, one stage of it, with the methods ptr_to(row, col), encode(major='k', "
-                'mma_k=None) and the attributes rows.'))
+                "line 1: `desc = f(a_sm.ptr_to([0, 0, 0]))`: 'KTile' object has no attribute 'ptr_to'\n`a_sm` is a KTile of shape "
+                "(2, 128, 64). `a_sm[stage]` is a KTileView, one stage of it, with ptr_to(row, col), encode(major='k', "
+                'mma_k=None), rows.'))
             other = self.raised('a_sm.nothing\n', {'a_sm': smem.KTile()})
             self.assertNotIn('KTileView', other)
