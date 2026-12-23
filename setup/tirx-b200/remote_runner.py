@@ -33,7 +33,10 @@ TRUSTED = ('run_kernel.py', 'gpu_timing.py', 'harness_benchmark_common.py', 'too
 UPLOADS = 'user'
 ISOLATION = 'fresh bubblewrap: unshared PID/network/user/mount; readonly runtime; the model\'s files only'
 COMPILE_SECONDS = 120
-RUN_SECONDS = 90
+RUN_SECONDS = 90                        # wall clock, from go (or the tool's start)
+# Each process of a sandbox may use this much CPU time (prlimit, all its threads added; the launcher's imports
+# before go count): SIGXCPU at the first (exit 152), SIGKILL at the second. gpu_run.py's messages name both limits.
+CPU_SECONDS, CPU_KILL_SECONDS = 90, 95
 # The per-launch deadline of a plain GPU run's checked launch (run_kernel.py: DEADLINE_ENV, its exit codes
 # and stderr line; spelled out here, test_launch_deadline requires them to match), when the client asks
 # for it (manifest launch_deadline: the RL config's "launch_deadline"). Fixed, since the model's inputs have
@@ -229,7 +232,7 @@ def _command(trusted, files, args, *, gpu, artifacts=None, program=None, env_ext
             target = box.workspace / _relative(name)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-        program = ('/usr/bin/prlimit', '--as=34359738368', '--cpu=90:95', '--fsize=1073741824', '--',
+        program = ('/usr/bin/prlimit', '--as=34359738368', f'--cpu={CPU_SECONDS}:{CPU_KILL_SECONDS}', '--fsize=1073741824', '--',
                    *(program or (sys.executable, '/opt/trusted/run_kernel.py', *args)))
         cmd = box.command(0 if gpu else None, program=program)
         cmd[1:1] = ['--uid', '65534', '--gid', '65534']
@@ -559,6 +562,9 @@ def _archive_files(archive):
 def _tool_env(overrides):
     env = {k: v for k, v in (overrides or {}).items() if k not in ('CUDA_VISIBLE_DEVICES', 'KCORAL_DIR')}
     env['KCORAL_DIR'] = '/work'
+    # What a script printed must be out of its buffers when a limit kills it: for the launcher, the Pythons it
+    # starts and the application of a profiler alike.
+    env.setdefault('PYTHONUNBUFFERED', '1')
     return env
 
 

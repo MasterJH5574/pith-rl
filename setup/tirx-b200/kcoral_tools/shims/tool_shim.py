@@ -31,7 +31,8 @@ REQUEST = HERE / 'request'
 INPUT_LIMIT = 32 * 1024**2
 NOTE = ('In this workspace: the server is implicit (no --remote). The tool works from any command, script '
         'or pipeline; GPU runs go one at a time. Each run is '
-        "stopped after 90 s on the GPU and counts against the episode's GPU runs; ncu, nsys, "
+        'stopped after 90 s on the GPU, or when one of its processes has used 90 s of CPU time (all threads '
+        "added), and counts against the episode's GPU runs; ncu, nsys, "
         'compute-sanitizer and iket runs count as two. kcoral_ncu and kcoral_nsys print a short summary '
         'of the report and save its text form beside it, with .txt added; with the application '
         'python /workspace/.tirx/run_kernel.py FILE ..., they profile that kernel\'s launch. Waiting for a GPU, '

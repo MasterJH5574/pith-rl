@@ -310,7 +310,7 @@ nothing more.
 | shown output | stdout and stderr tails, ≤ 12 kB in all | `gpu_run.GpuRunner.tool` |
 | run_kernel files sent | FILE + `.py` beside it + `--inputs`, ≤ 32 MiB | `gpu_run`, `remote_runner` |
 | compile | 120 s wall, 90 s CPU, no GPU device | `remote_runner.compile_user` |
-| every GPU command (script, ncu, sanitizer, iket, run_kernel launch) | 90 s wall, 90 s CPU; run_kernel's profile ≤ 45 s | `remote_runner` |
+| every GPU command (script, ncu, sanitizer, iket, run_kernel launch) | 90 s wall (exit 124), 90 s CPU time per process (exit 152); run_kernel's profile ≤ 45 s | `remote_runner` |
 | parameters | ≤ 512 MiB | `run_kernel` |
 | arrays returned | ≤ 4 MiB `.npz` | `run_kernel`, `remote_runner` |
 | printed result | ≤ 90 lines, previews ≤ 12 lines per array | `run_kernel.Printer` |

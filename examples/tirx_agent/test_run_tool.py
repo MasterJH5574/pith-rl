@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import subprocess
+import sys
 import time
 import tempfile
 import unittest
@@ -1058,10 +1059,13 @@ class CancelTest(unittest.TestCase):
     def test_a_request_stopped_while_it_waits_for_a_slot_is_withdrawn(self):
         runner = self.runner()
         self.hold_every_slot()
-        result = self.run_command("timeout 2 python3 .tirx/kcoral_python.py -- -c 'print(1)'; echo rc=$?", runner)
+        result = self.run_command("export TIRX_GPU_COMMAND_PID=$$; timeout 2 python3 .tirx/kcoral_python.py -- "
+                                  "-c 'print(1)'; echo rc=$?", runner)
         output = result['output']
         self.assertIn("[kcoral_python: waiting for a GPU. Time spent waiting for or running on the GPU does not "
                       "count toward the sandbox's per-command time limit.]", output)
+        # Before the run's own output, which is on stdout too: a command's stderr is shown after all of it.
+        self.assertTrue(result['stdout'].startswith(b'[kcoral_python: waiting for a GPU.'), result['stdout'])
         self.assertIn('[kcoral_python: queued for a GPU slot, position 1]', output)
         self.assertIn('kcoral_python: stopped by SIGTERM before the run reached the GPU; nothing ran and the run '
                       'was not counted.', output)
@@ -1078,6 +1082,15 @@ class CancelTest(unittest.TestCase):
         result = self.run_command("python3 .tirx/kcoral_python.py -- -c 'print(1)'", runner)
         self.assertIn('ran on the GPU', result['output'])
         self.assertEqual(runner.used, 1)
+
+    def test_the_wait_lines_stay_out_of_a_pipe_or_file_of_the_command(self):
+        result = self.run_command("export TIRX_GPU_COMMAND_PID=$$; python3 .tirx/kcoral_python.py -- -c 'print(1)' > o; "
+                                  "python3 .tirx/kcoral_python.py -- -c 'print(1)' | head -n 2; echo; cat o", self.runner())
+        wait = "[kcoral_python: waiting for a GPU. Time spent waiting for or running on the GPU does not count toward the " \
+               "sandbox's per-command time limit.]\n"
+        out = [f'[GPU runs used: {n} of 40; {40 - n} left]\nran on the GPU\n' for n in (1, 2)]
+        self.assertEqual((result['stdout'].decode().replace('\n\n', '\n'), result['stderr']),
+                         (wait * 2 + out[1] + out[0], b''))
 
     def test_a_request_already_sent_runs_counts_and_leaves_its_output(self):
         runner = self.runner(seconds_on_gpu=3.0)
@@ -1110,6 +1123,75 @@ class CancelTest(unittest.TestCase):
         text = self.worker.result_text({'output': 'kcoral_ncu: summary', 'files': [{'path': '/workspace/p.ncu-rep'}]})
         self.assertEqual(text, 'kcoral_ncu: summary\nNot saved, because the command was stopped before this result '
                                'arrived: /workspace/p.ncu-rep\n')
+
+
+class LimitTest(unittest.TestCase):
+    """A script that a limit of a GPU run ends keeps what it printed, and the tool says which limit it was and
+    that the queue is not it (a gemm_swiglu episode ran into the CPU-time limit nine times and read each,
+    without output and with the queue lines last, as a queue problem)."""
+
+    def tool(self, outcome, tool='kcoral_python'):
+        import asyncio
+        from unittest import mock
+        from .gpu_run import GpuRunner
+        with tempfile.TemporaryDirectory() as directory:
+            runner = GpuRunner('http://judge', directory)
+            done = ({'files': {}, 'missing': [], 'stderr': '', **outcome}, {'status': 'COMPLETED'})
+            with mock.patch.object(runner, 'tool_request', return_value=done):
+                result, _ = asyncio.run(runner._tool(tool, ['--', 'a.py'], {'tool': tool, 'export': '/workspace/p'}, b''))
+        return result['exit_code'], result['output']
+
+    def test_each_limit_is_named(self):
+        from . import gpu_run
+        runner = _module('remote_runner')
+        self.assertEqual((gpu_run.RUN_SECONDS, gpu_run.CPU_SECONDS, gpu_run.CPU_KILL_SECONDS),
+                         (runner.RUN_SECONDS, runner.CPU_SECONDS, runner.CPU_KILL_SECONDS))
+        self.assertIn(f'or {runner.COMPILE_SECONDS} s of wall-clock time', gpu_run.COMPILE_STOPPED)
+        head = '[GPU runs used: 1 of 40; 39 left]\n'
+        self.assertEqual(self.tool({'stdout': 'step 1\n', 'returncode': 152, 'timed_out': False}), (
+            152, head + 'step 1\nkcoral_python: exit 152: the script itself used 90 s of CPU time, the full limit of '
+            'one process in a GPU run, and was stopped. CPU time adds up all threads and includes the imports and any '
+            'thread that spins while it waits for the GPU. Time in the queue is not counted. The output above is what '
+            'it had printed by then.'))
+        self.assertEqual(self.tool({'stdout': '', 'returncode': 124, 'timed_out': True}), (
+            124, head + 'kcoral_python: exit 124: the script itself ran for 90 s, the full time limit of a GPU run '
+            '(wall-clock time on the GPU machine), and was stopped. Time in the queue is not counted. It had printed '
+            'nothing by then.'))
+        code, text = self.tool({'stdout': '', 'returncode': -9, 'timed_out': False, 'wall_seconds': 41.2})
+        self.assertEqual(code, 137)
+        self.assertIn('exit 137: the script was killed (SIGKILL) after 41 s. A GPU run is limited to 90 s of '
+                      'wall-clock time and 90 s of CPU time per process', text)
+        self.assertIn('exit 124: the tool with the program it ran itself ran',
+                      self.tool({'stdout': '', 'returncode': 124, 'timed_out': True}, 'kcoral_compute_sanitizer')[1])
+        self.assertNotIn('exit', self.tool({'stdout': 'x', 'returncode': 1, 'timed_out': False})[1])
+
+    def test_a_stopped_compile_does_not_read_as_a_hung_kernel(self):
+        import types
+        from .gpu_run import GpuRunner
+        text = ('the compile was stopped at its time limit (90 s of CPU time or 120 s of wall-clock time); the '
+                'kernel was not launched. Time in the queue is not counted.')
+        for end in ({'exit_code': 152}, {'exit_code': None, 'timed_out': True}):
+            shown, code = GpuRunner.describe(types.SimpleNamespace(limit=40), {'step': 'compile', 'stdout': '', **end},
+                                             {'status': 'COMPLETED'}, 1)
+            self.assertEqual((shown.split('\n', 1)[1], code), ('run_kernel: ' + text, 1))
+        self.assertIn('kcoral_compute_sanitizer: ' + text, self.tool(
+            {'step': 'compile', 'stdout': '', 'returncode': 152, 'timed_out': False}, 'kcoral_compute_sanitizer')[1])
+
+    def test_output_before_the_cpu_limit_arrives(self):
+        """The launcher's script under the sandbox's own prlimit, its environment from _tool_env."""
+        import resource
+        import signal
+        runner = _module('remote_runner')
+        directory = str(Path(_module('tool_launcher').__file__).parent)
+        self.assertEqual(runner._tool_env({'PYTHONUNBUFFERED': '', 'X': '1'}),
+                         {'PYTHONUNBUFFERED': '', 'X': '1', 'KCORAL_DIR': '/work'})
+        code = (f'import sys; sys.path.insert(0, {directory!r}); import tool_launcher as l; '
+                f'l.run(["-c", "print(1.5); print(\'half\', end=\'\')\\nwhile True: pass"])')
+        for overrides, printed in ((runner._tool_env({}), b'1.5\nhalf'), ({}, b'')):
+            env = {k: v for k, v in os.environ.items() if k != 'PYTHONUNBUFFERED'} | overrides
+            done = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, timeout=60,
+                                  preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CPU, (1, 2)))
+            self.assertEqual((done.returncode, done.stdout), (-signal.SIGXCPU, printed))
 
 
 class LateWithdrawalTest(unittest.TestCase):
