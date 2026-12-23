@@ -490,11 +490,8 @@ def verified_incumbent(result):
 # v10. The failure_kind and grade are unchanged.
 EVALUATE_MESSAGES = ('v9', 'v10', 'v11')
 CPU_GATE_KILLED = 'The CPU safety checks reached their per-process CPU-time limit of {limit} s and were stopped.'
-# v10 and v11 add to cpu_check_memory_exceeded what the memory use grows with, nothing about how
-# the checks work.
-MEMORY_EXCEEDED_V10 = ('The CPU safety checks ran out of memory while analyzing this kernel; their memory use '
-                   'grows with the launch (the number of CTAs they simulate and the memory those CTAs access) and '
-                   'with the program generated for the checks.')
+# v10 and v11 say for cpu_check_memory_exceeded only that it happened, nothing about what the memory use grows with.
+MEMORY_EXCEEDED_V10 = 'The CPU safety checks ran out of memory while analyzing this kernel.'
 UNSUPPORTED = 'The CPU safety checker cannot analyze {operation}{where}{reason}.'
 CHECKER_LIMIT = 'The CPU safety checker reached its own limit ({limit}) before it finished the analysis.'
 # A gate run that crashed, whose repeat gave no verdict either (checked_evaluator._ungraded_retry,

@@ -1217,10 +1217,9 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                 gpu.assert_not_called()
                 shown = tool_result(report, 1, None, messages='v10')
                 self.assertEqual(shown['status'], 'not_graded')
-                self.assertIn('ran out of memory while analyzing this kernel', shown['message'])
-                self.assertIn('grows with the launch (the number of CTAs they simulate and the memory those CTAs '
-                              'access) and with the program generated for the checks.', shown['message'])
-                self.assertNotIn('generated program', shown['message'])
+                # The limit that was reached, and nothing about what the memory use depends on.
+                self.assertEqual(shown['message'], 'The CPU safety checks ran out of memory while analyzing this kernel. '
+                                                   'The CPU checks reached no verdict on this kernel.')
                 # The current gate sends such a candidate on to the GPU tests: no "not graded" ending here.
                 self.assertTrue(shown['message'].endswith(' The CPU checks reached no verdict on this kernel.'))
                 self.assertNotIn('not graded', shown['message'])

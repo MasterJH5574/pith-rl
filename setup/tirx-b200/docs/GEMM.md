@@ -122,8 +122,8 @@ Use `python /opt/harness_check.py synccheck`, `racecheck`, and `dump` on
 `/workspace/kernel.py`. Checks use actual parameter names/shapes. The rc0 native checkers inspect the function, with the conservative adapter below.
 
 Unknown operations, incomplete analysis, errors and timeouts do not count as clean.
-Do not change or bypass the checker. Each checker may take several minutes for
-a large launch; save large reports to disk and inspect the summary.
+Do not change or bypass the checker. Save large reports to disk and inspect the
+summary.
 
 `numsim` runs one numerical case of the task using the native CPU simulator.
 It tests layout and complete writes; it is a diagnostic, not the full

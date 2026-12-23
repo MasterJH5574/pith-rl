@@ -390,8 +390,8 @@ NEXT_STEPS = {
 }
 # An analysis that ended at a limit of the checker, which records its name: NVFP4 episode 11 read "analysis incomplete
 # (no kernel.py line recorded...)" and looked for an operation of its kernel that the checker does not know.
-LIMIT_REACHED = ('The checker reached its own limit ({limit}) before it finished the analysis. This says nothing about the '
-                 'kernel.')
+LIMIT_REACHED = ('The checker reached its own limit ({limit}) before it finished the analysis. This is not evidence for '
+                 "or against the kernel's correctness.")
 PASSED_STEP = 'This is a CPU result; evaluate also runs the GPU tests.'
 # A check that passed with findings (a review verdict, or error-level findings none of which proves a
 # defect: diagnostic) says what they are.

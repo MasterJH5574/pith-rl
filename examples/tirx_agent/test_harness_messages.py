@@ -255,8 +255,8 @@ class MessageTests(HarnessTool):
         finding = {'status': 'incomplete', 'kind': 'analysis_incomplete', 'message': 'analysis incomplete', 'details': {
             'kind': 'analysis_incomplete', 'reason': 'resource_limit', 'resource': 'backtrack_nodes',
             'limit': {'kind': 'count', 'value': 100000}, 'usage': {'kind': 'count', 'value': 317312}}}
-        text = ('The checker reached its own limit (backtrack_nodes: 100000) before it finished the analysis. This says '
-                'nothing about the kernel.')
+        text = ('The checker reached its own limit (backtrack_nodes: 100000) before it finished the analysis. This is '
+                "not evidence for or against the kernel's correctness.")
         with self.tool() as tool:
             result = {'tool': 'synccheck', 'report': {'verdict': 'incomplete', 'findings': [finding], 'findings_total': 1,
                                                        'summary': 's'}}
