@@ -663,7 +663,7 @@ class UnprovenFindingsTests(unittest.IsolatedAsyncioTestCase):
         # leaves it ungraded.
         report, gpu, credit, shown, _ = await self.evaluate([UNINIT, PANIC])
         self.assertEqual((report['failure_kind'], report['correct'], gpu, credit, shown['status']),
-                         ('checker_execution', False, 1, None, 'passed'))
+                         ('checker_execution', False, 1, None, 'not_graded'))
         # The checker failure in the other check decides it too.
         report, gpu, credit, shown, _ = await self.evaluate([UNINIT], [PANIC], race_verdict='review',
                                                             sync_verdict='error')
@@ -728,7 +728,7 @@ class UnfinishedGateTests(unittest.IsolatedAsyncioTestCase):
                                           'checker_execution', 'checker_unsupported'})
         for kind in sorted(CPU_UNFINISHED):
             with self.subTest(kind=kind):
-                # A pass: ungraded, kept out of every incumbent, shown as the GPU result. The GPU measure
+                # A pass: ungraded, kept out of every incumbent, shown as a GPU pass that is not scored. The GPU measure
                 # does not prove the bytes (KcoralEvaluator record_proof).
                 report, calls = await self.evaluate(self.cpu(kind), self.PASS)
                 self.assertEqual(self.gpu_kwargs, {'large_compile': False, 'record_proof': False})
@@ -737,11 +737,12 @@ class UnfinishedGateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(report['gpu_unchecked_pass']['latency_ms'], 1.0)
                 self.assertFalse(deferrable(report))
                 shown = tool_result(report, 3, None, next_steps='v2', cpu_time=True)
-                self.assertEqual(shown, {'candidate': 3, 'status': 'passed', 'latency_ms': 1.0, 'best': None})
+                self.assertRegex(shown.pop('message'), '^The kernel passed the GPU tests, but the CPU checks reached no '
+                                                       'verdict on it, so this candidate is not scored. ')
+                shown.pop('details', None)
+                self.assertEqual(shown, {'candidate': 3, 'status': 'not_graded', 'latency_ms': 1.0, 'best': None})
                 best = {'id': 1, 'report': {'correct': True, 'latency_ms': 2.0}}
-                self.assertEqual(tool_result(report, 3, best, next_steps=True),
-                                 {'candidate': 3, 'status': 'passed', 'latency_ms': 1.0,
-                                  'best': {'candidate': 1, 'latency_ms': 2.0}})
+                self.assertEqual(tool_result(report, 3, best, next_steps=True)['best'], {'candidate': 1, 'latency_ms': 2.0})
                 # A failure of the kernel: -1, shown as any GPU failure.
                 report, _ = await self.evaluate(self.cpu(kind), self.WRONG)
                 self.assertEqual((report['failure_kind'], failure_credit(report), report['evaluated_by']),
