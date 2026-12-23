@@ -277,6 +277,23 @@ class MessageTests(HarnessTool):
             for other in ({**finding, 'details': {'reason': 'native_frontend_unsupported'}}, {'kind': 'data_race'}, None):
                 self.assertIsNone(tool.limit_reached(other))
 
+    def test_the_reason_keeps_a_rule_and_a_cause_whole(self):
+        with self.tool() as tool:
+            rule = next(text for key, text in tool.TRACE_RULES if 'item assignment' in key)
+            error = ("line 124: `sfa_a[c] = sfa_b[c]`: 'Var' object does not support item assignment\nRule: " + rule)
+            step = {'tool': 'dump', 'status': 'failed', 'failure_kind': 'trace_error', 'error': error}
+            self.assertEqual(tool.reason_of(step), error.replace('\n', ' '))
+            probe = {'tool': 'probe', 'failure_kind': 'trace_error', 'report': {'ok': False, 'steps': {'dump': step}}}
+            self.assertEqual(tool.reason_of(probe), 'dump: ' + error.replace('\n', ' '))
+            cause = tool.OUT_OF_SCOPE.format(declared=5, declaration='x' * 120, used=9, use='y' * 120, block='block')
+            step = {**step, 'failure_kind': 'compile_error', 'error': cause + '\n' + 'log ' * 500}
+            self.assertEqual(tool.reason_of(step), cause)
+            # Other texts are cut as before, and so is an endless one.
+            self.assertEqual(len(tool.reason_of({**step, 'error': 'short\n' + 'log ' * 500})), tool.REASON_CHARS)
+            self.assertEqual(len(tool.reason_of({**step, 'error': 'z' * 5000})), tool.EXPLAINED_CHARS)
+            self.assertEqual(len(tool.reason_of({**step, 'failure_kind': 'checker_execution', 'error': 'z' * 5000})),
+                             tool.REASON_CHARS)
+
     def test_a_quoted_line_loses_its_comment_and_no_string(self):
         with self.tool() as tool:
             for line, code in (('x = 1  # one', 'x = 1'), ("p = f('a#b', 1)  # c", "p = f('a#b', 1)"),

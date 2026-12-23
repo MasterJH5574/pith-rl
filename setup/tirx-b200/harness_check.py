@@ -3291,6 +3291,9 @@ def printed_report(report):
 # did not pass (null when it passed), and `report`, for a check without one an empty report that says so. Added
 # last, so that no other field, status or exit code depends on them.
 REASON_CHARS = 300
+# An error of the kernel's own code, with the DSL rule or the cause that was found, is kept whole up to here: NVFP4
+# episode 19 read "Element writes in txl are calls (txl.assign for a..." in eight turns.
+EXPLAINED_CHARS = 700
 NO_REPORT = '{tool} produced no report (see reason).'
 REPORT_LEFT_OUT = 'The report of {tool} is too large to print; it is in full_report.'
 NOT_FINISHED = '{running} had not finished when this was written.'
@@ -3321,10 +3324,17 @@ def reason_of(result):
     for name, step in reversed((report.get('steps') or {}).items()):  # the last that did not pass (check)
         reason = reason_of(step) if isinstance(step, dict) else None
         if reason:
-            return _line(f'{name}: {reason}', REASON_CHARS)
+            return _line(f'{name}: {reason}', REASON_CHARS if len(reason) <= REASON_CHARS else len(name) + 2 + len(reason))
     findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
     if isinstance(result.get('error'), str) and result['error'].strip():
         reason = result['error'].strip()
+        if result.get('failure_kind') in ('source_contract', 'trace_error', 'compile_error'):
+            # A longer text with a rule, up to there; without one its first line, which a compiler's output may follow.
+            said = ' '.join(reason.split())
+            if len(said) > EXPLAINED_CHARS and '\nRule: ' not in reason:
+                said = ' '.join(reason.split('\n', 1)[0].split())
+            if len(said) > REASON_CHARS:
+                return _line(said, EXPLAINED_CHARS)
     elif ERROR_START in str(result.get('next_step')):
         reason = 'no verdict: ' + result['next_step'].split(ERROR_START, 1)[1].split(ERROR_REST)[0]
     elif stop_note(result.get('next_step')):
