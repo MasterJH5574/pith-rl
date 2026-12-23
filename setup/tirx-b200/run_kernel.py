@@ -22,9 +22,14 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
   --show EXPR          print an expression of the parameters after the launch and of the inputs as
                        given, e.g. --show 'Y[:4, :8]'; repeatable. Without --show or --expect, a
                        preview of every output is printed.
-  --expect NAME=EXPR   compare parameter NAME after the launch with an array computed from the inputs,
-                       e.g. --expect 'Y=2 * X + 1'; prints the largest error and the first
-                       mismatching indices. Repeatable.
+  --expect NAME=EXPR   compare parameter NAME after the launch with an array computed from the
+                       parameters as the kernel received them, e.g. --expect 'Y=2 * X + 1'; prints the
+                       largest error and the first mismatching indices. Repeatable. In EXPR every
+                       parameter, also one filled with --fill, has its values before the launch,
+                       converted to its declared dtype. Arithmetic on them is done in the type they
+                       were given in when that is wider; codes given with --raw are read as
+                       values, or as codes where EXPR reads their bits. The result of EXPR is not
+                       rounded to NAME's dtype.
   --atol X --rtol Y    tolerance of --expect (default 0 and 0: exact).
   --save FILE.npz      where the parameters after the launch are saved (default /workspace/run-output.npz).
   Timing and profiling:
@@ -219,12 +224,88 @@ def widened(array):
     return array
 
 
-def run_kernel(path, inputs=None, *, entry=None, fill=0.0, raw=(), ctas=None, checks=False, report=None):
+def bits_read(expression):
+    """(the names whose bytes an expression reads: X.view(...), X.tobytes(), np.frombuffer(X); those and the names it
+    uses in a bit operation or an index)."""
+    import ast
+    names = lambda *nodes: {n.id for node in nodes for n in ast.walk(node) if isinstance(n, ast.Name)}
+    read, bits = set(), set()
+    try:
+        tree = ast.parse(expression.strip(), mode='eval')
+    except (SyntaxError, ValueError, RecursionError):
+        return read, bits
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
+            if n.func.attr in ('view', 'tobytes'):
+                read |= names(n.func.value)
+            elif n.func.attr == 'frombuffer':
+                read |= names(*n.args)
+        elif isinstance(n, ast.BinOp) and isinstance(n.op, (ast.LShift, ast.RShift, ast.BitAnd, ast.BitOr, ast.BitXor)):
+            bits |= names(n.left, n.right)
+        elif isinstance(n, ast.Subscript):
+            bits |= names(n.slice)
+    return read, read | bits
+
+
+def before_launch(expressions, params, values, fill, raw):
+    """{name: value} of the parameters these --expect expressions name, as the kernel receives them: converted to the
+    declared dtype. Where that changes no value, the expression gets what was given, in the type it was given in; else
+    the converted values, in a type that arithmetic neither rounds nor wraps sooner than in the given one. A parameter
+    whose bytes an expression reads (X.view(ml_dtypes.float8_e4m3fn)) has the declared dtype (narrow floats float32),
+    and codes given for a float parameter with --raw stay codes where an expression reads their bits (bits_read). A
+    scalar given for an array stays a scalar. Computed from the given values, before the launch and off the GPU: a
+    launch that changes a parameter does not change it."""
+    np = _numpy()
+    expressions = [text.partition('=')[2] or text for text in expressions]
+    named, found = set(re.findall(r'\w+', ' '.join(expressions))), {}
+    read, bits = (set().union(*sets) for sets in zip((set(), set()), *map(bits_read, expressions)))
+    for name, shape, dtype in params:
+        if name not in named:
+            continue
+        shape = None if shape is None else tuple(shape)
+        logical = logical_dtype(dtype)
+        integer = logical is not None and (logical.kind in 'iub' or re.fullmatch(r'u?int\d+', logical.name) is not None)
+        value = values.get(name, fill)
+        if name not in values and not np.isfinite(fill) and (logical is None or integer):
+            value = 0  # as the launch fills it
+        stored = to_storage(name, shape, dtype, value, name in raw and name in values)
+        if shape is None:
+            array = np.asarray(stored) if logical is None else np.asarray(stored).astype(logical)
+        else:
+            array = from_storage(shape, dtype, stored)
+            if name in values and not np.ndim(value) and array.size:
+                array = array.reshape(-1)[:1].reshape(())
+        given = widened(np.asarray(value))
+        converted = array.astype(np.int64) if integer and logical.kind == 'V' else widened(array)
+        if not integer and name in raw and name in bits and name in values:
+            array = np.asarray(value)
+        elif name in read and shape is not None:
+            array = array if integer else converted  # the declared dtype; a narrow float is float32 here, as always
+        elif name in values and given.dtype.kind in 'biuf' and np.array_equal(converted, given, equal_nan=True):
+            array = np.asarray(value, object) if isinstance(value, (int, float)) else given
+        elif integer and shape is None and isinstance(value, int):
+            array = np.asarray(array.item(), object)  # a Python integer stays one
+        elif integer:
+            array = array.astype(given.dtype if given.dtype.kind in 'iub' else logical if logical.kind == 'b' else
+                                 np.uint64 if logical == np.uint64 else np.int64)
+        else:
+            array = converted
+            if name in values and array.dtype.kind == 'f' and given.dtype.kind in 'iuf':
+                array = array.astype(np.promote_types(array.dtype, given.dtype))
+        if np.may_share_memory(array, np.asarray(value)):
+            array = array.copy()  # NumSim writes into the arrays it is given
+        found[name] = array if array.ndim else array[()]
+    return found
+
+
+def run_kernel(path, inputs=None, *, entry=None, fill=0.0, raw=(), ctas=None, checks=False, report=None,
+               expressions=()):
     """Simulate one kernel on the CPU. Returns {parameter name: output array} in declared dtypes.
 
     inputs: {parameter name: array or scalar}; unset parameters are filled with `fill`.
     raw: names whose arrays are passed as raw bits. ctas: flattened CTA ids to simulate (default all).
-    checks: also run synccheck and racecheck. report: a dict that receives details of the run.
+    checks: also run synccheck and racecheck. report: a dict that receives details of the run, among them
+    `before`, before_launch of the expressions.
     """
     np = _numpy()
     report = {} if report is None else report
@@ -251,6 +332,7 @@ def run_kernel(path, inputs=None, *, entry=None, fill=0.0, raw=(), ctas=None, ch
         bound[name] = to_storage(name, shape, dtype, value, name in raw and name in inputs)
     report['parameters'] = [(name, shape, dtype, 'given' if name in inputs else f'fill {fill}')
                             for name, shape, dtype in params]
+    report['before'] = before_launch(expressions, params, inputs, fill, raw)
     # NumSim may write into the bound arrays themselves; keep the initial bytes to tell outputs apart.
     initial = {name: value.tobytes() for name, value in bound.items() if isinstance(value, np.ndarray)}
     simulated = lowered(path, func, entry, names)
@@ -946,11 +1028,17 @@ def _check_steps(options, signature=None):
     # only when it fails for every filling tried here, with the same message.
     variants = _output_variants(params, host)
     outputs = variants[0]
+    try:
+        before = {**given, **before_launch(options.expect, params, values, fill, options.raw)}
+    except RunError:
+        raise
+    except Exception:
+        raise _Undecided('the parameters before the launch') from None
     for text in options.expect:
         name, expression = assignment(text, '--expect')
         if name not in outputs:
             raise RunError(f'--expect {name}: not a tensor parameter; they are: {", ".join(outputs) or "none"}')
-        expected = _check_expression(expression, given, f'--expect {name}=')
+        expected = _check_expression(expression, before, f'--expect {name}=')
         try:
             compare(Printer(), name, outputs[name], expected, options.atol, options.rtol)
         except RunError:
@@ -1135,6 +1223,10 @@ def main(argv=None, stdout=None):
             values[name] = evaluate(expression, values, f'--set {name}=')
         given = {name: widened(np.asarray(v)) if hasattr(v, 'dtype') else v for name, v in values.items()}
         if options.stage == 'run':
+            import json
+            meta = json.loads((Path(options.compiled) / 'kernel.json').read_text())  # compile_stage's
+            before = {} if options.profiled else before_launch(options.expect, meta['parameters'], values, fill,
+                                                               options.raw)
             if options.wait_go:
                 from tool_launcher import PRELOAD, wait_for_go
                 code = wait_for_go((*PRELOAD, 'harness_benchmark_common', 'gpu_timing'))
@@ -1154,7 +1246,9 @@ def main(argv=None, stdout=None):
                 except ValueError:
                     raise RunError(f'--ctas takes comma-separated CTA ids, got {options.ctas!r}') from None
             outputs = run_kernel(options.file, values, entry=options.entry, fill=fill,
-                                 raw=tuple(options.raw), ctas=ctas, checks=options.check, report=report)
+                                 raw=tuple(options.raw), ctas=ctas, checks=options.check, report=report,
+                                 expressions=options.expect)
+            before = report['before']
             printer.add(f'ran {report["entry"]} in NumSim on the CPU'
                         + (f' (CTAs {options.ctas} only)' if ctas is not None else ''))
             for name, shape, dtype, source in report['parameters']:
@@ -1181,7 +1275,7 @@ def main(argv=None, stdout=None):
             name, expression = assignment(text, '--expect')
             if name not in outputs:
                 raise RunError(f'--expect {name}: not a tensor parameter; they are: {", ".join(outputs) or "none"}')
-            compare(printer, name, outputs[name], evaluate(expression, given, f'--expect {name}='),
+            compare(printer, name, outputs[name], evaluate(expression, {**given, **before}, f'--expect {name}='),
                     options.atol, options.rtol)
         for expression in options.show:
             printer.add(f'{expression} =')

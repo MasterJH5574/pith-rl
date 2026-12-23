@@ -1540,5 +1540,111 @@ class ExpressionTest(unittest.TestCase):
             self.run_kernel.evaluate('[Y for v in range(2)]', {}, '--show')
         self.assertIn("NameError: name 'Y' is not defined", str(caught.exception))
 
+    def launched(self, params, argv, kernel):
+        """What the run stage prints for a launch of kernel({name: host array}), which returns what it wrote."""
+        import io
+        from unittest import mock
+        run_kernel = self.run_kernel
+
+        def gpu_stage(options, values, fill, printer):
+            shapes = {name: (shape, dtype) for name, shape, dtype in params}
+            host = {name: run_kernel.to_storage(name, shape, dtype, values.get(name, fill), name in options.raw
+                                                and name in values) for name, shape, dtype in params}
+            after = {name: run_kernel.from_storage(*shapes[name], value).copy() for name, value in host.items()
+                     if shapes[name][0] is not None}
+            after.update({name: value.astype(after[name].dtype) for name, value in kernel(after).items()})
+            return 'k', None, [], after, list(after)
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'kernel.json').write_text(json.dumps({'entry': 'k', 'parameters': params}))
+            out = io.StringIO()
+            with mock.patch.object(run_kernel, 'gpu_stage', gpu_stage):
+                code = run_kernel.main(['k.py', '--stage', 'run', '--compiled', directory, '--save', directory + '/s.npz',
+                                        *[arg.replace('DIR', directory) for arg in argv]], stdout=out)
+        self.assertEqual(code, 0, out.getvalue())
+        return out.getvalue()
+
+    def test_expect_reads_the_parameters_as_the_kernel_received_them(self):
+        import numpy as np
+        copy, twice = (lambda a: {'Y': a['X']}), (lambda a: {'Y': a['X'] * 2})
+        for dtype in ('bfloat16', 'float8_e4m3fn', 'float8_e5m2', 'float16', 'float32', 'float64'):
+            params = [('X', (4,), dtype), ('Y', (4,), dtype)]
+            text = self.launched(params, ['--set', 'X=np.full((4,), 1.003)', '--expect', 'Y=X', '--show', '(Y != X).sum()'],
+                                 copy)
+            self.assertIn('expect Y: MATCH: 0 of 4', text, dtype)
+            self.assertIn('(Y != X).sum() =\n0', text, dtype)
+            # A wrong kernel still differs, also from a parameter the launch changed.
+            wrong = self.launched(params, ['--set', 'X=np.full((4,), 1.003)', '--expect', 'Y=X'], twice)
+            self.assertIn('expect Y: MISMATCH: 4 of 4', wrong, dtype)
+            inplace = [('X', (4,), dtype)]
+            argv = ['--set', 'X=np.full((4,), 1.003)', '--expect', 'X=2 * X']
+            self.assertIn('MATCH: 0 of 4', self.launched(inplace, argv, lambda a: {'X': a['X'] * 2}), dtype)
+            self.assertIn('MISMATCH: 4 of 4', self.launched(inplace, argv, lambda a: {'X': a['X']}), dtype)
+        narrow = [('X', (4,), 'bfloat16'), ('Y', (4,), 'bfloat16')]
+        self.assertIn(' MATCH', self.launched(narrow, ['--fill', '1.003', '--expect', 'Y=X'], copy))
+        self.assertIn(' MATCH', self.launched(narrow, ['--set', 'X=np.full(4, 0x3f81, np.uint16)', '--raw', 'X',
+                                                       '--expect', 'Y=X', '--expect', 'X=[1.0078125] * 4'], copy))
+        with tempfile.TemporaryDirectory() as directory:
+            np.savez(directory + '/i.npz', X=np.full(4, 1.003))
+            np.save(directory + '/i.npy', np.full(4, 1.003))
+            self.assertIn(' MATCH', self.launched(narrow, ['--inputs', directory + '/i.npz', '--expect', 'Y=X'], copy))
+            self.assertIn(' MATCH', self.launched(narrow, ['--set', f"X=np.load('{directory}/i.npy')", '--expect', 'Y=X'],
+                                                  copy))
+
+    def test_integers_and_scalars_before_the_launch(self):
+        import numpy as np
+        before = self.run_kernel.before_launch
+        params = [('X', (4,), 'uint8'), ('n', None, 'float32'), ('m', None, 'int32'), ('Z', (2 ** 40,), 'float32')]
+        # Only what the expressions name is converted: Z would not fit in memory.
+        found = before(['Y=X * 300 + n'], params, {'X': np.arange(4), 'n': 1.1}, 0.0, [])
+        self.assertEqual(set(found), {'X', 'n'})
+        self.assertEqual((found['X'].dtype, (found['X'] * 300).tolist()), (np.int64, [0, 300, 600, 900]))
+        self.assertEqual(found['n'], np.float32(1.1))
+        for given, dtype in ((np.arange(4, dtype=np.uint8), np.uint8), (np.arange(4, dtype=np.int32), np.int32),
+                             (np.full(4, 1.7), np.int64)):
+            found = before(['X'], params, {'X': given}, 0.0, [])['X']
+            self.assertEqual((found.dtype, found.tolist()), (dtype, given.astype(np.uint8).tolist()))
+        self.assertEqual(before(['X + m'], params, {}, float('nan'), [])['X'].tolist(), [0] * 4)
+        kinds = [('M', (4,), 'bool'), ('I', (4,), 'int4'), ('u', None, 'uint64')]
+        found = before(['X[M] & I << u'], kinds, {'M': [True, False] * 2, 'I': np.arange(-2, 2), 'u': 5}, 0.0, [])
+        self.assertEqual((found['M'].dtype, found['M'].tolist()), (np.bool_, [True, False] * 2))
+        self.assertEqual((found['I'] & 3).tolist(), [2, 3, 0, 1])
+        self.assertEqual((type(found['u']), found['u']), (int, 5))
+        # FP8 codes in a uint8 parameter, given as int64 or as FP8 values (stored calls 1741 and 477), and a scalar.
+        import ml_dtypes
+        codes = "Y=X.view(ml_dtypes.float8_e4m3fn).astype('float64')"
+        for given in (200 - np.arange(4), np.array([200.5, 199, 198, 197])):
+            found = before([codes], params, {'X': given}, 0.0, [])['X']
+            self.assertEqual((found.dtype, found.tolist()), (np.uint8, [200, 199, 198, 197]))
+        self.assertEqual(float(before(['Y=float(X)'], params, {'X': np.float32(1.5)}, 0.0, [])['X']), 1.0)
+        # Only a parameter whose own bytes are read is narrow: an exponent beside it does not wrap.
+        scaled = [('X', (4,), 'uint8'), ('E', (4,), 'uint8'), ('F', (4,), 'float8_e4m3fn'), ('S', (4,), 'float32')]
+        evaluate = self.run_kernel.evaluate
+        text = "X.view(ml_dtypes.float8_e4m3fn).astype(float) * 2.0 ** (E - 127)"
+        found = before(['Y=' + text], scaled, {'X': np.full(4, 0x38), 'E': np.full(4, 125)}, 0.0, [])
+        self.assertEqual(evaluate(text, found, 'expect').tolist(), [0.25] * 4)
+        # Codes given with --raw: read as bits they stay codes, else they are the values the kernel sees.
+        codes = {'F': np.full(4, 0x38, np.uint8), 'S': np.full(4, 0x3f800000, np.uint32)}
+        for text, value in (('F.view(ml_dtypes.float8_e4m3fn).astype(float)', 1), ('S.view(np.float32) * 2', 2),
+                            ('F.astype(np.uint8).view(ml_dtypes.float8_e4m3fn).astype(float)', 1), ('S >> 23', 127),
+                            ('F * 2', 2)):
+            found = before(['Y=' + text], scaled, codes, 0.0, ['F', 'S'])
+            self.assertEqual(evaluate(text, found, 'expect').tolist(), [value] * 4, text)
+        # Narrow floats are float32 to an expression, so also where it reads their bits (stored call 434).
+        text = "(X.view(np.uint32) >> 16).astype(np.uint16).view(ml_dtypes.bfloat16).astype(float)"
+        for given in (np.full(4, 1.003), np.full(4, 1.003, ml_dtypes.bfloat16)):
+            found = before(['Y=' + text], [('X', (4,), 'bfloat16')], {'X': given}, 0.0, [])
+            self.assertEqual(evaluate(text, found, 'expect').tolist(), [1.0] * 4)
+        # Conversion that changes no value leaves the types, so also the expression's precision, as given.
+        floats = [('X', (4,), 'float32'), ('Y', (4,), 'bfloat16')]
+        for given, dtype in ((np.arange(4), np.int64), (np.arange(4) / 2, np.float64), (np.full(4, 1.1), np.float64)):
+            found = before(['X'], floats, {'X': given}, 0.0, [])['X']
+            self.assertEqual((found.dtype, found.tolist()), (dtype, given.astype(np.float32).tolist()))
+        self.assertEqual(before(['u'], kinds, {'u': -1}, 0.0, [])['u'], 2 ** 64 - 1)
+        raw = np.arange(4, dtype=np.float32)  # passed as it is: a launch in NumSim may write into it
+        found = before(['X'], [('X', (4,), 'float32')], {'X': raw}, 0.0, ['X'])['X']
+        raw += 1
+        self.assertEqual(found.tolist(), [0, 1, 2, 3])
+
+
 if __name__ == '__main__':
     unittest.main()
