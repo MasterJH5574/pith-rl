@@ -98,6 +98,24 @@ class ErrorStopTests(Checks):
         self.assertEqual((printed['failure_kind'], printed['reason'][:7]), ('numerical_mismatch', 'numsim:'))
         self.assertRegex(lines[-1], '^probe finished: failed at numsim;')
 
+    def test_the_probes_next_step_is_about_the_step_its_reason_names(self):
+        late = {'verdict': 'error', 'findings': [error('completion_source_not_quiescent', 'some new text')]}
+        clean = {'verdict': 'clean', 'findings': []}
+        for racecheck, numsim, step, says in (
+                (clean, RuntimeError(DEADLOCK), 'numsim', None), (late, RuntimeError(DEADLOCK), 'numsim', None),
+                (late, {'ok': True}, 'racecheck', 'racecheck gives no verdict: '), (clean, {'ok': True}, 'synccheck',
+                                                                                    'synccheck gives no verdict: ')):
+            _, printed, lines = self.run_main('probe', {'dump': {'ok': True}, 'synccheck': self.REPORT, 'racecheck': racecheck,
+                                                        'numsim': numsim}, sites={82088: [INIT]})
+            with self.subTest(step=step, says=says), self.tool() as tool:
+                self.assertEqual(printed['reason'].split(':')[0], step)
+                self.assertRegex(lines[-1], f'(from|at) {step};')
+                self.assertEqual(printed['failure_kind'], 'checker_execution')
+                if says:
+                    self.assertTrue(printed['next_step'].startswith(says), printed['next_step'])
+                else:
+                    self.assertEqual(printed['next_step'], tool.NEXT_STEPS['checker_execution'])
+
     def test_the_number_of_findings_is_only_in_the_saved_report(self):
         notes = [{'status': 'review', 'kind': 'uninitialized_read', 'message': f'reads TMEM {n}' * 40, 'details': {}} for n in range(50)]
         report = {**self.REPORT, 'findings': [self.REPORT['findings'][0], *notes], 'findings_total': 65537, 'findings_truncated': True}

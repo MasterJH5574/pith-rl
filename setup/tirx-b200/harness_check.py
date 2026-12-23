@@ -2891,15 +2891,14 @@ def no_verdict_stop(result, source=''):
 
 
 def stop_text(result, source=''):
-    """What the checker saw, for a check without a verdict (checker_execution), or a probe's first such step, whose
-    first unfinished finding is a barrier finding (BARRIER_STOP) or an access past the end of the CTA's shared
+    """What the checker saw, for a check without a verdict (checker_execution), or a probe whose last step that did not
+    pass (the one its reason is about) is such a check, whose first unfinished finding is a barrier finding (BARRIER_STOP) or an access past the end of the CTA's shared
     memory (ACCESS_STOP); None otherwise."""
     report = result.get('report')
     if result.get('failure_kind') != 'checker_execution' or not isinstance(report, dict):
         return None
     if isinstance(report.get('steps'), dict):
-        stops = (stop_text(step, source) for step in report['steps'].values() if isinstance(step, dict))
-        return next((stop for stop in stops if stop), None)
+        return stop_text(last_not_passed(report) or {}, source)
     findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
     first = next((f for f in findings if finding_class(f) in ('unfinished', 'unclassified')), None)
     unproven = first is None and stopped_unproven(result)
@@ -3239,6 +3238,12 @@ NOT_PASSED = '{tool} did not pass; see report.'
 MISMATCH_REASON = 'the NumSim outputs differ from the expected ones; see report.'
 MISMATCH_INITIAL = ('the NumSim outputs differ from the expected ones: {count} of the {failed} wrong elements have the same '
                     'value as before the launch; see report.')
+
+
+def last_not_passed(report):
+    """The last step of a probe's report that did not pass, which reason and the closing line name; None without one."""
+    return next((step for step in reversed(list(report['steps'].values())) if isinstance(step, dict) and reason_of(step)),
+                None)
 
 
 def reason_of(result):
