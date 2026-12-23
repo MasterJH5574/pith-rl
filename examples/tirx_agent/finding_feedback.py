@@ -497,6 +497,165 @@ def engine_stop(checks, source=None):
     return None
 
 
+# ---- A check that ended at a barrier -------------------------------------------------------------
+# A barrier finding the check does not take as proof (harness_check.ENGINE_INTERNAL_KINDS: the check ends
+# without a verdict, checker_execution) is a fact about the simulated kernel, not a failure of the tool. Its
+# text says what the checker saw and at which barrier, and that the checker does not know which side is at
+# fault. The finding's class, the failure_kind and the grade do not depend on it. This block is the same in
+# setup/tirx-b200/harness_check.py (the model's own check) and examples/tirx_agent/finding_feedback.py
+# (evaluate); test_barrier_messages compares them.
+BARRIER_KIND = re.compile(r'deadlock|elect_sync_named_barrier|(?:mbarrier|named_barrier|cluster_barrier|'
+                          r'synchronization|fixed_sync|aligned_sync)_\w+')
+BARRIER_STOP = '{tool} gives no verdict because of a barrier in the simulated kernel. {seen} {undecided}'
+UNDECIDED = ('The tool did not crash. It does not know whether the kernel uses the barrier wrongly or the checker '
+             'cannot follow a correct use, so this is neither a proven defect nor a clean result.')
+BARRIER_ID = r'PhysicalBarrierId \{ allocation_id: \d+, byte_offset: \d+, target_global_cta_id: \d+ \}'
+BARRIER_PLACE = re.compile(r'byte_offset: (\d+), target_global_cta_id: (\d+)')
+BARRIER_NAME = 'the mbarrier at shared-memory byte {} of CTA {}'
+BARRIER_OPERATION = r'kernel:\d+/warp:\d+/seq:\d+/source:op:\d+/loops:\[[^\]]*\]'
+BARRIER_OPERATION_IDS = re.compile(r'kernel:(\d+)/warp:(\d+)/seq:\d+/source:op:(\d+)')
+# (the checker's message, the same in plain words). {barrier} is the message's barrier; {op1} and {op2} are
+# its operations in order, else the finding's own: the warp, and the kernel.py line if the report records it.
+# A phase is the checker's generation: phases are numbered from 0 at the barrier's initialization.
+BARRIER_SEEN = [(re.compile(pattern.replace('BARRIER', BARRIER_ID).replace('OPERATION', BARRIER_OPERATION)), text)
+                for pattern, text in (
+    (r'transaction completion targeted already-complete mbarrier BARRIER generation (?P<g>\d+)',
+     '{op1} issued an asynchronous operation for phase {g} of {barrier}, and it completed when that phase was '
+     'already complete: the phase had received every arrival and transaction byte it was set to expect without '
+     'this operation.'),
+    (r'transaction completion for mbarrier BARRIER generation (?P<g>\d+) is stale; current generation is (?P<h>\d+)',
+     '{op1} issued an asynchronous operation for phase {g} of {barrier}, and it completed when the barrier was '
+     'already in phase {h}.'),
+    (r'mbarrier BARRIER generation (?P<g>\d+) wait OPERATION can be overtaken by generation (?P<h>\d+) completion',
+     '{op1} waits for phase {g} of {barrier}. The checker found nothing that keeps phase {h}, which {op2} signals, '
+     'from completing before this wait returns.'),
+    (r'mbarrier wait phase for BARRIER must be 0 or 1, got (?P<g>-?\d+)',
+     '{op1} waits on {barrier} with phase value {g}. The checker accepts only 0 or 1.'),
+    (r'mbarrier BARRIER generation (?P<g>\d+) received (?P<n>\d+) arrivals, expected (?P<m>\d+)',
+     '{op1} signaled {barrier}, which then had {n} arrivals in phase {g}. The checker expected {m}.'),
+    (r'mbarrier\.init does not happen before (?P<what>.+?) on BARRIER epoch \d+ generation (?P<g>\d+)',
+     '{op1} uses {barrier} ({what}, phase {g}). The checker found no synchronization that orders the '
+     'initialization of the barrier before this use.'),
+    (r'next-generation (?P<what>arrive|mbarrier\.expect_tx) attempted on BARRIER before generation (?P<g>\d+) was '
+     r'consumed; prior event: OPERATION at OPERATION',
+     '{op2} started the next phase of {barrier} ({what}) before the checker saw any wait return for phase {g}, '
+     'which {op1} had completed.'),
+    (r'(?P<what>mbarrier[\w. ]*) on BARRIER epoch \d+ started before generation (?P<g>\d+) was consumed',
+     '{op1} started the next phase of {barrier} ({what}) before the checker saw any wait return for phase {g}.'),
+    (r'generation (?P<g>\d+) consumption does not happen before (?P<what>.+?) on BARRIER epoch \d+ '
+     r'generation (?P<h>\d+)',
+     '{op1} uses {barrier} for phase {h} ({what}). The checker found no synchronization that orders the wait for '
+     'phase {g} before this use.'),
+)]
+BARRIER_USES = {'mbarrier completion issue': 'issue of an asynchronous operation that signals it'}
+BARRIER_REPORTED = 'The checker reported: {message}'
+DEADLOCK_SEEN = 'The simulation stopped because no warp could continue{count}.'
+DEADLOCK_COUNT = re.compile(r'(\d+) blocked warps')
+DEADLOCK_WARPS = re.compile(r'blocked warps: \[([\d, ]+)\]')
+# A blocked wait as the checker describes it: the barrier, the phase and what had arrived.
+MBARRIER_AWAITED = re.compile(r'key mbarrier\[allocation#\d+\+(\d+)\]\[op=\d+\]@cta\[(\d+)\]\S* phase (\d+);.*?'
+                              r'arrival_count=(\d+)/(\d+), transactions=(\d+)/(\d+)')
+NAMED_AWAITED = re.compile(r'key named_barrier\[(\d+)\]\[op=\d+\]@cta\[(\d+)\]\S*;.*?arrival_count=(\d+)/(\d+)')
+MBARRIER_HAS = ' for phase value {2} on ' + BARRIER_NAME.format('{0}', '{1}') + (
+    ' (recorded: {3} of {4} arrivals, {5} of {6} transaction bytes)')
+NAMED_HAS = ' at named barrier {0} of CTA {1} (recorded: {2} of {3} threads arrived)'
+BLOCKED_WAITS_SHOWN = 2
+BARRIER_MESSAGE_KEPT = 400
+
+
+def barrier_operation(kernel, warp, op, site):
+    """'warp 5 at kernel.py:524 `...`': site(kernel, op) is the operation's kernel.py line, else None."""
+    line = site(kernel, op)
+    return f'warp {warp}' + (f' at {line}' if line else '')
+
+
+def blocked_at(details, site):
+    """The first BLOCKED_WAITS_SHOWN different blocked waits a deadlock records, each a warp, its line and what
+    its barrier had received; '' when it records none in a known form."""
+    shown, seen = [], set()
+    blocked = details.get('blocked_operations')
+    for item in blocked if isinstance(blocked, list) else []:
+        operation = item.get('operation') if isinstance(item, dict) else None
+        text = str(item.get('description') or '') if isinstance(item, dict) else ''
+        mbarrier, named = MBARRIER_AWAITED.search(text), NAMED_AWAITED.search(text)
+        if not (mbarrier or named):
+            continue
+        operation = operation if isinstance(operation, dict) else {}
+        # The same wait in another warp or CTA is listed once.
+        key = (operation.get('source_op_id'), *(mbarrier.group(1, 3, 4, 5, 6, 7) if mbarrier else named.group(1, 3, 4)))
+        if key in seen or len(shown) == BLOCKED_WAITS_SHOWN:
+            continue
+        seen.add(key)
+        who = barrier_operation(operation.get('kernel_index'), item.get('warp_id'), operation.get('source_op_id'), site)
+        shown.append(f' For example, {who} waits' if not shown else f'; {who} waits')
+        shown[-1] += MBARRIER_HAS.format(*mbarrier.groups()) if mbarrier else NAMED_HAS.format(*named.groups())
+    return ''.join(shown) + ('.' if shown else '')
+
+
+def barrier_seen(finding, site, where):
+    """What the checker saw at the barrier of a finding, in plain words; the checker's own message when it is in
+    no known form. site gives an operation's kernel.py line (barrier_operation), where the finding's."""
+    message, details = finding['message'], finding.get('details')
+    details = details if isinstance(details, dict) else {}
+    if finding['kind'] == 'deadlock':
+        count, warps = DEADLOCK_COUNT.search(message), DEADLOCK_WARPS.search(message)
+        count = count[1] if count else len(warps[1].split(',')) if warps else None
+        waits = blocked_at(details, site)
+        return (DEADLOCK_SEEN.format(count=f': {count} warps were blocked' if count else '')
+                + (waits or f' Where: {where}.'))
+    for pattern, text in BARRIER_SEEN:
+        found = pattern.search(message)
+        if found is None:
+            continue
+        ids = BARRIER_OPERATION_IDS.findall(message[found.start():])
+        own = details.get('operation')
+        if not ids and isinstance(own, dict):
+            ids = [(own.get('kernel_index'), own.get('global_warp_id'), own.get('source_op_id'))]
+        # Each operation once, in order: a wait's message repeats it.
+        ids = list(dict.fromkeys(tuple(int(i) for i in one) for one in ids if None not in one))
+        operations = [barrier_operation(*one, site) for one in ids] or ['a warp']
+        named = {k: BARRIER_USES.get(v, v) for k, v in found.groupdict().items()}
+        seen = text.format(barrier=BARRIER_NAME.format(*BARRIER_PLACE.search(found[0]).groups()), op1=operations[0],
+                           op2=operations[-1], **named)
+        seen = seen[0].upper() + seen[1:]
+        return seen if any('kernel.py:' in one for one in operations) else f'{seen} Where: {where}.'
+    text = message if len(message) <= BARRIER_MESSAGE_KEPT else message[:BARRIER_MESSAGE_KEPT - 3] + '...'
+    return f'{BARRIER_REPORTED.format(message=text)}. Where: {where}.'
+
+
+# As harness_check.barrier_stop: the umbrella kinds, which never keep a check from its verdict, are passed over
+# (harness_check.UMBRELLA_KIND), and the barrier kinds that are the checker's own capacity or lost state are not
+# about the kernel (harness_check.ENGINE_LIMIT_KINDS). A report with a proven finding is not checker_execution.
+BARRIER_UMBRELLA = re.compile(r'completion_source_\w*|synchronization_collective_publication')
+BARRIER_OTHER = frozenset({
+    'mbarrier_causal_completion_token_space_exhausted', 'mbarrier_causal_completion_token_unknown',
+    'mbarrier_causal_epoch_overflow', 'mbarrier_completion_token_space_exhausted',
+    'mbarrier_future_completion_not_bufferable', 'mbarrier_unknown_completion_token'})
+
+
+def barrier_stop(checks, source=None):
+    """BARRIER_STOP of the first CPU check ({tool: item}) without a verdict (checker_execution) whose first
+    error-level finding is a barrier finding; None without one. harness_check.barrier_stop is the same for the
+    model's own check."""
+    for tool, item in (checks or {}).items():
+        if not isinstance(item, dict) or item.get('failure_kind') != 'checker_execution':
+            continue
+        findings = [f for f in (item.get('report') or {}).get('findings') or [] if isinstance(f, dict)]
+        first = next((f for f in findings if f.get('status', 'error') == 'error'
+                      and not BARRIER_UMBRELLA.fullmatch(str(f.get('kind')))), {})
+        kind = str(first.get('kind') or '')
+        if not BARRIER_KIND.fullmatch(kind) or kind in BARRIER_OTHER or not isinstance(first.get('message'), str):
+            continue
+        operations = operation_lines(findings)
+
+        def site(kernel, op):
+            chain = operations.get((kernel, op))
+            return _site(None, chain[-1], chain[:-1], source) if chain else None
+        return BARRIER_STOP.format(tool=tool, seen=barrier_seen(first, site, location(first, source, operations)),
+                                   undecided=UNDECIDED)
+    return None
+
+
 # ---------------------------------------------------------------------------------------------
 # Next steps by kind of defect: what is wrong in the kernel, never how the checker works.
 
