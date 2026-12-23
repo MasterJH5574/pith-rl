@@ -1133,7 +1133,7 @@ class WhereAndStopTests(HarnessTool):
         # SwiGLU episode 9 checked kernel2.py: its wait had no line, and it changed another barrier.
         def at(op_id, line):
             op = located(op_id, line)
-            op['source']['source_span']['source_name'] = '/workspace/kernel2.py'
+            op['source']['source_span']['source_name'] = 'kernel2.py'
             return op
         exit_wait = {'status': 'error', 'kind': 'mbarrier_invalid_phase', 'message':
                      'mbarrier wait phase for PhysicalBarrierId { allocation_id: 0, byte_offset: 32, '
@@ -1152,6 +1152,12 @@ class WhereAndStopTests(HarnessTool):
                 (workspace / name).write_text(KERNEL_SOURCE)
                 tool.main(['synccheck', str(workspace / name)], workspace, out)
                 return json.loads(out.getvalue())
+        # The library has a pipeline.py too: only the span with the path of the checked file is the kernel's.
+        with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
+            tool.KERNEL_FILE, tool.KERNEL_PATH = 'pipeline.py', os.path.realpath(directory) + '/pipeline.py'
+            spans = [{'kind': 'span', 'source_name': name, 'line': line} for name, line in (
+                (tool.KERNEL_PATH, 133), ('/opt/venv/lib/python3.12/site-packages/tvm_tirx/backend/cuda/lang/pipeline.py', 194))]
+            self.assertEqual(tool._span_chain({'kind': 'sequential', 'spans': spans}), (133,))
         shown = run(race, 'kernel2.py', 'checker_findings')
         self.assertEqual(shown['report']['findings'][0]['where'], 'write at kernel2.py:3 `a = 1`')
         self.assertEqual(shown['report']['findings'][0]['message'], race['message'])

@@ -789,7 +789,7 @@ def refuse_uncompilable(func, path, source):
         node, target, lines = next(filter(raw_ptx, nodes), None), os.path.realpath(str(path)), source.splitlines()
         if node is not None:
             line = location_lines(node.loc, target)[0]
-            refused = RAW_PTX.format(line=line, code=lines[line - 1].split('#')[0].strip()[:160],
+            refused = RAW_PTX.format(line=line, code=uncommented(lines[line - 1]).strip()[:160],
                                      name=str(node.op.name).removeprefix('tirx.ptx.'))
         elif any(str(getattr(getattr(node, 'op', None), 'name', '')) == 'prim.fma' for node in nodes):
             try:  # a compiler that has CUDA code for it lets the kernel through
@@ -814,7 +814,7 @@ def unresolved_cause(source, message, only=None):
     if not calls:
         return None
     # Quoted without comments: cpu_gate searches the words of a compile error.
-    return NO_CUDA_CODE.format(line=calls[0], code=lines[calls[0] - 1].split('#')[0].strip()[:160], op=found[1],
+    return NO_CUDA_CODE.format(line=calls[0], code=uncommented(lines[calls[0] - 1]).strip()[:160], op=found[1],
                                others=f' (also called at line {ranges(calls[1:])})' if calls[1:] else '')
 
 
@@ -1211,7 +1211,7 @@ def data_type_cause(source, message):
         # The innermost call that holds the name, else the statement that does.
         call = max((n for n in calls if value in ast.walk(n)), key=lambda n: (n.lineno, n.col_offset), default=value)
         keywords = [node.arg for node, one in given if isinstance(node, ast.keyword) and one in ast.walk(call)]
-        code = source.splitlines()[call.lineno - 1].split('#')[0].strip()[:120]
+        code = uncommented(source.splitlines()[call.lineno - 1]).strip()[:120]
         where = f'line {call.lineno}: `{code}`: ' + (f'{", ".join(keywords)}: ' if keywords else '')
     names = ', '.join(accepted_data_types())
     return DATA_TYPE.format(where=where, name=name, names=DATA_TYPE_NAMES.format(names=names) if names else '')
@@ -2610,6 +2610,7 @@ NO_LINE = 'no kernel.py line recorded for the operation'
 # file_named puts the file's own name before their line numbers. A SwiGLU episode read "no kernel.py line recorded"
 # for a wait at line 133 of its kernel2.py and changed another barrier.
 KERNEL_FILE = 'kernel.py'
+KERNEL_PATH = None  # its path, when the name is another: a span of the library's pipeline.py is not the model's file
 KERNEL_PLACE = re.compile(r'(?<![\w/.-])kernel\.py(?=:\d)|(?<=\bno )kernel\.py(?= line recorded)')
 TIR_FORM = '; its TIR form: `{text}`'
 CALLED_FROM = ' (called from {lines})'
@@ -2637,7 +2638,9 @@ def _span_chain(span):
         return tuple(line for part in span.get('spans') or [] for line in _span_chain(part))
     line = span.get('line')
     named = str(span.get('source_name') or '')
-    return (line,) if named.rsplit('/', 1)[-1] == KERNEL_FILE and isinstance(line, int) and line > 0 else ()
+    ours = (os.path.realpath(named) == KERNEL_PATH if KERNEL_PATH and '/' in named
+            else named.rsplit('/', 1)[-1] == KERNEL_FILE)
+    return (line,) if ours and isinstance(line, int) and line > 0 else ()
 
 
 def _int(value):
@@ -3506,8 +3509,9 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     options = parser().parse_args(argv)
     if options.entry and options.mode == 'numsim':
         parser().error(NO_TEST_NUMSIM)
-    global PROGRESS, WARNINGS, KERNEL_FILE
+    global PROGRESS, WARNINGS, KERNEL_FILE, KERNEL_PATH
     KERNEL_FILE = Path(options.path).name
+    KERNEL_PATH = None if KERNEL_FILE == 'kernel.py' else os.path.realpath(options.path)
     artifact = str(workspace / (options.mode + '-report.json'))
 
     label = {'not_the_submission': NOT_THE_SUBMISSION.format(name=options.entry)} if options.entry else {}
