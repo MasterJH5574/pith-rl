@@ -1246,6 +1246,36 @@ class LimitTest(unittest.TestCase):
         self.assertIn('kcoral_compute_sanitizer: ' + text, self.tool(
             {'step': 'compile', 'stdout': '', 'returncode': 152, 'timed_out': False}, 'kcoral_compute_sanitizer')[1])
 
+    def test_the_first_device_error_of_the_sanitizer_is_shown(self):
+        # Causal prefill episode 4, turns 99-104: 32 device errors, then more host text than the shown end holds.
+        block = ('========= Unknown Error\n=========     at micro_kernel+0x530\n=========     by thread ({lane},0,0) in block '
+                 '(0,0,0)\n=========     Saved host backtrace up to driver entry point at kernel launch time\n'
+                 '=========         Host Frame: tvm::runtime [0x59574] in libtvm_runtime_cuda.so\n=========\n')
+        shared = ('========= Invalid __shared__ read of size 4 bytes\n=========     at k_kernel+0x1ff0\n=========     by thread '
+                  '(0,0,0) in block (27,0,0)\n=========     Access to 0x99fff7c0 is out of bounds\n=========     Saved host '
+                  'backtrace up to driver entry point at kernel launch time\n')
+        api = ('========= Program hit cudaErrorLaunchFailure (error 719) due to "unspecified launch failure" on CUDA API call '
+               'to cudaStreamSynchronize.\n=========     Saved host backtrace up to driver entry point at error\n')
+        scan = _module('remote_runner')._device_errors
+        launch = ''.join(block.format(lane=lane) for lane in range(32))
+        found = scan((launch + api * 900).encode())
+        self.assertEqual(found['device_errors'], {'kind': 'Unknown Error', 'at': 'micro_kernel+0x530', 'more': [], 'total': 32,
+                                                  'by': 'thread (0,0,0) in block (0,0,0)', 'same': 32, 'threads': 32})
+        shown = self.tool({'stdout': (launch + api * 900)[-65536:], 'returncode': 1, 'timed_out': False, **found},
+                          'kcoral_compute_sanitizer')[1]
+        text = ('kcoral_compute_sanitizer: the first device error in its output: Unknown Error at micro_kernel+0x530, by thread '
+                '(0,0,0) in block (0,0,0). It reported this error at this place 32 times, by 32 threads; device errors in all: '
+                '32. The kernel is compiled without line information, so the place is a byte of the machine code, not a line of '
+                'the file.')
+        self.assertLess(shown.index(text), shown.index('========= Program hit'))
+        shown = self.tool({'stdout': shared, 'returncode': 1, 'timed_out': False, **scan((shared + launch).encode())},
+                          'kcoral_compute_sanitizer')[1]
+        self.assertIn('Invalid __shared__ read of size 4 bytes at k_kernel+0x1ff0, by thread (0,0,0) in block (27,0,0); Access to '
+                      '0x99fff7c0 is out of bounds. It reported this error at this place 1 time, by 1 thread; device errors in '
+                      'all: 33.', shown)
+        self.assertEqual(scan(api.encode()), {})
+        self.assertEqual(scan(b'========= ERROR SUMMARY: 0 errors\n'), {})
+
     def test_a_stopped_compile_says_where_it_was(self):
         # Causal prefill episodes 3, 7, 8, 11 and 14: the limit without a place, some at an unpacking that never ends.
         import types

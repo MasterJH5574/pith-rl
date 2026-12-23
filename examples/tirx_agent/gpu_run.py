@@ -110,6 +110,11 @@ COMPILE_STOPPED = ('{tool}: the compile was stopped at its time limit (' + f'{CP
                    'wall-clock time); the kernel was not launched. ' + NOT_THE_QUEUE)
 # run_kernel.STAGE_NOTE's lines: where the compile was, shown only for one that its limit stopped.
 STAGE_NOTES = re.compile(r'^run_kernel: compile: (.*)\n?', re.MULTILINE)
+# What Compute Sanitizer said first about the device (remote_runner._device_errors). Causal prefill episode 4 ran it five
+# times and saw only the end of its output: host frames and the API errors that followed.
+DEVICE_ERROR = ('{tool}: the first device error in its output: {kind} at {at}, by {by}{more}. It reported this error at this '
+                'place {same} time{s}, by {threads} thread{ts}; device errors in all: {total}.')
+NO_LINE_INFO = ' The kernel is compiled without line information, so the place is a byte of the machine code, not a line of the file.'
 DEVICE_FAILED = ('{tool}: the GPU service failed before running your command; this run was not counted. '
                  'Try again later.')
 # The compile step runs in a sandbox without a GPU device (remote_runner.compile_user), where importing
@@ -121,6 +126,14 @@ COMPILE_CUDA_WARNING = re.compile(
 # A --task-case run whose comparison (remote_runner.compare_case) did not finish: ours, not the kernel's.
 NOT_COMPARED = ('run_kernel: the launch finished, but the comparison of its outputs with the task case did not; this '
                 'says nothing about the kernel.')
+
+
+def first_device_error(tool, found):
+    """DEVICE_ERROR of an outcome's device_errors."""
+    return DEVICE_ERROR.format(
+        tool=tool, **{k: found[k] for k in ('kind', 'at', 'by', 'same', 'threads', 'total')}, s='' if found['same'] == 1 else 's',
+        ts='' if found['threads'] == 1 else 's', more=''.join(f'; {line}' for line in found['more'][:4])) + (
+            NO_LINE_INFO if re.fullmatch(r'\S+\+0x[0-9a-f]+', found['at']) else '')
 
 
 def compile_stopped(tool, stderr):
@@ -635,6 +648,8 @@ class GpuRunner:
         found = api_hints.hint(stdout + stderr, archive_kernel(archive))
         if found:
             lines.append(found)
+        if outcome.get('device_errors'):
+            lines.append(first_device_error(tool, outcome['device_errors']))
         if stdout.strip():
             lines.append(_tail(stdout, SHOWN_BYTES // 2))
         if stderr.strip():

@@ -612,6 +612,22 @@ def _tool_text(data):
     return data.decode(errors='replace')[-TOOL_TEXT_LIMIT:]
 
 
+def _device_errors(output):
+    """{'device_errors': ...} of Compute Sanitizer's whole output: the first error it printed that names a device
+    instruction, how many it printed of that kind at that place and by how many threads, and how many in all. The
+    returned text keeps only the end of the output, where a failed launch leaves host frames and follow-up API errors."""
+    import re
+    found = re.findall(r'^========= (\S.*)\n=========     at (.+)\n=========     by (thread .+)\n'
+                       r'((?:=========     (?!Saved |    ).+\n)*)', output.decode(errors='replace'), re.MULTILINE)
+    if not found:
+        return {}
+    kind, place, thread, rest = (text[:500] for text in found[0])
+    same = [one[2] for one in found if one[:2] == found[0][:2]]
+    return {'device_errors': {'kind': kind, 'at': place, 'by': thread, 'same': len(same), 'threads': len(set(same)),
+                              'more': [line.removeprefix('=========').strip() for line in rest.splitlines()],
+                              'total': len(found)}}
+
+
 def _executable(name, *fallbacks):
     import glob
     import os
@@ -648,10 +664,12 @@ def _after(trusted, result, marks):
     return result
 
 
-def _tool_run(trusted, archive, program, overrides, *, collect, binds=(), files=None, artifacts=None):
+def _tool_run(trusted, archive, program, overrides, *, collect, binds=(), files=None, artifacts=None,
+              scan=None):
     """Run ``program`` once with the GPU in a fresh sandbox holding the request's files (``files``, or
     those of ``archive``) and, when given, a compiled kernel at /opt/artifacts; ``collect`` (box
-    workspace -> dict) gathers its artifacts. Returns the outcome."""
+    workspace -> dict) gathers its artifacts, ``scan`` (whole stdout -> dict) facts that the kept end of the
+    output may lack. Returns the outcome."""
     import subprocess
     started = _time.monotonic()
     marks = {'module': LOADED, 'run': [started]}
@@ -670,9 +688,12 @@ def _tool_run(trusted, archive, program, overrides, *, collect, binds=(), files=
                     marks['exit'] = _time.monotonic()
             result = {'exit_code': proc.returncode, 'timed_out': False, 'stdout': _tool_text(proc.stdout),
                       'stderr': _tool_text(proc.stderr)}
+            printed = proc.stdout
         except subprocess.TimeoutExpired as expired:
             result = {'exit_code': None, 'timed_out': True, 'stdout': _tool_text(expired.stdout or b''),
                       'stderr': _tool_text(expired.stderr or b'')}
+            printed = expired.stdout or b''
+        result.update(scan(printed) if scan else {})
         marks.update(reaped=_time.monotonic(), phases=_sandbox_marks(box, marks['go']))
         result.update(collect(box.workspace))
         marks['collected'] = _time.monotonic()
@@ -1243,7 +1264,7 @@ def compute_sanitizer(trusted, archive, fetch, overrides, prepared):
 
     try:
         return _tool_run(trusted, archive, [tool, *arguments], overrides, collect=collect, files=files,
-                         artifacts=artifacts)
+                         artifacts=artifacts, scan=_device_errors)
     finally:
         if artifacts is not None:
             __import__('shutil').rmtree(artifacts, ignore_errors=True)
