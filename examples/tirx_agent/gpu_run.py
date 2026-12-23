@@ -108,6 +108,8 @@ PRINTED_NOTHING = ' It had printed nothing by then.'
 # run_kernel's compile (remote_runner.compile_user and prepare_profile) has its own limits and precedes any launch.
 COMPILE_STOPPED = ('{tool}: the compile was stopped at its time limit (' + f'{CPU_SECONDS} s of CPU time or 120 s of '
                    'wall-clock time); the kernel was not launched. ' + NOT_THE_QUEUE)
+# run_kernel.STAGE_NOTE's lines: where the compile was, shown only for one that its limit stopped.
+STAGE_NOTES = re.compile(r'^run_kernel: compile: (.*)\n?', re.MULTILINE)
 DEVICE_FAILED = ('{tool}: the GPU service failed before running your command; this run was not counted. '
                  'Try again later.')
 # The compile step runs in a sandbox without a GPU device (remote_runner.compile_user), where importing
@@ -119,6 +121,14 @@ COMPILE_CUDA_WARNING = re.compile(
 # A --task-case run whose comparison (remote_runner.compare_case) did not finish: ours, not the kernel's.
 NOT_COMPARED = ('run_kernel: the launch finished, but the comparison of its outputs with the task case did not; this '
                 'says nothing about the kernel.')
+
+
+def compile_stopped(tool, stderr):
+    """COMPILE_STOPPED with the last thing the compile said it was doing."""
+    notes = STAGE_NOTES.findall(stderr)
+    return COMPILE_STOPPED.format(tool=tool) + (f' At its last report, {notes[-1]}.' if notes else '')
+
+
 CRASH_SIGNALS = {4: 'SIGILL', 5: 'SIGTRAP', 6: 'SIGABRT', 7: 'SIGBUS', 8: 'SIGFPE', 9: 'SIGKILL',
                  11: 'SIGSEGV', 24: 'SIGXCPU', 31: 'SIGSYS'}
 
@@ -620,7 +630,8 @@ class GpuRunner:
             message = str(error.get('message') if isinstance(error, dict) else error)
             lines.append(f'{tool}: the GPU request failed: {message[:500]}')
             return {'exit_code': 1, 'timed_out': False, 'truncated': False, 'output': '\n'.join(lines)}, []
-        stdout, stderr = outcome.get('stdout', ''), outcome.get('stderr', '')
+        stdout, said = outcome.get('stdout', ''), outcome.get('stderr', '')
+        stderr = STAGE_NOTES.sub('', said)
         found = api_hints.hint(stdout + stderr, archive_kernel(archive))
         if found:
             lines.append(found)
@@ -632,7 +643,7 @@ class GpuRunner:
         code = 1 if not isinstance(code, int) else (code if code >= 0 else 128 - code)
         limit = 'wall' if outcome.get('timed_out') else {128 + 24: 'cpu', 128 + 9: 'kill'}.get(code)
         if limit in ('wall', 'cpu') and outcome.get('step') == 'compile':
-            lines.append(COMPILE_STOPPED.format(tool=tool))
+            lines.append(compile_stopped(tool, said))
         elif limit:
             wall = outcome.get('wall_seconds')
             lines.append(STOPPED[limit].format(
@@ -737,11 +748,12 @@ class GpuRunner:
             if message.startswith('TimeoutExpired'):
                 return header + '\nrun_kernel: the GPU request did not finish within its time limit.', 1
             return header + f'\nrun_kernel: the GPU request failed: {message[:500]}', 1
-        stdout, stderr = envelope.get('stdout', ''), envelope.get('stderr', '')
+        stdout, said = envelope.get('stdout', ''), envelope.get('stderr', '')
+        stderr = STAGE_NOTES.sub('', said)
         what = 'compile' if envelope.get('step') == 'compile' else 'GPU launch'
         # The launch deadline (remote_runner.launch_deadline) ends a launch that may not terminate sooner
         # than the run's time limit: the same outcome, so the same text.
-        stopped = (COMPILE_STOPPED.format(tool='run_kernel') if what == 'compile' else
+        stopped = (compile_stopped('run_kernel', said) if what == 'compile' else
                    f'run_kernel: the {what} was stopped at its time limit; the kernel may not terminate.')
         if envelope.get('timed_out') or envelope.get('launch_deadline'):
             text = stopped

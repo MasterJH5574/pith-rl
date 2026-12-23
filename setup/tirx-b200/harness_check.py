@@ -496,6 +496,25 @@ def with_facts(result, source=''):
 TRACE_SECONDS = 450
 TRACE_BYTES = 2 * 1024**3
 TRACE_POLL_SECONDS = 0.5
+# The model's command says this often which line a slow load has reached: a command that its own time limit ended said
+# only "loading the kernel".
+LOADING_SECONDS = 20
+LOADING = '{tool}: loading the kernel, which traces it, has taken {seconds:.0f} s so far; it is at {place}'
+
+
+def running_line(frame, path):
+    """The innermost line of the file `path` that frame runs, as name:line and its text."""
+    path = Path(path)
+    target = os.path.realpath(path)
+    while frame is not None and os.path.realpath(frame.f_code.co_filename) != target:
+        frame = frame.f_back
+    if frame is None:
+        return f'code outside {path.name}'
+    try:
+        text = path.read_text().splitlines()[frame.f_lineno - 1].strip()[:160]
+    except (OSError, ValueError, IndexError):
+        text = ''
+    return f'{path.name}:{frame.f_lineno}' + (f' `{text}`' if text else '')
 
 
 class TraceLimitExceeded(RuntimeError):
@@ -520,7 +539,7 @@ def bounded_load(path, *, entry, parameters, seconds=None, memory=None):
     memory = TRACE_BYTES if memory is None else memory
     if threading.current_thread() is not threading.main_thread():
         return load_kernel(path, entry=entry, parameters=parameters)
-    started, base, active = time.monotonic(), resident_bytes(), [True]
+    started, base, active, noted = time.monotonic(), resident_bytes(), [True], [0]
 
     def poll(signum, frame):
         if not active[0]:
@@ -532,6 +551,9 @@ def bounded_load(path, *, entry, parameters, seconds=None, memory=None):
         if grown > memory:
             raise _TraceStop(f'Loading the kernel did not finish: running {Path(path).name} and tracing '
                              f'`{entry}` used more than {memory / 1024**3:g} GiB of memory.')
+        if PROGRESS and elapsed >= noted[0] + LOADING_SECONDS:
+            noted[0] = elapsed
+            PROGRESS.line(LOADING.format(tool=PROGRESS.mode, seconds=elapsed, place=running_line(frame, path)))
 
     previous = signal.signal(signal.SIGALRM, poll)
 

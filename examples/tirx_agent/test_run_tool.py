@@ -1246,6 +1246,49 @@ class LimitTest(unittest.TestCase):
         self.assertIn('kcoral_compute_sanitizer: ' + text, self.tool(
             {'step': 'compile', 'stdout': '', 'returncode': 152, 'timed_out': False}, 'kcoral_compute_sanitizer')[1])
 
+    def test_a_stopped_compile_says_where_it_was(self):
+        # Causal prefill episodes 3, 7, 8, 11 and 14: the limit without a place, some at an unpacking that never ends.
+        import types
+        from .gpu_run import GpuRunner
+        note = 'run_kernel: compile: loading p.py, which traces its kernels, had taken {} s and was at p.py:{} `g(*b)`\n'
+        place = ' At its last report, loading p.py, which traces its kernels, had taken 80 s and was at p.py:9 `g(*b)`.'
+        notes = note.format(10, 3) + note.format(80, 9)
+        describe = lambda outcome: GpuRunner.describe(types.SimpleNamespace(limit=40), {'step': 'compile', **outcome},  # noqa: E731
+                                                      {'status': 'COMPLETED'}, 1)[0]
+        for end in ({'exit_code': 152}, {'exit_code': None, 'timed_out': True}):
+            shown = describe({'stdout': '', 'stderr': notes, **end})
+            self.assertTrue(shown.endswith('Time in the queue is not counted.' + place), shown)
+            self.assertNotIn('10 s', shown)
+        shown = describe({'stdout': 'run_kernel: k did not compile', 'stderr': notes, 'exit_code': 3})
+        self.assertNotIn('run_kernel: compile:', shown)
+        self.assertNotIn('stderr', shown)
+        self.assertIn(place, self.tool({'step': 'compile', 'stdout': '', 'stderr': notes, 'returncode': 152,
+                                        'timed_out': False}, 'kcoral_compute_sanitizer')[1])
+
+    def test_the_compile_notes_the_line_a_slow_load_has_reached(self):
+        code = """
+import sys
+sys.path.insert(0, {directory!r})
+import run_kernel as r
+r.LOADING_SECONDS = 0.3
+def load(path, entry=None):
+    exec(compile(open(path).read(), path, 'exec'), {{}})
+    return 'k', None
+r.load = load
+print(r.noted_load({path!r}))
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'slow.py'
+            path.write_text('import time\ndef spin():\n    end = time.monotonic() + 1\n    while time.monotonic() < end:\n'
+                            '        pass  # here\nspin()\n')
+            done = subprocess.run([sys.executable, '-c', code.format(directory=str(Path(_module('run_kernel').__file__).parent),
+                                                                     path=str(path))], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stdout, "('k', None)\n", done.stderr)
+        first, *_, last = done.stderr.splitlines()
+        self.assertRegex(first, r'^run_kernel: compile: loading slow\.py, which traces its kernels, had taken 0 s and was at '
+                                r'slow\.py:[45] `(while|pass)')
+        self.assertRegex(last, r'^run_kernel: compile: slow\.py was loaded after 1 s and its kernel was being compiled$')
+
     def test_output_before_the_cpu_limit_arrives(self):
         """The launcher's script under the sandbox's own prlimit, its environment from _tool_env."""
         import resource

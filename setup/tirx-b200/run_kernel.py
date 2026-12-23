@@ -779,6 +779,58 @@ def compile_text(text):
     return f'{text[:head]}\n... [{len(text) - ERROR_CHARS} characters left out] ...\n{text[-tail:]}'
 
 
+# A compile that its time limit stops prints nothing of its own, so the stage says on stderr what it is doing: the line a
+# slow load has reached, and that the load is over. gpu_run shows the last of these lines with the stop, and no others.
+STAGE_NOTE = 'run_kernel: compile: '
+LOADING_SECONDS = 10
+
+
+def running_line(frame, path):
+    """The innermost line of the file `path` that frame runs, as name:line and its text."""
+    path = Path(path)
+    target = os.path.realpath(path)
+    while frame is not None and os.path.realpath(frame.f_code.co_filename) != target:
+        frame = frame.f_back
+    if frame is None:
+        return f'code outside {path.name}'
+    try:
+        text = path.read_text().splitlines()[frame.f_lineno - 1].strip()[:160]
+    except (OSError, ValueError, IndexError):
+        text = ''
+    return f'{path.name}:{frame.f_lineno}' + (f' `{text}`' if text else '')
+
+
+def noted_load(path, entry=None):
+    """load(), with STAGE_NOTE lines on stderr."""
+    import signal
+    import time
+    started, name = time.monotonic(), Path(path).name
+
+    def note(text):
+        try:
+            os.write(2, f'{STAGE_NOTE}{text}\n'.encode())
+        except OSError:
+            pass
+
+    def poll(signum, frame):
+        note(f'loading {name}, which traces its kernels, had taken {time.monotonic() - started:.0f} s and was at '
+             f'{running_line(frame, path)}')
+
+    try:
+        previous = signal.signal(signal.SIGALRM, poll)
+    except ValueError:  # not the main thread
+        return load(path, entry)
+    signal.siginterrupt(signal.SIGALRM, False)
+    signal.setitimer(signal.ITIMER_REAL, LOADING_SECONDS, LOADING_SECONDS)
+    try:
+        loaded = load(path, entry)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    note(f'{name} was loaded after {time.monotonic() - started:.0f} s and its kernel was being compiled')
+    return loaded
+
+
 def compile_stage(options, stdout):
     """Compile FILE's entry for sm_100a into OUT/kernel.so, with OUT/kernel.json describing it."""
     if options.task_case:
@@ -788,7 +840,7 @@ def compile_stage(options, stdout):
     import json
     import tvm_tirx as tvm
     import tvm_tirx.tirx  # noqa: F401
-    entry, func = load(options.file, options.entry)
+    entry, func = noted_load(options.file, options.entry)
     params = parameters(func)
     target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_100a'})
     try:

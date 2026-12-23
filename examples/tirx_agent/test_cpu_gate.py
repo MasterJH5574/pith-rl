@@ -151,10 +151,11 @@ class ExpressionSizeTests(unittest.TestCase):
 class TraceLimitTests(unittest.TestCase):
     """harness_check.bounded_load: a kernel load past the time or memory limit is a TraceLimitExceeded."""
 
-    def load(self, body, **limits):
+    def load(self, body, progress=None, **limits):
         import runpy
         import signal
         tool = load_tool(None)
+        tool.PROGRESS, tool.LOADING_SECONDS = progress, 1
         tool.load_kernel = lambda path, entry, parameters: runpy.run_path(str(path))['gemm']
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'kernel.py'
@@ -176,6 +177,15 @@ class TraceLimitTests(unittest.TestCase):
         self.assertIn('Loading the kernel did not finish: running kernel.py and tracing `gemm` took more than 1 s.',
                       str(exc))
         self.assertRegex(message, r'^line [3-7]: `')
+
+    def test_the_models_command_says_which_line_a_slow_load_has_reached(self):
+        lines = []
+        progress = types.SimpleNamespace(mode='dump', line=lines.append, loaded=lambda: None)
+        body = 'def gemm(A, B, C):\n    pass\ndef spin():\n    while True:\n        sum(range(1000))\nspin()\n'
+        self.load(body, progress, seconds=2.8)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertRegex(lines[0], r'^dump: loading the kernel, which traces it, has taken 1 s so far; it is at kernel\.py:[45] '
+                                   r'`(while True:|sum\(range\(1000\)\))`$')
 
     def test_a_load_whose_memory_keeps_growing_ends_at_the_memory_limit(self):
         body = 'def gemm(A, B, C):\n    pass\nkept = []\nwhile True:\n    kept.append(bytearray(1 << 20))\n'
