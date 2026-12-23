@@ -2,13 +2,10 @@
 # Rollout-only step on one node: one group of twenty siblings of one task with real sandboxes and
 # judge, SGLang engines on this step's eight GPUs, no trainer, no weight sync, no checkpoint. Runs in
 # the cluster checkout that holds the PithTrain venv. Launch as one srun step with --nodes=1
-# --gres=gpu:8 --cpus-per-task=32 --mem=800G; the sandbox steps run beside it: tool sandboxes at
-# sandbox_cpus with 32 GB (generate.SANDBOX_MEMORY), judge builds at sandbox_cpus with 16 GB, CPU gates
-# at gate_cpus with 32 GB (TIRX_SANDBOX_CPUS and TIRX_GATE_CPUS override the executor's,
-# sandbox_widths.py). On a node of 128 CPUs and 1,575 GB (1,612,640 MB) that leaves 96 CPUs and 774 GB:
-# twenty tool sandboxes take 640 GB, and the other 134 GB hold four gates. A step that leaves less than
-# the tool sandboxes and two gates is refused (sandbox_memory.py): --mem above 870G needs a smaller
-# "sandbox_memory" in the config.
+# --gres=gpu:8 --cpus-per-task=32 --mem=300G, the memory of the training layout's engine node
+# (cluster_one_step_pithtrain.sh, which has the budget of the sandbox steps that run beside it). A step that
+# leaves less than the tool sandboxes and two CPU gates is refused (sandbox_memory.py): --mem above 806G needs
+# a smaller "sandbox_memory" in the config.
 # The node is prepared as in cluster_one_step_pithtrain.sh: the executor, task runtime and RL config
 # come from one validated directory (TIRX_SOURCE_EXECUTOR, default the live validated one; the
 # config can be overridden with TIRX_RL_CONFIG), the task image is localized and verified, and

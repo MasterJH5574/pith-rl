@@ -3,7 +3,7 @@
 
 Slurm charges every sandbox step its whole memory, and one that does not fit waits and fails after 30 min. A
 node needs room for its share of the episodes' tool sandboxes, which stay for the whole episode, and for
-GATES CPU gates beside them, which also hold one gate's repeat with twice the memory. Otherwise the run is
+GATES CPU gates beside them. Otherwise the run is
 refused before it uses a GPU. A run whose memory cannot be read from Slurm starts with a warning."""
 import json
 from pathlib import Path
@@ -37,17 +37,29 @@ def per_node(record):
     return megabytes(tres['mem']) // int(tres['node'])
 
 
+def on_node(records, step, node):
+    """The line of step <job>.<number> on the node, in the one-line records of a job's steps: a heterogeneous step
+    has one for each side, <number>+<side>, of one node each here."""
+    for line in records.splitlines():
+        if match := re.match(rf'StepId=\S+\.{step}(\+\d+)? ', line):
+            if not match[1] or re.search(rf' NodeList={re.escape(node)} ', line):
+                return line
+    raise ValueError(f'no step {step} on {node}')
+
+
 def scontrol(kind, name):
-    """The one-line record of a job or step."""
+    """The one-line records of a job or of a job's steps."""
     return subprocess.run(['scontrol', 'show', kind, name, '-o'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, check=True, timeout=SCONTROL_SECONDS).stdout
 
 
-def read(kind, name, show):
-    """The memory (MB) on each node of a job or step, or None with a warning when it cannot be read."""
-    record = ''
+def read(kind, job, show, step=None, node=None):
+    """The memory (MB) on each node of a job, or on the node of its step, or None with a warning when it cannot be
+    read."""
+    record, name = '', job if step is None else f'{job}.{step} on {node}'
     try:
-        record = show(kind, name)
+        records = show(kind, job)
+        record = records if step is None else on_node(records, step, node)
         return per_node(record)
     except (OSError, subprocess.SubprocessError, ValueError, ZeroDivisionError) as error:
         fields = ' '.join(re.findall(r'\S*TRES\S*=\S*', record)) or 'none'
@@ -73,14 +85,14 @@ def check(nodes, environ, arguments=(), show=scontrol):
     """Raise when a sandbox node (placement.nodes) lacks the memory; return what each one has and needs, or
     None when Slurm did not say (read). arguments: those the launcher adds to the run's."""
     job = read('job', environ['SLURM_JOB_ID'], show)
-    step = read('step', f"{environ['SLURM_JOB_ID']}.{environ.get('SLURM_STEP_ID')}", show)
-    if job is None or step is None:
+    steps = [read('step', environ['SLURM_JOB_ID'], show, environ.get('SLURM_STEP_ID'), node['node']) for node in nodes]
+    if job is None or None in steps:
         return None
     tool = json.loads(Path(environ['TIRX_RL_CONFIG']).read_text()).get('sandbox_memory', SANDBOX_MEMORY)
     tool, gates = megabytes(tool), GATES * megabytes(CPU_GATE_MEMORY)
     counts = shares([node['slots'] for node in nodes], siblings(arguments) * int(environ.get('TIRX_GROUPS_IN_FLIGHT') or 1))
     found = []
-    for node, count in zip(nodes, counts):
+    for node, step, count in zip(nodes, steps, counts):
         need = count * tool + gates
         if need > job - step:
             raise RuntimeError(

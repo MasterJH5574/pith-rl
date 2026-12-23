@@ -72,12 +72,12 @@ python3 setup/tirx-b200/rl/defer_cpu_validation.py --array 3006977 --expected-al
   - `steps/rollout-<r>/driver-result.json` has `groups: [2r, 2r+1]`, `timelines` (one entry per group, with `sandbox_nodes`), `staleness_bound` and `problems`.
   - `rollout-timeline.json` is `{groups: [{group, episodes}, …]}`.
   - Checkpoints are unchanged: one per save, the earlier one deleted.
-- **Sandboxes on both nodes:** `TIRX_SANDBOX_SLOTS` defaults to `24,24` with two groups (`24,0`, node 0 only, with one).
+- **Sandboxes on both nodes:** `TIRX_SANDBOX_SLOTS` defaults to `24,24` with two groups (since 2026-12-23 `0,24`, node 1 only, with one).
   - Node 1 localizes and verifies the same image into the same `/tmp` path before it joins Ray. The head starts the driver only after node 1 joins, so a failed localization ends the step.
   - Node 0 writes `placement.nodes` into the run's `executor.json`.
   - `environment.make_environment` sends every sandbox to the node with the most free slots: tool sandboxes, CPU gates and the local judge builds (`judge_build.py` now goes through it). Long-lived tool sandboxes alternate between the nodes, and short ones fill whichever has room. Each sandbox writes `placement.json` in its log directory.
-  - Node 1's workers keep their state (mountpoints and small files) under `workspace/runtime/sandbox-state/<job>.<step>/`, because the controller on node 0 creates it. This was the layout before 4cd6580e. If that directory is not writable (quota), the sandbox goes to node 0. Node 0 deletes the directory at the end.
-- **Per-node budget:** each node keeps 96 CPUs and 412 GB next to the GPU step's 32 CPUs and 1,200 GB, so 24 sandboxes (4 CPUs, 16 GB). On node 1, SGLang's host memory and CPUs come from the GPU step's share. 48 slots carry 40 tool sandboxes and up to 8 short ones, the same ratio as one group on node 0 (20 + 4).
+  - Every sandbox keeps its state (mountpoints and small files) on its own node's `/tmp`. Until 2026-12-23 node 1's was on Weka (`workspace/runtime/sandbox-state/`).
+- **Per-node budget** (since 2026-12-23): the step has its own memory on each node, 300 GB for the engine and 1,500 GB for the trainer (800 GB with two groups); the header of `cluster_one_step_pithtrain.sh` has the arithmetic. Each node keeps 96 CPUs beside the step's 32. On node 1, SGLang's host memory and CPUs come from the GPU step's share. 48 slots carry 40 tool sandboxes and up to 8 short ones, the same ratio as one group on node 0 (20 + 4).
 - **SGLang, TP8 Qwen3.8-27B:**
   - Full-attention KV is 16 layers × 1 KV head per rank (4 heads replicated over TP8) × 256 × K/V × bf16 = 16 KiB per token per GPU. 40 × 32k tokens is 20 GiB per GPU.
   - The linear-attention state is about 18 MiB per request per GPU, about 0.75 GiB for 40 requests.
@@ -102,13 +102,13 @@ python3 setup/tirx-b200/rl/defer_cpu_validation.py --array 3006977 --expected-al
   --context-result /mnt/weka/shrd/ci/haok/pith-rl/tirx-rl-integration/workspace/pithtrain-contexts/3185709.122/group-alignment.json
 ```
 
-It submits `TIRX_ASYNC_STEPS=3 TIRX_GROUPS_IN_FLIGHT=2 env -u SLURM_OVERLAP srun --jobid=3280666 … --nodes=2 --nodelist=fs-mbz-gpu-086,fs-mbz-gpu-266 … --time=1440:00 … cluster_async_pithtrain.sh <context result> <step-0 load>`. Add `--sandbox-slots 24,16` (for example) to leave node 1 more room.
+It submits `TIRX_ASYNC_STEPS=3 TIRX_GROUPS_IN_FLIGHT=2 env -u SLURM_OVERLAP srun --jobid=3280666 … --nodelist=fs-mbz-gpu-086 … --mem=800G … cluster_async_pithtrain.sh <context result> <step-0 load> : … --nodelist=fs-mbz-gpu-266 … --mem=300G …` with the same script and arguments. Add `--sandbox-slots 24,16` (for example) to leave node 1 more room.
 
 **Afterwards, check:**
 - `driver-result.json`: `passed`, 3 updates, `weight_version: "4"`.
 - Each step: `groups` has two entries, `problems: []` and `max_staleness ≤ 2`.
 - `timelines[*].sandbox_nodes` shows both nodes.
-- `console.log` has `Sandbox placement:` with both nodes. `workspace/runtime/sandbox-state/` is empty afterwards.
+- `console.log` has `Sandbox placement:` with both nodes.
 - The engine log shows up to 40 running requests.
 - Judge queue times (`kcoral_queue`, `judge_lock` in the timelines) compared with the one-group run, to confirm the judge is the limit.
 
