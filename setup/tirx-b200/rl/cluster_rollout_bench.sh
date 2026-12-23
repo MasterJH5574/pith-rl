@@ -41,7 +41,8 @@ export TIRX_KCORAL_KNOWN_HOSTS="$PWD/workspace/ssh/known_hosts"
 export PITH_TIRX_JUDGE_WAIT_SECONDS=${PITH_TIRX_JUDGE_WAIT_SECONDS:-3600}
 export OMP_NUM_THREADS=6
 export TIRX_SANDBOX_SLOTS=${TIRX_SANDBOX_SLOTS:-24}
-exec > >(tee "$TIRX_RL_OUTPUT/console.log") 2>&1
+# The tee outlives Slurm's SIGTERM: without a reader, bash died of SIGPIPE before its exit trap published anything.
+exec > >(trap '' TERM; exec tee "$TIRX_RL_OUTPUT/console.log") 2>&1
 echo "label=$label executor=$TIRX_SOURCE_EXECUTOR config=$TIRX_RL_CONFIG args=$*"
 uv run --no-project --python /usr/bin/python3 python - "$@" <<'PY'
 import hashlib

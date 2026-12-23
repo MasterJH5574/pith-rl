@@ -103,7 +103,8 @@ if [[ $node != 0 ]]; then
   exit 0
 fi
 
-exec > >(tee "$TIRX_RL_OUTPUT/console.log") 2>&1
+# The tee outlives Slurm's SIGTERM: without a reader, bash died of SIGPIPE before its exit trap published anything.
+exec > >(trap '' TERM; exec tee "$TIRX_RL_OUTPUT/console.log") 2>&1
 uv run --no-project --python /usr/bin/python3 python - <<'PY'
 import hashlib
 import json
