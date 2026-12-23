@@ -75,7 +75,7 @@ class EnrootEnvironment:
             raise SandboxInfrastructureError('Enroot task runtime has not passed promotion checks')
         if task not in runtime['tasks']:
             raise SandboxInfrastructureError(f'The Enroot task runtime does not carry task {task}')
-        if task != 'gemm' and not runtime.get('task_files', {}).get(task):
+        if not runtime.get('task_files', {}).get(task):
             raise SandboxInfrastructureError(f'The Enroot task runtime does not pin the files of task {task}; '
                                              're-validate and re-promote it')
         # A non-default shape of a registry task (task_registry.Shape; None for the default shape):

@@ -126,12 +126,11 @@ GATE_COMMAND = (
     't python_start && { python /opt/cpu_gate.py --gate; s=$?; t python_done; exit $s; }')
 
 
-# Tasks a sandbox may run: GEMM, whose files are in the image, or a registry task whose
-# specification the executor pins (executor.json task_files: task_registry.task_file_pins). Its
-# files never come from the image: the worker reads each from this checkout's setup/tirx-b200,
-# checks it against its pin, and bind-mounts a private copy read-only at its sandbox path, which
-# shadows any copy an older image carries. A file that does not match its pin stops the sandbox
-# from starting. A task pin may not replace the trusted gate and tool files (harness_check.py,
+# Tasks a sandbox may run: a registry task whose specification the executor pins (executor.json
+# task_files: task_registry.task_file_pins). Its files never come from the image: the worker reads
+# each from this checkout's setup/tirx-b200, checks it against its pin, and bind-mounts a private copy
+# read-only at its sandbox path, which shadows any copy an older image carries. A file that does not
+# match its pin stops the sandbox from starting. A task pin may not replace the trusted gate and tool files (harness_check.py,
 # cpu_gate.py, the contracts); the gate files have their own pins (gate_files below).
 SPEC_ROOT = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 SPEC_FILE_LIMIT = 4 * 1024**2
@@ -191,28 +190,12 @@ def _read_spec_file(root, source):
         return handle.read()
 
 
-LEGACY_GUIDES = {'gemm': '/opt/tirx-docs/GEMM.md'}
-
-
 def task_specification(task, pins, root=SPEC_ROOT):
-    """(files {sandbox path: verified bytes}, the guide's sandbox path or None) for a task's sandboxes.
+    """(files {sandbox path: verified bytes}, the guide's sandbox path) for a task's sandboxes.
 
-    GEMM keeps its task files in the image and mounts only its pinned guide
-    (LEGACY_GUIDES; an executor that pins none uses the guide of an image that still carries it). A
-    registry task needs pins for its task file and guide; every pinned file must match its sha256, or
+    The executor pins at least the task file and the guide; every pinned file must match its sha256, or
     this raises and the sandbox never starts.
     """
-    if task in LEGACY_GUIDES:
-        guide = LEGACY_GUIDES[task]
-        if not pins:
-            return {}, None
-        if not isinstance(pins, dict) or set(pins) != {guide} or not isinstance(pins[guide], dict):
-            raise RuntimeError(f'Task {task} may pin only its guide {guide}: {sorted(pins) if isinstance(pins, dict) else pins!r}')
-        data = _read_spec_file(root, pins[guide].get('source'))
-        if hashlib.sha256(data).hexdigest() != pins[guide].get('sha256'):
-            raise RuntimeError(f"Task file {pins[guide].get('source')} does not match the executor's pin for {guide}; "
-                               're-validate and re-promote the executor')
-        return {guide: data}, guide
     if not task.replace('_', '').isalnum() or not task[:1].isalpha() or task != task.lower():
         raise RuntimeError(f'Invalid task name: {task!r}')
     if not isinstance(pins, dict) or not pins:
@@ -1239,7 +1222,7 @@ def main():
     parser.add_argument('--workspace-size', type=int, required=True)
     parser.add_argument('--cpus', type=int, default=2)
     parser.add_argument('--timeout', type=int, default=600)
-    parser.add_argument('--task', default='gemm', help='gemm or a registry task')
+    parser.add_argument('--task', required=True, help='a registry task')
     parser.add_argument('--task-files', default='{}',
                         help="JSON {sandbox path: {source, sha256}}: the executor's pins of the task's files")
     parser.add_argument('--gate-files', default='{}',

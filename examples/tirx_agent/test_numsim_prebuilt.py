@@ -219,6 +219,7 @@ class GateEnvironmentTests(unittest.IsolatedAsyncioTestCase):
     async def argv(self, **extra):
         with tempfile.TemporaryDirectory() as directory:
             runtime = {'validated': True, 'runtime_id': 'test', 'python': 'python', 'state_directory': directory,
+                       'task_files': {'gemm': {'/opt/a': {}}},
                        'tasks': {'gemm': {'source_image': 'img', 'rootfs': '/rootfs'}}, **extra}
             env = EnrootEnvironment('img', task='gemm', runtime=runtime)
             with patch.dict(os.environ, {'SLURM_JOB_ID': '1'}), \

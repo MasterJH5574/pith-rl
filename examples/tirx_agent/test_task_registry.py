@@ -294,12 +294,13 @@ class RegistryRefusalTests(unittest.TestCase):
                 task_registry._registry.cache_clear()
 
     def test_size_variant_shapes_resolve_their_overrides(self):
-        variants = {'gemm_mlp': 'm128_n14336_k4096', 'gemv_decode': 'm16_n4096_k14336',
-                    'silu_and_mul': 't512_d14336', 'add_rmsnorm': 't768_d7168', 'mxfp8_quantize': 't512_d14336'}
-        self.assertEqual(set(task_registry.shape_controls()), set(variants.items()))
+        variants = [('gemm', '1024'), ('gemm', '2048'), ('gemm_mlp', 'm128_n14336_k4096'),
+                    ('gemv_decode', 'm16_n4096_k14336'), ('silu_and_mul', 't512_d14336'),
+                    ('add_rmsnorm', 't768_d7168'), ('mxfp8_quantize', 't512_d14336')]
+        self.assertEqual(set(task_registry.shape_controls()), set(variants))
         shape_pins = task_registry.shape_file_pins()
-        for name, label in variants.items():
-            with self.subTest(task=name):
+        for name, label in variants:
+            with self.subTest(task=name, shape=label):
                 task = task_registry.get_task(name)
                 default, shape = task.shape(), task.shape(label)
                 # The default shape keeps the task's values; the variant has its own.
@@ -319,8 +320,6 @@ class RegistryRefusalTests(unittest.TestCase):
                                  {k: v for k, v in default_pins.items() if k != guide})
                 self.assertIn(f'/opt/tirx-docs/{task.sandbox["docs"]}', task_registry.task_prompt(name, label))
                 self.assertNotEqual(task_registry.task_prompt(name, label), task_registry.task_prompt(name))
-        self.assertIsNone(task_registry.sandbox_shape('gemm', 1024))
-        self.assertEqual(task_registry.shape_file_pins(['gemm']), {})
 
     def test_shape_overrides_are_validated(self):
         task = json.loads((task_registry.REGISTRY / 'silu_and_mul.json').read_text())

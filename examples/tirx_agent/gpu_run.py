@@ -397,13 +397,11 @@ def harness_request(tool, argv, cwd, archive=b''):
 
 def case_files(task, size=None):
     """{name: text} of the task's public NumSim case for run_kernel --task-case: public_case.py, the oracle
-    modules the task's sandbox mounts under /opt (task_registry.task_mounts), and the task's entry. GEMM's
-    case needs no oracle, and its trusted files, a reference kernel among them, are never sent."""
-    from .task_registry import LEGACY_TASKS, get_task
+    modules the task's sandbox mounts under /opt (task_registry.task_mounts), and the task's entry."""
+    from .task_registry import get_task
     spec = get_task(task)
-    names = () if task in LEGACY_TASKS else spec.trusted_files
     entry = {'name': task, 'parameters': list(spec.parameters), 'oracle': {'module': spec.shape(size).oracle.get('module')}}
-    return {**{name: (BASE / name).read_text() for name in ('public_case.py', *names)},
+    return {**{name: (BASE / name).read_text() for name in ('public_case.py', *spec.trusted_files)},
             'public_case.json': json.dumps(entry)}
 
 

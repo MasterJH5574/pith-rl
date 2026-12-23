@@ -1,11 +1,12 @@
-# Open-book B200 kernel generation
+# B200 BF16 GEMM, 128x128x128
 
-Write `/workspace/kernel.py`, exporting the entry your task prompt names as a
-native Function or TIRx-lite Kernel. Your task prompt states the operation, its
-shapes, dtypes and layouts, and the accepted error. Preserve inputs and write
-every output element. Target sm_100a; instruction choice is unrestricted. No
-originality, specific schedule or source edit is required. The workspace starts
-without a kernel; public reference kernels remain available in the knowledge base.
+Write `/workspace/kernel.py` exporting `gemm(A, B, C)` as a native Function or
+TIRx-lite Kernel, including supported native factory construction. A is BF16
+[128,128] (M,K), B is BF16 [128,128] (N,K) and C is BF16 [128,128] (M,N), all
+contiguous row-major: C = A @ B.T accumulated in FP32.
+Your task prompt states the exact semantics.
+Preserve inputs and write every output element. No instruction family or
+originality is required. There is no starter or designated example.
 
 ## Knowledge base
 
@@ -79,7 +80,7 @@ The authoring boundary accepts the imports
 `from tvm_tirx.backend.cuda.lang import SMEMPool`,
 `from tvm_tirx.backend.cuda.layout import mma_shared_layout`,
 `from tvm_tirx.script import tirx as T`, `import math` and
-`import tirx_kernels.tirx_lite as txl`, one decorated entry (buffers are
+`import tirx_kernels.tirx_lite as txl`, one decorated gemm (buffers are
 passed by position, so its parameters may have other names), and any other
 Python but the routes /opt/exploration_contract.py denies: other imports, and
 imports inside functions; names starting with `__` and attributes starting with
@@ -97,40 +98,24 @@ coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`, `gi_code` and
 them. The source is at most 100 KB. Native factory submissions use the separate
 ABI below.
 
-## Submission interface
 
-The evaluator owns input/output allocation, compilation, invocation and timing.
-A submission must export a native Function or TIRx-lite Kernel under the entry
-name and with the parameters your task prompt gives.
-A failed source check names the rule it breaks and, where it can be located,
-the offending line.
-Code adapted from a public reference must satisfy the same native rules; being
-based on a public reference does not waive them.
+## Submission ABI
 
-Inline kernels define the entry directly. Native factories may instead export
-`<entry> = native_factory(...)`: define DSL helpers, trace a nested
-`@txl.kernel` or `@T.function`, and return its Function/Kernel. Function pointer
-annotations and `host_prelude` are supported; the only packed host call permitted
-is literal `runtime.cuTensorMapEncodeTiled`. Use the documented DSL imports;
-benchmark/CLI helpers and host-library imports are unsupported. The evaluator compiles the returned IR and owns input/output allocation.
-Arbitrary Python callbacks, library monkey-patches and multiple-kernel launch
-bundles are not part of this interface. Validate the requested task with the
-checkers and independent GPU evaluation; errors are feedback to repair, not
-evidence of a correct submission.
+Export a native `gemm(A,B,C)` or `gemm = native_factory(...)`.
+Supported imports are `from tvm_tirx.script import tirx as T`,
+`import tirx_kernels.tirx_lite as txl`, and the documented shared-layout helper.
+Literal constants and native DSL helpers are supported. The evaluator compiles
+one native kernel; production Python tensor computation and arbitrary host
+callbacks are unsupported. CPU Torch is available for diagnostic prototypes.
 
-Use `python /opt/harness_check.py synccheck`, `racecheck`, and `dump` on
-`/workspace/kernel.py`. Checks use actual parameter names/shapes. The rc0 native checkers inspect the function, with the conservative adapter below.
-
-Unknown operations, incomplete analysis, errors and timeouts do not count as clean.
-Do not change or bypass the checker. Save large reports to disk and inspect the
-summary.
-
-`numsim` runs one numerical case of the task using the native CPU simulator.
-It tests layout and complete writes; it is a diagnostic, not the full
-GPU correctness suite. On a mismatch, `report.mismatches` gives the failed
-elements per axis and a sample of them. Failure or unsupported semantics remain visible.
-
-Harmless `__all__` export metadata naming the entry is accepted.
+Use `python /opt/harness_check.py synccheck`, `racecheck`, `dump`, or `numsim`
+with `/workspace/kernel.py`. `numsim` is a test you can use: it runs one permutation case;
+GPU evaluation independently tests random, identity, constant and cancelling inputs.
+A defect that a CPU check proves fails the kernel; when evaluate's check does not
+finish, the GPU tests still run, but a kernel that passes them is not scored.
+The accepted error is
+0.5 BF16 ULP plus the rounding bound of an FP32 sum of K products, against an independent CPU
+reference; where every FP32 partial sum is exact, C must equal the rounded result.
 
 ## Diagnostic probe and failure feedback
 

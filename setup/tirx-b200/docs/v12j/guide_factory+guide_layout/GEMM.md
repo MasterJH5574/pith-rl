@@ -1,0 +1,112 @@
+# B200 BF16 GEMM, 128x128x128
+
+Write `/workspace/kernel.py` exporting `gemm(A, B, C)` as a native Function or TIRx-lite Kernel,
+including supported native factory construction. A is BF16 [128,128] (M,K), B is BF16 [128,128] (N,K)
+and C is BF16 [128,128] (M,N), all contiguous row-major: C = A @ B.T accumulated in FP32. Your task
+prompt states the exact semantics. Preserve inputs and write every output element. No instruction family
+or originality is required. There is no starter or designated example.
+
+## Submission ABI
+
+Export `gemm` from `/workspace/kernel.py` in one of two forms. Its kernel takes `(A, B, C)` in this
+order and writes only `C`.
+- Inline form: a module-level `def gemm(A, B, C)` decorated with `@txl.kernel()` or `@T.function`; its
+  parameters go by position and may have other names. Other functions are helpers that run while it is
+  traced.
+- Factory form: no module-level `def gemm`, but one module-level assignment `gemm = make(...)`, where
+  `make` is any function defined in the file (written `native_factory(...)` elsewhere; it is not a
+  library function). It runs on import, traces a nested `@txl.kernel()` or `@T.function` kernel with the
+  parameters above and returns that Kernel or Function, which the evaluator compiles.
+
+Both forms accept only these module-level imports: `from tvm_tirx.backend.cuda.lang import SMEMPool`,
+`from tvm_tirx.backend.cuda.layout import mma_shared_layout`, `from tvm_tirx.script import tirx as T`,
+`import math` and `import tirx_kernels.tirx_lite as txl`. Any other Python is accepted but the routes
+/opt/exploration_contract.py denies: other imports, and imports inside functions; names starting with
+`__` and attributes starting with `_`; assigning into `SMEMPool`, `T`, `math`, `mma_shared_layout` and
+`txl` or replacing library code in any other way, and writing an input; class patterns in a `match`; the
+host-call, channel and parse-later names in its DENIED_NAMES, `call_cpacked*` and `*_lowered`; the host
+routes the libraries hold in its HOST_LEAVES, wherever read; the builtins `__import__`, `compile`,
+`delattr`, `eval`, `exec`, `exit`, `getattr`, `globals`, `help`, `locals`, `open`, `quit`, `setattr` and
+`vars` and the exceptions `BaseException`, `BaseExceptionGroup`, `GeneratorExit`, `KeyboardInterrupt`
+and `SystemExit`; the generator and coroutine attributes `ag_code`, `ag_frame`, `cr_code`, `cr_frame`,
+`gi_code` and `gi_frame`; a `stream=` other than `None`; inside a `@T.function`, the names `Axis`, `Tx`,
+`script`, `tirx`, `tvm` and `tvm_tirx` unless the file defines them. A kernel may encode any number of
+TMA tensor maps on the host, with no extra parameter: `txl.cu_tensor_map_encode_tiled(...)`, or in the
+factory form `T.call_packed("runtime.cuTensorMapEncodeTiled", ...)` (no other packed function). That
+form may assign `__annotations__`. The source is at most 100 KB; a literal `__all__` is accepted.
+
+## Checking tools
+
+Use `run_command` to invoke any of:
+
+```
+python /opt/harness_check.py probe /workspace/kernel.py
+python /opt/harness_check.py synccheck /workspace/kernel.py
+python /opt/harness_check.py racecheck /workspace/kernel.py
+python /opt/harness_check.py dump /workspace/kernel.py
+python /opt/harness_check.py numsim /workspace/kernel.py
+```
+
+Each command prints its result. `incomplete` is not `clean`. When NumSim's outputs differ from the
+expected ones, `report.mismatches` gives, for each output, the failed elements per axis and a sample of
+them. Dump writes `/workspace/kernel.cuda` and `/workspace/kernel.ptx`; inspect narrow sections with
+rg/sed. These commands have no GPU access. `evaluate` separately runs trusted CPU checks and then the
+isolated kcoral GPU correctness/timing worker; a defect found by a CPU check fails the kernel.
+Model-issued checks and evaluator checks are logged separately. Submit ends the episode; a kernel
+changed since its last evaluation is evaluated once first.
+
+`python /opt/harness_check.py probe /workspace/kernel.py` runs `dump` (compilation), `synccheck`,
+`racecheck`, then one `numsim` case, stopping at the first failure. It prints one JSON object, also
+saved as `/workspace/probe-report.json`: `status`, `stage`, `failure_kind` and the result of each step
+that ran under `report.steps`. A synccheck or racecheck that stops on an error proving no defect does
+not end the probe. Each result has `report`, and `reason`: why it did not pass. While it runs, stderr
+names the running step and the file holds the finished ones. For an API or layout question in a small
+kernel, `--entry NAME` makes dump, synccheck, racecheck or probe (then without NumSim) check the file's
+kernel NAME, whatever its parameters, not the submission. A passing probe is CPU evidence only.
+
+`numsim` is a test you can use: it runs one permutation case; GPU evaluation independently tests random,
+identity, constant and cancelling inputs. A defect that a CPU check proves fails the kernel; when
+evaluate's check does not finish, the GPU tests still run, but a kernel that passes them is not scored.
+The accepted error is 0.5 BF16 ULP plus the rounding bound of an FP32 sum of K products, against an
+independent CPU reference; where every FP32 partial sum is exact, C must equal the rounded result.
+
+## Knowledge base
+
+- `/opt/tirx-docs/tirx-wiki/SKILL.md` and its `references/INDEX.md`.
+- Actual PTX ISA: `/opt/tirx-docs/tirx-wiki/references/manuals/ptx_isa.rst`.
+- TIRx-lite guide and public kernel patterns: `/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/`.
+- Installed, executable API source: `/opt/venv/lib/python3.12/site-packages/tirx_kernels/`.
+- API index (every public txl, txl.ptx and T name): `/opt/tirx-docs/TIRX_API_INDEX.md`.
+- API version and CPU checker notes: `/opt/tirx-docs/CHECKER_NOTES.md`.
+- Debug tools: `/opt/tirx-docs/tirx-debug-kernel/references/`.
+- B200 engineering articles: `/opt/tirx-docs/tirx-wiki/references/blogs/colfax/`.
+
+The TIRx-lite README
+(`/opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/tirx_kernels/tirx_lite/README.md`) is the API
+reference for `txl`; import it in `run_command` Python as kernel source does
+(`import tirx_kernels.tirx_lite as txl`). `txl.ptx` instructions are built on attribute access and have
+no Python source for `inspect` to show. The debug skill (`/opt/tirx-docs/tirx-debug-kernel/SKILL.md`)
+describes the check tools: synccheck, racecheck, NumSim and dump. The PTX ISA manual documents every PTX
+instruction, including the conversions between number formats. Installed kernels call a PTX instruction
+as `txl.ptx.<family>.<modifiers>`, one attribute per dot-separated part: a mnemonic of several words is
+one family joined by underscores (`st.bulk` is `st_bulk`), a Python keyword takes a trailing underscore
+(`and_`), and `::` is written `__` (`shared__cta`). The subscript form takes the PTX spelling after the
+family name: `txl.ptx["fence.proxy.async.shared::cta"]`, `txl.ptx["shfl_sync.bfly.b32"]` (not
+`txl.ptx["shfl.sync.bfly.b32"]`).
+
+Search the actual source tree before following a module name from a benchmark result.
+`tirx_kernels/bench_suite/baseline.json` is historical performance data; its `tirx_kernels.basic.*`
+names are not importable modules in this checkout.
+
+If you use public source, record its path and your changes in source comments.
+
+## Explore and develop
+
+Choose your implementation approach. The public indexes and source are searchable. When using code from
+elsewhere, verify its dtype, physical layouts, supported shapes, entry interface and dependencies
+against the actual task. Successful importing or tracing at a different shape is not evidence of
+correctness for this task. `edit_file` replaces text in an existing file, so a change does not need the
+unchanged lines again. CPU-only Torch is installed: use it in `run_command` for reference imports and
+small numerical models. There is no GPU in this development container. Do not install packages or
+substitute fake modules; report dependency failures. Each command starts with an empty `/tmp`; only
+`/workspace` persists.

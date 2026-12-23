@@ -41,6 +41,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 sys.path.insert(0, str(REPO / 'examples/tirx_agent'))
 import enroot_worker as worker  # noqa: E402  (stdlib only; the sandbox environment and cache format)
+import task_registry  # noqa: E402  (stdlib only; the files a sandbox mounts)
 
 GATE_SECONDS = 1800
 RECORDS = ('opt/sandbox-additions.json', 'opt/task-provenance.json')
@@ -83,6 +84,23 @@ def reference():
     return source, provenance['sha256']
 
 
+def sandbox_opt(rootfs, scratch):
+    """(command prefix, enroot --mount arguments) that give the container the /opt of a gemm sandbox: the
+    image's files with this checkout's task and gate files over them (enroot_worker.opt_view)."""
+    pins = {**task_registry.task_file_pins(['gemm'])['gemm'], **task_registry.gate_file_pins()}
+    files = {path: (task_registry.BASE / pin['source']).read_bytes() for path, pin in pins.items()}
+    # As in the worker: the image's /opt through a mount of its own, because enroot mounts the view over
+    # <rootfs>/opt before the image's entries.
+    image_opt = scratch / 'image-opt'
+    image_opt.mkdir()
+    own = f'{rootfs}/opt/'
+    mounts = [f'{image_opt}/{item[len(own):]}' if item.startswith(own) else item
+              for item in worker.opt_view(rootfs / 'opt', scratch / 'opt', files)]
+    return ['unshare', '--user', '--map-root-user', '--mount', '/bin/sh', '-c',
+            'mount --make-rprivate / && mount --bind "$0" "$1" && shift && exec "$@"',
+            f'{rootfs}/opt', str(image_opt)], mounts
+
+
 def reference_build(container, rootfs, scratch):
     """Steps 1 and the checks of this module's docstring, in the read-only container: returns the
     workspace's NumSim build cache (three dependency builds) and the run's record. The image build
@@ -114,9 +132,11 @@ def reference_build(container, rootfs, scratch):
     changed = changes(before, listing(rootfs))
     if changed:
         raise RuntimeError(f'A second start of the read-only build container changed the rootfs: {changed[:20]}')
+    prefix, view = sandbox_opt(rootfs, scratch)
+    mounts += view
     started = time.monotonic()
     completed = subprocess.run(
-        ['enroot', 'start', '--root', *mounts,
+        [*prefix, 'enroot', 'start', '--root', *mounts,
          container, '/usr/bin/env', '-i', *worker.sandbox_environment('gemm', cpus),
          '/bin/sh', '-c', 'cd /workspace && ' + worker.GATE_COMMAND],
         input=source, capture_output=True, text=True, timeout=GATE_SECONDS, env=environment)
@@ -138,7 +158,7 @@ def reference_build(container, rootfs, scratch):
     # through the same command the model runs.
     started = time.monotonic()
     numsim = subprocess.run(
-        ['enroot', 'start', '--root', *mounts,
+        [*prefix, 'enroot', 'start', '--root', *mounts,
          container, '/usr/bin/env', '-i', *worker.sandbox_environment('gemm', cpus),
          '/bin/sh', '-c', 'cd /workspace && python /opt/harness_check.py numsim /workspace/kernel.py'],
         capture_output=True, text=True, timeout=GATE_SECONDS, env=environment)

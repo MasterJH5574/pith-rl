@@ -168,10 +168,7 @@ sys.path.insert(0, '/opt')
 import harness_check as h
 path = '/workspace/kernel.py'
 spec = h.registry_task()
-if spec is not None:
-    entry, parameters = spec['entry'], tuple(spec['parameters'])
-else:
-    entry, parameters = 'gemm', ('A', 'B', 'C')
+entry, parameters = spec['entry'], tuple(spec['parameters'])
 source = open(path).read()
 stage = 'source_contract'
 try:
@@ -1153,12 +1150,9 @@ NO_EXPORT_INSIDE = ', inside `def {name}(...)`'
 
 
 def kernel_entry(metadata):
-    """The export name of a dataset row's task (its registry entry; gemm by name), or
-    None for a task this cannot name."""
+    """The export name of a dataset row's task (its registry entry), or None for a task this cannot name."""
     from . import task_registry
     task = metadata.get('task')
-    if task in task_registry.LEGACY_TASKS:
-        return task
     try:
         return task_registry.get_task(task).entry
     except (ValueError, TypeError, KeyError):

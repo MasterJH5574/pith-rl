@@ -312,7 +312,7 @@ change in the checkout cannot reach a running sandbox. A registry task with no p
 So a task change (shape, oracle, guide) needs re-validation and re-promotion of the
 executor, not a new image. The trusted gate and tool files (`harness_check.py`, `cpu_gate.py`, the
 contracts) stay in the image (sandbox-additions `trusted_files`, pinned by `/opt/task-provenance.json`);
-a pin cannot replace them. GEMM keeps its image files.
+a pin cannot replace them.
 
 The judge needs no deployment: `remote_executor.py` and `measure_launcher.py` are uploaded with
 every request. A new task's worker entry and oracle file must still be added to their allowlists

@@ -82,10 +82,9 @@ import traceback
 from factory_contract import load_kernel, validate
 from checker_compat import CheckerUnsupportedError, normalize_for_checks, checked_loop_form, representative_check
 
-# Registry tasks (setup/tirx-b200/tasks, installed by rl/install_task_registry.py): every TIRX_TASK
-# other than gemm, whose paths below predate the registry and are unchanged.
+# The task files (setup/tirx-b200/tasks/<TIRX_TASK>.json, mounted into the task's sandboxes): the only
+# place a check reads anything about the task from.
 TASKS = Path('/opt/tirx-tasks')
-LEGACY_TASKS = ('gemm',)
 
 
 
@@ -1005,10 +1004,8 @@ def with_mbarriers(text):
 
 
 def registry_task():
-    """The installed registry entry of this sandbox's TIRX_TASK, or None for GEMM."""
+    """The registry entry of this sandbox's TIRX_TASK."""
     task = os.environ.get('TIRX_TASK', '')
-    if task in ('', *LEGACY_TASKS):
-        return None
     if not re.fullmatch(r'[a-z][a-z0-9_]*', task):
         raise RuntimeError(f'Invalid TIRX_TASK {task!r}')
     spec = json.loads((TASKS / f'{task}.json').read_text())
@@ -2025,7 +2022,7 @@ def run_numsim(case, func, normalized, inputs):
 
 
 def check_registry_task(path, mode, spec):
-    """The same checks for a registry task: its entry and buffers, and its oracle's NumSim case. A test
+    """One check of a kernel: the task's entry and buffers, and its oracle's NumSim case. A test
     kernel (check's entry) has a spec of its name and parameters None: no parameter rule, no oracle."""
     source = Path(path).read_text()
     identity = {'source_sha256': hashlib.sha256(source.encode()).hexdigest(), 'tool': mode}
@@ -2172,10 +2169,7 @@ def compile_check(path):
     source = Path(path).read_text()
     identity = {'source_sha256': hashlib.sha256(source.encode()).hexdigest(), 'tool': 'compile'}
     spec = registry_task()
-    if spec is not None:
-        entry, parameters = spec['entry'], tuple(spec['parameters'])
-    else:
-        entry, parameters = 'gemm', ('A', 'B', 'C')
+    entry, parameters = spec['entry'], tuple(spec['parameters'])
     stage = 'trace_error'
     try:
         func = load_kernel(path, entry=entry, parameters=parameters)
@@ -2381,50 +2375,7 @@ def check(path, mode, entry=None):
                            if entry else 'CPU compile/checker/numerical probe; no GPU evaluation'}}
     if entry:
         return check_registry_task(path, mode, {'entry': entry, 'parameters': None})
-    spec = registry_task()
-    if spec is not None:
-        return check_registry_task(path, mode, spec)
-    source = Path(path).read_text()
-    identity = {'source_sha256': hashlib.sha256(source.encode()).hexdigest(), 'tool': mode}
-    stage = 'source_contract'
-    try:
-        validate(source)
-        stage = 'trace_error'
-        func = bounded_load(path, entry='gemm', parameters=('A','B','C'))
-        check_expression_size(func)
-        note_warnings(func, path)
-        note_mbarriers(func, path, source)
-        refuse_uncompilable(func, path, source)
-        import numpy as np
-        import tirx_harness
-        inputs = {str(param.name): np.zeros(static_shape(param), dtype='uint16')
-                  for param in func.params}
-        if mode in ('synccheck', 'racecheck', 'numsim'):
-            stage = 'checker_execution'
-            analysis_func, refolded = checked_loop_form(path, source, func,
-                entry='gemm', parameters=('A','B','C'))
-            normalized, normalization = normalize_for_checks(with_target_arch(analysis_func))
-            normalization['verified_refolded_loops'] = refolded
-        if mode in ('synccheck', 'racecheck'):
-            stage = 'checker_execution'
-            report = (representative_check(mode, normalized, inputs, normalization)
-                      or getattr(tirx_harness, mode)(normalized, inputs).to_dict())
-            report['analysis_normalization'] = normalization
-            note_tensor_maps(report, func, path, source)
-        elif mode == 'numsim':
-            # One exact case is an API/numerical probe, not a substitute for the independent GPU case suite.
-            from public_case import gemm_case
-            stage = 'checker_execution'
-            names = [str(p.name) for p in func.params]
-            case = gemm_case(names, int(np.sqrt(inputs[names[0]].size)))
-            report = {**run_numsim(case, func, normalized, inputs), 'analysis_normalization': normalization}
-        else:
-            stage = 'compile_error'
-            report = dump_report(func)
-        result = {**identity, 'report': report}
-        return {**diagnostic(result), **result}
-    except Exception as exc:
-        return failure(identity, stage, exc, explain(source, 'gemm', ('A', 'B', 'C'), stage, exc, path=path))
+    return check_registry_task(path, mode, registry_task())
 
 
 # A kernel whose threads all write every output can make the checkers return hundreds of thousands

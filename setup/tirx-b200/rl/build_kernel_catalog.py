@@ -134,8 +134,6 @@ def outputs(root):
     files = {}
     for task in index['tasks']:
         spec = json.loads((BASE / 'tasks' / f'{task}.json').read_text())
-        if task == 'gemm':
-            continue
         masks = spec['sandbox'].get('mask', [])
         shown = [text for relative, text in catalogue if not masked(relative, masks)]
         files[OUTPUT / f'{task}.md'] = HEADER + '\n'.join(shown) + '\n'

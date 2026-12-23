@@ -2084,9 +2084,10 @@ class ShapeOracleCopyTests(unittest.TestCase):
         return named, rest
 
     def test_copies_differ_from_their_base_only_in_the_shape(self):
+        # A shape's module that defines no function (gemm's) names its size to a shared oracle: no copy.
         self.assertEqual(set(self.COPIES), {(name, label) for name, task in task_registry.tasks().items()
                                             for label in task.shapes if label != task.default_shape
-                                            and name not in task_registry.LEGACY_TASKS})
+                                            and 'def ' in (BASE / task.shape(label).oracle['module']).read_text()})
         for (task, label), (base, constants) in self.COPIES.items():
             with self.subTest(task=task, shape=label):
                 shape = task_registry.get_task(task).shape(label)

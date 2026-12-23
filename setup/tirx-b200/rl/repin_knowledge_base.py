@@ -14,8 +14,8 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from examples.tirx_agent.task_registry import (LEGACY_TASKS, knowledge_base, knowledge_base_mounts,  # noqa: E402
-                                               shape_file_pins, task_file_pins)
+from examples.tirx_agent.task_registry import (knowledge_base, knowledge_base_mounts, shape_file_pins,  # noqa: E402
+                                               task_file_pins)
 
 
 def repin(executor, options):
@@ -34,8 +34,8 @@ def repin(executor, options):
     checked += [(task, label, before, shape_pins[task][label])
                 for task in shaped for label, before in executor['shape_files'][task].items()]
     for task, label, old, new in checked:
-        if task in LEGACY_TASKS or not old:
-            continue  # GEMM: its guide only, which no option replaces
+        if not old:
+            continue
         documents = set(knowledge_base_mounts(task, own, label)) | set(knowledge_base_mounts(task, options, label))
         before = {path: pin for path, pin in old.items() if path not in documents}
         after = {path: pin for path, pin in new.items() if path not in documents}
