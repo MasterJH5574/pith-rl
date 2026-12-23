@@ -1,0 +1,206 @@
+{
+ "schema": 1,
+ "sha256": "9dcae04b82423684e53538194a4564b936f1a456f19c1196c965552b1d8b8f12",
+ "task_id": "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1",
+ "graded_at": "2026-12-23T01:17:54Z",
+ "evaluator": {
+  "image": "b805579ab63d8196e19b68eee50ce51177e66b1e5349e91fad147e0c6d66331f",
+  "gate_files": "239b363b90b7684a17218ac367d4f6c764cf3685c6b75864b26a50db28ca35bc",
+  "judge_files": "364be9b95e73fa766f53bf426de17e0e0561229c37ec3db252ee274dc4dbdbe4",
+  "judge": "d906edaba3791d39abc32d6ea074b623f93e6bce652eb103ba079847d7cf2068"
+ },
+ "evaluate": {
+  "task_id": "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1",
+  "sha256": "9dcae04b82423684e53538194a4564b936f1a456f19c1196c965552b1d8b8f12",
+  "reference_sha256": "7f5d5539d4124f848a95e8528f8435f910601ec83c9ac5396b9f3fc23b3abfac",
+  "compiled": true,
+  "correct": true,
+  "eligible": true,
+  "numerically_correct": true,
+  "failure_kind": null,
+  "evaluated_by": "gpu",
+  "timer_id": "tirx-harness-0.1.3-time-fn-v1",
+  "compiler_version": "0.1.1.dev17+g3b42a814f",
+  "device_uuid": "5cf3b76b-f314-4fc4-60bb-212145948d1a",
+  "trusted_source_hashes": {
+   "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
+   "factory_contract.py": "1959a15ceeff2c691c0a45be97e7dfeba63b159e73f570f0fd125a7cae84c5e8",
+   "exploration_contract.py": "87c0242e09f42c19bc8228f0540acd7486e9cd98cb8c2c928e203f2a56de354b",
+   "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14",
+   "task_worker.py": "a29d09a1c8e78bfebcf717d254bd52fb2efbbb6cd431822ef308835dd80a3eb2",
+   "oracle_common.py": "58761365ef39cec64dce9e0e459618d1397899c8663bd977645a0ca96d5bdc4e",
+   "quant_formats.py": "9088283c3c8f32824251c74e83cce26192ade6192997d6bdb819a20f811df206",
+   "block_scaled_gemm.py": "24698f7bb68299a3dc5d541eff90ca84c76b02a56c01de40d730561f11e66769",
+   "mxfp8_gemm_reference.py": "7f5d5539d4124f848a95e8528f8435f910601ec83c9ac5396b9f3fc23b3abfac",
+   "mxfp8_gemm_worker.py": "416d91f1c2da533eb47a18e7c7dc098491e820c1fc574675d781a4ab12dec591",
+   "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
+   "kernel.py": "9dcae04b82423684e53538194a4564b936f1a456f19c1196c965552b1d8b8f12",
+   "measure_launcher.py": "f7471950e5e0170dbad43bbcd426de8f200f90c28e8cde31a32fcafc0781226a",
+   "staged_measure.py": "0f4fa4d731ade5b37ff673b6ff204dba8615f3477d4e5423ba9b1acb66652b73"
+  },
+  "timing_backends": [
+   "cupti",
+   "cupti",
+   "cupti",
+   "cupti",
+   "cupti",
+   "cupti"
+  ],
+  "baseline": "Torch reference; correctness independently checked on CPU",
+  "latency_ms": 0.46476850000000003,
+  "baseline_ms": 0.9462729999999999,
+  "candidate_samples_ms": [
+   0.464896,
+   0.46424,
+   0.46476850000000003
+  ],
+  "baseline_samples_ms": [
+   0.9462729999999999,
+   0.939041,
+   1.1517125
+  ],
+  "service_request_id": "031c7ef4-0bc4-4a1e-8bd3-336eedebe81c",
+  "service_instance_id": "208f0636-c7d2-449e-bedc-d7c6f3b2279d",
+  "cpu_gate_time": {
+   "seconds": 655.8,
+   "limit_seconds": 3600
+  },
+  "cpu_checks": {
+   "synccheck": {
+    "status": "passed",
+    "failure_kind": null,
+    "report": {
+     "verdict": "clean",
+     "findings_total": 0
+    }
+   },
+   "racecheck": {
+    "status": "passed",
+    "failure_kind": null,
+    "report": {
+     "verdict": "clean",
+     "findings_total": 0
+    }
+   }
+  }
+ },
+ "recheck": {
+  "origin": {
+   "phase": "start_graded",
+   "graded_at": "2026-12-23T01:17:54Z"
+  },
+  "task_id": "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1",
+  "sha256": "9dcae04b82423684e53538194a4564b936f1a456f19c1196c965552b1d8b8f12",
+  "calibration": "650ded9cb0c66b567e2764d0f732b4f243d58a22b81a809aaea1b20fe078a3a6",
+  "report": {
+   "task_id": "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1",
+   "sha256": "9dcae04b82423684e53538194a4564b936f1a456f19c1196c965552b1d8b8f12",
+   "reference_sha256": "7f5d5539d4124f848a95e8528f8435f910601ec83c9ac5396b9f3fc23b3abfac",
+   "compiled": true,
+   "correct": true,
+   "eligible": true,
+   "numerically_correct": true,
+   "failure_kind": null,
+   "evaluated_by": "gpu",
+   "timer_id": "tirx-harness-0.1.3-time-fn-v1",
+   "compiler_version": "0.1.1.dev17+g3b42a814f",
+   "device_uuid": "5cf3b76b-f314-4fc4-60bb-212145948d1a",
+   "trusted_source_hashes": {
+    "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
+    "factory_contract.py": "1959a15ceeff2c691c0a45be97e7dfeba63b159e73f570f0fd125a7cae84c5e8",
+    "exploration_contract.py": "87c0242e09f42c19bc8228f0540acd7486e9cd98cb8c2c928e203f2a56de354b",
+    "zoo_reference.py": "09817ba518aae8294684dfaa3b0cbfe42c3b18e639fdb85a1d3f8ac5da0c9c14",
+    "task_worker.py": "a29d09a1c8e78bfebcf717d254bd52fb2efbbb6cd431822ef308835dd80a3eb2",
+    "oracle_common.py": "58761365ef39cec64dce9e0e459618d1397899c8663bd977645a0ca96d5bdc4e",
+    "quant_formats.py": "9088283c3c8f32824251c74e83cce26192ade6192997d6bdb819a20f811df206",
+    "block_scaled_gemm.py": "24698f7bb68299a3dc5d541eff90ca84c76b02a56c01de40d730561f11e66769",
+    "mxfp8_gemm_reference.py": "7f5d5539d4124f848a95e8528f8435f910601ec83c9ac5396b9f3fc23b3abfac",
+    "mxfp8_gemm_worker.py": "416d91f1c2da533eb47a18e7c7dc098491e820c1fc574675d781a4ab12dec591",
+    "harness_benchmark_common.py": "ec547737988a92fe600501388ee83995451471867db3d71fc76e7f1d3c0288dd",
+    "kernel.py": "9dcae04b82423684e53538194a4564b936f1a456f19c1196c965552b1d8b8f12",
+    "measure_launcher.py": "f7471950e5e0170dbad43bbcd426de8f200f90c28e8cde31a32fcafc0781226a",
+    "staged_measure.py": "0f4fa4d731ade5b37ff673b6ff204dba8615f3477d4e5423ba9b1acb66652b73"
+   },
+   "timing_backends": [
+    "cupti",
+    "cupti",
+    "cupti",
+    "cupti",
+    "cupti",
+    "cupti"
+   ],
+   "baseline": "Torch reference; correctness independently checked on CPU",
+   "latency_ms": 0.4652315,
+   "baseline_ms": 1.0339375,
+   "candidate_samples_ms": [
+    0.464928,
+    0.4652315,
+    0.46540800000000004
+   ],
+   "baseline_samples_ms": [
+    1.0339375,
+    1.044369,
+    0.981905
+   ],
+   "service_request_id": "a118479f-da03-4a61-935a-79356beb291d",
+   "service_instance_id": "208f0636-c7d2-449e-bedc-d7c6f3b2279d",
+   "cpu_gate_time": {
+    "seconds": 655.8,
+    "limit_seconds": 3600
+   },
+   "cpu_checks": {
+    "synccheck": {
+     "status": "passed",
+     "failure_kind": null,
+     "report": {
+      "verdict": "clean",
+      "findings_total": 0
+     }
+    },
+    "racecheck": {
+     "status": "passed",
+     "failure_kind": null,
+     "report": {
+      "verdict": "clean",
+      "findings_total": 0
+     }
+    }
+   },
+   "performance_score": {
+    "version": "b200-log1p-median3-v6-bottom-lines",
+    "task_id": "mxfp8_gemm_e4m3_b200_2048_4096_2048_v1",
+    "sha256": "9dcae04b82423684e53538194a4564b936f1a456f19c1196c965552b1d8b8f12",
+    "median_latency_ms": 0.4652315,
+    "reference_ms": 0.037328,
+    "latencies_ms": [
+     0.4655045,
+     0.46468849999999995,
+     0.4652315
+    ],
+    "reward": 0.07717890971996633,
+    "failure_kind": null,
+    "timing_consistent_within_5_percent": true,
+    "timing_warning": null,
+    "timing_range_ms": [
+     0.46468849999999995,
+     0.4655045
+    ],
+    "timing_spread_relative": 0.0017539654988968695,
+    "requests": [
+     [
+      "208f0636-c7d2-449e-bedc-d7c6f3b2279d",
+      "6d4a3f4c-c4bd-49c4-afc2-acbee7d2dc57"
+     ],
+     [
+      "208f0636-c7d2-449e-bedc-d7c6f3b2279d",
+      "a118479f-da03-4a61-935a-79356beb291d"
+     ],
+     [
+      "208f0636-c7d2-449e-bedc-d7c6f3b2279d",
+      "f7754dcb-5b05-4d9c-9930-15b90c143028"
+     ]
+    ]
+   }
+  }
+ }
+}
