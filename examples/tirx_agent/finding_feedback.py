@@ -552,7 +552,9 @@ BARRIER_SEEN = [(re.compile(pattern.replace('BARRIER', BARRIER_ID).replace('OPER
 )]
 BARRIER_USES = {'mbarrier completion issue': 'issue of an asynchronous operation that signals it'}
 BARRIER_REPORTED = 'The checker reported: {message}'
-DEADLOCK_SEEN = 'The simulation stopped because no warp could continue{count}.'
+# The fact comes first: NVFP4 episodes 2 and 9 read "gives no verdict" and evaluated a kernel that then hung on the GPU.
+DEADLOCK_STOP = '{seen} {tool} gives no verdict on it. {undecided}'
+DEADLOCK_SEEN = 'No thread can continue in the simulation{count}.'
 DEADLOCK_COUNT = re.compile(r'(\d+) blocked warps')
 DEADLOCK_WARPS = re.compile(r'blocked warps: \[([\d, ]+)\]')
 # A blocked wait as the checker describes it: the barrier, the phase and what had arrived.
@@ -694,7 +696,8 @@ def no_verdict_stop(checks, source=None):
         if access:
             return ACCESS_STOP.format(tool=tool, seen=access, undecided=ACCESS_UNDECIDED)
         if kind != 'oob':
-            return BARRIER_STOP.format(tool=tool, seen=barrier_seen(first, site, place), undecided=UNDECIDED)
+            shape = DEADLOCK_STOP if kind == 'deadlock' else BARRIER_STOP
+            return shape.format(tool=tool, seen=barrier_seen(first, site, place), undecided=UNDECIDED)
     return None
 
 

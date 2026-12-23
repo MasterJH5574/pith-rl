@@ -362,6 +362,7 @@ def diagnostic(result):
 INCOMPLETE = 'The CPU check did not reach a verdict on this kernel.'
 # In its place for a check that ended at a barrier: what the checker saw there is the next_step (no_verdict_stop).
 BARRIER_NOTE = 'What the checker saw at a barrier of the kernel kept it from a verdict (see next_step).'
+DEADLOCK_NOTE = 'No thread can continue in the simulation, and the checker gives no verdict on it (see next_step).'
 ACCESS_NOTE = "An access past the end of the CTA's shared memory kept the checker from a verdict (see next_step)."
 ERROR_NOTE = 'The checker stopped on an error that does not prove a defect of the kernel, so there is no verdict (see next_step).'
 # A check that did not finish because the engine stopped at an operation of the kernel (an engine_error the
@@ -2776,7 +2777,9 @@ BARRIER_SEEN = [(re.compile(pattern.replace('BARRIER', BARRIER_ID).replace('OPER
 )]
 BARRIER_USES = {'mbarrier completion issue': 'issue of an asynchronous operation that signals it'}
 BARRIER_REPORTED = 'The checker reported: {message}'
-DEADLOCK_SEEN = 'The simulation stopped because no warp could continue{count}.'
+# The fact comes first: NVFP4 episodes 2 and 9 read "gives no verdict" and evaluated a kernel that then hung on the GPU.
+DEADLOCK_STOP = '{seen} {tool} gives no verdict on it. {undecided}'
+DEADLOCK_SEEN = 'No thread can continue in the simulation{count}.'
 DEADLOCK_COUNT = re.compile(r'(\d+) blocked warps')
 DEADLOCK_WARPS = re.compile(r'blocked warps: \[([\d, ]+)\]')
 # A blocked wait as the checker describes it: the barrier, the phase and what had arrived.
@@ -2944,7 +2947,8 @@ def stop_text(result, source=''):
         return ACCESS_STOP.format(tool=tool, seen=access, undecided=ACCESS_UNDECIDED)
     if first.get('kind') not in ENGINE_INTERNAL_KINDS or not BARRIER_KIND.fullmatch(first['kind']):
         return None
-    return BARRIER_STOP.format(tool=tool, seen=barrier_seen(first, site, where), undecided=UNDECIDED)
+    shape = DEADLOCK_STOP if first['kind'] == 'deadlock' else BARRIER_STOP
+    return shape.format(tool=tool, seen=barrier_seen(first, site, where), undecided=UNDECIDED)
 
 
 # ---- A race says which order is missing ------------------------------------------------------------
@@ -3200,6 +3204,8 @@ def stop_note(stop):
     """The summary's sentence for a no_verdict_stop text; None for any other text."""
     if ERROR_START in str(stop):
         return ERROR_NOTE
+    if str(stop).startswith(DEADLOCK_SEEN.split('{')[0]):
+        return DEADLOCK_NOTE
     return (BARRIER_NOTE if str(stop).endswith(UNDECIDED) else ACCESS_NOTE if str(stop).endswith(ACCESS_UNDECIDED)
             else None)
 

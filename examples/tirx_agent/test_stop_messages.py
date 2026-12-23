@@ -153,7 +153,7 @@ class SimulatorErrorTests(Checks):
         long = DEADLOCK + '; warp 3 awaits x' * 400
         sites = {82088: [INIT]}
         printed = self.run_main('numsim', {'numsim': RuntimeError(long)}, sites=sites)[1]
-        start = ('The simulation stopped because no warp could continue: 3 warps were blocked. For example, warp 0 waits for '
+        start = ('No thread can continue in the simulation: 3 warps were blocked. For example, warp 0 waits for '
                  f'phase value 0 on the mbarrier at shared-memory byte 82088 of CTA 0 (initialized at {INIT}) (recorded: 1 of 1 '
                  'arrivals, 0 of 0 transaction bytes); warp 2 waits for phase value 1 on the mbarrier at shared-memory byte 72 '
                  'of CTA 0 (recorded: 0 of 1 arrivals, 0 of 16 transaction bytes).\nNumSim artifact execution failed: ')

@@ -31,10 +31,9 @@ SEEN = {
     'phase value': 'synccheck gives no verdict because of a barrier in the simulated kernel. Warp 32 at kernel.py:114 '
                    '`line_114 = 114` waits on the mbarrier at shared-memory byte 8192 of CTA 4 with phase value 2. The '
                    'checker accepts only 0 or 1. ',
-    'deadlock': 'synccheck gives no verdict because of a barrier in the simulated kernel. The simulation stopped because '
-                'no warp could continue: 1024 warps were blocked. For example, warp 0 at kernel.py:76 `line_76 = 76` waits '
+    'deadlock': 'No thread can continue in the simulation: 1024 warps were blocked. For example, warp 0 at kernel.py:76 `line_76 = 76` waits '
                 'for phase value 0 on the mbarrier at shared-memory byte 72 of CTA 0 (recorded: 0 of 1 arrivals, 0 of 0 '
-                'transaction bytes). ',
+                'transaction bytes). synccheck gives no verdict on it. ',
     'initialization order': 'synccheck gives no verdict because of a barrier in the simulated kernel. Warp 39 at '
                             'kernel.py:168 `line_168 = 168` uses the mbarrier at shared-memory byte 8 of CTA 4 (issue of '
                             'an asynchronous operation that signals it, phase 0). The checker found no synchronization '
