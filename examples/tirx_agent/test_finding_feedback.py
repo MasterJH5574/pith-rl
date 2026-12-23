@@ -242,7 +242,7 @@ ORDERS = {
     'mma read, then copy':
         'The checker found no order between the write by cp.async (generic memory proxy) and the read by '
         'tcgen05.mma (async proxy); a barrier or wait alone does not count. The write by cp.async may have been '
-        'issued before or after the other access; the finding does not say. Its completion, not its issue, has '
+        'issued before or after the other access. Its completion, not its issue, has '
         'to be ordered. Orders it accepts, in the thread of the write: if the read needs this write, wait until '
         'its copies have finished (cp.async.wait_group or cp.async.wait_all), then '
         '`fence.proxy.async.shared::cta`, then synchronize with the thread that issues tcgen05.mma; if the write '
@@ -252,7 +252,7 @@ ORDERS = {
     'copy, then mma read':
         'The checker found no order between the write by cp.async (generic memory proxy) and the read by '
         'tcgen05.mma (async proxy); a barrier or wait alone does not count. The write by cp.async may have been '
-        'issued before or after the other access; the finding does not say. Its completion, not its issue, has '
+        'issued before or after the other access. Its completion, not its issue, has '
         'to be ordered. Orders it accepts, in the thread of the write: if the read needs this write, wait until '
         'its copies have finished (cp.async.wait_group or cp.async.wait_all), then '
         '`fence.proxy.async.shared::cta`, then synchronize with the thread that issues tcgen05.mma; if the write '
@@ -316,7 +316,7 @@ ORDERS = {
     'copy, then mma read of another warp':
         'The checker found no order between the write by cp.async (generic memory proxy) and the read by '
         'tcgen05.mma (async proxy); a barrier or wait alone does not count. The write by cp.async may have been '
-        'issued before or after the other access; the finding does not say. Its completion, not its issue, has '
+        'issued before or after the other access. Its completion, not its issue, has '
         'to be ordered. Orders it accepts, in the thread of the write: if the read needs this write, wait until '
         'its copies have finished (cp.async.wait_group or cp.async.wait_all), then '
         '`fence.proxy.async.shared::cta`, then synchronize with the thread that issues tcgen05.mma; if the write '
@@ -370,13 +370,13 @@ class RaceOrderTests(HarnessTool):
 
     def test_loop_iterations_are_those_of_the_finding_and_only_when_they_are_the_kernels(self):
         plain = {'analysis_normalization': {'verified_refolded_loops': 0, 'vectorized_loops_scalarized': 0}}
-        expected = {'tcgen05.cp, then store': 'read in loop iteration 0, write in loop iteration 6',
-                    'mma read, then copy': 'read in loop iteration 0, write in loop iteration 0/0',
-                    'store, then tcgen05.cp': 'write in no loop, read in loop iteration 0'}
+        expected = {'tcgen05.cp, then store': 'read in txl loop iteration 0, write in txl loop iteration 6',
+                    'mma read, then copy': 'read in txl loop iteration 0, write in txl loop iteration 0/0',
+                    'store, then tcgen05.cp': 'write in no txl loop, read in txl loop iteration 0'}
         for case, text in expected.items():
             step = ff.race_step([RACES[case]], plain)
-            self.assertEqual(step, ORDERS[case] + f' First finding: {text} (from 0, outermost loop first; an asynchronous '
-                             'access: when issued).')
+            self.assertEqual(step, ORDERS[case] + f' First finding: {text} (from 0, outermost first; Python loops '
+                             'are not counted; an asynchronous access: when issued).')
             for changed in (None, {}, {'analysis_normalization': {'verified_refolded_loops': 2, 'vectorized_loops_scalarized': 0}},
                             {'analysis_normalization': {'verified_refolded_loops': 0, 'vectorized_loops_scalarized': 1}}):
                 self.assertEqual(ff.race_step([RACES[case]], changed), ORDERS[case])
@@ -385,7 +385,7 @@ class RaceOrderTests(HarnessTool):
         self.assertEqual(ff.race_loops(finding, plain), '')
         finding = copy.deepcopy(RACES['tcgen05.cp, then store'])
         finding['details']['prior']['access_kind'] = 'write'
-        self.assertIn('write in loop iteration 0, other write in loop iteration 6', ff.race_loops(finding, plain))
+        self.assertIn('write in txl loop iteration 0, other write in txl loop iteration 6', ff.race_loops(finding, plain))
 
     def test_a_finding_that_does_not_say_stays_general(self):
         for finding in (None, {'kind': 'data_race', 'message': 'some new text'},
@@ -454,7 +454,7 @@ class RaceOrderTests(HarnessTool):
                       (self.side(*read, 0, 1), self.side(*copy, 0, 9))):
             text = lifetime(*sides)
             self.assertNotIn('was issued before', text)
-            self.assertIn('may have been issued before or after the other access; the finding does not say. Its completion, not '
+            self.assertIn('may have been issued before or after the other access. Its completion, not '
                           'its issue, has to be ordered.', text)
 
     def test_one_statement_that_two_threads_run_at_once(self):

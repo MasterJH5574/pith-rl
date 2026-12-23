@@ -745,7 +745,7 @@ RACE_BRIDGE_EITHER = ('The checker found no order between {w} ({pw} memory proxy
                       'alone does not count. {open} Orders it accepts, in the thread of {gk}: if the read needs this write, '
                       '{order}; if the write replaces data already read, {back}.')
 RACE_OPEN = 'The finding does not say which of them should come first.'
-RACE_OPEN_ASYNC = ('{X} may have been issued before or after the other access; the finding does not say. Its completion, not '
+RACE_OPEN_ASYNC = ('{X} may have been issued before or after the other access. Its completion, not '
                    'its issue, has to be ordered.')
 RACE_COPY_FENCE = ' A fence executed before the copies have finished does not cover them.'
 RACE_STORE_SIGNAL = " cp.async.mbarrier.arrive signals that a thread's cp.async copies have finished; it does not cover this store."
@@ -778,7 +778,8 @@ RACE_MISSING = {'missing_proxy_bridge': 'no generic/async proxy bridge orders th
                 'missing_same_warp_lane_order': 'nothing orders two threads of one warp',
                 'missing_inter_actor_sync': 'no synchronization orders the two accesses',
                 'missing_release_acquire': 'no release/acquire pair orders the two accesses'}
-RACE_LOOPS = (' First finding: {} (from 0, outermost loop first; an asynchronous access: when issued).')
+RACE_LOOPS = (' First finding: {} (from 0, outermost first; Python loops are not counted; an asynchronous access: '
+              'when issued).')
 
 
 def race_failure(finding):
@@ -794,7 +795,8 @@ def race_missing(finding):
 
 
 def race_loops(finding, report):
-    """RACE_LOOPS with the loop iterations of a race's two accesses; '' when neither is in a loop, or when the checker
+    """RACE_LOOPS with the txl loop iterations of a race's two accesses (the checked program holds no Python loop: tracing
+    ran it); '' when neither is in a txl loop, or when the checker
     changed the loops of the program it ran (analysis_normalization), whose iterations are then not the kernel's."""
     changed = (report or {}).get('analysis_normalization')
     if not isinstance(changed, dict) or changed.get('verified_refolded_loops') != 0 or changed.get(
@@ -808,7 +810,7 @@ def race_loops(finding, report):
         passes = '/'.join(str(frame.get('iteration_ordinal')) for frame in frames)
         looped = looped or bool(frames)
         other = 'other ' if texts and texts[0].startswith(side["access_kind"]) else ''
-        texts.append(f'{other}{side["access_kind"]} ' + (f'in loop iteration {passes}' if frames else 'in no loop'))
+        texts.append(f'{other}{side["access_kind"]} ' + (f'in txl loop iteration {passes}' if frames else 'in no txl loop'))
     return RACE_LOOPS.format(', '.join(texts)) if looped else ''
 
 
