@@ -33,7 +33,7 @@
   "attention_bf16_b200_causal_window_128_64_17_stable_harness_v8": [
    0.110032,
    "attention_worker.py",
-   "c26714c41a34c11b6fcd2eb8f9ec8c144c7935e9d7186385fdd25859af2688f4",
+   "9c55d9692a6c8806e0bc11deed2b0c91120f928f0d48d3961c566c7426c91672",
    "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17"
   ],
   "attention_bf16_b200_causal_window_128_64_17_stable_v4": [
@@ -123,7 +123,7 @@
   "gemm_bf16_b200_open_nt_128_stable_harness_v12": [
    0.04,
    "b200_worker.py",
-   "4abddac7c53d5d409dd3165c8a355d3749ae5afe22b3e52b477c126674959134",
+   "0ad0fb0ed16aa123498982360ffc734f5260362b8c52ebdf544a710466806c22",
    "8a22e9deb4bcf537038b090d7f494817df572697244c158773b64203273ed7ce"
   ],
   "gemm_bf16_b200_open_nt_128_stable_harness_v8": [
@@ -514,7 +514,7 @@
   "attention/128": {
    "hashes": {
     "attention_reference.py": "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17",
-    "attention_worker.py": "c26714c41a34c11b6fcd2eb8f9ec8c144c7935e9d7186385fdd25859af2688f4",
+    "attention_worker.py": "9c55d9692a6c8806e0bc11deed2b0c91120f928f0d48d3961c566c7426c91672",
     "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
     "factory_contract.py": "0da5bafe188fcd19b0f304e6095433ecda6d100c01b71665bcc364c270739caa",
     "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
@@ -541,7 +541,7 @@
   },
   "gemm/1024": {
    "hashes": {
-    "b200_worker.py": "4abddac7c53d5d409dd3165c8a355d3749ae5afe22b3e52b477c126674959134",
+    "b200_worker.py": "0ad0fb0ed16aa123498982360ffc734f5260362b8c52ebdf544a710466806c22",
     "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
     "factory_contract.py": "0da5bafe188fcd19b0f304e6095433ecda6d100c01b71665bcc364c270739caa",
     "factory_worker.py": "ce6e73b22227254082aade752b6782f192398c40155f016ea1dc530c05e11f0e",
@@ -571,7 +571,7 @@
   },
   "gemm/128": {
    "hashes": {
-    "b200_worker.py": "4abddac7c53d5d409dd3165c8a355d3749ae5afe22b3e52b477c126674959134",
+    "b200_worker.py": "0ad0fb0ed16aa123498982360ffc734f5260362b8c52ebdf544a710466806c22",
     "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
     "factory_contract.py": "0da5bafe188fcd19b0f304e6095433ecda6d100c01b71665bcc364c270739caa",
     "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
@@ -651,7 +651,7 @@
   "attention/128": {
    "files": {
     "attention_reference.py": "f9d5b64267b63d48f99925095d32c631da51ddd390e90ea092cef122d4902b17",
-    "attention_worker.py": "c26714c41a34c11b6fcd2eb8f9ec8c144c7935e9d7186385fdd25859af2688f4",
+    "attention_worker.py": "9c55d9692a6c8806e0bc11deed2b0c91120f928f0d48d3961c566c7426c91672",
     "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
     "factory_contract.py": "0da5bafe188fcd19b0f304e6095433ecda6d100c01b71665bcc364c270739caa",
     "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",
@@ -675,7 +675,7 @@
   },
   "gemm/1024": {
    "files": {
-    "b200_worker.py": "4abddac7c53d5d409dd3165c8a355d3749ae5afe22b3e52b477c126674959134",
+    "b200_worker.py": "0ad0fb0ed16aa123498982360ffc734f5260362b8c52ebdf544a710466806c22",
     "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
     "factory_contract.py": "0da5bafe188fcd19b0f304e6095433ecda6d100c01b71665bcc364c270739caa",
     "factory_worker.py": "ce6e73b22227254082aade752b6782f192398c40155f016ea1dc530c05e11f0e",
@@ -702,7 +702,7 @@
   },
   "gemm/128": {
    "files": {
-    "b200_worker.py": "4abddac7c53d5d409dd3165c8a355d3749ae5afe22b3e52b477c126674959134",
+    "b200_worker.py": "0ad0fb0ed16aa123498982360ffc734f5260362b8c52ebdf544a710466806c22",
     "exploration_contract.py": "9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077",
     "factory_contract.py": "0da5bafe188fcd19b0f304e6095433ecda6d100c01b71665bcc364c270739caa",
     "gpu_timing.py": "10e3f5fc686da1db0c9eb19e47c9bd5139a4a1303b89f31cd7c565aa7056c64a",

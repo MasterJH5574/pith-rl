@@ -1,8 +1,13 @@
 """Identity, failure and noise regressions for the versioned final score."""
 from hashlib import sha256
+import json
 import math
+from pathlib import Path
+import tempfile
 import unittest
+from unittest import mock
 from unittest.mock import AsyncMock
+from . import performance_reward
 from .performance_reward import (CALIBRATION,COMPILER,DEVICE,VERSION,apply_reward_formula,final_score,
                                   group_advantages,resolve_reward,reward_terms,score_evaluation)
 TASK=next(iter(CALIBRATION))
@@ -132,22 +137,23 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             score_evaluation(task, SHA, dict(row, trusted_source_hashes={}))
 
-    def test_an_episode_without_a_correct_kernel_is_graded_on_its_last(self):
+    def test_an_episode_without_a_correct_kernel_fails_only_when_every_kernel_did(self):
         from .performance_reward import no_incumbent_score
         kinds={'over':'cpu_check_budget_exceeded','oom':'cpu_check_memory_exceeded','kill':'gpu_worker_cpu_limit',
                'wrong':'correctness','crash':'runtime_crash','hang':'kernel_timeout'}
         failed,ungraded=(-1.,'no_verified_kernel'),(None,'ungraded')
         cases=[('wrong',None,(*failed,None)),
-               ('over wrong',None,(*failed,1)),            # undecided, then certainly wrong
-               ('over kill crash',None,(*failed,2)),
-               ('kill hang',None,(*failed,1)),
+               ('wrong crash hang',None,(*failed,None)),
+               ('over wrong',None,(*ungraded,None)),       # undecided, then certainly wrong
+               ('over kill crash',None,(*ungraded,None)),
+               ('kill hang',None,(*ungraded,None)),
                ('wrong over',None,(*ungraded,None)),       # certainly wrong, then undecided
                ('wrong crash oom',None,(*ungraded,None)),
                ('over',None,(*ungraded,None)),
                ('over kill',None,(*ungraded,None)),
-               # kernel.py restored to an earlier candidate's bytes: that one is the last kernel.
+               # kernel.py restored to an earlier candidate's bytes.
                ('over wrong','over',(*ungraded,None)),
-               ('wrong over','wrong',(*failed,1)),
+               ('wrong over','wrong',(*ungraded,None)),
                # No usable kernel.py at the end is a certain failure, whatever was evaluated before.
                ('wrong over','gone',(*failed,1)),('over','gone',(*failed,1)),('over kill','gone',(*failed,2)),
                # No candidate at all is -1: excluding it would make not evaluating a way to avoid -1.
@@ -160,11 +166,20 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((score['reward'],score['failure_kind'],score.get('ungraded_candidates')),expected)
                 self.assertEqual((score['version'],score['task_id']),(VERSION,TASK))
 
-    def test_a_verdict_on_the_last_kernels_bytes_holds_for_its_other_evaluations(self):
+    def test_a_verdict_on_the_same_bytes_holds_for_their_other_evaluations(self):
         from .performance_reward import no_incumbent_score
-        over,wrong=({'sha256':'k','report':{'failure_kind':kind}} for kind in ('cpu_check_timeout','correctness'))
-        for candidates in ([over,wrong],[wrong,over]):
-            self.assertEqual(no_incumbent_score(TASK,candidates,'k')['reward'],-1.)
+        over,wrong,last=({'id':i,'sha256':sha,'report':{'failure_kind':kind}} for i,(sha,kind) in enumerate(
+            [('k','cpu_check_timeout'),('k','correctness'),('l','correctness')]))
+        for candidates in ([over,wrong],[wrong,over],[over,wrong,last],[over,last,wrong]):
+            self.assertEqual(no_incumbent_score(TASK,candidates,candidates[-1]['sha256'])['reward'],-1.)
+        self.assertEqual(no_incumbent_score(TASK,[over,last],'l')['unjudged_candidates'],[0])
+
+    def test_scores_of_the_rule_before_are_never_grouped_with_these(self):
+        from .performance_reward import no_incumbent_score
+        now=no_incumbent_score(TASK,[],None)
+        self.assertNotEqual(VERSION,'b200-log1p-evaluation-v8')
+        with self.assertRaisesRegex(ValueError,'Mixed task or reward version'):
+            group_advantages([now]*19+[dict(now,version='b200-log1p-evaluation-v8')])
 
     def test_scoring_rejects_invalid_timing_and_identity(self):
         for field,value in [('latency_ms',float('nan')),('baseline_ms',0),('sha256','wrong'),('correct',False),
@@ -189,6 +204,89 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):group_advantages(rows[:-1])
         rows[-1]=dict(rows[-1],task_id='other')
         with self.assertRaises(ValueError):group_advantages(rows)
+
+
+class BaselineTests(unittest.TestCase):
+    """An evaluation times the kernel alone; reports that also timed the reference stay readable."""
+    def report(self,task,timed):
+        reference,worker,worker_hash,oracle=CALIBRATION[task]
+        backends=performance_reward.HARNESS_CALIBRATION['tasks'][task]['timing_backends']
+        return dict(task_id=task,correct=True,eligible=True,numerically_correct=True,sha256=SHA,device_uuid=DEVICE,
+                    compiler_version=COMPILER,timer_id=performance_reward.HARNESS_CALIBRATION['timer_id'],
+                    trusted_source_hashes={worker:worker_hash,**performance_reward.HARNESS_CALIBRATION['timing_sha256']},
+                    reference_sha256=oracle,service_instance_id='i',service_request_id='r',latency_ms=.02,
+                    timing_backends=backends if timed else backends[:3],**({'baseline_ms':.05} if timed else {}))
+
+    def test_the_score_is_the_same_with_and_without_a_baseline(self):
+        for task in ('gemm_bf16_b200_open_nt_128_stable_harness_v12','silu_and_mul_bf16_b200_768_8192_v4'):
+            old,new=self.report(task,True),self.report(task,False)
+            self.assertEqual(score_evaluation(task,SHA,old),score_evaluation(task,SHA,new))
+            for wrong in (dict(old,timing_backends=new['timing_backends']),dict(new,timing_backends=old['timing_backends']),
+                          dict(new,timing_backends=['cuda_event']*3),dict(new,timing_backends=[]),dict(old,baseline_ms=0),
+                          dict(old,baseline_ms=None)):
+                with self.assertRaises(performance_reward.UnverifiedEvaluation):
+                    score_evaluation(task,SHA,wrong)
+
+    def test_every_active_task_shows_a_stored_pytorch_time(self):
+        from . import task_registry
+        stored=json.loads((performance_reward._SETUP/'baseline-times.json').read_text())
+        self.assertEqual((stored['device_uuid'],stored['compiler_version'],stored['timer_id']),
+                         (DEVICE,COMPILER,performance_reward.HARNESS_CALIBRATION['timer_id']))
+        shapes={shape.task_id for name,task in task_registry.tasks('active').items() if name!='gemm'
+                for shape in task.shapes.values()}
+        self.assertEqual(shapes-set(stored['tasks']),set())
+        script=self.baseline_script()
+        self.assertEqual(stored['source'],script.SOURCE)
+        self.assertEqual({task:entry['baseline_ms'] for task,entry in stored['tasks'].items()
+                          if entry['baseline_from']=='calibration'},
+                         {'gdn_decode_fp32_b200_32_16_128_v2':.42086,'gdn_verify_fp32_b200_16_4_16_128_v2':.75774,
+                          'gdn_prefill_fp32_b200_3_4096_16_128_v2':276.56,'kda_decode_fp32_b200_32_16_128_v2':.42158})
+        for task,entry in stored['tasks'].items():
+            self.assertTrue(0<entry['min_ms']<=entry['p10_ms']<=entry['p90_ms']<=entry['max_ms'])
+            if task in script.FROM_CALIBRATION:  # may be below p10: most requests ran on a loaded host
+                self.assertEqual((entry['baseline_from'],entry['baseline_ms']),('calibration',entry['calibration_ms']))
+                self.assertTrue(entry['min_ms']<=entry['baseline_ms']<=entry['p90_ms'])
+            else:
+                self.assertEqual(entry['baseline_from'],'all requests')
+                self.assertTrue(entry['p10_ms']<=entry['baseline_ms']<=entry['p90_ms'])
+
+    def test_the_stored_times_never_change_a_score(self):
+        for task in ('gdn_decode_fp32_b200_32_16_128_v2','gdn_verify_fp32_b200_16_4_16_128_v2',
+                     'gdn_prefill_fp32_b200_3_4096_16_128_v2','kda_decode_fp32_b200_32_16_128_v2'):
+            report=self.report(task,False)
+            score=score_evaluation(task,SHA,report)
+            self.assertNotIn('baseline_ms',report)
+            with mock.patch.dict(performance_reward.BASELINE_TIMES,{task:{'baseline_ms':1e6}}):
+                self.assertEqual(performance_reward.baseline_ms(report),1e6)
+                self.assertEqual(score_evaluation(task,SHA,report),score)
+
+    def baseline_script(self):
+        import importlib.util
+        path=performance_reward._SETUP/'rl/baseline_times.py'
+        spec=importlib.util.spec_from_file_location('baseline_times',path);script=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        return script
+
+    def test_the_stored_times_count_each_request_once(self):
+        script=self.baseline_script()
+        task='silu_and_mul_bf16_b200_768_8192_v4';good=self.report(task,True)
+        with tempfile.TemporaryDirectory() as root:
+            def write(name,content):
+                (Path(root)/name).parent.mkdir(parents=True,exist_ok=True);(Path(root)/name).write_text(json.dumps(content))
+            candidates=[dict(good,service_request_id=str(i),baseline_ms=ms) for i,ms in enumerate((.05,.06,.1))]
+            write('run/train/group-0-episode-0/episode.json',{'metadata':{'tirx_candidates':[{'report':r} for r in [
+                *candidates,dict(good,service_request_id='4',device_uuid='other'),self.report(task,False),
+                dict(good,service_request_id='5',reference_sha256='other'),dict(good,evaluation_reused_from={})]]}})
+            write('run/train/group-0-episode-0/evaluations/evaluation-001.json',candidates[0])  # the same request
+            write('harness-timing/1-silu/result.json',{'reports':[dict(good,service_request_id='6',baseline_ms=.052)]})
+            write('run/train/group-0-episode-1/episode.json',None)
+            rows=[row for name in script.files([root]) for row in script.read(name)]
+        rest={'requests':4,'p10_ms':.05,'p90_ms':.1,'min_ms':.05,'max_ms':.1,'calibration_ms':.052,'calibration_requests':1}
+        self.assertEqual(script.summarize(rows),{task:{'baseline_ms':.056,'baseline_from':'all requests',**rest}})
+        with mock.patch.object(script,'FROM_CALIBRATION',{task}):
+            self.assertEqual(script.summarize(rows),{task:{'baseline_ms':.052,'baseline_from':'calibration',**rest}})
+            with self.assertRaises(ValueError):  # never the median of all in its place
+                script.summarize([row for row in rows if not row[3]])
 
 
 class GateLogRewardTests(unittest.TestCase):

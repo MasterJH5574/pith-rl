@@ -27,7 +27,7 @@ async def main():
     digest=hashlib.sha256(source.encode()).hexdigest()
     checks=evidence['reports'][0]['cpu_checks']
     assert all(checks[k]['source_sha256']==digest and checks[k]['report']['verdict']=='clean' for k in ('synccheck','racecheck'))
-    evaluator=KcoralEvaluator(output/'gpu',url=os.environ['TIRX_KCORAL_URL'],task=task)
+    evaluator=KcoralEvaluator(output/'gpu',url=os.environ['TIRX_KCORAL_URL'],task=task,time_baseline=True)
     evaluator.task_id=task+'_bf16_b200_graph_diagnostic_v1'
     if task == 'attention':
         evaluator.files['attention_worker.py']=evaluator.files['attention_worker.py'].replace("'task_id':TASK_ID", "'task_id':"+repr(evaluator.task_id))

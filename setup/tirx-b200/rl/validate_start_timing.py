@@ -5,7 +5,7 @@ timing_only (start_grade.py), alternating which goes first, through this checkou
 validate_staged_measure.py's way of building on the judge host (so it needs no executor). It checks that
 - the full measure passes and the timing-only one gives a timing, no verdict and no test case;
 - both name the same kernel, task, reference, timer, compiler and timing backends;
-- the median latency_ms and baseline_ms each agree within --tolerance;
+- the median latency_ms agrees within --tolerance (and baseline_ms, in records that have it);
 - the timing-only requests hold the GPU lease no longer than the full ones.
 It exits 1 when a check fails or the judge errs. OUTPUT/records.json keeps each request, OUTPUT/summary.json the
 checks. Run again with the same OUTPUT it sends only the requests that gave no timing yet, so it can be stopped
@@ -106,7 +106,8 @@ def program(variant, timing_only):
 def compare(rows, tolerance):
     """The checks of one kernel's records: {check: passed} and the numbers behind them."""
     full, only = ([r for r in rows if r['timing_only'] is flag] for flag in (False, True))
-    times = {key: [median(r['report'][key] for r in side) for side in (full, only)] for key in ('latency_ms', 'baseline_ms')}
+    times = {key: [median(r['report'][key] for r in side) for side in (full, only)]
+             for key in ('latency_ms', 'baseline_ms') if all(r['report'].get(key) for r in rows)}
     held = [median(r['lease_held_ms'] for r in side) for side in (full, only)]
     checks = {'full_measure_passes': all(r['report'].get('correct') is True for r in full),
               'timing_only_has_no_verdict': all(

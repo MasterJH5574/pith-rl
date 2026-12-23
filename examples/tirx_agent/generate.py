@@ -28,12 +28,12 @@ from .core import (CUT_TURN_CLOSES, GENERATED_STATED, OBSERVATION_ELISIONS, THIN
                    budget_prompt, episode_messages, evaluate_messages, next_step_setting, run_episode, shown_progress, tool_result,
                    turn_cap_instructions)
 from .credit import resolve as resolve_credit
-from .performance_reward import apply_reward_formula, resolve_reward, reward_terms
+from .performance_reward import apply_reward_formula, resolve_reward, reward_terms, withhold_unjudged
 from . import episode_clock, inference_records, kernel_stub, start_kernel
 from .rollout_progress import track as track_rollout_progress
 from .episode_clock import EpisodeClock, WaitCapExceeded
 from . import gpu_run, run_tool
-from .start_grade import configure as configure_start_grade, reward_reference, shown_reference
+from .start_grade import configure as configure_start_grade, counts_as_correct, reward_reference, shown_reference
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
                           open_sandbox, sandbox_runtime)
 from .task_registry import (COMMAND_SECONDS, SANDBOX_MEMORY, get_task, knowledge_base, require_runnable, row_shape, sandbox_shape,
@@ -527,6 +527,14 @@ async def generate(args, sample, sampling_params, evaluation=False):
         print(f'{directory.name}: start kernel {start.id}: '
               + (f'no shared grade ({grade_record["reason"]})' if start_grade is None else 'shared grade')
               + (f'; checked before a change of {", ".join(changed)}' if changed else ''), flush=True)
+    # "start_kernel_correct" (default true with reward_formula gate_log): the start kernel counts as correct from the
+    # beginning, so an episode that verifies no kernel is graded as the unchanged start kernel (reward start_f)
+    # and not -1, unless it leaves no kernel.py (performance_reward.start_kernel_score), and is not graded when no
+    # kernel beat the start and one got no verdict (performance_reward.unjudged_candidates). Nothing the model sees
+    # changes. Recorded, with whether it decided the grade, as metadata tirx_start_correct.
+    start_correct = counts_as_correct(config, start, reward_options is not None)
+    if start is not None:
+        sample.metadata['tirx_start_correct'] = {'enabled': start_correct, 'used': False}
     save(directory / 'manifest.json', {'config':config, 'runtime':runtime, 'image':image,
          'sandbox_runtime': execution_runtime,
          'sampling':sampling_params, 'prompt':sample.prompt, 'instructions':instructions})
@@ -836,7 +844,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         phase_options['seeded_kernel'] = stub
     if start is not None:
         phase_options.update(start_kernel=start.source, start_grade=start_grade,
-                             start_latency=lambda: shown_reference(start, start_grade))
+                             start_latency=lambda: shown_reference(start, start_grade),
+                             start_correct=(lambda: reward_reference(start, start_grade)) if start_correct else None)
     try:
         async with open_sandbox(lambda: make_environment(image, task=task, runtime=execution_runtime,
                                     log_dir=directory / 'commands', memory=sandbox_memory, workspace_size='4g',
@@ -910,7 +919,12 @@ async def generate(args, sample, sampling_params, evaluation=False):
             # After both phases: the end of each scores in log1p (final_score).
             if start is not None and score.get('reward') is not None:
                 sample.metadata['tirx_start_reference'] = await reward_reference(start, start_grade)
-            score = apply_reward_formula(score, reward_terms(reward_options, sample.metadata))
+            terms = reward_terms(reward_options, sample.metadata)
+            if start is not None:
+                score = withhold_unjudged(score, terms, sample.metadata, start.sha256)
+                if score['reward'] is None:
+                    sample.status = sample.Status.ABORTED  # as core.finalize leaves an ungraded episode
+            score = apply_reward_formula(score, terms)
             sample.metadata['tirx_performance_score'], sample.reward = score, score['reward']
         return export_episode(sample, allow_crossing=crossing, credit_mode=credit[0], credit_options=credit[1])
     except WaitCapExceeded as error:

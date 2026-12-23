@@ -6,7 +6,9 @@ directories (<run>/train/group-*-episode-*/episode.json):
 - final latency: the graded winner's scored latency (tirx_performance_score), or none;
 - speedup over the start: start latency (what the reward compared with, tirx_start_reference, else the variant's
   recorded latency_ms) / final latency, binned with
-  the reward's 2% band (start_min_speedup): faster (> 1.02), same, slower (< 1/1.02), fail (graded, no correct kernel);
+  the reward's 2% band (start_min_speedup): faster (> 1.02), same, slower (< 1/1.02), start
+  (no kernel verified, graded as the start kernel because it counts as correct from the beginning:
+  start_kernel_unevaluated), fail (graded -1, no correct kernel);
   start_measured_ms is the episode's own measure of the unchanged start bytes, when it evaluated them
   (a result answered from the start kernel's stored grade, start_grade.py, is not one: pregraded_candidates
   counts those);
@@ -130,7 +132,7 @@ def episode_row(path):
         'start_measured_ms': min(measured) if measured else None,
         'status': 'graded' if graded else 'ungraded', 'termination': meta.get('tirx_termination'),
         'final_ms': final_ms, 'speedup': round(speedup, 4) if speedup else None,
-        'bin': speed_bin(speedup) if graded else 'ungraded',
+        'bin': 'ungraded' if not graded else 'start' if score.get('start_kernel_unevaluated') else speed_bin(speedup),
         'final_source': source_kind, 'identical_to_start': final_sha == variant.sha256 if final_sha else None,
         'similarity': similarity(start_source, final_source),
         'start_features': start_features, 'final_features': final_features,
@@ -153,7 +155,8 @@ def group_rows(rows):
     for (run, group), members in sorted(groups.items(), key=lambda item: (item[0][0], str(item[0][1]))):
         bins = [m['bin'] for m in members]
         graded = [b for b in bins if b != 'ungraded']
-        counts = {b: bins.count(b) for b in ('faster', 'same', 'slower', 'fail', 'ungraded')}
+        counts = {b: bins.count(b) for b in ('faster', 'same', 'slower', 'start', 'fail', 'ungraded')}
+        graded = ['same' if b == 'start' else b for b in graded]  # the same reward
         out.append({'run': run, 'group': group, 'variant': members[0]['variant'], 'episodes': len(members),
                     **counts, 'final_pregraded': sum(m['final_pregraded'] for m in members),
                     'bins_vary': len(set(graded)) > 1,
@@ -191,7 +194,8 @@ def main():
         print('\t'.join(fmt(row[c]) for c in columns))
     groups = group_rows(rows)
     print()
-    gcols = ['run', 'group', 'variant', 'episodes', 'faster', 'same', 'slower', 'fail', 'ungraded', 'final_pregraded', 'bins_vary',
+    gcols = ['run', 'group', 'variant', 'episodes', 'faster', 'same', 'slower', 'start', 'fail', 'ungraded',
+             'final_pregraded', 'bins_vary',
              'speedups_vary_among_correct']
     print('\t'.join(gcols))
     for group in groups:

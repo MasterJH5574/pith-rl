@@ -18,6 +18,8 @@ REFERENCE = "/opt/trusted/native_reference.py"
 # Written by the prepare step; mounted read-only for the measure step.
 ARTIFACTS = Path("/work/artifacts")
 PREPARED = Path("/opt/artifacts")
+# Set to time the reference kernel too (remote_executor.TIME_BASELINE_ENV; calibration only).
+TIME_BASELINE_ENV = 'TIRX_TIME_BASELINE'
 MMA = "tcgen05.mma.cta_group::1.kind::f16"
 # The sizes whose timing baseline is the public TK GEMM (zoo_reference.py) instead of native_reference.py.
 ZOO_SIZES = (1024, 2048)
@@ -200,15 +202,18 @@ def measure(*, size=128):
                     "max_abs_rounded_bf16_error": float(np.max(np.abs(actual-rounded))),
                     "max_tolerance": float(np.max(allowed)), "finite_complete": True, "inputs_unchanged": True})
     reference(A,B,C); candidate(*candidate_args); dev.sync()
-    ref = samples_ms(reference, (A,B,C), number=50)
     cand = samples_ms(candidate, candidate_args, number=50)
+    timed = {}
+    if os.environ.get(TIME_BASELINE_ENV) == '1':
+        # After the candidate, so that its timing does not depend on whether this ran.
+        ref = samples_ms(reference, (A,B,C), number=50)
+        timed = {"baseline_ms": float(np.median(ref)), "baseline_samples_ms": ref}
     return {**identity, "correct": True, "numerically_correct": True, "eligible": True,
             "failure_kind": None,
             "tensor_core_mma": candidate_mma[0] if candidate_mma else None, "input_seed": seed,
             "tolerance": f"abs(out - FP32(A_bf16 @ B_bf16.T)) <= 0.5 BF16 ULP + 2 gamma_{size} sum(abs(products)) + 1e-7",
-            "correctness_cases": reports, "baseline_ms": float(np.median(ref)),
-            "latency_ms": float(np.median(cand)),
-            "timing_backends": list(BACKENDS), "baseline_samples_ms": ref, "candidate_samples_ms": cand,
+            "correctness_cases": reports, "latency_ms": float(np.median(cand)), **timed,
+            "timing_backends": list(BACKENDS), "candidate_samples_ms": cand,
             "generated_code": codes}
 
 

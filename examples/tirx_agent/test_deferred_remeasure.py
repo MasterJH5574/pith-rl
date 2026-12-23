@@ -137,12 +137,43 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests, before_requests)
         self.assertEqual(result.tokens, before.tokens)
 
+    async def test_a_later_verdict_settles_an_earlier_candidate(self):
+        # a is lost, b fails: ungraded, until a's deferred measure fails as well (or passes).
+        from .core import run_episode
+
+        class Files(Environment):
+            async def run(self, command):
+                self.source = command
+                return {'exit_code': 0, 'output': ''}
+        for later, expected in ((None, None), (KILL, None), (WRONG, -1), (self.reports_of('a'), 1)):
+            with self.subTest(later=later and later.get('failure_kind')):
+                sample, tokenizer, steps, judged = Sample(), Tokenizer(), ['a', '!', 'b', '!'], []
+                sample.metadata['task_id'] = TASK
+
+                async def infer(ids, remaining):
+                    step = steps.pop(0)
+                    tokens = tokenizer.encode('{"name":"evaluate","arguments":{}}' if step == '!' else
+                                              '{"name":"run_command","arguments":{"command":"%s"}}' % step)
+                    return {'text': '', 'meta_info': {'output_token_logprobs': [[-0.3, t, None] for t in tokens],
+                                                      'finish_reason': {'type': 'stop'}}}
+
+                async def evaluate(source, metadata):
+                    judged.append(source)
+                    return WRONG if source == 'b' else KILL if judged.count('a') == 1 else later
+                deferred = later and {'delays_seconds': [0], 'horizon_seconds': 10, 'max_candidates': 2}
+                result = await run_episode(None, sample, tokenizer, infer, Files(), evaluate, max_turns=4,
+                                           evaluate_final_candidate=True, deferred_remeasure=deferred)
+                self.assertEqual(judged, ['a', 'b'] + ['a'] * (later is not None))
+                self.assertEqual(result.reward if result.reward is None or result.reward < 0 else 1, expected)
+                if expected is None:
+                    self.assertEqual(result.metadata['tirx_performance_score']['unjudged_candidates'], [1])
+
     async def test_a_later_failure_grades_the_episode(self):
         result, calls, _, clock = await self.episode([OWN_TIMEOUT, KILL, WRONG], parse(True))
         self.assertEqual((len(calls), clock.slept), (3, [120, 300]))
         self.assertEqual(result.reward, -1.)
 
-    async def test_an_episode_is_graded_on_its_last_kernel(self):
+    async def test_an_episode_fails_only_when_every_kernel_did(self):
         """core.run_episode with the finalizer: kernel.py is what the last command wrote."""
         from .core import run_episode
         class Files(Environment):
@@ -152,10 +183,11 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
         good = lambda source: self.reports_of(source)
         cases = [  # commands and evaluates in order, the reports by kernel, the reward's sign (None: ungraded)
             ('a ! b !', {'a': good, 'b': WRONG}, 1), ('a ! b !', {'a': good, 'b': KILL}, 1),
-            ('a ! b !', {'a': KILL, 'b': WRONG}, -1), ('a ! b !', {'a': WRONG, 'b': KILL}, None),
-            ('a ! b', {'a': WRONG, 'b': KILL}, None), ('a ! b', {'a': KILL, 'b': WRONG}, -1),
+            ('a ! b !', {'a': KILL, 'b': WRONG}, None), ('a ! b !', {'a': WRONG, 'b': KILL}, None),
+            ('a ! b !', {'a': WRONG, 'b': WRONG}, -1),
+            ('a ! b', {'a': WRONG, 'b': KILL}, None), ('a ! b', {'a': KILL, 'b': WRONG}, None),
             ('a ! b', {'a': WRONG, 'b': good}, 1), ('a ! b ! a', {'a': KILL, 'b': WRONG}, None),
-            ('a ! b ! a', {'a': WRONG, 'b': KILL}, -1), ('a ! b !', {'a': KILL, 'b': KILL}, None)]
+            ('a ! b ! a', {'a': WRONG, 'b': KILL}, None), ('a ! b !', {'a': KILL, 'b': KILL}, None)]
         for steps, outcomes, expected in cases:
             with self.subTest(steps=steps, outcomes={k: 'good' if v is good else v for k, v in outcomes.items()}):
                 sample, tokenizer, judged = Sample(), Tokenizer(), []
@@ -192,7 +224,7 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
               for report, sign in ((None, -1), (WRONG, -1), (KILL, -1), (good, 1))),
             *((report, [timed_out, killed], sign) for report, sign in ((None, -1), (WRONG, -1), (KILL, -1), (good, 1))),
             # The second read works: the file is graded as any other, or is missing after all.
-            (WRONG, [timed_out, 'late'], None), (None, [killed, 'late'], None), (KILL, [timed_out, 'wrong'], -1),
+            (WRONG, [timed_out, 'late'], None), (None, [killed, 'late'], None), (KILL, [timed_out, 'wrong'], None),
             (KILL, [timed_out, 'a'], None), (KILL, [timed_out, missing], -1), (WRONG, [killed, 'fast'], 1),
             # No answer to the health check, at once or at the second read: the sandbox's failure.
             (KILL, [dead], 'raises'), (KILL, [timed_out, dead], 'raises'), (None, [timed_out, dead], 'raises'),

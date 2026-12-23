@@ -120,7 +120,7 @@ async def main():
             print('run', index, result['exit_code'], results['gpu_runs'][-1]['seconds'], flush=True)
             print(result['output'][-800:], flush=True)
             save()
-        evaluator = KcoralEvaluator(output / 'evaluations', url=url, task=task, execution_runtime=runtime,
+        evaluator = KcoralEvaluator(output / 'evaluations', url=url, task=task, execution_runtime=runtime, time_baseline=True,
                                     image=runtime['tasks'][task]['source_image'])
         report, seconds = await evaluate(evaluator, controls()[task].read_text())
         results['evaluations'].append(row('after_hang', 0, report, seconds))
@@ -150,7 +150,7 @@ async def main():
         raise SystemExit('GPU smoke failed; no load test')
 
     source = controls()[task].read_text()
-    evaluator = KcoralEvaluator(output / 'evaluations', url=url, task=task, execution_runtime=runtime,
+    evaluator = KcoralEvaluator(output / 'evaluations', url=url, task=task, execution_runtime=runtime, time_baseline=True,
                                 image=runtime['tasks'][task]['source_image'])
 
     # A. Evaluations alone.

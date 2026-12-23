@@ -84,6 +84,8 @@ async def main():
               'new': evaluator_class(ROOT, 'new_kcoral_evaluator')}
     evaluators = {(side, name): judges[side](output / side / name, url=url, task=task)
                   for side in judges for name, (task, _) in selected.items()}
+    for evaluator in evaluators.values():
+        evaluator.time_baseline = True  # a tree without the setting always timed it
     records = []
     summary = {'base_tree': base, 'rounds': rounds, 'cases': {}}
     for round_index in range(rounds):

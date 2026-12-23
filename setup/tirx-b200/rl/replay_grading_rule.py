@@ -1,8 +1,8 @@
 """Recorded episodes under the grading rule of score v7 and the present one (performance_reward.no_incumbent_score).
 
 Both grade an episode with a correct kernel on its fastest. Without one, v7 gave -1 when any kernel had
-failed with a verdict; the present rule looks at the last kernel alone, and gives -1 when kernel.py ended
-missing or unusable. Reads records only, sends nothing,
+failed with a verdict; the present rule gives -1 only when every kernel did, or when kernel.py ended
+missing or unusable. (v8 looked at the last kernel alone.) Reads records only, sends nothing,
 and prints every episode whose outcome changes. Verdicts are read with today's failure kinds, so an
 episode another change since its run already grades differently (a failed recheck, a kind that is no longer a
 verdict) is listed apart.
@@ -120,7 +120,11 @@ def replay(meta, stub=None):
     candidates = [{**c, 'report': c.get('deferred_report', c['report'])} for c in meta.get('tirx_candidates', [])]
     recorded, final, error = named(score.get('reward')), final_digest(meta, stub), meta.get('tirx_terminal_artifact_error')
     reason = describe(candidates, final, error)
-    if any(c['report'].get('correct') and c['report'].get('eligible', True) for c in candidates):
+    start = meta['tirx_start_kernel']['sha256'] if (meta.get('tirx_start_correct') or {}).get('enabled') else None
+    if start and score.get('unjudged_candidates'):  # not graded for these, also beside a correct kernel (withhold_unjudged)
+        return recorded, 'ungraded', 'ungraded', reason
+    if (any(c['report'].get('correct') and c['report'].get('eligible', True) for c in candidates)
+            or score.get('start_kernel_unevaluated')):  # graded as its start kernel (start_kernel_score)
         return recorded, 'reward', 'reward', reason
     present = no_incumbent_score(meta.get('task_id'), candidates, final)['reward']
     return recorded, named(v7_reward(candidates)), named(present), reason

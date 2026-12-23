@@ -14,6 +14,8 @@ import sys
 # Written by the prepare step; mounted read-only for the measure step.
 ARTIFACTS = Path('/work/artifacts')
 PREPARED = Path('/opt/artifacts')
+# Set to time the Torch reference too, after the kernel (remote_executor.TIME_BASELINE_ENV; calibration only).
+TIME_BASELINE_ENV = 'TIRX_TIME_BASELINE'
 
 
 def prepare():
@@ -117,11 +119,14 @@ def measure():
             return {**identity,'numerically_correct':False,'failure_kind':'execution',
                     'error':str(exc)[-2500:],'case':name,'correctness_cases':reports}
     measured=samples_ms(executable, args, number=50)
-    timing=samples_ms(baseline, tensors, number=50)
+    timed={}
+    if os.environ.get(TIME_BASELINE_ENV) == '1':
+        timing=samples_ms(baseline, tensors, number=50)
+        timed={'baseline_ms':float(np.median(timing)),'baseline_samples_ms':timing}
     return {**identity,'numerically_correct':True,'correct':True,'eligible':True,'failure_kind':None,
         'correctness_cases':reports,'input_seed':seed,'tolerance':'atol=rtol=0.01 against BF16-rounded independent oracle',
-        'latency_ms':float(np.median(measured)),'baseline_ms':float(np.median(timing)),
-        'timing_backends':list(BACKENDS),'candidate_samples_ms':measured,'baseline_samples_ms':timing}
+        'latency_ms':float(np.median(measured)),**timed,
+        'timing_backends':list(BACKENDS),'candidate_samples_ms':measured}
 
 
 @contextlib.contextmanager

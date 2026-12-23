@@ -10,7 +10,8 @@ import time
 from copy import deepcopy
 
 from .episode_clock import WaitCapExceeded, excluded
-from .performance_reward import CALIBRATION, VERSION, final_score, no_incumbent_score
+from .performance_reward import (CALIBRATION, VERSION, baseline_ms, final_score, no_incumbent_score,
+                                 start_kernel_score, unjudged_candidates)
 from .deferred_remeasure import Deferral
 from . import api_hints
 from . import finding_feedback as feedback
@@ -430,13 +431,13 @@ BEST_KEYS = ('latency_ms', START_SPEEDUP, 'speedup')
 
 def _timing(report, start_ms=None):
     """A passing report's latency and its speedup: over the start kernel's start_ms, or, without a start kernel
-    (None), over PyTorch with the PyTorch time, where that is the timed baseline (the registry tasks and
-    attention; GEMM's is a TIRx kernel)."""
+    (None), over PyTorch with the PyTorch time (performance_reward.baseline_ms: the task's stored one), where
+    that is the task's baseline (the registry tasks and attention; GEMM's is a TIRx kernel)."""
     timing = {'latency_ms': report['latency_ms']}
     if start_ms is not None:
         timing[START_SPEEDUP] = float(f'{start_ms / report["latency_ms"]:.3g}')
         return timing
-    torch_ms = report.get('baseline_ms')
+    torch_ms = baseline_ms(report)
     if str(report.get('baseline', '')).startswith('Torch') and torch_ms:
         timing.update(torch_ms=torch_ms, speedup=float(f'{torch_ms / report["latency_ms"]:.3g}'))
     return timing
@@ -1083,25 +1084,31 @@ def fit_observations(observations, tokenizer, frame, cap, framed_ids=None):
     return found, whole
 
 
+def check_report(report):
+    """Raise unless the report keeps the trusted evaluator's contract: boolean verdicts and, for a correct
+    kernel, a finite positive latency (and baseline, when its request timed one)."""
+    if not isinstance(report.get("correct"), bool):
+        raise ValueError("Evaluator must return a boolean correct field.")
+    if not isinstance(report.get("eligible", True), bool):
+        raise ValueError("Evaluator eligible field must be boolean.")
+    if report["correct"]:
+        timings = [float(report[key]) for key in ("latency_ms", "baseline_ms") if key == "latency_ms" or key in report]
+        if not all(math.isfinite(x) and x > 0 for x in timings):
+            raise ValueError("Evaluator timings must be finite and positive.")
+
+
 def compute_reward(report):
-    """Return versioned terminal credit, or the legacy score for unversioned reports."""
+    """Return versioned terminal credit, or the legacy score (over the report's own baseline_ms) for
+    unversioned reports: those of a task without a calibration, which no real run accepts."""
     if "performance_score" in report:
         score = report["performance_score"]
         if score["version"] != VERSION:
             raise ValueError("Unknown terminal reward version")
         return score["reward"]
-    if not isinstance(report.get("correct"), bool):
-        raise ValueError("Evaluator must return a boolean correct field.")
-    if not isinstance(report.get("eligible", True), bool):
-        raise ValueError("Evaluator eligible field must be boolean.")
-    if not report["correct"]:
+    check_report(report)
+    if not report["correct"] or not report.get("eligible", True):
         return -1.0
-    baseline, latency = float(report["baseline_ms"]), float(report["latency_ms"])
-    if not all(math.isfinite(x) and x > 0 for x in (baseline, latency)):
-        raise ValueError("Evaluator timings must be finite and positive.")
-    if not report.get("eligible", True):
-        return -1.0
-    return 1.0 + max(-0.5, min(1.0, math.log2(baseline / latency)))
+    return 1.0 + max(-0.5, min(1.0, math.log2(float(report["baseline_ms"]) / float(report["latency_ms"]))))
 
 
 # The evaluate tool's result for a workspace kernel.py the evaluator cannot take; none records a
@@ -1209,7 +1216,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       evaluate_cpu_time=False, turn_cap_note=False, observation_elision='v10',
                       finding_feedback=frozenset(),
                       evaluate_reuse=False, deferred_remeasure=None, export_check=False, start_kernel=None,
-                      start_grade=None, start_latency=None):
+                      start_grade=None, start_latency=None, start_correct=None):
     """infer(input_ids, max_new_tokens) -> raw SGLang response; it raises ContextOverflow for a request
     that does not fit the server's input limit, which ends the episode at the context limit.
     max_context is the window the server accepts: every request keeps its input and max_new_tokens
@@ -1280,6 +1287,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     are still no incumbent until evaluated, and tool_result shows what it shows of any pass.
     start_latency() is the latency in ms that a pass's speedup over the start kernel is stated against
     (start_grade.shown_reference); None states none.
+    start_correct() (an awaitable: start_grade.reward_reference's result), when given, counts the start kernel as
+    correct from the beginning: an episode without a verified kernel that still has a kernel.py gets the start
+    kernel's score (performance_reward.start_kernel_score, metadata tirx_start_correct), or none when other bytes
+    than the start's got no verdict (unjudged_candidates). The model is told nothing of it.
     turn_cap_note reports max_turn_tokens as tokens_per_turn in every episode_progress (the caller
     states it in the instructions, turn_cap_instructions). observation_elision (OBSERVATION_ELISIONS)
     is how limit_lines cuts a command output over max_output_lines. finding_feedback
@@ -1457,7 +1468,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       else None)
             if report is None:
                 report = deepcopy(await evaluate(source, deepcopy(task_metadata)))
-        compute_reward(report)  # Validate the trusted evaluator contract.
+        check_report(report)
         record = {"id": len(sample.metadata["tirx_candidates"]) + 1,
                   "sha256": digest,
                   "source": source,
@@ -1518,6 +1529,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         final = next((c['sha256'] for c in reversed(sample.metadata['tirx_candidates'])
                       if not evaluate_final_candidate), None)
         from .environment import SandboxInfrastructureError
+
+        def judged():
+            # A deferred re-measure's verdict stands for the candidate's (remeasure_candidates).
+            return [{**c, "report": c.get("deferred_report", c["report"])} for c in sample.metadata["tirx_candidates"]]
         try:
             if evaluate_final_candidate:
                 # A kernel.py the evaluator cannot take ends as a missing one. A read that failed is tried
@@ -1548,10 +1563,15 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     sample.metadata["tirx_deferred_remeasure"] = deferral.summary()
         except SandboxInfrastructureError as error:
             # Ours: it costs the last kernel's evaluation, never the reward of an earlier correct one.
-            if best is None:
+            # Nor what the unchanged start kernel earns when it counts as correct, unless another is unjudged.
+            unchanged = start_correct is not None and final == start_digest
+            if best is None and not (unchanged and not unjudged_candidates(judged(), start_digest)):
                 raise
             sample.metadata['tirx_terminal_sandbox_failure'] = str(error)[:2000]
-            print(f'The final evaluation had no sandbox; graded on candidate {best["id"]}: {error}', flush=True)
+            if not unchanged and not any(c['sha256'] == final for c in sample.metadata['tirx_candidates']):
+                sample.metadata['tirx_terminal_unjudged'] = True  # see performance_reward.withhold_unjudged
+            print('The final evaluation had no sandbox; graded on '
+                  + (f'candidate {best["id"]}' if best is not None else 'the start kernel') + f': {error}', flush=True)
         if best is None:
             if reason == 'wait_cap' and not sample.metadata["tirx_candidates"]:
                 # Our waits took the time before the model had a candidate: nothing to grade, so the
@@ -1559,10 +1579,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 sample.metadata["tirx_performance_score"] = {'reward': None, 'failure_kind': 'wait_cap_no_candidate'}
                 return finish(reason, sample.Status.ABORTED, None)
             if task_metadata.get("task_id") in CALIBRATION:
-                # A deferred re-measure's verdict stands for the candidate's (remeasure_candidates).
-                score = no_incumbent_score(task_metadata.get("task_id"),
-                                           [{**c, "report": c.get("deferred_report", c["report"])}
-                                            for c in sample.metadata["tirx_candidates"]], final)
+                score = no_incumbent_score(task_metadata.get("task_id"), judged(), final,
+                                           start_digest if start_correct is not None else None)
+                if start_correct is not None and score["reward"] is not None and final is not None:
+                    score = start_kernel_score(score, start_digest, await start_correct())
+                    sample.metadata["tirx_start_correct"] = {**sample.metadata.get("tirx_start_correct", {}), "used": True}
                 sample.metadata["tirx_performance_score"] = score
                 return finish(reason, status if score["reward"] is not None else sample.Status.ABORTED, score["reward"])
             return finish(reason, status, -1.0)
@@ -1579,13 +1600,15 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         """Measure again, with the deferral's backoff, the most recent candidates (up to its
         max_candidates distinct bytes, all after the incumbent) whose evaluation ended without a
         verdict for one of our reasons (deferred_remeasure.deferrable), unless the same bytes reached
-        a verdict in another evaluation. A later verdict is kept as the candidate's deferred_report;
-        the shown report stays. A pass faster than the incumbent becomes the incumbent that is
-        scored."""
+        a verdict in another evaluation or are a start kernel's that counts as correct
+        (start_correct). A later verdict is kept as the candidate's deferred_report; the shown report stays.
+        A pass faster than the incumbent becomes the incumbent that is scored."""
         nonlocal best
         from .deferred_remeasure import deferrable
         candidates = sample.metadata["tirx_candidates"]
         settled = {c["sha256"] for c in candidates if not deferrable(c["report"])}
+        if start_correct is not None:
+            settled.add(start_digest)  # it counts as correct: a verdict on it changes no score
         chosen, seen = [], set()
         for c in reversed(candidates):
             if best is not None and c["id"] <= best["id"]:
@@ -1601,7 +1624,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             async def run():
                 nonlocal best
                 report = deepcopy(await evaluate(c["source"], deepcopy(task_metadata)))
-                compute_reward(report)  # Validate the trusted evaluator contract.
+                check_report(report)
                 # Kept at once: a later repeat may fail for want of a sandbox (finalize).
                 c["deferred_report"] = report
                 if (report["correct"] and report.get("eligible", True)

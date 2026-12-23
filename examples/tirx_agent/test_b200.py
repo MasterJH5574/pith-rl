@@ -152,6 +152,22 @@ def gemm(A: txl.gptr(txl.bf16), B: txl.gptr(txl.bf16), C: txl.gptr(txl.bf16)):
   self.assertEqual(parse_action('<tool_call><function=evaluate></function></tool_call>'),('evaluate',{}))
   with self.assertRaises(ValueError): parse_action(text+text)
 class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
+ def test_a_shape_without_a_calibration_times_the_baseline_its_legacy_score_needs(self):
+  import ast, inspect, tempfile
+  from . import explore_b200
+  from .core import compute_reward
+  from .performance_reward import CALIBRATION
+  from .task_registry import get_task
+  self.assertNotIn(get_task('gemm').shape(1024).task_id,CALIBRATION)
+  with self.assertRaises(KeyError): compute_reward({'correct':True,'latency_ms':1.})
+  self.assertEqual(compute_reward({'correct':True,'latency_ms':1.,'baseline_ms':2.}),2.)
+  calls=[n for n in ast.walk(ast.parse(inspect.getsource(explore_b200))) if isinstance(n,ast.Call)
+         and getattr(n.func,'id',None)=='CheckedEvaluator']
+  self.assertEqual([{k.arg:getattr(k.value,'value',None) for k in c.keywords}['time_baseline'] for c in calls],[True])
+  with tempfile.TemporaryDirectory() as root:
+   for options,expected in (({'time_baseline':True},True),({},False)):
+    self.assertEqual(explore_b200.CheckedEvaluator(Path(root)/str(expected),'test-image','http://unused',size=1024,
+                                                   **options).gpu.time_baseline,expected)
  async def test_blocked_cpu_check_preserves_cause_without_claiming_numerical_failure(self):
   import hashlib, json, subprocess, tempfile
   from unittest.mock import AsyncMock
@@ -442,6 +458,69 @@ class GpuFaultFeedbackTests(unittest.TestCase):
     self.assertEqual(client.execute.call_count, len(errors))
     self.assertEqual(failure_credit(report), -1. if kind == 'gpu_execution_error' else None)
 
+
+ BOX = 'Check failed: box_dim[0] * tensor_dtype_bytes <= 128 (256 vs. 128) : CU_TENSOR_MAP_SWIZZLE_128B implies the bounding box inner dimension will be <= 128.'
+
+ def test_a_refused_tensor_map_is_the_kernels_only_while_it_runs(self):
+  # BOX and its phase as recorded (gpu counterfactual 5448571, four kernels). The same text from another
+  # phase, or with no phase, and any other host error while the kernel runs stay ungraded.
+  import hashlib, json, tempfile
+  from dataclasses import make_dataclass
+  from unittest.mock import MagicMock
+  from .core import tool_result
+  from .performance_reward import failure_credit
+  Result = make_dataclass('Result', ['status','results','request_id'])
+  run = 'candidate_run case 1'
+  for error, phase, setting in [
+      (self.BOX, run, 'boxDim'), (self.BOX, 'candidate_run case 12', 'boxDim'),
+      (self.BOX, None, None), (self.BOX, 'trusted_setup', None), (self.BOX, 'trusted_check case 1', None),
+      (self.BOX, 'candidate_timing', None),
+      ("KeyError: 'Y'", run, None), ('Check failed: value > 0 (0 vs. 0) : size must be non-zero', run, None),
+      ('k: Expect arg[0] to be pointer', run, None)]:
+   with self.subTest(error=error, phase=phase), tempfile.TemporaryDirectory() as root:
+    evaluator = make_evaluator(root); source = 'candidate'
+    report = {'sha256':hashlib.sha256(source.encode()).hexdigest(),'task_id':evaluator.task_id,
+              'reference_sha256':evaluator.hashes[evaluator.reference_name],'compiler_version':COMPILER,
+              'numerically_correct':False,'correct':False,'eligible':False,'failure_kind':'execution','error':error}
+    envelope = {'exit_code':0,'stdout':json.dumps(report),'stderr':'','source_hashes':judge_hashes(evaluator,source),
+                'device_uuid':evaluator.expected_device_uuid,'isolation':'test','artifact_sha256':DIGESTS}
+    if phase: envelope['phase'] = phase
+    client = MagicMock(); client.__enter__.return_value = client
+    client.health.return_value = {'versions':{'tvm_tirx':COMPILER},'target':{'arch':'sm_100a'},'instance_id':'test'}
+    client.execute.return_value = Result('COMPLETED',{'evaluation':envelope},'r')
+    with patch('examples.tirx_agent.kcoral_evaluator.Client',return_value=client):
+     report = evaluate(evaluator,source,Path(root)/'evaluation')
+    self.assertEqual(client.execute.call_count, 1)
+    self.assertEqual(report.get('refused_tensor_map'), setting)
+    if setting is None:
+     self.assertEqual((report['failure_kind'], report['error'], failure_credit(report)), ('gpu_evaluator_error', error, None))
+     continue
+    self.assertEqual((report['failure_kind'], report['worker_error'], failure_credit(report)), ('gpu_execution_error', error, -1.))
+    self.assertEqual(json.loads((Path(root)/'evaluation.json').read_text())['error'], report['error'])
+    shown = tool_result({**report, 'evaluated_by': 'gpu'}, 1, None)
+    self.assertEqual((shown['status'], shown['stage'], shown['message']), ('failed', 'gpu_run',
+                     f"cuTensorMapEncodeTiled refused the kernel's tensor map for its boxDim: {error}"))
+
+ def test_tensor_map_refusals_are_whole_known_texts(self):
+  from .kcoral_evaluator import refused_tensor_map
+  run = 'candidate_run case 1'
+  for text, setting in [
+      ('value > 0 (0 vs. 0) : boxDim[1] must be non-zero', 'boxDim'),
+      ('value > 0 (0 vs. 0) : globalDim[0] must be non-zero', 'globalDim'),
+      ('static_cast<uint64_t>(value) <= uint64_t{1} << 32 (8589934592 vs. 4294967296) : globalDim[0] must be less than or equal to 2^32', 'globalDim'),
+      ('global_strides[i] % 16 == 0 (8 vs. 0) : global strides must be multiple of 16', 'globalStrides'),
+      ('value <= 8 (16 vs. 8) : elementStrides[0] must be less than or equal to 8', 'elementStrides'),
+      ('(is_valid_swizzle) is false: Unsupported swizzle enum value: 9', 'swizzle'),
+      ('box_dim[0] * tensor_dtype_bytes <= 32 (64 vs. 32) : CU_TENSOR_MAP_SWIZZLE_32B implies the bounding box inner dimension will be <= 32.', 'boxDim'),
+      ('(reinterpret_cast<uint64_t>(tensor_ptr) & 0b1111) == 0 (8 vs. 0) : ', 'globalAddress'),
+      # Not proof: the descriptor's address and the argument list, which the compiler may have chosen; a changed text.
+      ('(reinterpret_cast<uint64_t>(tensor_map) & 0b111111) == 0 (8 vs. 0) : ', None),
+      ('args.size() >= 4 (2 vs. 4) : init_cuTensorMap expects at least 4 arguments', None),
+      ('box_dim[0] * tensor_dtype_bytes <= 128 (256 vs. 128) : the box is too wide', None)]:
+   with self.subTest(text=text):
+    self.assertEqual(refused_tensor_map('Check failed: ' + text, run), setting)
+    self.assertIsNone(refused_tensor_map(f'Check failed: {text}\nRuntimeError: other', run))
+    self.assertIsNone(refused_tensor_map(f'Trusted check raised Check failed: {text}', run))
 
  def test_a_timed_out_measurement_is_the_candidates_outcome_not_an_outage(self):
   # A measurement that runs past the request's limit (a hung kernel) is the candidate's ungraded

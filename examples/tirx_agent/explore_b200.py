@@ -217,7 +217,9 @@ async def main(options):
             'suffix': formatter({'probe': True}), 'reasoning_effort': native_reasoning}))
         sample.metadata['argument_constraints'] = inference.settings['argument_constraints']
         evaluator = CheckedEvaluator(directory / 'evaluations', image['Id'], options.url,
-                                     size=size, task=options.task)
+                                     size=size, task=options.task,
+                                     # The legacy score of a shape without a calibration is over the baseline.
+                                     time_baseline=True)
         async with DockerEnvironment(image['Id'], log_dir=directory / 'commands', memory='16g',
                                      workspace_size='4g', command_timeout=600) as env:
             bootstrap = await env.run('''test ! -e /workspace/kernel.py && test ! -e /opt/trusted/native_reference.py && mkdir /workspace/cargo && cp -r /opt/cargo/registry /workspace/cargo/ && python - <<'PY'

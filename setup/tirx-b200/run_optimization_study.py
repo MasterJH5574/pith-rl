@@ -21,7 +21,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from examples.tirx_agent.core import run_episode, compute_reward, parse_action
+from examples.tirx_agent.core import run_episode, check_report, parse_action
 from examples.tirx_agent.performance_reward import final_score, no_incumbent_score
 from examples.tirx_agent.environment import DockerEnvironment
 from examples.tirx_agent.explore_b200 import CheckedEvaluator, task_prompt, observation_formatter, DEFAULT_PROFILE, DEFAULT_IMAGE
@@ -151,7 +151,7 @@ async def api_phase(directory, env, evaluator, prompt, instructions, endpoint, b
 
     async def checkpoint(source):
         report = await evaluator(source, {'task_id': TASK_ID})
-        compute_reward(report)
+        check_report(report)
         item = {'source': source, 'sha256': hashlib.sha256(source.encode()).hexdigest(),
                 'report': report, 'generated_tokens': state['usage']['output_tokens']}
         state['candidates'].append(item)

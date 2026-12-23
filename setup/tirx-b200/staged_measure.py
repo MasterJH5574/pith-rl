@@ -33,7 +33,7 @@ import numpy as np
 
 from public_case import failed_where
 from task_worker import (PHASE, PREPARED, TRUSTED, KernelExecutionError, from_torch, initial_state, load_failure,
-                         parameter_names, phase, to_torch)
+                         parameter_names, phase, time_baseline, to_torch)
 
 # The per-launch deadline of the candidate's test runs (candidate_run). The client sets it in the
 # sandbox's environment (remote_executor.DEADLINE_ENV) for bytes it has not yet measured correct; without
@@ -201,7 +201,7 @@ def run_cases(oracle, cases, run, device):
     before it becomes a verdict: assess compares the candidate with the CPU reference alone, so where the
     references agree every verdict is check_cases's, and where they disagree a failure is still the
     harness's fault (RuntimeError). A passing candidate itself agrees with the CPU reference. Returns
-    the last Torch inputs, which a passing candidate's baseline is timed on: those are uploaded before the
+    the last Torch inputs, which the baseline is timed on when asked for: those are uploaded before the
     first case, so Torch sets up CUDA in our phase, never in the candidate's (candidate_run)."""
     reports = []
     dtypes = {name: dtype for name, _, dtype, _ in oracle.BUFFERS}
@@ -230,7 +230,7 @@ def run_cases(oracle, cases, run, device):
 
 
 def measure(plan):
-    """GPU part of task_worker.measure, after ``go``: load, test every case and time against Torch."""
+    """GPU part of task_worker.measure, after ``go``: load, test every case and time the kernel."""
     import tvm_ffi
     import tvm_tirx as tvm
     import tvm_tirx.tirx  # noqa: F401  (task_worker.measure imports it before the GPU too)
@@ -300,16 +300,17 @@ def measure(plan):
     phase('candidate_timing')
     measured = samples_ms(executable, args, number=50)
     mark('candidate_timed')
+    # Ours from here on, timed or not: a crash or a limit reached after the kernel is not the kernel's.
     phase('trusted_timing')
-    timing = samples_ms(oracle.torch_reference, tensors, number=50)
-    mark('baseline_timed')
+    baseline = time_baseline(samples_ms, oracle.torch_reference, tensors)
+    if baseline:
+        mark('baseline_timed')
     verdict = {'timing_only': True, 'failure_kind': None} if plan.timing_only else {
         'numerically_correct': True, 'correct': True, 'eligible': True, 'failure_kind': None,
         'correctness_cases': reports, 'tolerance': oracle.TOLERANCE}
     return {**report, **verdict, 'input_seed': seed,
-            'latency_ms': float(np.median(measured)), 'baseline_ms': float(np.median(timing)),
-            'timing_backends': list(BACKENDS), 'candidate_samples_ms': measured, 'baseline_samples_ms': timing,
-            **deadline}
+            'latency_ms': float(np.median(measured)), **baseline,
+            'timing_backends': list(BACKENDS), 'candidate_samples_ms': measured, **deadline}
 
 
 def planned(oracle_name):

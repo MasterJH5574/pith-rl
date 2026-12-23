@@ -14,7 +14,9 @@ and leave its use to the model.
 The start kernel is not the episode's incumbent: the controller has no verdict of its own on those bytes
 (an incumbent carries a judge report), so the episode runs as any other one, and the model's first
 passing evaluate (of the start kernel or of its own) becomes the incumbent. Unchanged and never evaluated,
-the start kernel is evaluated by the finalizer like any saved kernel.py. With "start_kernel_pregraded"
+the start kernel is evaluated by the finalizer like any saved kernel.py. The reward counts it as correct from the
+beginning all the same (start_grade.counts_as_correct): an episode that verifies no kernel is graded as
+the unchanged start kernel, not -1, unless it leaves no kernel.py. With "start_kernel_pregraded"
 (start_grade.py), those evaluations of the unchanged bytes return a grade all episodes share.
 
 Variants live in setup/tirx-b200/start-kernels/variants.json, keyed by id

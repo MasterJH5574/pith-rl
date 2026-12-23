@@ -6,8 +6,10 @@ from statistics import median, pstdev, mean
 
 # Part of every score, so scores of another rule are never normalized or compared with these: until v6 the
 # latency was the median of three further requests (rechecks) of the winner; until v7 an episode without a
-# correct kernel was -1 when any of its kernels failed, not only its last (no_incumbent_score).
-VERSION = 'b200-log1p-evaluation-v8'
+# correct kernel was -1 when any of its kernels failed; until v8 it was when its last one had, though another
+# never got a verdict, which now leaves it ungraded (no_incumbent_score); until v8, too, a kernel whose own
+# tensor map was refused at run time had no verdict (kcoral_evaluator.refused_tensor_map).
+VERSION = 'b200-log1p-evaluation-v9'
 _SETUP = Path(__file__).resolve().parents[2] / 'setup/tirx-b200'
 # The judge's physical B200 and the TIRx version it reports. Our sandbox image builds the kernels the
 # judge loads, so its compiler (rl/release.json) must be the judge's exactly.
@@ -47,6 +49,17 @@ for task, calibration in HARNESS_CALIBRATION['tasks'].items():
     CALIBRATION[task] = (calibration['reference_ms'], calibration['worker'],
                          calibration['worker_sha256'], calibration['reference_sha256'])
 
+# The stored PyTorch time of each task (GEMM has none: its baseline is a TIRx kernel), which the judge does not time
+# in an evaluation. Shown to the model as torch_ms and never part of a reward. rl/baseline_times.py derives it.
+BASELINE_TIMES = json.loads((_SETUP / 'baseline-times.json').read_text())['tasks']
+
+
+def baseline_ms(report):
+    """The reference's time for this report: its own, when its request timed one (calibration, and every
+    evaluation before 2026-12-23), else its task's stored one; None for a task without one."""
+    return report.get('baseline_ms') or BASELINE_TIMES.get(report.get('task_id'), {}).get('baseline_ms')
+
+
 # Not here: cpu_check_memory_exceeded, the trusted CPU analysis out of its memory on these
 # bytes. That is the checker's limit, not evidence against the kernel (a kernel that hit it
 # was its group's fastest on the B200), so it is not graded either (training.exclusion_causes).
@@ -55,7 +68,8 @@ for task, calibration in HARNESS_CALIBRATION['tasks'].items():
 # frontend emit and rustc, super-linear in program size; the simulation itself takes seconds), not
 # evidence against the kernel, so it is unknown like a single cpu_check_timeout: the candidate is
 # not graded (training.exclusion_causes), until the checker no longer pays that cost.
-# gpu_execution_error: a CUDA error the kernel causes while it runs (kcoral_evaluator.execution_kind).
+# gpu_execution_error: a CUDA error the kernel causes while it runs (kcoral_evaluator.execution_kind), or its
+# own tensor map refused by the encode call (refused_tensor_map).
 # runtime_crash: the measure crashed by a signal while the candidate's code ran (remote_executor
 # phase lines), e.g. its host code writing through a GPU pointer.
 # kernel_timeout: the measure reached its CPU-time or wall limit while the candidate's kernel ran or
@@ -78,6 +92,13 @@ class UnverifiedEvaluation(ValueError):
     never the candidate's: final_score leaves the episode ungraded."""
 
 
+def pinned_backends(task, r):
+    """The timer backends the calibration pins for this report: its requests timed the kernel and then the
+    reference, with the same number of samples each; a report without a baseline timed the kernel alone."""
+    pinned = HARNESS_CALIBRATION['tasks'][task]['timing_backends']
+    return pinned if 'baseline_ms' in r else pinned[:len(pinned) // 2]
+
+
 def score_evaluation(task, digest, r):
     """The score of a correct kernel from its own evaluation r, once r is verified as this calibration's.
     median_latency_ms is the evaluation's latency_ms, the median of its timed samples."""
@@ -87,7 +108,7 @@ def score_evaluation(task, digest, r):
                 or r.get('timer_id') != HARNESS_CALIBRATION['timer_id']
                 or any(r.get('trusted_source_hashes', {}).get(name) != pinned
                        for name, pinned in HARNESS_CALIBRATION['timing_sha256'].items())
-                or r.get('timing_backends') != HARNESS_CALIBRATION['tasks'][task]['timing_backends']):
+                or r.get('timing_backends') != pinned_backends(task, r)):
             raise UnverifiedEvaluation('Unverified harness timing identity or backend')
     elif ('_rc0_' in task or '_rc2_' in task or '_stable_' in task) and (r.get('compiler_version') != ('0.1.0' if '_stable_' in task else '0.1.0rc2' if '_rc2_' in task else '0.1.0rc0')
             or r.get('timer_id') != 'cuda-event-batch-rc0-v1'
@@ -103,7 +124,7 @@ def score_evaluation(task, digest, r):
     if wrong:
         raise UnverifiedEvaluation('Unverified source, task, device, correctness or benchmark version: '
                                    + ', '.join(wrong))
-    for field in ('latency_ms', 'baseline_ms'):
+    for field in ('latency_ms', *(('baseline_ms',) if 'baseline_ms' in r else ())):
         value = r.get(field)
         if not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
             raise UnverifiedEvaluation('Invalid timing')
@@ -140,7 +161,9 @@ def final_score(task, digest, report):
 # above an incorrect one. On a start-kernel variant, a correct kernel at most start_min_speedup faster
 # than the start (ref / t <= 1 + start_min_speedup: unchanged, slower, or within timing noise) scores
 # start_f (more than 2% faster earns ln(t_start / t), 5% before 2026-12-23: repeated timings of
-# the 15 start kernels were within 0.9% of the recorded latency); 0 turns it off.
+# the 15 start kernels were within 0.9% of the recorded latency); 0 turns it off. An episode that ends
+# without a verified kernel scores as the start kernel, unless kernel.py is gone (start_kernel_score). One in
+# which no kernel beat the start and a candidate got no verdict is not graded (withhold_unjudged).
 REWARD_FORMULAS = ('gate_log', 'log1p')
 REWARD_DEFAULTS = {'scratch_c': 2., 'scratch_f': -.5, 'start_c': 0., 'start_f': 0., 'start_min_speedup': .02}
 
@@ -180,6 +203,8 @@ def reward_terms(options, metadata):
     return {'formula': 'gate_log', 'c': options['start_c'], 'f': options['start_f'],
             'reference_ms': float(reference), 'reference': start['variant'],
             'min_speedup': options['start_min_speedup'],
+            # In the terms, so that siblings graded with and without it never share a group.
+            **({'start_correct': True} if (metadata.get('tirx_start_correct') or {}).get('enabled') else {}),
             **({'reference_source': 'fresh'} if used['source'] == 'fresh' else {})}
 
 
@@ -254,22 +279,70 @@ def group_advantages(outcomes, excluded=0):
     mu,sigma=mean(rewards),pstdev(rewards)
     return [(r-mu)/(sigma+1e-6) for r in rewards]
 
-def no_incumbent_score(task, candidates, final=None):
-    """The score of an episode that verified no kernel: that of its last kernel.
+def unjudged_candidates(candidates, start=None):
+    """The candidates whose bytes no evaluation of the episode gave a verdict, for a failure of ours: any of them
+    may be correct. start is the sha256 of a start kernel that counts as correct: what its own bytes earn is
+    known, so they are not among them."""
+    def judged(report):
+        return failure_credit(report) is not None or bool(report.get('correct') and report.get('eligible', True))
+    settled = {start} | {c['sha256'] for c in candidates if judged(c['report'])}
+    return [c for c in candidates if c['sha256'] not in settled]
 
-    final is the sha256 of kernel.py at the episode's end, whose bytes are the last kernel. Not graded
-    (reward None, 'ungraded') when every evaluation of those bytes ended without a verdict
-    (failure_credit None), also when an earlier kernel certainly failed. -1 when one failed with a
-    verdict, whatever other kernels reached, and without a final kernel (None: no usable file, or the
-    untouched stub), a certain failure whatever was evaluated before: otherwise removing the file, or
-    not evaluating, would be a way to avoid the -1. (core.py excludes the other case that is ours: our
-    waits took the episode's time before it had a candidate, wait_cap_no_candidate.)
+
+def unjudged_score(task, ids):
+    """The score of an episode that is not graded because of these candidates."""
+    return {'version': VERSION, 'task_id': task, 'reward': None, 'failure_kind': 'ungraded',
+            'unjudged_candidates': ids}
+
+
+def no_incumbent_score(task, candidates, final=None, start=None):
+    """The score of an episode that verified no kernel: -1 only when that is certain.
+
+    final is the sha256 of kernel.py at the episode's end. Not graded (reward None, 'ungraded') when the
+    bytes of any candidate never got a verdict (unjudged_candidates; start as there), also when the last
+    kernel certainly failed: the other one may have been correct. -1 when every candidate failed with a
+    verdict or there was none, and without a final kernel (None: no usable file, or the untouched stub), a
+    certain failure whatever was evaluated before: otherwise removing the file, or not evaluating, would be
+    a way to avoid the -1. (core.py excludes the other case that is ours: our waits took the episode's time
+    before it had a candidate, wait_cap_no_candidate.)
     """
-    last = [c for c in candidates if c['sha256'] == final]
-    excluded = bool(last) and all(failure_credit(c['report']) is None for c in last)
-    score = {'version':VERSION, 'task_id':task, 'reward':None if excluded else -1.,
-             'failure_kind':'ungraded' if excluded else 'no_verified_kernel'}
+    unjudged = unjudged_candidates(candidates, start) if final is not None else []
+    if unjudged:
+        return unjudged_score(task, [c.get('id') for c in unjudged])
     ungraded = sum(failure_credit(c['report']) is None for c in candidates)
-    if ungraded and not excluded:
-        score['ungraded_candidates'] = ungraded
-    return score
+    return {'version': VERSION, 'task_id': task, 'reward': -1., 'failure_kind': 'no_verified_kernel',
+            **({'ungraded_candidates': ungraded} if ungraded else {})}
+
+
+def start_kernel_score(score, digest, timing):
+    """The score of a start-kernel episode that verified no kernel, when its start kernel counts as correct from
+    the beginning (generate.py "start_kernel_correct"): the start kernel's, as if the episode had evaluated
+    it in its first turn. score is no_incumbent_score's -1 (an ungraded one is not passed here), digest the start kernel's sha256 and timing start_grade.reward_reference's.
+
+    The latency is the one the reward compares with (tirx_start_reference), so the speedup is exactly 1 and the
+    episode earns start_f whatever start_min_speedup is; the judge is asked for nothing. failure_kind is
+    still no_verified_kernel, so that a count of verified kernels does not include the episode, and
+    start_kernel_unevaluated says where the latency is from: the group's timing of the start kernel when that is
+    off the recorded one, else the recorded one."""
+    latency, reference = timing['latency_ms'], CALIBRATION[score['task_id']][0]
+    if score['reward'] != -1.:
+        raise ValueError("Only a graded failure can take the start kernel's score")
+    return {**score, 'sha256': digest, 'median_latency_ms': latency,
+            'reference_ms': reference, 'reward': math.log1p(reference / latency),
+            'start_kernel_unevaluated': {'latency_from': 'timing' if timing['source'] == 'fresh' else 'recorded'}}
+
+
+def withhold_unjudged(score, terms, metadata, start):
+    """The score of a start-kernel episode, not graded when its fastest verified kernel did not beat the
+    start kernel (gate_log's bar, start_min_speedup) and some candidate is unjudged: that one might have. With
+    a kernel that beat the start the episode is graded on it, as a scratch episode is, whatever else is
+    unjudged. Only when the start kernel counts as correct (terms' start_correct). The candidates with a
+    deferred verdict have it (deferred_report). start is the start kernel's sha256."""
+    if (not terms.get('start_correct') or score.get('reward') is None or score['reward'] == -1.
+            or terms['reference_ms'] / score['median_latency_ms'] > 1 + terms['min_speedup']):
+        return score
+    ids = [c['id'] for c in unjudged_candidates(
+        [{**c, 'report': c.get('deferred_report', c['report'])} for c in metadata.get('tirx_candidates', [])], start)]
+    if metadata.get('tirx_terminal_unjudged'):
+        ids.append(None)  # the last kernel.py, which no sandbox was left to evaluate (core.finalize)
+    return unjudged_score(score['task_id'], ids) if ids else score

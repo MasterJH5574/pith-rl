@@ -61,6 +61,7 @@ class _Array:
     def numpy(self): return self.data.copy()
     def _create_view(self, shape): return _Array(self.data.reshape(shape))
 class _Device:
+    exist, device_name, compute_version = True, 'stub', '10.0'
     def sync(self): pass
 def cuda(index=0): return _Device()
 class runtime:
@@ -108,6 +109,9 @@ from task_worker import from_torch, to_torch
 ORACLE = importlib.import_module(%(oracle)r)
 BEHAVIOUR = %(behaviour)r
 calls = 0
+if BEHAVIOUR.get('exit') == 'crash':
+    import atexit
+    atexit.register(os.kill, os.getpid(), signal.SIGSEGV)
 def main(*arrays):
     global calls
     calls += 1
@@ -203,7 +207,7 @@ def reference(inputs):
 
 
 def measure(task, behaviour, staged, *, seed=1234, size=None, budget=8, slow_plan=False,
-            timing_only=False):
+            timing_only=False, time_baseline=False):
     """The envelope (or the raised error's text) of one stub measure of the stand-in kernel."""
     import hashlib
     worker, oracle, files = judge_files(task, size)
@@ -231,7 +235,8 @@ def measure(task, behaviour, staged, *, seed=1234, size=None, budget=8, slow_pla
             (Path(request) / 'prepared' / name).write_bytes(data)
         manifest = {'artifact_sha256': {k: hashlib.sha256(v).hexdigest() for k, v in artifacts.items()},
                     'large_compile': False, **({'staged': True} if staged else {}),
-                    **({'timing_only': True} if timing_only else {})}
+                    **({'timing_only': True} if timing_only else {}),
+                    **({'time_baseline': True} if time_baseline else {})}
         cwd = os.getcwd()
         os.chdir(request)
         try:
@@ -326,19 +331,19 @@ class TimingOnlyTests(unittest.TestCase):
         self.assertNotIn('correctness_cases', report)
         for field in ('sha256', 'timer_id', 'compiler_version', 'timing_backends'):
             self.assertEqual(report[field], full[field])
-        for field in ('latency_ms', 'baseline_ms', 'candidate_samples_ms', 'baseline_samples_ms'):
+        for field in ('latency_ms', 'candidate_samples_ms'):
             self.assertEqual(type(report[field]), type(full[field]))
         self.assertGreater(cases, 1)
         self.assertEqual(only['marks']['launcher']['staged']['cases'], 1)
         self.assertEqual([name for name, _ in only['marks']['phases']],
                          ['go', 'bridge_ready', 'loaded', 'buffers_ready', 'copied_in', 'launched', 'copied_out',
-                          'timing', 'candidate_timed', 'baseline_timed', 'printed'])
+                          'timing', 'candidate_timed', 'printed'])
 
     def test_it_is_timed_on_the_buffers_a_full_measure_ends_with(self):
         # The kernel's inputs at its last call, the same call in both kinds of measure: the last case's.
         with mock.patch.object(sys.modules[__name__], 'STUB_TIMING', STUB_TIMING + DIGEST_TIMING):
-            full, only = (json.loads(measure('silu_and_mul', {}, True, timing_only=flag)['stdout'])['timing_backends']
-                          for flag in (False, True))
+            full, only = (json.loads(measure('silu_and_mul', {}, True, timing_only=flag, time_baseline=True)['stdout'])
+                          ['timing_backends'] for flag in (False, True))
         self.assertEqual([len(digest) for digest in only], [64, 64])
         self.assertEqual(only, full)
 
@@ -357,6 +362,105 @@ class TimingOnlyTests(unittest.TestCase):
                 only(manifest)
 
 
+class BaselineTests(unittest.TestCase):
+    """The task's reference is timed only for a request that asks for it (manifest time_baseline)."""
+
+    def test_only_a_request_that_asks_times_it_and_nothing_else_differs(self):
+        for staged in (False, True):
+            with self.subTest(staged=staged):
+                plain, asked = (measure('silu_and_mul', {}, staged, budget=60, time_baseline=flag) for flag in (False, True))
+                reports = [json.loads(envelope['stdout']) for envelope in (plain, asked)]
+                self.assertEqual(reports[1].pop('baseline_samples_ms'), [1., 2., 3.])
+                self.assertEqual(reports[1].pop('baseline_ms'), 2.)
+                self.assertEqual([r.pop('timing_backends') for r in reports], [['stub'] * 3, ['stub'] * 6])
+                self.assertEqual(*reports)
+        self.assertNotIn('baseline_timed', [name for name, _ in plain['marks']['phases']])
+        self.assertIn('baseline_timed', [name for name, _ in asked['marks']['phases']])
+
+    def test_what_follows_the_kernels_timing_is_ours_without_a_baseline_too(self):
+        for staged in (False, True):
+            for asked in (False, True):
+                with self.subTest(staged=staged, asked=asked):
+                    crashed = measure('silu_and_mul', {'exit': 'crash'}, staged, budget=60, time_baseline=asked)
+                    self.assertEqual((crashed['exit_code'], crashed.get('failure_kind')), (-signal.SIGSEGV, None))
+                    self.assertEqual(crashed['phase'], 'trusted_timing')
+
+    def test_the_fallback_run_keeps_the_request(self):
+        module, seen = executor(), []
+        module._device_uuid = lambda: 'uuid'
+        module.measure_isolated = lambda files, entry, manifest: seen.append(manifest) or {'marks': {}}
+        for asked in (False, True):
+            prepared = module._PreparedMeasure({}, 'entry', {})
+            prepared.time_baseline, prepared.closed = asked, True
+            prepared.proc = mock.Mock(returncode=1)
+            module.measure_prepared(prepared)
+        self.assertEqual([m.get('time_baseline', False) for m in seen], [False, True])
+
+    def test_the_manifest_value_is_a_boolean(self):
+        environment = executor()._baseline_env
+        self.assertEqual((environment({}), environment({'time_baseline': False})), ({}, {}))
+        self.assertEqual(list(environment({'time_baseline': True}).values()), ['1'])
+        with self.assertRaises(ValueError):
+            environment({'time_baseline': 'yes'})
+        module = executor()
+        for name in ('b200_worker', 'attention_worker', 'task_worker'):
+            self.assertIn(f"TIME_BASELINE_ENV = '{module.TIME_BASELINE_ENV}'", (BASE / f'{name}.py').read_text())
+
+    def test_gemm_and_attention_time_theirs_only_when_asked(self):
+        # Their own workers, measured with a stand-in that computes the answer on the CPU.
+        for task in ('gemm', 'attention'):
+            with self.subTest(task=task):
+                plain, asked = (legacy_measure(task, flag) for flag in (False, True))
+                self.assertTrue(plain['correct'] and asked['correct'])
+                self.assertEqual((asked.pop('baseline_ms'), asked.pop('baseline_samples_ms')), (2., [1., 2., 3.]))
+                self.assertEqual([r.pop('timing_backends') for r in (plain, asked)], [['stub'] * 3, ['stub'] * 6])
+                self.assertEqual(plain, asked)
+
+
+# The answers of the two tasks whose workers are their own, in NumPy.
+LEGACY_KERNEL = {
+    'gemm': '''
+import ml_dtypes
+def main(a, b, c):
+    a, b = (x.data.reshape(128, 128).astype('float32') for x in (a, b))
+    c.data.reshape(128, 128)[...] = (a @ b.T).astype(ml_dtypes.bfloat16)
+''',
+    'attention': '''
+import ml_dtypes
+from attention_reference import reference
+def main(q, k, v, o):
+    o.data[...] = reference(*(x.data.astype('float32') for x in (q, k, v))).astype(ml_dtypes.bfloat16)
+'''}
+
+
+def legacy_measure(task, time_baseline):
+    """The report of b200_worker's or attention_worker's measure step on the stub GPU."""
+    import hashlib
+    worker, _, files = judge_files(task)
+    kernel = LEGACY_KERNEL[task]
+    files = {**files, 'kernel.py': kernel, worker: files[worker].replace("device='cuda'", "device='cpu'")}
+    prepare = {**prepared_identity(kernel), 'size': 128, 'generated_code': {}, 'candidate_mma': [],
+               'candidate_parameter_ranks': [2] * (3 if task == 'gemm' else 4)}
+    module = executor()
+    with tempfile.TemporaryDirectory() as stub, tempfile.TemporaryDirectory() as artifacts:
+        (Path(artifacts) / 'prepare.json').write_text(json.dumps(prepare))
+        for name in ('candidate.so', 'reference.so'):
+            (Path(artifacts) / name).write_text(kernel)
+        launch = stub_launch(stub_environment(stub), 1234, 60)
+        box, command, env, _ = launch(files, ('/opt/trusted/' + worker, 'measure'), gpu=True, large_compile=False,
+                                      artifacts=artifacts, env_extra=module._baseline_env({'time_baseline': time_baseline}))
+        for path in (box.root / 'trusted').iterdir():  # these two also name files below the directories
+            path.write_text(path.read_text().replace('/opt/trusted', str(box.root / 'trusted'))
+                            .replace('/opt/artifacts', artifacts))
+        try:
+            done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
+        finally:
+            box.close()
+    if done.returncode:
+        raise RuntimeError(done.stderr[-3000:])
+    return json.loads(done.stdout)
+
+
 class PhaseMarksTest(unittest.TestCase):
     """The phase times of a staged measure: in the envelope's marks, and nothing else reads them."""
 
@@ -367,7 +471,7 @@ class PhaseMarksTest(unittest.TestCase):
         self.assertEqual([name for name, _ in marks['phases']],
                          ['go', 'bridge_ready', 'loaded', 'buffers_ready',
                           *(name for i in range(cases) for name in (f'case {i + 1}', *each)),
-                          'timing', 'candidate_timed', 'baseline_timed', 'printed'])
+                          'timing', 'candidate_timed', 'printed'])
         times = [at for _, at in marks['phases']]
         self.assertEqual(times, sorted(times))
         self.assertLessEqual(marks['go'] - 0.001, times[0])

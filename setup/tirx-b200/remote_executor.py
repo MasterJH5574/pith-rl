@@ -669,6 +669,19 @@ def _timing_only(manifest):
     return only
 
 
+# Set for a request that also times the task's reference, after the kernel (manifest time_baseline; the workers
+# read it). Evaluations do not ask for it: it is for calibration.
+TIME_BASELINE_ENV = 'TIRX_TIME_BASELINE'
+
+
+def _baseline_env(manifest):
+    """The sandbox environment that the manifest's time_baseline adds."""
+    asked = manifest.get('time_baseline', False)
+    if asked not in (True, False):
+        raise ValueError('time_baseline must be true or false')
+    return {TIME_BASELINE_ENV: '1'} if asked else {}
+
+
 def deadline_breach(exit_code, last, deadline, seconds):
     """{'case', 'outcome', 'waited_seconds', 'limit_seconds'} when a measure ended at its launch deadline,
     else None. The exit code and the phase line come from the measure's process, which also runs the
@@ -809,10 +822,12 @@ def measure_isolated(files, entry, manifest):
     started = _time.monotonic()
     _check(files, entry)
     seconds = _measure_seconds(manifest, manifest.get('large_compile') is True)
+    extra = _baseline_env(manifest)
     artifacts, digests, large_compile = _stage_artifacts(entry, manifest)
     try:
         result, box = _sandboxed(files, entry, ('measure',), gpu=True, large_compile=large_compile,
                                  timeout=seconds, artifacts=artifacts, wall=seconds,
+                                 **({'env_extra': extra} if extra else {}),
                                  **_raised_cpu(manifest, seconds))
         box.close()
     finally:
@@ -872,6 +887,7 @@ class _PreparedMeasure:
         self.large_compile, self.wall, self.marks = False, 0.0, {}
         self.seconds = None  # the measure's wall budget (_measure_seconds)
         self.deadline = None  # the test launches' deadline it was started with (_launch_deadline), or None
+        self.time_baseline = False  # whether it also times the task's reference (_baseline_env)
         self.raised = False  # whether the client set it (and so the CPU limit, _raised_cpu)
         self.stdout, self.stderr = b'', b''
         self.result = None  # set when the launcher exited before go
@@ -959,11 +975,12 @@ def prepare_measure(files, entry, manifest):
     seconds = _measure_seconds(manifest, manifest.get('large_compile') is True)
     deadline = _launch_deadline(manifest)
     extra = {**({DEADLINE_ENV: repr(deadline)} if deadline is not None else {}),
-             **({TIMING_ONLY_ENV: '1'} if _timing_only(manifest) else {})}
+             **({TIMING_ONLY_ENV: '1'} if _timing_only(manifest) else {}), **_baseline_env(manifest)}
     artifacts, digests, large_compile = _stage_artifacts(entry, manifest)
     prepared = _PreparedMeasure(files, entry, digests)
     prepared.artifacts, prepared.large_compile, prepared.seconds = artifacts, large_compile, seconds
     prepared.deadline = deadline
+    prepared.time_baseline = manifest.get('time_baseline', False)
     prepared.raised = manifest.get('measure_seconds') is not None
     try:
         prepared.box, cmd, env, prepared.trusted_paths = _sandbox_launch(
@@ -1075,6 +1092,8 @@ def measure_prepared(prepared):
     if fallback is not None:
         envelope = measure_isolated(prepared.files, prepared.entry, {'artifact_sha256':prepared.digests,
                                                                      'large_compile':prepared.large_compile,
+                                                                     **({'time_baseline':True}
+                                                                        if prepared.time_baseline else {}),
                                                                      **({'measure_seconds':prepared.seconds}
                                                                         if prepared.raised else {})})
         envelope['marks'] = {**prepared.marks, 'fallback':fallback, 'measure':[started, _time.monotonic()]}

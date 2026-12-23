@@ -397,7 +397,8 @@ def main():
     with Client(args.url, headers=KCORAL_HEADERS) as client:
         health = check_judge(client) if args.remote else client.health()
     arch = health.get('target', {}).get('arch')
-    manifest = {'artifact_sha256': {k: hashlib.sha256(v).hexdigest() for k, v in artifacts.items()}, 'large_compile': False}
+    manifest = {'artifact_sha256': {k: hashlib.sha256(v).hexdigest() for k, v in artifacts.items()}, 'large_compile': False,
+                'time_baseline': True}
     if arch == 'sm_100a':
         entry, files, workload = evaluator.worker, {**evaluator.files, 'kernel.py': reference}, 'reference GEMM via b200_worker'
     else:

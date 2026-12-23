@@ -375,6 +375,16 @@ reports. It then writes `harness-calibration-entry.json`.
 `reference_ms` is the control's median latency, as for GEMM and attention. `--reference baseline`
 uses the median Torch time instead. **Decide which one before the first task is activated.**
 
+The nine requests also time the task's Torch reference (`time_baseline`), which evaluations do not. The PyTorch time
+that a from-scratch episode shows (`torch_ms`, `speedup`) is stored in `baseline-times.json`; derive it again from the
+recorded requests, on a cpuonly node:
+
+```bash
+python3 setup/tirx-b200/rl/baseline_times.py setup/tirx-b200/baseline-times.json <workspace>...
+```
+
+Four GDN and KDA tasks are shown at their calibration time instead (`FROM_CALIBRATION` in the script, with the reason).
+
 Move the entry from `harness-calibration.json` `pending` into `tasks`. Then set the task's
 `status` to `active`. That adds it to `generate.TASK_IDS`, the `prepare_data.py` rows (regenerate
 `rl/tasks.jsonl`) and `validate_remote_evaluator.py`.
