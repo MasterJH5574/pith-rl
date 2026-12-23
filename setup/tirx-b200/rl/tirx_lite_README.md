@@ -190,7 +190,8 @@ txl.ptx.shfl_sync.bfly.b32(s, v, txl.uint32(16), txl.uint32(31), txl.uint32(0xFF
 
 - `shfl_sync.<mode>.b32(d, a, b, c, membermask)` gives each lane the `a` of a partner
   lane. `c` is not a width or a lane count: its bits 0-4 are the clamp, the last lane
-  index that may be read, and its bits 8-12 a segment mask (0: the warp is one segment).
+  index that may be read (with `.up`, the first), and its bits 8-12 a segment mask (0: the
+  warp is one segment).
   A lane whose partner is out of range receives its own `a`, without an error.
   The rules for one segment:
 
