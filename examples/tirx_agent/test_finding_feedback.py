@@ -2,13 +2,19 @@
 import asyncio
 import base64
 import copy
+import hashlib
+import io
 import json
+from pathlib import Path
 import shlex
+import tempfile
 import unittest
+from unittest import mock
 
 from . import finding_feedback as ff
 from .core import compute_reward, tool_result
 from .performance_reward import failure_credit
+from .test_harness_messages import BASE, HarnessTool
 
 SOURCE = '\n'.join(f'statement_{n} = {n}' for n in range(1, 301))
 KERNEL = '/workspace/kernel.py'
@@ -228,6 +234,136 @@ class GroupTests(unittest.TestCase):
         self.assertEqual([count for _, count in ff.groups([uninitialized(83)] * 2 + [uninitialized(83, 5)])], [2, 1])
 
 
+# Findings of stored rollout reports, one per kind of missing order.
+RACES = json.loads((Path(__file__).parent / 'testdata/race_findings.json').read_text())
+DOCS = ' See /opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite/docs/'
+TO_ASYNC = ' the async proxy; a barrier or wait alone does not order them. An order that works, in the thread of the write: '
+TO_GENERIC = (', which came later, the generic proxy; a barrier or wait alone does not order them. An order that works, in the '
+              'thread of the write: ')
+UNKNOWN_STEP = ' The finding does not say which step is missing.'
+ORDERS = {
+    'copy, then mma read':
+        'The write by cp.async uses the generic memory proxy and the read by tcgen05.mma' + TO_ASYNC + 'wait until its copies '
+        'have finished (cp.async.wait_group or cp.async.wait_all), then `fence.proxy.async.shared::cta`, then the '
+        'synchronization with the thread that issues tcgen05.mma, if that is another one.' + UNKNOWN_STEP
+        + ' A fence executed before the copies have finished does not cover them.' + DOCS + 'memory_proxies.md.',
+    'store, then tcgen05.cp':
+        'The write by st uses the generic memory proxy and the read by tcgen05.cp' + TO_ASYNC + '`fence.proxy.async.shared::cta`, '
+        'then the synchronization with the thread that issues tcgen05.cp, if that is another one.' + UNKNOWN_STEP
+        + " cp.async.mbarrier.arrive signals that a thread's cp.async copies have finished; it does not cover this store."
+        + DOCS + 'memory_proxies.md.',
+    'mma read, then copy':
+        'The read by tcgen05.mma uses the async memory proxy and the write by cp.async' + TO_GENERIC + 'wait until the read by '
+        'tcgen05.mma has completed (the mbarrier phase that its tcgen05.commit signals), then `fence.proxy.async.shared::cta`, '
+        'then the write.' + UNKNOWN_STEP + DOCS + 'memory_proxies.md.',
+    'tcgen05.cp, then store':
+        'The read by tcgen05.cp uses the async memory proxy and the write by st' + TO_GENERIC + 'wait until the read by '
+        'tcgen05.cp has completed (the mbarrier phase that its tcgen05.commit signals), then `fence.proxy.async.shared::cta`, '
+        'then the write.' + UNKNOWN_STEP + DOCS + 'memory_proxies.md.',
+    'copy not finished':
+        'The write by cp.async was issued before the read by ldmatrix, but nothing shows that it had completed by then; a '
+        'barrier between the threads does not wait for it. The thread that issued it has to wait for its completion '
+        '(cp.async.wait_group or cp.async.wait_all) before that barrier, or the other thread has to wait on an mbarrier that '
+        'the completion signals (cp.async.mbarrier.arrive).' + DOCS + 'mbarrier.md.',
+    'read, then copy':
+        'No synchronization orders the read by ldmatrix and the write by cp.async. The threads that execute them need a '
+        'barrier, or an mbarrier signal and wait, between the two accesses, or separate memory.' + DOCS + 'mbarrier.md.',
+}
+
+
+class RaceOrderTests(HarnessTool):
+    def test_each_stored_race_names_the_missing_order(self):
+        self.assertEqual(set(ORDERS), set(RACES))
+        with self.tool() as tool:
+            for case, order in ORDERS.items():
+                with self.subTest(case=case):
+                    self.assertEqual(ff.race_order(RACES[case]), order)
+                    self.assertEqual(tool.race_order(RACES[case]), order)
+
+    def test_without_details_the_message_decides(self):
+        for case, finding in RACES.items():
+            order = ff.race_order({**finding, 'details': None})
+            self.assertIsNotNone(order, case)
+            self.assertNotIn('cp.async.', order)
+            self.assertNotIn('tcgen05', order)
+            self.assertEqual(order.split(DOCS)[1], ORDERS[case].split(DOCS)[1])
+
+    def test_a_finding_that_does_not_say_stays_general(self):
+        for finding in (None, {'kind': 'data_race', 'message': 'some new text'},
+                        {'kind': 'alias_stale_read', 'message': RACES['read, then copy']['message']},
+                        {'kind': 'data_race', 'message': 'm', 'details': {'ordering_failure': 'something_new'}}):
+            self.assertIsNone(ff.race_order(finding))
+        self.assertTrue(ff.finding_next_step('racecheck', {'kind': 'data_race', 'message': 'some new text'}).startswith(
+            ff.NEXT_STEPS_BY_KIND['race']))
+        # Global memory: the report does not say which access came first.
+        finding = copy.deepcopy(RACES['mma read, then copy'])
+        for side in ('prior', 'current'):
+            finding['details'][side]['space'] = 'global'
+        self.assertEqual(ff.race_order(finding), ff.RACE_PROXIES + DOCS + 'memory_proxies.md.')
+
+    def test_a_bulk_copys_completion_needs_no_fence_and_a_store_needs_no_wait(self):
+        finding = copy.deepcopy(RACES['mma read, then copy'])
+        finding['details']['prior']['operation']['source']['op_name'] = 'tirx.ptx.cp_async_bulk_tensor'
+        self.assertIn('that completion includes the proxy fence', ff.race_order(finding))
+        self.assertNotIn('fence.proxy.async', ff.race_order(finding))
+        self.assertNotIn('wait until', ORDERS['store, then tcgen05.cp'])
+
+    def test_the_first_shown_finding_decides_and_is_named_when_others_differ(self):
+        store, copied = RACES['store, then tcgen05.cp'], RACES['copy not finished']
+        for findings, first in (([store, copied, copied], ORDERS['copy not finished']),
+                                ([copied, store, store], ORDERS['store, then tcgen05.cp'])):
+            shown = tool_result(checks('clean', [], 'error', findings), 1, None, next_steps='v2', findings=ALL)
+            self.assertEqual(shown['next_step'],
+                             'About the first finding: ' + first[0].lower() + first[1:] + ff.RECHECK['racecheck'])
+        shown = tool_result(checks('clean', [], 'error', [store] * 3), 1, None, next_steps='v2', findings=ALL)
+        self.assertEqual(shown['next_step'], ORDERS['store, then tcgen05.cp'] + ff.RECHECK['racecheck'])
+
+    def printed(self, tool, mode, result):
+        with tempfile.TemporaryDirectory() as directory:
+            kernel, out = Path(directory) / 'kernel.py', io.StringIO()
+            kernel.write_text(SOURCE)
+            with mock.patch.object(tool, 'check', lambda *args: copy.deepcopy(result)):
+                code = tool.main([mode, str(kernel)], workspace=Path(directory), stdout=out)
+            return code, json.loads(out.getvalue().replace(directory, ''))
+
+    def test_the_models_own_check_says_it_and_only_the_next_step_changes(self):
+        sha = hashlib.sha256(SOURCE.encode()).hexdigest()
+        with self.tool() as tool:
+            for case, order in ORDERS.items():
+                for count in (1, 40):  # 40: a report cut to the printed budget
+                    for probe in (False, True):
+                        with self.subTest(case=case, count=count, probe=probe):
+                            result = {'source_sha256': sha, 'tool': 'racecheck', 'report': {
+                                'verdict': 'error', 'summary': 's', 'findings': [copy.deepcopy(RACES[case]) for _ in range(count)]}}
+                            result.update(tool.diagnostic(result))
+                            self.assertEqual(result['failure_kind'], 'checker_findings')
+                            if probe:
+                                result = {**result, 'tool': 'probe', 'report': {'ok': False, 'steps': {'racecheck': result}}}
+                            code, new = self.printed(tool, result['tool'], result)
+                            with mock.patch.object(tool, 'race_next_step', lambda *args: None):
+                                before, old = self.printed(tool, result['tool'], result)
+                            self.assertEqual((code, before), (1, 1))
+                            self.assertEqual(new['next_step'], order + tool.RERUN_CHECK)
+                            self.assertEqual(old['next_step'], tool.NEXT_STEPS['checker_findings'])
+
+                            def rest(node):
+                                return ({k: rest(v) for k, v in node.items() if k not in ('next_step', 'reason', 'bounded')}
+                                        if isinstance(node, dict) else node)
+                            self.assertEqual(rest(new), rest(old))
+
+    def test_the_two_copies_agree(self):
+        def block(path):
+            text = path.read_text()
+            start = text.index('# ---- A race says which order is missing')
+            return text[start:text.index('\n\n\n', text.index('def race_step(', start))]
+        self.assertEqual(block(BASE / 'harness_check.py'), block(Path(ff.__file__)))
+
+    def test_the_pages_the_text_names_exist(self):
+        for page in ('memory_proxies', 'mbarrier'):
+            self.assertTrue((BASE / f'rl/tirx_lite_docs/{page}.md').is_file())
+
+
+
 class NextStepTests(unittest.TestCase):
     def test_each_kind_has_its_own_text(self):
         for kind, cls in (('data_race', 'race'), ('oob', 'oob'), ('uninitialized_read', 'uninitialized'),
@@ -257,7 +393,7 @@ class NextStepTests(unittest.TestCase):
                     self.assertEqual(shown['details']['findings_total'], shown_total)
                     self.assertEqual(shown['message'], 'synccheck ' + said + ' These findings block the evaluation.')
                     if 'next_step' in parts:
-                        self.assertTrue(shown['next_step'].startswith(ff.NEXT_STEPS_BY_KIND['race']))
+                        self.assertTrue(shown['next_step'].startswith(ff.race_order(proven)))
         # An uncut list counts what it holds.
         whole = checks('error', [proven, uninitialized(40)], 'clean', [])
         self.assertEqual(tool_result(whole, 1, None, findings=ALL, source=SOURCE)['message'],
@@ -310,10 +446,10 @@ class NextStepTests(unittest.TestCase):
 
     def test_race_next_step_without_and_with_report_file(self):
         shown = tool_result(REVIEW_AND_RACE, 3, None, next_steps='v2', findings=frozenset({'severity', 'next_step'}))
-        self.assertEqual(shown['next_step'], ff.NEXT_STEPS_BY_KIND['race'] + ff.RECHECK['racecheck'])
+        self.assertEqual(shown['next_step'], ff.race_order(race(104, 192)) + ff.RECHECK['racecheck'])
         path = ff.REPORT_FILE.format(candidate=3, tool='racecheck')
         shown = tool_result(REVIEW_AND_RACE, 3, None, next_steps='v2', findings=ALL, report_files={'racecheck': path})
-        self.assertEqual(shown['next_step'], ff.NEXT_STEPS_BY_KIND['race'] + f' The full report is in {path}. Then evaluate again.')
+        self.assertEqual(shown['next_step'], ff.race_order(race(104, 192)) + f' The full report is in {path}. Then evaluate again.')
         self.assertNotIn('harness_check', shown['next_step'])
         self.assertEqual(shown['details']['full_report'], path)
 

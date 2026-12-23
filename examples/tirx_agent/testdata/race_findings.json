@@ -1,0 +1,730 @@
+{
+ "mma read, then copy": {
+  "status": "error",
+  "kind": "data_race",
+  "message": "unordered read/write on allocation#1:[65536, 65552) between kernel:0/warp:28/seq:288/source:op:22485/loops:[op:72142@0]/lane:0 read shared allocation#1:[65536, 65568) and kernel:0/warp:29/seq:1511/source:op:10837/loops:[op:72142@0,op:12430@0]/lane:0 write shared allocation#1:[65536, 65552); memory ordering failure: no async->generic proxy bridge from shared::cta to shared::cta orders the accesses",
+  "details": {
+   "status": "error",
+   "kind": "data_race",
+   "access_pair": "read_write",
+   "ordering_domain": "memory",
+   "ordering_failure": "missing_proxy_bridge",
+   "proxy_bridge": {
+    "prior_proxy": "async",
+    "current_proxy": "generic",
+    "prior_domain": "shared_cta",
+    "current_domain": "shared_cta"
+   },
+   "prior": {
+    "operation": {
+     "kernel_index": 0,
+     "global_warp_id": 28,
+     "per_warp_sequence": 288,
+     "source_op_id": 22485,
+     "loop_frames": [
+      {
+       "loop_site_id": 72142,
+       "iteration_ordinal": 0
+      }
+     ],
+     "source": {
+      "source_op_id": 22485,
+      "kind": "Call",
+      "op_name": "tirx.ptx.tcgen05_mma_ss",
+      "source_text": "T.ptx.tcgen05(T.uint32(128), v[0], v_1[0], T.uint32(136316048), T.uint32(0), T.uint32(0), T.uint32(0), T.uint32(0), T.uint32(0), \"mma\", \"cta_group::1\", \"kind::f16\", \"\", \"p8\")",
+      "source_span": {
+       "kind": "sequential",
+       "spans": [
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 840,
+         "column": 1,
+         "end_line": 840,
+         "end_column": 68
+        },
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 782,
+         "column": 1,
+         "end_line": 782,
+         "end_column": 50
+        }
+       ]
+      }
+     }
+    },
+    "lane": 0,
+    "access_kind": "read",
+    "space": "shared",
+    "span": {
+     "allocation_id": 1,
+     "byte_offset": 65536,
+     "byte_len": 32,
+     "byte_end": 65568
+    }
+   },
+   "current": {
+    "operation": {
+     "kernel_index": 0,
+     "global_warp_id": 29,
+     "per_warp_sequence": 1511,
+     "source_op_id": 10837,
+     "loop_frames": [
+      {
+       "loop_site_id": 72142,
+       "iteration_ordinal": 0
+      },
+      {
+       "loop_site_id": 12430,
+       "iteration_ordinal": 0
+      }
+     ],
+     "source": {
+      "source_op_id": 10837,
+      "kind": "Call",
+      "op_name": "tirx.ptx.cp_async_cg_src_size",
+      "source_text": "T.ptx.cp(T.cuda.cvta_generic_to_shared(T.address_of(v_1[v[0], 4 * (thread_id & 31), 0])), T.address_of(V[(v_2[0] - 2 - v_3) * 128 + 4 * (thread_id & 31), v_4[0], 0]), T.int32(16), T.uint32(16), \"async\", \"cg\", \"shared\", \"global\", \"\", \"\", \"\")",
+      "source_span": {
+       "kind": "sequential",
+       "spans": [
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 727,
+         "column": 1,
+         "end_line": 727,
+         "end_column": 64
+        },
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 707,
+         "column": 1,
+         "end_line": 707,
+         "end_column": 94
+        }
+       ]
+      }
+     }
+    },
+    "lane": 0,
+    "access_kind": "write",
+    "space": "shared",
+    "span": {
+     "allocation_id": 1,
+     "byte_offset": 65536,
+     "byte_len": 16,
+     "byte_end": 65552
+    }
+   },
+   "overlap": {
+    "allocation_id": 1,
+    "byte_offset": 65536,
+    "byte_len": 16,
+    "byte_end": 65552
+   }
+  }
+ },
+ "copy, then mma read": {
+  "status": "error",
+  "kind": "data_race",
+  "message": "unordered write/read on allocation#2:[65536, 65552) between kernel:0/warp:45/seq:309/source:op:1394/loops:[op:52653@0,op:1397@0]/lane:0 write shared allocation#2:[65536, 65552) and kernel:0/warp:44/seq:125/source:op:2118/loops:[op:52653@0]/lane:0 read shared allocation#2:[65536, 65568); memory ordering failure: no generic->async proxy bridge from shared::cta to shared::cta orders the accesses",
+  "details": {
+   "status": "error",
+   "kind": "data_race",
+   "access_pair": "write_read",
+   "ordering_domain": "memory",
+   "ordering_failure": "missing_proxy_bridge",
+   "proxy_bridge": {
+    "prior_proxy": "generic",
+    "current_proxy": "async",
+    "prior_domain": "shared_cta",
+    "current_domain": "shared_cta"
+   },
+   "prior": {
+    "operation": {
+     "kernel_index": 0,
+     "global_warp_id": 45,
+     "per_warp_sequence": 309,
+     "source_op_id": 1394,
+     "loop_frames": [
+      {
+       "loop_site_id": 52653,
+       "iteration_ordinal": 0
+      },
+      {
+       "loop_site_id": 1397,
+       "iteration_ordinal": 0
+      }
+     ],
+     "source": {
+      "source_op_id": 1394,
+      "kind": "Call",
+      "op_name": "tirx.ptx.cp_async_cg_src_size",
+      "source_text": "T.ptx.cp(T.cuda.cvta_generic_to_shared(T.address_of(v_2[v[0], v_1 * 32 + (thread_id & 31) >> 4, (v_1 * 32 + (thread_id & 31) & 15) * 8])), T.address_of(K[(v_3[0] - 1) * 128 + (v_1 * 32 + (thread_id & 31) >> 4), v_4[0], (v_1 * 32 + (thread_id & 31) & 15) * 8]), T.int32(16), T.uint32(16), \"async\", \"cg\", \"shared\", \"global\", \"\", \"\", \"\")",
+      "source_span": {
+       "kind": "sequential",
+       "spans": [
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 758,
+         "column": 1,
+         "end_line": 758,
+         "end_column": 64
+        },
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 741,
+         "column": 1,
+         "end_line": 741,
+         "end_column": 65
+        }
+       ]
+      }
+     }
+    },
+    "lane": 0,
+    "access_kind": "write",
+    "space": "shared",
+    "span": {
+     "allocation_id": 2,
+     "byte_offset": 65536,
+     "byte_len": 16,
+     "byte_end": 65552
+    }
+   },
+   "current": {
+    "operation": {
+     "kernel_index": 0,
+     "global_warp_id": 44,
+     "per_warp_sequence": 125,
+     "source_op_id": 2118,
+     "loop_frames": [
+      {
+       "loop_site_id": 52653,
+       "iteration_ordinal": 0
+      }
+     ],
+     "source": {
+      "source_op_id": 2118,
+      "kind": "Call",
+      "op_name": "tirx.ptx.tcgen05_mma_ss",
+      "source_text": "T.ptx.tcgen05(T.uint32(0), v[0], v_1[0], T.uint32(136316048), T.uint32(0), T.uint32(0), T.uint32(0), T.uint32(0), T.uint32(0), \"mma\", \"cta_group::1\", \"kind::f16\", \"\", \"p8\")",
+      "source_span": {
+       "kind": "sequential",
+       "spans": [
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 873,
+         "column": 1,
+         "end_line": 873,
+         "end_column": 68
+        },
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 815,
+         "column": 1,
+         "end_line": 815,
+         "end_column": 50
+        }
+       ]
+      }
+     }
+    },
+    "lane": 0,
+    "access_kind": "read",
+    "space": "shared",
+    "span": {
+     "allocation_id": 2,
+     "byte_offset": 65536,
+     "byte_len": 32,
+     "byte_end": 65568
+    }
+   },
+   "overlap": {
+    "allocation_id": 2,
+    "byte_offset": 65536,
+    "byte_len": 16,
+    "byte_end": 65552
+   }
+  }
+ },
+ "copy not finished": {
+  "status": "error",
+  "kind": "data_race",
+  "message": "unordered write/read on allocation#192:[49152, 49154) between kernel:0/warp:768/seq:4082/source:op:?/loops:[op:?@1]/lane:0 write shared allocation#192:[49152, 49168) and kernel:0/warp:771/seq:6459/source:op:?/loops:[op:?@2]/lane:0 read shared allocation#192:[49152, 49154); completion ordering failure: an asynchronous access is not completed before the conflicting reuse",
+  "details": {
+   "status": "error",
+   "kind": "data_race",
+   "access_pair": "write_read",
+   "ordering_domain": "completion",
+   "ordering_failure": "async_lifetime_not_drained",
+   "prior": {
+    "operation": {
+     "kernel_index": 0,
+     "global_warp_id": 768,
+     "per_warp_sequence": 4082,
+     "source_op_id": null,
+     "loop_frames": [
+      {
+       "loop_site_id": null,
+       "iteration_ordinal": 1
+      }
+     ],
+     "source": {
+      "source_op_id": null,
+      "kind": "Call",
+      "op_name": "tirx.ptx.cp_async_cg_src_size",
+      "source_text": null,
+      "source_span": {
+       "kind": "sequential",
+       "spans": [
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 201,
+         "column": 1,
+         "end_line": 201,
+         "end_column": 24
+        },
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 188,
+         "column": 1,
+         "end_line": 188,
+         "end_column": 49
+        },
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 88,
+         "column": 1,
+         "end_line": 88,
+         "end_column": 78
+        }
+       ]
+      }
+     }
+    },
+    "lane": 0,
+    "access_kind": "write",
+    "space": "shared",
+    "span": {
+     "allocation_id": 192,
+     "byte_offset": 49152,
+     "byte_len": 16,
+     "byte_end": 49168
+    }
+   },
+   "current": {
+    "operation": {
+     "kernel_index": 0,
+     "global_warp_id": 771,
+     "per_warp_sequence": 6459,
+     "source_op_id": null,
+     "loop_frames": [
+      {
+       "loop_site_id": null,
+       "iteration_ordinal": 2
+      }
+     ],
+     "source": {
+      "source_op_id": null,
+      "kind": "Call",
+      "op_name": "tirx.ptx.ldmatrix",
+      "source_text": null,
+      "source_span": {
+       "kind": "sequential",
+       "spans": [
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 201,
+         "column": 1,
+         "end_line": 201,
+         "end_column": 24
+        },
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 196,
+         "column": 1,
+         "end_line": 196,
+         "end_column": 79
+        },
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 34,
+         "column": 1,
+         "end_line": 34,
+         "end_column": 72
+        }
+       ]
+      }
+     }
+    },
+    "lane": 0,
+    "access_kind": "read",
+    "space": "shared",
+    "span": {
+     "allocation_id": 192,
+     "byte_offset": 49152,
+     "byte_len": 2,
+     "byte_end": 49154
+    }
+   },
+   "overlap": {
+    "allocation_id": 192,
+    "byte_offset": 49152,
+    "byte_len": 2,
+    "byte_end": 49154
+   }
+  }
+ },
+ "read, then copy": {
+  "status": "error",
+  "kind": "data_race",
+  "message": "unordered read/write on allocation#7:[98304, 98306) between kernel:0/warp:30/seq:6426/source:op:?/loops:[op:?@2]/lane:0 read shared allocation#7:[98304, 98306) and kernel:0/warp:28/seq:157/source:op:?/loops:[op:?@0]/lane:0 write shared allocation#7:[98304, 98320); execution ordering failure: no synchronization edge orders the actors",
+  "details": {
+   "status": "error",
+   "kind": "data_race",
+   "access_pair": "read_write",
+   "ordering_domain": "execution",
+   "ordering_failure": "missing_inter_actor_sync",
+   "prior": {
+    "operation": {
+     "kernel_index": 0,
+     "global_warp_id": 30,
+     "per_warp_sequence": 6426,
+     "source_op_id": null,
+     "loop_frames": [
+      {
+       "loop_site_id": null,
+       "iteration_ordinal": 2
+      }
+     ],
+     "source": {
+      "source_op_id": null,
+      "kind": "Call",
+      "op_name": "tirx.ptx.ldmatrix",
+      "source_text": null,
+      "source_span": {
+       "kind": "sequential",
+       "spans": [
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 196,
+         "column": 1,
+         "end_line": 196,
+         "end_column": 24
+        },
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 191,
+         "column": 1,
+         "end_line": 191,
+         "end_column": 79
+        },
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 34,
+         "column": 1,
+         "end_line": 34,
+         "end_column": 72
+        }
+       ]
+      }
+     }
+    },
+    "lane": 0,
+    "access_kind": "read",
+    "space": "shared",
+    "span": {
+     "allocation_id": 7,
+     "byte_offset": 98304,
+     "byte_len": 2,
+     "byte_end": 98306
+    }
+   },
+   "current": {
+    "operation": {
+     "kernel_index": 0,
+     "global_warp_id": 28,
+     "per_warp_sequence": 157,
+     "source_op_id": null,
+     "loop_frames": [
+      {
+       "loop_site_id": null,
+       "iteration_ordinal": 0
+      }
+     ],
+     "source": {
+      "source_op_id": null,
+      "kind": "Call",
+      "op_name": "tirx.ptx.cp_async_cg_src_size",
+      "source_text": null,
+      "source_span": {
+       "kind": "sequential",
+       "spans": [
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 196,
+         "column": 1,
+         "end_line": 196,
+         "end_column": 24
+        },
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 115,
+         "column": 1,
+         "end_line": 115,
+         "end_column": 49
+        },
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 88,
+         "column": 1,
+         "end_line": 88,
+         "end_column": 78
+        }
+       ]
+      }
+     }
+    },
+    "lane": 0,
+    "access_kind": "write",
+    "space": "shared",
+    "span": {
+     "allocation_id": 7,
+     "byte_offset": 98304,
+     "byte_len": 16,
+     "byte_end": 98320
+    }
+   },
+   "overlap": {
+    "allocation_id": 7,
+    "byte_offset": 98304,
+    "byte_len": 2,
+    "byte_end": 98306
+   }
+  }
+ },
+ "store, then tcgen05.cp": {
+  "status": "error",
+  "kind": "data_race",
+  "message": "unordered write/read on allocation#0:[98304, 98308) between kernel:0/warp:0/seq:43/source:op:428/loops:[]/lane:0 write shared allocation#0:[98304, 98308) and kernel:0/warp:0/seq:91/source:op:1158/loops:[op:1244@0]/lane:0 read shared allocation#0:[98304, 98816); memory ordering failure: no generic->async proxy bridge from shared::cta to shared::cta orders the accesses",
+  "details": {
+   "status": "error",
+   "kind": "data_race",
+   "access_pair": "write_read",
+   "ordering_domain": "memory",
+   "ordering_failure": "missing_proxy_bridge",
+   "proxy_bridge": {
+    "prior_proxy": "generic",
+    "current_proxy": "async",
+    "prior_domain": "shared_cta",
+    "current_domain": "shared_cta"
+   },
+   "prior": {
+    "operation": {
+     "kernel_index": 0,
+     "global_warp_id": 0,
+     "per_warp_sequence": 43,
+     "source_op_id": 428,
+     "loop_frames": [],
+     "source": {
+      "source_op_id": 428,
+      "kind": "Call",
+      "op_name": "tirx.ptx.st",
+      "source_text": "T.ptx.st(T.cuda.cvta_generic_to_shared(T.address_of(v[16 * (thread_id // 4) + 4 * (thread_id % 4)])), T.Cast(\"uint32\", v_1[0]), \"\", \"\", \"\", \"shared\", \"\", \"\", \"\", \"u32\", \"\")",
+      "source_span": {
+       "kind": "sequential",
+       "spans": [
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 79,
+         "column": 1,
+         "end_line": 79,
+         "end_column": 18
+        },
+        {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 69,
+         "column": 1,
+         "end_line": 69,
+         "end_column": 86
+        }
+       ]
+      }
+     }
+    },
+    "lane": 0,
+    "access_kind": "write",
+    "space": "shared",
+    "span": {
+     "allocation_id": 0,
+     "byte_offset": 98304,
+     "byte_len": 4,
+     "byte_end": 98308
+    }
+   },
+   "current": {
+    "operation": {
+     "kernel_index": 0,
+     "global_warp_id": 0,
+     "per_warp_sequence": 91,
+     "source_op_id": 1158,
+     "loop_frames": [
+      {
+       "loop_site_id": 1244,
+       "iteration_ordinal": 0
+      }
+     ],
+     "source": {
+      "source_op_id": 1158,
+      "kind": "Call",
+      "op_name": "tirx.ptx.tcgen05_cp",
+      "source_text": "T.ptx.tcgen05(v[0] + T.Cast(\"uint32\", 128 + 4 * (v_1 % 2)), v_2[0], \"cp\", \"cta_group::1\", \"32x128b\", \"warpx4\", \"\", \"\", \"\")",
+      "source_span": {
+       "kind": "span",
+       "source_name": "/workspace/kernel.py",
+       "line": 99,
+       "column": 1,
+       "end_line": 99,
+       "end_column": 84
+      }
+     }
+    },
+    "lane": 0,
+    "access_kind": "read",
+    "space": "shared",
+    "span": {
+     "allocation_id": 0,
+     "byte_offset": 98304,
+     "byte_len": 512,
+     "byte_end": 98816
+    }
+   },
+   "overlap": {
+    "allocation_id": 0,
+    "byte_offset": 98304,
+    "byte_len": 4,
+    "byte_end": 98308
+   }
+  }
+ },
+ "tcgen05.cp, then store": {
+  "status": "error",
+  "kind": "data_race",
+  "message": "unordered read/write on allocation#0:[37888, 37892) between kernel:0/warp:5/seq:17/source:op:697/loops:[op:760@0]/lane:0 read shared allocation#0:[37888, 38400) and kernel:0/warp:4/seq:275/source:op:458/loops:[op:569@6]/lane:0 write shared allocation#0:[37888, 37892); memory ordering failure: no async->generic proxy bridge from shared::cta to shared::cta orders the accesses",
+  "details": {
+   "status": "error",
+   "kind": "data_race",
+   "access_pair": "read_write",
+   "ordering_domain": "memory",
+   "ordering_failure": "missing_proxy_bridge",
+   "proxy_bridge": {
+    "prior_proxy": "async",
+    "current_proxy": "generic",
+    "prior_domain": "shared_cta",
+    "current_domain": "shared_cta"
+   },
+   "prior": {
+    "operation": {
+     "kernel_index": 0,
+     "global_warp_id": 5,
+     "per_warp_sequence": 17,
+     "source_op_id": 697,
+     "loop_frames": [
+      {
+       "loop_site_id": 760,
+       "iteration_ordinal": 0
+      }
+     ],
+     "source": {
+      "source_op_id": 697,
+      "kind": "Call",
+      "op_name": "tirx.ptx.tcgen05_cp",
+      "source_text": "T.ptx.tcgen05(v[0] + (T.uint32(64) + T.Cast(\"uint32\", 4 * (v_1 % 2))), v_2[0] + T.Cast(\"uint64\", v_1 % 6) * T.uint64(32), \"cp\", \"cta_group::1\", \"32x128b\", \"warpx4\", \"\", \"\", \"\")",
+      "source_span": {
+       "kind": "span",
+       "source_name": "/workspace/kernel.py",
+       "line": 122,
+       "column": 1,
+       "end_line": 122,
+       "end_column": 71
+      }
+     }
+    },
+    "lane": 0,
+    "access_kind": "read",
+    "space": "shared",
+    "span": {
+     "allocation_id": 0,
+     "byte_offset": 37888,
+     "byte_len": 512,
+     "byte_end": 38400
+    }
+   },
+   "current": {
+    "operation": {
+     "kernel_index": 0,
+     "global_warp_id": 4,
+     "per_warp_sequence": 275,
+     "source_op_id": 458,
+     "loop_frames": [
+      {
+       "loop_site_id": 569,
+       "iteration_ordinal": 6
+      }
+     ],
+     "source": {
+      "source_op_id": 458,
+      "kind": "Call",
+      "op_name": "tirx.ptx.st",
+      "source_text": "T.ptx.st(T.cuda.cvta_generic_to_shared(T.address_of(v_1[v % 6 * 512 + 16 * lane_id])), v_2[0], \"\", \"\", \"\", \"shared\", \"\", \"\", \"\", \"u32\", \"\")",
+      "source_span": {
+       "kind": "span",
+       "source_name": "/workspace/kernel.py",
+       "line": 83,
+       "column": 1,
+       "end_line": 83,
+       "end_column": 75
+      }
+     }
+    },
+    "lane": 0,
+    "access_kind": "write",
+    "space": "shared",
+    "span": {
+     "allocation_id": 0,
+     "byte_offset": 37888,
+     "byte_len": 4,
+     "byte_end": 37892
+    }
+   },
+   "overlap": {
+    "allocation_id": 0,
+    "byte_offset": 37888,
+    "byte_len": 4,
+    "byte_end": 37892
+   }
+  }
+ }
+}
