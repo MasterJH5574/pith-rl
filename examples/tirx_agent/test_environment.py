@@ -235,6 +235,9 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
         from .enroot_environment import EnrootEnvironment
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            live = subprocess.Popen(['sleep', '60'])  # its pagemap reads without end; /proc/self is a process that ended
+            self.addCleanup(live.wait)
+            self.addCleanup(live.kill)
             (root / 'other.py').write_text('source\n')
             os.mkfifo(root / 'pipe')
             kernel = root / 'kernel.py'
@@ -256,7 +259,8 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
                     'device': lambda: kernel.symlink_to('/dev/zero'), 'directory': kernel.mkdir,
                     'unreadable': lambda: (kernel.write_text('source\n'), kernel.chmod(0)),
                     **{f'link to {path}': lambda path=path: kernel.symlink_to(path)
-                       for path in ('/proc/self/mem', '/proc/self/attr/exec', '/proc/self/pagemap')},
+                       for path in ('/proc/self/mem', '/proc/self/attr/exec', '/proc/self/pagemap',
+                                    f'/proc/{live.pid}/pagemap')},
                     'dangling link': lambda: kernel.symlink_to('none'), 'nothing': lambda: None}
             for name, make in made.items():
                 make()
@@ -288,7 +292,10 @@ class InfrastructureTests(unittest.IsolatedAsyncioTestCase):
                         with self.assertRaisesRegex(RuntimeError, f'exit {code}$'):
                             await environment.artifact()
         self.assertIn('argv, limit = ARTIFACT_ARGV, 1_000_000', Path(enroot_worker.__file__).read_text())
-        self.assertIn("ARTIFACT_SECONDS) if method == 'artifact'", Path(enroot_worker.__file__).read_text())
+        self.assertEqual(enroot_worker.ARTIFACT_SECONDS, 60)
+        self.assertIn("seconds = min(args.timeout, ARTIFACT_SECONDS) if method == 'artifact' else args.timeout",
+                      Path(enroot_worker.__file__).read_text())
+        self.assertIn('argv, timeout=seconds, limit=limit,', Path(enroot_worker.__file__).read_text())
 
     async def test_command_timeout_in_live_sandbox_remains_feedback(self):
         timeout=response(124,timed_out=True)
