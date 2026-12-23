@@ -757,6 +757,62 @@ def unresolved_cause(source, message, only=None):
                                others=f' (also called at line {ranges(calls[1:])})' if calls[1:] else '')
 
 
+# One operand too many before the modes of cu_tensor_map_encode_tiled moves each later one by a place, and NumSim's text
+# names only the value it does not know: two grouped GEMM episodes read "fill_mode enum value 2" and looked at the fill mode.
+TENSOR_MAP = ('{where}: tensor map{name} was encoded with {values}. cu_tensor_map_encode_tiled reads its operands after the data '
+              'pointer in this order: {rank} dimensions, {strides} byte strides, {rank} box sizes, {rank} element strides, '
+              'interleave, swizzle, l2_promotion, oob_fill and, optionally, force_cu_dtype.')
+TENSOR_MAP_MODES = ('interleave', 'swizzle', 'l2_promotion', 'oob_fill', 'force_cu_dtype')
+TENSOR_MAPS_SHOWN = 2
+
+
+def tensor_map_notes(message, nodes, path, source):
+    """TENSOR_MAP for the encodes among IR `nodes` that a checker's text about a host tensor map can be about: with the
+    mode's value when it gives one, else all."""
+    if 'host TensorMap ' not in message:
+        return []
+    found = re.search(r'host TensorMap (\w+) enum value (-?\d+) ', message)
+    mode, value = ({'fill_mode': 'oob_fill'}.get(found[1], found[1]), int(found[2])) if found else (None, None)
+    notes, target = {}, os.path.realpath(str(path))
+    calls = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call) and n.args
+             and getattr(n.func, 'attr', None) == 'cu_tensor_map_encode_tiled']
+    for position, node in enumerate(nodes):
+        if str(getattr(getattr(node, 'op', None), 'name', '')) != 'tirx.cuda.tensormap_encode_tiled':
+            continue
+        modes = {name: int(getattr(node.attrs, name)) for name in TENSOR_MAP_MODES}
+        if mode in modes and modes[mode] != value:
+            continue
+        rank, (_, _, *shape) = int(node.attrs.rank), node.args
+        groups, start = [], 0
+        for name, size in (('dimensions', rank), ('byte strides', rank - 1), ('box', rank), ('element strides', rank)):
+            groups.append(f'{name} [{", ".join(str(getattr(x, "value", x))[:40] for x in shape[start:start + size])}]')
+            start += size
+        if modes['force_cu_dtype'] == -1:
+            modes.pop('force_cu_dtype')  # not given
+        # The call has no location of its own; its statement, the next node, has the kernel's.
+        line = next((found[0] for near in nodes[position:position + 2]
+                     if (found := location_lines(getattr(near, 'loc', None), target))), None)
+        name = next((f' {ast.unparse(call.args[0])[:60]}' for call in calls if line and call.lineno <= line <= call.end_lineno), '')
+        values = ', '.join(groups + [f'{key}={value}' for key, value in modes.items()])
+        notes[TENSOR_MAP.format(where=f'kernel.py:{line}' if line else 'kernel.py', name=name, values=values, rank=rank,
+                                strides=rank - 1)] = None
+    return list(notes)[:TENSOR_MAPS_SHOWN]
+
+
+def note_tensor_maps(report, func, path, source):
+    """Add TENSOR_MAP to the findings about a tensor map, in the model's own check. Only their text changes."""
+    if WARNINGS is None:
+        return
+    try:
+        from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
+        for finding in report.get('findings') or []:
+            if 'host TensorMap ' in str(finding.get('message')):
+                notes = tensor_map_notes(finding['message'], list(post_order_nodes(func.body)), path, source)
+                finding['message'] = '\n'.join([finding['message'], *notes])
+    except Exception:
+        return
+
+
 def registry_task():
     """The installed registry entry of this sandbox's TIRX_TASK, or None for GEMM and attention."""
     task = os.environ.get('TIRX_TASK', '')
@@ -1655,6 +1711,7 @@ def check_registry_task(path, mode, spec):
             report = (representative_check(mode, normalized, inputs, normalization)
                       or getattr(tirx_harness, mode)(normalized, inputs).to_dict())
             report['analysis_normalization'] = normalization
+            note_tensor_maps(report, func, path, source)
         elif mode == 'numsim':
             from public_case import registry_case
             report = {**run_numsim(registry_case(spec), func, normalized, inputs),
@@ -1950,6 +2007,7 @@ def check(path, mode, entry=None):
             report = (representative_check(mode, normalized, inputs, normalization)
                       or getattr(tirx_harness, mode)(normalized, inputs).to_dict())
             report['analysis_normalization'] = normalization
+            note_tensor_maps(report, func, path, source)
         elif mode == 'numsim':
             # One exact case is an API/numerical probe, not a substitute for the independent GPU case suite.
             from public_case import attention_case, gemm_case

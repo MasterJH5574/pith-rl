@@ -1355,6 +1355,41 @@ class UncompilableCallTests(HarnessTool):
                                  said + self.UNRESOLVED)
 
 
+class TensorMapNoteTests(HarnessTool):
+    MESSAGE = 'host TensorMap fill_mode enum value 2 is not supported by NumSim'
+
+    SOURCE = 'txl.cu_tensor_map_encode_tiled(a_map, "uint8", 3)\ntxl.cu_tensor_map_encode_tiled(\n    b_map, "uint8", 3)\n'
+
+    def encode(self, *modes, line):
+        modes = dict(zip(('interleave', 'swizzle', 'l2_promotion', 'oob_fill', 'force_cu_dtype'), modes))
+        shape = (1024, 512, 4, 1024, 524288, 128, 128, 1, 1, 1, 1)
+        return [node('tirx.cuda.tensormap_encode_tiled', types.SimpleNamespace(name='v'), types.SimpleNamespace(name='B'), *shape,
+                     attrs=types.SimpleNamespace(rank=3, **modes)), node('', line=line)]  # the call, then its statement
+
+    def note(self, message, *nodes, own=True):
+        with self.tool() as tool, ir_modules():
+            tool.WARNINGS = [] if own else None
+            report = {'findings': [{'kind': 'analysis_incomplete', 'message': message}]}
+            body = [node for group in nodes for node in group]
+            tool.note_tensor_maps(report, types.SimpleNamespace(body=body), '/w/kernel.py', self.SOURCE)
+            return report['findings'][0]['message']
+
+    def test_the_map_and_its_operands_are_said_as_parsed(self):
+        # Grouped GEMM ep9: 16 operands for rank 3, one element stride more than the three.
+        shifted, good = self.encode(1, 0, 3, 2, 0, line=2), self.encode(0, 3, 2, 0, -1, line=1)
+        text = self.note(self.MESSAGE, good, shifted)
+        self.assertEqual(text, self.MESSAGE + (
+            '\nkernel.py:2: tensor map b_map was encoded with dimensions [1024, 512, 4], byte strides [1024, 524288], box '
+            '[128, 128, 1], element strides [1, 1, 1], interleave=1, swizzle=0, l2_promotion=3, oob_fill=2, force_cu_dtype=0. '
+            'cu_tensor_map_encode_tiled reads its operands after the data pointer in this order: 3 dimensions, 2 byte strides, 3 '
+            'box sizes, 3 element strides, interleave, swizzle, l2_promotion, oob_fill and, optionally, force_cu_dtype.'))
+        both = self.note('host TensorMap rank must be in 1..5, got 0', good, shifted)
+        self.assertEqual((both.count('was encoded with'), 'force_cu_dtype=-1' in both), (2, False))
+        self.assertEqual(self.note('another', shifted), 'another')
+        self.assertEqual(self.note(self.MESSAGE, shifted, own=False), self.MESSAGE)
+        self.assertEqual(self.note(self.MESSAGE, [node('tirx.cuda.tensormap_encode_tiled')]), self.MESSAGE)  # not as expected
+
+
 class ModuleRulesTests(HarnessTool):
     """dump and probe refuse a compiled kernel for what the GPU evaluation's prepare step refuses, in its words."""
 
