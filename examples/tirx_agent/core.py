@@ -571,19 +571,25 @@ def next_step_setting(config):
     return version
 
 
-def next_step(shown, kind=None, version=True):
+# The errors that the gpu_run text is true for: a launch the GPU refused, or stopped for its time, did not crash.
+MEMORY_FAULT = re.compile(r'illegal ?(memory access|address)|misaligned ?address', re.IGNORECASE)
+
+
+def next_step(shown, kind=None, version=True, evaluated_by=None):
     """The next_step of a tool_result (evaluate_next_step), or None where there is nothing to add to its message;
-    kind is the report's failure_kind."""
+    kind and evaluated_by are the report's."""
     if shown.get('status') == 'passed':
         return NEXT_STEP_PASSED
     if shown.get('status') == 'not_graded':
         if version == 'v2' and kind in DETERMINISTIC_UNGRADED:
             return NEXT_STEP_NOT_GRADED_SAME
         return NEXT_STEP_NOT_GRADED
-    if kind == 'kernel_timeout':
-        # The gpu_run text is about crashes, and a kernel that did not finish did not crash.
+    stage = shown.get('stage')
+    if stage == 'gpu_run' and not MEMORY_FAULT.search(str(shown.get('message'))):
         return None
-    return NEXT_STEPS.get(shown.get('stage'))
+    if stage == 'source_rules' and evaluated_by == 'gpu':
+        return None  # a rule of the compiled module, which only the GPU worker checks
+    return NEXT_STEPS.get(stage)
 
 
 # "evaluate_reuse" (generate.py; off by default): an evaluate of kernel.py bytes this episode has already
@@ -754,7 +760,7 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
         timing = _timing(best['report'], start_ms)
         shown['best'] = {'candidate': best['id'], **{k: timing[k] for k in BEST_KEYS if k in timing}}
     if next_steps and not (isinstance(unchecked, dict) and not report.get('correct')):
-        step = next_step(shown, kind, next_steps)
+        step = next_step(shown, kind, next_steps, report.get('evaluated_by'))
         if kind == 'checker_findings' and shown.get('status') == 'failed' and findings & {'next_step', 'report_file'}:
             step = feedback.checker_next_step(tool, check, findings, source,
                                               (shown.get('details') or {}).get('full_report'))
@@ -1803,8 +1809,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 hint = hint.replace('Use exactly one supplied native function', 'Use the supplied native functions'
                                     ).replace(' or multiple calls', '')
             if cut:
-                hint = ('Reasoning counts toward this limit. A tool call runs only if it is complete before the '
-                        'limit.')
+                hint = 'Reasoning counts toward this limit. A turn cut there runs no tool call.'
             return {"error": str(exc), "hint": hint}
 
         try:

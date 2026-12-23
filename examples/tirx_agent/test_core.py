@@ -968,6 +968,22 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         for text in (NEXT_STEP_PASSED, NEXT_STEP_NOT_GRADED, *NEXT_STEPS.values()):
             self.assertNotRegex(text.lower(), r'rmsnorm|silu|gemm|attention|quant|gdn|kda')
 
+    def test_a_next_step_is_shown_only_where_it_is_true(self):
+        from .core import NEXT_STEPS
+        def step(kind, error, by='gpu'):
+            return tool_result({'correct': False, 'failure_kind': kind, 'evaluated_by': by, 'error': error}, 1, None,
+                               messages='v10', next_steps='v2').get('next_step')
+        for error in ('CUDA error: an illegal memory access was encountered (cudaErrorIllegalAddress)',
+                      'cudaErrorIllegalAddress (700)', 'cudaErrorMisalignedAddress (716)', 'CUDA: misaligned address'):
+            self.assertEqual(step('gpu_runtime_error', error), NEXT_STEPS['gpu_run'], error)
+        for kind, error in (('gpu_runtime_error', 'cudaErrorLaunchOutOfResources: too many resources requested'),
+                            ('gpu_runtime_error', 'cudaErrorInvalidConfiguration: invalid configuration argument'),
+                            ('gpu_runtime_error', 'cudaErrorLaunchTimeout: the launch timed out'),
+                            ('runtime_crash', 'The kernel crashed the evaluation process with SIGSEGV while loading')):
+            self.assertIsNone(step(kind, error), error)
+        self.assertEqual(step('source_contract', 'a rule', 'cpu_gate'), NEXT_STEPS['source_rules'])
+        self.assertIsNone(step('source_contract', 'a rule of the module'))
+
     def test_evaluate_next_step_v2_splits_not_graded_by_retry(self):
         from .core import (DETERMINISTIC_UNGRADED, NEXT_STEP_NOT_GRADED, NEXT_STEP_NOT_GRADED_SAME, NEXT_STEPS,
                            next_step_setting)
@@ -2987,7 +3003,7 @@ class ControllerFixTests(unittest.IsolatedAsyncioTestCase):
         live = self.tokenizer.decode(result.tokens)
         self.assertNotIn('thinking', live)
         self.assertIn(CUT_TURN_NOTE.format(cap=1000), live)
-        self.assertIn('A tool call runs only if it is complete before the limit.', live)
+        self.assertIn('A turn cut there runs no tool call.', live)
         self.assertEqual(result.metadata['tirx_termination'], 'submitted')
 
     def warnings(self, result):

@@ -38,7 +38,8 @@ def tool_files():
 INSTRUCTIONS = f"""Testing tools: run them with run_command. They grade nothing and record no candidate.
 - python /opt/harness_check.py MODE /workspace/kernel.py checks the kernel on the CPU. MODE is dump
   (traces and compiles it, and writes the CUDA and PTX code), synccheck (synchronization), racecheck
-  (data races), numsim (runs one numerical case in a simulator) or probe (these four in turn).
+  (data races), numsim (runs one numerical case in a simulator) or probe (these four in
+  turn, up to the first failure).
 - python {DIRECTORY}/kcoral_python.py --send FILE -- SCRIPT.py runs any Python script
   on a B200 GPU and returns its output. kcoral_nsys.py, kcoral_ncu.py,
   kcoral_compute_sanitizer.py and kcoral_iket.py in the same directory run Nsight Systems,
