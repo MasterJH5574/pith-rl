@@ -2688,10 +2688,12 @@ def finding_where(finding, source_lines, operations):
     details = finding.get('details')
     access = MESSAGE_ACCESS.search(str(finding.get('message') or ''))
     default = {'load': 'read', 'store': 'write'}[access[1]] if access else None
-    sites, anchor, tir = {}, None, None
+    sites, anchor, tir, named = {}, None, None, None
     for role, kernel, record in _records(details):
         chain = _span_chain(record.get('source_span'))
         if 'scope' in record:
+            # An anchor of the scope operation is the statement itself, as evaluate reads it (finding_feedback.kernel_sites).
+            named = named or (chain if record['scope'] == 'operation' else None)
             anchor = anchor or ((record['scope'], chain[-1]) if chain and record['scope'] in ANCHOR else None)
             continue
         if not chain and _int(record.get('source_op_id')) is not None and kernel is not None:
@@ -2707,6 +2709,8 @@ def finding_where(finding, source_lines, operations):
             chain = operations.get((int(kernel), int(op)))
             if chain:
                 sites.setdefault(chain[-1], (None, chain[:-1]))
+    if named and not sites:
+        sites[named[-1]] = (None, named[:-1])
     if sites:
         parts = [(f'{role or default} at ' if role or default else '') + _statement(source_lines, line, callers)
                  for line, (role, callers) in list(sites.items())[:WHERE_SHOWN]]

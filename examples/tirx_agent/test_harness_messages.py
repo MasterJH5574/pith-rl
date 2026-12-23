@@ -18,7 +18,7 @@ import types
 import unittest
 from unittest import mock
 
-from . import task_registry
+from . import finding_feedback, task_registry
 
 # Loaded once, before tool()'s patch of sys.modules: a module first imported inside it is dropped and imported
 # again by the next test, which NumPy refuses.
@@ -1047,6 +1047,21 @@ class WhereAndStopTests(HarnessTool):
                    'details': {'operation': {'source_op_id': 7, 'source': {
                        'source_op_id': 7, 'kind': 'TensorLoad', 'source_text': 'v[129]', 'source_span': None}}}}
         self.assertEqual(self.where(element), 'no kernel.py line recorded for the operation; its TIR form: `v[129]`')
+
+    def test_an_anchor_of_an_operation_is_its_line(self):
+        # Blockwise FP8 (best start), episode 16: evaluate named line 85, the model's own check no line.
+        message = 'NumSim does not yet support all reachable TIRx nodes: op#268:buffer:v:has no declared physical view'
+        anchor = {'scope': 'operation', 'kernel_index': 0, 'source_text': message, 'source_span': located(1, 4)['source']['source_span']}
+        finding = {'status': 'incomplete', 'kind': 'analysis_incomplete', 'message': message, 'details': {
+            'kind': 'analysis_incomplete', 'reason': 'native_frontend_unsupported', 'source_anchor': anchor}}
+        self.assertEqual(self.where(finding), 'kernel.py:4 `b = 2`')
+        self.assertEqual(finding_feedback.where(finding, KERNEL_SOURCE), 'kernel.py:4 `b = 2`')
+        # The line of an operation that the finding records itself comes first, and an anchor without a line adds none.
+        finding['details']['operation'] = located(585, 3)
+        self.assertEqual(self.where(finding), 'kernel.py:3 `a = 1`')
+        del finding['details']['operation']
+        anchor['source_span'] = None
+        self.assertEqual(self.where(finding), 'no kernel.py line recorded for the operation')
 
     def test_ids_are_per_kernel(self):
         # The same source_op_id in another kernel of the module is another operation: never its line.
