@@ -170,8 +170,6 @@ path = '/workspace/kernel.py'
 spec = h.registry_task()
 if spec is not None:
     entry, parameters = spec['entry'], tuple(spec['parameters'])
-elif os.environ.get('TIRX_TASK') == 'attention':
-    entry, parameters = 'attention', ('Q', 'K', 'V', 'O')
 else:
     entry, parameters = 'gemm', ('A', 'B', 'C')
 source = open(path).read()
@@ -432,7 +430,7 @@ BEST_KEYS = ('latency_ms', START_SPEEDUP, 'speedup')
 def _timing(report, start_ms=None):
     """A passing report's latency and its speedup: over the start kernel's start_ms, or, without a start kernel
     (None), over PyTorch with the PyTorch time (performance_reward.baseline_ms: the task's stored one), where
-    that is the task's baseline (the registry tasks and attention; GEMM's is a TIRx kernel)."""
+    that is the task's baseline (GEMM's is a TIRx kernel)."""
     timing = {'latency_ms': report['latency_ms']}
     if start_ms is not None:
         timing[START_SPEEDUP] = float(f'{start_ms / report["latency_ms"]:.3g}')
@@ -1155,7 +1153,7 @@ NO_EXPORT_INSIDE = ', inside `def {name}(...)`'
 
 
 def kernel_entry(metadata):
-    """The export name of a dataset row's task (its registry entry; gemm and attention by name), or
+    """The export name of a dataset row's task (its registry entry; gemm by name), or
     None for a task this cannot name."""
     from . import task_registry
     task = metadata.get('task')

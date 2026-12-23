@@ -245,7 +245,7 @@ class DeviceCompileTests(unittest.TestCase):
         self.assertEqual(json.loads(out.read()), {'prepared': True})
         self.assertIn(b'kernel print while tracing', err.read())
         # The other worker entries wrap their prepare step the same way.
-        for name in ('b200_worker.py', 'attention_worker.py', 'task_worker.py'):
+        for name in ('b200_worker.py', 'task_worker.py'):
             main = next(n for n in ast.parse((BASE / name).read_text()).body
                         if isinstance(n, ast.FunctionDef) and n.name == 'main')
             withs = [n for n in ast.walk(main) if isinstance(n, ast.With)

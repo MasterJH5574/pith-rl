@@ -35,7 +35,7 @@ def repin(executor, options):
                 for task in shaped for label, before in executor['shape_files'][task].items()]
     for task, label, old, new in checked:
         if task in LEGACY_TASKS or not old:
-            continue  # GEMM and attention: their guide only, which no option replaces
+            continue  # GEMM: its guide only, which no option replaces
         documents = set(knowledge_base_mounts(task, own, label)) | set(knowledge_base_mounts(task, options, label))
         before = {path: pin for path, pin in old.items() if path not in documents}
         after = {path: pin for path, pin in new.items() if path not in documents}

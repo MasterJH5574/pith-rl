@@ -1225,16 +1225,15 @@ class LocalBuildJudgeTests(unittest.TestCase):
           'latency_ms':0.007,'baseline_ms':0.04,'generated_code':{'candidate_cuda':'code'}}
 
  def submitted(self,directory,split=True):
-  """The program one attention evaluation submits, with SPLIT_MEASURE as given."""
+  """The program one evaluation submits, with SPLIT_MEASURE as given."""
   from . import kcoral_evaluator as module
-  evaluator=make_evaluator(directory,task='attention');client=self.client({})
+  evaluator=make_evaluator(directory);client=self.client({})
   client.execute.side_effect=RuntimeError('submitted')
-  attention={k:v for k,v in ARTIFACTS.items() if k!='reference.so'}
   with patch.object(module,'Client') as cls, patch.object(module,'SPLIT_MEASURE',split):
    cls.return_value.__enter__.return_value=client
    with self.assertRaisesRegex(RuntimeError,'submitted'):
-    evaluate(evaluator,'source',Path(directory)/'evaluation',True,build=lambda f:ready_build(f,attention))
-  manifest={'artifact_sha256':ready_build({},attention)['artifact_sha256'],'large_compile':True}
+    evaluate(evaluator,'source',Path(directory)/'evaluation',True)
+  manifest={'artifact_sha256':DIGESTS,'large_compile':True}
   return evaluator,client.execute.call_args.args[0],manifest
 
  def test_program_uploads_built_libraries_then_prepares_off_and_measures_on_the_gpu(self):
@@ -1242,17 +1241,17 @@ class LocalBuildJudgeTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as directory:
    evaluator,program,manifest=self.submitted(directory)
   ops=program.instructions
-  self.assertEqual([(i['op'],i['kind'],i['path']) for i in ops[:2]],
-                   [('upload','file','prepared/candidate.so'),('upload','file','prepared/prepare.json')])
-  self.assertEqual((ops[2]['op'],ops[2]['kind']),('upload','module'))
+  self.assertEqual([(i['op'],i['kind'],i['path']) for i in ops[:3]],
+                   [('upload','file',f'prepared/{name}') for name in sorted(ARTIFACTS)])
+  self.assertEqual((ops[3]['op'],ops[3]['kind']),('upload','module'))
   # module -> get_function(prepare, cpu_only) -> get_function(measure) -> run prepare -> run measure -> return
-  self.assertEqual([i['op'] for i in ops[3:]],['get_function','get_function','run','run','return'])
-  prepare,measure,run_prepare,run_measure,returned=ops[3:]
+  self.assertEqual([i['op'] for i in ops[4:]],['get_function','get_function','run','run','return'])
+  prepare,measure,run_prepare,run_measure,returned=ops[4:]
   self.assertEqual((prepare['name'],prepare.get('cpu_only')),('prepare_measure',True))
   self.assertEqual(measure['name'],'measure_prepared');self.assertFalse(measure.get('cpu_only',False))
-  self.assertEqual([prepare['module'],measure['module']],[{'$ref':ops[2]['id']}]*2)
+  self.assertEqual([prepare['module'],measure['module']],[{'$ref':ops[3]['id']}]*2)
   self.assertEqual(run_prepare['fn'],{'$ref':prepare['id']})
-  self.assertEqual(run_prepare['args'][1:],['attention_worker.py',manifest])
+  self.assertEqual(run_prepare['args'][1:],['b200_worker.py',manifest])
   files=run_prepare['args'][0]
   self.assertEqual(files['kernel.py'],'source')
   self.assertEqual(files['measure_launcher.py'],(BASE/'measure_launcher.py').read_text())
@@ -1270,7 +1269,7 @@ class LocalBuildJudgeTests(unittest.TestCase):
   self.assertEqual([f['name'] for f in functions],['measure_isolated'])
   self.assertNotIn('cpu_only',functions[0])
   self.assertEqual(len(runs),1)
-  self.assertEqual(runs[0]['args'][1:],['attention_worker.py',manifest])
+  self.assertEqual(runs[0]['args'][1:],['b200_worker.py',manifest])
   self.assertEqual(runs[0]['args'][0],{**evaluator.files,'kernel.py':'source'})
   self.assertEqual(ops[-1],{'op':'return','key':'evaluation','value':{'$ref':runs[0]['id']}})
 
@@ -1489,10 +1488,10 @@ class LocalBuildJudgeTests(unittest.TestCase):
 
  def test_forged_linked_or_unexpected_uploads_never_reach_the_gpu(self):
   import os,tempfile
-  attention={k:v for k,v in ARTIFACTS.items() if k!='reference.so'}
+  partial={k:v for k,v in ARTIFACTS.items() if k!='reference.so'}
   cases={'forged':(ARTIFACTS,{**DIGESTS,'candidate.so':'0'*64},'b200_worker.py','does not match'),
-         'missing':(attention,DIGESTS,'b200_worker.py','No such file'),
-         'set':(ARTIFACTS,DIGESTS,'attention_worker.py','Unexpected prepared artifact set'),
+         'missing':(partial,DIGESTS,'b200_worker.py','No such file'),
+         'set':(ARTIFACTS,DIGESTS,'silu_and_mul_worker.py','Unexpected prepared artifact set'),
          'link':(ARTIFACTS,DIGESTS,'b200_worker.py','Too many levels|symbolic link')}
   for name,(uploaded,digests,entry,error) in cases.items():
    executor=self.executor();calls=self.fake_sandbox(executor)
@@ -1583,15 +1582,15 @@ class LocalBuildJudgeTests(unittest.TestCase):
 
  def test_docker_build_matches_the_judge_sandbox_layout(self):
   from . import judge_build
-  command=judge_build.docker_command('image',Path('/t'),Path('/l'),'attention_worker.py',True)
+  command=judge_build.docker_command('image',Path('/t'),Path('/l'),'b200_worker.py',True)
   for flag in ('--user=65534:65534','--network=none','--read-only','--cap-drop=ALL','/t:/opt/trusted:ro',
                'LD_LIBRARY_PATH=/run/judge-loader','CUDA_VISIBLE_DEVICES=','NVIDIA_VISIBLE_DEVICES=void'):
    self.assertIn(flag,command)
-  self.assertIn('--cpu=850:855',command[-1]);self.assertIn('/opt/trusted/attention_worker.py prepare',command[-1])
+  self.assertIn('--cpu=850:855',command[-1]);self.assertIn('/opt/trusted/b200_worker.py prepare',command[-1])
   self.assertNotIn('--gpus',command)
 
  def test_workers_split_compile_from_timing(self):
-  for name in ('b200_worker.py','attention_worker.py'):
+  for name in ('b200_worker.py',):
    source=(BASE/name).read_text()
    prepare=source[source.index('def prepare('):source.index('def measure(')]
    measure=source[source.index('def measure('):source.index('def main(')]
@@ -1696,7 +1695,7 @@ class MeasureLauncherTests(unittest.TestCase):
   import importlib.util,json
   if any(importlib.util.find_spec(m) is None for m in ('torch','tvm_ffi','tvm_tirx')):
    self.skipTest('the TIRx runtime is not installed here')
-  trusted={name:(BASE/name).read_text() for name in ('gpu_timing.py','factory_contract.py','attention_reference.py')}
+  trusted={name:(BASE/name).read_text() for name in ('gpu_timing.py','factory_contract.py')}
   trusted['harness_benchmark_common.py']=(BASE/'upstream/benchmark_common.py').read_text()
   out=self.launch('b200_worker.py','60',preload=None,extra=trusted,timeout=300)
   self.assertEqual(out.returncode,0,out.stderr[-3000:])

@@ -6,6 +6,7 @@ sha256 digests). ``snapshot`` computes the same record through today's code; the
 """
 import hashlib
 import json
+import math
 from pathlib import Path
 import tempfile
 import unittest
@@ -16,9 +17,9 @@ from .task_registry import UncalibratedTask
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = Path(__file__).with_name('testdata') / 'task_registry_golden.json'
-LEGACY = ('gemm', 'attention')
+LEGACY = ('gemm',)
 # GEMM v11 (no public-factory submissions) has its own B200 calibration; v10 keeps its entry.
-CALIBRATED_LEGACY = ('gemm', 'attention')
+CALIBRATED_LEGACY = ('gemm',)
 
 
 def digest(text):
@@ -29,13 +30,13 @@ def snapshot():
     """The golden record's fields, computed through the current code paths."""
     out = {}
     prompts = {}
-    for task, size in (('gemm', 128), ('gemm', 1024), ('attention', 128)):
+    for task, size in (('gemm', 128), ('gemm', 1024)):
         for turns, context in ((48, 131072), (48, 32768), (7, 1000), (60, 65536)):
             prompts[f'{task}/{size}/{turns}/{context}'] = digest(explore_b200.task_prompt(size, turns, context, task))
     prompts['default'] = digest(explore_b200.task_prompt())
     out['task_prompt_sha256'] = prompts
     errors = {}
-    for args in ((256, 48, 1, 'gemm'), (1024, 48, 1, 'attention'), (128, 48, 1, 'conv'), (128, 0, 1, 'gemm'), (128, 1, 0, 'gemm')):
+    for args in ((256, 48, 1, 'gemm'), (128, 48, 1, 'attention'), (128, 48, 1, 'conv'), (128, 0, 1, 'gemm'), (128, 1, 0, 'gemm')):
         try:
             explore_b200.task_prompt(*args)
             errors[repr(args)] = None
@@ -44,13 +45,13 @@ def snapshot():
     out['task_prompt_errors'] = errors
     out['generate_TASK_IDS'] = generate.TASK_IDS
     trusted = {}
-    for task, size in (('gemm', 128), ('gemm', 1024), ('attention', 128)):
+    for task, size in (('gemm', 128), ('gemm', 1024)):
         task_id, worker, reference, files = kcoral_evaluator.trusted_files(task, size)
         trusted[f'{task}/{size}'] = {'task_id': task_id, 'worker': worker, 'reference_name': reference,
                                      'files': {k: digest(v) for k, v in sorted(files.items())}, 'order': list(files)}
     out['trusted_files'] = trusted
     out['default_image'] = {t: kcoral_evaluator.default_image({'backend': 'docker'}, t) for t in LEGACY}
-    enroot = {'backend': 'enroot', 'tasks': {'gemm': {'source_image': 'G'}, 'attention': {'source_image': 'A'}}}
+    enroot = {'backend': 'enroot', 'tasks': {'gemm': {'source_image': 'G'}}}
     out['default_image_enroot'] = {t: kcoral_evaluator.default_image(enroot, t) for t in LEGACY}
     out['calibration'] = {k: list(v) for k, v in sorted(performance_reward.CALIBRATION.items())}
     out['harness_calibration_tasks'] = sorted(performance_reward.HARNESS_CALIBRATION['tasks'])
@@ -61,7 +62,7 @@ def snapshot():
     out['committed_jsonl_sha256'] = {n: digest(v) for n, v in committed.items()}
     out['prepare_data_matches_committed'] = rows == [committed[n] for n in active] and ''.join(rows) == committed['tasks']
     evaluators = {}
-    for task, size in (('gemm', 128), ('gemm', 1024), ('attention', 128), ('attention', 1024), ('gemm', 256)):
+    for task, size in (('gemm', 128), ('gemm', 1024), ('gemm', 256)):
         with tempfile.TemporaryDirectory() as directory:
             try:
                 evaluator = kcoral_evaluator.KcoralEvaluator(Path(directory) / 'x', task=task, size=size,
@@ -94,7 +95,7 @@ class LegacyTaskEquivalenceTests(unittest.TestCase):
                 self.assertEqual(current[key], golden[key])
 
     def test_trusted_files_keep_their_upload_order_and_bytes(self):
-        for task, size in (('gemm', 128), ('gemm', 1024), ('attention', 128)):
+        for task, size in (('gemm', 128), ('gemm', 1024)):
             _, _, _, files = kcoral_evaluator.trusted_files(task, size)
             for name, source in files.items():
                 if name == 'factory_worker.py':
@@ -111,7 +112,7 @@ class LegacyTaskEquivalenceTests(unittest.TestCase):
         calibrated = performance_reward.HARNESS_CALIBRATION['tasks']
         shapes = [(name, size, shape) for name, task in task_registry.tasks().items()
                   for size, shape in task.shapes.items() if shape.task_id in calibrated]
-        self.assertTrue({'gemm', 'attention', 'gemm_mlp'} <= {name for name, _, _ in shapes})
+        self.assertTrue({'gemm', 'gemm_mlp'} <= {name for name, _, _ in shapes})
         for name, size, shape in shapes:
             with self.subTest(task_id=shape.task_id):
                 entry = task_registry.calibration(shape.task_id)
@@ -121,9 +122,9 @@ class LegacyTaskEquivalenceTests(unittest.TestCase):
                 self.assertEqual(digest(files[reference]), entry['reference_sha256'])
 
     def test_expected_artifacts_follow_the_worker_as_before(self):
-        for task, size in (('gemm', 128), ('gemm', 1024), ('attention', 128)):
+        for task, size in (('gemm', 128), ('gemm', 1024)):
             shape = task_registry.get_task(task).shape(size)
-            legacy = {'prepare.json', 'candidate.so'} | ({'reference.so'} if shape.worker != 'attention_worker.py' else set())
+            legacy = {'prepare.json', 'candidate.so', 'reference.so'}
             self.assertEqual(set(shape.artifacts), legacy)
 
     def test_sandbox_image_is_unchanged(self):
@@ -195,7 +196,7 @@ class RegistryRefusalTests(unittest.TestCase):
     def test_unknown_tasks_and_shapes_are_refused(self):
         for call in (lambda: task_registry.get_task('conv'),
                      lambda: task_registry.trusted_files('gemm', 256),
-                     lambda: task_registry.task_prompt('attention', 1024),
+                     lambda: task_registry.task_prompt('silu_and_mul', 1024),
                      lambda: task_registry.require_runnable('gemm', 512)):
             with self.subTest(call=call), self.assertRaises(ValueError):
                 call()
@@ -211,10 +212,33 @@ class RegistryRefusalTests(unittest.TestCase):
         self.assertIn(generate.TASK_IDS['gemm'], calibration['tasks'])
         self.assertNotIn(generate.TASK_IDS['gemm'], calibration['pending'])
 
+    def test_a_retired_task_cannot_run_and_its_records_stay_readable(self):
+        index = json.loads((task_registry.REGISTRY / 'index.json').read_text())
+        self.assertEqual(set(index['retired']), {'attention'})
+        for name, task_id in index['retired'].items():
+            self.assertNotIn(name, task_registry.tasks())
+            for call in (task_registry.get_task, task_registry.trusted_files, task_registry.require_runnable,
+                         kcoral_evaluator.trusted_files):
+                with self.subTest(call=call), self.assertRaisesRegex(ValueError, 'retired'):
+                    call(name)
+            self.assertIsNone(task_registry.row_task_id({'task': name, 'task_id': task_id}))
+            # A recorded report of the last task_id still scores as it did.
+            pinned = performance_reward.HARNESS_CALIBRATION
+            entry = task_registry.calibration(task_id)
+            report = {'task_id': task_id, 'sha256': 'x', 'correct': True, 'eligible': True,
+                      'numerically_correct': True, 'compiler_version': performance_reward.COMPILER,
+                      'timer_id': pinned['timer_id'], 'device_uuid': performance_reward.DEVICE,
+                      'reference_sha256': entry['reference_sha256'], 'latency_ms': entry['reference_ms'],
+                      'trusted_source_hashes': {**pinned['timing_sha256'], entry['worker']: entry['worker_sha256']},
+                      'service_instance_id': 'i', 'service_request_id': 'r'}
+            report['timing_backends'] = performance_reward.pinned_backends(task_id, report)
+            score = performance_reward.score_evaluation(task_id, 'x', report)
+            self.assertAlmostEqual(score['reward'], math.log(2))
+
     def test_placeholder_or_invalid_calibration_is_refused(self):
         data = json.loads(task_registry.HARNESS_CALIBRATION.read_text())
         task_id = 'example_task_v1'
-        good = data['tasks'][generate.TASK_IDS['attention']]
+        good = data['tasks'][generate.TASK_IDS['silu_and_mul']]
         cases = {'pending': {**data, 'pending': {task_id: {'todo': 'measure on the B200 judge'}}},
                  'null': {**data, 'tasks': {**data['tasks'], task_id: {**good, 'reference_ms': None}}},
                  'zero': {**data, 'tasks': {**data['tasks'], task_id: {**good, 'reference_ms': 0}}},

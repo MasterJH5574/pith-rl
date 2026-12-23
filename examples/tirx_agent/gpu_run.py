@@ -401,7 +401,7 @@ def case_files(task, size=None):
     case needs no oracle, and its trusted files, a reference kernel among them, are never sent."""
     from .task_registry import LEGACY_TASKS, get_task
     spec = get_task(task)
-    names = {'gemm': (), 'attention': ('attention_reference.py',)}[task] if task in LEGACY_TASKS else spec.trusted_files
+    names = () if task in LEGACY_TASKS else spec.trusted_files
     entry = {'name': task, 'parameters': list(spec.parameters), 'oracle': {'module': spec.shape(size).oracle.get('module')}}
     return {**{name: (BASE / name).read_text() for name in ('public_case.py', *names)},
             'public_case.json': json.dumps(entry)}

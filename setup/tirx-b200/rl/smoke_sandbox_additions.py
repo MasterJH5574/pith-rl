@@ -80,7 +80,7 @@ async def main():
         digest = hashlib.sha256((Path(__file__).resolve().parents[1] / 'docs' / guide).read_bytes()).hexdigest()
         # The other registry tasks' guides, task files and oracles are not even listed: the tasks
         # share one node-local extraction, and the worker shows a private /opt view
-        # (enroot_worker.opt_view). Files the image itself carries (GEMM.md, ATTENTION.md, a helper
+        # (enroot_worker.opt_view). Files the image itself carries (GEMM.md, a helper
         # several tasks pin) are left out.
         image = {path for t in executor['tasks'] for path in task_mounts(t)
                  if (rootfs / path.lstrip('/')).is_file() and (rootfs / path.lstrip('/')).stat().st_size > 0}

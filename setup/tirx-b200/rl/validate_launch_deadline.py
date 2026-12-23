@@ -263,7 +263,7 @@ async def main():
         return stopped_at_deadline(seen)
 
     def unstaged_check(seen):
-        """correct, with no deadline (GEMM and attention have no staged measure, so no deadline)"""
+        """correct, with no deadline (GEMM has no staged measure, so no deadline)"""
         return seen['correct'] is True and seen['launch_deadline_seconds'] is None
 
     if 'a' in only:

@@ -2,7 +2,8 @@
 
 A registry task (`setup/tirx-b200/tasks/<task>.json`, status `cpu_only`) has its prompt, CPU
 oracle, judge worker and guide in this checkout. A run refuses it until the steps below are done
-(`task_registry.require_runnable`). GEMM and attention need none of this.
+(`task_registry.require_runnable`). The single-head attention task is retired (`tasks/index.json` `retired`): it cannot run, and its recorded results
+stay readable by task ID.
 
 Steps 1–3 are CPU only (3 is optional), step 4 uses the judge once, step 5 uses it for nine requests per task.
 Status (November 23): the v1 shapes (256/512 rows) were calibrated at 3.6–4.9 µs, too close to
@@ -309,7 +310,7 @@ change in the checkout cannot reach a running sandbox. A registry task with no p
 So a task change (shape, oracle, guide) needs re-validation and re-promotion of the
 executor, not a new image. The trusted gate and tool files (`harness_check.py`, `cpu_gate.py`, the
 contracts) stay in the image (sandbox-additions `trusted_files`, pinned by `/opt/task-provenance.json`);
-a pin cannot replace them. GEMM and attention keep their image files.
+a pin cannot replace them. GEMM keeps its image files.
 
 The judge needs no deployment: `remote_executor.py` and `measure_launcher.py` are uploaded with
 every request. A new task's worker entry and oracle file must still be added to their allowlists
@@ -372,7 +373,7 @@ $S --cpus-per-task=2 --mem=16G --time=240 --job-name=pith-rl/calibrate-<task> \
 The script sends the control through the production `CheckedEvaluator` nine times and checks the
 reports. It then writes `harness-calibration-entry.json`.
 
-`reference_ms` is the control's median latency, as for GEMM and attention. `--reference baseline`
+`reference_ms` is the control's median latency, as for GEMM. `--reference baseline`
 uses the median Torch time instead. **Decide which one before the first task is activated.**
 
 The nine requests also time the task's Torch reference (`time_baseline`), which evaluations do not. The PyTorch time
@@ -391,4 +392,4 @@ Move the entry from `harness-calibration.json` `pending` into `tasks`. Then set 
 
 `test_task_registry`'s golden record pins `TASK_IDS`, the prepare_data rows and the calibration
 tasks. Those fields change on purpose when a task is activated, so update them in the same commit.
-The GEMM and attention entries must stay identical.
+The GEMM entries must stay identical.

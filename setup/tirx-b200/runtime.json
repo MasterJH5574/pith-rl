@@ -1,8 +1,7 @@
 {
   "runtime_id": "stable010-enroot-3f4f90503ffa",
   "images": {
-    "gemm": "sha256:3f4f90503ffa05011e0ecbebcc45bb2a3b35553c38ca9d8a30978d29dcdd5d7a",
-    "attention": "sha256:3f4f90503ffa05011e0ecbebcc45bb2a3b35553c38ca9d8a30978d29dcdd5d7a"
+    "gemm": "sha256:3f4f90503ffa05011e0ecbebcc45bb2a3b35553c38ca9d8a30978d29dcdd5d7a"
   },
   "image_format": "enroot-squashfs",
   "compiler": "0.1.1.dev17+g3b42a814f",

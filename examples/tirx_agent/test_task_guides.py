@@ -130,12 +130,12 @@ class TaskGuideTests(unittest.TestCase):
                 c.validate(source)
 
     def test_inline_guides_state_the_routes_the_contract_denies(self):
-        """The guides without guide_factory (the v12i guide, guide_layout, the legacy GEMM and attention
-        guides) state the contract's rules as rendered from it, and that only /workspace persists."""
+        """The guides without guide_factory (the v12i guide, guide_layout, the legacy GEMM
+        guide) state the contract's rules as rendered from it, and that only /workspace persists."""
         c = contract()
         texts = {(task, options): guides.build(guides.parse(task), options)
                  for task in REGISTRY_TASKS for options in ((), ('guide_layout',))}
-        texts.update({(name, ()): (BASE / 'docs' / name).read_text() for name in ('GEMM.md', 'ATTENTION.md')})
+        texts.update({(name, ()): (BASE / 'docs' / name).read_text() for name in ('GEMM.md',)})
         for key, text in texts.items():
             with self.subTest(key=key):
                 stated_routes(text, c)

@@ -1,6 +1,6 @@
 """Our build of a candidate for the B200 judge: the judge's own ``prepare`` step on our CPUs.
 
-The trusted worker (``b200_worker.py``/``attention_worker.py``) compiles reference and
+The trusted worker (``b200_worker.py``/``task_worker.py``) compiles reference and
 candidate for sm_100a, applies the source contract and CPU-side checks, and exports the
 libraries its GPU ``measure`` step loads. Here it runs unchanged, in a fresh sandbox laid out
 as the judge's (read-only /opt/trusted, writable /work, UID 65534, no GPU device) with the

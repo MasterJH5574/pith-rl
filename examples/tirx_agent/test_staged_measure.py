@@ -403,12 +403,12 @@ class BaselineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             environment({'time_baseline': 'yes'})
         module = executor()
-        for name in ('b200_worker', 'attention_worker', 'task_worker'):
+        for name in ('b200_worker', 'task_worker'):
             self.assertIn(f"TIME_BASELINE_ENV = '{module.TIME_BASELINE_ENV}'", (BASE / f'{name}.py').read_text())
 
-    def test_gemm_and_attention_time_theirs_only_when_asked(self):
-        # Their own workers, measured with a stand-in that computes the answer on the CPU.
-        for task in ('gemm', 'attention'):
+    def test_gemm_times_its_own_only_when_asked(self):
+        # Its own worker, measured with a stand-in that computes the answer on the CPU.
+        for task in ('gemm',):
             with self.subTest(task=task):
                 plain, asked = (legacy_measure(task, flag) for flag in (False, True))
                 self.assertTrue(plain['correct'] and asked['correct'])
@@ -417,7 +417,7 @@ class BaselineTests(unittest.TestCase):
                 self.assertEqual(plain, asked)
 
 
-# The answers of the two tasks whose workers are their own, in NumPy.
+# The answer of the task whose worker is its own, in NumPy.
 LEGACY_KERNEL = {
     'gemm': '''
 import ml_dtypes
@@ -425,22 +425,17 @@ def main(a, b, c):
     a, b = (x.data.reshape(128, 128).astype('float32') for x in (a, b))
     c.data.reshape(128, 128)[...] = (a @ b.T).astype(ml_dtypes.bfloat16)
 ''',
-    'attention': '''
-import ml_dtypes
-from attention_reference import reference
-def main(q, k, v, o):
-    o.data[...] = reference(*(x.data.astype('float32') for x in (q, k, v))).astype(ml_dtypes.bfloat16)
-'''}
+}
 
 
 def legacy_measure(task, time_baseline):
-    """The report of b200_worker's or attention_worker's measure step on the stub GPU."""
+    """The report of b200_worker's measure step on the stub GPU."""
     import hashlib
     worker, _, files = judge_files(task)
     kernel = LEGACY_KERNEL[task]
     files = {**files, 'kernel.py': kernel, worker: files[worker].replace("device='cuda'", "device='cpu'")}
     prepare = {**prepared_identity(kernel), 'size': 128, 'generated_code': {}, 'candidate_mma': [],
-               'candidate_parameter_ranks': [2] * (3 if task == 'gemm' else 4)}
+               'candidate_parameter_ranks': [2] * 3}
     module = executor()
     with tempfile.TemporaryDirectory() as stub, tempfile.TemporaryDirectory() as artifacts:
         (Path(artifacts) / 'prepare.json').write_text(json.dumps(prepare))

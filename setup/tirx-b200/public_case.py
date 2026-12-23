@@ -2,7 +2,7 @@
 
 harness_check.py numsim simulates this case on the CPU and run_kernel.py --task-case runs it on the GPU;
 both report through Case. Only the fixed case of the task's own files is here (an oracle's numsim_case(), or
-the one case of GEMM and attention, which have no such oracle), and nothing here grades: the GPU
+GEMM's, made here for any size), and nothing here grades: the GPU
 evaluation draws its own cases from a secret seed (task_worker.py). It uses only failed_where(), after its
 verdict, for the positions (no values) of a failing case's wrong elements.
 
@@ -297,16 +297,6 @@ def gemm_case(names, size):
                       assess)
 
 
-def attention_case(names):
-    from attention_reference import SIZE, DIM, assess, reference
-    zero = np.zeros((SIZE, DIM), dtype='float32')
-    ramp = np.broadcast_to(np.arange(SIZE, dtype='float32')[:, None], (SIZE, DIM)).copy()
-    expected = reference(zero, zero, ramp)
-    return _bf16_case('uniform_window_boundary',
-                      dict(zip(names, (zero, zero, ramp, np.full((SIZE, DIM), np.nan)), strict=True)),
-                      lambda actual: assess(actual, expected))
-
-
 def task_entry():
     """This machine's task, as open_case takes it: SPEC beside this file, else the sandbox's TIRX_TASK."""
     if SPEC.is_file():
@@ -323,17 +313,13 @@ def open_case(entry, params):
         if len(params) != 3 or not params[0][1]:
             raise CaseError('the task\'s kernel takes three matrices')
         return gemm_case(names, int(np.sqrt(np.prod(params[0][1]))))
-    if entry['name'] == 'attention':
-        if len(params) != 4:
-            raise CaseError('the task\'s kernel takes four matrices')
-        return attention_case(names)
     return registry_case(entry)
 
 
 def check_parameters(entry, name, params):
     """CaseError unless the task's case can run on the kernel `name` with these parameters; a registry task's
     case is not made for it."""
-    if entry['name'] in ('gemm', 'attention'):
+    if entry['name'] == 'gemm':
         open_case(entry, params).values(name, params)
     else:
         oracle = importlib.import_module(entry['oracle']['module'].removesuffix('.py'))

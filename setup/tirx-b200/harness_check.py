@@ -83,9 +83,9 @@ from factory_contract import load_kernel, validate
 from checker_compat import CheckerUnsupportedError, normalize_for_checks, checked_loop_form, representative_check
 
 # Registry tasks (setup/tirx-b200/tasks, installed by rl/install_task_registry.py): every TIRX_TASK
-# other than gemm and attention, whose paths below predate the registry and are unchanged.
+# other than gemm, whose paths below predate the registry and are unchanged.
 TASKS = Path('/opt/tirx-tasks')
-LEGACY_TASKS = ('gemm', 'attention')
+LEGACY_TASKS = ('gemm',)
 
 
 
@@ -1005,7 +1005,7 @@ def with_mbarriers(text):
 
 
 def registry_task():
-    """The installed registry entry of this sandbox's TIRX_TASK, or None for GEMM and attention."""
+    """The installed registry entry of this sandbox's TIRX_TASK, or None for GEMM."""
     task = os.environ.get('TIRX_TASK', '')
     if task in ('', *LEGACY_TASKS):
         return None
@@ -2174,8 +2174,6 @@ def compile_check(path):
     spec = registry_task()
     if spec is not None:
         entry, parameters = spec['entry'], tuple(spec['parameters'])
-    elif os.environ.get('TIRX_TASK') == 'attention':
-        entry, parameters = 'attention', ('Q', 'K', 'V', 'O')
     else:
         entry, parameters = 'gemm', ('A', 'B', 'C')
     stage = 'trace_error'
@@ -2390,11 +2388,9 @@ def check(path, mode, entry=None):
     identity = {'source_sha256': hashlib.sha256(source.encode()).hexdigest(), 'tool': mode}
     stage = 'source_contract'
     try:
-        attention = os.environ.get('TIRX_TASK') == 'attention'
-        validate(source, entry='attention', parameters=('Q','K','V','O')) if attention else validate(source)
+        validate(source)
         stage = 'trace_error'
-        func = (bounded_load(path, entry='attention', parameters=('Q','K','V','O')) if attention
-                else bounded_load(path, entry='gemm', parameters=('A','B','C')))
+        func = bounded_load(path, entry='gemm', parameters=('A','B','C'))
         check_expression_size(func)
         note_warnings(func, path)
         note_mbarriers(func, path, source)
@@ -2406,8 +2402,7 @@ def check(path, mode, entry=None):
         if mode in ('synccheck', 'racecheck', 'numsim'):
             stage = 'checker_execution'
             analysis_func, refolded = checked_loop_form(path, source, func,
-                entry='attention' if attention else 'gemm',
-                parameters=('Q','K','V','O') if attention else ('A','B','C'))
+                entry='gemm', parameters=('A','B','C'))
             normalized, normalization = normalize_for_checks(with_target_arch(analysis_func))
             normalization['verified_refolded_loops'] = refolded
         if mode in ('synccheck', 'racecheck'):
@@ -2418,10 +2413,10 @@ def check(path, mode, entry=None):
             note_tensor_maps(report, func, path, source)
         elif mode == 'numsim':
             # One exact case is an API/numerical probe, not a substitute for the independent GPU case suite.
-            from public_case import attention_case, gemm_case
+            from public_case import gemm_case
             stage = 'checker_execution'
             names = [str(p.name) for p in func.params]
-            case = attention_case(names) if attention else gemm_case(names, int(np.sqrt(inputs[names[0]].size)))
+            case = gemm_case(names, int(np.sqrt(inputs[names[0]].size)))
             report = {**run_numsim(case, func, normalized, inputs), 'analysis_normalization': normalization}
         else:
             stage = 'compile_error'
@@ -2429,9 +2424,7 @@ def check(path, mode, entry=None):
         result = {**identity, 'report': report}
         return {**diagnostic(result), **result}
     except Exception as exc:
-        entry, parameters = (('attention', ('Q', 'K', 'V', 'O')) if os.environ.get('TIRX_TASK') == 'attention'
-                             else ('gemm', ('A', 'B', 'C')))
-        return failure(identity, stage, exc, explain(source, entry, parameters, stage, exc, path=path))
+        return failure(identity, stage, exc, explain(source, 'gemm', ('A', 'B', 'C'), stage, exc, path=path))
 
 
 # A kernel whose threads all write every output can make the checkers return hundreds of thousands

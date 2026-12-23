@@ -139,10 +139,10 @@ chmod 1777 /workspace
 tirx-harness skills install --dest /opt/tirx-docs --no-fetch --force
 mkdir -p /opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels
 cp -a /opt/venv/lib/python3.12/site-packages/tirx_kernels/. /opt/tirx-docs/tirx-wiki/references/repos/tirx-kernels/
-for file in factory_contract.py exploration_contract.py checker_compat.py harness_check.py public_case.py cpu_gate.py attention_reference.py zoo_reference.py; do
+for file in factory_contract.py exploration_contract.py checker_compat.py harness_check.py public_case.py cpu_gate.py zoo_reference.py; do
   cp "/input/$file" "/opt/$file"
 done
-# GEMM.md and ATTENTION.md are not baked in: every task's guide, these two included, is mounted from
+# GEMM.md is not baked in: every task's guide, GEMM's included, is mounted from
 # the checkout into that task's sandboxes only (task_registry.task_mounts).
 # The API index every guide cites, generated from this image's own libraries (build_api_index.py).
 python /input/rl/build_api_index.py > /opt/tirx-docs/TIRX_API_INDEX.md.partial

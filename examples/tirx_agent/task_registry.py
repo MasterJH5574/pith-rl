@@ -54,7 +54,7 @@ HARNESS_CALIBRATION = BASE / 'harness-calibration.json'
 STATUSES = ('active', 'cpu_only')
 # The tasks whose CPU-gate, executor and judge handling predate the registry (hard-coded paths in
 # harness_check.py, enroot_worker.py and the image); every other task is driven by its registry file.
-LEGACY_TASKS = ('gemm', 'attention')
+LEGACY_TASKS = ('gemm',)
 # The time limit on one trusted CPU analysis of a candidate (the CPU gate), the same for every task. A
 # gate that reaches it runs once more with checked_evaluator's ESCALATION_* resources.
 CPU_GATE_SECONDS = 600
@@ -228,6 +228,11 @@ def _registry():
     _check(listed == set(tasks), f'task files {sorted(listed)} differ from index {index["tasks"]}')
     ids = [shape.task_id for task in tasks.values() for shape in task.shapes.values()]
     _check(len(ids) == len(set(ids)), 'duplicate task_id')
+    # {task: its last task_id}: dropped tasks. Nothing can run them; their recorded results stay readable
+    # through the task_id's entries in harness-calibration.json and baseline-times.json.
+    retired = index.get('retired')
+    _check(isinstance(retired, dict) and not set(retired) & set(tasks) and not set(retired.values()) & set(ids),
+           'retired must map tasks that are no longer registered to their task_id')
     return index, tasks
 
 
@@ -247,6 +252,8 @@ def tasks(status=None):
 
 def get_task(name, *, status=None):
     task = _registry()[1].get(name)
+    if name in _registry()[0]['retired']:
+        raise ValueError(f'Task {name} is retired')
     if task is None or (status is not None and task.status != status):
         raise ValueError('Unknown task: ' + str(name))
     return task
@@ -254,7 +261,7 @@ def get_task(name, *, status=None):
 
 def sandbox_shape(name, size=None):
     """The shape label a sandbox of this task and size takes (EnrootEnvironment shape): a registry
-    task's non-default shape, else None (the default shape, and every GEMM or attention size)."""
+    task's non-default shape, else None (the default shape, and every GEMM size)."""
     if name in LEGACY_TASKS:
         return None
     task = get_task(name)
@@ -439,16 +446,16 @@ def knowledge_base_mounts(name, options, size=None):
 # It first checks every file against the executor's pin (executor.json task_files, which
 # promote_enroot_runtime.py writes from the validated checkout) and refuses to start on a mismatch.
 # Changing a task therefore means re-validating and re-promoting the executor, not a new image.
-# GEMM and attention keep their task files in the image; their guides are mounted the same way (the
-# image no longer carries GEMM.md or ATTENTION.md, which every other task's sandbox used to show).
+# GEMM keeps its task files in the image; its guide is mounted the same way (the image no longer
+# carries GEMM.md, which every other task's sandbox used to show).
 API_INDEX = 'TIRX_API_INDEX.md'
 
 
 def task_mounts(name, size=None, options=None):
     """{sandbox path: checkout file} of a task shape's specification: its task file, its trusted files
     (the oracle modules and their helpers) and its guide (the shape's, at the task's guide path), with
-    the knowledge-base `options` (default: TIRX_KNOWLEDGE_BASE) applied. GEMM and attention keep their
-    task files in the image and mount only their guide."""
+    the knowledge-base `options` (default: TIRX_KNOWLEDGE_BASE) applied. GEMM keeps its
+    task files in the image and mounts only its guide."""
     options = knowledge_base(options)
     if name in LEGACY_TASKS:
         docs = get_task(name).sandbox['docs']

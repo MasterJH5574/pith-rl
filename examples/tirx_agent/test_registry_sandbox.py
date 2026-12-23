@@ -57,7 +57,7 @@ class JudgeTablesTests(unittest.TestCase):
         self.assertLessEqual(entries, self.executor.ENTRIES)
         self.assertLessEqual(files | {'kernel.py'}, self.executor.ALLOWED)
         self.assertEqual(self.launcher.ENTRIES, self.executor.ENTRIES)
-        legacy = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'gemm_2048_worker.py', 'attention_worker.py'}
+        legacy = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'gemm_2048_worker.py'}
         self.assertEqual(self.executor.ENTRIES - legacy, entries - legacy)
         self.assertEqual(self.executor.REGISTRY_ENTRIES, self.worker.REGISTRY_ENTRIES)
         registry_files = set()
@@ -185,7 +185,7 @@ class HarnessCheckRegistryTests(unittest.TestCase):
                 self.assertEqual(numsim['report']['case'], oracle.numsim_case()[0])
                 self.assertEqual((wrong['status'], wrong['failure_kind']), ('failed', 'numerical_mismatch'))
 
-    def test_gemm_and_attention_never_read_the_registry(self):
+    def test_gemm_never_reads_the_registry(self):
         for task in task_registry.LEGACY_TASKS + ('',):
             with self.subTest(task=task), self.tool('silu_and_mul', self.correct) as tool, \
                     mock.patch.dict(os.environ, {'TIRX_TASK': task}):
@@ -208,9 +208,8 @@ class TaskMountTests(unittest.TestCase):
         return load(Path(__file__).with_name('enroot_worker.py'), 'enroot_worker_under_test')
 
     def test_mounts_cover_each_task_file_oracle_and_guide(self):
-        # GEMM and attention keep their task files in the image but mount their own guide (the image
-        # no longer carries GEMM.md or ATTENTION.md).
-        for task, guide in (('gemm', 'GEMM.md'), ('attention', 'ATTENTION.md')):
+        # GEMM keeps its task files in the image but mounts its own guide (the image no longer carries it).
+        for task, guide in (('gemm', 'GEMM.md'),):
             self.assertEqual(task_registry.task_mounts(task), {f'/opt/tirx-docs/{guide}': BASE / 'docs' / guide})
             self.assertTrue((BASE / 'docs' / guide).is_file())
         for task in REGISTRY_TASKS:
@@ -280,8 +279,7 @@ class TaskMountTests(unittest.TestCase):
     def test_worker_mounts_exactly_the_pinned_bytes(self):
         worker = self.worker()
         self.assertEqual(worker.task_specification('gemm', {}), ({}, None))
-        self.assertEqual(worker.task_specification('attention', {}), ({}, '/opt/tirx-docs/ATTENTION.md'))
-        for task, guide in (('gemm', '/opt/tirx-docs/GEMM.md'), ('attention', '/opt/tirx-docs/ATTENTION.md')):
+        for task, guide in (('gemm', '/opt/tirx-docs/GEMM.md'),):
             pins = task_registry.task_file_pins([task])[task]
             self.assertEqual(set(pins), {guide})
             self.assertEqual(worker.task_specification(task, pins, root=BASE),
@@ -752,8 +750,6 @@ class TaskMountTests(unittest.TestCase):
             spec = task_registry.get_task(task)
             guide = (BASE / 'docs' / spec.sandbox['docs']).read_text()
             self.assertIn(f"`{spec.entry}({', '.join(spec.parameters)})`", guide)
-            # Not a copy of the legacy attention task's guide.
-            self.assertNotIn('`attention(Q, K, V, O)`', guide)
             self.assertNotIn('max(0,i-16)', guide)
 
 

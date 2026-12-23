@@ -251,12 +251,12 @@ class GateEnvironmentTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(numsim_layer({'tasks': {}}, 'gemm'))
 
     def test_sandbox_environment_is_the_documented_one(self):
-        environment = dict(item.split('=', 1) for item in worker.sandbox_environment('attention', 4))
+        environment = dict(item.split('=', 1) for item in worker.sandbox_environment('silu_and_mul', 4))
         self.assertEqual(environment['HOME'], '/workspace')
         self.assertEqual(environment['CARGO_HOME'], '/workspace/cargo')
         self.assertEqual(environment['RUSTUP_HOME'], '/opt/rustup')
         self.assertEqual(environment['PATH'], '/opt/venv/bin:/opt/cargo/bin:/usr/local/cuda/bin:/usr/local/bin:/usr/bin:/bin')
-        self.assertEqual((environment['TIRX_TASK'], environment['OMP_NUM_THREADS']), ('attention', '4'))
+        self.assertEqual((environment['TIRX_TASK'], environment['OMP_NUM_THREADS']), ('silu_and_mul', '4'))
         self.assertNotIn('NUMSIM_PROFILE', environment)
         # Tool commands load the CUDA stubs from the worker's private loader directory.
         self.assertEqual(environment['LD_LIBRARY_PATH'], '/run/tirx-loader')

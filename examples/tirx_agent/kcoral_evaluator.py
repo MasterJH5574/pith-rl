@@ -985,7 +985,7 @@ class KcoralEvaluator:
         # Runs the worker's measure step on the judge in the split measure; not part of our build.
         self.launcher = (BASE/LAUNCHER).read_text()
         self.task_id, self.worker, self.reference_name, self.files = trusted_files(task, size)
-        # Registry tasks (task_worker.py entries) have the staged measure; GEMM and attention do not.
+        # Registry tasks (task_worker.py entries) have the staged measure; GEMM does not.
         self.staged = (BASE/STAGED).read_text() if 'task_worker.py' in self.files else None
         # The staged measure's per-launch deadline for bytes not yet measured correct (None: off).
         self.launch_deadline = LAUNCH_DEADLINE_SECONDS if launch_deadline else None

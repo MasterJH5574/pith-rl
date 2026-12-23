@@ -36,7 +36,7 @@
 # Environment: TIRX_ASYNC_STEPS (required), TIRX_GROUPS_IN_FLIGHT (1 or 2, default 1),
 # TIRX_SAVE_EVERY (default: every update with TIRX_CHECKPOINT_ROOT, else only the final save),
 # TIRX_PROMPT_DATA (default
-# setup/tirx-b200/rl/gemm.jsonl; tasks.jsonl alternates GEMM and attention), TIRX_CHECKPOINT_ROOT,
+# setup/tirx-b200/rl/gemm.jsonl; tasks.jsonl alternates the active tasks), TIRX_CHECKPOINT_ROOT,
 # TIRX_RESUME (0 or 1, requires TIRX_CHECKPOINT_ROOT).
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."

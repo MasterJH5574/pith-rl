@@ -163,7 +163,7 @@ python3 - "$store/base-image.json" "$image" "$digest" <<'PY'
 import json, sys
 path, image, digest = sys.argv[1:]
 task = {'source_image': 'sha256:' + digest, 'rootfs': None, 'node': None}
-json.dump({'image_path': image, 'tasks': {'gemm': task, 'attention': dict(task)}}, open(path, 'w'), indent=2)
+json.dump({'image_path': image, 'tasks': {'gemm': task}}, open(path, 'w'), indent=2)
 PY
 python3 - "$store/base-build.json" <<PY
 import json, os, socket, sys

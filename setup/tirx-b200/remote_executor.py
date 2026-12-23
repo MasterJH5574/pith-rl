@@ -46,18 +46,18 @@ REGISTRY_FILES = {'task_worker.py', 'oracle_common.py', 'quant_formats.py', 'sil
                   'gemm_mlp_m128_n14336_k4096_reference.py', 'gemv_decode_m16_n4096_k14336_reference.py',
                   'silu_and_mul_t512_d14336_reference.py', 'add_rmsnorm_t768_d7168_reference.py',
                   'mxfp8_quantize_t512_d14336_reference.py'}
-ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'gemm_2048_worker.py', 'attention_worker.py'} | REGISTRY_ENTRIES
+ENTRIES = {'probe_worker.py', 'b200_worker.py', 'factory_worker.py', 'gemm_2048_worker.py'} | REGISTRY_ENTRIES
 # Runs an entry's measure step in the split measure; never an entry itself.
 LAUNCHER = 'measure_launcher.py'
 # The staged measure of a registry entry, which the launcher imports (measure_launcher.STAGED).
 STAGED = 'staged_measure.py'
 ALLOWED = {'probe_worker.py', 'b200_worker.py', 'native_reference.py',
-           'harness_benchmark_common.py', 'kernel.py', 'gpu_timing.py', 'factory_worker.py', 'gemm_2048_worker.py', 'factory_contract.py', 'zoo_reference.py', 'exploration_contract.py', 'attention_worker.py', 'attention_reference.py',
+           'harness_benchmark_common.py', 'kernel.py', 'gpu_timing.py', 'factory_worker.py', 'gemm_2048_worker.py', 'factory_contract.py', 'zoo_reference.py', 'exploration_contract.py',
            'public_case.py', LAUNCHER, STAGED} | REGISTRY_ENTRIES | REGISTRY_FILES
 # What a prepare step may hand to its measure step; anything else stays in its sandbox.
 ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
 # Entries whose prepare step exports no reference library (the reference is computed in the measure).
-NO_REFERENCE_LIBRARY = {'attention_worker.py'} | REGISTRY_ENTRIES
+NO_REFERENCE_LIBRARY = REGISTRY_ENTRIES
 # Where the client uploads them, relative to the request workspace.
 UPLOADS = 'prepared'
 

@@ -124,13 +124,10 @@ class CaseTests(unittest.TestCase):
             {'index': [1, 5], 'actual': 7.0, 'expected': 0.0}, {'index': [2, 5], 'actual': 7.0, 'expected': 0.0},
             {'index': [4, 0], 'actual': 'inf', 'expected': 0.0}, {'index': [4, 5], 'actual': 'nan', 'expected': 0.0}])
 
-    def test_gemm_and_attention(self):
+    def test_gemm(self):
         gemm = self.cases.gemm_case(['A', 'B', 'C'], 64)
         a, b = (gemm.before[name].astype('float32') for name in 'AB')
-        attention = self.cases.attention_case(['Q', 'K', 'V', 'O'])
-        ref = importlib.import_module('attention_reference')
-        for case, output, good in ((gemm, 'C', a @ b.T), (attention, 'O', ref.reference(
-                *(attention.before[name].astype('float32') for name in 'QKV')))):
+        for case, output, good in ((gemm, 'C', a @ b.T),):
             with self.subTest(case=case.name):
                 good = good.astype(case.before[output].dtype)
                 self.assertTrue(case.report({output: good})['ok'])
@@ -500,13 +497,12 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(ops[returned + 1]['op'], 'get_function')  # the launch's result is returned first
 
     def test_the_case_is_only_what_the_tasks_sandbox_shows(self):
-        for task, shape in [*SHAPES, ('gemm', None), ('attention', None)]:
+        for task, shape in [*SHAPES, ('gemm', None)]:
             with self.subTest(task=task, shape=shape):
                 files = self.gpu_run.case_files(task, shape)
                 entry = json.loads(files.pop('public_case.json'))
                 mounted = {Path(path).name: source.read_text() for path, source in {
-                    **task_registry.task_mounts(task, shape), '/opt/public_case.py': BASE / 'public_case.py',
-                    '/opt/attention_reference.py': BASE / 'attention_reference.py'}.items() if path.count('/') == 2}
+                    **task_registry.task_mounts(task, shape), '/opt/public_case.py': BASE / 'public_case.py'}.items() if path.count('/') == 2}
                 self.assertLessEqual(files.items(), mounted.items())
                 self.assertEqual(set(entry), {'name', 'parameters', 'oracle'})
                 if task in REGISTRY_TASKS:

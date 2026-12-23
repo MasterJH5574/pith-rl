@@ -131,7 +131,7 @@ def main():
                         '(default: every update with --checkpoint-root, else only after the last; one '
                         'checkpoint is kept)')
     parser.add_argument('--prompt-data', help='async-pithtrain: task rows, relative to the cluster checkout '
-                        '(default setup/tirx-b200/rl/gemm.jsonl; tasks.jsonl alternates GEMM and attention)')
+                        '(default setup/tirx-b200/rl/gemm.jsonl; tasks.jsonl alternates the active tasks)')
     parser.add_argument('--rl-config', help='async-pithtrain: absolute path of the RL config '
                         '(default: the validated runtime\'s config.json), e.g. an arm with another credit_mode')
     parser.add_argument('--executor', help='async-pithtrain: absolute path of a validated candidate '

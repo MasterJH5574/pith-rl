@@ -5,11 +5,6 @@
       "task_id": "gemm_bf16_b200_open_nt_128_stable_harness_v12",
       "parameters": [["A", [128, 128], "bfloat16"], ["B", [128, 128], "bfloat16"], ["C", [128, 128], "bfloat16"]]
     },
-    "attention": {
-      "task_id": "attention_bf16_b200_causal_window_128_64_17_stable_harness_v8",
-      "parameters": [["Q", [128, 64], "bfloat16"], ["K", [128, 64], "bfloat16"], ["V", [128, 64], "bfloat16"],
-                     ["O", [128, 64], "bfloat16"]]
-    },
     "silu_and_mul": {
       "task_id": "silu_and_mul_bf16_b200_768_8192_v4",
       "parameters": [["X", [768, 16384], "bfloat16"], ["Y", [768, 8192], "bfloat16"]]

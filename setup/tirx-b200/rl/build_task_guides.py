@@ -31,7 +31,7 @@ import sys
 BASE = Path(__file__).resolve().parents[1]
 DOCS = BASE / 'docs'
 OUTPUT = DOCS / 'v12j'
-LEGACY = ('gemm', 'attention')
+LEGACY = ('gemm',)
 OPTIONS = ('guide_factory', 'guide_layout')
 WIDTH = 104
 MAX_LINES = 120

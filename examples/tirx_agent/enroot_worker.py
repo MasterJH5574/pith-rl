@@ -37,10 +37,10 @@ REGISTRY_ENTRIES = {'silu_and_mul_worker.py', 'add_rmsnorm_worker.py', 'mxfp8_qu
                     'gemm_mlp_m128_n14336_k4096_worker.py', 'gemv_decode_m16_n4096_k14336_worker.py',
                     'silu_and_mul_t512_d14336_worker.py', 'add_rmsnorm_t768_d7168_worker.py',
                     'mxfp8_quantize_t512_d14336_worker.py'}
-JUDGE_ENTRIES = {'b200_worker.py', 'factory_worker.py', 'gemm_2048_worker.py', 'attention_worker.py'} | REGISTRY_ENTRIES
+JUDGE_ENTRIES = {'b200_worker.py', 'factory_worker.py', 'gemm_2048_worker.py'} | REGISTRY_ENTRIES
 JUDGE_FILES = {'b200_worker.py', 'native_reference.py', 'harness_benchmark_common.py', 'kernel.py',
                'gpu_timing.py', 'factory_worker.py', 'gemm_2048_worker.py', 'factory_contract.py', 'zoo_reference.py',
-               'exploration_contract.py', 'attention_worker.py', 'attention_reference.py', 'public_case.py',
+               'exploration_contract.py', 'public_case.py',
                'task_worker.py', 'oracle_common.py', 'quant_formats.py', 'silu_mul_reference.py',
                'add_rmsnorm_reference.py', 'mxfp8_reference.py', 'nvfp4_reference.py',
                'gdn_decode_reference.py', 'grouped_fp8_gemm_reference.py', 'attention_oracle.py',
@@ -124,7 +124,7 @@ GATE_COMMAND = (
     't python_start && { python /opt/cpu_gate.py --gate; s=$?; t python_done; exit $s; }')
 
 
-# Tasks a sandbox may run: GEMM and attention, whose files are in the image, or a registry task whose
+# Tasks a sandbox may run: GEMM, whose files are in the image, or a registry task whose
 # specification the executor pins (executor.json task_files: task_registry.task_file_pins). Its
 # files never come from the image: the worker reads each from this checkout's setup/tirx-b200,
 # checks it against its pin, and bind-mounts a private copy read-only at its sandbox path, which
@@ -189,13 +189,13 @@ def _read_spec_file(root, source):
         return handle.read()
 
 
-LEGACY_GUIDES = {'gemm': '/opt/tirx-docs/GEMM.md', 'attention': '/opt/tirx-docs/ATTENTION.md'}
+LEGACY_GUIDES = {'gemm': '/opt/tirx-docs/GEMM.md'}
 
 
 def task_specification(task, pins, root=SPEC_ROOT):
     """(files {sandbox path: verified bytes}, the guide's sandbox path or None) for a task's sandboxes.
 
-    GEMM and attention keep their task files in the image and mount only their pinned guide
+    GEMM keeps its task files in the image and mounts only its pinned guide
     (LEGACY_GUIDES; an executor that pins none uses the guide of an image that still carries it). A
     registry task needs pins for its task file and guide; every pinned file must match its sha256, or
     this raises and the sandbox never starts.
@@ -203,7 +203,7 @@ def task_specification(task, pins, root=SPEC_ROOT):
     if task in LEGACY_GUIDES:
         guide = LEGACY_GUIDES[task]
         if not pins:
-            return {}, (None if task == 'gemm' else guide)
+            return {}, None
         if not isinstance(pins, dict) or set(pins) != {guide} or not isinstance(pins[guide], dict):
             raise RuntimeError(f'Task {task} may pin only its guide {guide}: {sorted(pins) if isinstance(pins, dict) else pins!r}')
         data = _read_spec_file(root, pins[guide].get('source'))
@@ -1237,7 +1237,7 @@ def main():
     parser.add_argument('--workspace-size', type=int, required=True)
     parser.add_argument('--cpus', type=int, default=2)
     parser.add_argument('--timeout', type=int, default=600)
-    parser.add_argument('--task', default='gemm', help='gemm, attention or a registry task')
+    parser.add_argument('--task', default='gemm', help='gemm or a registry task')
     parser.add_argument('--task-files', default='{}',
                         help="JSON {sandbox path: {source, sha256}}: the executor's pins of the task's files")
     parser.add_argument('--gate-files', default='{}',
