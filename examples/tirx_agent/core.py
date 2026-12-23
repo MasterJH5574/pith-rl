@@ -52,14 +52,22 @@ LOW_CONTEXT = ('Context is nearly exhausted and no candidate has been evaluated:
 # bases the low-budget warning (budget_warning) on whichever of context and generated tokens has
 # less left. Every version names the per-command time limit and its value when the sandbox stops a
 # command (v11 alone did until 2026-12-11), and says that a longer timeout inside the command does not
-# extend it.
-EPISODE_MESSAGES = ('v10', 'v11')
+# extend it. v12 is v11 with the generated tokens first everywhere, since they usually run out first, and an
+# episode_progress that gives each budget as "LEFT left of TOTAL" (shown_progress): "turns_remaining": 176 was read
+# as turn 176 of 180. The event of a v12 turn keeps the numbers under the old names (event['episode_progress']).
+EPISODE_MESSAGES = ('v10', 'v11', 'v12')
+GENERATED_STATED = ('v11', 'v12')  # the versions that state and always report the generated-token budget
 BUDGET_PARAGRAPH = ('Budget\n- Turns and context tokens are limited, and every tool result reports what remains. The\n'
                     '  episode ends when either runs out, and is scored as above.')
 BUDGET_PARAGRAPH_V11 = (
     'Budget\n- The episode has {turns} turns, {context} context tokens and {generated} generated tokens.\n'
     '  Generated tokens are all tokens you produce over the episode, including reasoning and any\n'
     '  summaries of earlier conversation. Every tool result reports what remains of each. The\n'
+    '  episode ends when any of them runs out, and is scored as above.')
+BUDGET_PARAGRAPH_V12 = (
+    'Budget\n- The episode has {generated} generated tokens, {context} context tokens and {turns} turns.\n'
+    '  Generated tokens are all tokens you produce over the episode, including reasoning and any\n'
+    '  summaries of earlier conversation. Every tool result reports what is left of each. The\n'
     '  episode ends when any of them runs out, and is scored as above.')
 PROMPT_BUDGET = re.compile(r'^Budget: (\d+) turns, (\d+) context tokens\.$', re.MULTILINE)
 LOW_GENERATED = ('The generated-token budget is nearly exhausted and no candidate has been evaluated: '
@@ -243,14 +251,28 @@ def episode_messages(config):
     return version
 
 
-def budget_instructions(instructions, turns, context, generated):
-    """The instructions of episode_messages v11: the system text's Budget paragraph also states the
+def budget_instructions(instructions, turns, context, generated, version='v11'):
+    """The instructions of episode_messages v11 and v12: the system text's Budget paragraph also states the
     generated-token budget. Refuses text without exactly one v10 Budget paragraph, so a changed
     profile cannot silently keep the v10 statement."""
     if instructions.count(BUDGET_PARAGRAPH) != 1:
-        raise ValueError('The instructions lack the Budget paragraph that episode_messages v11 restates')
-    return instructions.replace(BUDGET_PARAGRAPH, BUDGET_PARAGRAPH_V11.format(
-        turns=turns, context=context, generated=generated))
+        raise ValueError(f'The instructions lack the Budget paragraph that episode_messages {version} restates')
+    paragraph = BUDGET_PARAGRAPH_V12 if version == 'v12' else BUDGET_PARAGRAPH_V11
+    return instructions.replace(BUDGET_PARAGRAPH, paragraph.format(turns=turns, context=context, generated=generated))
+
+
+BUDGET_LEFT = '{left} left of {total}'
+
+
+def shown_progress(progress, version, turns, context, generated=None):
+    """The episode_progress the model sees, of the numbers left and the episode's totals: `progress` itself before
+    v12; in v12 the generated tokens first, each budget as BUDGET_LEFT, then the other fields unchanged."""
+    if version != 'v12':
+        return progress
+    budgets = (('generated_tokens', 'generated_tokens_remaining', generated),
+               ('context_tokens', 'context_tokens_remaining', context), ('turns', 'turns_remaining', turns))
+    shown = {name: BUDGET_LEFT.format(left=progress[key], total=total) for name, key, total in budgets if key in progress}
+    return {**shown, **{k: v for k, v in progress.items() if k not in {key for _, key, _ in budgets}}}
 
 
 # "turn_cap_note": true (generate.py; off by default) states the per-turn generation cap: a bullet at the
@@ -264,7 +286,7 @@ TURN_CAP_STEPS = ('with edit_file', 'with small edits')
 
 
 def turn_cap_instructions(instructions, cap, edit_tool):
-    """The instructions with TURN_CAP_BULLET ending the Budget paragraph (v10's or v11's). Refuses
+    """The instructions with TURN_CAP_BULLET ending the Budget paragraph (of any version). Refuses
     text without exactly one Budget paragraph."""
     if instructions.count('\nBudget\n- ') != 1:
         raise ValueError('The instructions lack the Budget paragraph that turn_cap_note extends')
@@ -275,13 +297,14 @@ def turn_cap_instructions(instructions, cap, edit_tool):
     return instructions[:end] + '\n' + bullet + instructions[end:]
 
 
-def budget_prompt(prompt, turns, context, generated):
-    """The prompt of episode_messages v11: its budget line also states the generated-token budget.
+def budget_prompt(prompt, turns, context, generated, version='v11'):
+    """The prompt of episode_messages v11 and v12: its budget line also states the generated-token budget.
     Refuses a prompt without exactly one v10 budget line of these turns and context tokens."""
     if PROMPT_BUDGET.findall(prompt) != [(str(turns), str(context))]:
         raise ValueError(f'The prompt lacks the budget line "Budget: {turns} turns, {context} context tokens."')
-    return PROMPT_BUDGET.sub(f'Budget: {turns} turns, {context} context tokens, {generated} generated tokens.',
-                             prompt)
+    line = (f'Budget: {generated} generated tokens, {context} context tokens, {turns} turns.' if version == 'v12' else
+            f'Budget: {turns} turns, {context} context tokens, {generated} generated tokens.')
+    return PROMPT_BUDGET.sub(line, prompt)
 
 
 def cpu_limit_kill(exit_code, timed_out, cpu_seconds, limit_seconds):
@@ -1133,7 +1156,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     evaluate_messages is the tool_result wording version (EVALUATE_MESSAGES). episode_messages
     (EPISODE_MESSAGES) v11 reports generated_tokens_remaining in every episode_progress, warns
     (budget_warning) on whichever of context and generated tokens has less left; the caller states
-    the budget in the instructions and prompt (budget_instructions, budget_prompt). Every version
+    the budget in the instructions and prompt (budget_instructions, budget_prompt); v12 also words
+    episode_progress as shown_progress does. Every version
     notes the limit and its value on a command the sandbox stopped (environment.last_run).
     kernel_probe appends the source_contract and trace stages of harness_check probe
     (KERNEL_PROBE_COMMAND) to the observation of a tool call that changed /workspace/kernel.py.
@@ -1175,7 +1199,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     finding_feedback = frozenset(finding_feedback or ())
     if not finding_feedback <= set(feedback.PARTS):
         raise ValueError(f'finding_feedback parts must be among {list(feedback.PARTS)}')
-    v11 = episode_messages == 'v11'
+    states_generated = episode_messages in GENERATED_STATED
     if cut_turn_note:
         if compaction is None:
             raise ValueError('cut_turn_note requires compaction')
@@ -1283,6 +1307,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     entry = kernel_entry(task_metadata) if export_check else None
     started = time.monotonic()
     generated_before = sum(sample.loss_mask) + (compaction.prior_generated if compaction else 0)
+    # The whole episode's (turns, context, generated tokens), also in the segment after a first correct candidate.
+    episode_budget = (len(sample.metadata['tirx_events']) + max_turns, max_context,
+                      None if max_generated_tokens is None else generated_before + max_generated_tokens)
 
     def expired():
         if deadline is None:
@@ -1867,20 +1894,25 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                         'context_tokens_remaining': max_context - len(sample.tokens)}
             if turn_cap_note and max_turn_tokens is not None:
                 progress['tokens_per_turn'] = max_turn_tokens
-            if v11 and generated_remaining is not None:
+            if states_generated and generated_remaining is not None:
                 progress['generated_tokens_remaining'] = generated_remaining
             windows = compaction is not None and compaction.report_windows
             if windows:
                 progress['compactions_remaining'] = compaction.max_compactions - compaction.attempts
-            if isinstance(observation, list):
-                # The progress rides on the first of several tool responses.
-                observation = [{'episode_progress': progress, 'tool_result': observation[0]},
-                               *({'tool_result': item} for item in observation[1:])]
-            else:
-                observation = {'episode_progress': progress, 'tool_result': observation}
+            plain = observation
+
+            def framed():
+                """The observation under the progress as it stands."""
+                shown = shown_progress(progress, episode_messages, *episode_budget)
+                if isinstance(plain, list):
+                    # The progress rides on the first of several tool responses.
+                    return [{'episode_progress': shown, 'tool_result': plain[0]},
+                            *({'tool_result': item} for item in plain[1:])]
+                return {'episode_progress': shown, 'tool_result': plain}
             # Report the context left after this observation is appended: the budget that
             # actually ends the episode. The count depends on its own digits, so settle it.
             for _ in range(3):
+                observation = framed()
                 observation_ids, complete = encode(observation)
                 left = max(0, max_context - len(sample.tokens) - len(observation_ids))
                 if left == progress['context_tokens_remaining']:
@@ -1893,13 +1925,13 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                         progress['budget_warning'] = warning
                     else:
                         progress.pop('budget_warning', None)
-                    if not v11:
+                    if not states_generated:
                         if generated_remaining is not None and generated_remaining < left:
                             progress['generated_tokens_remaining'] = generated_remaining
                         else:
                             progress.pop('generated_tokens_remaining', None)
                     continue
-                if v11:
+                if states_generated:
                     # Warn on the budget with less left. Compaction refills context, not generated
                     # tokens, so the report_windows hold applies to the context warning only.
                     generated_lower = generated_remaining is not None and generated_remaining < left
@@ -1917,6 +1949,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                     progress['generated_tokens_remaining'] = generated_remaining
                 else:
                     progress.pop('generated_tokens_remaining', None)
+            observation = framed()
+            if episode_messages == 'v12':
+                event['episode_progress'] = dict(progress)
         if isinstance(observation, list):
             # The event keeps the first response; each further call's event, its own.
             event["observation"] = observation[0]

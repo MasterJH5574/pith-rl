@@ -24,8 +24,8 @@ import time
 from .compaction import (COMPACTION_REASONING, OBSERVATION_TOKENS, PROMPT_NUMBERS, REATTACH_MODES, REATTACH_TOKENS,
                          STATE_RECORDS, SUMMARY_REFERENCES, Checkpoint, prompt_version)
 from .finding_feedback import finding_feedback_setting
-from .core import (CUT_TURN_CLOSES, OBSERVATION_ELISIONS, THINK_CLOSES, ContextOverflow, budget_instructions,
-                   budget_prompt, episode_messages, evaluate_messages, next_step_setting, run_episode, tool_result,
+from .core import (CUT_TURN_CLOSES, GENERATED_STATED, OBSERVATION_ELISIONS, THINK_CLOSES, ContextOverflow, budget_instructions,
+                   budget_prompt, episode_messages, evaluate_messages, next_step_setting, run_episode, shown_progress, tool_result,
                    turn_cap_instructions)
 from .credit import resolve as resolve_credit
 from .performance_reward import apply_reward_formula, resolve_reward, reward_terms
@@ -326,31 +326,34 @@ def continuation_ids(options, tokenizer):
     return ids
 
 
-def continuation_observation(result, turns, context_left, length, generated_left=None, turn_tokens=None):
+def continuation_observation(result, turns, context_left, length, generated_left=None, turn_tokens=None,
+                             version='v11', budget=(None, None, None)):
     """The observation that continues the episode after its first passing evaluate: exactly what
     that evaluate returns (its tool_result) with the usual episode_progress, so the model sees one
     seamless episode. turns is what the episode's turn budget has left; the context left is counted after
     the observation itself (`length(observation)` tokens), as core.run_episode counts it.
-    generated_left (episode_messages v11) also reports the generated tokens left; turn_tokens
-    (turn_cap_note) the per-turn generation cap, as core.run_episode reports it."""
+    generated_left (episode_messages v11, v12) also reports the generated tokens left; turn_tokens
+    (turn_cap_note) the per-turn generation cap, as core.run_episode reports it. version is
+    episode_messages and budget the episode's (turns, context, generated tokens), for v12."""
     progress = {'turns_remaining': turns, 'context_tokens_remaining': context_left}
     if turn_tokens is not None:
         progress['tokens_per_turn'] = turn_tokens
     if generated_left is not None:
         progress['generated_tokens_remaining'] = generated_left
-    if isinstance(result, list):
-        # A first-correct turn of several calls (parallel_tool_calls): one response per call, the
-        # progress on the first, as core.run_episode frames such a turn.
-        observation = [{'episode_progress': progress, 'tool_result': result[0]},
-                       *({'tool_result': item} for item in result[1:])]
-    else:
-        observation = {'episode_progress': progress, 'tool_result': result}
+
+    def framed():
+        shown = shown_progress(progress, version, *budget)
+        if isinstance(result, list):
+            # A first-correct turn of several calls (parallel_tool_calls): one response per call, the
+            # progress on the first, as core.run_episode frames such a turn.
+            return [{'episode_progress': shown, 'tool_result': result[0]}, *({'tool_result': item} for item in result[1:])]
+        return {'episode_progress': shown, 'tool_result': result}
     for _ in range(3):
-        left = max(0, context_left - length(observation))
+        left = max(0, context_left - length(framed()))
         if left == progress['context_tokens_remaining']:
             break
         progress['context_tokens_remaining'] = left
-    return observation
+    return framed()
 
 
 @track_rollout_progress  # reports each finished training episode (rollout_progress.py); changes nothing in it
@@ -424,11 +427,13 @@ async def generate(args, sample, sampling_params, evaluation=False):
         expected_prompt = task_prompt(task, shape, config['episode_turns'], context)
     # "episode_messages": "v11" also states the generated-token budget in the instructions and the
     # prompt's budget line (core.budget_instructions, core.budget_prompt), reports it in every
-    # episode_progress and names the limit that stopped a command; absent or "v10" keeps v10's.
+    # episode_progress and names the limit that stopped a command; "v12" words the same with the generated tokens
+    # first and each budget as "LEFT left of TOTAL" (core.shown_progress). Absent or "v10" keeps v10's.
     limits = episode_messages(config)
-    if limits == 'v11':
-        stated = budget_prompt(expected_prompt, config['episode_turns'], context, config['episode_generated_tokens'])
-        # The dataset row is the v10 prompt; a sample generated again already shows v11's.
+    if limits in GENERATED_STATED:
+        stated = budget_prompt(expected_prompt, config['episode_turns'], context, config['episode_generated_tokens'],
+                               limits)
+        # The dataset row is the v10 prompt; a sample generated again already shows the stated one.
         if sample.prompt == expected_prompt:
             sample.prompt = stated
         expected_prompt = stated
@@ -479,9 +484,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
     precompile_python = config.get('precompile_python', False)
     if precompile_python is not False and precompile_python not in gpu_run.PRECOMPILE_MODES:
         raise ValueError(f'precompile_python must be false or one of {gpu_run.PRECOMPILE_MODES}')
-    if limits == 'v11':
+    if limits in GENERATED_STATED:
         instructions = budget_instructions(instructions, config['episode_turns'], context,
-                                           config['episode_generated_tokens'])
+                                           config['episode_generated_tokens'], limits)
     # "parallel_tool_calls": N runs up to N native tool calls of one turn in order, each with its own
     # tool response as the chat template renders several (core.run_episode); evaluate and submit end
     # the turn's calls. Absent, a turn with several calls is rejected as before.
@@ -876,8 +881,9 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 ids = continuation_ids(phase_options, tokenizer)
                 initial = continuation_observation(results or passed,
                     turns_left, window - len(sample.tokens), lambda observation: len(ids(observation)),
-                    generated_left=generated_left if limits == 'v11' else None,
-                    turn_tokens=config['turn_generation_tokens'] if turn_cap_note else None)
+                    generated_left=generated_left if limits in GENERATED_STATED else None,
+                    turn_tokens=config['turn_generation_tokens'] if turn_cap_note else None, version=limits,
+                    budget=(config['episode_turns'], window, config['episode_generated_tokens']))
                 observation_ids = ids(initial)
                 if len(observation_ids) > 4096:
                     raise ValueError('Continuation observation exceeds the fixed observation cap')

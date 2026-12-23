@@ -729,9 +729,29 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
     def test_episode_messages_default_and_validation(self):
         from .core import episode_messages
         self.assertEqual(episode_messages({}), 'v10')
-        self.assertEqual(episode_messages({'episode_messages': 'v11'}), 'v11')
+        for version in ('v11', 'v12'):
+            self.assertEqual(episode_messages({'episode_messages': version}), version)
         with self.assertRaises(ValueError):
-            episode_messages({'episode_messages': 'v12'})
+            episode_messages({'episode_messages': 'v13'})
+
+    def test_v12_puts_the_generated_budget_first(self):
+        from pathlib import Path
+        from .core import BUDGET_PARAGRAPH, budget_instructions, budget_prompt, turn_cap_instructions
+        from .task_registry import task_prompt
+        profile = json.loads((Path(__file__).resolve().parents[2]
+                              / 'setup/tirx-b200/profiles/provider-neutral-coding.json').read_text())
+        instructions = '\n'.join(item['text'] for item in profile['content'])
+        stated = budget_instructions(instructions, 180, 131072, 163840, 'v12')
+        self.assertEqual(stated, instructions.removesuffix(BUDGET_PARAGRAPH) + (
+            'Budget\n'
+            '- The episode has 163840 generated tokens, 131072 context tokens and 180 turns.\n'
+            '  Generated tokens are all tokens you produce over the episode, including reasoning and any\n'
+            '  summaries of earlier conversation. Every tool result reports what is left of each. The\n'
+            '  episode ends when any of them runs out, and is scored as above.'))
+        self.assertIn('scored as above.\n- A turn ends after 6144', turn_cap_instructions(stated, 6144, True))
+        prompt = task_prompt('gdn_decode', None, 180, 131072)
+        self.assertTrue(budget_prompt(prompt, 180, 131072, 163840, 'v12').endswith(
+            '\n\nBudget: 163840 generated tokens, 131072 context tokens, 180 turns.\n'))
 
     def test_v11_states_the_generated_budget_in_the_system_text_and_prompt(self):
         from pathlib import Path
@@ -1036,6 +1056,63 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         result, _, _, _ = await self.episode(list(actions), include_progress=True, max_turns=5, episode_messages='v11')
         self.assertNotIn('generated_tokens_remaining', result.metadata['tirx_events'][0]['observation']['episode_progress'])
 
+    async def test_v12_reports_each_budget_as_left_of_its_total(self):
+        actions = ['{"name":"run_command","arguments":{"command":"write kernel"}}',
+                   '{"name":"run_command","arguments":{"command":"write again"}}', '{"name":"submit","arguments":{}}']
+        options = dict(include_progress=True, max_turns=5, max_context=3000, max_generated_tokens=100000,
+                       max_turn_tokens=500, turn_cap_note=True)
+        result, _, _, requests = await self.episode(list(actions), episode_messages='v12', **options)
+        used = 0
+        for turn, (event, action, request) in enumerate(zip(result.metadata['tirx_events'], actions, requests[1:])):
+            used += len(action)
+            shown = event['observation']['episode_progress']
+            self.assertEqual(list(shown.items()), [
+                ('generated_tokens', f'{100000 - used} left of 100000'),
+                ('context_tokens', f'{3000 - len(request)} left of 3000'),
+                ('turns', f'{4 - turn} left of 5'), ('tokens_per_turn', 500)])
+            self.assertIn(json.dumps(shown), bytes(request).decode())
+            # The numbers stay readable under the old names, outside what the model sees.
+            self.assertEqual(event['episode_progress'], {
+                'turns_remaining': 4 - turn, 'context_tokens_remaining': 3000 - len(request),
+                'tokens_per_turn': 500, 'generated_tokens_remaining': 100000 - used})
+            self.assertNotIn('_remaining', bytes(request).decode())
+        # v11's event has no second copy.
+        result, _, _, _ = await self.episode(list(actions), episode_messages='v11', **options)
+        self.assertNotIn('episode_progress', result.metadata['tirx_events'][0])
+
+    async def test_v12_warns_as_v11_does(self):
+        action = '{"name":"run_command","arguments":{"command":"%s"}}' % ('x' * 200)
+        warned = []
+        for version in ('v11', 'v12'):
+            result, _, _, _ = await self.episode([action] * 3, include_progress=True, max_turns=3, max_context=100000,
+                max_generated_tokens=3 * len(action) + 100, low_context_tokens=200, report={'correct': False},
+                episode_messages=version)
+            warned.append([e['observation']['episode_progress'].get('budget_warning')
+                           for e in result.metadata['tirx_events']])
+        self.assertEqual(warned[0], warned[1])
+        self.assertIsNotNone(warned[1][2])
+
+    async def test_v12_totals_after_a_first_correct_candidate_are_the_episodes(self):
+        sample, env, _, _ = await self.episode([
+            '{"name":"run_command","arguments":{"command":"write"}}', '{"name":"evaluate","arguments":{}}',
+        ], max_turns=5, max_generated_tokens=1000, stop_on_correct=True, include_progress=True, episode_messages='v12')
+        self.assertEqual(sample.metadata['tirx_termination'], 'first_correct')
+        used = sample.metadata['tirx_token_costs']['generated_tokens']
+        action = b'{"name":"run_command","arguments":{"command":"write again"}}'
+
+        async def infer(ids, remaining):
+            return {'meta_info': {'output_token_logprobs': [[-.2, token, None] for token in action],
+                                  'finish_reason': {'type': 'stop'}}}
+
+        async def evaluate(source, metadata):
+            return {'correct': True, 'baseline_ms': 2., 'latency_ms': 1.}
+        await run_episode(None, sample, Tokenizer(), infer, env, evaluate, max_turns=3, max_context=16384,
+                          max_generated_tokens=1000 - used, include_progress=True, episode_messages='v12',
+                          continuation_observation={'tool_result': {'status': 'passed'}})
+        shown = sample.metadata['tirx_events'][2]['observation']['episode_progress']
+        self.assertEqual(shown['turns'], '2 left of 5')
+        self.assertEqual(shown['generated_tokens'], f'{1000 - used - len(action)} left of 1000')
+
     async def test_v11_warns_on_the_generated_budget_when_it_is_lower(self):
         action = '{"name":"run_command","arguments":{"command":"%s"}}' % ('x' * 200)
         result, _, _, requests = await self.episode([action] * 3, include_progress=True, max_turns=3,
@@ -1066,6 +1143,20 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(observation, {'episode_progress': {'turns_remaining': 64,
                          'context_tokens_remaining': 20000 - length(observation), 'generated_tokens_remaining': 5000},
                          'tool_result': result})
+
+    def test_continuation_with_v12_gives_the_episodes_totals(self):
+        from .generate import continuation_observation
+        length = lambda observation: len(json.dumps(observation))
+        result = {'candidate': 2, 'status': 'passed', 'latency_ms': 1., 'best': {'candidate': 2, 'latency_ms': 1.}}
+        for several in (False, True):
+            observation = continuation_observation([result, result] if several else result, 64, 20000, length,
+                                                   generated_left=5000, turn_tokens=6144, version='v12',
+                                                   budget=(180, 131066, 163840))
+            first = observation[0] if several else observation
+            self.assertEqual(first, {'episode_progress': {
+                'generated_tokens': '5000 left of 163840',
+                'context_tokens': f'{20000 - length(observation)} left of 131066', 'turns': '64 left of 180',
+                'tokens_per_turn': 6144}, 'tool_result': result})
 
     def test_continuation_is_the_first_pass_with_the_usual_progress(self):
         from .generate import continuation_observation
@@ -4104,7 +4195,12 @@ class CurrentProgressTests(unittest.IsolatedAsyncioTestCase):
 
     def test_strip_progress_removes_only_the_tool_results_progress(self):
         from .compaction import strip_progress
-        progress = {'turns_remaining': 3, 'context_tokens_remaining': 1200, 'budget_warning': 'Context is low: act.'}
+        for progress in ({'turns_remaining': 3, 'context_tokens_remaining': 1200, 'budget_warning': 'Context is low: act.'},
+                         {'generated_tokens': '9 left of 50', 'context_tokens': '1200 left of 9000', 'turns': '3 left of 5'}):
+            with self.subTest(progress=progress):
+                self.strips(strip_progress, progress)
+
+    def strips(self, strip_progress, progress):
         result = {'exit_code': 0, 'output': 'a {"episode_progress": {}, "tool_result": 1} b'}
         sampled, ids = self.exchange(qwen_observation({'episode_progress': progress, 'tool_result': result}))
         stripped, removed = strip_progress(ids, self.tokenizer, len(sampled))
@@ -4129,7 +4225,7 @@ class CurrentProgressTests(unittest.IsolatedAsyncioTestCase):
         stripped, removed = strip_progress(ids, self.tokenizer, len(sampled))
         self.assertEqual(removed, 1)
         self.assertIn('"excerpt": "{\\"tool_result\\": {', self.tokenizer.decode(stripped))
-        self.assertNotIn('context_tokens_remaining', self.tokenizer.decode(stripped[len(sampled):]))
+        self.assertNotIn('context_tokens', self.tokenizer.decode(stripped[len(sampled):]))
         # No tool result, or none with progress: unchanged.
         sampled, ids = self.exchange(qwen_observation({'tool_result': result}))
         self.assertEqual(strip_progress(ids, self.tokenizer, len(sampled)), (ids, 0))
