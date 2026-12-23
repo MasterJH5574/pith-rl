@@ -2571,6 +2571,20 @@ def past_shared_memory(finding):
                 and '\\"shared\\"' in json.dumps(finding.get('details')))
 
 
+# A finding about an mbarrier initialized again names the first initialization only by an operation id ("prior event:
+# kernel:0/warp:8/seq:1/source:op:146"): a blockwise FP8 episode searched its reports for that id for seven turns.
+INITIALIZED_AGAIN = ('mbarrier_reinit_without_inval', 'mbarrier_reinit_while_active', 'mbarrier_reinit_before_consumption',
+                     'mbarrier_causal_already_initialized')
+INITIALIZED_AT = 'The mbarrier at shared-memory byte {byte} is initialized at {sites}.'
+
+
+def initialized_again(finding):
+    """INITIALIZED_AT for a finding about an mbarrier that is initialized again, or None."""
+    place = BARRIER_PLACE.search(str(finding.get('message')))
+    sites = place and finding.get('kind') in INITIALIZED_AGAIN and initialized_at(place[1])
+    return INITIALIZED_AT.format(byte=place[1], sites=sites) if sites else None
+
+
 def with_where(result, source):
     """The result with `where` on every finding of its report and of each probe step's report."""
     report = result.get('report')
@@ -2583,9 +2597,11 @@ def with_where(result, source):
     findings = report.get('findings')
     if isinstance(findings, list):
         lines, operations, late = source.splitlines(), operation_lines(findings), after_commit(source)
+        def cause(finding):
+            text = late if late and past_shared_memory(finding) else initialized_again(finding)
+            return {'cause': text} if text else {}
         report['findings'] = [{**{k: f[k] for k in ('status', 'kind') if k in f},
-                               'where': finding_where(f, lines, operations),
-                               **({'cause': late} if late and past_shared_memory(f) else {}), **f}
+                               'where': finding_where(f, lines, operations), **cause(f), **f}
                               if isinstance(f, dict) else f
                               for f in findings]
     return result
@@ -3167,6 +3183,8 @@ def reason_of(result):
         if missing:
             place = _line(str(first.get('where', NO_LINE)), REASON_CHARS - len(missing) - 60)
         fields = dict(count=count, s='' if count == 1 else 's', kind=first.get('kind'), where=place)
+        if first.get('kind') in INITIALIZED_AGAIN and first.get('cause'):
+            return _line(f'{fields["count"]} finding{fields["s"]}; the first: {fields["kind"]}: {first["cause"]}', REASON_CHARS)
         room = REASON_CHARS - len(shape.format(message='', **fields))
         reason = shape.format(message=missing or _line(str(first.get('message')), max(room, 40)), **fields)
     elif result.get('failure_kind') == 'numerical_mismatch':

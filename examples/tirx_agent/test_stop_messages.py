@@ -10,7 +10,7 @@ import types
 
 from unittest import mock
 
-from .test_harness_messages import HarnessTool
+from .test_harness_messages import HarnessTool, ir_modules, node
 
 LINES = [f'line_{n} = {n}' for n in range(1, 200)]
 SOURCE = '\n'.join(LINES) + '\n'
@@ -20,6 +20,9 @@ ARRIVAL = ('completion source mode-aware-completions failed: completion source m
            'target_global_cta_id: 2 }, generation: 0, kind: Arrival { warp_id: 10, arrival_count: 1 } } did not register '
            'generation 0: Ready { generation: Some(0), consumed_now: false }')
 INIT = 'kernel.py:81 `txl.ptx.mbarrier.init.shared.b64(b_done.ptr_to([0]), txl.uint32(1))`'
+REINIT = ('mbarrier.init attempted on valid PhysicalBarrierId { allocation_id: 1, byte_offset: 24, target_global_cta_id: 1 } '
+          'generation 0 (Pending) without mbarrier.inval; prior event: kernel:0/warp:8/seq:1/source:op:146/loops:[] at '
+          'kernel:0/warp:8/seq:12/source:op:278/loops:[]')
 
 
 def error(kind, message):
@@ -120,6 +123,57 @@ class ErrorStopTests(Checks):
                 self.assertEqual(tool.diagnostic(result), {'status': 'passed', 'stage': 'synccheck', 'failure_kind': None})
             tool.WARNINGS = []
             self.assertEqual(tool.diagnostic(result)['status'], 'passed')  # a review verdict: the check ran to its end
+
+
+class InitializedAgainTests(Checks):
+    KERNEL = ('first = pool.alloc((3,), "uint64", align=8)\nsecond = pool.alloc((3,), "uint64", align=8)\n'
+              'init(first.ptr_to([i]))\ninit(second.ptr_to([i]))\n')
+
+    def nodes(self, *inits):
+        """The IR of two arrays of three mbarriers, at bytes 0 and 24, and of these (array, index, line)."""
+        space = types.SimpleNamespace
+
+        class Var:
+            def __init__(self, shape):
+                self.ty = space(shape=[space(value=n) for n in shape], dtype=space(dtype=space(bits=64)))
+
+            def same_as(self, other):
+                return self is other
+        arrays, body = [Var([3]), Var([3])], []
+        for number, array in enumerate(arrays):
+            place = space(op=space(name='tirx.ptr_byte_offset'), args=[space(), space(value=24 * number)],
+                          ty=space(scope='shared.dyn'))
+            bind = node('', line=number + 1)
+            bind.var, bind.value = array, space(op=space(name='tirx.decl_tensor'), args=[place])
+            body.append(bind)
+        for array, index, line in inits:
+            element = space(source=arrays[array], indices=[space(value=index) if index is not None else space(name='i')])
+            body.append(node('tirx.ptx.mbarrier_init', space(args=[space(args=[element])]), 1, line=line))
+        return body
+
+    def sites(self, *inits):
+        with self.tool() as tool, ir_modules():
+            return tool.mbarrier_sites(self.nodes(*inits), '/w/kernel.py', self.KERNEL)
+
+    def test_both_statements_and_the_index_outside_its_array(self):
+        sites = self.sites((0, 0, 3), (0, 3, 3), (1, 0, 4))
+        again = ['kernel.py:3 `init(first.ptr_to([i]))` with index 3, which is outside the array\'s 3 elements (kernel.py:1 '
+                 '`first = pool.alloc((3,), "uint64", align=8)`)', 'kernel.py:4 `init(second.ptr_to([i]))`']
+        self.assertEqual(sites, {0: ['kernel.py:3 `init(first.ptr_to([i]))`'], 24: again})
+        report = {'verdict': 'error', 'findings': [error('mbarrier_reinit_without_inval', REINIT)]}
+        printed = self.run_main('synccheck', {'synccheck': report}, sites=sites)[1]
+        cause = f'The mbarrier at shared-memory byte 24 is initialized at {again[0]} and at {again[1]}.'
+        self.assertEqual(printed['report']['findings'][0]['cause'], cause)
+        self.assertEqual(printed['reason'][:120], f'1 finding; the first: mbarrier_reinit_without_inval: {cause}'[:120])
+        self.assertEqual(printed['failure_kind'], 'checker_findings')
+
+    def test_an_index_of_a_loop_of_the_kernel(self):
+        self.assertEqual(self.sites((1, None, 4)), {
+            24 + 8 * i: [f'kernel.py:4 `init(second.ptr_to([i]))` (element {i})'] for i in range(3)})
+
+    def test_an_unknown_barrier_gets_no_cause(self):
+        report = {'verdict': 'error', 'findings': [error('mbarrier_reinit_without_inval', REINIT)]}
+        self.assertNotIn('cause', self.run_main('synccheck', {'synccheck': report})[1]['report']['findings'][0])
 
 
 class CompileCauseTests(HarnessTool):
