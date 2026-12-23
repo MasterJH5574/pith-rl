@@ -2209,10 +2209,16 @@ ERROR_KEPT = 4000
 ERROR_CUT = '\n... [{count} characters left out] ...\n'
 
 
+# Four blockwise FP8 episodes looked for this check in the engine's source (raw_tcgen05_mxf8_scale_values).
+REPLICAS = re.compile(r'raw TCGEN block-scale replicas disagree')
+REPLICAS_SEEN = ('A block-scaled tcgen05.mma read the TMEM copies of one scale byte, and two copies differ. The simulator does '
+                 'not report which scale (A or B), which cells or which kernel line.')
+
+
 def simulator_error(error):
-    """A checker's error text for the model's own check: a deadlock's in plain words first (deadlock_text), and the
+    """A checker's error text for the model's own check: a deadlock (deadlock_text) or REPLICAS in plain words first, and the
     start and the end of a long one."""
-    found = deadlock_text(error)
+    found = deadlock_text(error) or (REPLICAS_SEEN if REPLICAS.search(error) else None)
     text = f'{found}\n{error}' if found else error
     if len(text) <= ERROR_KEPT:
         return text

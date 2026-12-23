@@ -161,6 +161,16 @@ class SimulatorErrorTests(Checks):
         self.assertEqual(printed['reason'][:200], start[:200])
         self.assertIn('characters left out] ...', printed['error'])
 
+    def test_scale_copies_that_differ(self):
+        raw = 'NumSim artifact execution failed: NumSim kernel phase 0 failed: warp 5 failed: raw TCGEN block-scale replicas disagree'
+        printed = self.run_main('numsim', {'numsim': RuntimeError(raw)})[1]
+        with self.tool() as tool:
+            text = f'{tool.REPLICAS_SEEN}\n{raw}'
+            self.assertTrue(printed['error'].startswith(text))
+            self.assertEqual((printed['reason'][:200], printed['failure_kind']), (text.replace('\n', ' ')[:200], 'checker_execution'))
+            self.assertIn('warp 5 failed', printed['reason'])
+            self.assertEqual(tool.failure({'tool': 'numsim'}, 'checker_execution', RuntimeError(raw))['error'], raw)  # the gate
+
     def test_the_length_and_the_gate(self):
         with self.tool() as tool:
             for text in ('x' * 4000, 'start' + 'x' * 5000 + 'end', DEADLOCK * 9):

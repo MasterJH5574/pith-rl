@@ -1276,6 +1276,15 @@ class LimitTest(unittest.TestCase):
         self.assertEqual(scan(api.encode()), {})
         self.assertEqual(scan(b'========= ERROR SUMMARY: 0 errors\n'), {})
 
+    def test_a_simulator_error_reads_as_in_numsim(self):
+        import types
+        error = type('NumSimExecutionError', (RuntimeError,), {})('raw text')
+        checks = types.SimpleNamespace(simulator_error=lambda text: 'plain words\n' + text)
+        with mock.patch.dict(sys.modules, {'harness_check': checks}):
+            self.assertEqual(_module('run_kernel').explained(error, 'x.py'), 'plain words\nraw text')
+        with mock.patch.dict(sys.modules, {'harness_check': None}):  # the GPU side
+            self.assertIs(_module('run_kernel').explained(error, 'x.py'), error)
+
     def test_a_stopped_compile_says_where_it_was(self):
         # Causal prefill episodes 3, 7, 8, 11 and 14: the limit without a place, some at an unpacking that never ends.
         import types

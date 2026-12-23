@@ -207,6 +207,9 @@ def explained(error, path):
             cause = None
         return syntax_place(error) + (f'\n{cause}' if cause else '')
     try:
+        if type(error).__name__ == 'NumSimExecutionError':  # --cpu: as numsim says it
+            from harness_check import simulator_error
+            return simulator_error(str(error))
         from harness_check import explain_trace
         return explain_trace(Path(path).read_text(), error, path) or error
     except Exception:  # no harness_check here (the GPU side), or no kernel line in the traceback
