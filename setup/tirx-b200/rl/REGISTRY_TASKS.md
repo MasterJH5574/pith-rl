@@ -1,4 +1,4 @@
-# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode/verify/prefill, KDA decode/prefill, grouped FP8 GEMM, GEMM family, GQA attention, MXFP8/NVFP4 GEMM)
+# Activating a registry task (SiLU-and-mul, add-RMSNorm, MXFP8, NVFP4, GDN decode/verify/prefill, KDA decode/prefill, grouped FP8 GEMM, GEMM family, GQA attention, MXFP8/NVFP4 GEMM, variable-length GQA prefill)
 
 A registry task (`setup/tirx-b200/tasks/<task>.json`, status `cpu_only`) has its prompt, CPU
 oracle, judge worker and guide in this checkout. A run refuses it until the steps below are done
@@ -285,6 +285,26 @@ Controls: tcgen05 with hardware block scaling (mxf8f6f4 scale_vec::1X; mxf4nvf4 
 MMA using its K tile's first scales). Warm gates (5472945.0, fs-mbz-cpu-003, AMD EPYC Genoa rather than a GPU
 node's Xeon, 4 gate CPUs, NumSim layer built there): medians 77.1 and 78.9 s, peak 2.0 GiB, so 600 s each.
 Oracle CPU per request at 2 BLAS threads there: 16.3 s and 25.8 s (fp8_blockwise_gemm: 23.3 s).
+
+Variable-length GQA prefill (`gqa_varlen_prefill`, `gqa_varlen_prefill_bf16_b200_7_2048_32_8_128_v1`,
+December 23, `cpu_only`): causal prefill over 7 sequences packed in 2048 rows, 32 / 8 heads, d 128, BF16,
+with one int32 offset array CU_SEQLENS [8] for queries and keys. It is the contract of FlashInfer's
+BatchPrefillWithRaggedKVCacheWrapper with causal=True and equal query and key offsets, minus the padding:
+the buffers have a fixed size, so the last offset is always 2048. Sequences may be empty and as long as 2048.
+Tolerance: attention_oracle's rule; Torch float32 uses at most 0.18 of it. Oracle CPU per request at 2 BLAS
+threads: 25 s, 49 s with Torch on the CPU. Cases: the nine of
+gqa_causal_prefill's kind plus empty sequences, spikes on the six keys before each sequence, and lengths
+next to multiples of 64 and 128. The timed case (last) has fixed lengths (`TIMED_LENGTHS`: 300, 1, 1024, 129,
+17, 449, 128); only its values are seeded. The rejected stand-ins are listed in `GqaVarlenPrefillTests`.
+Control: gqa_causal_prefill's with a first key per row, 512 CTAs. No library kernel is masked, and
+two are close: tirx_kernels/attention/flash_attention2.py has this contract in FP16 (causal ragged prefill with
+query and key offsets, mma.sync), and the FlashAttention-4 port, which gqa_causal_prefill masks, handles
+equal-length causal prefill. A pass may therefore measure porting; see what an episode opened.
+CU_SEQLENS steers the control's masks and, in other kernels, their loops. The sync and race checks see it as
+zeros until ruihang/check-control-inputs is merged; do not train on the task before that.
+On that branch the control is clean under both checks with the real offsets, and NumSim passes all 11 cases with
+at most 0.33 of the tolerance. Four one-line changes of it (offsets ignored, no first key, one key too many, one
+first key per 128 rows) fail NumSim with 18-48% of the output wrong.
 
 ## 1. Task specifications and promotion (CPU)
 
