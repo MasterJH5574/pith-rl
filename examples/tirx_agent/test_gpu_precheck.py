@@ -63,13 +63,17 @@ class Workspace:
         self.scratch.cleanup()
 
 
+# What run_kernel.py takes for a kernel, also where TIRx is installed and it looks for one.
+KERNEL = 'class k:\n    params, body, attrs = (), None, None\n'
+
+
 class ShimFrictionTest(unittest.TestCase):
     """Neither fix changes what is graded: they only shape the request the GPU tool runs."""
 
     def setUp(self):
         self.ws = Workspace()
         self.ws.write('a.py', 'print(1)\n')
-        self.ws.write('k.py', 'k = 1\n')
+        self.ws.write('k.py', KERNEL)
 
     def tearDown(self):
         self.ws.cleanup()
@@ -228,7 +232,7 @@ class SentPathTest(unittest.TestCase):
         self.assertEqual((request['arguments'], request['notes']), (['-c', text], []))
 
     def test_run_kernel_keeps_its_paths(self):
-        kernel = self.ws.write('dev/k.py', 'k = 1\n')
+        kernel = self.ws.write('dev/k.py', KERNEL)
         code, output, request = self.ws.prepare('kcoral_compute_sanitizer', '--send', kernel, '--', '--tool', 'memcheck',
                                                 'python', '/workspace/.tirx/run_kernel.py', kernel)
         self.assertEqual((request['arguments'][-2:], request['notes']), (['/workspace/.tirx/run_kernel.py', kernel], []))
