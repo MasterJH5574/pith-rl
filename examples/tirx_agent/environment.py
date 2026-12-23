@@ -177,7 +177,8 @@ def make_environment(image, *, task, runtime=None, shape=None, **kwargs):
     if runtime['backend'] != 'enroot':
         raise SandboxInfrastructureError(f"Unknown sandbox backend: {runtime['backend']}")
     from .enroot_environment import EnrootEnvironment
-    if len(placement_nodes(runtime)) > 1:
+    nodes = placement_nodes(runtime)
+    if len(nodes) > 1 or (nodes and nodes[0]['node'] != runtime['tasks'].get(task, {}).get('node')):
         return PlacedEnvironment(image, task=task, runtime=runtime, **kwargs)
     return EnrootEnvironment(image, task=task, runtime=runtime, **kwargs)
 
@@ -185,11 +186,13 @@ def make_environment(image, *, task, runtime=None, shape=None, **kwargs):
 # Sandbox placement over several nodes of the allocation. The run's executor.json may carry
 # placement.nodes, written by cluster_one_step_pithtrain.sh: one entry per node with its Slurm node
 # name, its slots (how many sandbox steps its share of the allocation holds next to the GPU step;
-# a slot is one sandbox of any size: a tool sandbox at sandbox_cpus and 32 GB, a judge
-# build at sandbox_cpus and 16 GB, a CPU gate at gate_cpus and 32 GB) and the state directory its workers use. Each node runs sandboxes from its own
+# a slot is one sandbox of any size: a tool sandbox at sandbox_cpus and 32 GB, a judge build at
+# sandbox_cpus and 16 GB, a CPU gate at gate_cpus and 64 GB) and the state directory its workers use, on
+# that node's own disk (enroot_environment.STATE_COMMAND). Each node runs sandboxes from its own
 # verified node-local extraction of the same image, at the same path (localize_rootfs.py). The
 # validated executor itself is unchanged: a placed sandbox is an EnrootEnvironment whose task entry
-# names the chosen node (srun --nodelist) and whose state directory that node can see.
+# names the chosen node (srun --nodelist) and its state directory. One listed node other than the task
+# entry's is placed too: the run's process need not be on the node that holds its sandboxes.
 #
 # Every sandbox (an episode's tool sandbox, a CPU gate, a judge build) goes to the node with the
 # most free slots, the first listed on a tie, so long-lived tool sandboxes alternate between nodes
@@ -204,36 +207,15 @@ def placement_nodes(runtime):
     return [node for node in (runtime.get('placement') or {}).get('nodes', []) if node.get('slots', 0) > 0]
 
 
-def _state_writable(node):
-    """A shared state directory may sit on storage whose quota is full; an episode must not fail on
-    a mkdir that the other node would have served. Node-local directories are not probed."""
-    if not node.get('shared_state'):
-        return True
-    try:
-        Path(node['state_directory']).mkdir(parents=True, exist_ok=True)
-        shutil.rmtree(tempfile.mkdtemp(prefix='probe-', dir=node['state_directory']))
-        return True
-    except OSError:
-        return False
-
-
 def acquire_node(runtime):
     """Count one more sandbox on the node with the most free slots and return its entry."""
     nodes = placement_nodes(runtime)
     if not nodes:
         raise SandboxInfrastructureError('Sandbox placement lists no node with slots')
-    excluded = set()
-    while True:
-        with _PLACEMENT_LOCK:
-            candidates = [node for node in nodes if node['node'] not in excluded]
-            if not candidates:
-                raise SandboxInfrastructureError('No sandbox node has a writable state directory')
-            chosen = max(candidates, key=lambda node: node['slots'] - _ACTIVE.get(node['node'], 0))
-            _ACTIVE[chosen['node']] = _ACTIVE.get(chosen['node'], 0) + 1
-        if _state_writable(chosen):
-            return chosen
-        release_node(chosen['node'])
-        excluded.add(chosen['node'])
+    with _PLACEMENT_LOCK:
+        chosen = max(nodes, key=lambda node: node['slots'] - _ACTIVE.get(node['node'], 0))
+        _ACTIVE[chosen['node']] = _ACTIVE.get(chosen['node'], 0) + 1
+    return chosen
 
 
 def release_node(name):

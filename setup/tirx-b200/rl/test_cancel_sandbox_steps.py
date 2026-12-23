@@ -7,10 +7,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cancel_sandbox_steps import select_steps
 
 WORKER = ('srun --jobid={job} --exact --nodes=1 --ntasks=1 --cpus-per-task=4 --cpu-bind=cores --gres=none '
-          '--mem=16384 --time=240 --job-name=pith-rl/tirx-enroot --input=0 --nodelist=fs-mbz-gpu-645 unshare '
+          '--mem=16384 --time=240 --job-name=pith-rl/tirx-enroot --input=0 --nodelist=fs-mbz-gpu-645 '
+          '/bin/sh -c mkdir -p -m 700 -- "$0" || exit 1; "$@"; {state}/tirx-enroot-t6144yw3/sandbox unshare '
           '--user --map-root-user --mount --pid --mount-proc --fork --kill-child /venv/bin/python '
           '/repo/examples/tirx_agent/enroot_worker.py --enroot /usr/bin/enroot --rootfs /tmp/rootfs '
-          '--state {state}/tirx-enroot-t6144yw3 --memory 17179869184 --timeout 180 --task add_rmsnorm '
+          '--state {state}/tirx-enroot-t6144yw3/sandbox --memory 17179869184 --timeout 180 --task add_rmsnorm '
           '--loader {{"libcuda.so.1": "/usr/local/cuda-13.4/lib64/stubs/libcuda.so"}} --task-files {{}}')
 OURS = '/tmp/tirx-run-3872884.2128/output/workers'
 
@@ -32,11 +33,11 @@ class SelectStepsTests(unittest.TestCase):
             row(1287, state='/tmp/tirx-run-3872884.21280/output/workers'),
             # Another job's command line or another tool's step.
             row(1288, job='3966169'), row(1289, name='pith-rl/unit-tests'),
-            # Node 1's sandboxes of the same run keep their state on shared storage.
-            row(2150, state='/weka/runtime/sandbox-state/3872884.2128'),
+            # A second state directory of the run.
+            row(2150, state='/elsewhere/3872884.2128'),
         ])
         self.assertEqual(select_steps(listing, '3872884', [OURS]), ['3872884.2142', '3872884.2143'])
-        self.assertEqual(select_steps(listing, '3872884', [OURS + '/', '/weka/runtime/sandbox-state/3872884.2128']),
+        self.assertEqual(select_steps(listing, '3872884', [OURS + '/', '/elsewhere/3872884.2128']),
                          ['3872884.2142', '3872884.2143', '3872884.2150'])
 
     def test_no_state_directory_selects_nothing(self):
