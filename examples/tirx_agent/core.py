@@ -532,8 +532,8 @@ def unsupported_operation(check):
 # stage mean and which check covers the failure. Facts, not what to do next: a stage has several possible
 # causes and fixes. Nothing task-specific; the verdict is unchanged.
 NEXT_STEP_PASSED = 'The kernel passed every GPU test case.'
-NEXT_STEP_NOT_GRADED = ('No verdict was reached and nothing was found wrong with the kernel. The same kernel.py may '
-                        'get a verdict if evaluated again.')
+NEXT_STEP_NOT_GRADED = ('No verdict was reached and nothing was found wrong with the kernel. This outcome can '
+                        'differ between evaluations of the same kernel.py.')
 # "evaluate_next_step": "v2" splits the not_graded next_step by whether evaluating the same bytes again
 # can reach a verdict. The CPU gate answers the kinds below the same way for the same kernel.py (an
 # overrun is reused for repeated bytes; more memory than the checks have, or a crash that a repeat met too), so
