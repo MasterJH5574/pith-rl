@@ -324,9 +324,9 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(report.features(start_kernel.get_variant(variant_id).source), features)
         self.assertEqual(report.features('# tcgen05.mma\n"""cp.async.bulk.tensor"""\nX = "mma.sync"\n'), ['mma_sync'])
 
-    def test_bins_use_the_five_percent_band(self):
+    def test_bins_use_the_rewards_two_percent_band(self):
         report = report_module()
-        self.assertEqual([report.speed_bin(s) for s in (None, 1.06, 1.05, 1.04, 0.97, 0.95)],
+        self.assertEqual([report.speed_bin(s) for s in (None, 1.03, 1.021, 1.01, 0.99, 0.97)],
                          ['fail', 'faster', 'faster', 'same', 'same', 'slower'])
 
     def test_episode_and_group_rows(self):

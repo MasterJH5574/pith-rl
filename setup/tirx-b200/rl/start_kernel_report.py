@@ -5,7 +5,7 @@ directories (<run>/train/group-*-episode-*/episode.json):
 - status: graded or ungraded (excluded: no verdict), and the share of ungraded candidates;
 - final latency: the graded winner's scored latency (tirx_performance_score), or none;
 - speedup over the start: start latency (the variant's recorded latency_ms) / final latency, binned with
-  a 5% band: faster (>= 1.05), same (within 5%), slower (<= 1/1.05), fail (graded, no correct kernel);
+  the reward's 2% band (start_min_speedup): faster (> 1.02), same, slower (< 1/1.02), fail (graded, no correct kernel);
   start_measured_ms is the episode's own measure of the unchanged start bytes, when it evaluated them
   (a result answered from the start kernel's stored grade, start_grade.py, is not one: pregraded_candidates
   counts those);
@@ -31,10 +31,10 @@ import tokenize
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 from examples.tirx_agent import start_kernel  # noqa: E402
-from examples.tirx_agent.performance_reward import failure_credit  # noqa: E402
+from examples.tirx_agent.performance_reward import REWARD_DEFAULTS, failure_credit  # noqa: E402
 from examples.tirx_agent.start_grade import MARKER, PHASE  # noqa: E402
 
-BAND = 1.05
+BAND = 1 + REWARD_DEFAULTS['start_min_speedup']
 # Source patterns of the key features. Kernels spell instructions as txl/T calls
 # (txl.ptx.tcgen05.alloc.cta_group__2...) or as PTX strings ("tcgen05.mma.cta_group::2.kind::f16").
 FEATURES = {
@@ -87,7 +87,7 @@ def similarity(start, final):
 def speed_bin(speedup):
     if speedup is None:
         return 'fail'
-    return 'faster' if speedup >= BAND else 'slower' if speedup <= 1 / BAND else 'same'
+    return 'faster' if speedup > BAND else 'slower' if speedup < 1 / BAND else 'same'
 
 
 def ungraded_candidate(candidate):

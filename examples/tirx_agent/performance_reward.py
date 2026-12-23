@@ -138,9 +138,10 @@ def final_score(task, digest, report):
 # An incorrect kernel is -1 and an ungraded one is excluded under both; f > -1 keeps a correct kernel
 # above an incorrect one. On a start-kernel variant, a correct kernel at most start_min_speedup faster
 # than the start (ref / t <= 1 + start_min_speedup: unchanged, slower, or within timing noise) scores
-# start_f (user decision 2026-12-15: more than 5% faster earns ln(t_start / t)); 0 turns it off.
+# start_f (more than 2% faster earns ln(t_start / t), 5% before 2026-12-23: repeated timings of
+# the 15 start kernels were within 0.9% of the recorded latency); 0 turns it off.
 REWARD_FORMULAS = ('gate_log', 'log1p')
-REWARD_DEFAULTS = {'scratch_c': 2., 'scratch_f': -.5, 'start_c': 0., 'start_f': 0., 'start_min_speedup': .05}
+REWARD_DEFAULTS = {'scratch_c': 2., 'scratch_f': -.5, 'start_c': 0., 'start_f': 0., 'start_min_speedup': .02}
 
 
 def resolve_reward(formula='gate_log', options=None):

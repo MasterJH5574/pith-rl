@@ -57,7 +57,8 @@ TIMING_SCHEMA = 1
 # The /health versions a timing depends on.
 JUDGE_VERSIONS = ('torch', 'cuda', 'tvm_tirx', 'tvm_ffi')
 # The 13 kernels' timings of 2026-12-22 were all within 0.9% of the recorded latency_ms.
-TIMING_TOLERANCE = .03
+# Below the reward's start_min_speedup (2%), so that a judge that drifted cannot make the start look faster.
+TIMING_TOLERANCE = .015
 JUDGE_FILES = ('remote_executor.py', 'measure_launcher.py', 'staged_measure.py')
 PHASE = 'start_graded'  # the origin phase of a stored recheck triple in episodes before b200-log1p-evaluation-v7
 MARKER = 'start_graded_from'  # the report field of an evaluate answered from here
@@ -148,7 +149,7 @@ def check_timing(variant, report):
     score_evaluation(_task_id(variant), variant.sha256,
                      {**report, 'correct': True, 'eligible': True, 'numerically_correct': True})
     if abs(report['latency_ms'] / variant.latency_ms - 1) > TIMING_TOLERANCE:
-        raise ValueError(f"timed at {report['latency_ms']} ms, more than {TIMING_TOLERANCE:.0%} off the recorded "
+        raise ValueError(f"timed at {report['latency_ms']} ms, more than {TIMING_TOLERANCE:.1%} off the recorded "
                          f'latency_ms, {variant.latency_ms} ms')
 
 

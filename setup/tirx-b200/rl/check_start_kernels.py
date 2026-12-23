@@ -9,7 +9,7 @@ stored failure stops every run with "start_kernel_pregraded", so fix the checker
 record. The full reports stay in OUTPUT_DIR. No latency is stored: the runs time the kernels themselves.
 
 A kernel the check could not reach a verdict on gets no file (its earlier one stays valid) and makes the exit
-status 1, as a failure does. A pass over 5% faster than the variant's recorded latency_ms is printed: under the
+status 1, as a failure does. A pass over 2% faster than the variant's recorded latency_ms is printed: under the
 default reward (performance_reward.gate_log) an episode that returned the start kernel unchanged would earn more
 than start_f, so latency_ms needs an update.
 

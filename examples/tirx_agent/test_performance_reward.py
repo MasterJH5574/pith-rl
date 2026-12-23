@@ -203,7 +203,7 @@ class GateLogRewardTests(unittest.TestCase):
         return reward_terms(resolve_reward(options=options or None),{'task_id':TASK})
 
     def test_gate_log_by_default_and_options_validated(self):
-        approved={'scratch_c':2.,'scratch_f':-.5,'start_c':0.,'start_f':0.,'start_min_speedup':.05}
+        approved={'scratch_c':2.,'scratch_f':-.5,'start_c':0.,'start_f':0.,'start_min_speedup':.02}
         self.assertEqual(resolve_reward(),approved)
         self.assertEqual(resolve_reward('gate_log'),approved)
         self.assertIsNone(resolve_reward('log1p'))
@@ -247,7 +247,7 @@ class GateLogRewardTests(unittest.TestCase):
         meta={'task_id':TASK,'start_kernel':variant,'tirx_start_kernel':{'variant':variant,'latency_ms':.05}}
         terms=reward_terms(options,meta)
         self.assertEqual(terms,{'formula':'gate_log','c':0.,'f':0.,'reference_ms':.05,'reference':variant,
-                                'min_speedup':.05})
+                                'min_speedup':.02})
         self.assertAlmostEqual(apply_reward_formula(self.score(.025),terms)['reward'],math.log(2))
         self.assertEqual(apply_reward_formula(self.score(.05),terms)['reward'],0.)
         self.assertEqual(apply_reward_formula(self.score(.1),terms)['reward'],0.)  # slower than the start: floor 0
@@ -260,13 +260,13 @@ class GateLogRewardTests(unittest.TestCase):
         meta={'task_id':TASK,'start_kernel':variant,'tirx_start_kernel':{'variant':variant,'latency_ms':.05}}
         terms=reward_terms(resolve_reward(),meta)
         reward=lambda t,terms=terms:apply_reward_formula(self.score(t),terms)['reward']
-        self.assertEqual(reward(.05/1.05),0.)  # exactly 5% faster: the floor
-        self.assertEqual(reward(.05/1.04),0.)  # timing-noise gain
-        self.assertAlmostEqual(reward(.05/1.0501),math.log(1.0501))  # just above: ln(t_start / t)
+        self.assertEqual(reward(.05/1.02),0.)  # exactly 2% faster: the floor
+        self.assertEqual(reward(.05/1.01),0.)  # timing-noise gain
+        self.assertAlmostEqual(reward(.05/1.0201),math.log(1.0201))  # just above: ln(t_start / t)
         self.assertEqual((reward(.05),reward(.06)),(0.,0.))  # unchanged, slower
         failed={'task_id':TASK,'version':VERSION,'reward':-1.,'failure_kind':'correctness'}
         self.assertEqual(apply_reward_formula(failed,terms)['reward'],-1.)
-        self.assertEqual(apply_reward_formula(self.score(.05/1.04),terms)['reward_formula']['min_speedup'],.05)
+        self.assertEqual(apply_reward_formula(self.score(.05/1.01),terms)['reward_formula']['min_speedup'],.02)
         # 0: today's behaviour, any speedup pays; also with a non-zero start_c the floor is max(f, c + ln).
         for options in ({'start_min_speedup':0},{'start_min_speedup':0,'start_c':.5,'start_f':.1}):
             off=reward_terms(resolve_reward(options=options),meta)

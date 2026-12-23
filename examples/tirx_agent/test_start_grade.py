@@ -315,7 +315,7 @@ class SharedTimingTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.path.exists())
 
     async def test_a_timing_off_the_recorded_latency_is_neither_stored_nor_read(self):
-        for latency, kept in ((.1029, True), (.0971, True), (.1031, False), (.0969, False)):
+        for latency, kept in ((.1014, True), (.0986, True), (.1016, False), (.0984, False)):
             async def measure():
                 return timed(latency)
             self.path.unlink(missing_ok=True)
@@ -323,7 +323,7 @@ class SharedTimingTests(unittest.IsolatedAsyncioTestCase):
                 if kept:
                     self.assertEqual((await self.shared(measure))['report']['latency_ms'], latency)
                     continue
-                with self.assertRaisesRegex(ValueError, f'timed at {latency} ms, more than 3% off .* 0.1 ms'):
+                with self.assertRaisesRegex(ValueError, f'timed at {latency} ms, more than 1.5% off .* 0.1 ms'):
                     await self.shared(measure)
                 self.assertFalse(self.path.exists())
         # Stored before the recorded latency was corrected: measured again.
@@ -337,7 +337,7 @@ class SharedTimingTests(unittest.IsolatedAsyncioTestCase):
             store = self.root / 'other'
             timing = start_grade.begin_timing(store, VARIANT, {'a': 'b'}, self.versions, off)
             self.assertIsNone(await start_grade.StartGrade(VARIANT, correctness(), timing, {}).report())
-        self.assertIn('more than 3% off the recorded', log.getvalue())
+        self.assertIn('more than 1.5% off the recorded', log.getvalue())
         self.assertEqual(list(store.glob('*.json')), [])
 
     async def versions(self):
