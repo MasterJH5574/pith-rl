@@ -309,7 +309,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                       'gpu_unchecked_pass': {'correct': True, 'eligible': True, 'numerically_correct': True,
                                              'baseline_ms': 2, 'latency_ms': 0.5, 'evaluated_by': 'gpu'}}
 
-    async def test_an_unchecked_gpu_pass_is_shown_passed_but_never_ends_acquisition(self):
+    async def test_an_unchecked_gpu_pass_is_shown_not_scored_and_never_ends_acquisition(self):
         source = '# mock kernel, not TIRx'
         result, _, _, _ = await self.episode([
             '{"name":"run_command","arguments":{"command":"write"}}',
@@ -322,7 +322,57 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         from .core import tool_result
         for steps in (False, True, 'v2'):
             shown = tool_result(self.UNCHECKED_PASS, 1, None, next_steps=steps)
-            self.assertEqual(shown, {'candidate': 1, 'status': 'passed', 'latency_ms': 0.5, 'best': None})
+            self.assertEqual(shown, {
+                'candidate': 1, 'status': 'not_graded', 'latency_ms': 0.5, 'best': None,
+                'message': 'The kernel passed the GPU tests, but the CPU checks reached no verdict on it, so this '
+                           'candidate is not scored. The CPU safety checker cannot analyze an operation in this '
+                           'kernel.'})
+
+    async def test_an_unchecked_gpu_pass_names_why_the_cpu_checks_stopped(self):
+        # Blockwise FP8 episode 4's candidate 6 and NVFP4 episode 15's candidate 3.
+        from .core import tool_result
+        wait = {'status': 'error', 'kind': 'mbarrier_invalid_phase', 'message':
+                'mbarrier wait phase for PhysicalBarrierId { allocation_id: 5, byte_offset: 205000, '
+                'target_global_cta_id: 5 } must be 0 or 1, got 3 at '
+                'kernel:0/warp:59/seq:759/source:op:34829/loops:[]'}
+        engine = {'status': 'failed', 'failure_kind': 'checker_execution', 'report': {'findings': [wait]}}
+        graded = {'id': 1, 'report': {'correct': True, 'eligible': True, 'latency_ms': 1.}}
+        for change, reason in (
+                ({'failure_kind': 'checker_execution', 'cpu_checks': {'synccheck': engine}},
+                 'synccheck gives no verdict because of a barrier in the simulated kernel.'),
+                ({'failure_kind': 'cpu_check_budget_exceeded', 'budget_seconds': 1800,
+                  'error': 'GPU numerical evaluation was not run.'},
+                 'The CPU safety checks did not finish within their 1800 s limit.'),
+                ({'failure_kind': 'cpu_check_memory_exceeded', 'error': 'GPU numerical evaluation was not run.'},
+                 'The CPU safety checks ran out of memory')):
+            for messages in ('v9', 'v11'):
+                shown = tool_result({**self.UNCHECKED_PASS, **change}, 6, graded, messages=messages, next_steps='v2',
+                                    cpu_time=True)
+                self.assertEqual((shown['status'], shown['latency_ms'], shown['best']['candidate']),
+                                 ('not_graded', 0.5, 1))
+                self.assertTrue(shown['message'].startswith(
+                    'The kernel passed the GPU tests, but the CPU checks reached no verdict on it, so this candidate '
+                    'is not scored. ' + reason), shown['message'])
+                self.assertEqual(shown['message'].count('no verdict on'), 1)
+                self.assertNotIn('was not run', json.dumps(shown))
+                self.assertNotIn('next_step', shown)
+
+    async def test_a_repeat_names_the_earlier_failure_of_the_same_bytes(self):
+        # NVFP4 episode 17: candidate 5 failed the GPU tests, candidate 6 (the same bytes) passed them.
+        from .core import same_source, tool_result
+        failed = {'correct': False, 'eligible': False, 'failure_kind': 'correctness', 'evaluated_by': 'gpu',
+                  'correctness_cases': [{'case': 'random', 'ok': False}]}
+        passed = {'correct': True, 'eligible': True, 'latency_ms': 1.}
+        records = [{'id': n, 'sha256': digest, 'report': report} for n, digest, report in
+                   ((4, 'x', failed), (5, 'a', failed), (6, 'a', self.UNCHECKED_PASS), (7, 'b', passed), (8, 'b', passed))]
+        self.assertEqual(same_source(records, 'a')['id'], 5)
+        self.assertEqual(same_source(records, 'b')['id'], 8)
+        self.assertIsNone(same_source(records, 'c'))
+        shown = tool_result(self.UNCHECKED_PASS, 9, None, same_as=same_source(records, 'a'))
+        self.assertEqual(shown['unchanged'], 'kernel.py is byte-identical to candidate 5, which failed '
+                                             '(numerics: case random failed).')
+        self.assertEqual(tool_result(passed, 9, None, same_as=same_source(records, 'b'))['unchanged'],
+                         'kernel.py is byte-identical to candidate 8.')
 
     async def test_a_graded_pass_is_the_incumbent_beside_a_faster_unchecked_pass(self):
         class ChangingEnvironment(Environment):
@@ -869,7 +919,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             limit_lines(output, 120, 'v13')
 
     async def test_evaluate_reuse_answers_repeated_bytes_with_their_verdict(self):
-        from .core import REUSED_RESULT, SAME_SOURCE
+        from .core import REUSED_RESULT
         source = '# mock kernel, not TIRx'
         passed = {'correct': True, 'eligible': True, 'numerically_correct': True, 'baseline_ms': 2.,
                   'latency_ms': 1., 'service_request_id': 'r1'}
@@ -902,15 +952,16 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         self.assertNotIn('evaluation_reused_from', candidates[-1]['report'])
                         self.assertNotIn('not evaluated again', shown)
-                        # Each new result names the last candidate with these bytes; the first has none.
+                        # Each new result names an earlier candidate with these bytes; the first has none.
                         self.assertNotIn('"unchanged"', bytes(requests[2]).decode())
-                        self.assertIn('"unchanged": "' + SAME_SOURCE.format(candidate=1), shown)
+                        self.assertIn('"unchanged": "kernel.py is byte-identical to candidate 1'
+                                      + (', which failed (numerics: case a failed).' if first is failed else '.'), shown)
 
     async def test_a_source_evaluated_before_another_is_named_too(self):
         # GDN verify episode 11: candidate 3 had candidate 1's bytes, not candidate 2's.
         passed = {'correct': True, 'eligible': True, 'numerically_correct': True, 'baseline_ms': 2., 'latency_ms': 1.}
         from .core import tool_result
-        shown = tool_result(passed, 3, {'id': 1, 'report': passed}, same_as=1)
+        shown = tool_result(passed, 3, {'id': 1, 'report': passed}, same_as={'id': 1, 'report': passed})
         self.assertEqual(shown['unchanged'], 'kernel.py is byte-identical to candidate 1.')
         plain = tool_result(passed, 3, {'id': 1, 'report': passed})
         self.assertEqual({k: v for k, v in shown.items() if k != 'unchanged'}, plain)

@@ -14,10 +14,11 @@ The native rc0 checker does not support vectorized For nodes yet. Our adapter sc
 independent stores into ordinary contiguous tensors. It rejects opaque calls, unproved aliases and
 read/write overlap. Large literal loops are refolded only when fully expanding the result reproduces the
 original IR. GPU compilation always uses your original function. A CPU check that is unsupported or does
-not finish does not block evaluate, whose GPU tests decide; compilation alone cannot establish safety.
-Review-level findings do not block it by themselves; a finding that proves a defect does. GPU alignment
-faults return feedback. Other infrastructure errors remain distinct from an incorrect kernel. Check
-generated instruction widths and pointer alignment.
+not finish does not block evaluate: the GPU tests still run, but a kernel that passes them is not
+scored. Compilation alone cannot establish safety. Review-level findings do not block evaluate by
+themselves; a finding that proves a defect does. GPU alignment faults return feedback. Other
+infrastructure errors remain distinct from an incorrect kernel. Check generated instruction widths and
+pointer alignment.
 
 A synccheck or racecheck result has a `status` (`passed` or `failed`) and the checker's own
 `report.verdict`: `clean`, `review`, `error` or `incomplete`. `review` findings are possible defects

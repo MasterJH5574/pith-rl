@@ -501,6 +501,10 @@ COMPILE_FAILED = ' Compiling the kernel also failed (see details.compile_error).
 # (checked_evaluator._evaluate_unfinished), so a CPU result shown on its own states only that the CPU checks
 # reached no verdict, not that this ends the candidate's evaluation.
 CPU_NO_VERDICT = ' The CPU checks reached no verdict on this kernel.'
+# A candidate the CPU checks did not finish on that passed the GPU tests (gpu_unchecked_pass): shown as passed, it
+# was submitted as the best one (blockwise FP8 episode 4). reason: what kept the CPU checks from a verdict.
+UNCHECKED_PASS = ('The kernel passed the GPU tests, but the CPU checks reached no verdict on it, so this candidate is '
+                  'not scored. {reason}')
 
 
 def evaluate_messages(config):
@@ -608,6 +612,27 @@ REUSED_RESULT = ('kernel.py is byte-identical to candidate {candidate}, so this 
 # The same bytes evaluated again (evaluate_reuse off, or no verdict the first time): the result is a new one, and
 # says that the source is not (GDN verify episodes 7, 11 and 14 read it as a changed kernel's).
 SAME_SOURCE = 'kernel.py is byte-identical to candidate {candidate}.'
+# The same bytes that failed before: a later pass does not undo it (NVFP4 episode 17's candidates 5 and 6).
+SAME_FAILED = 'kernel.py is byte-identical to candidate {candidate}, which failed ({stage}: {message}).'
+SAME_FAILED_CHARS = 300
+
+
+def same_source(candidates, digest):
+    """The candidate record a new evaluation of these bytes names (SAME_FAILED or SAME_SOURCE): the last one with
+    them that failed, else the last one with them; None without one."""
+    from .performance_reward import failure_credit
+    same = [c for c in candidates if c['sha256'] == digest]
+    return next((c for c in reversed(same) if failure_credit(c['report']) == -1), same[-1] if same else None)
+
+
+def _same_source(record, messages, findings):
+    from .performance_reward import failure_credit
+    if failure_credit(record['report']) != -1:
+        return SAME_SOURCE.format(candidate=record['id'])
+    shown = tool_result(record['report'], record['id'], None, messages=messages, findings=findings,
+                        source=record.get('source'))
+    return SAME_FAILED.format(candidate=record['id'], stage=shown['stage'],
+                              message=_clip(shown['message'], SAME_FAILED_CHARS))
 
 
 def reusable_evaluation(report):
@@ -635,27 +660,26 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     earlier candidate (evaluate_reuse) adds reused (REUSED_RESULT). findings is the finding_feedback
     setting (finding_feedback.PARTS), source the candidate's kernel.py (for the text of the lines a
     finding names) and report_files {tool: sandbox path} of the full reports written for it. start_ms is
-    the start kernel's latency in an episode that starts from one (START_SPEEDUP). same_as is the last
-    earlier candidate with the same bytes, or None (SAME_SOURCE, for a report that was not reused)."""
+    the start kernel's latency in an episode that starts from one (START_SPEEDUP). same_as is the record of an
+    earlier candidate with the same bytes (same_source), or None, for a report that was not reused."""
     from .performance_reward import failure_credit
     from .start_grade import MARKER
 
     kind = report.get('failure_kind')
     shown = {'candidate': candidate_id}
     # A candidate the CPU checks could not finish on that passed the GPU tests (checked_evaluator
-    # gpu_unchecked_pass) is shown its GPU result: passed, with its timing and the best candidate so far,
-    # and nothing else (no next step, no CPU check time). It stays ungraded, and is never the best
-    # candidate.
+    # gpu_unchecked_pass) is ungraded and never the best candidate: it is shown not_graded, with its GPU
+    # timing and why the CPU checks reached no verdict (UNCHECKED_PASS), without a next step or CPU check time.
     unchecked = report.get('gpu_unchecked_pass')
-    if isinstance(unchecked, dict) and not report.get('correct'):
-        shown.update(status='passed', **_timing(unchecked, start_ms))
-        kind = None
-    elif report.get('correct') and report.get('eligible', True):
+    unchecked = unchecked if isinstance(unchecked, dict) and not report.get('correct') else None
+    if report.get('correct') and report.get('eligible', True):
         shown.update(status='passed', **_timing(report, start_ms))
     else:
         tool, check = _blocking_check(report, 'severity' in findings)
         shown['status'] = 'failed' if failure_credit(report) == -1 else 'not_graded'
-        if kind in KERNEL_FAILURES or report.get('evaluated_by') != 'cpu_gate':
+        if unchecked:
+            shown.update(_timing(unchecked, start_ms))
+        elif kind in KERNEL_FAILURES or report.get('evaluated_by') != 'cpu_gate':
             shown['stage'] = STAGES.get(kind, 'evaluation')
         else:
             shown['stage'] = CHECK_STAGES.get(tool, 'cpu_check')
@@ -698,6 +722,15 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
             if kind in ('checker_unsupported', 'checker_execution', 'gpu_environment_error',
                         'gpu_execution_unconfirmed') and error:
                 details['error'] = _clip(error)
+            if unchecked:
+                checks = report.get('cpu_checks')
+                stop = feedback.engine_stop(checks, source) or feedback.no_verdict_stop(checks, source)
+                reason = shown['message']
+                for ending in (NOT_GRADED, CPU_NO_VERDICT, COMPILE_FAILED):
+                    reason = reason.removesuffix(ending)
+                shown['message'] = UNCHECKED_PASS.format(reason=stop or reason)
+                if stop:
+                    details.pop('error', None)
         else:
             cases = report.get('correctness_cases')
             if kind == 'checker_findings' and findings:
@@ -753,10 +786,10 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     if reused is not None:
         shown['reused'] = REUSED_RESULT.format(candidate=reused)
     elif same_as is not None:
-        shown['unchanged'] = SAME_SOURCE.format(candidate=same_as)
+        shown['unchanged'] = _same_source(same_as, messages, findings)
     gate = report.get('cpu_gate_time') or {}
     if (cpu_time and gate.get('seconds') is not None and gate.get('limit_seconds') and MARKER not in report
-            and not (isinstance(unchecked, dict) and not report.get('correct'))):
+            and not unchecked):
         shown['cpu_check_time'] = CPU_CHECK_TIME.format(seconds=round(gate['seconds']), limit=gate['limit_seconds'])
         if gate['limit_seconds'] < ESCALATION_SECONDS:
             shown['cpu_check_time'] += CPU_CHECK_RERUN.format(rerun=ESCALATION_SECONDS)
@@ -764,7 +797,7 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     if best:
         timing = _timing(best['report'], start_ms)
         shown['best'] = {'candidate': best['id'], **{k: timing[k] for k in BEST_KEYS if k in timing}}
-    if next_steps and not (isinstance(unchecked, dict) and not report.get('correct')):
+    if next_steps and not unchecked:
         shown['next_step'] = next_step(shown, kind, next_steps)
         if kind == 'checker_findings' and shown.get('status') == 'failed' and findings & {'next_step', 'report_file'}:
             shown['next_step'] = feedback.checker_next_step(tool, check, findings, source,
@@ -1397,7 +1430,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             if no_export:
                 return {"error": no_export}
         digest = hashlib.sha256(source.encode()).hexdigest()
-        same_as = next((c["id"] for c in reversed(sample.metadata["tirx_candidates"]) if c["sha256"] == digest), None)
+        same_as = same_source(sample.metadata["tirx_candidates"], digest)
         earlier = next((c for c in reversed(sample.metadata["tirx_candidates"]) if evaluate_reuse
                         and c["sha256"] == digest and reusable_evaluation(c["report"])), None)
         if earlier is not None:

@@ -123,7 +123,8 @@ Use `python /opt/harness_check.py synccheck`, `racecheck`, `dump`, or `numsim`
 with `/workspace/kernel.py`. `numsim` is a test you can use: it runs one random case;
 GPU evaluation independently tests random, extreme, boundary and changed inputs.
 A defect that a CPU check proves fails the kernel; when a check does not finish,
-the GPU tests decide. The numerical tolerance is the
+the GPU tests still run, but a kernel that passes them is not scored.
+The numerical tolerance is the
 one your task prompt states, against an independent float64 CPU reference.
 
 ## Diagnostic probe and failure feedback
@@ -159,9 +160,10 @@ scalarizes only simple, independent stores into ordinary contiguous tensors.
 It rejects opaque calls, unproved aliases and read/write overlap. Large literal
 loops are refolded only when fully expanding the result reproduces the original
 IR. GPU compilation always uses your original function. A CPU check that is
-unsupported or does not finish does not block evaluate, whose GPU tests decide;
-compilation alone cannot establish safety. Review-level findings do not block it
-by themselves; a finding that proves a defect does.
+unsupported or does not finish does not block evaluate: the GPU tests still run, but
+a kernel that passes them is not scored. Compilation alone cannot establish safety.
+Review-level findings do not block evaluate by themselves; a finding that proves a
+defect does.
 GPU alignment faults return feedback. Other infrastructure errors remain distinct
 from an incorrect kernel. Check generated instruction widths and pointer alignment.
 

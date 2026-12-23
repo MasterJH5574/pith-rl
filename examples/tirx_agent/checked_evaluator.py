@@ -285,7 +285,7 @@ class CheckedEvaluator:
         a verdict (one of ours) is its report too, ungraded under the judge's clock and deferral rules. A GPU
         pass leaves the candidate ungraded: its report keeps the CPU gate's failure_kind, correct False, and
         the GPU report as gpu_unchecked_pass, so it is never an incumbent, a first-correct kernel or a
-        reward; the model is shown the GPU result (core.tool_result). The CPU gate's report is kept beside
+        reward; the model is shown the GPU result as not scored (core.tool_result). The CPU gate's report is kept beside
         the GPU's as cpu_gate_unfinished."""
         # These bytes are not proven by a pass here (KcoralEvaluator record_proof): a later evaluation of
         # them takes the usual path, where a hang in the kernel is kernel_timeout.
