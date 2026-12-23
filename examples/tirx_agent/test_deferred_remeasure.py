@@ -404,10 +404,10 @@ class FirstCorrectTests(unittest.IsolatedAsyncioTestCase):
         from .enroot_environment import STEP_MINUTES, step_minutes
         from .generate import episode_step_seconds
         v12o = {'episode_seconds': 5400, 'episode_clock': 'model', 'episode_wait_cap': 3}
-        # 16200 s cap + 2400 s horizon + 1800 s proven allowance + a last CPU gate (600 s, its 1800 s restart
-        # and that restart's 1800 s memory repeat), then the step's 1800 s margin.
-        self.assertEqual(episode_step_seconds(v12o, parse(True)), 26400)
-        self.assertEqual(step_minutes(episode_step_seconds(v12o, parse(True))), 470)
+        # 16200 s cap + 2400 s horizon + 1800 s proven allowance + a last CPU gate (600 s and its 1800 s
+        # restart), then the step's 1800 s margin.
+        self.assertEqual(episode_step_seconds(v12o, parse(True)), 24600)
+        self.assertEqual(step_minutes(episode_step_seconds(v12o, parse(True))), 440)
         self.assertEqual(episode_step_seconds({'episode_seconds': 2700}, None), 10500)
         self.assertEqual(step_minutes(4500), STEP_MINUTES)
         self.assertEqual(step_minutes(None), STEP_MINUTES)
