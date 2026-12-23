@@ -1582,7 +1582,8 @@ class ShuffleWarningTests(HarnessTool):
             native.post_order_nodes = lambda body: [body]
             names = {'tirx_harness.numsim.transpiler': types.ModuleType('transpiler'),
                      'tirx_harness.numsim.transpiler.native_frontend': native}
-            with mock.patch.dict(sys.modules, names):
+            # Two runs in different seconds differ in the time their report states.
+            with mock.patch.dict(sys.modules, names), mock.patch.object(tool.time, 'strftime', lambda *_: '2026-12-23 15:00:18'):
                 code, printed, saved = results()
                 self.assertIsNone(tool.WARNINGS)
                 gate = tool.check(kernel, 'synccheck')  # as the CPU gate calls it
