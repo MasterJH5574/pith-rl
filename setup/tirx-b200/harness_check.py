@@ -2879,10 +2879,9 @@ def access_seen(finding, site, where):
 
 # An error verdict without a finding that proves a defect or names a stop above (diagnostic, UMBRELLA_KIND,
 # BOOKKEEPING_OOB): a blockwise FP8 episode read it as "synccheck passed".
-ERROR_START = ' gives no verdict: the checker stopped on an error that does not prove a defect of the kernel. '
-ERROR_REST = ' What the kernel does after that point was not checked. '
-ERROR_STOP = ('{tool}' + ERROR_START + '{seen}' + ERROR_REST + 'The tool did not crash. It does not know whether the '
-              'kernel or the checker is the cause, so this is neither a proven defect nor a clean result.')
+ERROR_START = ' gives no verdict: the checker stopped on an error that does not prove a defect. '
+ERROR_REST = ' Later operations were not checked. '
+ERROR_STOP = ('{tool}' + ERROR_START + '{seen}' + ERROR_REST + 'The cause may be the kernel or the checker.')
 LATE_ARRIVAL = re.compile(
     r'waiter for completion action PhysicalCompletionAction \{.*?byte_offset: (\d+), target_global_cta_id: (\d+) \}, '
     r'generation: (\d+), kind: Arrival \{ warp_id: (\d+), arrival_count: \d+ \} \} did not register generation \3: '

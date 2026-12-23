@@ -69,9 +69,8 @@ class ErrorStopTests(Checks):
         self.assertEqual((code, printed['status'], printed['failure_kind']), (1, 'failed', 'checker_execution'))
         self.assertEqual(printed['reason'], 'no verdict: ' + self.SEEN)
         self.assertEqual(printed['next_step'], (
-            'synccheck gives no verdict: the checker stopped on an error that does not prove a defect of the kernel. '
-            f'{self.SEEN} What the kernel does after that point was not checked. The tool did not crash. It does not know '
-            'whether the kernel or the checker is the cause, so this is neither a proven defect nor a clean result.'))
+            'synccheck gives no verdict: the checker stopped on an error that does not prove a defect. '
+            f'{self.SEEN} Later operations were not checked. The cause may be the kernel or the checker.'))
         self.assertIn('there is no verdict (see next_step)', printed['report']['summary'])
         self.assertRegex(lines[-1], '^synccheck finished: no verdict;')
 
