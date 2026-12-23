@@ -9,6 +9,8 @@ import importlib
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -64,6 +66,54 @@ DEFECTS = {'missing barrier': ({'BARRIER': 'pass'}, 'racecheck', 'data_race'),
            'barrier some threads skip': ({'BARRIER': 'with txl.if_(tid < 32), txl.then_():\n            '
                                                      'txl.cuda.cta_sync()'}, 'synccheck', 'deadlock')}
 
+# A row of a 128 x 128 state per thread, kept in shared memory and updated for every token.
+STATE = '''import tirx_kernels.tirx_lite as txl
+
+
+@txl.kernel()
+def gdn_prefill(PARAMS):
+    txl.device_entry(launch=txl.cuda.LaunchConfig(grid=3, block=128))
+    cta = txl.cta_id()
+    tid = txl.thread_id()
+    pool = txl.smem_pool()
+    state = pool.alloc((128, 128), "float32")
+    key = pool.alloc((128,), "float32")
+    word = txl.local_scalar("uint16")
+    value = txl.local_scalar("float32")
+    s0, s1, s2, s3 = (txl.local_scalar("float32") for _ in range(4))
+    k0, k1, k2, k3 = (txl.local_scalar("float32") for _ in range(4))
+    first = txl.local_scalar("int32")
+    last = txl.local_scalar("int32")
+    with txl.serial(32) as j:
+        txl.ptx.ld.global_.v4.f32(s0, s1, s2, s3, S0.ptr_to([cta, 0, tid, 4 * j]))
+        txl.ptx.st.shared.v4.f32(state.ptr_to([tid, 4 * j]), s0, s1, s2, s3)
+    txl.ptx.ld.global_.s32(first, CU_SEQLENS.ptr_to([cta]))
+    txl.ptx.ld.global_.s32(last, CU_SEQLENS.ptr_to([cta + 1]))
+    with txl.serial(first, last) as i:
+        txl.ptx.ld.global_.b16(word, K.ptr_to([i, 0, tid]))
+        txl.ptx.cvt.f32.bf16(value, word)
+        txl.ptx.st.shared.f32(key.ptr_to([tid]), value)
+        txl.cuda.cta_sync()
+        with txl.serial(64) as j:
+            txl.ptx.ld.shared.v4.f32(s0, s1, s2, s3, state.ptr_to([tid, 4 * (j % 32)]))
+            txl.ptx.ld.shared.v4.f32(k0, k1, k2, k3, key.ptr_to([4 * (j % 32)]))
+            txl.ptx.st.shared.v4.f32(state.ptr_to([tid, 4 * (j % 32)]), s0 + k0, s1 + k1, s2 + k2, s3 + k3)
+        txl.cuda.cta_sync()
+    with txl.serial(32) as j:
+        txl.ptx.ld.shared.v4.f32(s0, s1, s2, s3, state.ptr_to([tid, 4 * j]))
+        txl.ptx.st.global_.v4.f32(OUT.ptr_to([16777216 + (cta * 2048 + tid) * 512 + 16 * j]), s0, s1, s2, s3)
+'''
+
+# racecheck of a gdn_prefill kernel in a process of its own: its verdict, inputs and peak memory.
+PEAK = '''import json, re, sys
+import harness_check
+from test_control_inputs import TASKS
+harness_check.TASKS = TASKS
+report = harness_check.check(sys.argv[1], 'racecheck')['report']
+peak = int(re.search(r'VmHWM:\\s*(\\d+)', open('/proc/self/status').read())[1]) / 2**20
+print(json.dumps([report['verdict'], report.get('inputs'), peak]))
+'''
+
 
 def spec_of(task):
     return json.loads((TASKS / f'{task}.json').read_text())
@@ -73,17 +123,20 @@ def oracle_of(task):
     return importlib.import_module(spec_of(task)['oracle']['module'].removesuffix('.py'))
 
 
+def params_of(task):
+    return ', '.join(f'{name}: txl.Tensor({shape}, "{dtype}")' for name, (_, shape, dtype, _) in
+                     zip(spec_of(task)['parameters'], oracle_of(task).BUFFERS))
+
+
 def kernel(task, entry=None, **changes):
     spec = spec_of(task)
-    params = ', '.join(f'{name}: txl.Tensor({shape}, "{dtype}")' for name, (_, shape, dtype, _) in
-                       zip(spec['parameters'], oracle_of(task).BUFFERS))
     source = KERNEL
     if task == 'paged_gqa_decode':
         source = source.replace('        txl.ptx.ld.global_.b16(word, SOURCE)',
                                 '        txl.ptx.ld.global_.s32(page, PAGE_TABLE.ptr_to([cta, i]))\n'
                                 '        txl.ptx.ld.global_.b16(word, SOURCE)')
     fields = {**STEERED[task], 'BARRIER': 'txl.cuda.cta_sync()', **{k: v for k, v in changes.items() if k != 'COLUMN'},
-              'PARAMS': params, 'ENTRY': entry or spec['entry']}
+              'PARAMS': params_of(task), 'ENTRY': entry or spec['entry']}
     for name, value in fields.items():
         source = source.replace(name, value)
     return source.replace('COLUMN', changes.get('COLUMN', 'tid'))
@@ -136,10 +189,33 @@ class ControlInputTests(unittest.TestCase):
         self.assertIn('CU_SEQLENS = [0, 1000, 3048, 4096]', result['report']['inputs'])
         # A kernel that is clean on the short inputs ends there.
         result = self.check('gdn_prefill', kernel('gdn_prefill'), 'racecheck')
-        self.assertIn('CU_SEQLENS = [0, 360, 616, 768]', result['report']['inputs'])
+        self.assertIn('CU_SEQLENS = [0, 104, 104, 384]', result['report']['inputs'])
         # A test kernel (--entry) too.
         result = self.check('gdn_prefill', kernel('gdn_prefill', entry='part'), 'racecheck', entry='part')
-        self.assertIn('CU_SEQLENS = [0, 360, 616, 768]', result['report']['inputs'])
+        self.assertIn('CU_SEQLENS = [0, 104, 104, 384]', result['report']['inputs'])
+
+    def test_the_short_sequences_have_a_third_chunk_of_128(self):
+        # Where a kernel with two buffers comes back to the first.
+        chunks = {'LOOP': '(last - first + 127) // 128', 'TARGET': 'OUT.ptr_to([((first + i) * 2048 + COLUMN) * 2])'}
+        for task in ('gdn_prefill', 'kda_prefill'):
+            clean = self.check(task, kernel(task, **chunks), 'racecheck')
+            self.assertEqual(clean['report']['verdict'], 'clean', clean)
+            self.assertIn('[0, 104, 104, 384]', clean['report']['inputs'])
+            broken = kernel(task, **chunks, BARRIER='with txl.if_(i < 2), txl.then_():\n            txl.cuda.cta_sync()')
+            self.assertEqual(self.check(task, broken, 'racecheck')['failure_kind'], 'checker_findings')
+
+    def test_a_state_in_shared_memory_fits(self):
+        # Racecheck's memory grows with a CTA's shared-memory accesses once they pass 2^18 (gdn_prefill_reference
+        # CHECK_INPUTS): a kernel of the kind that ran out of it, on 3 CTAs in place of 48. It peaks at 1.0 GB, and
+        # at 1.9 GB on sequences of 360, 256 and 152 tokens.
+        self.path.write_text(STATE.replace('PARAMS', params_of('gdn_prefill')))
+        checked = subprocess.run([sys.executable, '-c', PEAK, str(self.path)], capture_output=True, text=True,
+                                 cwd=Path(__file__).parent, env={**os.environ, 'TIRX_TASK': 'gdn_prefill'})
+        self.assertEqual(checked.returncode, 0, checked.stderr[-2000:])
+        verdict, inputs, peak_gb = json.loads(checked.stdout.splitlines()[-1])
+        self.assertEqual(verdict, 'clean')
+        self.assertIn('[0, 104, 104, 384]', inputs)
+        self.assertLess(peak_gb, 1.4)
 
     def test_a_test_kernel_gets_the_values_of_the_buffers_it_declares(self):
         broken = kernel('grouped_gemm', entry='part', BARRIER='pass')

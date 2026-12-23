@@ -230,12 +230,13 @@ class HarnessCheckRegistryTests(unittest.TestCase):
         for task in ('gdn_prefill', 'kda_prefill'):
             oracle = importlib.import_module(f'{task}_reference')
             short = oracle.CHECK_INPUTS['CU_SEQLENS']
-            # Starts and lengths are the task's own modulo 128, every length above 128, one above 256.
+            # Starts and lengths are the task's own modulo 128: an empty sequence, a partial chunk of 128 tokens, and
+            # a sequence of three such chunks. Few enough tokens for racecheck (test_control_inputs).
             lengths = [b - a for a, b in zip(short, short[1:])]
             self.assertEqual([x % 128 for x in short], [x % 128 for x in oracle.CU])
             self.assertEqual([x % 128 for x in lengths], [x % 128 for x in oracle.LENGTHS])
-            self.assertTrue(short[0] == 0 and min(lengths) > 128 and max(lengths) > 256
-                            and len(set(lengths)) == 3 and short[-1] <= oracle.TT)
+            self.assertEqual((short[0], sorted(-(-x // 128) for x in lengths)), (0, [0, 1, 3]))
+            self.assertLessEqual(short[-1], 384)
             unproven, unfinished = ('review', [{'kind': 'uninitialized_read', 'status': 'review'}]), (
                 'review', [{'kind': 'scope_mismatch', 'status': 'review'}])
             for verdicts, runs, verdict in (
