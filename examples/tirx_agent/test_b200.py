@@ -670,6 +670,12 @@ class KcoralAvailabilityTests(unittest.TestCase):
    self.assertFalse(judge_retry(EvaluationInfrastructureError(message),False))
   self.assertFalse(judge_retry(EvaluationInfrastructureError('Service used an unexpected physical GPU'),True))
 
+ def test_retries_slow_down_while_the_judge_is_unreachable(self):
+  from .kcoral_evaluator import JUDGE_BUSY,JUDGE_DISCONNECTED,EvaluationInfrastructureError,retry_pause
+  lost,busy=EvaluationInfrastructureError(JUDGE_DISCONNECTED),EvaluationInfrastructureError(JUDGE_BUSY)
+  self.assertEqual([retry_pause(lost,n) for n in (1,6,7,8,9,10,5000)],[5,5,10,20,40,60,60])
+  self.assertEqual(retry_pause(busy,0),5)
+
  def test_the_judge_window_counts_only_time_after_submission(self):
   import time
   from .kcoral_evaluator import JUDGE_BUSY,EvaluationInfrastructureError,JudgeWindow

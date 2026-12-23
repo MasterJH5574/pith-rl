@@ -190,6 +190,15 @@ def judge_retry(error, window_open):
     return str(error) in RETRYABLE_JUDGE_ERRORS and window_open
 
 
+def retry_pause(error, disconnects):
+    """Seconds to wait before resubmitting. disconnects counts the dropped connections in a row, this one
+    included: an unreachable judge is asked every 5 s at first, then ever more slowly, down to once a minute
+    (every attempt stores its request, and an outage lasts hours)."""
+    if str(error) != JUDGE_DISCONNECTED:
+        return 5
+    return min(60, 5 * 2 ** max(0, min(disconnects, 10) - 6))
+
+
 # An exception while the worker runs the candidate (failure_kind 'execution') is classified by its
 # text. CUDA errors that a kernel causes by how it runs are its failure (gpu_execution_error).
 KERNEL_CUDA_ERRORS = (

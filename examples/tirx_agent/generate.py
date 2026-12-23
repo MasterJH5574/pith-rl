@@ -361,7 +361,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
     from .explore_b200 import assistant_turn_end, observation_formatter, observations_formatter
     from .inference import TOOLS
     from . import edit_tool as edit
-    from .kcoral_evaluator import BUSY_RETRIES, EvaluationInfrastructureError, JudgeWindow, judge_retry, judge_wait_seconds
+    from .kcoral_evaluator import (BUSY_RETRIES, JUDGE_DISCONNECTED, EvaluationInfrastructureError, JudgeWindow,
+                                   judge_retry, judge_wait_seconds, retry_pause)
     from .async_steps import allows_policy_crossing
 
     if any(getattr(args, flag, False) for flag in
@@ -564,7 +565,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
         started = time.monotonic()
         # Busy/disconnect retries stop once the judge has had the request this long (JudgeWindow).
         window = JudgeWindow(judge_wait_seconds())
-        retries = 0
+        retries = disconnects = 0
         sandbox_failures = 0
         while True:
             # Each attempt's .service.json/.busy.json records how many busy retries preceded it.
@@ -582,10 +583,12 @@ async def generate(args, sample, sampling_params, evaluation=False):
                       f'of {SANDBOX_RETRIES} in a fresh sandbox', flush=True)
             except EvaluationInfrastructureError as error:
                 window.spend(error)
+                disconnects = disconnects + 1 if str(error) == JUDGE_DISCONNECTED else 0
+                pause = retry_pause(error, disconnects)
                 if getattr(error, 'submitted_at', None) is not None and judge_retry(error, window.open()):
                     # Refused as busy or dropped unanswered: nothing ran; the attempt and the pause
                     # before the resubmission are the judge's time, not the model's.
-                    episode_clock.exclude('judge_busy', time.monotonic() - error.submitted_at + 5)
+                    episode_clock.exclude('judge_busy', time.monotonic() - error.submitted_at + pause)
                 if not judge_retry(error, window.open()):
                     if retries:
                         print(f'{directory.name}: evaluation failed after {retries} kcoral busy retries, '
@@ -594,7 +597,7 @@ async def generate(args, sample, sampling_params, evaluation=False):
                 retries += 1
                 print(f'{directory.name}: {error}; retry {retries} after '
                       f'{time.monotonic() - started:.1f}s', flush=True)
-                await asyncio.sleep(5)
+                await asyncio.sleep(pause)
             else:
                 if retries:
                     print(f'{directory.name}: kcoral accepted after {retries} busy retries, '
