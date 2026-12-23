@@ -593,8 +593,8 @@ SHUFFLE_WARNING = ('{where}: shfl_sync.{mode} with operand c = {c}: a lane whose
                    'own value back. In a 32-lane warp those are lanes {lanes} with b = {b}{more}.')
 SHUFFLE_RULE = (' Bits 0-4 of c are the last lane index that may be read, not a width or a lane count; 31 allows the whole '
                 'warp. See shfl_sync in /opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite/README.md.')
-SHIFT_WARNING = ("{where}: shfl_sync.{mode} with b = {b}, c = {c}: no lane receives another lane's value, each gets its own "
-                 'back. For .{mode}, bits 0-4 of c are the {end} lane index that may be read; {whole} allows the whole warp.')
+SHIFT_WARNING = ("{where}: shfl_sync.{mode} with operand c = {c} and b = {b}{more}: no lane receives another lane's value, "
+                 'each gets its own back. For .{mode}, bits 0-4 of c are the {end} lane index that may be read; {whole} allows the whole warp.')
 MORE_WARNINGS = '{count} more shfl_sync statements of this kind.'
 
 
@@ -654,21 +654,21 @@ def shuffle_warnings(nodes, path, seconds=EXPRESSION_SECONDS, clock=time.monoton
         if not lanes:
             continue
         line, *callers = location_lines(getattr(node, 'loc', None), target) or [None]
-        cases, called = found.setdefault((line, mode, c, b if shift else None), ({}, {}))
+        cases, called = found.setdefault((line, mode, c), ({}, {}))
         cases.setdefault(b, lanes)
         called.update(dict.fromkeys(callers[:1]))
     texts, rule = [], SHUFFLE_RULE
-    for (line, mode, c, shift), (cases, called) in found.items():
+    for (line, mode, c), (cases, called) in found.items():
         (b, lanes), *others = cases.items()
         where = f'kernel.py:{line}' if line else 'kernel.py'
         if called:
             where += CALLED_FROM.format(lines=', '.join(f'kernel.py:{caller}' for caller in called))
-        if shift is not None:
-            end, whole = ('lowest', 0) if mode == 'up' else ('highest', 31)
-            texts.append(SHIFT_WARNING.format(where=where, mode=mode, b=shift, c=c, end=end, whole=whole))
-            continue
         outside = 'outside its segment or above the clamp' if c >> 8 & 31 else f'above {c & 31}'
         more = f' (and others with b = {", ".join(str(other) for other, _ in others)})' if others else ''
+        if mode in ('up', 'down'):
+            end, whole = ('lowest', 0) if mode == 'up' else ('highest', 31)
+            texts.append(SHIFT_WARNING.format(where=where, mode=mode, b=b, more=more, c=c, end=end, whole=whole))
+            continue
         texts.append(SHUFFLE_WARNING.format(where=where, mode=mode, c=c, b=b, lanes=ranges(lanes), outside=outside,
                                             more=more) + rule)
         rule = ''
