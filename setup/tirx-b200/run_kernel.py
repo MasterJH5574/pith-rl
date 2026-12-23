@@ -753,6 +753,7 @@ def compile_text(text):
     """A compile error in at most about ERROR_CHARS characters: NVRTC's error lines first (its log lists the warnings
     before them), then the start, where TVM states the reason, and the end. An MXFP8 episode spent 8 turns on "Error in
     codegen: cuda" and the IR below it: only the end was shown, without the reason."""
+    text = text.replace('\0', '')  # NVRTC's log ends with one, and grep then takes the output for a binary file
     errors = re.findall(r'^.*(?:: (?:catastrophic )?error\b|errors? detected).*$', text, re.M)
     if 'NVRTC compilation failed' in text and errors:
         text = '\n'.join(['NVRTC compilation failed:', *errors, '', text])

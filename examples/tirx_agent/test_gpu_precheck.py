@@ -521,9 +521,10 @@ class RunKernelCheckTest(unittest.TestCase):
         self.assertIn('characters left out', tvm)
         self.assertLess(len(tvm), self.kernel.ERROR_CHARS + 100)
         warnings = '\n'.join(f'k.cu({i}): warning #177-D: unused' for i in range(200))
-        log = f'NVRTC compilation failed:\n{warnings}\nk.cu(9): error: identifier "v" is undefined\n{warnings}\n'
+        log = f'NVRTC compilation failed:\n{warnings}\nk.cu(9): error: identifier "v" is undefined\n{warnings}\n\0\n'
         shown = text(log)
         self.assertEqual(shown.splitlines()[:2], ['NVRTC compilation failed:', 'k.cu(9): error: identifier "v" is undefined'])
+        self.assertNotIn('\0', shown)
         self.assertEqual(text('short: error: x'), 'short: error: x')
         import io
         for stage in ([], ['--stage', 'run']):  # the run's load can be where NVRTC compiles

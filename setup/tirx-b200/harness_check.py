@@ -1820,7 +1820,7 @@ def compile_kernel(func):
     except Exception as exc:
         # NVRTC runs inside tvm.compile when CUDA code generation compiles the source (this image), or
         # in compile_device_source; either way its log leads with the errors.
-        error = TVMCompileError(nvrtc_errors_first(str(exc)))
+        error = TVMCompileError(nvrtc_errors_first(str(exc).replace('\0', '')))  # NVRTC's log ends with a NUL
         error.func = func  # for scope_cause
         raise error from exc
 
