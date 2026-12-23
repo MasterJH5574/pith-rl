@@ -352,6 +352,11 @@ for _name in dir(sandbox.HarnessCheckRegistryTests):
         setattr(NumsimPaddingTests, _name, None)
 
 
+# These tests stand for the GPU machine, which gets the case's files with the request. run_kernel.py looks in /opt first,
+# where the sandbox image has files of the same names.
+GPU_MACHINE = unittest.skipIf(Path('/opt/public_case.py').is_file(), 'the sandbox image has its own public_case.py')
+
+
 class CompareStageTests(unittest.TestCase):
     """run_kernel.py's --task-case stages, in their own processes beside the files a request uploads."""
 
@@ -361,6 +366,7 @@ class CompareStageTests(unittest.TestCase):
                               capture_output=True, text=True, cwd=directory)
         return done.returncode, done.stdout, done.stderr
 
+    @GPU_MACHINE
     def test_compare_reads_the_kept_outputs(self):
         from .gpu_run import case_files
         kernel = load(BASE / 'run_kernel.py', 'run_kernel_under_test')
@@ -454,6 +460,7 @@ class CompareStageTests(unittest.TestCase):
                 self.assertTrue(done.stdout.startswith('run_kernel: Parameter X'), done.stdout)
                 self.assertIn(error, done.stdout)
 
+    @GPU_MACHINE
     def test_without_the_cases_files_it_is_refused_before_the_kernel_is_loaded(self):
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / 'run_kernel.py').write_text((BASE / 'run_kernel.py').read_text())
