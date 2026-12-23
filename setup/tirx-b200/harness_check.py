@@ -585,14 +585,16 @@ def check_expression_size(func):
 
 # A warp shuffle whose constant operand c leaves lanes without a partner runs and is accepted, but those lanes get
 # their own value back; 7 of 20 GDN verify episodes passed 4, 7, 8 or 32 there, where the example has 31. The
-# model's own check says so in `warnings`; no status, exit code or gate result depends on it. Only .bfly and .idx: with
-# .up and .down the lanes at the edge normally have no partner.
+# model's own check says so in `warnings`; no status, exit code or gate result depends on it. With .up and .down the lanes at
+# the edge normally have no partner, so only a shuffle in which no lane has one is named (.up with c = 31).
 WARNINGS = None     # main's list while the model's own check runs; None in the CPU gate
 WARNINGS_SHOWN = 4
 SHUFFLE_WARNING = ('{where}: shfl_sync.{mode} with operand c = {c}: a lane whose partner lane is {outside} receives its '
                    'own value back. In a 32-lane warp those are lanes {lanes} with b = {b}{more}.')
 SHUFFLE_RULE = (' Bits 0-4 of c are the last lane index that may be read, not a width or a lane count; 31 allows the whole '
                 'warp. See shfl_sync in /opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite/README.md.')
+SHIFT_WARNING = ("{where}: shfl_sync.{mode} with b = {b}, c = {c}: no lane receives another lane's value, each gets its own "
+                 'back. For .{mode}, bits 0-4 of c are the {end} lane index that may be read; {whole} allows the whole warp.')
 MORE_WARNINGS = '{count} more shfl_sync statements of this kind.'
 
 
@@ -605,6 +607,14 @@ def own_value_lanes(mode, b, c, mask):
         if mask >> lane & 1 and source != lane and source > (lane & segment | clamp & ~segment):
             lanes.append(lane)
     return lanes
+
+
+def shifts_nothing(mode, b, c, mask):
+    """Whether shfl.sync.up or .down by b lanes gives every lane of a full warp in `mask` its own value (the PTX ISA's
+    rule): .up reads lane - b when it is >= the clamp, .down lane + b when it is <= the clamp."""
+    b, clamp, segment = b & 31, c & 31, c >> 8 & 31
+    limits = [(lane, lane & segment | clamp & ~segment) for lane in range(32) if mask >> lane & 1]
+    return bool(b) and not any(lane - b >= limit if mode == 'up' else lane + b <= limit for lane, limit in limits)
 
 
 def ranges(numbers):
@@ -637,27 +647,31 @@ def shuffle_warnings(nodes, path, seconds=EXPRESSION_SECONDS, clock=time.monoton
         # (destination, source, b, c, membermask, mode, type, ...)
         operands = [getattr(arg, 'value', None) for arg in node.args]
         b, c, mask, mode = *operands[2:5], str(operands[5])
-        if mode not in ('bfly', 'idx') or not all(isinstance(value, int) for value in (b, c, mask)):
+        if mode not in ('bfly', 'idx', 'up', 'down') or not all(isinstance(value, int) for value in (b, c, mask)):
             continue
-        lanes = own_value_lanes(mode, b, c, mask)
+        shift = mode in ('up', 'down')
+        lanes = shifts_nothing(mode, b, c, mask) if shift else own_value_lanes(mode, b, c, mask)
         if not lanes:
             continue
         line, *callers = location_lines(getattr(node, 'loc', None), target) or [None]
-        cases, called = found.setdefault((line, mode, c), ({}, {}))
+        cases, called = found.setdefault((line, mode, c, b if shift else None), ({}, {}))
         cases.setdefault(b, lanes)
         called.update(dict.fromkeys(callers[:1]))
-    texts = []
-    for (line, mode, c), (cases, called) in found.items():
+    texts, rule = [], SHUFFLE_RULE
+    for (line, mode, c, shift), (cases, called) in found.items():
         (b, lanes), *others = cases.items()
         where = f'kernel.py:{line}' if line else 'kernel.py'
         if called:
             where += CALLED_FROM.format(lines=', '.join(f'kernel.py:{caller}' for caller in called))
+        if shift is not None:
+            end, whole = ('lowest', 0) if mode == 'up' else ('highest', 31)
+            texts.append(SHIFT_WARNING.format(where=where, mode=mode, b=shift, c=c, end=end, whole=whole))
+            continue
         outside = 'outside its segment or above the clamp' if c >> 8 & 31 else f'above {c & 31}'
         more = f' (and others with b = {", ".join(str(other) for other, _ in others)})' if others else ''
         texts.append(SHUFFLE_WARNING.format(where=where, mode=mode, c=c, b=b, lanes=ranges(lanes), outside=outside,
-                                            more=more))
-    if texts:
-        texts[0] += SHUFFLE_RULE
+                                            more=more) + rule)
+        rule = ''
     if len(texts) > WARNINGS_SHOWN:
         texts[WARNINGS_SHOWN:] = [MORE_WARNINGS.format(count=len(texts) - WARNINGS_SHOWN)]
     return texts

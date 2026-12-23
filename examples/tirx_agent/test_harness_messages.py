@@ -1168,6 +1168,34 @@ class ShuffleWarningTests(HarnessTool):
                             self.assertEqual(tool.own_value_lanes(mode, b, c, mask), wanted, (mode, b, c, mask))
             self.assertEqual(tool.ranges([0, 1, 2, 9]), '0-2, 9')
 
+    def test_a_shift_that_moves_nothing(self):
+        def moves(mode, b, c, mask):  # the pseudo-code of ptx_isa.rst, shfl.sync
+            for lane in (lane for lane in range(32) if mask >> lane & 1):
+                top = lane & (c >> 8 & 31) | c & 31 & ~(c >> 8 & 31)
+                j = lane - (b & 31) if mode == 'up' else lane + (b & 31)
+                if (j >= top if mode == 'up' else j <= top) and j != lane:
+                    return True
+            return False
+        with self.tool() as tool:
+            for mode in ('up', 'down'):
+                for c in (0, 1, 7, 15, 30, 31, 32, 0x1807, 0x1F1F):
+                    for b in range(33):
+                        for mask in (0xFFFFFFFF, 0xFF):
+                            self.assertEqual(tool.shifts_nothing(mode, b, c, mask),
+                                             bool(b & 31) and not moves(mode, b, c, mask), (mode, b, c, mask))
+            self.assertTrue(all(tool.shifts_nothing('up', b, 31, 0xFFFFFFFF) for b in range(1, 32)))
+            warn = lambda *nodes: tool.shuffle_warnings(nodes, '/w/kernel.py')  # noqa: E731
+            up = ("kernel.py:57: shfl_sync.up with b = 1, c = 31: no lane receives another lane's value, each gets its own "
+                  'back. For .up, bits 0-4 of c are the lowest lane index that may be read; 0 allows the whole warp.')
+            self.assertEqual(warn(self.node(1, 31, 'up')), [up])
+            self.assertEqual(warn(self.node(4, 0, 'down')), [
+                "kernel.py:57: shfl_sync.down with b = 4, c = 0: no lane receives another lane's value, each gets its own "
+                'back. For .down, bits 0-4 of c are the highest lane index that may be read; 31 allows the whole warp.'])
+            both = warn(self.node(1, 31, 'up'), self.node(2, 4, line=60))
+            self.assertEqual(both[0], up)
+            self.assertIn('Bits 0-4 of c are the last lane index', both[1])
+            self.assertEqual(warn(self.node(0, 31, 'up'), self.node(1, 16, 'up'), self.node(None, 31, 'up')), [])
+
     def test_operands_of_real_episodes(self):
         rule = (' Bits 0-4 of c are the last lane index that may be read, not a width or a lane count; 31 allows the whole '
                 'warp. See shfl_sync in /opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite/README.md.')
