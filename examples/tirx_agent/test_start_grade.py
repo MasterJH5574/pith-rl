@@ -17,7 +17,7 @@ import time
 import unittest
 from unittest import mock
 
-from . import performance_reward, start_grade, start_kernel, task_registry
+from . import core, performance_reward, start_grade, start_kernel, task_registry
 from .core import REUSED_RESULT, run_episode
 from .credit import plan, resolve
 from .milestones import summarize
@@ -34,6 +34,7 @@ RUNTIME = {'backend': 'enroot', 'gate_files': task_registry.gate_file_pins(), 's
 EVALUATE = '{"name":"evaluate","arguments":{}}'
 LOOK = '{"name":"run_command","arguments":{"command":"look"}}'
 REWRITE = '{"name":"run_command","arguments":{"command":"rewritten"}}'
+OTHER = '{"name":"run_command","arguments":{"command":"rewritten again"}}'
 
 
 def report(source, number, latency):
@@ -559,7 +560,7 @@ class TimeKernelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answers, [])
 
 
-class EpisodeTests(unittest.IsolatedAsyncioTestCase):
+class EpisodeCase(unittest.IsolatedAsyncioTestCase):
     """run_episode over a workspace that starts with the start kernel."""
 
     async def asyncSetUp(self):
@@ -596,6 +597,8 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
         await run_episode(None, sample, tokenizer, infer, workspace, evaluator, **{**self.options, **kwargs})
         return sample, workspace, requests
 
+
+class EpisodeTests(EpisodeCase):
     async def test_the_unchanged_start_sends_no_request_and_the_model_sees_the_same_result(self):
         # The same numbers from a real evaluator and from the file: every token the model reads is equal, but for
         # the time of the CPU checks, which only the evaluator ran.
@@ -783,6 +786,179 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows, {'stored': (None, 1, True, (0, 1)), 'real': (.1, 0, False, (0, 0))})
 
 
+class StartCorrectTests(EpisodeCase):
+    """"start_kernel_correct": an episode that verifies no kernel is graded as the unchanged start kernel."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.timings = 0
+
+    async def graded(self, actions, evaluator, *, correct=True, grade='stored', task_id=TASK_ID, workspace=None, **options):
+        """(metadata, terminal reward) of an episode as generate.py grades it."""
+        grade = self.grade if grade == 'stored' else grade
+
+        async def reference():
+            self.timings += 1
+            return await start_grade.reward_reference(VARIANT, grade)
+        sample, _, requests = await self.phase(actions, evaluator, max_turns=len(actions), start_grade=grade,
+                                               start_correct=reference if correct else None, **options)
+        meta = sample.metadata
+        meta.update(start_kernel=VARIANT.id, tirx_start_kernel=VARIANT.record(),
+                    tirx_start_correct={'enabled': correct, **meta.get('tirx_start_correct', {})},
+                    tirx_start_reference=await start_grade.reward_reference(VARIANT, grade))
+        terms = performance_reward.reward_terms(performance_reward.resolve_reward(), meta)
+        meta['tirx_performance_score'] = performance_reward.apply_reward_formula(meta['tirx_performance_score'], terms)
+        self.requests = requests
+        return meta, meta['tirx_performance_score']['reward']
+
+    @staticmethod
+    def failed(kind='correctness'):
+        return {'correct': False, 'eligible': True, 'numerically_correct': False, 'failure_kind': kind, 'error': 'x'}
+
+    async def test_only_broken_kernels_earn_what_the_unchanged_start_earns(self):
+        shown = {}
+        for correct in (False, True):
+            meta, reward = await self.graded([REWRITE, EVALUATE, LOOK], Evaluator(self.failed()), correct=correct)
+            self.assertEqual(reward, 0. if correct else -1.)
+            shown[correct] = self.requests
+        self.assertEqual(shown[True], shown[False])  # the model reads the same
+        score = meta['tirx_performance_score']
+        self.assertEqual((score['sha256'], score['median_latency_ms'], score['start_kernel_unevaluated']),
+                         (VARIANT.sha256, .1, {'latency_from': 'timing'}))
+        self.assertEqual(score['failure_kind'], 'no_verified_kernel')  # so no report counts a verified kernel
+        self.assertEqual(meta['tirx_start_correct'], {'enabled': True, 'used': True})
+        self.assertFalse({'tirx_best', 'tirx_report'} & set(meta))
+        self.assertFalse(self.grade.record['used'])  # no evaluate was answered from the stored grade
+        self.assertEqual(start_grade.requests_saved(meta), 0)
+        evaluated, reward = await self.graded([EVALUATE, REWRITE, EVALUATE], Evaluator(self.failed()))
+        self.assertEqual(reward, 0.)
+        self.assertNotIn('start_kernel_unevaluated', evaluated['tirx_performance_score'])
+        self.assertEqual(evaluated['tirx_performance_score']['median_latency_ms'], score['median_latency_ms'])
+
+    async def test_an_episode_that_never_calls_evaluate(self):
+        # Changed bytes: the finalizer evaluates them, and they fail.
+        evaluator = Evaluator(self.failed())
+        meta, reward = await self.graded([REWRITE, LOOK], evaluator)
+        self.assertEqual((reward, evaluator.sources), (0., ['rewritten']))
+        self.assertTrue(meta['tirx_start_correct']['used'])
+        # Unchanged bytes: the finalizer's evaluate of them grades the episode, as before.
+        meta, reward = await self.graded([LOOK], evaluator)
+        self.assertEqual((reward, len(evaluator.sources)), (0., 1))
+        self.assertEqual(meta['tirx_start_correct'], {'enabled': True})
+
+    async def test_a_deleted_or_unusable_kernel_stays_a_failure(self):
+        for problem in ('missing', 'too_large', 'read_failed'):
+            with self.subTest(problem=problem), mock.patch.object(core, 'READ_RETRY_SECONDS', 0), \
+                    mock.patch.object(core, 'read_kernel', mock.AsyncMock(return_value=(None, problem))):
+                meta, reward = await self.graded([LOOK], Evaluator(9.))
+                self.assertEqual(reward, -1.)
+                self.assertNotIn('start_kernel_unevaluated', meta['tirx_performance_score'])
+        self.assertEqual(self.timings, 0)
+
+    async def test_an_ungraded_episode_stays_ungraded(self):
+        for actions, reports in (([REWRITE, EVALUATE], [self.failed('cpu_check_timeout')]),
+                                 ([REWRITE, EVALUATE, OTHER, EVALUATE],
+                                  [self.failed(), self.failed('gpu_worker_memory')])):
+            meta, reward = await self.graded(actions, Evaluator(*reports))
+            self.assertIsNone(reward)
+            self.assertEqual(meta['tirx_performance_score']['failure_kind'], 'ungraded')
+            self.assertNotIn('used', meta['tirx_start_correct'])
+        self.assertEqual(self.timings, 0)
+
+    async def test_a_better_kernel_is_graded_as_before(self):
+        rewards = []
+        for correct in (False, True):
+            meta, reward = await self.graded([REWRITE, EVALUATE], Evaluator(.05), correct=correct)
+            self.assertNotIn('start_kernel_unevaluated', meta['tirx_performance_score'])
+            rewards.append(reward)
+        self.assertEqual(rewards, [performance_reward.math.log(2.)] * 2)
+
+    async def test_without_a_timing_the_recorded_latency_is_the_grade_and_no_request_is_sent(self):
+        failed = make_grade()
+        failed.timing = asyncio.get_running_loop().create_future()
+        failed.timing.set_result((None, 'not timed: TimeoutError'))
+        for grade in (None, failed):
+            evaluator = Evaluator(self.failed())
+            meta, reward = await self.graded([REWRITE, EVALUATE], evaluator, grade=grade)
+            self.assertEqual((reward, evaluator.sources), (0., ['rewritten']))
+            self.assertEqual(meta['tirx_performance_score']['start_kernel_unevaluated'], {'latency_from': 'recorded'})
+            self.assertEqual(meta['tirx_performance_score']['median_latency_ms'], VARIANT.latency_ms)
+
+    async def test_a_drifted_judge_grades_it_as_unchanged(self):
+        for latency in (.1 / 1.05, .105):
+            grade = make_grade(latency)
+            grade.timing.result()[0]['off'] = 'off the recorded latency'
+            meta, reward = await self.graded([REWRITE, EVALUATE], Evaluator(self.failed()), grade=grade)
+            self.assertEqual((reward, meta['tirx_performance_score']['median_latency_ms']), (0., latency))
+
+    async def test_a_group_of_twenty_with_mixed_outcomes(self):
+        failed, lost = self.failed(), self.failed('cpu_check_timeout')
+
+        async def group(correct):
+            episodes = ([await self.graded([REWRITE, EVALUATE], Evaluator(.05), correct=correct)] * 2   # twice as fast
+                        + [await self.graded([EVALUATE], Evaluator(9.), correct=correct)] * 4            # evaluated the start
+                        + [await self.graded([REWRITE, EVALUATE], Evaluator(failed), correct=correct)] * 9
+                        + [await self.graded([REWRITE, EVALUATE], Evaluator(lost), correct=correct)] * 2)  # ungraded
+            with mock.patch.object(core, 'read_kernel', mock.AsyncMock(return_value=(None, 'missing'))):
+                episodes += [await self.graded([LOOK], Evaluator(9.), correct=correct)] * 3                # deleted
+            scores = [meta['tirx_performance_score'] for meta, _ in episodes if meta['tirx_performance_score']['reward'] is not None]
+            return scores, performance_reward.group_advantages(scores, excluded=20 - len(scores))
+        scores, values = await group(True)
+        self.assertEqual([s['reward'] for s in scores], [performance_reward.math.log(2.)] * 2 + [0.] * 13 + [-1.] * 3)
+        self.assertEqual(len(set(values[2:15])), 1)  # the start kernel's value, evaluated or not
+        self.assertGreater(values[0], values[2])
+        self.assertGreater(values[2], values[15])
+        before, _ = await group(False)
+        self.assertEqual([s['reward'] for s in before], [performance_reward.math.log(2.)] * 2 + [0.] * 4 + [-1.] * 12)
+        with self.assertRaisesRegex(ValueError, 'Mixed reward formula'):  # training.py withholds such a group
+            performance_reward.group_advantages(before[:9] + scores[9:], excluded=2)
+
+    async def test_only_a_graded_failure_takes_the_score(self):
+        timing = await start_grade.reward_reference(VARIANT, None)
+        for reward in (None, 1.):
+            with self.assertRaises(ValueError):
+                performance_reward.start_kernel_score({'reward': reward, 'task_id': TASK_ID}, VARIANT.sha256, timing)
+
+    async def test_reports_tell_it_from_an_evaluated_start(self):
+        from .rollout_progress import episode_outcome
+        script = load_script('start_kernel_report')
+        rows = []
+        with tempfile.TemporaryDirectory() as directory:
+            for number, actions in enumerate(([REWRITE, EVALUATE], [EVALUATE])):
+                meta, _ = await self.graded(actions, Evaluator(self.failed()))
+                meta['task'] = VARIANT.task
+                path = Path(directory) / 'run/train' / f'group-0-episode-{number}'
+                path.mkdir(parents=True)
+                (path / 'episode.json').write_text(json.dumps({'group_index': 0, 'metadata': meta}))
+                rows.append(script.episode_row(path / 'episode.json'))
+                sample = mock.Mock(metadata=meta)
+                self.assertEqual(episode_outcome(sample, [mock.Mock(status='COMPLETED', metadata={})], None)[:2],
+                                 ('graded', number == 1))
+        self.assertEqual([(r['bin'], r['start_evaluated'], r['final_ms']) for r in rows],
+                         [('start', False, None), ('same', True, .1)])
+        [group] = script.group_rows(rows)
+        self.assertEqual((group['start'], group['fail'], group['bins_vary']), (1, 0, False))
+
+
+class StartCorrectSettingTests(unittest.TestCase):
+    def test_the_default_follows_the_reward_and_the_record_must_have_passed(self):
+        counts = start_grade.counts_as_correct
+        self.assertTrue(counts({}, VARIANT, True))
+        self.assertFalse(counts({}, VARIANT, False))
+        self.assertFalse(counts({'start_kernel_correct': False}, VARIANT, True))
+        self.assertFalse(counts({}, None, True))
+        for config, gate_log in (({'start_kernel_correct': 'yes'}, True), ({'start_kernel_correct': True}, False)):
+            with self.assertRaises(ValueError):
+                counts(config, None, gate_log)
+        with tempfile.TemporaryDirectory() as scratch:
+            with self.assertRaisesRegex(ValueError, 'no correctness record'):
+                counts({}, VARIANT, True, Path(scratch))
+            start_grade.write_json(Path(scratch) / f'{VARIANT.sha256}.json', correctness(correct=False))
+            with self.assertRaisesRegex(ValueError, 'its correctness check failed'):
+                counts({}, VARIANT, True, Path(scratch))
+            self.assertFalse(counts({'start_kernel_correct': False}, VARIANT, True, Path(scratch)))
+
+
 @unittest.skipUnless(importlib.util.find_spec('kcoral'), 'needs the judge client')
 class CheckScriptTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -841,7 +1017,7 @@ class CheckScriptTests(unittest.IsolatedAsyncioTestCase):
 class GenerateTests(unittest.IsolatedAsyncioTestCase):
     """generate() itself, its model, sandbox and evaluator faked: the config key reaches run_episode."""
 
-    async def run_generate(self, directory, **setting):
+    async def run_generate(self, directory, latency=None, source=VARIANT.source, **setting):
         import sys
         import types
         from . import explore_b200, generate
@@ -857,7 +1033,8 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
             {'runtime_id': 'r', 'images': {task_registry.get_task(VARIANT.task).sandbox['image']: IMAGE}}))
         row = start_kernel.row(VARIANT.id, 180, 131072)
         sample = SlimeSample(index=0, group_index=0, rollout_id=0, prompt=row['prompt'], metadata=row['metadata'])
-        actions, evaluator = [tool_call('evaluate'), tool_call('submit')], Evaluator(start_kernel.get_variant(VARIANT.id).latency_ms)
+        actions, evaluator = [tool_call('evaluate'), tool_call('submit')], Evaluator(
+            latency or start_kernel.get_variant(VARIANT.id).latency_ms)
         tokenizer = QwenTokenizer()
 
         class Sandbox:
@@ -871,7 +1048,7 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
                 return {'exit_code': 0, 'output': '', 'timed_out': False}
 
             async def artifact(self):
-                return VARIANT.source
+                return source
 
             async def snapshot(self, path):
                 return None
@@ -895,6 +1072,16 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch('examples.tirx_agent.checked_evaluator.CheckedEvaluator', lambda *_, **__: evaluator):
             segments = await generate.generate(args, sample, {'temperature': 1})
         return sample, segments, evaluator
+
+    async def test_a_broken_kernel_is_graded_as_the_start_and_trained(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            for name, setting, reward in (('default', {}, 0.), ('off', {'start_kernel_correct': False}, -1.)):
+                sample, segments, _ = await self.run_generate(
+                    Path(scratch) / name, latency=StartCorrectTests.failed(), source='broken', **setting)
+                self.assertEqual((sample.reward, {s.reward for s in segments}), (reward, {reward}))
+                self.assertEqual(sample.metadata['tirx_start_correct'], {'enabled': reward == 0., 'used': reward == 0.})
+                self.assertEqual('start_correct' in sample.metadata['tirx_performance_score']['reward_formula'], reward == 0.)
+                self.assertEqual(sample.metadata['tirx_start_reference']['source'], 'recorded')
 
     async def test_the_config_key_selects_the_shared_grade(self):
         requests = []
@@ -933,6 +1120,8 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((reference['source'], reference['recorded_ms'], reference['timed_ms']), (source, recorded, timed_ms))
             self.assertEqual(sample.metadata['tirx_performance_score']['reward_formula']['reference_ms'], reference['latency_ms'])
             self.assertEqual(sample.reward, 0.)  # unchanged, on any judge
+            self.assertEqual(sample.metadata['tirx_start_correct'], {'enabled': True, 'used': False})
+            self.assertTrue(sample.metadata['tirx_performance_score']['reward_formula']['start_correct'])
         self.assertEqual(requests[1], (VARIANT.id, False, 'u', 'start-timings'))
         self.assertEqual({k: failed.metadata['tirx_start_grade'][k] for k in ('used', 'reason')},
                          {'used': False, 'reason': 'not timed: RuntimeError'})

@@ -120,7 +120,8 @@ def replay(meta, stub=None):
     candidates = [{**c, 'report': c.get('deferred_report', c['report'])} for c in meta.get('tirx_candidates', [])]
     recorded, final, error = named(score.get('reward')), final_digest(meta, stub), meta.get('tirx_terminal_artifact_error')
     reason = describe(candidates, final, error)
-    if any(c['report'].get('correct') and c['report'].get('eligible', True) for c in candidates):
+    if (any(c['report'].get('correct') and c['report'].get('eligible', True) for c in candidates)
+            or score.get('start_kernel_unevaluated')):  # graded as its start kernel (start_kernel_score)
         return recorded, 'reward', 'reward', reason
     present = no_incumbent_score(meta.get('task_id'), candidates, final)['reward']
     return recorded, named(v7_reward(candidates)), named(present), reason

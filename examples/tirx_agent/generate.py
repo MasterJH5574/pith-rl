@@ -33,7 +33,7 @@ from . import episode_clock, inference_records, kernel_stub, start_kernel
 from .rollout_progress import track as track_rollout_progress
 from .episode_clock import EpisodeClock, WaitCapExceeded
 from . import gpu_run, run_tool
-from .start_grade import configure as configure_start_grade, reward_reference, shown_reference
+from .start_grade import configure as configure_start_grade, counts_as_correct, reward_reference, shown_reference
 from .environment import (SandboxInfrastructureError, SandboxTracker, candidate_driven, make_environment,
                           open_sandbox, sandbox_runtime)
 from .task_registry import (COMMAND_SECONDS, SANDBOX_MEMORY, get_task, knowledge_base, require_runnable, row_shape, sandbox_shape,
@@ -527,6 +527,13 @@ async def generate(args, sample, sampling_params, evaluation=False):
         print(f'{directory.name}: start kernel {start.id}: '
               + (f'no shared grade ({grade_record["reason"]})' if start_grade is None else 'shared grade')
               + (f'; checked before a change of {", ".join(changed)}' if changed else ''), flush=True)
+    # "start_kernel_correct" (default true with reward_formula gate_log): the start kernel counts as correct from the
+    # beginning, so an episode that verifies no kernel is graded as the unchanged start kernel (reward start_f)
+    # and not -1, unless it leaves no kernel.py (performance_reward.start_kernel_score). Nothing the model sees
+    # changes. Recorded, with whether it decided the grade, as metadata tirx_start_correct.
+    start_correct = counts_as_correct(config, start, reward_options is not None)
+    if start is not None:
+        sample.metadata['tirx_start_correct'] = {'enabled': start_correct, 'used': False}
     save(directory / 'manifest.json', {'config':config, 'runtime':runtime, 'image':image,
          'sandbox_runtime': execution_runtime,
          'sampling':sampling_params, 'prompt':sample.prompt, 'instructions':instructions})
@@ -836,7 +843,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
         phase_options['seeded_kernel'] = stub
     if start is not None:
         phase_options.update(start_kernel=start.source, start_grade=start_grade,
-                             start_latency=lambda: shown_reference(start, start_grade))
+                             start_latency=lambda: shown_reference(start, start_grade),
+                             start_correct=(lambda: reward_reference(start, start_grade)) if start_correct else None)
     try:
         async with open_sandbox(lambda: make_environment(image, task=task, runtime=execution_runtime,
                                     log_dir=directory / 'commands', memory=sandbox_memory, workspace_size='4g',

@@ -4,7 +4,8 @@ The episodes of a start-kernel variant (start_kernel.py) all begin with the same
 this, each one that evaluates them unchanged sends the judge an evaluate its nineteen siblings send too.
 With "start_kernel_pregraded": true (generate.py; off by default) an evaluate of exactly these bytes
 returns a report put together from two stored parts. Any other bytes go to the CPU gate and the judge as
-before. The start kernel is still no incumbent until the model evaluates it. The model sees the result an
+before. The start kernel is still no incumbent until the model evaluates it; that it counts as correct in the
+reward from the beginning is another setting, "start_kernel_correct" (counts_as_correct). The model sees the result an
 evaluate of its own shows, without the time of the CPU checks (core.tool_result): none ran.
 
 Correctness is a property of the kernel, settled when it is added: rl/check_start_kernels.py runs it
@@ -348,6 +349,26 @@ async def reward_reference(variant, grade):
     fresh = timing is not None and 'off' in timing
     return {'source': 'fresh' if fresh else 'recorded', 'latency_ms': timed if fresh else variant.latency_ms,
             'recorded_ms': variant.latency_ms, 'timed_ms': timed, 'reason': timing['off'] if fresh else reason}
+
+
+def counts_as_correct(config, variant, gate_log, directory=CORRECTNESS):
+    """Whether an episode that starts from this variant (None: another episode, so no) counts the start
+    kernel as correct from the beginning: "start_kernel_correct", by default true under the gate_log reward and
+    false under the legacy log1p, which has no value for a start kernel. The committed correctness record is what
+    says the kernel is correct, whether or not "start_kernel_pregraded" is on, so a variant without
+    a passing one is refused."""
+    enabled = config.get('start_kernel_correct', gate_log)
+    if not isinstance(enabled, bool):
+        raise ValueError('start_kernel_correct must be true or false')
+    if enabled and not gate_log:
+        raise ValueError('start_kernel_correct requires reward_formula gate_log')
+    if not enabled or variant is None:
+        return False
+    record, reason = load_correctness(variant, directory)
+    if record is None or record['report'].get('correct') is not True:
+        raise ValueError(f'{variant.id} cannot count as correct from the beginning: '
+                         f"{reason or 'its correctness check failed'} (rl/check_start_kernels.py)")
+    return True
 
 
 def shown_reference(variant, grade):

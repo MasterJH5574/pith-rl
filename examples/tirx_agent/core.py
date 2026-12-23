@@ -10,7 +10,7 @@ import time
 from copy import deepcopy
 
 from .episode_clock import WaitCapExceeded, excluded
-from .performance_reward import CALIBRATION, VERSION, final_score, no_incumbent_score
+from .performance_reward import CALIBRATION, VERSION, final_score, no_incumbent_score, start_kernel_score
 from .deferred_remeasure import Deferral
 from . import api_hints
 from . import finding_feedback as feedback
@@ -1157,7 +1157,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                       evaluate_cpu_time=False, turn_cap_note=False, observation_elision='v10',
                       finding_feedback=frozenset(),
                       evaluate_reuse=False, deferred_remeasure=None, export_check=False, start_kernel=None,
-                      start_grade=None, start_latency=None):
+                      start_grade=None, start_latency=None, start_correct=None):
     """infer(input_ids, max_new_tokens) -> raw SGLang response; it raises ContextOverflow for a request
     that does not fit the server's input limit, which ends the episode at the context limit.
     max_context is the window the server accepts: every request keeps its input and max_new_tokens
@@ -1228,6 +1228,10 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
     are still no incumbent until evaluated, and tool_result shows what it shows of any pass.
     start_latency() is the latency in ms that a pass's speedup over the start kernel is stated against
     (start_grade.shown_reference); None states none.
+    start_correct() (an awaitable: start_grade.reward_reference's result), when given, counts the start kernel as
+    correct from the beginning: an episode that would be graded -1 without a verified kernel, and still has
+    a kernel.py, gets the start kernel's score (performance_reward.start_kernel_score, metadata
+    tirx_start_correct). An ungraded episode stays ungraded, and the model is told nothing of it.
     turn_cap_note reports max_turn_tokens as tokens_per_turn in every episode_progress (the caller
     states it in the instructions, turn_cap_instructions). observation_elision (OBSERVATION_ELISIONS)
     is how limit_lines cuts a command output over max_output_lines. finding_feedback
@@ -1511,6 +1515,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 score = no_incumbent_score(task_metadata.get("task_id"),
                                            [{**c, "report": c.get("deferred_report", c["report"])}
                                             for c in sample.metadata["tirx_candidates"]], final)
+                if start_correct is not None and score["reward"] is not None and final is not None:
+                    score = start_kernel_score(score, start_digest, await start_correct())
+                    sample.metadata["tirx_start_correct"] = {**sample.metadata.get("tirx_start_correct", {}), "used": True}
                 sample.metadata["tirx_performance_score"] = score
                 return finish(reason, status if score["reward"] is not None else sample.Status.ABORTED, score["reward"])
             return finish(reason, status, -1.0)
