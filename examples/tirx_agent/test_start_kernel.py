@@ -402,8 +402,8 @@ class SeedingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(said, warning)
         self.assertIn(said, best)
         # The same bytes that also failed, as evaluate's `unchanged` says.
-        from .finding_feedback import unscored_passes
-        self.assertEqual(unscored_passes([{'id': 1, 'sha256': 'a', 'report': failed}, {'id': 2, 'sha256': 'a', 'report': unscored}]),
+        from .finding_feedback import standing
+        self.assertEqual(standing([{'id': 1, 'sha256': 'a', 'report': failed}, {'id': 2, 'sha256': 'a', 'report': unscored}])['unscored'],
                          'candidate 2 (the same bytes failed as candidate 1) passed the GPU tests, but the CPU checks reached '
                          'no verdict on it')
         # A failure alone keeps its words; a scored pass is the best, with no warning, whatever came before.

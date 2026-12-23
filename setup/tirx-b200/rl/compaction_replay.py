@@ -2,8 +2,8 @@
 
 Usage: python compaction_replay.py COMPACTION_PY TOKENIZER_JSON OUT_DIR RUN_DIR [RUN_DIR ...]
 
-COMPACTION_PY is examples/tirx_agent/compaction.py of the checkout under test (loaded with
-finding_feedback.py beside it, without the rest of the package); TOKENIZER_JSON the model's tokenizer.json. Each RUN_DIR is a
+COMPACTION_PY is examples/tirx_agent/compaction.py in the checkout under test (loaded with the modules it
+imports and setup/tirx-b200/check_record.py, without the rest of the package); TOKENIZER_JSON the model's tokenizer.json. Each RUN_DIR is a
 rollout-bench run directory with train/*/episode.json. Writes OUT_DIR/replay.jsonl (one row per
 episode) and prints the summary tables. Three checks, each against the recorded episode:
 

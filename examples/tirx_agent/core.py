@@ -100,7 +100,7 @@ FORECAST_STUB = '/workspace/kernel.py holds only the starter interface; write th
 # copy is. It states the fact only: whether to go back to the start is the model's decision.
 FORECAST_NONE_EVALUATED = 'No candidate has been evaluated yet:'
 FORECAST_NONE_CORRECT = 'No evaluated candidate is correct yet:'
-# In its place when a candidate passed the GPU tests but is not scored (finding_feedback.unscored_passes): a SwiGLU
+# In its place when a candidate passed the GPU tests but is not scored (finding_feedback.standing): a SwiGLU
 # episode read that none was correct after evaluate had shown its candidate's GPU pass.
 FORECAST_NONE_SCORED = 'No evaluated candidate is scored as correct yet; {unscored}:'
 FORECAST_START_COPY = ' The starting kernel is saved in /workspace/start_kernel.py.'
@@ -604,14 +604,12 @@ SAME_FAILED_CHARS = 300
 def same_source(candidates, digest):
     """The candidate record a new evaluation of these bytes names (SAME_FAILED or SAME_SOURCE): the last one with
     them that failed, else the last one with them; None without one."""
-    from .performance_reward import failure_credit
     same = [c for c in candidates if c['sha256'] == digest]
-    return next((c for c in reversed(same) if failure_credit(c['report']) == -1), same[-1] if same else None)
+    return next((c for c in reversed(same) if feedback.candidate(c['report'])['outcome'] == 'failed'), same[-1] if same else None)
 
 
 def _same_source(record, messages, findings):
-    from .performance_reward import failure_credit
-    if failure_credit(record['report']) != -1:
+    if feedback.candidate(record['report'])['outcome'] != 'failed':
         return SAME_SOURCE.format(candidate=record['id'])
     shown = tool_result(record['report'], record['id'], None, messages=messages, findings=findings,
                         source=record.get('source'))
@@ -621,8 +619,7 @@ def _same_source(record, messages, findings):
 
 def reusable_evaluation(report):
     """Whether an evaluate report is a verdict a repeat of the same bytes would reach again."""
-    from .performance_reward import failure_credit
-    return bool(report.get('correct') and report.get('eligible', True)) or failure_credit(report) == -1
+    return feedback.candidate(report)['scored']
 
 
 # "evaluate_cpu_time" (generate.py; off by default): every evaluate result whose CPU gate ran also says
@@ -646,7 +643,6 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     finding names) and report_files {tool: sandbox path} of the full reports written for it. start_ms is
     the start kernel's latency in an episode that starts from one (START_SPEEDUP). same_as is the record of an
     earlier candidate with the same bytes (same_source), or None, for a report that was not reused."""
-    from .performance_reward import failure_credit
     from .start_grade import MARKER
 
     kind = report.get('failure_kind')
@@ -654,12 +650,13 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     # A candidate the CPU checks could not finish on that passed the GPU tests (checked_evaluator
     # gpu_unchecked_pass) is ungraded and never the best candidate: it is shown not_graded, with its GPU
     # timing and why the CPU checks reached no verdict (UNCHECKED_PASS), without a next step or CPU check time.
-    unchecked = feedback.unscored_pass(report)
-    if report.get('correct') and report.get('eligible', True):
+    record = feedback.candidate(report)
+    unchecked = record['unscored_pass']
+    if record['outcome'] == 'passed':
         shown.update(status='passed', **_timing(report, start_ms))
     else:
         tool, check = feedback.blocking_check(report, 'severity' in findings)
-        shown['status'] = 'failed' if failure_credit(report) == -1 else 'not_graded'
+        shown['status'] = 'failed' if record['outcome'] == 'failed' else 'not_graded'
         if unchecked:
             shown.update(_timing(unchecked, start_ms))
         elif kind in KERNEL_FAILURES or report.get('evaluated_by') != 'cpu_gate':
@@ -789,7 +786,7 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
         timing = _timing(best['report'], start_ms)
         shown['best'] = {'candidate': best['id'], **{k: timing[k] for k in BEST_KEYS if k in timing}}
     # "Nothing was found wrong with the kernel" is false beside `unchanged`, which names a failure of the same bytes.
-    failed_before = shown['status'] == 'not_graded' and same_as is not None and failure_credit(same_as['report']) == -1
+    failed_before = shown['status'] == 'not_graded' and same_as is not None and feedback.candidate(same_as['report'])['outcome'] == 'failed'
     if next_steps and not unchecked and not failed_before:
         step = next_step(shown, kind, next_steps, report.get('evaluated_by'))
         if kind == 'checker_findings' and shown.get('status') == 'failed' and findings & {'next_step', 'report_file'}:
@@ -1972,8 +1969,8 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         def forecast_warning(context_left, generated_left):
             """The warning_forecast text for these counts, or None."""
             candidates = sample.metadata['tirx_candidates']
-            if low_context_tokens is None or (candidates if start_digest is None else
-                                              any(c['report'].get('correct') for c in candidates)):
+            standing = feedback.standing(candidates)
+            if low_context_tokens is None or (candidates if start_digest is None else standing['passed']):
                 return None
             refilled = compaction is not None and compaction.guaranteed and compaction.available
             ending = [(generated_left, FORECAST_GENERATED)] if generated_left is not None else []
@@ -1991,8 +1988,7 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             text = text.format(left=left, action=action)
             if not candidates:
                 return text
-            unscored = feedback.unscored_passes(candidates)
-            return text.replace(FORECAST_NONE_EVALUATED, FORECAST_NONE_SCORED.format(unscored=unscored) if unscored
+            return text.replace(FORECAST_NONE_EVALUATED, FORECAST_NONE_SCORED.format(**standing) if standing['unscored']
                                 else FORECAST_NONE_CORRECT)
 
         settled = None

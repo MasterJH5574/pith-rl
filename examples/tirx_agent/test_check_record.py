@@ -66,6 +66,16 @@ class RecordTests(unittest.TestCase):
             self.assertEqual(json.loads(json.dumps(record))['raw'], finding['message'])
             self.assertEqual(json.dumps(finding), before)
 
+    def test_the_outcome_of_a_candidate(self):
+        unchecked = {'correct': False, 'gpu_unchecked_pass': {'correct': True}}
+        for report, credit, outcome, scored in (
+                ({'correct': True, 'eligible': True}, None, 'passed', True), ({'correct': False}, -1, 'failed', True),
+                (unchecked, None, 'no verdict', False), ({}, None, 'no verdict', False),
+                ({'correct': True, 'eligible': False}, None, 'no verdict', False)):
+            record = cr.candidate_record(report, credit)
+            self.assertEqual((record['outcome'], record['scored']), (outcome, scored), report)
+        self.assertEqual(cr.candidate_record(unchecked, None)['unscored_pass'], {'correct': True})
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -38,28 +38,29 @@ Kernel, say = check_record.Kernel, check_record.say
 PARTS = ('severity', 'where', 'group', 'next_step', 'report_file')
 
 
-def unscored_pass(report):
-    """The GPU report of a candidate that passed the GPU tests but is not scored, because the CPU checks reached no
-    verdict on it (checked_evaluator's gpu_unchecked_pass); else None. evaluate, its best, the budget warning and the
-    record of a compaction all ask this, so that they say the same about one candidate."""
-    gpu = report.get('gpu_unchecked_pass')
-    return gpu if isinstance(gpu, dict) and not report.get('correct') else None
+def candidate(report):
+    """check_record.candidate_record of an evaluate report: evaluate, its best, the budget warning and the record of a
+    compaction all read a candidate's outcome and whether it is scored here, so that they say the same about it."""
+    from .performance_reward import failure_credit
+    return check_record.candidate_record(report or {}, failure_credit(report or {}))
 
 
 UNSCORED_PASSES = '{which} passed the GPU tests, but the CPU checks reached no verdict on {it}'
 SAME_BYTES_FAILED = ' (the same bytes failed as candidate {candidate})'
 
 
-def unscored_passes(candidates):
-    """UNSCORED_PASSES for the candidates of an episode (tirx_candidates) that are an unscored_pass, or None."""
-    from .performance_reward import failure_credit
-    failed = {c.get('sha256'): c.get('id') for c in candidates or [] if failure_credit(c.get('report') or {}) == -1}
-    ids = [str(c.get('id')) + (SAME_BYTES_FAILED.format(candidate=failed[c.get('sha256')]) if c.get('sha256') in failed else '')
-           for c in candidates or [] if unscored_pass(c.get('report') or {})]
-    if not ids:
-        return None
-    which = f'candidate {ids[0]}' if len(ids) == 1 else f'candidates {", ".join(ids[:-1])} and {ids[-1]}'
-    return UNSCORED_PASSES.format(which=which, it='it' if len(ids) == 1 else 'them')
+def standing(candidates):
+    """What the candidates of an episode (tirx_candidates) amount to: {passed: whether one is scored as correct, unscored:
+    UNSCORED_PASSES for those that passed the GPU tests without a score, or None}."""
+    found = [(one, candidate(one.get('report'))) for one in candidates or []]
+    failed = {one.get('sha256'): one.get('id') for one, record in found if record['outcome'] == 'failed'}
+    ids = [str(one.get('id')) + (SAME_BYTES_FAILED.format(candidate=failed[one.get('sha256')]) if one.get('sha256') in failed else '')
+           for one, record in found if record['unscored_pass']]
+    unscored = None
+    if ids:
+        which = f'candidate {ids[0]}' if len(ids) == 1 else f'candidates {", ".join(ids[:-1])} and {ids[-1]}'
+        unscored = UNSCORED_PASSES.format(which=which, it='it' if len(ids) == 1 else 'them')
+    return {'passed': any(record['outcome'] == 'passed' for _, record in found), 'unscored': unscored}
 
 
 def finding_feedback_setting(config):

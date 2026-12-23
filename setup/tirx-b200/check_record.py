@@ -5,6 +5,7 @@ A CPU check's result is read in two places: the model's own command (harness_che
 
   finding_record(finding, kernel, ...)   the facts of one finding
   check_record(result, kernel, classify) the outcome of one check, and where and why it stopped without a verdict
+  candidate_record(report, credit)       the outcome of one evaluated candidate, and whether it is scored
   say(record, part)                      the sentences: where, order, cause, stop, ... (TEXTS)
 
 A record holds facts, never sentences:
@@ -771,7 +772,7 @@ def _cause(record):
     return None
 
 
-# ---- The record of a check -------------------------------------------------------------------------
+# ---- The record of a check, and of a candidate -----------------------------------------------------
 OUTCOMES = ('passed', 'failed', 'no verdict', 'unfinished')
 NO_VERDICT_KINDS = ('checker_unsupported', 'checker_execution')
 
@@ -829,6 +830,16 @@ def check_record(result, kernel, classify=likely_class):
     stop = ('access' if 'access' in found['evidence'] else 'deadlock' if kind == 'deadlock' else
             'barrier' if BARRIER_KIND.fullmatch(kind) and kind not in BARRIER_LIMITS else None)
     return {**record, 'stop': stop, 'finding': found if stop else None}
+
+
+def candidate_record(report, credit):
+    """{outcome, scored, unscored_pass} of an evaluated candidate. credit: performance_reward.failure_credit of its report,
+    -1 for a proven failure. unscored_pass: the GPU report of a candidate that passed the GPU tests while the CPU checks
+    reached no verdict on it (checked_evaluator's gpu_unchecked_pass): it is not scored."""
+    passed = bool(report.get('correct') and report.get('eligible', True))
+    gpu = report.get('gpu_unchecked_pass')
+    return {'outcome': 'passed' if passed else 'failed' if credit == -1 else 'no verdict', 'scored': passed or credit == -1,
+            'unscored_pass': gpu if isinstance(gpu, dict) and not report.get('correct') else None}
 
 
 # ---- The one function that writes text -------------------------------------------------------------
