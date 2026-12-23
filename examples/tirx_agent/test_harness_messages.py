@@ -1386,8 +1386,8 @@ class UncompilableCallTests(HarnessTool):
 
     def test_an_operation_without_cuda_code(self):
         nodes = [node('prim.exp', line=3), node('prim.fma')]
-        reason = ('line 4: `z = txl.fma(a, b, c)`: the kernel contains the operation prim.fma{}, for which the installed TIRx '
-                  'compiler has no CUDA code: no kernel that contains it can be compiled.')
+        reason = ('line 4: `z = txl.fma(a, b, c)`: the installed TIRx compiler could not generate CUDA code for '
+                  'the operation prim.fma{} in this kernel.')
         several, reason = reason.format(' (also called at line 6-7)'), reason.format('')
         self.assertEqual(self.refuse(nodes, self.UNRESOLVED), (reason, 1))
         self.assertEqual(self.refuse(nodes), (None, 1))                       # a compiler that has it

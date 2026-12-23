@@ -541,7 +541,7 @@ def compare_case(printer, case, outputs):
         printer.add('  The task case is a test you can use; evaluate runs other cases.')
     renamed = [f'{buffer} is {name} here' for name, buffer in case.names.items() if name != buffer]
     if renamed and not ok:
-        printer.add('  The task\'s names are used below: ' + ', '.join(renamed))
+        printer.add('  This comparison uses the task\'s names: ' + ', '.join(renamed))
     printer.add('  ' + ', '.join(f'{key}={value:.6g}' if isinstance(value, float) else f'{key}={value}'
                                  for key, value in report.items() if not isinstance(value, (dict, list))))
     for part in mismatches:
@@ -552,7 +552,7 @@ def compare_case(printer, case, outputs):
                         + (f'; most at {most}' if most else ''))
         kept = part.get('still_initial')
         if kept:
-            printer.add(f'    {kept["elements"]} of these {part["failed"]} still hold their value from before the launch'
+            printer.add(f'    {kept["elements"]} of these {part["failed"]} have the same value as before the launch'
                         + ''.join(f'; axis {axis["axis"]}: at {axis["indices_holding"]} of {axis["of"]} indices: '
                                   f'{axis["indices"]}' for axis in kept.get('axes', [])))
         for sample in part['samples']:
@@ -1342,7 +1342,7 @@ def check_arguments(options, seconds=CHECK_SECONDS, signature=None):
 
 # Two MXFP8 episodes met evaluate's import rule only at their last turns: run_kernel accepts any import, which test
 # kernels may need. The first line is also in gpu_run.IMPORT_NOTE, which looks for it.
-IMPORT_NOTE = 'run_kernel: this run goes ahead; evaluate refuses these imports in kernel.py:'
+IMPORT_NOTE = 'run_kernel accepts these imports; evaluate refuses them in kernel.py:'
 
 
 def import_note(path):

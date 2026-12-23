@@ -277,12 +277,12 @@ class ParameterNamesTests(unittest.TestCase):
         case = self.cases.Case('c', self.BUFFERS, before, assess)
         values = case.values('k', [('x', (8,), 'float32'), ('state', (2,), 'float32')])
         self.assertEqual((list(values), values['x'].tolist()), (['x', 'state'], list(range(8))))
-        for written, shown in (([1, 2], 'MATCH'), ([1, 0], 'MISMATCH\n  The task\'s names are used below: X is x here, S is state here\n'
+        for written, shown in (([1, 2], 'MATCH'), ([1, 0], 'MISMATCH\n  This comparison uses the task\'s names: X is x here, S is state here\n'
                                                            '  failed_elements=1\n  S [2]: 1 of 2 checked elements fail\n')):
             printer = self.kernel.Printer()
             self.kernel.compare_case(printer, case, {'state': np.array(written, 'float32')})
             self.assertTrue(printer.text().startswith('task case c: ' + shown), printer.text())
-            self.assertEqual('names are used' in printer.text(), shown != 'MATCH')
+            self.assertEqual("uses the task's names" in printer.text(), shown != 'MATCH')
 
     def test_the_parameter_that_differs_is_named(self):
         for params, text in (

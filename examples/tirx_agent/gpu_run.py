@@ -79,8 +79,8 @@ PYTHONS = ('python', 'python3', '/opt/venv/bin/python', '/opt/venv/bin/python3',
 SHELL_SYNTAX = set('|&;<>()')
 # The line run_kernel.py --check-args ends a refused run with (run_kernel.CHECKED).
 CHECKED = 'run_kernel: checked before the GPU run: nothing ran on the GPU and the run was not counted.'
-# The first line of what run_kernel.py says about imports before a run that goes ahead (run_kernel.IMPORT_NOTE).
-IMPORT_NOTE = 'run_kernel: this run goes ahead; evaluate refuses these imports in kernel.py:'
+# The first line of what run_kernel.py says about imports before a run (run_kernel.IMPORT_NOTE).
+IMPORT_NOTE = 'run_kernel accepts these imports; evaluate refuses them in kernel.py:'
 # The channel request being served (serve): its RequestControl, read in the request's thread by execute.
 # A tool killed by a signal while its request waits for a slot withdraws it (gpu_channel.py); the
 # controller can stop it only until the program is sent, after which it runs and is counted.

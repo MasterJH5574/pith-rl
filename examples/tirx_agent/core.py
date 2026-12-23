@@ -405,7 +405,7 @@ def _failed_where(parts):
                 text += ', most at ' + ', '.join(f"{most['index']} ({most['failed']})" for most in axis['most_failures'])
         kept = part.get('still_initial')
         if kept:
-            text += f"; {kept['elements']} of the wrong elements still hold their value from before the launch"
+            text += f"; {kept['elements']} of the wrong elements have the same value as before the launch"
             text += ''.join(indices(axis, axis['indices_holding']) for axis in kept.get('axes', []))
         lines.append(_clip(f"{text}; some positions: {', '.join(map(str, part['positions']))}", WHERE_CHARS))
     return lines
