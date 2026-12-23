@@ -562,6 +562,8 @@ def unsupported_operation(check):
 NEXT_STEP_PASSED = 'The kernel passed every GPU test case.'
 NEXT_STEP_NOT_GRADED = ('No verdict was reached and nothing was found wrong with the kernel. This outcome can '
                         'differ between evaluations of the same kernel.py.')
+# For gpu_timeout, whose message says that the kernel may be the cause.
+NEXT_STEP_TIMEOUT = 'This outcome can differ between evaluations of the same kernel.py.'
 # "evaluate_next_step": "v2" splits the not_graded next_step by whether evaluating the same bytes again
 # can reach a verdict. The CPU gate answers the kinds below the same way for the same kernel.py (an
 # overrun is reused for repeated bytes; more memory than the checks have, or a crash that a repeat met too), so
@@ -606,6 +608,8 @@ def next_step(shown, kind=None, version=True, evaluated_by=None):
     if kind == 'gpu_evaluator_error':
         return None  # nothing says whether the kernel is at fault
     if shown.get('status') == 'not_graded':
+        if kind == 'gpu_timeout':
+            return NEXT_STEP_TIMEOUT
         if version == 'v2' and kind in DETERMINISTIC_UNGRADED:
             return NEXT_STEP_NOT_GRADED_SAME
         return NEXT_STEP_NOT_GRADED
