@@ -710,7 +710,7 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
             {'runtime_id': 'r', 'images': {task_registry.get_task(VARIANT.task).sandbox['image']: IMAGE}}))
         row = start_kernel.row(VARIANT.id, 180, 131072)
         sample = SlimeSample(index=0, group_index=0, rollout_id=0, prompt=row['prompt'], metadata=row['metadata'])
-        actions, evaluator = [tool_call('evaluate'), tool_call('submit')], Evaluator(.1)
+        actions, evaluator = [tool_call('evaluate'), tool_call('submit')], Evaluator(start_kernel.get_variant(VARIANT.id).latency_ms)
         tokenizer = QwenTokenizer()
 
         class Sandbox:
@@ -756,8 +756,9 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
             requests.append((variant.id, large_compile, judge_url, directory.parent.name))
             if fail:
                 raise RuntimeError('judge down')
-            return timed()
-        with tempfile.TemporaryDirectory() as scratch, mock.patch.object(start_grade, 'time_kernel', time_kernel):
+            return timed(variant.latency_ms)
+        with tempfile.TemporaryDirectory() as scratch, mock.patch.object(start_grade, 'time_kernel', time_kernel), \
+                mock.patch.object(start_grade, 'judge_versions', mock.AsyncMock(return_value={})):
             scratch, fail = Path(scratch), True
             off, off_segments, asked = await self.run_generate(scratch / 'off')
             self.assertEqual((len(asked.sources), requests), (1, []))
