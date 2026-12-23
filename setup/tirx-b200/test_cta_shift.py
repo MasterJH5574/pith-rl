@@ -373,6 +373,43 @@ class ShiftTests(unittest.TestCase):
         self.assertIsNone(cc.representative_check('synccheck', broken, inputs, {}))
         self.assertEqual(tirx_harness.synccheck(broken, inputs).to_dict()['verdict'], 'error')
 
+    def test_a_named_barrier_must_count_the_whole_cta(self):
+        for name, count, sampled in (('literal', 'txl.uint32(32)', True), ('cast', 'txl.cast(16 + 16, "uint32")', True),
+                                     ('half', 'txl.uint32(16)', False), ('more', 'txl.uint32(64)', False),
+                                     ('by the position',
+                                      'txl.Select(pos == 37, txl.uint32(16), txl.uint32(32))', False),
+                                     ('by the thread', 'txl.cast(32 - t, "uint32")', False),
+                                     ('from memory', 'txl.cast(raw, "uint32")', False)):
+            func = self.normalized(window(BARRIER=f'txl.ptx.bar.sync(txl.uint32(0), {count})'))
+            with self.subTest(name):
+                if sampled:
+                    self.assertEqual(analyze_ctas(func)['classes'], 8)
+                else:
+                    with self.assertRaisesRegex(CtaRefuse, 'named barrier'):
+                        analyze_ctas(func)
+
+    def test_a_count_changed_after_its_barrier_is_refused(self):
+        for name, prelude, barrier in (
+                ('assigned again', 'n = txl.local_scalar("uint32")\n    txl.assign(n, txl.uint32(32))',
+                 'txl.ptx.bar.sync(txl.uint32(0), n)\n    txl.assign(n, txl.uint32(16))'),
+                ('moved into', 'n = txl.local_scalar("uint32")\n    txl.assign(n, txl.uint32(32))',
+                 'txl.ptx.bar.sync(txl.uint32(0), n)\n    txl.ptx.mov.u32(n, txl.uint32(16))'),
+                ('assigned in a branch', 'n = txl.local_scalar("uint32")\n'
+                 '    with txl.if_(t < 16), txl.then_():\n        txl.assign(n, txl.uint32(32))',
+                 'txl.ptx.bar.sync(txl.uint32(0), n)')):
+            with self.subTest(name), self.assertRaisesRegex(CtaRefuse, 'local|named barrier'):
+                analyze_ctas(self.normalized(window(PRELUDE=prelude, BARRIER=barrier)))
+
+    def test_ordered_loads_and_stores_are_refused(self):
+        for access in ('ld.volatile.shared.f32', 'ld.relaxed.cta.shared.f32', 'ld.acquire.cta.shared.f32'):
+            source = window().replace('txl.ptx.ld.shared.f32(', f'txl.ptx["{access}"](')
+            with self.subTest(access), self.assertRaisesRegex(CtaRefuse, 'ordered access'):
+                analyze_ctas(self.normalized(source))
+        for access in ('st.volatile.shared.f32', 'st.relaxed.cta.shared.f32', 'st.release.cta.shared.f32'):
+            source = window().replace('txl.ptx.st.shared.f32(', f'txl.ptx["{access}"](')
+            with self.subTest(access), self.assertRaisesRegex(CtaRefuse, 'ordered access'):
+                analyze_ctas(self.normalized(source))
+
 
 if __name__ == '__main__':
     unittest.main()

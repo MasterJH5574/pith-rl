@@ -560,6 +560,11 @@ _ALLOWED = _PURE | {
     'tirx.ptx.cp_async_cg', 'tirx.ptx.cp_async_cg_src_size', 'tirx.ptx.cp_async_ca_src_size',
     'tirx.ptx.cp_async_commit_group', 'tirx.ptx.cp_async_wait_group', 'tirx.ptx.cp_async_wait_all',
 }
+# Loads and stores with an ordering: racecheck reports no race between two of them, so a value read may
+# depend on when the warps get there, and a branch on it differ between CTAs. A plain access that races is
+# reported in either order.
+_LOADS_STORES = {'tirx.ptx.ld', 'tirx.ptx.ld_vec', 'tirx.ptx.st', 'tirx.ptx.st_vec'}
+_ORDERED = {'acquire', 'release', 'relaxed', 'volatile', 'mmio'}
 # Thread queries of a 1-D block (tirx-lite blocks are one-dimensional).
 _THREAD_CALLS = {'tirx.cuda.linear_thread_id': 'tid', 'tirx.cuda.warp_id': 'warp', 'tirx.cuda.lane_id': 'lane',
                  'tirx.cuda.thread_idx': 'tid'}
@@ -667,6 +672,7 @@ class _Analysis:
         self.local_stores = {}   # local tensor Var -> list of (order, in_scope, indices, value)
         self.local_loads = {}    # local tensor Var -> first load order
         self.local_reads = {}    # local tensor Var -> [(order, scope)] of every read
+        self.barrier_counts = []  # the thread count of every counted named barrier
         self.order = 0
         self.sites = []          # dict(tensor, indices|offset, write, width, loops)
         self.key_terms = {}      # str -> expr
@@ -981,8 +987,21 @@ class _Analysis:
     def run(self):
         self.stmt(self.region.body)
         self.zero = self.zero_locals()
+        self.whole_cta_barriers()
         self.resolve_keys()
         return self
+
+    def whole_cta_barriers(self):
+        """Refuse a counted named barrier (bar.sync id, count) unless its count is all threads of the CTA.
+
+        With fewer, which warps meet can depend on the order they arrive, hence on when their copies land,
+        and that differs between CTAs and between the reduced and the full launch (the engine completes
+        copies by a queue all CTAs share). Four warps on a barrier of two were clean in racecheck on the
+        representative and a data race in the full launch (2026-12-23). A barrier of the whole CTA needs
+        every thread once, whatever the order."""
+        for count in self.barrier_counts:
+            if self.interval(count) != (self.nthreads, self.nthreads):
+                raise CtaRefuse('named barrier not shown to count the whole CTA')
 
     def scope(self):
         """The ids of the loops and if-branches enclosing the current statement, outermost first."""
@@ -1213,6 +1232,10 @@ class _Analysis:
             raise CtaRefuse(f'operation {op}')
         if any(_cls(a) == 'StringImm' and '%' in str(a.value) for a in e.args):
             raise CtaRefuse(f'register name passed to {op}')
+        if op == 'tirx.ptx.bar_sync_count':
+            self.barrier_counts.append(e.args[1])  # settled by whole_cta_barriers, once every store is known
+        if op in _LOADS_STORES and any(_cls(a) == 'StringImm' and str(a.value) in _ORDERED for a in e.args):
+            raise CtaRefuse(f'ordered access {op}')
         if op == 'tirx.cuda.block_idx':
             return
         if op in ('tirx.address_of', 'tirx.tensor_data_ptr', 'tirx.ptr_byte_offset'):
