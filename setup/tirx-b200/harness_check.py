@@ -1957,6 +1957,23 @@ class Progress:
             self.line(f'{self.mode}: the kernel is loaded' + ('' if self.mode == 'probe' else f'; running {self.mode}'))
 
 
+# The sandbox shows the progress lines after the command's stdout, so the last one stood below the printed result and
+# read as a check still running (an MXFP8 episode started a second probe to wait for a failed one). One line closes them.
+CLOSING_FINISHED = '{tool} finished: {outcome}; result in {file}'
+CLOSING_ENDED = '{tool} did not finish: it {how} while {running} was running; result in {file}'
+
+
+def outcome(result):
+    """How a finished check ended, for its closing progress line; of a probe, with the step that ended it."""
+    steps = (result.get('report') or {}).get('steps') if result.get('tool') == 'probe' else None
+    at = list(steps)[-1] if steps else ''
+    if result['status'] == 'passed':
+        return 'passed'
+    if result.get('failure_kind') in ('checker_unsupported', 'checker_execution'):
+        return 'no verdict' + (f' from {at}' if at else '')
+    return 'failed' + (f' at {at}' if at else '')
+
+
 def check(path, mode, entry=None):
     """entry: a test kernel to check instead of the task's (main's --entry); the CPU gate never passes it."""
     if mode == 'probe':
@@ -2960,9 +2977,10 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     WARNINGS = warnings = []
     started = time.strftime(CHECKED_AT)
     mark_outdated(options.path, options.mode, workspace)
+    progress = None
     try:
-        PROGRESS = Progress(options.mode, options.path, Path(artifact), progress_stream() if stdout is None else None,
-                            saved)
+        PROGRESS = progress = Progress(options.mode, options.path, Path(artifact),
+                                       progress_stream() if stdout is None else None, saved)
         result = check(options.path, options.mode, *([options.entry] if options.entry else []))
     except (OSError, UnicodeDecodeError) as exc:  # the kernel file cannot be read
         result = {'status': 'failed', 'stage': options.mode, 'failure_kind': 'checker_execution', 'tool': options.mode,
@@ -2983,6 +3001,8 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     failed = 'error' in result or result.get('failure_kind') is not None or report.get('ok') is False
     result = saved(result)  # the printed result is bounded further, to fit the tool output
     emit(result, options.mode, workspace, label, stdout, checked=(options.path, started))
+    if progress is not None:
+        progress.line(CLOSING_FINISHED.format(tool=options.mode, outcome=outcome(result), file=artifact))
     return 1 if failed else 0
 
 
@@ -3069,6 +3089,12 @@ def ended(end, argv=None, workspace=Path('/workspace'), stdout=None):
     label = {'not_the_submission': NOT_THE_SUBMISSION.format(name=options.entry)} if options.entry else {}
     emit({**label, **result}, options.mode, workspace, label, stdout,
          checked=(options.path, time.strftime(CHECKED_AT, time.localtime(end['begun']))))
+    stream = progress_stream() if stdout is None else None
+    if stream is not None:
+        try:
+            os.write(stream, (CLOSING_ENDED.format(tool=options.mode, how=how, running=running, file=path) + '\n').encode())
+        except OSError:
+            pass
 
 
 if __name__ == '__main__':

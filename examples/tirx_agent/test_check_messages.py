@@ -213,9 +213,20 @@ class ProgressTests(unittest.TestCase):
                              ('passed', ['dump', 'synccheck', 'racecheck', 'numsim']))
             self.assertNotIn('running', report)
             self.assertEqual(len(re.findall('^probe: ', err, re.M)), 5)
+            self.assertRegex(err, r'\nprobe finished: passed; result in /\S+/probe-report\.json\n$')
 
 
 class ProgressStreamTests(HarnessTool):
+    def test_the_closing_line_says_how_the_check_ended(self):
+        with self.tool() as h:
+            for tool, status, kind, steps, text in (
+                    ('probe', 'failed', 'data_race', {'dump': {}, 'synccheck': {}, 'racecheck': {}}, 'failed at racecheck'),
+                    ('probe', 'unsupported', 'checker_unsupported', {'dump': {}, 'synccheck': {}}, 'no verdict from synccheck'),
+                    ('probe', 'failed', 'checker_execution', {}, 'no verdict'), ('dump', 'failed', 'compile_error', None, 'failed'),
+                    ('racecheck', 'passed', None, None, 'passed')):
+                self.assertEqual(h.outcome({'tool': tool, 'status': status, 'failure_kind': kind, 'report': {'steps': steps}}),
+                                 text)
+
     def test_the_shell_may_be_process_1(self):
         """In the sandbox it is; its stderr is taken when the tool's own is stdout (2>&1)."""
         with self.tool() as tool:
@@ -259,7 +270,7 @@ class StoppedCheckTests(unittest.TestCase):
             tool = f'{sys.executable} {work}/tool.py {mode} {work}/kernel.py'
             done = subprocess.run(['bash', '-c', shell.format(tool=tool, work=work)], capture_output=True, timeout=60,
                                   env={**os.environ, 'PYTHONPATH': str(BASE)})
-            path = work / f'{mode}-report.json'
+            path, self.err = work / f'{mode}-report.json', done.stderr.decode()
             self.assertEqual(subprocess.run(['pgrep', '-f', str(work)], capture_output=True).stdout, b'')
             return done.returncode, done.stdout.decode(), json.loads(path.read_text()) if path.exists() else None
 
@@ -293,6 +304,8 @@ class StoppedCheckTests(unittest.TestCase):
                 self.assertEqual(status, code)
                 printed = self.assert_stopped(out, saved, 'was stopped by SIG(TERM|INT)', ['dump', 'synccheck'])
                 self.assertIn('The steps before it finished (dump, synccheck)', printed['reason'])
+                self.assertRegex(self.err, r'\nprobe did not finish: it was stopped by SIG(TERM|INT).* while racecheck was '
+                                           r'running; result in /\S+/probe-report\.json\n')
         status, out, saved = self.command('racecheck', 'racecheck', 'time.sleep(50)', 'timeout 2 {tool}')
         printed = self.assert_stopped(out, saved, 'was stopped by SIGTERM', None)
         self.assertEqual(printed['report'], {'verdict': None, 'findings': [],
