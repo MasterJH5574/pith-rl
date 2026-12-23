@@ -136,22 +136,23 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             score_evaluation(task, SHA, dict(row, trusted_source_hashes={}))
 
-    def test_an_episode_without_a_correct_kernel_is_graded_on_its_last(self):
+    def test_an_episode_without_a_correct_kernel_fails_only_when_every_kernel_did(self):
         from .performance_reward import no_incumbent_score
         kinds={'over':'cpu_check_budget_exceeded','oom':'cpu_check_memory_exceeded','kill':'gpu_worker_cpu_limit',
                'wrong':'correctness','crash':'runtime_crash','hang':'kernel_timeout'}
         failed,ungraded=(-1.,'no_verified_kernel'),(None,'ungraded')
         cases=[('wrong',None,(*failed,None)),
-               ('over wrong',None,(*failed,1)),            # undecided, then certainly wrong
-               ('over kill crash',None,(*failed,2)),
-               ('kill hang',None,(*failed,1)),
+               ('wrong crash hang',None,(*failed,None)),
+               ('over wrong',None,(*ungraded,None)),       # undecided, then certainly wrong
+               ('over kill crash',None,(*ungraded,None)),
+               ('kill hang',None,(*ungraded,None)),
                ('wrong over',None,(*ungraded,None)),       # certainly wrong, then undecided
                ('wrong crash oom',None,(*ungraded,None)),
                ('over',None,(*ungraded,None)),
                ('over kill',None,(*ungraded,None)),
-               # kernel.py restored to an earlier candidate's bytes: that one is the last kernel.
+               # kernel.py restored to an earlier candidate's bytes.
                ('over wrong','over',(*ungraded,None)),
-               ('wrong over','wrong',(*failed,1)),
+               ('wrong over','wrong',(*ungraded,None)),
                # No usable kernel.py at the end is a certain failure, whatever was evaluated before.
                ('wrong over','gone',(*failed,1)),('over','gone',(*failed,1)),('over kill','gone',(*failed,2)),
                # No candidate at all is -1: excluding it would make not evaluating a way to avoid -1.
@@ -164,11 +165,20 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((score['reward'],score['failure_kind'],score.get('ungraded_candidates')),expected)
                 self.assertEqual((score['version'],score['task_id']),(VERSION,TASK))
 
-    def test_a_verdict_on_the_last_kernels_bytes_holds_for_its_other_evaluations(self):
+    def test_a_verdict_on_the_same_bytes_holds_for_their_other_evaluations(self):
         from .performance_reward import no_incumbent_score
-        over,wrong=({'sha256':'k','report':{'failure_kind':kind}} for kind in ('cpu_check_timeout','correctness'))
-        for candidates in ([over,wrong],[wrong,over]):
-            self.assertEqual(no_incumbent_score(TASK,candidates,'k')['reward'],-1.)
+        over,wrong,last=({'id':i,'sha256':sha,'report':{'failure_kind':kind}} for i,(sha,kind) in enumerate(
+            [('k','cpu_check_timeout'),('k','correctness'),('l','correctness')]))
+        for candidates in ([over,wrong],[wrong,over],[over,wrong,last],[over,last,wrong]):
+            self.assertEqual(no_incumbent_score(TASK,candidates,candidates[-1]['sha256'])['reward'],-1.)
+        self.assertEqual(no_incumbent_score(TASK,[over,last],'l')['unjudged_candidates'],[0])
+
+    def test_scores_of_the_rule_before_are_never_grouped_with_these(self):
+        from .performance_reward import no_incumbent_score
+        now=no_incumbent_score(TASK,[],None)
+        self.assertNotEqual(VERSION,'b200-log1p-evaluation-v8')
+        with self.assertRaisesRegex(ValueError,'Mixed task or reward version'):
+            group_advantages([now]*19+[dict(now,version='b200-log1p-evaluation-v8')])
 
     def test_scoring_rejects_invalid_timing_and_identity(self):
         for field,value in [('latency_ms',float('nan')),('baseline_ms',0),('sha256','wrong'),('correct',False),

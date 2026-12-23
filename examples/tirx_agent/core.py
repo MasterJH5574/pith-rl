@@ -11,7 +11,7 @@ from copy import deepcopy
 
 from .episode_clock import WaitCapExceeded, excluded
 from .performance_reward import (CALIBRATION, VERSION, baseline_ms, final_score, no_incumbent_score,
-                                 start_kernel_score, unjudged_candidates, unjudged_score)
+                                 start_kernel_score, unjudged_candidates)
 from .deferred_remeasure import Deferral
 from . import api_hints
 from . import finding_feedback as feedback
@@ -1527,13 +1527,9 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
                 sample.metadata["tirx_performance_score"] = {'reward': None, 'failure_kind': 'wait_cap_no_candidate'}
                 return finish(reason, sample.Status.ABORTED, None)
             if task_metadata.get("task_id") in CALIBRATION:
-                score = no_incumbent_score(task_metadata.get("task_id"), judged(), final)
-                unjudged = unjudged_candidates(judged(), start_digest) if start_correct is not None else []
-                if start_correct is None or final is None:
-                    pass  # -1 without a final kernel.py, whatever was evaluated before
-                elif unjudged:
-                    score = unjudged_score(task_metadata["task_id"], [c["id"] for c in unjudged])
-                else:
+                score = no_incumbent_score(task_metadata.get("task_id"), judged(), final,
+                                           start_digest if start_correct is not None else None)
+                if start_correct is not None and score["reward"] is not None and final is not None:
                     score = start_kernel_score(score, start_digest, await start_correct())
                     sample.metadata["tirx_start_correct"] = {**sample.metadata.get("tirx_start_correct", {}), "used": True}
                 sample.metadata["tirx_performance_score"] = score
@@ -1552,13 +1548,15 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
         """Measure again, with the deferral's backoff, the most recent candidates (up to its
         max_candidates distinct bytes, all after the incumbent) whose evaluation ended without a
         verdict for one of our reasons (deferred_remeasure.deferrable), unless the same bytes reached
-        a verdict in another evaluation. A later verdict is kept as the candidate's deferred_report;
-        the shown report stays. A pass faster than the incumbent becomes the incumbent that is
-        scored."""
+        a verdict in another evaluation or are a start kernel's that counts as correct
+        (start_correct). A later verdict is kept as the candidate's deferred_report; the shown report stays.
+        A pass faster than the incumbent becomes the incumbent that is scored."""
         nonlocal best
         from .deferred_remeasure import deferrable
         candidates = sample.metadata["tirx_candidates"]
         settled = {c["sha256"] for c in candidates if not deferrable(c["report"])}
+        if start_correct is not None:
+            settled.add(start_digest)  # it counts as correct: a verdict on it changes no score
         chosen, seen = [], set()
         for c in reversed(candidates):
             if best is not None and c["id"] <= best["id"]:

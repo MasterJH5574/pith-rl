@@ -46,15 +46,15 @@ class ReplayTests(unittest.TestCase):
         index = lambda r: int(r['path'].split('-episode-')[1].split('/')[0])
         return result, {index(r): (r['v7'], r['present']) for r in result['changed']}, text
 
-    def test_only_an_undecided_last_kernel_changes_the_outcome(self):
+    def test_any_undecided_kernel_changes_the_outcome(self):
         result, changed, text = self.replay([
             episode('wrong late', -1.), episode('late wrong', -1.), episode('late oom', None), episode('', -1.),
             episode('good wrong late', .7), episode('wrong late', -1., final='wrong'),
             episode('late wrong', -1., final='late'), episode('wrong oom', -1., tirx_terminal_evaluation={}),
             episode('wrong late', -1., tirx_terminal_evaluation={'candidate': 2})])
-        self.assertEqual(changed, {i: ('-1', 'ungraded') for i in (0, 6, 7, 8)})
+        self.assertEqual(changed, {i: ('-1', 'ungraded') for i in (0, 1, 5, 6, 7, 8)})
         self.assertEqual((result['episodes'], result['changed_since_the_run'], result['errors']), (9, [], []))
-        self.assertEqual(result['totals']['present'], {'ungraded': 5, '-1': 3, 'reward': 1})
+        self.assertEqual(result['totals']['present'], {'ungraded': 7, '-1': 1, 'reward': 1})
         self.assertIn('1:correctness 2:cpu_check_timeout?', text)
         self.assertIn('(kernel.py ends as 1)', text)
 
@@ -85,7 +85,7 @@ class ReplayTests(unittest.TestCase):
             # Calls that leave the file alone: an evaluate, a command refused unrun, a turn that did not parse.
             ends('wrong late', wrong, ('evaluate', None, None), ('run_command', 'a\0b', None), (None, None, None)),
             evaluated])
-        self.assertEqual(changed, {2: ('ungraded', '-1'), 4: ('-1', 'ungraded')})
+        self.assertEqual(changed, {2: ('ungraded', '-1'), **{i: ('-1', 'ungraded') for i in (3, 4, 6)}})
 
     def test_a_final_kernel_the_record_cannot_tell_is_listed(self):
         def cut(names, **fields):

@@ -897,9 +897,10 @@ class StartCorrectTests(EpisodeCase):
                     self.assertEqual([(c['candidate_id'], c['failure_kind']) for c in causes],
                                      [(identity, 'cpu_check_timeout')])
                     self.assertEqual(load_script('replay_grading_rule').replay(meta)[:3], ('ungraded',) * 3)
-        # With the setting off nothing changes: the last kernel alone decides.
-        _, reward = await self.graded(rewrite + other, Evaluator(lost, failed), correct=False)
-        self.assertEqual(reward, -1.)
+        # With the setting off it is graded as an episode from scratch.
+        for reports, expected in (([lost, failed], None), ([failed, self.failed('compile_error')], -1.)):
+            _, reward = await self.graded(rewrite + other, Evaluator(*reports), correct=False)
+            self.assertEqual(reward, expected)
         _, reward = await self.graded(rewrite + other, Evaluator(lost, .2), correct=False)
         self.assertEqual(reward, 0.)
 
@@ -920,6 +921,19 @@ class StartCorrectTests(EpisodeCase):
         self.assertEqual((reward, meta['tirx_performance_score']['unjudged_candidates']), (None, [1]))
         _, reward = await self.graded([LOOK], Evaluator(lost), grade=None, correct=False)
         self.assertIsNone(reward)
+
+    async def test_the_start_kernels_own_bytes_are_not_measured_again(self):
+        lost = {**self.failed('gpu_worker_killed'), 'numerically_correct': None}
+        deferred = {'delays_seconds': [0], 'horizon_seconds': 10, 'max_candidates': 2}
+        for actions, reports, correct, sources, expected in (
+                ([LOOK], [lost], True, [VARIANT.source], 0.),
+                ([LOOK], [lost, .1], False, [VARIANT.source] * 2, 0.),
+                # Other bytes still are, and one place of max_candidates is not taken by the start kernel.
+                ([REWRITE, EVALUATE, RESTORE], [lost, lost, .05], True,
+                 ['rewritten', VARIANT.source, 'rewritten'], performance_reward.math.log(2.))):
+            evaluator = Evaluator(*reports)
+            meta, reward = await self.graded(actions, evaluator, grade=None, correct=correct, deferred_remeasure=deferred)
+            self.assertEqual((reward, evaluator.sources), (expected, sources))
 
     async def test_a_final_evaluation_without_a_sandbox(self):
         from .environment import SandboxInfrastructureError
@@ -1006,6 +1020,12 @@ class StartCorrectTests(EpisodeCase):
         self.assertEqual([s['reward'] for s in before], [performance_reward.math.log(2.)] * 2 + [0.] * 4 + [-1.] * 12)
         with self.assertRaisesRegex(ValueError, 'Mixed reward formula'):  # training.py withholds such a group
             performance_reward.group_advantages(before[:9] + scores[9:], excluded=2)
+
+    async def test_only_a_graded_failure_takes_the_score(self):
+        timing = await start_grade.reward_reference(VARIANT, None)
+        for reward in (None, 1.):
+            with self.assertRaises(ValueError):
+                performance_reward.start_kernel_score({'reward': reward, 'task_id': TASK_ID}, VARIANT.sha256, timing)
 
     async def test_reports_tell_it_from_an_evaluated_start(self):
         from .rollout_progress import episode_outcome

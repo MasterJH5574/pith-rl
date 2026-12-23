@@ -359,8 +359,9 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         # Only unchecked passes or our failures: no verdict, the episode is excluded.
         self.assertIsNone(score(self.UNCHECKED_PASS)['reward'])
         self.assertIsNone(score(self.UNCHECKED_PASS, gpu_infra)['reward'])
-        # A GPU failure of the kernel is a verdict: -1.
-        self.assertEqual(score(self.UNCHECKED_PASS, gpu_failure)['reward'], -1.)
+        # A GPU failure of the last kernel is a verdict on that one alone.
+        self.assertIsNone(score(self.UNCHECKED_PASS, gpu_failure)['reward'])
+        self.assertEqual(score(gpu_failure)['reward'], -1.)
 
     def test_harmony_action_ignores_reasoning_and_requires_one_handoff(self):
         text = ('<|channel|>analysis<|message|>Inspect docs first.<|end|>'
