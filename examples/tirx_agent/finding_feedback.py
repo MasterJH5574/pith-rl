@@ -25,6 +25,26 @@ import re
 PARTS = ('severity', 'where', 'group', 'next_step', 'report_file')
 
 
+def unscored_pass(report):
+    """The GPU report of a candidate that passed the GPU tests but is not scored, because the CPU checks reached no
+    verdict on it (checked_evaluator's gpu_unchecked_pass); else None. evaluate, its best, the budget warning and the
+    record of a compaction all ask this, so that they say the same about one candidate."""
+    gpu = report.get('gpu_unchecked_pass')
+    return gpu if isinstance(gpu, dict) and not report.get('correct') else None
+
+
+UNSCORED_PASSES = '{which} passed the GPU tests, but the CPU checks reached no verdict on {it}'
+
+
+def unscored_passes(candidates):
+    """UNSCORED_PASSES for the candidates of an episode (tirx_candidates) that are an unscored_pass, or None."""
+    ids = [str(c.get('id', n)) for n, c in enumerate(candidates or [], 1) if unscored_pass(c.get('report') or {})]
+    if not ids:
+        return None
+    which = f'candidate {ids[0]}' if len(ids) == 1 else f'candidates {", ".join(ids[:-1])} and {ids[-1]}'
+    return UNSCORED_PASSES.format(which=which, it='it' if len(ids) == 1 else 'them')
+
+
 def finding_feedback_setting(config):
     """The parts of finding_feedback an RL config turns on: frozenset() when absent or false, every
     part for true, else the listed parts."""

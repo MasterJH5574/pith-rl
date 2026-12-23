@@ -300,9 +300,9 @@ class SeedingTests(unittest.IsolatedAsyncioTestCase):
                                             'sha256': variant.sha256, 'latency_ms': variant.latency_ms,
                                             'latency_source': variant.latency_source})
 
-    async def episode(self, actions, start, **kwargs):
+    async def episode(self, actions, start, reports=None, **kwargs):
         """run_episode over a workspace that starts with `start`; each action's command, when not
-        'look', replaces the kernel with it."""
+        'look', replaces the kernel with it. reports: {source: evaluate's report}, else a failure."""
         sample, tokenizer, evaluated, requests = Sample(), Tokenizer(), [], []
 
         class Workspace:
@@ -326,7 +326,7 @@ class SeedingTests(unittest.IsolatedAsyncioTestCase):
 
         async def evaluate(source, metadata):
             evaluated.append(source)
-            return {'correct': False}
+            return (reports or {}).get(source, {'correct': False})
 
         await run_episode(None, sample, tokenizer, infer, Workspace(), evaluate, evaluate_final_candidate=True,
                           max_context=16384, start_kernel=start, **kwargs)
@@ -362,6 +362,53 @@ class SeedingTests(unittest.IsolatedAsyncioTestCase):
         _, evaluated, requests = await self.episode([rewrite, evaluate, rewrite], start, max_turns=3, **budget)
         self.assertEqual(evaluated[0], 'rewritten')
         self.assertIn(f'{FORECAST_NONE_CORRECT} {FORECAST_EVALUATE}{FORECAST_START_COPY}', requests[-1])
+
+    async def test_evaluate_best_warning_and_record_tell_the_same_story(self):
+        # SwiGLU episode 9 T111-115: "status": "passed", "speedup": 27.1 and "best": null for a kernel without credit,
+        # then the warning "No evaluated candidate is correct yet".
+        from .compaction import verified_record
+        start = start_kernel.get_variant('gemm_swiglu__start_slow_3f3f04f6').source
+        passed = {'correct': True, 'eligible': True, 'latency_ms': .028, 'baseline_ms': .76, 'evaluated_by': 'gpu'}
+        unscored = {'correct': False, 'eligible': False, 'failure_kind': 'checker_unsupported',
+                    'evaluated_by': 'cpu_gate', 'gpu_unchecked_pass': passed}
+        failed = {'correct': False, 'failure_kind': 'numerical_mismatch', 'evaluated_by': 'gpu'}
+        run = '{"name":"run_command","arguments":{"command":"%s"}}'
+        evaluate = '{"name":"evaluate","arguments":{}}'
+
+        async def story(*reports):
+            sources = {f'kernel {n}': report for n, report in enumerate(reports, 1)}
+            actions = [action for source in sources for action in (run % source, evaluate)] + [run % 'look']
+            sample, _, _ = await self.episode(
+                actions, start, sources, max_turns=len(actions), include_progress=True, low_context_tokens=16384,
+                max_generated_tokens=2000, warning_forecast=True, episode_messages='v11')
+            events = sample.metadata['tirx_events']
+            record = verified_record(sample.metadata, None, tools=[], turns_used=1, turns_total=9, generated_left=1,
+                                     generated_total=2, compactions_used=1, compactions_total=1, tokenizer=Tokenizer(),
+                                     limit=100000)
+            best = next(line for line in record.splitlines() if line.startswith('- Best passing candidate'))
+            shown = events[len(actions) - 2]['observation']['tool_result']
+            return shown, events[-1]['observation']['episode_progress'].get('budget_warning'), best
+
+        said = 'candidate 1 passed the GPU tests, but the CPU checks reached no verdict on it'
+        shown, warning, best = await story(unscored)
+        self.assertEqual((shown['status'], shown['best']), ('not_graded', None))
+        self.assertIn('passed the GPU tests, but the CPU checks reached no verdict on it, so this candidate is not scored',
+                      shown['message'])
+        self.assertIn(f'No evaluated candidate is scored as correct yet ({said}): {FORECAST_EVALUATE}', warning)
+        self.assertEqual(best, f'- Best passing candidate so far: none is scored as correct yet ({said}).')
+        # Two of them, and a failure between.
+        shown, warning, best = await story(unscored, failed, unscored)
+        said = 'candidates 1 and 3 passed the GPU tests, but the CPU checks reached no verdict on them'
+        self.assertIn(said, warning)
+        self.assertIn(said, best)
+        # A failure alone keeps its words; a scored pass is the best, with no warning, whatever came before.
+        shown, warning, best = await story(failed)
+        self.assertEqual(shown['status'], 'failed')
+        self.assertIn(FORECAST_NONE_CORRECT, warning)
+        self.assertEqual(best, '- Best passing candidate so far: none has passed yet.')
+        shown, warning, best = await story(unscored, passed)
+        self.assertEqual((shown['status'], shown['best']['candidate'], warning), ('passed', 2, None))
+        self.assertTrue(best.startswith('- Best passing candidate so far: candidate 2 ('), best)
 
 
 def report_module():

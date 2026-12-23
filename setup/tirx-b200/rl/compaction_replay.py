@@ -2,8 +2,8 @@
 
 Usage: python compaction_replay.py COMPACTION_PY TOKENIZER_JSON OUT_DIR RUN_DIR [RUN_DIR ...]
 
-COMPACTION_PY is examples/tirx_agent/compaction.py of the checkout under test (loaded on its own,
-without the rest of the package); TOKENIZER_JSON the model's tokenizer.json. Each RUN_DIR is a
+COMPACTION_PY is examples/tirx_agent/compaction.py of the checkout under test (loaded with
+finding_feedback.py beside it, without the rest of the package); TOKENIZER_JSON the model's tokenizer.json. Each RUN_DIR is a
 rollout-bench run directory with train/*/episode.json. Writes OUT_DIR/replay.jsonl (one row per
 episode) and prints the summary tables. Three checks, each against the recorded episode:
 
@@ -29,6 +29,7 @@ import os
 import re
 import statistics
 import sys
+import types
 from multiprocessing import Pool
 
 OLD = dict(trigger_fraction=.8, turn_tokens=6144, tail_bound=True, retry=True, summary_tokens=4096,
@@ -59,7 +60,11 @@ class Tokenizer:
 
 def setup(compaction_py, tokenizer_json):
     global compaction, tokenizer
-    spec = importlib.util.spec_from_file_location('compaction_under_test', compaction_py)
+    # A package of its own for the modules beside it that it imports; the package's __init__ does not run.
+    package = types.ModuleType('agent_under_test')
+    package.__path__ = [os.path.dirname(os.path.abspath(compaction_py))]
+    sys.modules[package.__name__] = package
+    spec = importlib.util.spec_from_file_location('agent_under_test.compaction', compaction_py)
     compaction = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(compaction)
     tokenizer = Tokenizer(tokenizer_json)
@@ -132,7 +137,7 @@ def check_records(metadata):
             if best is not None and f'Best passing candidate so far: candidate {best} ' not in text \
                     and f'Best passing candidate so far: candidate {best}.' not in text:
                 problems.append('best candidate')
-            if best is None and 'none has passed yet' not in text:
+            if best is None and not any(said in text for said in ('none has passed yet', 'none is scored as correct yet')):
                 problems.append('no best')
         if 'Tools available in this episode: run_command, edit_file, evaluate, submit.' not in text:
             problems.append('tools')

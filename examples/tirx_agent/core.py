@@ -99,6 +99,9 @@ FORECAST_STUB = '/workspace/kernel.py holds only the starter interface; write th
 # copy is. It states the fact only: whether to go back to the start is the model's decision.
 FORECAST_NONE_EVALUATED = 'No candidate has been evaluated yet:'
 FORECAST_NONE_CORRECT = 'No evaluated candidate is correct yet:'
+# In its place when a candidate passed the GPU tests but is not scored (finding_feedback.unscored_passes): a SwiGLU
+# episode read that none was correct after evaluate had shown its candidate's GPU pass.
+FORECAST_NONE_SCORED = 'No evaluated candidate is scored as correct yet ({unscored}):'
 FORECAST_START_COPY = ' The starting kernel is saved in /workspace/start_kernel.py.'
 # "cut_turn_note" (generate.py; off by default) drops all of a turn cut at the per-turn cap from the
 # live context (drop_cut_turns keeping no tokens) and says so in the cut-turn error.
@@ -677,8 +680,7 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     # A candidate the CPU checks could not finish on that passed the GPU tests (checked_evaluator
     # gpu_unchecked_pass) is ungraded and never the best candidate: it is shown not_graded, with its GPU
     # timing and why the CPU checks reached no verdict (UNCHECKED_PASS), without a next step or CPU check time.
-    unchecked = report.get('gpu_unchecked_pass')
-    unchecked = unchecked if isinstance(unchecked, dict) and not report.get('correct') else None
+    unchecked = feedback.unscored_pass(report)
     if report.get('correct') and report.get('eligible', True):
         shown.update(status='passed', **_timing(report, start_ms))
     else:
@@ -1982,7 +1984,11 @@ async def run_episode(args, sample, tokenizer, infer, environment, evaluate, *,
             if start_digest is not None and kernel_digest != start_digest:
                 action += FORECAST_START_COPY
             text = text.format(left=left, action=action)
-            return text.replace(FORECAST_NONE_EVALUATED, FORECAST_NONE_CORRECT) if candidates else text
+            if not candidates:
+                return text
+            unscored = feedback.unscored_passes(candidates)
+            return text.replace(FORECAST_NONE_EVALUATED, FORECAST_NONE_SCORED.format(unscored=unscored) if unscored
+                                else FORECAST_NONE_CORRECT)
 
         settled = None
         if include_progress:
