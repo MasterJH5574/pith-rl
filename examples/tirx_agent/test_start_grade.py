@@ -793,7 +793,7 @@ class StartCorrectTests(EpisodeCase):
         await super().asyncSetUp()
         self.timings = 0
 
-    async def graded(self, actions, evaluator, *, correct=True, grade='stored', task_id=TASK_ID, workspace=None, **options):
+    async def graded(self, actions, evaluator, *, correct=True, grade='stored', reward_options=None, **options):
         """(metadata, terminal reward) of an episode as generate.py grades it."""
         grade = self.grade if grade == 'stored' else grade
 
@@ -806,7 +806,7 @@ class StartCorrectTests(EpisodeCase):
         meta.update(start_kernel=VARIANT.id, tirx_start_kernel=VARIANT.record(),
                     tirx_start_correct={'enabled': correct, **meta.get('tirx_start_correct', {})},
                     tirx_start_reference=await start_grade.reward_reference(VARIANT, grade))
-        terms = performance_reward.reward_terms(performance_reward.resolve_reward(), meta)
+        terms = performance_reward.reward_terms(performance_reward.resolve_reward(options=reward_options), meta)
         meta['tirx_performance_score'] = performance_reward.apply_reward_formula(meta['tirx_performance_score'], terms)
         self.requests = requests
         return meta, meta['tirx_performance_score']['reward']
@@ -824,7 +824,7 @@ class StartCorrectTests(EpisodeCase):
         self.assertEqual(shown[True], shown[False])  # the model reads the same
         score = meta['tirx_performance_score']
         self.assertEqual((score['sha256'], score['median_latency_ms'], score['start_kernel_unevaluated']),
-                         (VARIANT.sha256, .1, {'latency_from': 'timing'}))
+                         (VARIANT.sha256, .1, {'latency_from': 'recorded'}))
         self.assertEqual(score['failure_kind'], 'no_verified_kernel')  # so no report counts a verified kernel
         self.assertEqual(meta['tirx_start_correct'], {'enabled': True, 'used': True})
         self.assertFalse({'tirx_best', 'tirx_report'} & set(meta))
@@ -889,7 +889,18 @@ class StartCorrectTests(EpisodeCase):
             grade = make_grade(latency)
             grade.timing.result()[0]['off'] = 'off the recorded latency'
             meta, reward = await self.graded([REWRITE, EVALUATE], Evaluator(self.failed()), grade=grade)
-            self.assertEqual((reward, meta['tirx_performance_score']['median_latency_ms']), (0., latency))
+            score = meta['tirx_performance_score']
+            self.assertEqual((reward, score['median_latency_ms'], score['start_kernel_unevaluated']),
+                             (0., latency, {'latency_from': 'timing'}))
+
+    async def test_doing_nothing_earns_exactly_nothing_without_a_speedup_bar(self):
+        # A timing a little faster than the recorded latency, not off it: the reward compares with the recorded
+        # one, and so does the latency of the start kernel nobody evaluated.
+        for bar in (0., .02):
+            meta, reward = await self.graded([REWRITE, EVALUATE], Evaluator(self.failed()), grade=make_grade(.0995),
+                                             reward_options={'start_min_speedup': bar})
+            score = meta['tirx_performance_score']
+            self.assertEqual((reward, score['median_latency_ms']), (0., score['reward_formula']['reference_ms']))
 
     async def test_a_group_of_twenty_with_mixed_outcomes(self):
         failed, lost = self.failed(), self.failed('cpu_check_timeout')
