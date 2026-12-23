@@ -597,14 +597,18 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
         return sample, workspace, requests
 
     async def test_the_unchanged_start_sends_no_request_and_the_model_sees_the_same_result(self):
-        # The same numbers from a real evaluator and from the file: every token the model reads is equal.
+        # The same numbers from a real evaluator and from the file: every token the model reads is equal, but for
+        # the time of the CPU checks, which only the evaluator ran.
         real, stored = Evaluator(.1), Evaluator(9.)
         shown = {}
         for name, evaluator, grade in (('real', real, None), ('stored', stored, self.grade)):
             sample, workspace, requests = await self.phase([LOOK, EVALUATE, LOOK], evaluator, max_turns=3,
                                                            start_grade=grade)
+            self.assertEqual('cpu_check_time' in requests[-1], name == 'real')
+            sample, workspace, requests = await self.phase([LOOK, EVALUATE, LOOK], evaluator, max_turns=3,
+                                                           start_grade=grade, evaluate_cpu_time=False)
             shown[name] = requests, workspace.commands, sample
-        self.assertEqual((len(real.sources), len(stored.sources)), (1, 0))
+        self.assertEqual((len(real.sources), len(stored.sources)), (2, 0))
         self.assertEqual(shown['stored'][0], shown['real'][0])
         self.assertEqual(shown['stored'][1], ['look', 'look'])
         self.assertIn('latency_ms', shown['stored'][0][-1])

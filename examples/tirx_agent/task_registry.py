@@ -58,6 +58,8 @@ LEGACY_TASKS = ('gemm', 'attention')
 # The time limit on one trusted CPU analysis of a candidate (the CPU gate), the same for every task. A
 # gate that reaches it runs once more with checked_evaluator's ESCALATION_* resources.
 CPU_GATE_SECONDS = 600
+# The time limit of the second run a check over CPU_GATE_SECONDS gets (checked_evaluator, which says why).
+ESCALATION_SECONDS = 1800
 # The time limit on one command the model runs in its episode sandbox. Longer than the gate's: the
 # model's own checker run does the gate's work on the tool sandbox's fewer CPUs.
 COMMAND_SECONDS = 900

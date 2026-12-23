@@ -12,7 +12,7 @@ from .core import cpu_limit_kill, memory_kill
 from .kcoral_evaluator import KcoralEvaluator
 from .performance_reward import INVALID
 from .environment import SandboxInfrastructureError, make_environment, sandbox_runtime
-from .task_registry import CPU_GATE_MEMORY, CPU_GATE_SECONDS, sandbox_shape
+from .task_registry import CPU_GATE_MEMORY, CPU_GATE_SECONDS, ESCALATION_SECONDS, sandbox_shape
 
 # The gate sandbox's memory (its Slurm step's cgroup) is CPU_GATE_MEMORY. Racecheck keeps shadow state
 # for every global byte a kernel touches, so its peak grows with the kernel's dynamic accesses, not its
@@ -86,7 +86,6 @@ CHECKER_CRASH_EXITS = frozenset({134, 139})
 # Of 133 such restarts 109 finished, 104 of them within 30 min; of the 38 whose kernel then passed the GPU
 # tests one took longer, at 3% of its reference's speed (2026-12-22).
 ESCALATION_CPUS = 8
-ESCALATION_SECONDS = 1800
 
 
 def gate_cpus(runtime):

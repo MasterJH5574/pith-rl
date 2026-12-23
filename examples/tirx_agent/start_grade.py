@@ -4,8 +4,8 @@ The episodes of a start-kernel variant (start_kernel.py) all begin with the same
 this, each one that evaluates them unchanged sends the judge an evaluate its nineteen siblings send too.
 With "start_kernel_pregraded": true (generate.py; off by default) an evaluate of exactly these bytes
 returns a report put together from two stored parts. Any other bytes go to the CPU gate and the judge as
-before. The start kernel is still no incumbent until the model evaluates it, and the model is told
-nothing: it sees the result an evaluate of its own shows.
+before. The start kernel is still no incumbent until the model evaluates it. The model sees the result an
+evaluate of its own shows, without the time of the CPU checks (core.tool_result): none ran.
 
 Correctness is a property of the kernel, settled when it is added: rl/check_start_kernels.py runs it
 through the CPU gate and the GPU check and writes start-kernels/correctness/<sha256>.json, which is
@@ -333,7 +333,7 @@ class StartGrade:
         verdict = deepcopy(self.correctness['report'])
         gate = verdict.get('cpu_gate_time')
         if gate and gate['seconds'] <= CPU_GATE_SECONDS:
-            gate['limit_seconds'] = CPU_GATE_SECONDS  # what a gate run now would say (core.CPU_CHECK_TIME)
+            gate['limit_seconds'] = CPU_GATE_SECONDS  # what a gate run now would say, in the logs
         return {**deepcopy(timing['report']), **verdict,
                 MARKER: {'checked_at': self.correctness['checked_at'], 'timed_at': timing['timed_at'],
                          'service_request_id': timing['report']['service_request_id']}}

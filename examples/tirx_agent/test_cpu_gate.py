@@ -1345,9 +1345,10 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
     async def test_reports_carry_the_gate_time_and_results_show_it_when_asked(self):
         # evaluate_cpu_time: every result whose gate ran says how long the checks took of their limit.
         from .core import tool_result
-        # An overrun's result shows its escalated run, against that run's limit.
-        cases = (((killed_gate(clean=True),), 'passed', '300 s of 600 s limit', 600),
-                 ((killed_gate(checks_seconds=209.6, cpu_seconds=612.5),), 'not_graded', '210 s of 600 s limit', 600),
+        # An overrun's result shows its escalated run, against that run's limit, after which there is no other.
+        rerun = '; a check that takes longer is run again with a 1800 s limit'
+        cases = (((killed_gate(clean=True),), 'passed', '300 s of 600 s limit' + rerun, 600),
+                 ((killed_gate(checks_seconds=209.6, cpu_seconds=612.5),), 'not_graded', '210 s of 600 s limit' + rerun, 600),
                  ((killed_gate(checks_seconds=599.76), killed_gate(checks_seconds=1799.)), 'not_graded',
                   '1799 s of 1800 s limit', 1800))
         for gates, status, shown_time, limit in cases:
@@ -1366,7 +1367,11 @@ class BudgetKillTests(unittest.IsolatedAsyncioTestCase):
                                                  'report': {'verdict': 'findings', 'summary': 'race', 'findings': []}}},
                     'cpu_gate_time': {'seconds': 412.4, 'limit_seconds': 600}}
         shown = tool_result(findings, 2, None, messages='v10', cpu_time=True)
-        self.assertEqual((shown['status'], shown['cpu_check_time']), ('failed', '412 s of 600 s limit'))
+        self.assertEqual((shown['status'], shown['cpu_check_time']), ('failed', '412 s of 600 s limit' + rerun))
+        # The stored grade of an unchanged start kernel: no check ran.
+        passed = {'correct': True, 'latency_ms': 1., 'cpu_gate_time': {'seconds': 557., 'limit_seconds': 600}}
+        self.assertEqual(tool_result(passed, 3, None, cpu_time=True)['cpu_check_time'], '557 s of 600 s limit' + rerun)
+        self.assertNotIn('cpu_check_time', tool_result({**passed, 'start_graded_from': {}}, 3, None, cpu_time=True))
         gpu_only = {'correct': False, 'failure_kind': 'gpu_timeout', 'evaluated_by': 'gpu'}
         self.assertNotIn('cpu_check_time', tool_result(gpu_only, 3, None, cpu_time=True))
 

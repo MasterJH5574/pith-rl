@@ -14,6 +14,7 @@ from .performance_reward import CALIBRATION, VERSION, final_score, no_incumbent_
 from .deferred_remeasure import Deferral
 from . import api_hints
 from . import finding_feedback as feedback
+from .task_registry import ESCALATION_SECONDS
 
 
 INSTRUCTIONS = """Develop a TIRx kernel for the task below.
@@ -579,8 +580,11 @@ def reusable_evaluation(report):
 
 # "evaluate_cpu_time" (generate.py; off by default): every evaluate result whose CPU gate ran also says
 # how long the CPU checks took against their time limit (checked_evaluator's cpu_gate_time), as the
-# gate measured it; nothing about how the checks work. The verdict is unchanged.
+# gate measured it; nothing about how the checks work. A time under the first run's limit also says what
+# reaching it means: "557 s of 600 s limit" was read as a kernel about to be refused. A stored grade of the start
+# kernel (start_grade.MARKER) has no such line: no check ran. The verdict is unchanged.
 CPU_CHECK_TIME = '{seconds} s of {limit} s limit'
+CPU_CHECK_RERUN = '; a check that takes longer is run again with a {rerun} s limit'
 
 
 def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu_time=False,
@@ -589,11 +593,12 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     not_graded), for a failure its stage, message and details, for a pass its latency, and the
     fastest passing candidate so far (best: that candidate's record, or None). messages selects
     the wording version (EVALUATE_MESSAGES); next_steps is the evaluate_next_step setting; cpu_time
-    adds cpu_check_time (CPU_CHECK_TIME) when the report has the gate's time. A report reused from an
+    adds cpu_check_time (CPU_CHECK_TIME) when a gate run gave the report its time. A report reused from an
     earlier candidate (evaluate_reuse) adds reused (REUSED_RESULT). findings is the finding_feedback
     setting (finding_feedback.PARTS), source the candidate's kernel.py (for the text of the lines a
     finding names) and report_files {tool: sandbox path} of the full reports written for it."""
     from .performance_reward import failure_credit
+    from .start_grade import MARKER
 
     kind = report.get('failure_kind')
     shown = {'candidate': candidate_id}
@@ -706,9 +711,11 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
     if reused is not None:
         shown['reused'] = REUSED_RESULT.format(candidate=reused)
     gate = report.get('cpu_gate_time') or {}
-    if (cpu_time and gate.get('seconds') is not None and gate.get('limit_seconds')
+    if (cpu_time and gate.get('seconds') is not None and gate.get('limit_seconds') and MARKER not in report
             and not (isinstance(unchecked, dict) and not report.get('correct'))):
         shown['cpu_check_time'] = CPU_CHECK_TIME.format(seconds=round(gate['seconds']), limit=gate['limit_seconds'])
+        if gate['limit_seconds'] < ESCALATION_SECONDS:
+            shown['cpu_check_time'] += CPU_CHECK_RERUN.format(rerun=ESCALATION_SECONDS)
     shown['best'] = None
     if best:
         timing = _timing(best['report'])
