@@ -1593,6 +1593,27 @@ class ExpressionTest(unittest.TestCase):
             self.skipTest('numpy or ml_dtypes is not installed here')
         self.run_kernel = _module('run_kernel')
 
+    def test_a_python_file_beside_the_kernel_is_available_by_name(self):
+        # GDN verify episode 18: --expect 'S=refcalc.ref(...)' and __import__("refcalc") both failed, though
+        # refcalc.py was sent with the kernel.
+        np, kernel = __import__('numpy'), self.run_kernel
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'refcalc.py').write_text('import refmore\ndef ref(q):\n    return q * refmore.TWO\n')
+            (Path(directory) / 'refmore.py').write_text('TWO = 2\n')
+            (Path(directory) / 'X.py').write_text('raise ValueError("a parameter comes first")\n')
+            self.addCleanup(lambda: [sys.modules.pop(name, None) for name in ('refcalc', 'refmore')])
+            values, path = {'X': np.arange(3)}, list(sys.path)
+            with self.assertRaisesRegex(kernel.RunError, "name 'refcalc' is not defined"):
+                kernel.evaluate('refcalc.ref(X)', values, '--expect')
+            kernel.BESIDE = Path(directory)
+            for text in ('refcalc.ref(X)', '[refcalc.ref(x) for x in X]', '__import__("refcalc").ref(X)'):
+                self.assertEqual(list(kernel.evaluate(text, values, '--expect')), [0, 2, 4])
+                with self.assertRaises(kernel._Undecided):  # it may read files: the GPU run decides
+                    kernel._check_expression(text, values, '--expect')
+            with self.assertRaisesRegex(kernel.RunError, "name 'other' is not defined"):
+                kernel._check_expression('other.ref(X)', values, '--expect')
+            self.assertEqual(sys.path, path)
+
     def test_names_are_visible_in_nested_scopes(self):
         evaluate = self.run_kernel.evaluate
         X = evaluate('np.arange(4)', {}, '--set X=')

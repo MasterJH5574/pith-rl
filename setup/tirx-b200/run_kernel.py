@@ -18,7 +18,9 @@ is graded: this only shows what the kernel writes and, with --bench, how long it
                        says MATCH, or MISMATCH with, for each output, the failed elements per axis and a
                        sample of them. Not with the other input options or --profile.
   --set NAME=EXPR      a NumPy expression for parameter NAME, e.g. --set 'X=np.arange(64).reshape(8, 8)'.
-                       `np` and `ml_dtypes` are available, and so are the parameters set before it.
+                       `np` and `ml_dtypes` are available, and so are the parameters set before it. In every
+                       EXPR a Python file beside FILE is available by its name: helper.f(X) calls f of
+                       helper.py.
   --inputs FILE.npz    arrays keyed by parameter name (np.savez); --set values override them. An
                        ml_dtypes bfloat16 array, which np.savez stores as raw 2-byte elements (|V2), is
                        read back as bfloat16 values.
@@ -462,13 +464,34 @@ def namespace(values):
     return {'np': np, 'ml_dtypes': ml_dtypes, **{name: valued(value) for name, value in values.items()}}
 
 
+BESIDE = None  # FILE's directory (main): its Python files can be imported while an expression runs
+
+
+def helpers(expression, values):
+    """The names an expression uses that are neither a value nor a builtin but a Python file beside FILE."""
+    import ast
+    import builtins
+    try:
+        used = {n.id for n in ast.walk(ast.parse(expression.strip(), mode='eval')) if isinstance(n, ast.Name)}
+    except (SyntaxError, ValueError, RecursionError):
+        return []
+    return [name for name in sorted(used - set(values) - {'np', 'ml_dtypes'})
+            if BESIDE is not None and not hasattr(builtins, name) and (BESIDE / f'{name}.py').is_file()]
+
+
 def evaluate(expression, values, what):
     # The names are the expression's globals, not its locals: a lambda or comprehension in it sees
     # only globals, so `np` and the parameters would otherwise be undefined there.
+    path = list(sys.path)
     try:
-        return eval(expression, {**namespace(values), '__builtins__': __builtins__})
+        if BESIDE is not None:
+            sys.path.insert(0, str(BESIDE))
+        modules = {name: importlib.import_module(name) for name in helpers(expression, values)}
+        return eval(expression, {**modules, **namespace(values), '__builtins__': __builtins__})
     except Exception as error:
         raise RunError(f'{what} {expression!r}: {type(error).__name__}: {error}') from None
+    finally:
+        sys.path[:] = path
 
 
 def assignment(text, flag):
@@ -1046,7 +1069,7 @@ def _check_expression(expression, values, what):
         raise RunError(f'{what} {expression!r}: {type(error).__name__}: {error}') from None
     except (ValueError, MemoryError, RecursionError):
         raise _Undecided('expression does not compile here') from None
-    if OUTSIDE.search(expression):
+    if OUTSIDE.search(expression) or helpers(expression, values):
         raise _Undecided('expression may read files, the environment or the clock')
     try:
         return eval(expression, {**namespace(values), '__builtins__': __builtins__})
@@ -1314,6 +1337,8 @@ def main(argv=None, stdout=None):
         if error.code == 2 and '--check-args' in arguments:  # the GPU run's parser refuses the same way
             print(CHECKED, file=sys.stderr)
         raise
+    global BESIDE
+    BESIDE = Path(options.file).resolve().parent
     printer = Printer()
     report = {}
     try:
