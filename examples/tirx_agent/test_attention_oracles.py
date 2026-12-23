@@ -341,5 +341,112 @@ class PagedGqaDecodeTests(AttentionContract, unittest.TestCase):
                 o.reference(inputs)
 
 
+class GqaVarlenPrefillTests(AttentionContract, unittest.TestCase):
+    TASK = 'gqa_varlen_prefill'
+    REJECTED = {**AttentionContract.REJECTED,
+                'offsets_ignored': ({'starts': 'zero'}, ['random', 'oldest_key_dominates', 'previous_sequence_spikes']),
+                'offsets_of_the_public_case': ({'starts': 'public'}, ['random_large', 'uniform_mean', 'negative_scores']),
+                # Rows from the key tile's edge on, whatever sequence they belong to.
+                'start_rounded_down_to_a_tile': ({'starts': 'tile_edge'},
+                                                 ['random_peaked', 'uniform_mean', 'previous_sequence_spikes']),
+                'one_start_per_128_rows': ({'starts': 'first_row'}, ['random', 'uniform_mean']),
+                'search_ends_at_an_empty_sequence': ({'starts': 'until_empty'}, ['empty_sequences']),
+                'first_key_skipped': ({'start_offset': 1}, ['oldest_key_dominates']),
+                'next_key_visible': ({'lookahead': 1}, ['newest_key_dominates']),
+                'not_causal': ({'causal': False}, ['random', 'newest_key_dominates']),
+                'kv_head_modulo': ({'head_map': 'modulo'}, ['random', 'head_scales']),
+                # Keys that enter the running maximum only (not the sum).
+                'future_keys_in_max': ({'leak': 'future'}, ['future_key_spikes']),
+                'previous_sequence_in_max': ({'leak': 'previous'}, ['previous_sequence_spikes'])}
+
+    def kernel(self, *, starts='offsets', start_offset=0, lookahead=0, causal=True, head_map='group', leak=None,
+               scale=None, **options):
+        o = self.oracle
+        rows = np.arange(o.TT)
+
+        def first_keys(cu):
+            true = o.sequence_starts(cu)
+            if starts == 'public':
+                return o.sequence_starts(o.numsim_case()[1]['CU_SEQLENS'])
+            if starts == 'until_empty':
+                empty = np.nonzero(np.diff(cu) == 0)[0]
+                return np.minimum(true, cu[empty[0]]) if len(empty) else true
+            return {'offsets': true, 'zero': 0 * true, 'tile_edge': true // 128 * 128,
+                    'first_row': true[rows // 128 * 128]}[starts]
+
+        def run(state):
+            q, k, v = (state[n].astype(F32) for n in ('Q', 'K', 'V'))
+            cu = state['CU_SEQLENS'].astype('int64')
+            start = first_keys(cu)
+            last = np.minimum(o.TT, rows + 1 + lookahead) if causal else np.repeat(cu[1:], np.diff(cu))
+            leaks = {None: None, 'future': lambda r, j: (j > r) & (j <= r + 6),
+                     'previous': lambda r, j: (j < start[r]) & (j >= start[r] - 6)}
+            out = np.empty((o.TT, o.HQ, o.D), dtype=F32)
+            for h in range(o.HQ):
+                g = h // o.GROUP if head_map == 'group' else h % o.HKV
+                out[:, h] = flash_numpy(q[:, h], k[:, g], v[:, g], np.minimum(rows, start + start_offset), last,
+                                        o.SCALE if scale is None else scale, max_leak=leaks[leak], **options)
+            return {**state, 'O': out.astype(BF16)}
+        return run
+
+    def test_reference_semantics_on_known_cases(self):
+        o = self.oracle
+        cases = dict(o.cases(0))
+        uniform = cases['uniform_mean']
+        expected = o.reference(uniform)['O']
+        v = uniform['V'].astype('float64')
+        for first, last in zip(uniform['CU_SEQLENS'][:-1], uniform['CU_SEQLENS'][1:]):
+            for i in {first, (first + last) // 2, last - 1}:
+                mean = v[first:i + 1].mean(axis=0)
+                self.assertTrue(np.allclose(expected[i], np.repeat(mean, o.GROUP, axis=0), rtol=1e-12, atol=1e-12))
+        rows = np.arange(o.TT)
+        for name in ('oldest_key_dominates', 'newest_key_dominates'):
+            case = cases[name]
+            keys = o.sequence_starts(case['CU_SEQLENS']) if name.startswith('oldest') else rows
+            v = case['V'].astype('float64')[keys].repeat(o.GROUP, axis=1)
+            with self.subTest(case=name):
+                self.assertLess(np.abs(o.reference(case)['O'] - v).max(), 0.05)
+
+    def test_previous_sequence_spikes_lead_every_attended_key(self):
+        """Each of the six rows before a sequence scores more than 200 log2 units above every key a row of the
+        sequence attends."""
+        o = self.oracle
+        case = dict(o.cases(0))['previous_sequence_spikes']
+        q, k = (case[n].astype('float64') for n in ('Q', 'K'))
+        cu = case['CU_SEQLENS']
+        for first, last in zip(cu[1:-1], cu[2:]):
+            near = np.arange(max(0, first - 6), first)
+            for h in range(0, o.HQ, 5):
+                s = q[first:last, h] @ k[:last, h // o.GROUP].T * o.SCALE * LOG2E
+                attended = np.where(np.tri(last - first, dtype=bool), s[:, first:], -np.inf).max(axis=1)
+                self.assertGreater((s[:, near].min(axis=1) - attended).min(), 200)
+
+    def test_timed_case_has_the_same_lengths_for_every_seed(self):
+        o = self.oracle
+        timed = [list(o.cases(seed))[-1] for seed in (0, 1)]
+        for name, inputs in timed:
+            self.assertEqual((name, np.diff(inputs['CU_SEQLENS']).tolist()), ('negative_scores', list(o.TIMED_LENGTHS)))
+        self.assertFalse(np.array_equal(timed[0][1]['Q'], timed[1][1]['Q']))
+
+    def test_lengths_cover_the_contract(self):
+        """Over the cases: empty sequences at both ends and in a row, single rows, one sequence with almost every row."""
+        o = self.oracle
+        lengths = {name: np.diff(inputs['CU_SEQLENS']).tolist() for name, inputs in o.cases(0)}
+        self.assertTrue(all(sum(n) == o.TT for n in lengths.values()))
+        self.assertEqual(lengths['empty_sequences'], [0, 1, 0, 0, 2046, 1, 0])
+        self.assertEqual(sorted(lengths['random']), sorted(o.TIMED_LENGTHS))
+        self.assertNotEqual(lengths['random'], list(o.TIMED_LENGTHS))
+
+    def test_offsets_contract_is_enforced(self):
+        o = self.oracle
+        _, good = o.numsim_case()
+        for label, index, value in (('first_not_zero', 0, 1), ('last_not_all_rows', o.NS, o.TT - 1),
+                                    ('decreasing', 3, 0)):
+            inputs = {**good, 'CU_SEQLENS': good['CU_SEQLENS'].copy()}
+            inputs['CU_SEQLENS'][index] = value
+            with self.subTest(contract=label), self.assertRaises(ValueError):
+                o.reference(inputs)
+
+
 if __name__ == '__main__':
     unittest.main()
