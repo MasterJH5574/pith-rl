@@ -72,3 +72,18 @@ class TraceCauseTests(HarnessTool):
                 text = self.raised(f'fail("{name}", "{space}")\n', {'fail': fail})
                 self.assertTrue(text.startswith(f'line 1: `fail("{name}", "{space}")`: {name}: operand'), text)
                 self.assertEqual(text.partition('\nRule: ')[2] or None, rule)
+
+    def test_a_staged_tile_without_a_stage(self):
+        smem = types.ModuleType('smem_under_test')
+        exec('class KTile:\n    shape = (2, 128, 64)\n'
+             'class KTileView:\n    def ptr_to(self, row, col): pass\n    def encode(self, major="k", mma_k=None): pass\n'
+             '    @property\n    def rows(self): pass\n', smem.__dict__)
+        with mock.patch.dict(sys.modules, {'smem_under_test': smem}):
+            text = self.raised('desc = f(a_sm.ptr_to([0, 0, 0]))\n', {'a_sm': smem.KTile(), 'f': print})
+            self.assertEqual(text, (
+                "line 1: `desc = f(a_sm.ptr_to([0, 0, 0]))`: 'KTile' object has no attribute 'ptr_to'\n`a_sm` is a KTile, what "
+                'pool.alloc returns for a shape of three dimensions, here (2, 128, 64), with a swizzle. It names no address '
+                "itself: `a_sm[stage]` is a KTileView, one stage of it, with the methods ptr_to(row, col), encode(major='k', "
+                'mma_k=None) and the attributes rows.'))
+            other = self.raised('a_sm.nothing\n', {'a_sm': smem.KTile()})
+            self.assertNotIn('KTileView', other)

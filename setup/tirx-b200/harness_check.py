@@ -1233,6 +1233,33 @@ def address_space(message):
                                                          choices=', '.join('.' + one for one in choices)))
 
 
+# In seven of the 20 blockwise FP8 median-start episodes a staged tile was used as the view of one stage, and
+# "'KTile' object has no attribute 'ptr_to'" does not say what the object is.
+STAGED_TILE = ('`{name}` is a KTile, what pool.alloc returns for a shape of three dimensions, here {shape}, with a swizzle. '
+               'It names no address itself: `{name}[stage]` is a KTileView, one stage of it, with the methods {methods} '
+               'and the attributes {attributes}.')
+
+
+def staged_tile(exc, source, line):
+    """STAGED_TILE when a KTile was asked at `line` for an attribute that the view of one of its stages has, else None."""
+    tile = getattr(exc, 'obj', None)
+    if not isinstance(exc, AttributeError) or type(tile).__name__ != 'KTile':
+        return None
+    import importlib
+    import inspect
+    view = getattr(importlib.import_module(type(tile).__module__), 'KTileView')
+    if not hasattr(view, str(exc.name)):
+        return None
+    public = {name: value for name, value in vars(view).items() if not name.startswith('_')}
+    methods = [name + str(inspect.signature(value)).replace('(self, ', '(')
+               for name, value in public.items() if inspect.isfunction(value)]
+    used = next((ast.unparse(n.value) for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Attribute)
+                 and n.attr == exc.name and n.lineno <= line <= n.end_lineno), 'the object')
+    return STAGED_TILE.format(name=used[:60], shape=tile.shape, methods=', '.join(methods),
+                              attributes=', '.join(name for name in public if name not in
+                                                   {method.split('(')[0] for method in methods}))
+
+
 LOW_LEVEL_IR_RULE = ('Rule: a txl kernel may not read or write a tensor in global or shared memory by element '
                      'indexing (the buffer_load / buffer_store above); element reads and writes apply to local '
                      'tensors, and .ptr_to([...]) of a global or shared tensor is an address, not a read.')
@@ -1445,6 +1472,9 @@ def explain_trace(source, exc, path):
     cause = trace_cause(source, exc, path)
     if cause:
         return cause
+    tile = staged_tile(exc, source, line)
+    if tile:
+        return f'line {line}: `{code(line)}`: {message}\n{tile}'
     rule = next((text for key, text in TRACE_RULES if key in message), None) or address_space(message)
     if rule and 'ThenFrame or ElseFrame' in message:
         found = outside_branches(exc, path)
