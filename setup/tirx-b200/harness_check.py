@@ -897,7 +897,8 @@ def explain(source, entry, parameters, stage, exc, path=None):
             return f'{found}\n{text}' if found else text
         if stage == 'compile_error':
             cause = (host_call_cause(source, message) or scope_cause(source, exc, path)
-                     or unresolved_cause(source, message) or data_type_cause(source, message))
+                     or unresolved_cause(source, message) or data_type_cause(source, message)
+                     or tensor_map_value_cause(source, message))
             return f'{cause}\n{message}' if cause else message
     except Exception:
         pass
@@ -992,6 +993,32 @@ def data_type_cause(source, message):
         where = f'line {call.lineno}: `{code}`: ' + (f'{", ".join(keywords)}: ' if keywords else '')
     names = ', '.join(' or '.join(one.split()) for one in DATA_TYPES)
     return DATA_TYPE.format(where=where, name=name, names=names)
+
+
+# "no suitable conversion function from const CUtensorMap to const void *" is about generated code that the model does not
+# see: a blockwise FP8 episode looked for the generated file and the library's example for 18 turns.
+TENSOR_MAP_VALUE = ('line {line}: `{code}`: operand {number}, `{name}`, is the tensor map itself (a CUtensorMap made by '
+                    'stack_alloca), and the instruction takes the address of a tensor map (a const void *), which is '
+                    'txl.address_of({name}).{others}')
+
+
+def tensor_map_value_cause(source, message):
+    """TENSOR_MAP_VALUE when NVRTC refused a tensor map passed by value to a PTX instruction, else None."""
+    if not re.search(r'from "(?:const )?CUtensorMap" to "const void \*"', message):
+        return None
+    tree = ast.parse(source)
+    maps = {ast.unparse(target) for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
+            and getattr(n.value.func, 'attr', None) == 'stack_alloca' and n.value.args
+            and getattr(n.value.args[0], 'value', None) == 'tensormap' for target in n.targets}
+    uses = sorted((n.lineno, number, ast.unparse(arg)) for n in ast.walk(tree) if isinstance(n, ast.Call)
+                  and ast.unparse(n.func).startswith(('txl.ptx', 'T.ptx'))
+                  for number, arg in enumerate(n.args, 1) if ast.unparse(arg) in maps)
+    if not uses:
+        return None
+    line, number, name = uses[0]
+    others = ranges(sorted({one[0] for one in uses[1:]} - {line}))
+    return TENSOR_MAP_VALUE.format(line=line, code=source.splitlines()[line - 1].split('#')[0].strip()[:160], number=number,
+                                   name=name, others=f' The same at line {others}.' if others else '')
 
 
 # API feedback for a trace that failed on a T/txl name that does not exist: the closest existing names, first
