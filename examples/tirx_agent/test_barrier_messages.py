@@ -99,7 +99,7 @@ class BarrierMessageTests(HarnessTool):
                         for before, after in zip(old[1:], new[1:]):
                             changed = differing(before, after)
                             self.assertTrue(changed)
-                            self.assertLessEqual({p.rsplit('/', 1)[1] for p in changed}, {'next_step', 'summary'})
+                            self.assertLessEqual({p.rsplit('/', 1)[1] for p in changed}, {'next_step', 'reason', 'summary'})
                             self.assertIn(tool.UNDECIDED, after['next_step'])
                             self.assertNotIn(tool.INCOMPLETE, json.dumps(after))
 
@@ -112,7 +112,7 @@ class BarrierMessageTests(HarnessTool):
                 new = self.printed(tool, 'synccheck', result)[1]
                 with mock.patch.object(tool, 'no_verdict_stop', lambda *args: None):
                     old = self.printed(tool, 'synccheck', result)[1]
-                self.assertLessEqual({p.rsplit('/', 1)[1] for p in differing(old, new)}, {'next_step', 'summary'}, size)
+                self.assertLessEqual({p.rsplit('/', 1)[1] for p in differing(old, new)}, {'next_step', 'reason', 'summary'}, size)
 
     def test_evaluate_adds_only_the_cpu_check_text(self):
         with self.tool() as tool:
@@ -181,8 +181,8 @@ class BarrierMessageTests(HarnessTool):
                 self.assertEqual(tool.no_verdict_stop(result, SOURCE), seen + tool.ACCESS_UNDECIDED)
                 self.assertEqual(ff.no_verdict_stop({'synccheck': result}, SOURCE), seen + ff.ACCESS_UNDECIDED)
                 code, printed, saved = self.printed(tool, 'synccheck', result)
-                self.assertEqual((code, printed['next_step']),
-                                 (1, seen + tool.ACCESS_UNDECIDED))
+                self.assertEqual((code, printed['next_step'], printed['reason']),
+                                 (1, seen + tool.ACCESS_UNDECIDED, tool.ACCESS_NOTE))
                 self.assertEqual(printed['report']['summary'], 'error: 1 finding(s). ' + tool.ACCESS_NOTE)
                 # Another form of the message, or an access with a proven bound, keeps its text.
                 finding['message'] = message.split(':')[0] + ': out-of-bounds access: ' + (

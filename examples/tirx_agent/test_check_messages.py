@@ -1,4 +1,5 @@
 """harness_check.py's causes of a load failure, the late shared-memory allocation, and the progress of a running check."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -199,6 +200,8 @@ class ProgressTests(unittest.TestCase):
     def test_a_killed_check_says_where_it_was(self):
         out, err, report = self.run_tool('racecheck', 'racecheck')
         self.assertEqual((out, report['status'], report['running']), ('', 'unfinished', 'racecheck'))
+        self.assertEqual((report['stage'], report['failure_kind']), ('racecheck', 'checker_execution'))
+        self.assertLessEqual({'reason', 'next_step', 'report'}, set(report))
         self.assertIn('racecheck: the kernel is loaded; running racecheck\n', err)
 
     def test_a_finished_command_prints_one_json_object_and_saves_the_final_report(self):
@@ -222,6 +225,157 @@ class ProgressStreamTests(HarnessTool):
                   mock.patch.object(tool.os, 'open', return_value=77) as opened):
                 self.assertEqual(tool.progress_stream(), 77)
         self.assertEqual(opened.call_args[0][0], '/proc/1/fd/2')
+
+
+# The real command, supervise() included, with stand-in checks: `end` is what the step `at` does.
+STAND_IN = '''
+def step(path, mode, spec):
+    bounded_load(path, entry='k', parameters=())
+    if mode == {at!r}:
+        {end}
+    sha = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    report = dict(verdict='clean', findings=[]) if mode in ('synccheck', 'racecheck') else dict(ok=True)
+    return dict(status='passed', failure_kind=None, stage=mode, source_sha256=sha, tool=mode, report=report)
+load_kernel = lambda path, entry, parameters: None
+check_registry_task, registry_task = step, lambda: {{}}
+'''
+
+
+class StoppedCheckTests(unittest.TestCase):
+    """A check that is killed or stopped still prints one JSON object of the usual shape: what ended it, in which
+    step, and what the finished steps found; the command's exit status is the signal's, as it was."""
+
+    def command(self, mode, at, end, shell='{tool}; exit $?', kernel='x = 1\n'):
+        """(exit status, stdout, report file) of the shell command around the tool."""
+        with tempfile.TemporaryDirectory() as directory:
+            work, main = Path(directory), "if __name__ == '__main__':\n    if ENDED"
+            source = (BASE / 'harness_check.py').read_text().replace("Path('/workspace')", f'Path({directory!r})')
+            self.assertEqual(source.count(main), 1)
+            (work / 'tool.py').write_text(source.replace(main, STAND_IN.format(at=at, end=end) + main))
+            (work / 'checker_compat.py').write_text('CheckerUnsupportedError = ValueError\nnormalize_for_checks = '
+                                                    'checked_loop_form = representative_check = None\n')
+            if kernel is not None:
+                (work / 'kernel.py').write_text(kernel)
+            tool = f'{sys.executable} {work}/tool.py {mode} {work}/kernel.py'
+            done = subprocess.run(['bash', '-c', shell.format(tool=tool, work=work)], capture_output=True, timeout=60,
+                                  env={**os.environ, 'PYTHONPATH': str(BASE)})
+            path = work / f'{mode}-report.json'
+            self.assertEqual(subprocess.run(['pgrep', '-f', str(work)], capture_output=True).stdout, b'')
+            return done.returncode, done.stdout.decode(), json.loads(path.read_text()) if path.exists() else None
+
+    def assert_stopped(self, out, saved, how, steps, running='racecheck'):
+        printed = json.loads(out)
+        for result in (printed, saved):
+            self.assertEqual((result['status'], result['stage'], result['running'], result['failure_kind']),
+                             ('unfinished', running, running, 'checker_execution'))
+            self.assertRegex(result['reason'], f'^{result["tool"]} {how}.* while {running} was running, \\d+ s after it '
+                                               'started\\.')
+            self.assertIn('says nothing about the kernel either way', result['next_step'])
+            if result['tool'] == 'probe':
+                self.assertEqual({k: v['status'] for k, v in result['report']['steps'].items()},
+                                 dict.fromkeys(steps, 'passed'))
+                self.assertIs(result['report']['ok'], False)
+        return printed
+
+    def test_the_report_file_of_another_running_check_is_not_taken_as_its_own(self):
+        end = ("s = json.loads(PROGRESS.artifact.read_text()); s.update(command_pid=1, source_sha256='other'); "
+               "PROGRESS.artifact.write_text(json.dumps(s)); os.kill(os.getpid(), 9)")
+        status, out, saved = self.command('probe', 'racecheck', end)
+        self.assertEqual(status, 137)
+        printed = self.assert_stopped(out, saved, 'was killed', [], running='probe')
+        self.assertEqual(printed['source_sha256'], hashlib.sha256(b'x = 1\n').hexdigest())
+
+    def test_a_stop_signal(self):
+        for shell, code in (('timeout 2 {tool}', 124), ('timeout 2 {tool} > {work}/o; r=$?; cat {work}/o; exit $r', 124),
+                            ('{tool} & sleep 2; kill $!; wait $!', 143), ('timeout -s INT 2 {tool} 2>&1 | cat', 0)):
+            with self.subTest(shell):
+                status, out, saved = self.command('probe', 'racecheck', 'time.sleep(50)', shell)
+                self.assertEqual(status, code)
+                printed = self.assert_stopped(out, saved, 'was stopped by SIG(TERM|INT)', ['dump', 'synccheck'])
+                self.assertIn('The steps before it finished (dump, synccheck)', printed['reason'])
+        status, out, saved = self.command('racecheck', 'racecheck', 'time.sleep(50)', 'timeout 2 {tool}')
+        printed = self.assert_stopped(out, saved, 'was stopped by SIGTERM', None)
+        self.assertEqual(printed['report'], {'verdict': None, 'findings': [],
+                                             'summary': 'racecheck produced no report (see reason).'})
+
+    def test_a_killed_process(self):
+        for end, code, how in (('os.kill(os.getpid(), signal.SIGKILL)', 137, r'was killed \(SIGKILL\), as the sandbox '
+                                'does when its memory runs out; the process had used up to 0\\.\\d GiB of memory'),
+                               ('os.abort()', 134, 'ended with SIGABRT')):
+            with self.subTest(end):
+                status, out, saved = self.command('probe', 'racecheck', end)
+                self.assertEqual(status, code)
+                self.assert_stopped(out, saved, how, ['dump', 'synccheck'])
+        status, out, saved = self.command('probe', 'dump', '[0 for _ in iter(int, 1)]', 'ulimit -t 2; {tool}; exit $?')
+        self.assertEqual(status, 137)
+        self.assert_stopped(out, saved, "was stopped at the sandbox's per-process CPU-time limit of 2 s", [], 'dump')
+
+    def test_a_check_never_outlives_its_command(self):
+        # command() finds no process of the tool left behind.
+        status, out, saved = self.command('probe', 'racecheck', 'time.sleep(50)', 'timeout -s KILL 2 {tool}; sleep .3')
+        self.assertEqual((out, saved['status'], saved['running']), ('', 'unfinished', 'racecheck'))
+        self.assertEqual(saved['reason'], 'racecheck had not finished when this was written.')
+
+    def test_a_finished_check_is_as_without_a_supervisor(self):
+        status, out, saved = self.command('probe', None, 'pass')
+        self.assertEqual((status, json.loads(out)['status'], json.loads(out)['reason']), (0, 'passed', None))
+        # Killed after it printed: nothing more is printed.
+        status, out, saved = self.command('probe', None, 'pass', 'sed -i "s/os.write(PRINTED, b.1.)/&; '
+                                          'os.kill(os.getpid(), 9)/" {work}/tool.py; {tool}; exit $?')
+        self.assertEqual((status, len(out.splitlines()), json.loads(out)['status']), (137, 1, 'passed'))
+        status, out, saved = self.command('probe', None, 'pass', kernel=None)
+        self.assertEqual((status, json.loads(out)['reason'].split(':')[0]), (1, 'FileNotFoundError'))
+        self.assertEqual(self.command('nothing', None, 'pass')[:2], (2, ''))
+
+
+class OneShapeTests(HarnessTool):
+    def printed(self, tool, mode, result, source='x = 1\n'):
+        import io
+        with tempfile.TemporaryDirectory() as directory:
+            work, out = Path(directory), io.StringIO()
+            (work / 'kernel.py').write_text(source)
+            with mock.patch.object(tool, 'check', lambda *args: json.loads(json.dumps(result))):
+                code = tool.main([mode, str(work / 'kernel.py')], workspace=work, stdout=out)
+            return code, json.loads(out.getvalue()), json.loads((work / f'{mode}-report.json').read_text())
+
+    def test_every_result_has_a_reason_and_a_report(self):
+        sha = '0' * 64
+        error = {'status': 'failed', 'stage': 'trace_error', 'failure_kind': 'trace_error', 'source_sha256': sha,
+                 'error': 'line 3: first\n' + 'more ' * 200}
+        race = {'status': 'failed', 'stage': 'racecheck', 'failure_kind': 'checker_findings', 'source_sha256': sha,
+                'tool': 'racecheck', 'report': {'verdict': 'error', 'findings': [
+                    {'status': 'error', 'kind': 'data_race', 'message': 'm' * 5000}] * 30}}
+        clean = {'status': 'passed', 'stage': 'dump', 'failure_kind': None, 'source_sha256': sha, 'tool': 'dump',
+                 'report': {'ok': True}}
+        probe = {**{k: race[k] for k in ('status', 'stage', 'failure_kind', 'source_sha256')}, 'tool': 'probe',
+                 'report': {'ok': False, 'steps': {'dump': clean, 'racecheck': race}}}
+        with self.tool() as tool:
+            for mode, result, reason in (
+                    ('racecheck', {**error, 'tool': 'racecheck'}, 'line 3: first more more'),
+                    ('dump', {**error, 'tool': 'dump'}, 'line 3: first more more'),
+                    ('racecheck', race, '30 findings; the first: data_race: mmm'), ('dump', clean, None),
+                    ('probe', probe, 'racecheck: 30 findings; the first: data_race: mmm'),
+                    ('probe', {**error, 'tool': 'probe', 'report': {'ok': False, 'steps': {
+                        'dump': {**error, 'tool': 'dump'}}}}, 'dump: line 3: first')):
+                code, printed, saved = self.printed(tool, mode, result)
+                self.assertEqual(code, 0 if reason is None else 1)
+                for shown in (printed, saved):
+                    self.assertEqual(list(shown)[:2], ['status', 'reason'])
+                    if reason is None:
+                        self.assertIsNone(shown['reason'])
+                    else:
+                        self.assertTrue(shown['reason'].startswith(reason), shown['reason'])
+                        self.assertLessEqual(len(shown['reason']), 300)
+                    self.assertIn('verdict' if mode == 'racecheck' else 'ok', shown['report'])
+                    for step in (shown['report'].get('steps') or {}).values():
+                        self.assertLessEqual({'status', 'reason', 'report'}, set(step))
+                self.assertEqual(printed['reason'], saved['reason'])
+                # Without the added fields, the result is what it was.
+                with mock.patch.object(tool, 'one_shape', lambda result, whole=None: dict(result)):
+                    before = self.printed(tool, mode, result)[1]
+                self.assertEqual({k: v for k, v in before.items() if k not in ('report', 'full_report', 'archived_report')},
+                                 {k: printed[k] for k in before if k not in ('report', 'full_report', 'archived_report')})
+                self.assertLess(len(json.dumps(printed)), 14_000)
 
 
 if __name__ == '__main__':
