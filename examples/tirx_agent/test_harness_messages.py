@@ -1142,5 +1142,87 @@ class ExplainedContractTests(HarnessTool):
             self.assertIsNone(names("module 'numpy' has no attribute 'thread_id'"))
             self.assertIsNone(names("'KTile' object has no attribute 'ptr_to'"))
 
+class ShuffleWarningTests(HarnessTool):
+    """A constant shfl_sync operand c that leaves lanes their own value is named, and nothing else changes."""
+
+    def node(self, b, c, mode='bfly', line=57, mask=0xFFFFFFFF, path='/w/kernel.py', caller=None):
+        space = types.SimpleNamespace
+        loc = space(source_name=space(name=path), start_line=line)
+        if caller:
+            loc = space(callee=loc, caller=space(source_name=space(name=path), start_line=caller))
+        args = [space(value=value) for value in (None, None, b, c, mask, mode, 'b32', '')]
+        return space(op=space(name='tirx.ptx.shfl_sync'), args=args, loc=loc)
+
+    def test_the_lanes_follow_the_ptx_isa(self):
+        def own(mode, lane, b, c):  # the pseudo-code of ptx_isa.rst, shfl.sync
+            bval, cval, segmask = b & 31, c & 31, c >> 8 & 31
+            top, bottom = lane & segmask | cval & ~segmask, lane & segmask
+            j = lane ^ bval if mode == 'bfly' else bottom | bval & ~segmask
+            return j > top and j != lane  # a lane that reads itself loses nothing
+        with self.tool() as tool:
+            for mode in ('bfly', 'idx'):
+                for c in (0, 3, 4, 7, 8, 31, 32, 0x1807, 0x1F1F):
+                    for b in (0, 1, 2, 4, 8, 16, 31):
+                        for mask in (0xFFFFFFFF, 0xFF):
+                            wanted = [lane for lane in range(32) if mask >> lane & 1 and own(mode, lane, b, c)]
+                            self.assertEqual(tool.own_value_lanes(mode, b, c, mask), wanted, (mode, b, c, mask))
+            self.assertEqual(tool.ranges([0, 1, 2, 9]), '0-2, 9')
+
+    def test_operands_of_real_episodes(self):
+        rule = (' Bits 0-4 of c are the last lane index that may be read, not a width or a lane count; 31 allows the whole '
+                'warp. See shfl_sync in /opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite/README.md.')
+        with self.tool() as tool:
+            warn = lambda *nodes: tool.shuffle_warnings(nodes, '/w/kernel.py')  # noqa: E731
+            # GDN verify episode 2: c = 4 for groups of 4 lanes; episode 17: c = 32, through a helper.
+            self.assertEqual(warn(self.node(2, 4)), [
+                'kernel.py:57: shfl_sync.bfly with operand c = 4: a lane whose partner lane is above 4 receives its own '
+                'value back. In a 32-lane warp those are lanes 4-5, 7-31 with b = 2.' + rule])
+            steps = [self.node(b, 32, line=35, caller=caller) for caller in (117, 118) for b in (16, 8, 4, 2, 1)]
+            self.assertEqual(warn(*steps), [
+                'kernel.py:35 (called from kernel.py:117, kernel.py:118): shfl_sync.bfly with operand c = 32: a lane '
+                'whose partner lane is above 0 receives its own value back. In a 32-lane warp those are lanes 0-15, '
+                '17-31 with b = 16 (and others with b = 8, 4, 2, 1).' + rule])
+            # Right for the whole warp, for 8-lane segments, and for a mask of the lanes in range; .up and .down;
+            # operands that are not constants.
+            self.assertEqual(warn(*(self.node(b, 31) for b in (16, 8, 4, 2, 1)), self.node(4, 0x1807),
+                                  self.node(4, 7, mask=0xFF), self.node(1, 0, 'up'), self.node(1, 31, 'down'),
+                                  self.node(1, 4, 'down'), self.node(None, 4), self.node(1, None),
+                                  self.node(16, 31, 'idx')), [])
+            many = warn(*(self.node(1, 4, line=line) for line in range(1, 8)))
+            self.assertEqual((len(many), many[-1]), (5, '3 more shfl_sync statements of this kind.'))
+
+    def test_the_check_shows_it_and_its_verdict_stays(self):
+        node = self.node(1, 4)
+        with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
+            kernel = Path(directory) / 'kernel.py'
+            kernel.write_text(GOOD)
+            native = types.ModuleType('native_frontend')
+            def results():
+                out = io.StringIO()
+                code = tool.main(['synccheck', str(kernel)], workspace=Path(directory), stdout=out)
+                saved = json.loads((Path(directory) / 'synccheck-report.json').read_text())
+                return code, json.loads(out.getvalue()), saved
+            load_kernel = tool.load_kernel
+            def traced(*args, **kwargs):
+                func = load_kernel(*args, **kwargs)
+                func.body = node
+                return func
+            tool.load_kernel = traced
+            native.post_order_nodes = lambda body: [body]
+            names = {'tirx_harness.numsim.transpiler': types.ModuleType('transpiler'),
+                     'tirx_harness.numsim.transpiler.native_frontend': native}
+            with mock.patch.dict(sys.modules, names):
+                code, printed, saved = results()
+                self.assertIsNone(tool.WARNINGS)
+                gate = tool.check(kernel, 'synccheck')  # as the CPU gate calls it
+                node.args[3].value = 31
+                clean = results()
+            self.assertEqual(code, 0)
+            self.assertIn('operand c = 4', printed.pop('warnings')[0])
+            self.assertIn('operand c = 4', saved.pop('warnings')[0])
+            self.assertEqual((code, printed, saved), clean)
+            self.assertNotIn('warnings', gate)
+
+
 if __name__ == '__main__':
     unittest.main()

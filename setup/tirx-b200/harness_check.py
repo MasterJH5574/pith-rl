@@ -583,6 +583,97 @@ def check_expression_size(func):
             'not repeated.')
 
 
+# A warp shuffle whose constant operand c leaves lanes without a partner runs and is accepted, but those lanes get
+# their own value back; 7 of 20 GDN verify episodes passed 4, 7, 8 or 32 there, where the example has 31. The
+# model's own check says so in `warnings`; no status, exit code or gate result depends on it. Only .bfly and .idx: with
+# .up and .down the lanes at the edge normally have no partner.
+WARNINGS = None     # main's list while the model's own check runs; None in the CPU gate
+WARNINGS_SHOWN = 4
+SHUFFLE_WARNING = ('{where}: shfl_sync.{mode} with operand c = {c}: a lane whose partner lane is {outside} receives its '
+                   'own value back. In a 32-lane warp those are lanes {lanes} with b = {b}{more}.')
+SHUFFLE_RULE = (' Bits 0-4 of c are the last lane index that may be read, not a width or a lane count; 31 allows the whole '
+                'warp. See shfl_sync in /opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite/README.md.')
+MORE_WARNINGS = '{count} more shfl_sync statements of this kind.'
+
+
+def own_value_lanes(mode, b, c, mask):
+    """The lanes of a full warp in `mask` that shfl.sync.bfly or .idx gives their own value because the lane they read
+    is out of range (the PTX ISA's rule); none for a shuffle that reads no other lane."""
+    b, clamp, segment, lanes = b & 31, c & 31, c >> 8 & 31, []
+    for lane in range(32):
+        source = lane ^ b if mode == 'bfly' else lane & segment | b & ~segment
+        if mask >> lane & 1 and source != lane and source > (lane & segment | clamp & ~segment):
+            lanes.append(lane)
+    return lanes
+
+
+def ranges(numbers):
+    """'0-3, 9' for the sorted numbers [0, 1, 2, 3, 9]."""
+    runs = []
+    for number in numbers:
+        if runs and number == runs[-1][1] + 1:
+            runs[-1][1] = number
+        else:
+            runs.append([number, number])
+    return ', '.join(str(a) if a == b else f'{a}-{b}' for a, b in runs)
+
+
+def location_lines(location, target):
+    """The lines of the file `target` in an IR location, the statement's first, then the calls that lead to it."""
+    if getattr(location, 'callee', None) is not None:
+        return location_lines(location.callee, target) + location_lines(location.caller, target)
+    name, line = getattr(getattr(location, 'source_name', None), 'name', None), getattr(location, 'start_line', None)
+    return [int(line)] if name and line and os.path.realpath(str(name)) == target else []
+
+
+def shuffle_warnings(nodes, path, seconds=EXPRESSION_SECONDS, clock=time.monotonic):
+    """SHUFFLE_WARNING for each kernel statement among IR `nodes` whose constant operands leave lanes their own value."""
+    started, found, target = clock(), {}, os.path.realpath(str(path))
+    for number, node in enumerate(nodes):
+        if number % 1024 == 0 and clock() - started > seconds:
+            return []
+        if getattr(getattr(node, 'op', None), 'name', None) != 'tirx.ptx.shfl_sync':
+            continue
+        # (destination, source, b, c, membermask, mode, type, ...)
+        operands = [getattr(arg, 'value', None) for arg in node.args]
+        b, c, mask, mode = *operands[2:5], str(operands[5])
+        if mode not in ('bfly', 'idx') or not all(isinstance(value, int) for value in (b, c, mask)):
+            continue
+        lanes = own_value_lanes(mode, b, c, mask)
+        if not lanes:
+            continue
+        line, *callers = location_lines(getattr(node, 'loc', None), target) or [None]
+        cases, called = found.setdefault((line, mode, c), ({}, {}))
+        cases.setdefault(b, lanes)
+        called.update(dict.fromkeys(callers[:1]))
+    texts = []
+    for (line, mode, c), (cases, called) in found.items():
+        (b, lanes), *others = cases.items()
+        where = f'kernel.py:{line}' if line else 'kernel.py'
+        if called:
+            where += CALLED_FROM.format(lines=', '.join(f'kernel.py:{caller}' for caller in called))
+        outside = 'outside its segment or above the clamp' if c >> 8 & 31 else f'above {c & 31}'
+        more = f' (and others with b = {", ".join(str(other) for other, _ in others)})' if others else ''
+        texts.append(SHUFFLE_WARNING.format(where=where, mode=mode, c=c, b=b, lanes=ranges(lanes), outside=outside,
+                                            more=more))
+    if texts:
+        texts[0] += SHUFFLE_RULE
+    if len(texts) > WARNINGS_SHOWN:
+        texts[WARNINGS_SHOWN:] = [MORE_WARNINGS.format(count=len(texts) - WARNINGS_SHOWN)]
+    return texts
+
+
+def note_warnings(func, path):
+    """Put the traced kernel's warnings in main's list. Any trouble of the walk itself leaves none."""
+    if WARNINGS is None:
+        return
+    try:
+        from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
+        WARNINGS[:] = shuffle_warnings(post_order_nodes(func.body), path)
+    except Exception:
+        return
+
+
 def registry_task():
     """The installed registry entry of this sandbox's TIRX_TASK, or None for GEMM and attention."""
     task = os.environ.get('TIRX_TASK', '')
@@ -1377,6 +1468,7 @@ def check_registry_task(path, mode, spec):
         stage = 'trace_error'
         func = bounded_load(path, entry=entry, parameters=parameters)
         check_expression_size(func)
+        note_warnings(func, path)
         import numpy as np
         import tirx_harness
         inputs = {str(param.name): np.zeros(static_shape(param, spec, i), dtype=storage_dtype(param.dtype))
@@ -1654,6 +1746,7 @@ def check(path, mode, entry=None):
         func = (bounded_load(path, entry='attention', parameters=('Q','K','V','O')) if attention
                 else bounded_load(path, entry='gemm', parameters=('A','B','C')))
         check_expression_size(func)
+        note_warnings(func, path)
         import numpy as np
         import tirx_harness
         inputs = {str(param.name): np.zeros(static_shape(param), dtype='uint16')
@@ -2450,7 +2543,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     options = parser().parse_args(argv)
     if options.entry and options.mode == 'numsim':
         parser().error(NO_TEST_NUMSIM)
-    global PROGRESS
+    global PROGRESS, WARNINGS
     artifact = str(workspace / (options.mode + '-report.json'))
 
     label = {'not_the_submission': NOT_THE_SUBMISSION.format(name=options.entry)} if options.entry else {}
@@ -2466,6 +2559,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
             source = ''
         result = with_where(with_next_steps(with_facts(result, source), options.entry, source), source)
         return {**label, **bound_result(result, SAVED_BUDGET)}
+    WARNINGS = warnings = []
     try:
         PROGRESS = Progress(options.mode, options.path, Path(artifact), progress_stream() if stdout is None else None,
                             saved)
@@ -2474,7 +2568,9 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
         result = {'status': 'failed', 'stage': options.mode, 'failure_kind': 'checker_execution', 'tool': options.mode,
                   'source_sha256': None, 'error': f'{type(exc).__name__}: {exc}'}
     finally:
-        PROGRESS = None
+        PROGRESS = WARNINGS = None
+    if warnings:
+        label['warnings'] = warnings
     # diagnostic's proven marks and unclassified kinds are for the CPU gate; the model's own check shows
     # the checker's findings as it reported them.
     result.pop('unclassified_finding_kinds', None)
