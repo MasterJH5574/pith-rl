@@ -286,6 +286,26 @@ MMA using its K tile's first scales). Warm gates (5472945.0, fs-mbz-cpu-003, AMD
 node's Xeon, 4 gate CPUs, NumSim layer built there): medians 77.1 and 78.9 s, peak 2.0 GiB, so 600 s each.
 Oracle CPU per request at 2 BLAS threads there: 16.3 s and 25.8 s (fp8_blockwise_gemm: 23.3 s).
 
+New shapes and new references (December 23; none timed on the judge yet):
+- `nvfp4_quantize` `t512_d14336`: 512 rows at Llama 3.1 8B's MLP width, as `mxfp8_quantize` has. 896 blocks of
+  16 per row, Q of 3,670,016 + 458,752 bytes. The oracle is the default shape's with other constants.
+- `paged_gqa_decode` `b64_hq32_hkv8_d128_p16`: 64 sequences, 32 query / 8 KV heads of dimension 128 (Llama 3.1
+  8B), 16-position pages, lengths 64..2048 with at most 32,768 tokens. The caches are as large as the default
+  shape's, in 512 (sequence, KV head) pairs of very different lengths instead of 64 long ones. Lengths are
+  log-uniform; the timed case has the 64 mid-quantiles of that draw, fixed (65..1703, 31,712 tokens).
+- `gqa_window_attention` `s8192_hq4_hkv1_d256_w512`: Gemma 3 1B's local layers, 4 query heads on one KV head of
+  dimension 256 with a 512-position window, over the same 8192 positions and as many (query, key) pairs as the default
+  shape. A 128-position tile of Q, K or V is 64 KiB instead of 32, and a query tile meets five key tiles instead of three.
+- `gemv_decode`, both shapes: the first controls took 155.6 and 608.4 µs, against 30.0 and 28.4 µs for PyTorch
+  (cuBLAS, `baseline-times.json`). The new ones use `mma.sync`. The oracles, prompts, timed cases and task IDs are
+  unchanged, so latencies measured before stay comparable, but `reference_ms` is still the old control's until step 5
+  runs again, and a reward from before that step is on another scale.
+- `gemm` `2048`: the control now has one CTA per 128x256 tile (128 CTAs instead of 256). Its entry is still pending.
+
+Calibrate them with step 5 and `--shape`, then `python3 setup/tirx-b200/rl/record_calibration.py <evidence
+directory>...` writes the entries, PyTorch's time and the golden record. For a new shape, also set `CALIBRATED = True`
+on its test class (`test_task_oracles.py`, `test_attention_oracles.py`).
+
 ## 1. Task specifications and promotion (CPU)
 
 A task's specification is not part of the sandbox image. When a sandbox starts, the Enroot worker
