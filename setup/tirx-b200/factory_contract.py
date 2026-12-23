@@ -111,7 +111,10 @@ def load_kernel(path, *, entry='gemm', parameters=('A', 'B', 'C')):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             exec(compile(ast.Module([node], []), str(path), 'exec'), {})
     state, replaced = library_state(), replaced_code
-    spec.loader.exec_module(module)
+    # Run the source validated above. exec_module may run __pycache__'s bytecode instead: Python takes it for the
+    # file's while the size and the mtime's whole second match, so a file rewritten within a second at the same
+    # length (one digit changed) was validated as the new kernel and checked as the old one.
+    exec(compile(source, spec.origin, 'exec', dont_inherit=True), module.__dict__)
     changed = replaced(state)
     if changed:
         raise ValueError('The kernel source replaced library code: ' + ', '.join(changed[:5]) + '; define your own '

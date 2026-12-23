@@ -6,6 +6,8 @@ library_violations)."""
 import importlib.util
 from pathlib import Path
 import math
+import os
+import py_compile
 import sys
 import tempfile
 import types
@@ -234,6 +236,21 @@ class LibraryCodeUnchanged(unittest.TestCase):
                            'make.note = 1\nholder = [Box(0)]\nholder[0].n -= 4\ndel other.tag\n')
         self.assertEqual((module.box.n, module.box.last, module.other.n, module.Box.count, module.make.note,
                           module.holder[0].n, hasattr(module.other, 'tag')), (5, 2, 6, 1, 1, -4, False))
+
+    def test_a_rewritten_kernel_does_not_run_its_old_bytecode(self):
+        """Python takes cached bytecode for a source of the same size and whole-second mtime."""
+        contract = sys.modules['factory_contract']
+        self.addCleanup(sys.modules.pop, 'candidate', None)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'kernel.py'
+            for column in (2, 8):
+                path.write_text(self.HEAD + f'COLUMN = {column}\ngemm = make()\n')
+                os.utime(path, (1_000_000_000, 1_000_000_000))
+                if column == 2:
+                    py_compile.compile(str(path), doraise=True)
+                contract.load_kernel(str(path))
+                self.assertEqual(sys.modules['candidate'].COLUMN, column)
+                self.assertEqual(sys.modules['candidate'].make.__code__.co_filename, str(path))
 
     def test_what_a_library_patches_when_first_imported_is_not_the_kernels(self):
         """tvm_tirx sets sys.excepthook on import, and the CPU checks load the kernel before anything imports it."""

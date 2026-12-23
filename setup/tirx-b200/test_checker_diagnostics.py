@@ -2,7 +2,10 @@
 
 Requires the native TIRx/NumSim runtime (or diagnostics Docker image), not CI.
 """
+import os
 from pathlib import Path
+import py_compile
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -265,7 +268,15 @@ def k(S: txl.Tensor((128,), "float32"), D: txl.Tensor((128,), "float32")):
                        'details': {'operation': {'source': {'op_name': op}}}}
             r = diagnostic({'tool': 'racecheck', 'report': {'verdict': 'error', 'findings': [finding]}})
             self.assertEqual(r['failure_kind'], expected, msg)
-        source = """import tirx_kernels.tirx_lite as txl
+        for col, expected in ((2, 'checker_findings'), (8, None)):  # 4 bytes into a row; 16 bytes
+            self.path.write_text(self.VECTOR_STORE.replace('COL', str(col)))
+            for mode in ('synccheck', 'racecheck'):
+                with self.subTest(col=col, mode=mode):
+                    r = check(self.path, mode)
+                    self.assertEqual(r['failure_kind'], expected, r.get('report', {}).get('findings'))
+
+    # A 16-byte load and store; COL is the store's column.
+    VECTOR_STORE = """import tirx_kernels.tirx_lite as txl
 @txl.kernel()
 def gemm(A: txl.Tensor((128,128),'bfloat16'), B: txl.Tensor((128,128),'bfloat16'), C: txl.Tensor((128,128),'bfloat16')):
     txl.device_entry(launch=txl.cuda.LaunchConfig(grid=1,block=32))
@@ -274,12 +285,42 @@ def gemm(A: txl.Tensor((128,128),'bfloat16'), B: txl.Tensor((128,128),'bfloat16'
     txl.ptx.ld.global_.nc.v4.b32(w[0], w[1], w[2], w[3], A.ptr_to([t, txl.int64(0)]))
     txl.ptx.st.global_.v4.b32(C.ptr_to([t, txl.int64(COL)]), w[0], w[1], w[2], w[3])
 """
-        for col, expected in ((2, 'checker_findings'), (8, None)):  # 4 bytes into a row; 16 bytes
-            self.path.write_text(source.replace('COL', str(col)))
+
+    def test_rewritten_kernel_is_checked_not_its_old_bytecode(self):
+        # Two kernels of one length written within one second: Python takes the first one's cached bytecode
+        # for the second's. It reported the aligned store as misaligned, and the misaligned one as clean.
+        for first, second in ((2, 8), (8, 2)):
             for mode in ('synccheck', 'racecheck'):
-                with self.subTest(col=col, mode=mode):
-                    r = check(self.path, mode)
-                    self.assertEqual(r['failure_kind'], expected, r.get('report', {}).get('findings'))
+                with self.subTest(first=first, second=second, mode=mode), \
+                        patch.object(sys, 'dont_write_bytecode', False):
+                    for col in (first, second):
+                        self.path.write_text(self.VECTOR_STORE.replace('COL', str(col)))
+                        os.utime(self.path, (1_000_000_000, 1_000_000_000))
+                        # What python -m py_compile or an import of the kernel leaves behind.
+                        if col == first:
+                            py_compile.compile(str(self.path), doraise=True)
+                        r = check(self.path, mode)
+                        self.assertEqual(r['failure_kind'], 'checker_findings' if col == 2 else None,
+                                         r.get('report', {}).get('findings'))
+
+    def test_alignment_verdict_ignores_the_host_address(self):
+        # The engine tests an access's offset in its buffer, not NumPy's address: no placement of the inputs
+        # refuses an aligned store or passes a misaligned one.
+        import tirx_harness
+
+        def placed(residue):
+            raw = np.zeros(128 * 128 * 2 + 256, dtype='uint8')
+            start = (residue - raw.ctypes.data) % 256
+            array = raw[start:start + 128 * 128 * 2].view('uint16').reshape(128, 128)
+            self.assertEqual(array.ctypes.data % 256, residue)
+            return array
+        for col, expected in ((2, 'error'), (4, 'error'), (8, 'clean')):
+            func, _ = normalize_for_checks(self.load(self.VECTOR_STORE.replace('COL', str(col))))
+            for residue in (0, 2, 4, 8, 12, 16):
+                for mode in ('synccheck', 'racecheck'):
+                    with self.subTest(col=col, residue=residue, mode=mode):
+                        report = getattr(tirx_harness, mode)(func, {name: placed(residue) for name in 'ABC'}).to_dict()
+                        self.assertEqual(report['verdict'], expected, report['findings'])
 
     def test_refolding_requires_equal_expansion_and_preserves_race(self):
         from checker_compat import checked_loop_form
