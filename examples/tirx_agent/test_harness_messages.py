@@ -294,6 +294,45 @@ class MessageTests(HarnessTool):
                         self.assertIn('no numerical check', printed['report']['scope'])
         self.assertNotIn('not_the_submission', self.main(GOOD, 'dump')[1])
 
+    def test_a_report_says_what_it_checked_and_a_later_check_marks_it_outdated(self):
+        with tempfile.TemporaryDirectory() as directory, self.tool() as tool:
+            workspace, out = Path(directory), io.StringIO()
+            tool.dump_report = lambda func: {'ok': True}
+            tool.load_kernel = lambda path, entry, parameters: FakeFunc([FakeParam('X', [8], 'float32')])
+            kernel, other = workspace / 'kernel.py', workspace / 'mini.py'
+
+            def run(mode, path=kernel):
+                tool.main([mode, str(path)], workspace, out)
+
+            def saved(mode):
+                return json.loads((workspace / f'{mode}-report.json').read_text())
+            kernel.write_text(GOOD)
+            other.write_text(GOOD + '# mini')
+            run('dump')
+            first = saved('dump')
+            sha256 = hashlib.sha256(GOOD.encode()).hexdigest()
+            self.assertEqual((list(first)[:3], first['checked']['file'], first['checked']['sha256'], first['source_sha256']),
+                             (['status', 'reason', 'checked'], str(kernel.resolve()), sha256, sha256))
+            run('racecheck')             # the same bytes
+            run('synccheck', other)      # another file
+            self.assertEqual(saved('dump'), first)
+            kernel.write_text(GOOD + '# changed')
+            (workspace / 'notes-report.json').write_text('[1]')
+            run('racecheck')
+            marked, now = saved('dump'), hashlib.sha256(kernel.read_bytes()).hexdigest()
+            self.assertEqual(next(iter(marked)), 'outdated')
+            self.assertTrue(marked['outdated'].startswith(
+                f"This report is not about the current kernel.py: its dump checked sha256 {sha256[:12]} at "
+                f"{first['checked']['at']}, and the file was {now[:12]} when racecheck started at "), marked['outdated'])
+            self.assertEqual({k: v for k, v in marked.items() if k != 'outdated'}, first)
+            self.assertNotIn('outdated', saved('racecheck'))
+            self.assertNotIn('outdated', saved('synccheck'))
+            self.assertEqual((workspace / 'notes-report.json').read_text(), '[1]')
+            self.assertFalse(any('checked' in json.loads(line) or 'outdated' in json.loads(line)
+                                 for line in out.getvalue().splitlines()))  # the printed result is this check's
+            run('dump')                  # a new report takes its place
+            self.assertEqual((saved('dump')['checked']['sha256'], 'outdated' in saved('dump')), (now, False))
+
     def test_entry_keeps_every_other_rule(self):
         code, printed, _ = self.main(self.TEST_KERNEL.replace(BODY, '    w = getattr\n' + BODY), 'racecheck', '--entry', 'probe')
         self.assertEqual((code, printed['failure_kind']), (1, 'source_contract'))

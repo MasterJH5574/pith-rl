@@ -2764,6 +2764,38 @@ def parser():
     return parser
 
 
+# A grouped GEMM episode read the probe-report.json of an earlier kernel three times after standalone racechecks of
+# later ones: each command writes only its own report file. A report file therefore says which bytes it is about, and a
+# check marks the others that are about earlier bytes of the file it checks.
+OUTDATED = ('This report is not about the current {name}: its {tool} checked sha256 {then} at {at}, and the file was {now} '
+            'when {mode} started at {started}.')
+
+
+def mark_outdated(path, mode, workspace):
+    """Put `outdated` first in the finished report files of `workspace` that are about other bytes of the file `path`."""
+    try:
+        file, now = str(Path(path).resolve()), hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        for report in sorted(workspace.glob('*-report.json')):
+            try:
+                result = json.loads(report.read_text())
+                checked = result['checked']
+                if result['status'] == 'unfinished' or checked['file'] != file or checked['sha256'] == now:
+                    continue
+            except (OSError, ValueError, KeyError, TypeError):
+                continue  # not a report of this tool
+            result.pop('outdated', None)
+            text = OUTDATED.format(name=Path(path).name, tool=result.get('tool'), then=checked['sha256'][:12],
+                                   at=checked['at'], now=now[:12], mode=mode, started=time.strftime(CHECKED_AT))
+            temporary = report.with_name(report.name + '.tmp')
+            temporary.write_text(json.dumps({'outdated': text, **result}, separators=(',', ':')))
+            os.replace(temporary, report)
+    except OSError:
+        pass
+
+
+CHECKED_AT = '%Y-%m-%d %H:%M:%S'
+
+
 def main(argv=None, workspace=Path('/workspace'), stdout=None):
     options = parser().parse_args(argv)
     if options.entry and options.mode == 'numsim':
@@ -2785,6 +2817,8 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
         result = with_where(with_next_steps(with_facts(result, source), options.entry, source), source)
         return {**label, **bound_result(result, SAVED_BUDGET)}
     WARNINGS = warnings = []
+    started = time.strftime(CHECKED_AT)
+    mark_outdated(options.path, options.mode, workspace)
     try:
         PROGRESS = Progress(options.mode, options.path, Path(artifact), progress_stream() if stdout is None else None,
                             saved)
@@ -2807,14 +2841,18 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     # A check fails on its failure_kind (diagnostic): a check whose findings are all unproven passes.
     failed = 'error' in result or result.get('failure_kind') is not None or report.get('ok') is False
     result = saved(result)  # the printed result is bounded further, to fit the tool output
-    emit(result, options.mode, workspace, label, stdout)
+    emit(result, options.mode, workspace, label, stdout, checked=(options.path, started))
     return 1 if failed else 0
 
 
-def emit(result, mode, workspace, label, stdout=None):
-    """Write a result (main's saved) to its report files and print it, both with reason and report (one_shape)."""
+def emit(result, mode, workspace, label, stdout=None, checked=None):
+    """Write a result (main's saved) to its report files and print it, both with reason and report (one_shape). checked:
+    the file and when its check started, which the report files say after the reason (mark_outdated)."""
     whole = one_shape(result)
-    serialized = json.dumps(whole, separators=(',', ':'), default=str)
+    said = {'checked': {'file': str(Path(checked[0]).resolve()), 'sha256': result['source_sha256'],
+                        'at': checked[1]}} if checked and result['source_sha256'] else {}
+    first = {k: whole[k] for k in ('not_the_submission', 'status', 'reason') if k in whole}
+    serialized = json.dumps({**first, **said, **whole}, separators=(',', ':'), default=str)
     artifact = str(workspace / (mode + '-report.json'))
     Path(artifact).write_text(serialized)
     history = workspace / 'harness-reports'
@@ -2888,7 +2926,8 @@ def ended(end, argv=None, workspace=Path('/workspace'), stdout=None):
     if options.mode == 'probe':
         result['report'] = {'ok': False, 'steps': steps}
     label = {'not_the_submission': NOT_THE_SUBMISSION.format(name=options.entry)} if options.entry else {}
-    emit({**label, **result}, options.mode, workspace, label, stdout)
+    emit({**label, **result}, options.mode, workspace, label, stdout,
+         checked=(options.path, time.strftime(CHECKED_AT, time.localtime(end['begun']))))
 
 
 if __name__ == '__main__':

@@ -77,6 +77,7 @@ class BarrierMessageTests(HarnessTool):
             with mock.patch.object(tool, 'check', lambda *args: copy.deepcopy(result)):
                 code = tool.main([mode, str(kernel)], workspace=Path(directory), stdout=out)
             saved = json.loads((Path(directory) / f'{mode}-report.json').read_text())
+            saved.pop('checked')  # the file's place and the time
             return code, json.loads(out.getvalue().replace(directory, '')), saved
 
     def test_each_stored_report_says_what_the_checker_saw(self):
