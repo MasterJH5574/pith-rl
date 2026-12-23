@@ -783,7 +783,7 @@ def explain(source, entry, parameters, stage, exc, path=None):
 # 'identifier "v_ptr_5" is undefined'.
 HOST_CALLS = {'tirx.stack_alloca': 'stack_alloca', 'tirx.cuda.tensormap_encode_tiled': 'cu_tensor_map_encode_tiled'}
 HOST_CALL = ('{where}txl.{call} is a host call and must come before txl.device_entry{entry}: the statements after '
-             'txl.device_entry are compiled for the GPU.')
+             'txl.device_entry are compiled for the GPU.')  # quoted without comments: cpu_gate searches the error's words
 OUT_OF_SCOPE = ('line {declared}: `{declaration}`: the variable declared here is used at line {used} (`{use}`), outside the '
                 '{block} that declares it. A variable exists only inside the block that declares it.')
 
@@ -801,7 +801,7 @@ def host_call_cause(source, message):
             entry = min((line for line, name in calls if name == 'device_entry'), default=None)
             line = min((line for line, name in calls if name == call and entry and line > entry), default=None)
             if line:
-                code = source.splitlines()[line - 1].strip()[:160]
+                code = source.splitlines()[line - 1].split('#')[0].strip()[:160]
                 return HOST_CALL.format(where=f'line {line}: `{code}`: ', call=call, entry=f' (line {entry})')
     return HOST_CALL.format(where='', call=call, entry='')
 
@@ -830,7 +830,7 @@ def scope_cause(source, exc, path):
     used, declared = map(line_of, found.groups())
     if not used or not declared:
         return None
-    lines = source.splitlines()
+    lines = [line.split('#')[0] for line in source.splitlines()]
     blocks = re.findall(r'\.(then_case|else_case|body)\b', found[2])
     return OUT_OF_SCOPE.format(declared=declared, declaration=lines[declared - 1].strip()[:120], used=used,
                                use=lines[used - 1].strip()[:120],
