@@ -593,6 +593,25 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                                                      'finite_complete': False}, 'cases_passed_before': 2},
                          'best': None})
 
+    def test_tool_result_of_a_numerical_failure_says_where_each_output_is_wrong(self):
+        part = {'output': 'S (state)', 'shape': [1, 4, 128], 'failed': 96, 'checked': 512,
+                'axes': [{'axis': 0, 'indices_failing': 1, 'of': 1, 'indices': '0'},
+                         {'axis': 1, 'indices_failing': 3, 'of': 4, 'indices': '1-3',
+                          'most_failures': [{'index': 3, 'failed': 64}]},
+                         {'axis': 2, 'indices_failing': 64, 'of': 128, 'indices': '64-127'}],
+                'positions': [[0, 1, 64], [0, 3, 127]]}
+        case = {'ok': False, 'failed_elements': 96, 'case': 'random', 'where': [part]}
+        report = {'correct': False, 'eligible': False, 'numerically_correct': False, 'failure_kind': 'correctness',
+                  'case': 'random', 'error': repr(case), 'correctness_cases': [case], 'evaluated_by': 'gpu'}
+        details = tool_result(report, 1, None)['details']
+        self.assertEqual(details['failed_case'], {'name': 'random', 'failed_elements': 96})
+        self.assertEqual(details['failed_where'], [
+            'S (state) [1, 4, 128]: 96 of 512 checked elements are wrong; axis 0: all 1 indices; axis 1: 3 of '
+            '4 indices (1-3), most at 3 (64); axis 2: 64 of 128 indices (64-127); some positions: [0, 1, 64], [0, 3, 127]'])
+        case['where'] = [{**part, 'positions': [[10**6] * 5] * 99}] * 6
+        shown = tool_result(report, 1, None)['details']['failed_where']
+        self.assertLessEqual(max(map(len, shown)), 700)
+
     def test_tool_result_of_a_gpu_fault_names_the_cuda_error(self):
         error = ('Traceback (most recent call last):\n  File "/opt/task_worker.py", line 191, in run\n'
                  'RuntimeError: CUDA: an illegal memory access was encountered (cudaErrorIllegalAddress)\n')

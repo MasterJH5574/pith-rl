@@ -448,6 +448,7 @@ class RunCasesTests(unittest.TestCase):
                         new = staged_measure.run_cases(oracle, cases, run, 'cpu')
                         self.assertEqual(json.dumps(old[:2], sort_keys=True, default=str),
                                          json.dumps(new[:2], sort_keys=True, default=str))
+                        self.assertEqual(bool(new[1] and new[1]['where']), wrong_at is not None)
                         self.assertEqual(len(old[2]), len(new[2]))
                         for a, b in zip(old[2], new[2]):
                             self.assertTrue(bool((a == b).all()) or bool((a.isnan() & b.isnan()).any()))

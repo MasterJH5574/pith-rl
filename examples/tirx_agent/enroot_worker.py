@@ -40,7 +40,7 @@ REGISTRY_ENTRIES = {'silu_and_mul_worker.py', 'add_rmsnorm_worker.py', 'mxfp8_qu
 JUDGE_ENTRIES = {'b200_worker.py', 'factory_worker.py', 'gemm_2048_worker.py', 'attention_worker.py'} | REGISTRY_ENTRIES
 JUDGE_FILES = {'b200_worker.py', 'native_reference.py', 'harness_benchmark_common.py', 'kernel.py',
                'gpu_timing.py', 'factory_worker.py', 'gemm_2048_worker.py', 'factory_contract.py', 'zoo_reference.py',
-               'exploration_contract.py', 'attention_worker.py', 'attention_reference.py',
+               'exploration_contract.py', 'attention_worker.py', 'attention_reference.py', 'public_case.py',
                'task_worker.py', 'oracle_common.py', 'quant_formats.py', 'silu_mul_reference.py',
                'add_rmsnorm_reference.py', 'mxfp8_reference.py', 'nvfp4_reference.py',
                'gdn_decode_reference.py', 'grouped_fp8_gemm_reference.py', 'attention_oracle.py',

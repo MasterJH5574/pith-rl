@@ -73,9 +73,18 @@ class CaseTests(unittest.TestCase):
                     wrong = {**good, output: corrupted(good[output], at)}
                     plain = case.report(wrong, detail=False)
                     report = case.report(wrong)
+                    self.check_positions(case, wrong, report)
                     self.assertFalse(report['ok'])
                     self.assertNotIn('mismatches_unavailable', report)
                     self.check(plain, report, case, output, set(at.tolist()))
+
+    def check_positions(self, case, wrong, report):
+        """The evaluation's failed_where is the same detail with positions and no value."""
+        oracle = types.SimpleNamespace(BUFFERS=case.buffers, assess=lambda before, after, expected: case.assess(after))
+        found = self.cases.failed_where(oracle, case.before, {**case.before, **wrong}, None)
+        self.assertEqual(found, [{**{key: value for key, value in part.items() if key != 'samples'},
+                                  'positions': [sample['index'] for sample in part['samples']]}
+                                 for part in report['mismatches']])
 
     def check(self, plain, report, case, output, at):
         """The verdict is unchanged; the detail counts what it counts, bounded, at the corrupted places."""
@@ -189,6 +198,39 @@ class CaseTests(unittest.TestCase):
                 self.cases.check_parameters(entry, 'k', params)
                 with self.assertRaises(self.cases.CaseError):
                     self.cases.check_parameters(entry, 'k', params[1:])
+
+
+class FailedWhereTests(unittest.TestCase):
+    """public_case.failed_where, which the GPU evaluation adds to a failed case; needs no Torch."""
+
+    def oracle(self):
+        def assess(before, after, expected):
+            out, ref = after['D'], expected['D']
+            ok = out == ref
+            return {'ok': bool(ok.all()), 'failed_elements': int((~ok).sum())}
+        return types.SimpleNamespace(BUFFERS=(('X', (4,), 'float32', 'input'), ('D', (4, 8), 'float32', 'output')), assess=assess)
+
+    def setUp(self):
+        sys.path.insert(0, str(BASE))
+        self.addCleanup(sys.path.remove, str(BASE))
+        self.failed_where = importlib.import_module('public_case').failed_where
+
+    def test_positions_and_counts_without_any_value(self):
+        before = {'X': np.zeros(4, 'float32'), 'D': np.full((4, 8), np.nan, 'float32')}
+        expected = {'D': np.full((4, 8), 123.25, 'float32')}
+        out = expected['D'].copy()
+        out[2, 3:6] = 77.5
+        found = self.failed_where(self.oracle(), before, {**before, 'D': out}, expected)
+        self.assertEqual(found, [{'output': 'D', 'shape': [4, 8], 'failed': 3, 'checked': 32, 'axes': [
+            {'axis': 0, 'indices_failing': 1, 'of': 4, 'indices': '2'},
+            {'axis': 1, 'indices_failing': 3, 'of': 8, 'indices': '3-5'}], 'positions': [[2, 3], [2, 4], [2, 5]]}])
+        for value in ('123', '77'):
+            self.assertNotIn(value, json.dumps(found))
+
+    def test_trouble_of_the_detail_is_never_the_evaluations(self):
+        oracle = self.oracle()
+        oracle.assess = mock.Mock(side_effect=RuntimeError('no'))
+        self.assertEqual(self.failed_where(oracle, {}, {}, None), [])
 
 
 class NumsimPaddingTests(sandbox.HarnessCheckRegistryTests):

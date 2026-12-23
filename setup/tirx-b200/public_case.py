@@ -3,7 +3,8 @@
 harness_check.py numsim simulates this case on the CPU and run_kernel.py --task-case runs it on the GPU;
 both report through Case. Only the fixed case of the task's own files is here (an oracle's numsim_case(), or
 the one case of GEMM and attention, which have no such oracle), and nothing here grades: the GPU
-evaluation draws its own cases from a secret seed (task_worker.py) and never imports this file.
+evaluation draws its own cases from a secret seed (task_worker.py). It uses only failed_where(), after its
+verdict, for the positions (no values) of a failing case's wrong elements.
 
 The verdict is the oracle's assess(), called as before. The detail beside it (mismatches) takes the pass
 mask assess() computed from its frame, so it cannot disagree with the verdict, needs no second copy of a
@@ -73,6 +74,18 @@ class Case:
                     found.append(difference(f'{name} (input, must not change)', after[name], self.before[name],
                                             bits(after[name]) != bits(self.before[name])))
         return [part for part in found if part['failed']][:PARTS]
+
+
+def failed_where(oracle, before, after, expected):
+    """Where the outputs of a case the GPU evaluation already failed are wrong: `mismatches` without a value,
+    since the evaluation's inputs are hidden. [] when that cannot be told; never raises, changes no verdict."""
+    try:
+        case = Case('', oracle.BUFFERS, before, lambda state: oracle.assess(before, state, expected))
+        return [{**{key: value for key, value in part.items() if key != 'samples'},
+                 'positions': [sample['index'] for sample in part['samples']]}
+                for part in case.report(after).get('mismatches', [])]
+    except Exception:
+        return []
 
 
 def require_parameters(buffers, entry, params):

@@ -53,7 +53,7 @@ LAUNCHER = 'measure_launcher.py'
 STAGED = 'staged_measure.py'
 ALLOWED = {'probe_worker.py', 'b200_worker.py', 'native_reference.py',
            'harness_benchmark_common.py', 'kernel.py', 'gpu_timing.py', 'factory_worker.py', 'gemm_2048_worker.py', 'factory_contract.py', 'zoo_reference.py', 'exploration_contract.py', 'attention_worker.py', 'attention_reference.py',
-           LAUNCHER, STAGED} | REGISTRY_ENTRIES | REGISTRY_FILES
+           'public_case.py', LAUNCHER, STAGED} | REGISTRY_ENTRIES | REGISTRY_FILES
 # What a prepare step may hand to its measure step; anything else stays in its sandbox.
 ARTIFACTS = ('prepare.json', 'reference.so', 'candidate.so')
 # Entries whose prepare step exports no reference library (the reference is computed in the measure).

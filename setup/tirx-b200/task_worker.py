@@ -36,6 +36,8 @@ import sys
 
 import numpy as np
 
+from public_case import failed_where
+
 TRUSTED = Path('/opt/trusted')
 # Written by the prepare step; mounted read-only for the measure step.
 ARTIFACTS = Path('/work/artifacts')
@@ -116,6 +118,7 @@ def check_cases(oracle, seed, run, device):
         check = {**oracle.assess(state, after, expected), 'case': name}
         reports.append(check)
         if not check['ok']:
+            check['where'] = failed_where(oracle, state, after, expected)
             return reports, check, tensors
     return reports, None, tensors
 

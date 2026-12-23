@@ -31,6 +31,7 @@ import time
 
 import numpy as np
 
+from public_case import failed_where
 from task_worker import (PHASE, PREPARED, TRUSTED, KernelExecutionError, from_torch, initial_state, load_failure,
                          parameter_names, phase, to_torch)
 
@@ -223,6 +224,7 @@ def run_cases(oracle, cases, run, device):
             if not trusted['ok']:
                 raise RuntimeError(f'Trusted Torch/CPU oracle disagreement in {name}: {trusted}')
             mark('cross_checked')
+            check['where'] = failed_where(oracle, state, after, expected)
             return reports, check, tensors
     return reports, None, tensors
 
