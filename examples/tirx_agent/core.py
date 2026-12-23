@@ -442,7 +442,7 @@ def _finding(finding, source=None, operations=None):
     # where: the finding's kernel.py lines (finding_feedback.location), which its clipped details may
     # have cut.
     shown = {'kind': finding.get('kind'), 'where': feedback.location(finding, source, operations),
-             'message': _clip(finding.get('message', ''), FINDING_CHARS)}
+             'message': _clip(feedback.message_of(finding), FINDING_CHARS)}
     if finding.get('details'):
         details = json.dumps(finding['details'], default=str)
         shown['details'] = json.loads(details) if len(details) <= FINDING_CHARS else _clip(details, FINDING_CHARS)

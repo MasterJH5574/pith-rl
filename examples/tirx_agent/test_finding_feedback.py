@@ -237,27 +237,32 @@ class GroupTests(unittest.TestCase):
 # Findings of stored rollout reports, one per kind of missing order.
 RACES = json.loads((Path(__file__).parent / 'testdata/race_findings.json').read_text())
 DOCS = ' See /opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite/docs/'
-TO_ASYNC = ' the async proxy; a barrier or wait alone does not order them. An order that works, in the thread of the write: '
-TO_GENERIC = (', which came later, the generic proxy; a barrier or wait alone does not order them. An order that works, in the '
-              'thread of the write: ')
+REFUSED = 'it does not take a barrier or wait alone as one. An order it accepts, in the thread of the write: '
 UNKNOWN_STEP = ' The finding does not say which step is missing.'
 ORDERS = {
     'copy, then mma read':
-        'The write by cp.async uses the generic memory proxy and the read by tcgen05.mma' + TO_ASYNC + 'wait until its copies '
+        'The checker found no order from the write by cp.async (generic memory proxy) to the read by tcgen05.mma (async proxy); '
+        + REFUSED + 'wait until its copies '
         'have finished (cp.async.wait_group or cp.async.wait_all), then `fence.proxy.async.shared::cta`, then the '
         'synchronization with the thread that issues tcgen05.mma, if that is another one.' + UNKNOWN_STEP
         + ' A fence executed before the copies have finished does not cover them.' + DOCS + 'memory_proxies.md.',
     'store, then tcgen05.cp':
-        'The write by st uses the generic memory proxy and the read by tcgen05.cp' + TO_ASYNC + '`fence.proxy.async.shared::cta`, '
+        'The checker found no order from the write by st (generic memory proxy) to the read by tcgen05.cp (async proxy); '
+        + REFUSED + '`fence.proxy.async.shared::cta`, '
         'then the synchronization with the thread that issues tcgen05.cp, if that is another one.' + UNKNOWN_STEP
         + " cp.async.mbarrier.arrive signals that a thread's cp.async copies have finished; it does not cover this store."
         + DOCS + 'memory_proxies.md.',
     'mma read, then copy':
-        'The read by tcgen05.mma uses the async memory proxy and the write by cp.async' + TO_GENERIC + 'wait until the read by '
-        'tcgen05.mma has completed (the mbarrier phase that its tcgen05.commit signals), then `fence.proxy.async.shared::cta`, '
-        'then the write.' + UNKNOWN_STEP + DOCS + 'memory_proxies.md.',
+        'The checker found no order between the read by tcgen05.mma (async memory proxy) and the write by cp.async (generic '
+        'proxy). The copy counts when it finishes, not when it is issued, so it may have been issued before the read by '
+        'tcgen05.mma. If the copy brings the data for that read, an order the checker accepts is: wait until the copy has '
+        'finished (cp.async.wait_group or cp.async.wait_all), then `fence.proxy.async.shared::cta`, then the synchronization '
+        'with the thread of the read. If the copy replaces that data, it is: wait until the read by tcgen05.mma has completed '
+        '(the mbarrier phase that its tcgen05.commit signals), then `fence.proxy.async.shared::cta`, then issue the copy. The '
+        'finding does not say which of the two it is.' + DOCS + 'memory_proxies.md.',
     'tcgen05.cp, then store':
-        'The read by tcgen05.cp uses the async memory proxy and the write by st' + TO_GENERIC + 'wait until the read by '
+        'The checker found no order from the read by tcgen05.cp (async memory proxy) to the write by st (generic proxy), which '
+        'came later; ' + REFUSED + 'wait until the read by '
         'tcgen05.cp has completed (the mbarrier phase that its tcgen05.commit signals), then `fence.proxy.async.shared::cta`, '
         'then the write.' + UNKNOWN_STEP + DOCS + 'memory_proxies.md.',
     'copy not finished':
@@ -287,6 +292,49 @@ class RaceOrderTests(HarnessTool):
             self.assertNotIn('cp.async.', order)
             self.assertNotIn('tcgen05', order)
             self.assertEqual(order.split(DOCS)[1], ORDERS[case].split(DOCS)[1])
+
+    def test_the_one_line_reason_names_the_missing_order_before_the_two_places(self):
+        # Six blockwise-FP8 episodes saw this line end before "no async->generic proxy bridge".
+        missing = {'copy, then mma read': 'no generic->async proxy bridge orders the two accesses (see memory_proxies.md)',
+                   'store, then tcgen05.cp': 'no generic->async proxy bridge orders the two accesses (see memory_proxies.md)',
+                   'mma read, then copy': 'no async->generic proxy bridge orders the two accesses (see memory_proxies.md)',
+                   'tcgen05.cp, then store': 'no async->generic proxy bridge orders the two accesses (see memory_proxies.md)',
+                   'copy not finished': 'nothing shows that the first, asynchronous access had completed before the second',
+                   'read, then copy': 'no synchronization orders the two accesses'}
+        place = 'read at kernel.py:109 `txl.ptx[_MMA_STR](` / write at kernel.py:71 `txl.ptx.cp.async_.ca.shared.global_(`'
+        with self.tool() as tool:
+            for case, finding in RACES.items():
+                for where in (place, place * 4):
+                    with self.subTest(case=case, where=len(where)):
+                        self.assertEqual(ff.race_missing(finding), missing[case])
+                        self.assertTrue(ff.message_of(finding).startswith(missing[case] + ': unordered '))
+                        check = {'tool': 'racecheck', 'failure_kind': 'checker_findings',
+                                 'report': {'findings': [{**finding, 'where': where}]}}
+                        probe = {'tool': 'probe', 'failure_kind': 'checker_findings', 'report': {'steps': {'racecheck': check}}}
+                        reason = tool.reason_of(probe)
+                        self.assertTrue(reason.startswith(f'racecheck: 1 finding; the first: data_race: {missing[case]} (read at '
+                                                          'kernel.py:109 '), reason)
+                        self.assertIn('kernel.py:71', reason)
+                        self.assertLessEqual(len(reason), 300)
+
+    def test_loop_iterations_are_those_of_the_finding_and_only_when_they_are_the_kernels(self):
+        plain = {'analysis_normalization': {'verified_refolded_loops': 0, 'vectorized_loops_scalarized': 0}}
+        expected = {'tcgen05.cp, then store': 'the read is in loop iteration 0 and the write is in loop iteration 6',
+                    'mma read, then copy': 'the read is in loop iteration 0 and the write is in loop iteration 0/0',
+                    'store, then tcgen05.cp': 'the write is in no loop and the read is in loop iteration 0'}
+        for case, text in expected.items():
+            step = ff.race_step([RACES[case]], plain)
+            self.assertEqual(step, ORDERS[case] + f' In the first finding, {text}. Iterations count from 0, outermost loop '
+                             'first; that of an asynchronous access is the one that issued it.')
+            for changed in (None, {}, {'analysis_normalization': {'verified_refolded_loops': 2, 'vectorized_loops_scalarized': 0}},
+                            {'analysis_normalization': {'verified_refolded_loops': 0, 'vectorized_loops_scalarized': 1}}):
+                self.assertEqual(ff.race_step([RACES[case]], changed), ORDERS[case])
+        finding = copy.deepcopy(RACES['store, then tcgen05.cp'])
+        finding['details']['current']['operation']['loop_frames'] = []
+        self.assertEqual(ff.race_loops(finding, plain), '')
+        finding = copy.deepcopy(RACES['tcgen05.cp, then store'])
+        finding['details']['prior']['access_kind'] = 'write'
+        self.assertIn('the write is in loop iteration 0 and the other write is in loop iteration 6', ff.race_loops(finding, plain))
 
     def test_a_finding_that_does_not_say_stays_general(self):
         for finding in (None, {'kind': 'data_race', 'message': 'some new text'},
