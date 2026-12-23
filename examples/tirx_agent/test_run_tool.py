@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import subprocess
+import sys
 import time
 import tempfile
 import unittest
@@ -1058,10 +1059,13 @@ class CancelTest(unittest.TestCase):
     def test_a_request_stopped_while_it_waits_for_a_slot_is_withdrawn(self):
         runner = self.runner()
         self.hold_every_slot()
-        result = self.run_command("timeout 2 python3 .tirx/kcoral_python.py -- -c 'print(1)'; echo rc=$?", runner)
+        result = self.run_command("export TIRX_GPU_COMMAND_PID=$$; timeout 2 python3 .tirx/kcoral_python.py -- "
+                                  "-c 'print(1)'; echo rc=$?", runner)
         output = result['output']
         self.assertIn("[kcoral_python: waiting for a GPU. Time spent waiting for or running on the GPU does not "
                       "count toward the sandbox's per-command time limit.]", output)
+        # Before the run's own output, which is on stdout too: a command's stderr is shown after all of it.
+        self.assertTrue(result['stdout'].startswith(b'[kcoral_python: waiting for a GPU.'), result['stdout'])
         self.assertIn('[kcoral_python: queued for a GPU slot, position 1]', output)
         self.assertIn('kcoral_python: stopped by SIGTERM before the run reached the GPU; nothing ran and the run '
                       'was not counted.', output)
@@ -1078,6 +1082,15 @@ class CancelTest(unittest.TestCase):
         result = self.run_command("python3 .tirx/kcoral_python.py -- -c 'print(1)'", runner)
         self.assertIn('ran on the GPU', result['output'])
         self.assertEqual(runner.used, 1)
+
+    def test_the_wait_lines_stay_out_of_a_pipe_or_file_of_the_command(self):
+        result = self.run_command("export TIRX_GPU_COMMAND_PID=$$; python3 .tirx/kcoral_python.py -- -c 'print(1)' > o; "
+                                  "python3 .tirx/kcoral_python.py -- -c 'print(1)' | head -n 2; echo; cat o", self.runner())
+        wait = "[kcoral_python: waiting for a GPU. Time spent waiting for or running on the GPU does not count toward the " \
+               "sandbox's per-command time limit.]\n"
+        out = [f'[GPU runs used: {n} of 40; {40 - n} left]\nran on the GPU\n' for n in (1, 2)]
+        self.assertEqual((result['stdout'].decode().replace('\n\n', '\n'), result['stderr']),
+                         (wait * 2 + out[1] + out[0], b''))
 
     def test_a_request_already_sent_runs_counts_and_leaves_its_output(self):
         runner = self.runner(seconds_on_gpu=3.0)
@@ -1110,6 +1123,75 @@ class CancelTest(unittest.TestCase):
         text = self.worker.result_text({'output': 'kcoral_ncu: summary', 'files': [{'path': '/workspace/p.ncu-rep'}]})
         self.assertEqual(text, 'kcoral_ncu: summary\nNot saved, because the command was stopped before this result '
                                'arrived: /workspace/p.ncu-rep\n')
+
+
+class LimitTest(unittest.TestCase):
+    """A script that a limit of a GPU run ends keeps what it printed, and the tool says which limit it was and
+    that the queue is not it (a gemm_swiglu episode ran into the CPU-time limit nine times and read each,
+    without output and with the queue lines last, as a queue problem)."""
+
+    def tool(self, outcome, tool='kcoral_python'):
+        import asyncio
+        from unittest import mock
+        from .gpu_run import GpuRunner
+        with tempfile.TemporaryDirectory() as directory:
+            runner = GpuRunner('http://judge', directory)
+            done = ({'files': {}, 'missing': [], 'stderr': '', **outcome}, {'status': 'COMPLETED'})
+            with mock.patch.object(runner, 'tool_request', return_value=done):
+                result, _ = asyncio.run(runner._tool(tool, ['--', 'a.py'], {'tool': tool, 'export': '/workspace/p'}, b''))
+        return result['exit_code'], result['output']
+
+    def test_each_limit_is_named(self):
+        from . import gpu_run
+        runner = _module('remote_runner')
+        self.assertEqual((gpu_run.RUN_SECONDS, gpu_run.CPU_SECONDS, gpu_run.CPU_KILL_SECONDS),
+                         (runner.RUN_SECONDS, runner.CPU_SECONDS, runner.CPU_KILL_SECONDS))
+        self.assertIn(f'or {runner.COMPILE_SECONDS} s of wall-clock time', gpu_run.COMPILE_STOPPED)
+        head = '[GPU runs used: 1 of 40; 39 left]\n'
+        self.assertEqual(self.tool({'stdout': 'step 1\n', 'returncode': 152, 'timed_out': False}), (
+            152, head + 'step 1\nkcoral_python: exit 152: the script itself used 90 s of CPU time, the full limit of '
+            'one process in a GPU run, and was stopped. CPU time adds up all threads and includes the imports and any '
+            'thread that spins while it waits for the GPU. Time in the queue is not counted. The output above is what '
+            'it had printed by then.'))
+        self.assertEqual(self.tool({'stdout': '', 'returncode': 124, 'timed_out': True}), (
+            124, head + 'kcoral_python: exit 124: the script itself ran for 90 s, the full time limit of a GPU run '
+            '(wall-clock time on the GPU machine), and was stopped. Time in the queue is not counted. It had printed '
+            'nothing by then.'))
+        code, text = self.tool({'stdout': '', 'returncode': -9, 'timed_out': False, 'wall_seconds': 41.2})
+        self.assertEqual(code, 137)
+        self.assertIn('exit 137: the script was killed (SIGKILL) after 41 s. A GPU run is limited to 90 s of '
+                      'wall-clock time and 90 s of CPU time per process', text)
+        self.assertIn('exit 124: the tool with the program it ran itself ran',
+                      self.tool({'stdout': '', 'returncode': 124, 'timed_out': True}, 'kcoral_compute_sanitizer')[1])
+        self.assertNotIn('exit', self.tool({'stdout': 'x', 'returncode': 1, 'timed_out': False})[1])
+
+    def test_a_stopped_compile_does_not_read_as_a_hung_kernel(self):
+        import types
+        from .gpu_run import GpuRunner
+        text = ('the compile was stopped at its time limit (90 s of CPU time or 120 s of wall-clock time); the '
+                'kernel was not launched. Time in the queue is not counted.')
+        for end in ({'exit_code': 152}, {'exit_code': None, 'timed_out': True}):
+            shown, code = GpuRunner.describe(types.SimpleNamespace(limit=40), {'step': 'compile', 'stdout': '', **end},
+                                             {'status': 'COMPLETED'}, 1)
+            self.assertEqual((shown.split('\n', 1)[1], code), ('run_kernel: ' + text, 1))
+        self.assertIn('kcoral_compute_sanitizer: ' + text, self.tool(
+            {'step': 'compile', 'stdout': '', 'returncode': 152, 'timed_out': False}, 'kcoral_compute_sanitizer')[1])
+
+    def test_output_before_the_cpu_limit_arrives(self):
+        """The launcher's script under the sandbox's own prlimit, its environment from _tool_env."""
+        import resource
+        import signal
+        runner = _module('remote_runner')
+        directory = str(Path(_module('tool_launcher').__file__).parent)
+        self.assertEqual(runner._tool_env({'PYTHONUNBUFFERED': '', 'X': '1'}),
+                         {'PYTHONUNBUFFERED': '', 'X': '1', 'KCORAL_DIR': '/work'})
+        code = (f'import sys; sys.path.insert(0, {directory!r}); import tool_launcher as l; '
+                f'l.run(["-c", "print(1.5); print(\'half\', end=\'\')\\nwhile True: pass"])')
+        for overrides, printed in ((runner._tool_env({}), b'1.5\nhalf'), ({}, b'')):
+            env = {k: v for k, v in os.environ.items() if k != 'PYTHONUNBUFFERED'} | overrides
+            done = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, timeout=60,
+                                  preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CPU, (1, 2)))
+            self.assertEqual((done.returncode, done.stdout), (-signal.SIGXCPU, printed))
 
 
 class LateWithdrawalTest(unittest.TestCase):
@@ -1457,6 +1539,127 @@ class ExpressionTest(unittest.TestCase):
         with self.assertRaises(self.run_kernel.RunError) as caught:
             self.run_kernel.evaluate('[Y for v in range(2)]', {}, '--show')
         self.assertIn("NameError: name 'Y' is not defined", str(caught.exception))
+
+    def launched(self, params, argv, kernel):
+        """What the run stage prints for a launch of kernel({name: host array}), which returns what it wrote."""
+        import io
+        from unittest import mock
+        run_kernel = self.run_kernel
+
+        def gpu_stage(options, entry, params, host, values, printer):
+            shapes = {name: (shape, dtype) for name, shape, dtype in params}
+            after = {name: run_kernel.from_storage(*shapes[name], value).copy() for name, value in host.items()
+                     if shapes[name][0] is not None}
+            after.update({name: value.astype(after[name].dtype) for name, value in kernel(after).items()})
+            return None, [], after, list(after)
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'kernel.json').write_text(json.dumps({'entry': 'k', 'parameters': params}))
+            out = io.StringIO()
+            with mock.patch.object(run_kernel, 'gpu_stage', gpu_stage):
+                code = run_kernel.main(['k.py', '--stage', 'run', '--compiled', directory, '--save', directory + '/s.npz',
+                                        *[arg.replace('DIR', directory) for arg in argv]], stdout=out)
+        self.assertEqual(code, 0, out.getvalue())
+        return out.getvalue()
+
+    def test_expect_reads_the_parameters_as_the_kernel_received_them(self):
+        import numpy as np
+        copy, twice = (lambda a: {'Y': a['X']}), (lambda a: {'Y': a['X'] * 2})
+        for dtype in ('bfloat16', 'float8_e4m3fn', 'float8_e5m2', 'float16', 'float32', 'float64'):
+            params = [('X', (4,), dtype), ('Y', (4,), dtype)]
+            text = self.launched(params, ['--set', 'X=np.full((4,), 1.003)', '--expect', 'Y=X', '--show', '(Y != X).sum()'],
+                                 copy)
+            self.assertIn('expect Y: MATCH: 0 of 4', text, dtype)
+            self.assertIn('(Y != X).sum() =\n0', text, dtype)
+            # A wrong kernel still differs, also from a parameter the launch changed.
+            wrong = self.launched(params, ['--set', 'X=np.full((4,), 1.003)', '--expect', 'Y=X'], twice)
+            self.assertIn('expect Y: MISMATCH: 4 of 4', wrong, dtype)
+            inplace = [('X', (4,), dtype)]
+            argv = ['--set', 'X=np.full((4,), 1.003)', '--expect', 'X=2 * X']
+            self.assertIn('MATCH: 0 of 4', self.launched(inplace, argv, lambda a: {'X': a['X'] * 2}), dtype)
+            self.assertIn('MISMATCH: 4 of 4', self.launched(inplace, argv, lambda a: {'X': a['X']}), dtype)
+        narrow = [('X', (4,), 'bfloat16'), ('Y', (4,), 'bfloat16')]
+        self.assertIn(' MATCH', self.launched(narrow, ['--fill', '1.003', '--expect', 'Y=X'], copy))
+        self.assertIn(' MATCH', self.launched(narrow, ['--set', 'X=np.full(4, 0x3f81, np.uint16)', '--raw', 'X',
+                                                       '--expect', 'Y=X', '--expect', 'X=[1.0078125] * 4'], copy))
+        with tempfile.TemporaryDirectory() as directory:
+            np.savez(directory + '/i.npz', X=np.full(4, 1.003))
+            np.save(directory + '/i.npy', np.full(4, 1.003))
+            self.assertIn(' MATCH', self.launched(narrow, ['--inputs', directory + '/i.npz', '--expect', 'Y=X'], copy))
+            self.assertIn(' MATCH', self.launched(narrow, ['--set', f"X=np.load('{directory}/i.npy')", '--expect', 'Y=X'],
+                                                  copy))
+
+    def test_the_check_before_a_run_covers_expect_and_save_only_together(self):
+        params = [('X', (4,), 'bfloat16'), ('Y', (4,), 'bfloat16')]
+
+        def check(*argv):
+            options = self.run_kernel.command_line().parse_args(['k.py', *argv])
+            return self.run_kernel.check_arguments(options, signature=('k', params))
+        given = ['--set', 'X=np.full((4,), 1.003)']
+        self.assertIsNone(check(*given, '--expect', 'Y=X', '--save-only', 'half=Y[:2]'))
+        self.assertIsNone(check('--fill', '2', '--expect', 'Y=X', '--save-only', 'Y'))  # X comes from --fill
+        for bad in (['--expect', 'Y=nope', '--save-only', 'Y'], ['--expect', 'Y=X', '--save-only', 'half=nope']):
+            text, code = check(*given, *bad)
+            self.assertEqual(code, 2)
+            self.assertIn("name 'nope' is not defined", text)
+        self.assertIn('expected shape (3,), output shape (4,)', check(*given, '--save-only', 'Y', '--expect', 'Y=X[:3]')[0])
+        text = self.launched(params, [*given, '--expect', 'Y=X', '--save-only', 'half=Y[:2]'], lambda a: {'Y': a['X']})
+        self.assertIn('expect Y: MATCH: 0 of 4', text)
+        self.assertIn('(half; narrow floats as float32)', text)
+
+    def test_integers_and_scalars_before_the_launch(self):
+        import numpy as np
+        before = self.run_kernel.before_launch
+        params = [('X', (4,), 'uint8'), ('n', None, 'float32'), ('m', None, 'int32'), ('Z', (2 ** 40,), 'float32')]
+        # Only what the expressions name is converted: Z would not fit in memory.
+        found = before(['Y=X * 300 + n'], params, {'X': np.arange(4), 'n': 1.1}, 0.0, [])
+        self.assertEqual(set(found), {'X', 'n'})
+        self.assertEqual((found['X'].dtype, (found['X'] * 300).tolist()), (np.int64, [0, 300, 600, 900]))
+        self.assertEqual(found['n'], np.float32(1.1))
+        for given, dtype in ((np.arange(4, dtype=np.uint8), np.uint8), (np.arange(4, dtype=np.int32), np.int32),
+                             (np.full(4, 1.7), np.int64)):
+            found = before(['X'], params, {'X': given}, 0.0, [])['X']
+            self.assertEqual((found.dtype, found.tolist()), (dtype, given.astype(np.uint8).tolist()))
+        self.assertEqual(before(['X + m'], params, {}, float('nan'), [])['X'].tolist(), [0] * 4)
+        kinds = [('M', (4,), 'bool'), ('I', (4,), 'int4'), ('u', None, 'uint64')]
+        found = before(['X[M] & I << u'], kinds, {'M': [True, False] * 2, 'I': np.arange(-2, 2), 'u': 5}, 0.0, [])
+        self.assertEqual((found['M'].dtype, found['M'].tolist()), (np.bool_, [True, False] * 2))
+        self.assertEqual((found['I'] & 3).tolist(), [2, 3, 0, 1])
+        self.assertEqual((type(found['u']), found['u']), (int, 5))
+        # FP8 codes in a uint8 parameter, given as int64 or as FP8 values (stored calls 1741 and 477), and a scalar.
+        import ml_dtypes
+        codes = "Y=X.view(ml_dtypes.float8_e4m3fn).astype('float64')"
+        for given in (200 - np.arange(4), np.array([200.5, 199, 198, 197])):
+            found = before([codes], params, {'X': given}, 0.0, [])['X']
+            self.assertEqual((found.dtype, found.tolist()), (np.uint8, [200, 199, 198, 197]))
+        self.assertEqual(float(before(['Y=float(X)'], params, {'X': np.float32(1.5)}, 0.0, [])['X']), 1.0)
+        # Only a parameter whose own bytes are read is narrow: an exponent beside it does not wrap.
+        scaled = [('X', (4,), 'uint8'), ('E', (4,), 'uint8'), ('F', (4,), 'float8_e4m3fn'), ('S', (4,), 'float32')]
+        evaluate = self.run_kernel.evaluate
+        text = "X.view(ml_dtypes.float8_e4m3fn).astype(float) * 2.0 ** (E - 127)"
+        found = before(['Y=' + text], scaled, {'X': np.full(4, 0x38), 'E': np.full(4, 125)}, 0.0, [])
+        self.assertEqual(evaluate(text, found, 'expect').tolist(), [0.25] * 4)
+        # Codes given with --raw: read as bits they stay codes, else they are the values the kernel sees.
+        codes = {'F': np.full(4, 0x38, np.uint8), 'S': np.full(4, 0x3f800000, np.uint32)}
+        for text, value in (('F.view(ml_dtypes.float8_e4m3fn).astype(float)', 1), ('S.view(np.float32) * 2', 2),
+                            ('F.astype(np.uint8).view(ml_dtypes.float8_e4m3fn).astype(float)', 1), ('S >> 23', 127),
+                            ('F * 2', 2)):
+            found = before(['Y=' + text], scaled, codes, 0.0, ['F', 'S'])
+            self.assertEqual(evaluate(text, found, 'expect').tolist(), [value] * 4, text)
+        # Narrow floats are float32 to an expression, so also where it reads their bits (stored call 434).
+        text = "(X.view(np.uint32) >> 16).astype(np.uint16).view(ml_dtypes.bfloat16).astype(float)"
+        for given in (np.full(4, 1.003), np.full(4, 1.003, ml_dtypes.bfloat16)):
+            found = before(['Y=' + text], [('X', (4,), 'bfloat16')], {'X': given}, 0.0, [])
+            self.assertEqual(evaluate(text, found, 'expect').tolist(), [1.0] * 4)
+        # Conversion that changes no value leaves the types, so also the expression's precision, as given.
+        floats = [('X', (4,), 'float32'), ('Y', (4,), 'bfloat16')]
+        for given, dtype in ((np.arange(4), np.int64), (np.arange(4) / 2, np.float64), (np.full(4, 1.1), np.float64)):
+            found = before(['X'], floats, {'X': given}, 0.0, [])['X']
+            self.assertEqual((found.dtype, found.tolist()), (dtype, given.astype(np.float32).tolist()))
+        self.assertEqual(before(['u'], kinds, {'u': -1}, 0.0, [])['u'], 2 ** 64 - 1)
+        raw = np.arange(4, dtype=np.float32)  # passed as it is: a launch in NumSim may write into it
+        found = before(['X'], [('X', (4,), 'float32')], {'X': raw}, 0.0, ['X'])['X']
+        raw += 1
+        self.assertEqual(found.tolist(), [0, 1, 2, 3])
 
 
 class RawInputTest(unittest.TestCase):

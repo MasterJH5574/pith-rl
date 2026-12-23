@@ -87,6 +87,25 @@ CANCELLED = '{tool}: the request was withdrawn before it reached the GPU: nothin
 # A request whose GPU did not initialise before any of the request's code ran (remote_runner.device_failure):
 # the service's failure, retried once, then refused and not counted.
 DEVICE_UNAVAILABLE = 'device_unavailable'
+# A harness tool's run that one of its limits ended (remote_runner RUN_SECONDS, CPU_SECONDS): {what} is the
+# script, or the tool with the application it ran.
+RUN_SECONDS, CPU_SECONDS, CPU_KILL_SECONDS = 90, 90, 95
+NOT_THE_QUEUE = 'Time in the queue is not counted.'
+STOPPED = {
+    'wall': '{tool}: exit 124: {what} itself ran for ' + f'{RUN_SECONDS} s, the full time limit of a GPU run (wall-clock '
+            f'time on the GPU machine), and was stopped. {NOT_THE_QUEUE}',
+    'cpu': '{tool}: exit 152: {what} itself used ' + f'{CPU_SECONDS} s of CPU time, the full limit of one process in a GPU '
+           'run, and was stopped. CPU time adds up all threads and includes the imports and any thread that spins while '
+           f'it waits for the GPU. {NOT_THE_QUEUE}',
+    'kill': '{tool}: exit 137: {what} was killed (SIGKILL){after}. A GPU run is limited to '
+            f'{RUN_SECONDS} s of wall-clock time and {CPU_SECONDS} s of CPU time per process, and a process that goes on '
+            f'is killed at {CPU_KILL_SECONDS} s of CPU time. {NOT_THE_QUEUE}',
+}
+SHOWN_ABOVE = ' The output above is what it had printed by then.'
+PRINTED_NOTHING = ' It had printed nothing by then.'
+# run_kernel's compile (remote_runner.compile_user and prepare_profile) has its own limits and precedes any launch.
+COMPILE_STOPPED = ('{tool}: the compile was stopped at its time limit (' + f'{CPU_SECONDS} s of CPU time or 120 s of '
+                   'wall-clock time); the kernel was not launched. ' + NOT_THE_QUEUE)
 DEVICE_FAILED = ('{tool}: the GPU service failed before running your command; this run was not counted. '
                  'Try again later.')
 # The compile step runs in a sandbox without a GPU device (remote_runner.compile_user), where importing
@@ -616,8 +635,15 @@ class GpuRunner:
             lines.append(_tail(stderr, SHOWN_BYTES // 2))
         code = outcome.get('returncode')
         code = 1 if not isinstance(code, int) else (code if code >= 0 else 128 - code)
-        if outcome.get('timed_out') or code in (128 + 9, 128 + 24):
-            lines.append(f'{tool}: stopped at the time limit of a GPU run; nothing more ran.')
+        limit = 'wall' if outcome.get('timed_out') else {128 + 24: 'cpu', 128 + 9: 'kill'}.get(code)
+        if limit in ('wall', 'cpu') and outcome.get('step') == 'compile':
+            lines.append(COMPILE_STOPPED.format(tool=tool))
+        elif limit:
+            wall = outcome.get('wall_seconds')
+            lines.append(STOPPED[limit].format(
+                tool=tool, what='the script' if tool == 'kcoral_python' else 'the tool with the program it ran',
+                after=f' after {wall:.0f} s' if isinstance(wall, (int, float)) else '')
+                + (SHOWN_ABOVE if stdout.strip() or stderr.strip() else PRINTED_NOTHING))
         writes = []
         if tool in ('kcoral_ncu', 'kcoral_nsys'):
             if outcome.get('log'):
@@ -720,14 +746,16 @@ class GpuRunner:
         what = 'compile' if envelope.get('step') == 'compile' else 'GPU launch'
         # The launch deadline (remote_runner.launch_deadline) ends a launch that may not terminate sooner
         # than the run's time limit: the same outcome, so the same text.
+        stopped = (COMPILE_STOPPED.format(tool='run_kernel') if what == 'compile' else
+                   f'run_kernel: the {what} was stopped at its time limit; the kernel may not terminate.')
         if envelope.get('timed_out') or envelope.get('launch_deadline'):
-            text = f'run_kernel: the {what} was stopped at its time limit; the kernel may not terminate.'
+            text = stopped
             return '\n'.join(filter(None, [header, stdout.strip(), text])), 1
         code = envelope.get('exit_code')
         lines = [header, stdout.rstrip()]
         signal = -code if isinstance(code, int) and code < 0 else (code - 128 if isinstance(code, int) and code > 128 else None)
-        if signal in (9, 24):  # the sandbox's CPU-time or wall-clock kill
-            lines.append(f'run_kernel: the {what} was stopped at its time limit; the kernel may not terminate.')
+        if signal == 24 or (signal == 9 and what != 'compile'):  # the sandbox's CPU-time or wall-clock kill
+            lines.append(stopped)
         elif signal in CRASH_SIGNALS:
             lines.append(f'run_kernel: the {what} process ended with {CRASH_SIGNALS[signal]}.')
         case = envelope.get('case') or {}

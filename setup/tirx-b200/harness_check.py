@@ -1,10 +1,77 @@
 """Model-accessible CPU checks. Run inside the disposable episode container."""
+import os
+import sys
+
+# The model's command runs the check in a child process, so that a check that is killed (the sandbox's memory or
+# CPU-time limit) or stopped (a `timeout` around it) still ends in the JSON result: supervise() returns in the
+# child, and in this process only when the child was killed; __main__ then prints ended(ENDED). The process does
+# nothing else and has imported nothing yet, so it is the smaller of the two when memory runs out. The CPU gate
+# and run_kernel import this file and are not affected.
+ENDED = None        # how the child ended, in the process that outlived it
+PRINTED = None      # in the child: a pipe that main writes to once the result is printed
+
+
+def supervise():
+    global ENDED, PRINTED
+    import signal
+    import time
+    begun, clock, parent = time.time(), time.monotonic(), os.getpid()
+    reader, writer = os.pipe()
+    try:
+        child = os.fork()
+    except OSError:  # no process to spare: as without it
+        return
+    if child == 0:
+        import ctypes
+        os.close(reader)
+        ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG: a check never outlives its command
+        if os.getppid() != parent:
+            os._exit(1)
+        PRINTED = writer
+        return
+    os.close(writer)
+    stops = []
+
+    def stop(signum, frame):
+        stops.append(signum)
+        os.kill(child, signal.SIGKILL)
+    handled = [s for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP) if signal.getsignal(s) != signal.SIG_IGN]
+    for signum in handled:
+        signal.signal(signum, stop)
+    _, status, usage = os.wait4(child, 0)
+    for signum in handled:
+        signal.signal(signum, signal.SIG_IGN)
+    if os.WIFEXITED(status):
+        os._exit(os.WEXITSTATUS(status))
+    signum = stops[0] if stops else os.WTERMSIG(status)
+    if os.read(reader, 1):
+        end_by(signum)
+    ENDED = {'signal': signum, 'stopped': bool(stops) or signum in handled, 'begun': begun,
+             'seconds': time.monotonic() - clock, 'cpu_seconds': usage.ru_utime + usage.ru_stime,
+             'memory_bytes': usage.ru_maxrss * 1024}
+
+
+def end_by(signum):
+    """End this process as the signal does, so the command's exit status is what it is without supervise."""
+    import signal
+    try:
+        sys.stdout.flush()
+    except OSError:  # nobody reads the output any more
+        pass
+    if signum != signal.SIGKILL:
+        signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+    os._exit(128 + signum)
+
+
+if __name__ == '__main__':
+    supervise()
+
 import argparse
 import ast
 import hashlib
 import importlib.util
 import json
-import os
 import re
 from pathlib import Path
 import signal
@@ -282,6 +349,9 @@ def diagnostic(result):
 # A fact the checker's own text does not state, added to the result the model's command prints
 # (main); the CPU gate's results are unchanged.
 INCOMPLETE = 'The CPU check did not reach a verdict on this kernel.'
+# In its place for a check that ended at a barrier: what the checker saw there is the next_step (no_verdict_stop).
+BARRIER_NOTE = 'What the checker saw at a barrier of the kernel kept it from a verdict (see next_step).'
+ACCESS_NOTE = "An access past the end of the CTA's shared memory kept the checker from a verdict (see next_step)."
 # A check that did not finish because the engine stopped at an operation of the kernel (an engine_error the
 # check does not take as proof: finding_class 'unfinished') says where it stopped and what the checker
 # reported, verbatim, before INCOMPLETE. It neither says the kernel is wrong nor that the checker is.
@@ -329,15 +399,17 @@ NO_TEST_NUMSIM = ("numsim runs the task's own numerical case on the task's buffe
                   'dump, synccheck, racecheck or probe for a test kernel')
 
 
-def with_next_steps(result, entry=None):
-    """The result with next_step on it and on each probe step (from its failure_kind); entry: main's --entry."""
+def with_next_steps(result, entry=None, source=''):
+    """The result with next_step on it and on each probe step (from its failure_kind, or no_verdict_stop's text where it
+    has one); entry: main's --entry."""
     report = result.get('report')
     if isinstance(report, dict) and isinstance(report.get('steps'), dict):
-        report['steps'] = {name: with_next_steps(step, entry) for name, step in report['steps'].items()}
+        report['steps'] = {name: with_next_steps(step, entry, source) for name, step in report['steps'].items()}
     if 'failure_kind' in result:
         found = (result['failure_kind'] is None and isinstance(report, dict)
                  and report.get('verdict') in ('review', 'error') and bool(report.get('findings')))
-        result['next_step'] = NEXT_STEPS.get(result['failure_kind'], PASSED_WITH_FINDINGS_STEP if found else PASSED_STEP)
+        result['next_step'] = no_verdict_stop(result, source) or NEXT_STEPS.get(
+            result['failure_kind'], PASSED_WITH_FINDINGS_STEP if found else PASSED_STEP)
         if not entry and result['failure_kind'] == 'source_contract' and any(
                 text in str(result.get('error')) for text in ENTRY_REFUSALS):
             result['next_step'] += TEST_KERNEL_STEP
@@ -357,14 +429,15 @@ def engine_stop(report, source=''):
 
 
 def with_facts(result, source=''):
-    """The result with INCOMPLETE (after engine_stop, when there is one) appended to the error (or the
-    report summary) of every failed or unsupported step whose analysis did not finish."""
+    """The result with INCOMPLETE (after engine_stop, when there is one; stop_note in its place for a check
+    that no_verdict_stop explains) appended to the error (or the report summary) of every failed or unsupported step
+    whose analysis did not finish."""
     report = result.get('report')
     if isinstance(report, dict) and isinstance(report.get('steps'), dict):
         report['steps'] = {name: with_facts(step, source) for name, step in report['steps'].items()}
     if result.get('failure_kind') in ('checker_unsupported', 'checker_execution'):
         stop = engine_stop(report, source) if isinstance(report, dict) else None
-        fact = f'{stop}\n{INCOMPLETE}' if stop else INCOMPLETE
+        fact = f'{stop}\n{INCOMPLETE}' if stop else stop_note(no_verdict_stop(result, source)) or INCOMPLETE
         if isinstance(result.get('error'), str):
             result['error'] = result['error'].rstrip() + '\n' + fact
         elif isinstance(report, dict) and isinstance(report.get('summary'), str):
@@ -1527,7 +1600,9 @@ class Progress:
             result['report'] = {'steps': self.steps}
         temporary = self.artifact.with_name(self.artifact.name + '.tmp')
         try:
-            result = self.saved(json.loads(json.dumps(result, default=str)))
+            result = one_shape(self.saved(json.loads(json.dumps(result, default=str))))
+            result.update(stage=self.running, failure_kind='checker_execution', next_step=ENDED_NEXT_STEP,  # as ended()
+                          command_pid=os.getpid() if PRINTED is None else os.getppid())
             temporary.write_text(json.dumps(result, separators=(',', ':')))
             os.replace(temporary, self.artifact)
         except OSError:
@@ -1939,6 +2014,211 @@ def with_where(result, source):
     return result
 
 
+# ---- A check that ended at a barrier -------------------------------------------------------------
+# A barrier finding the check does not take as proof (harness_check.ENGINE_INTERNAL_KINDS: the check ends
+# without a verdict, checker_execution) is a fact about the simulated kernel, not a failure of the tool. Its
+# text says what the checker saw and at which barrier, and that the checker does not know which side is at
+# fault. The finding's class, the failure_kind and the grade do not depend on it. This block is the same in
+# setup/tirx-b200/harness_check.py (the model's own check) and examples/tirx_agent/finding_feedback.py
+# (evaluate); test_barrier_messages compares them.
+BARRIER_KIND = re.compile(r'deadlock|elect_sync_named_barrier|(?:mbarrier|named_barrier|cluster_barrier|'
+                          r'synchronization|fixed_sync|aligned_sync)_\w+')
+BARRIER_STOP = '{tool} gives no verdict because of a barrier in the simulated kernel. {seen} {undecided}'
+UNDECIDED = ('The tool did not crash. It does not know whether the kernel uses the barrier wrongly or the checker '
+             'cannot follow a correct use, so this is neither a proven defect nor a clean result.')
+BARRIER_ID = r'PhysicalBarrierId \{ allocation_id: \d+, byte_offset: \d+, target_global_cta_id: \d+ \}'
+BARRIER_PLACE = re.compile(r'byte_offset: (\d+), target_global_cta_id: (\d+)')
+BARRIER_NAME = 'the mbarrier at shared-memory byte {} of CTA {}'
+BARRIER_OPERATION = r'kernel:\d+/warp:\d+/seq:\d+/source:op:\d+/loops:\[[^\]]*\]'
+BARRIER_OPERATION_IDS = re.compile(r'kernel:(\d+)/warp:(\d+)/seq:\d+/source:op:(\d+)')
+# (the checker's message, the same in plain words). {barrier} is the message's barrier; {op1} and {op2} are
+# its operations in order, else the finding's own: the warp, and the kernel.py line if the report records it.
+# A phase is the checker's generation: phases are numbered from 0 at the barrier's initialization.
+BARRIER_SEEN = [(re.compile(pattern.replace('BARRIER', BARRIER_ID).replace('OPERATION', BARRIER_OPERATION)), text)
+                for pattern, text in (
+    (r'transaction completion targeted already-complete mbarrier BARRIER generation (?P<g>\d+)',
+     '{op1} issued an asynchronous operation for phase {g} of {barrier}, and it completed when that phase was '
+     'already complete: the phase had received every arrival and transaction byte it was set to expect without '
+     'this operation.'),
+    (r'transaction completion for mbarrier BARRIER generation (?P<g>\d+) is stale; current generation is (?P<h>\d+)',
+     '{op1} issued an asynchronous operation for phase {g} of {barrier}, and it completed when the barrier was '
+     'already in phase {h}.'),
+    (r'mbarrier BARRIER generation (?P<g>\d+) wait OPERATION can be overtaken by generation (?P<h>\d+) completion',
+     '{op1} waits for phase {g} of {barrier}. The checker found nothing that keeps phase {h}, which {op2} signals, '
+     'from completing before this wait returns.'),
+    (r'mbarrier wait phase for BARRIER must be 0 or 1, got (?P<g>-?\d+)',
+     '{op1} waits on {barrier} with phase value {g}. The checker accepts only 0 or 1.'),
+    (r'mbarrier BARRIER generation (?P<g>\d+) received (?P<n>\d+) arrivals, expected (?P<m>\d+)',
+     '{op1} signaled {barrier}, which then had {n} arrivals in phase {g}. The checker expected {m}.'),
+    (r'mbarrier\.init does not happen before (?P<what>.+?) on BARRIER epoch \d+ generation (?P<g>\d+)',
+     '{op1} uses {barrier} ({what}, phase {g}). The checker found no synchronization that orders the '
+     'initialization of the barrier before this use.'),
+    (r'next-generation (?P<what>arrive|mbarrier\.expect_tx) attempted on BARRIER before generation (?P<g>\d+) was '
+     r'consumed; prior event: OPERATION at OPERATION',
+     '{op2} started the next phase of {barrier} ({what}) before the checker saw any wait return for phase {g}, '
+     'which {op1} had completed.'),
+    (r'(?P<what>mbarrier[\w. ]*) on BARRIER epoch \d+ started before generation (?P<g>\d+) was consumed',
+     '{op1} started the next phase of {barrier} ({what}) before the checker saw any wait return for phase {g}.'),
+    (r'generation (?P<g>\d+) consumption does not happen before (?P<what>.+?) on BARRIER epoch \d+ '
+     r'generation (?P<h>\d+)',
+     '{op1} uses {barrier} for phase {h} ({what}). The checker found no synchronization that orders the wait for '
+     'phase {g} before this use.'),
+)]
+BARRIER_USES = {'mbarrier completion issue': 'issue of an asynchronous operation that signals it'}
+BARRIER_REPORTED = 'The checker reported: {message}'
+DEADLOCK_SEEN = 'The simulation stopped because no warp could continue{count}.'
+DEADLOCK_COUNT = re.compile(r'(\d+) blocked warps')
+DEADLOCK_WARPS = re.compile(r'blocked warps: \[([\d, ]+)\]')
+# A blocked wait as the checker describes it: the barrier, the phase and what had arrived.
+MBARRIER_AWAITED = re.compile(r'key mbarrier\[allocation#\d+\+(\d+)\]\[op=\d+\]@cta\[(\d+)\]\S* phase (\d+);.*?'
+                              r'arrival_count=(\d+)/(\d+), transactions=(\d+)/(\d+)')
+NAMED_AWAITED = re.compile(r'key named_barrier\[(\d+)\]\[op=\d+\]@cta\[(\d+)\]\S*;.*?arrival_count=(\d+)/(\d+)')
+MBARRIER_HAS = ' for phase value {2} on ' + BARRIER_NAME.format('{0}', '{1}') + (
+    ' (recorded: {3} of {4} arrivals, {5} of {6} transaction bytes)')
+NAMED_HAS = ' at named barrier {0} of CTA {1} (recorded: {2} of {3} threads arrived)'
+BLOCKED_WAITS_SHOWN = 2
+BARRIER_MESSAGE_KEPT = 400
+# The same for an access past the end of the CTA's shared memory (harness_check.UNSETTLED_OOB in the form that
+# says so): the checker names the address, the memory's size and the nearest view, and leaves open what the GPU
+# does with it.
+ACCESS_STOP = '{tool} gives no verdict because of a shared-memory access in the simulated kernel. {seen} {undecided}'
+ACCESS_UNDECIDED = ('The tool did not crash. It does not know whether this access faults on the GPU, so this is neither a '
+                    'proven defect nor a clean result.')
+ACCESS_MESSAGE = re.compile(
+    r'raw shared address (?P<address>\d+) \(lane (?P<lane>\d+)\) exceeds allocation or does not name a declared '
+    r"shared-memory view: the CTA's shared memory is bytes \[0, (?P<size>\d+)\) and the address is (?P<past>the first "
+    r'byte past its end|\d+ bytes past its end)(?:; the nearest declared view is (?P<view>[^\n]*?\d+ bytes long), and '
+    r'the address is (?P<beside>[^\n]*))?')
+ACCESS_SEEN = ("Lane {lane} of {op} accessed shared-memory address {address}. The CTA's shared memory is bytes [0, {size}), "
+               'so the address is {past}.')
+ACCESS_VIEW = ' The nearest declared view is {view}{beside}.'
+
+
+def barrier_operation(kernel, warp, op, site):
+    """'warp 5 at kernel.py:524 `...`': site(kernel, op) is the operation's kernel.py line, else None."""
+    line = site(kernel, op)
+    return f'warp {warp}' + (f' at {line}' if line else '')
+
+
+def blocked_at(details, site):
+    """The first BLOCKED_WAITS_SHOWN different blocked waits a deadlock records, each a warp, its line and what
+    its barrier had received; '' when it records none in a known form."""
+    shown, seen = [], set()
+    blocked = details.get('blocked_operations')
+    for item in blocked if isinstance(blocked, list) else []:
+        operation = item.get('operation') if isinstance(item, dict) else None
+        text = str(item.get('description') or '') if isinstance(item, dict) else ''
+        mbarrier, named = MBARRIER_AWAITED.search(text), NAMED_AWAITED.search(text)
+        if not (mbarrier or named):
+            continue
+        operation = operation if isinstance(operation, dict) else {}
+        # The same wait in another warp or CTA is listed once.
+        key = (operation.get('source_op_id'), *(mbarrier.group(1, 3, 4, 5, 6, 7) if mbarrier else named.group(1, 3, 4)))
+        if key in seen or len(shown) == BLOCKED_WAITS_SHOWN:
+            continue
+        seen.add(key)
+        who = barrier_operation(operation.get('kernel_index'), item.get('warp_id'), operation.get('source_op_id'), site)
+        shown.append(f' For example, {who} waits' if not shown else f'; {who} waits')
+        shown[-1] += MBARRIER_HAS.format(*mbarrier.groups()) if mbarrier else NAMED_HAS.format(*named.groups())
+    return ''.join(shown) + ('.' if shown else '')
+
+
+def barrier_seen(finding, site, where):
+    """What the checker saw at the barrier of a finding, in plain words; the checker's own message when it is in
+    no known form. site gives an operation's kernel.py line (barrier_operation), where the finding's."""
+    message, details = finding['message'], finding.get('details')
+    details = details if isinstance(details, dict) else {}
+    if finding['kind'] == 'deadlock':
+        count, warps = DEADLOCK_COUNT.search(message), DEADLOCK_WARPS.search(message)
+        count = count[1] if count else len(warps[1].split(',')) if warps else None
+        waits = blocked_at(details, site)
+        return (DEADLOCK_SEEN.format(count=f': {count} warps were blocked' if count else '')
+                + (waits or f' Where: {where}.'))
+    for pattern, text in BARRIER_SEEN:
+        found = pattern.search(message)
+        if found is None:
+            continue
+        ids = BARRIER_OPERATION_IDS.findall(message[found.start():])
+        own = details.get('operation')
+        if not ids and isinstance(own, dict):
+            ids = [(own.get('kernel_index'), own.get('global_warp_id'), own.get('source_op_id'))]
+        # Each operation once, in order: a wait's message repeats it.
+        ids = list(dict.fromkeys(tuple(int(i) for i in one) for one in ids if None not in one))
+        operations = [barrier_operation(*one, site) for one in ids] or ['a warp']
+        named = {k: BARRIER_USES.get(v, v) for k, v in found.groupdict().items()}
+        seen = text.format(barrier=BARRIER_NAME.format(*BARRIER_PLACE.search(found[0]).groups()), op1=operations[0],
+                           op2=operations[-1], **named)
+        seen = seen[0].upper() + seen[1:]
+        return seen if any('kernel.py:' in one for one in operations) else f'{seen} Where: {where}.'
+    text = message if len(message) <= BARRIER_MESSAGE_KEPT else message[:BARRIER_MESSAGE_KEPT - 3] + '...'
+    return f'{BARRIER_REPORTED.format(message=text)}. Where: {where}.'
+
+
+
+def access_seen(finding, site, where):
+    """Which access past the end of the CTA's shared memory a finding names, in plain words, or None when its
+    message is not in that form; site and where as in barrier_seen."""
+    found = ACCESS_MESSAGE.search(finding['message'])
+    if finding.get('kind') != 'oob' or found is None:
+        return None
+    details = finding.get('details')
+    own = details.get('operation') if isinstance(details, dict) else None
+    ids = [own.get(k) for k in ('kernel_index', 'global_warp_id', 'source_op_id')] if isinstance(own, dict) else [None]
+    warp = re.match(r'warp (\d+) ', finding['message'])
+    operation = (barrier_operation(*ids, site) if None not in ids else f'warp {warp[1]}' if warp else 'a warp')
+    seen = ACCESS_SEEN.format(op=operation, **found.groupdict())
+    if found['view']:
+        beside = '' if found['beside'] == found['past'] else f'; the address is {found["beside"]}'
+        seen += ACCESS_VIEW.format(view=found['view'], beside=beside)
+    return seen if 'kernel.py:' in operation else f'{seen} Where: {where}.'
+
+
+def no_verdict_stop(result, source=''):
+    """What the checker saw, for a check without a verdict (checker_execution), or a probe's first such step, whose
+    first unfinished finding is a barrier finding (BARRIER_STOP) or an access past the end of the CTA's shared
+    memory (ACCESS_STOP); None otherwise."""
+    report = result.get('report')
+    if result.get('failure_kind') != 'checker_execution' or not isinstance(report, dict):
+        return None
+    if isinstance(report.get('steps'), dict):
+        stops = (no_verdict_stop(step, source) for step in report['steps'].values() if isinstance(step, dict))
+        return next((stop for stop in stops if stop), None)
+    findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
+    first = next((f for f in findings if finding_class(f) in ('unfinished', 'unclassified')), None)
+    if first is None or not isinstance(first.get('message'), str):
+        return None
+    lines, operations = source.splitlines(), operation_lines(findings)
+
+    def site(kernel, op):
+        chain = operations.get((kernel, op))
+        return _statement(lines, chain[-1], chain[:-1]) if chain else None
+    tool, where = result.get('tool') or 'check', finding_where(first, lines, operations)
+    access = access_seen(first, site, where)
+    if access:
+        return ACCESS_STOP.format(tool=tool, seen=access, undecided=ACCESS_UNDECIDED)
+    if first.get('kind') not in ENGINE_INTERNAL_KINDS or not BARRIER_KIND.fullmatch(first['kind']):
+        return None
+    return BARRIER_STOP.format(tool=tool, seen=barrier_seen(first, site, where), undecided=UNDECIDED)
+
+
+def stop_note(stop):
+    """The summary's sentence for a no_verdict_stop text; None for any other text."""
+    return (BARRIER_NOTE if str(stop).endswith(UNDECIDED) else ACCESS_NOTE if str(stop).endswith(ACCESS_UNDECIDED)
+            else None)
+
+
+def stop_text_growth(result):
+    """How many bytes longer a result is by no_verdict_stop's text than by the generic texts it replaces: added to the
+    printed budget, so that the text displaces no finding."""
+    steps = (result.get('report') or {}).get('steps') if isinstance(result.get('report'), dict) else None
+    grown = sum(stop_text_growth(step) for step in steps.values()) if isinstance(steps, dict) else 0
+    note = stop_note(result.get('next_step'))
+    if note:
+        grown += _size(result['next_step']) - _size(NEXT_STEPS['checker_execution'])
+        grown += len(note) - len(INCOMPLETE) if result.get('tool') != 'probe' else 0
+    return grown
+
+
 PRINTED_KEYS = ('verdict', 'findings', 'findings_total', 'findings_truncated', 'summary', 'analysis_normalization')
 
 
@@ -1947,15 +2227,89 @@ def printed_report(report):
     return {k: report[k] for k in PRINTED_KEYS if k in report}
 
 
-def main(argv=None, workspace=Path('/workspace'), stdout=None):
+# Every result the model's command prints or saves has the same fields: `reason`, one line that says why the check
+# did not pass (null when it passed), and `report`, for a check without one an empty report that says so. Added
+# last, so that no other field, status or exit code depends on them.
+REASON_CHARS = 300
+NO_REPORT = '{tool} produced no report (see reason).'
+REPORT_LEFT_OUT = 'The report of {tool} is too large to print; it is in full_report.'
+NOT_FINISHED = '{running} had not finished when this was written.'
+FINDINGS_REASON = '{count} finding{s}; the first: {kind}: {message} ({where})'
+NO_VERDICT_REASON = 'no verdict; the first finding: {kind}: {message} ({where})'
+NOT_PASSED = '{tool} did not pass; see report.'
+MISMATCH_REASON = 'the NumSim outputs differ from the expected ones; see report.'
+
+
+def reason_of(result):
+    """The result's reason: the failed step's for a probe, else its error, its first finding or its verdict."""
+    if 'reason' in result:
+        return result['reason']
+    report, tool = result.get('report'), result.get('tool')
+    report = report if isinstance(report, dict) else {}
+    if result.get('status') == 'unfinished':
+        return NOT_FINISHED.format(running=result.get('running') or tool)
+    if result.get('failure_kind') is None and 'error' not in result and report.get('ok') is not False:
+        return None
+    for name, step in (report.get('steps') or {}).items():
+        reason = reason_of(step) if isinstance(step, dict) else None
+        if reason:
+            return _line(f'{name}: {reason}', REASON_CHARS)
+    findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
+    if isinstance(result.get('error'), str) and result['error'].strip():
+        reason = result['error'].strip()
+    elif stop_note(result.get('next_step')):
+        reason = stop_note(result['next_step'])
+    elif findings:
+        first = findings[0]
+        count = max(len(findings), _int(report.get('findings_total')) or 0)
+        # The place last and whole, so a long message is cut, not the place.
+        place = _line(str(first.get('where', NO_LINE)), 120)
+        shape = FINDINGS_REASON if result.get('failure_kind') == 'checker_findings' else NO_VERDICT_REASON
+        fields = dict(count=count, s='' if count == 1 else 's', kind=first.get('kind'), where=place)
+        room = REASON_CHARS - len(shape.format(message='', **fields))
+        reason = shape.format(message=_line(str(first.get('message')), max(room, 40)), **fields)
+    elif result.get('failure_kind') == 'numerical_mismatch':
+        reason = MISMATCH_REASON
+    elif isinstance(report.get('summary'), str):
+        reason = report['summary']
+    else:
+        reason = NOT_PASSED.format(tool=tool)
+    return _line(' '.join(reason.split()), REASON_CHARS)
+
+
+def one_shape(result, whole=None):
+    """The result with reason and report on it and on each probe step. whole: the same result before it was cut to
+    the printed budget, whose reasons it keeps."""
+    whole = result if whole is None else whole
+    report = result.get('report')
+    if not isinstance(report, dict):
+        tool = result.get('tool') or 'the check'
+        summary = (REPORT_LEFT_OUT if isinstance(whole.get('report'), dict) and whole is not result
+                   and 'error' not in whole and whole.get('status') != 'unfinished' else NO_REPORT).format(tool=tool)
+        report = ({'verdict': None, 'findings': [], 'summary': summary} if tool in ('synccheck', 'racecheck')
+                  else {'ok': False, **({'steps': {}} if tool == 'probe' else {}), 'summary': summary})
+    elif isinstance(report.get('steps'), dict):
+        steps = whole['report']['steps'] if isinstance((whole.get('report') or {}).get('steps'), dict) else {}
+        report = {**report, 'steps': {name: one_shape(step, steps.get(name)) if isinstance(step, dict) else step
+                                      for name, step in report['steps'].items()}}
+    first = {k: result[k] for k in ('not_the_submission', 'status') if k in result}
+    return {**first, 'reason': reason_of(whole), **{k: v for k, v in result.items() if k not in first and k != 'reason'},
+            'report': report}
+
+
+def parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=['probe', 'synccheck', 'racecheck', 'dump', 'numsim'])
     parser.add_argument('path', nargs='?', default='/workspace/kernel.py')
     parser.add_argument('--entry', metavar='NAME', help='check the test kernel NAME of the file, with any parameters, '
                         'instead of the submission (dump, synccheck, racecheck, probe)')
-    options = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None, workspace=Path('/workspace'), stdout=None):
+    options = parser().parse_args(argv)
     if options.entry and options.mode == 'numsim':
-        parser.error(NO_TEST_NUMSIM)
+        parser().error(NO_TEST_NUMSIM)
     global PROGRESS
     artifact = str(workspace / (options.mode + '-report.json'))
 
@@ -1970,12 +2324,15 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
         # Line text is quoted only from the bytes that were checked: kernel.py may have changed since.
         if hashlib.sha256(source.encode()).hexdigest() != result.get('source_sha256'):
             source = ''
-        result = with_where(with_next_steps(with_facts(result, source), options.entry), source)
+        result = with_where(with_next_steps(with_facts(result, source), options.entry, source), source)
         return {**label, **bound_result(result, SAVED_BUDGET)}
-    PROGRESS = Progress(options.mode, options.path, Path(artifact), progress_stream() if stdout is None else None,
-                        saved)
     try:
+        PROGRESS = Progress(options.mode, options.path, Path(artifact), progress_stream() if stdout is None else None,
+                            saved)
         result = check(options.path, options.mode, *([options.entry] if options.entry else []))
+    except (OSError, UnicodeDecodeError) as exc:  # the kernel file cannot be read
+        result = {'status': 'failed', 'stage': options.mode, 'failure_kind': 'checker_execution', 'tool': options.mode,
+                  'source_sha256': None, 'error': f'{type(exc).__name__}: {exc}'}
     finally:
         PROGRESS = None
     # diagnostic's proven marks and unclassified kinds are for the CPU gate; the model's own check shows
@@ -1989,28 +2346,95 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
     # A check fails on its failure_kind (diagnostic): a check whose findings are all unproven passes.
     failed = 'error' in result or result.get('failure_kind') is not None or report.get('ok') is False
     result = saved(result)  # the printed result is bounded further, to fit the tool output
-    serialized = json.dumps(result, separators=(',', ':'), default=str)
+    emit(result, options.mode, workspace, label, stdout)
+    return 1 if failed else 0
+
+
+def emit(result, mode, workspace, label, stdout=None):
+    """Write a result (main's saved) to its report files and print it, both with reason and report (one_shape)."""
+    whole = one_shape(result)
+    serialized = json.dumps(whole, separators=(',', ':'), default=str)
+    artifact = str(workspace / (mode + '-report.json'))
     Path(artifact).write_text(serialized)
     history = workspace / 'harness-reports'
     history.mkdir(exist_ok=True)
-    archived = history / (options.mode + '-' + result['source_sha256'] + '.json')
+    archived = history / (mode + '-' + (result['source_sha256'] or 'unread') + '.json')
     archived.write_text(serialized)
-    if 'report' in result and options.mode in ('synccheck', 'racecheck'):
+    if 'report' in result and mode in ('synccheck', 'racecheck'):
         result['report'] = printed_report(result['report'])
-    steps = (result.get('report') or {}).get('steps') if options.mode == 'probe' else None
+    steps = (result.get('report') or {}).get('steps') if mode == 'probe' else None
     if isinstance(steps, dict):
         # A probe prints each check step's report as the check itself does.
         result['report'] = {**result['report'], 'steps': {
             name: {**step, 'report': printed_report(step['report'])}
             if name in ('synccheck', 'racecheck') and isinstance(step, dict) and isinstance(step.get('report'), dict)
             else step for name, step in steps.items()}}
-    budget = PRINTED_BUDGET - 400 - (_size(label) if label else 0)
-    printed = {**label, **bound_result(result, budget, compact=True)}
+    budget = PRINTED_BUDGET - 400 - (_size(label) if label else 0) + stop_text_growth(result)
+    printed = one_shape({**label, **bound_result(result, budget, compact=True)}, whole)
     printed['full_report'] = artifact
     printed['archived_report'] = str(archived)
     print(json.dumps(printed, separators=(',', ':'), default=str), file=stdout)
-    return 1 if failed else 0
+    if PRINTED is not None:
+        sys.stdout.flush()
+        os.write(PRINTED, b'1')
+
+
+# ---- A check that was killed or stopped (supervise) ------------------------------------------------
+STOPPED_BY = {'SIGTERM': 'was stopped by SIGTERM (what `timeout` sends)', 'SIGINT': 'was stopped by SIGINT',
+              'SIGHUP': 'was stopped by SIGHUP'}
+KILLED_CPU = "was stopped at the sandbox's per-process CPU-time limit of {limit} s"
+KILLED = ('was killed (SIGKILL), as the sandbox does when its memory runs out; the process had used up to {memory:.1f} '
+          'GiB of memory')
+CRASHED = 'ended with {signal}'
+ENDED_REASON = '{tool} {how} while {running} was running, {seconds:.0f} s after it started.'
+ENDED_STEPS = ' The steps before it finished ({steps}); their results are in report.steps.'
+ENDED_NEXT_STEP = ('This check did not finish, so it says nothing about the kernel either way; the results of finished '
+                   'steps stand.')
+
+
+def ended(end, argv=None, workspace=Path('/workspace'), stdout=None):
+    """Print and save the result of a check whose process was killed or stopped: what ended it, in which step, and
+    the finished steps' results, which the running check kept in its report file (Progress)."""
+    import resource
+    options = parser().parse_args(argv)
+    path = workspace / (options.mode + '-report.json')
+    try:
+        kept = json.loads(path.read_text()) if path.stat().st_mtime >= end['begun'] - 1 else {}
+    except (OSError, ValueError):
+        kept = {}
+    # Another check that runs at the same time writes the same file.
+    kept = kept if (kept.get('status'), kept.get('command_pid')) == ('unfinished', os.getpid()) else {}
+    running = kept.get('running') or options.mode
+    steps = (kept.get('report') or {}).get('steps') or {}
+    name, (limit, _) = signal.Signals(end['signal']).name, resource.getrlimit(resource.RLIMIT_CPU)
+    if end['stopped']:
+        how = STOPPED_BY.get(name, CRASHED.format(signal=name))
+    elif limit != resource.RLIM_INFINITY and end['cpu_seconds'] >= limit - 1:
+        how = KILLED_CPU.format(limit=limit)
+    elif name == 'SIGKILL':
+        how = KILLED.format(memory=end['memory_bytes'] / 1024**3)
+    else:
+        how = CRASHED.format(signal=name)
+    reason = ENDED_REASON.format(tool=options.mode, how=how, running=running, seconds=end['seconds'])
+    if steps:
+        reason += ENDED_STEPS.format(steps=', '.join(steps))
+    try:
+        sha256 = kept.get('source_sha256') or hashlib.sha256(Path(options.path).read_bytes()).hexdigest()
+    except OSError:
+        sha256 = None
+    result = {'status': 'unfinished', 'stage': running, 'failure_kind': 'checker_execution', 'source_sha256': sha256,
+              'tool': options.mode, 'running': running, 'reason': reason, 'next_step': ENDED_NEXT_STEP}
+    if options.mode == 'probe':
+        result['report'] = {'ok': False, 'steps': steps}
+    label = {'not_the_submission': NOT_THE_SUBMISSION.format(name=options.entry)} if options.entry else {}
+    emit({**label, **result}, options.mode, workspace, label, stdout)
 
 
 if __name__ == '__main__':
+    if ENDED is not None:
+        try:
+            ended(ENDED)
+        except BrokenPipeError:
+            pass
+        end_by(ENDED['signal'])
     raise SystemExit(main())

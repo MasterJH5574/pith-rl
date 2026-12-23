@@ -1,0 +1,394 @@
+{
+ "late completion": {
+  "from": "5474515.949 episode 12 turn 52",
+  "tool": "racecheck",
+  "report": {
+   "verdict": "error",
+   "findings": [
+    {
+     "status": "error",
+     "kind": "mbarrier_completion_after_generation_complete",
+     "id": "racecheck:mbarrier_completion_after_generation_complete:182abe3c6d4dff16",
+     "message": "transaction completion targeted already-complete mbarrier PhysicalBarrierId { allocation_id: 0, byte_offset: 227456, target_global_cta_id: 0 } generation 0 (CompletedUnconsumed); prior event: kernel:0/warp:11/seq:50/source:op:1018/loops:[op:1065@0,op:1033@0]",
+     "details": {
+      "kind": "mbarrier_completion_after_generation_complete",
+      "effect": "mbarrier.complete_tx",
+      "operation": {
+       "kernel_index": 0,
+       "global_warp_id": 11,
+       "per_warp_sequence": 50,
+       "source_op_id": 1018,
+       "loop_frames": [
+        {
+         "loop_site_id": 1065,
+         "iteration_ordinal": 0
+        },
+        {
+         "loop_site_id": 1033,
+         "iteration_ordinal": 0
+        }
+       ]
+      },
+      "message": "transaction completion targeted already-complete mbarrier PhysicalBarrierId { allocation_id: 0, byte_offset: 227456, target_global_cta_id: 0 } generation 0 (CompletedUnconsumed); prior event: kernel:0/warp:11/seq:50/source:op:1018/loops:[op:1065@0,op:1033@0]",
+      "domain": "synchronization"
+     }
+    }
+   ],
+   "findings_total": 1,
+   "findings_truncated": false,
+   "summary": "racecheck ERROR (1 findings, native execution)."
+  }
+ },
+ "overtaken wait": {
+  "from": "5474515.949 episode 4 turn 119",
+  "tool": "synccheck",
+  "report": {
+   "verdict": "error",
+   "findings": [
+    {
+     "status": "error",
+     "kind": "fixed_sync_protocol_error",
+     "id": "synccheck:fixed_sync_protocol_error:87e9b01b0c27279d",
+     "message": "fixed synchronization program rejected ValidateExit: fixed Mbarrier protocol rejected kernel:0/warp:5/seq:37/source:op:2261/loops:[op:8402@0]: mbarrier PhysicalBarrierId { allocation_id: 0, byte_offset: 211112, target_global_cta_id: 0 } generation 0 wait kernel:0/warp:5/seq:37/source:op:2261/loops:[op:8402@0] can be overtaken by generation 1 completion; next mutation kernel:0/warp:0/seq:6068/source:op:2203/loops:[op:2239@1]",
+     "details": {
+      "message": "fixed synchronization program rejected ValidateExit: fixed Mbarrier protocol rejected kernel:0/warp:5/seq:37/source:op:2261/loops:[op:8402@0]: mbarrier PhysicalBarrierId { allocation_id: 0, byte_offset: 211112, target_global_cta_id: 0 } generation 0 wait kernel:0/warp:5/seq:37/source:op:2261/loops:[op:8402@0] can be overtaken by generation 1 completion; next mutation kernel:0/warp:0/seq:6068/source:op:2203/loops:[op:2239@1]",
+      "operation": {
+       "kernel_index": 0,
+       "global_warp_id": 5,
+       "per_warp_sequence": 37,
+       "source_op_id": 2261,
+       "loop_frames": [
+        {
+         "loop_site_id": 8402,
+         "iteration_ordinal": 0
+        }
+       ],
+       "source": {
+        "source_op_id": 2261,
+        "kind": "Call",
+        "op_name": "tirx.cuda.mbarrier_wait",
+        "source_text": "T.cuda.mbarrier_wait(T.address_of(v_1[v[0]]), v_2[0] ^ 0)",
+        "source_span": {
+         "kind": "sequential",
+         "spans": [
+          {
+           "kind": "span",
+           "source_name": "/workspace/kernel.py",
+           "line": 583,
+           "column": 1,
+           "end_line": 583,
+           "end_column": 27
+          },
+          {
+           "kind": "span",
+           "source_name": "/workspace/kernel.py",
+           "line": 524,
+           "column": 1,
+           "end_line": 524,
+           "end_column": 66
+          },
+          {
+           "kind": "span",
+           "source_name": "/opt/venv/lib/python3.12/site-packages/tvm_tirx/backend/cuda/lang/pipeline.py",
+           "line": 194,
+           "column": 9,
+           "end_line": 194,
+           "end_column": 82
+          }
+         ]
+        }
+       }
+      },
+      "kind": "fixed_sync_protocol_error",
+      "protocol": "Mbarrier",
+      "transition": "ValidateExit",
+      "source": "fixed Mbarrier protocol rejected kernel:0/warp:5/seq:37/source:op:2261/loops:[op:8402@0]: mbarrier PhysicalBarrierId { allocation_id: 0, byte_offset: 211112, target_global_cta_id: 0 } generation 0 wait kernel:0/warp:5/seq:37/source:op:2261/loops:[op:8402@0] can be overtaken by generation 1 completion; next mutation kernel:0/warp:0/seq:6068/source:op:2203/loops:[op:2239@1]",
+      "related_operations": [
+       {
+        "kernel_index": 0,
+        "global_warp_id": 0,
+        "per_warp_sequence": 6068,
+        "source_op_id": 2203,
+        "loop_frames": [
+         {
+          "loop_site_id": 2239,
+          "iteration_ordinal": 1
+         }
+        ],
+        "source": {
+         "source_op_id": 2203,
+         "kind": "Call",
+         "op_name": "tirx.ptx.tcgen05_commit_multicast",
+         "source_text": "T.ptx.tcgen05(T.cuda.cvta_generic_to_shared(T.address_of(v_1[v[0]])), T.Cast(\"uint16\", v_2[0]), \"commit\", \"cta_group::2\", \"mbarrier::arrive::one\", \"shared::cluster\", \"multicast::cluster\", \"b64\", \"\")",
+         "source_span": {
+          "kind": "sequential",
+          "spans": [
+           {
+            "kind": "span",
+            "source_name": "/workspace/kernel.py",
+            "line": 477,
+            "column": 1,
+            "end_line": 477,
+            "end_column": 47
+           },
+           {
+            "kind": "span",
+            "source_name": "/opt/venv/lib/python3.12/site-packages/tvm_tirx/backend/cuda/lang/pipeline.py",
+            "line": 317,
+            "column": 17,
+            "end_line": 320,
+            "end_column": 83
+           }
+          ]
+         }
+        }
+       }
+      ],
+      "witness": [],
+      "witness_evidence": []
+     }
+    }
+   ],
+   "findings_total": 1,
+   "findings_truncated": false,
+   "summary": "synccheck ERROR (1 findings, native execution)."
+  }
+ },
+ "initialization order": {
+  "from": "5474515.1248 episode 10 evaluation 002",
+  "tool": "synccheck",
+  "report": {
+   "verdict": "error",
+   "findings": [
+    {
+     "status": "error",
+     "id": "synccheck:mbarrier_init_not_happens_before_use:838b46c3007fe02d",
+     "kind": "mbarrier_init_not_happens_before_use",
+     "message": "mbarrier.init does not happen before mbarrier completion issue on PhysicalBarrierId { allocation_id: 4, byte_offset: 8, target_global_cta_id: 4 } epoch 0 generation 0",
+     "details": {
+      "kind": "mbarrier_init_not_happens_before_use",
+      "effect": "mbarrier.completion_issue",
+      "operation": {
+       "kernel_index": 0,
+       "global_warp_id": 39,
+       "per_warp_sequence": 8,
+       "source_op_id": 7565,
+       "loop_frames": [],
+       "source": {
+        "source_op_id": 7565,
+        "kind": "Call",
+        "op_name": "tirx.ptx.cp_async_bulk_tensor_g2s_cluster",
+        "source_text": "T.ptx.cp(T.cuda.cvta_generic_to_shared(T.address_of(v_1[v[0], 0, 0])), T.reinterpret(T.address_of(x_tmap), ty=T.Ptr(T.void)), T.int32(0), bx // 8 * 128, T.cuda.cvta_generic_to_shared(T.address_of(v_2[v[0]])), \"async\", \"bulk\", \"tensor\", \"2d\", \"shared::cluster\", \"global\", \"\", \"mbarrier::complete_tx::bytes\", \"\", \"cta_group::1\", \"\", \"\")",
+        "source_span": {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 168,
+         "column": 1,
+         "end_line": 168,
+         "end_column": 43
+        }
+       }
+      },
+      "message": "mbarrier.init does not happen before mbarrier completion issue on PhysicalBarrierId { allocation_id: 4, byte_offset: 8, target_global_cta_id: 4 } epoch 0 generation 0"
+     }
+    }
+   ],
+   "findings_total": 1,
+   "findings_truncated": false,
+   "summary": "synccheck ERROR (1 findings, native execution)"
+  }
+ },
+ "deadlock": {
+  "from": "5474515.1248 episode 12 evaluation 001",
+  "tool": "synccheck",
+  "report": {
+   "verdict": "error",
+   "findings": [
+    {
+     "status": "error",
+     "id": "synccheck:deadlock:71d154503a0c1fcb",
+     "kind": "deadlock",
+     "message": "executor deadlock after 2048 polls; 1024 blocked warps and 1024 synchronization waits; structured details are retained as a bounded summary",
+     "details": {
+      "kind": "deadlock",
+      "message": "executor deadlock after 2048 polls; 1024 blocked warps and 1024 synchronization waits; structured details are retained as a bounded summary",
+      "operation": {
+       "kernel_index": 0,
+       "global_warp_id": 0,
+       "per_warp_sequence": 19,
+       "source_op_id": 222,
+       "loop_frames": [],
+       "source": {
+        "source_op_id": 222,
+        "kind": "Call",
+        "op_name": "tirx.cuda.mbarrier_wait",
+        "source_text": "T.cuda.mbarrier_wait(T.address_of(v[0]), 0)",
+        "source_span": {
+         "kind": "sequential",
+         "spans": [
+          {
+           "kind": "span",
+           "source_name": "/workspace/kernel.py",
+           "line": 76,
+           "column": 1,
+           "end_line": 76,
+           "end_column": 33
+          },
+          {
+           "kind": "span",
+           "source_name": "/opt/venv/lib/python3.12/site-packages/tvm_tirx/backend/cuda/lang/pipeline.py",
+           "line": 194,
+           "column": 9,
+           "end_line": 194,
+           "end_column": 82
+          }
+         ]
+        }
+       }
+      },
+      "blocked_operations": [
+       {
+        "warp_id": 0,
+        "awaited_operation": "mbarrier.try_wait",
+        "phase": 0,
+        "description": "warp 0 awaits mbarrier.try_wait key mbarrier[allocation#0+72][op=0]@cta[0]#path=[72] phase 0; arrived=[], missing=[], expected=[], arrival_count=0/1, transactions=0/0",
+        "operation": {
+         "kernel_index": 0,
+         "global_warp_id": 0,
+         "per_warp_sequence": 19,
+         "source_op_id": 222,
+         "loop_frames": [],
+         "source": {
+          "source_op_id": 222,
+          "kind": "Call",
+          "op_name": "tirx.cuda.mbarrier_wait",
+          "source_text": "T.cuda.mbarrier_wait(T.address_of(v[0]), 0)",
+          "source_span": {
+           "kind": "sequential",
+           "spans": [
+            {
+             "kind": "span",
+             "source_name": "/workspace/kernel.py",
+             "line": 76,
+             "column": 1,
+             "end_line": 76,
+             "end_column": 33
+            },
+            {
+             "kind": "span",
+             "source_name": "/opt/venv/lib/python3.12/site-packages/tvm_tirx/backend/cuda/lang/pipeline.py",
+             "line": 194,
+             "column": 9,
+             "end_line": 194,
+             "end_column": 82
+            }
+           ]
+          }
+         }
+        }
+       },
+       {
+        "warp_id": 1,
+        "awaited_operation": "mbarrier.try_wait",
+        "phase": 0,
+        "description": "warp 1 awaits mbarrier.try_wait key mbarrier[allocation#0+72][op=0]@cta[0]#path=[72] phase 0; arrived=[], missing=[], expected=[], arrival_count=0/1, transactions=0/0",
+        "operation": {
+         "kernel_index": 0,
+         "global_warp_id": 1,
+         "per_warp_sequence": 6,
+         "source_op_id": 222,
+         "loop_frames": [],
+         "source": {
+          "source_op_id": 222,
+          "kind": "Call",
+          "op_name": "tirx.cuda.mbarrier_wait",
+          "source_text": "T.cuda.mbarrier_wait(T.address_of(v[0]), 0)",
+          "source_span": {
+           "kind": "sequential",
+           "spans": [
+            {
+             "kind": "span",
+             "source_name": "/workspace/kernel.py",
+             "line": 76,
+             "column": 1,
+             "end_line": 76,
+             "end_column": 33
+            },
+            {
+             "kind": "span",
+             "source_name": "/opt/venv/lib/python3.12/site-packages/tvm_tirx/backend/cuda/lang/pipeline.py",
+             "line": 194,
+             "column": 9,
+             "end_line": 194,
+             "end_column": 82
+            }
+           ]
+          }
+         }
+        }
+       }
+      ],
+      "blocked_operations_total": 64,
+      "blocked_operations_truncated": true,
+      "blocked_warp_count": 1024,
+      "blocked_operation_count": 1024,
+      "retained_blocked_operation_count": 64,
+      "omitted_blocked_operation_count": 960,
+      "stalled_operations": [],
+      "stalled_operation_count": 0,
+      "retained_stalled_operation_count": 0,
+      "omitted_stalled_operation_count": 0,
+      "diagnostic_retention": "bounded_summary"
+     }
+    }
+   ],
+   "findings_total": 1,
+   "findings_truncated": false,
+   "summary": "synccheck ERROR (1 findings, native execution)"
+  }
+ },
+ "phase value": {
+  "from": "5474515.949 episode 15",
+  "tool": "synccheck",
+  "report": {
+   "verdict": "error",
+   "findings": [
+    {
+     "status": "error",
+     "kind": "mbarrier_invalid_phase",
+     "id": "synccheck:mbarrier_invalid_phase:43c06b9fe9ffb232",
+     "message": "mbarrier wait phase for PhysicalBarrierId { allocation_id: 4, byte_offset: 8192, target_global_cta_id: 4 } must be 0 or 1, got 2 at kernel:0/warp:32/seq:278/source:op:1935/loops:[]",
+     "details": {
+      "kind": "mbarrier_invalid_phase",
+      "effect": "mbarrier.wait",
+      "operation": {
+       "kernel_index": 0,
+       "global_warp_id": 32,
+       "per_warp_sequence": 278,
+       "source_op_id": 1935,
+       "loop_frames": [],
+       "source": {
+        "source_op_id": 1935,
+        "kind": "Call",
+        "op_name": "tirx.cuda.mbarrier_wait",
+        "source_text": "T.cuda.mbarrier_wait(T.address_of(v[0]), v_1[0])",
+        "source_span": {
+         "kind": "span",
+         "source_name": "/workspace/kernel.py",
+         "line": 114,
+         "column": 1,
+         "end_line": 114,
+         "end_column": 67
+        }
+       }
+      },
+      "message": "mbarrier wait phase for PhysicalBarrierId { allocation_id: 4, byte_offset: 8192, target_global_cta_id: 4 } must be 0 or 1, got 2 at kernel:0/warp:32/seq:278/source:op:1935/loops:[]"
+     }
+    }
+   ],
+   "findings_total": 1,
+   "findings_truncated": false,
+   "summary": "synccheck ERROR (1 findings, native execution)."
+  }
+ }
+}

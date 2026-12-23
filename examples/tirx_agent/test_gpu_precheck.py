@@ -341,7 +341,7 @@ class RunKernelCheckTest(unittest.TestCase):
             ('--set', 'Z=1'): 'run_kernel: k has no parameter Z; its parameters: X, Y, n',
             ('--set', 'n=np.ones(3)'): 'run_kernel: Parameter n is a scalar; got an array of shape (3,)',
             ('--expect', 'n=1'): 'run_kernel: --expect n: not a tensor parameter; they are: X, Y',
-            ('--expect', 'Y=X * 2'): "run_kernel: --expect Y= 'X * 2': NameError: name 'X' is not defined",
+            ('--expect', 'Y=Z * 2'): "run_kernel: --expect Y= 'Z * 2': NameError: name 'Z' is not defined",
             ('--set', 'X=np.ones((8, 4))', '--expect', 'Y=np.ones((3, 3))'):
                 '--expect Y: expected shape (3, 3), output shape (8, 4)',
             ('--show', 'Y[9]'): "run_kernel: --show 'Y[9]': IndexError: index 9 is out of bounds for axis 0 with size 8",
@@ -362,6 +362,8 @@ class RunKernelCheckTest(unittest.TestCase):
     def test_borderline_runs_go_to_the_gpu(self):
         for argv in (('--set', 'X=np.ones((8, 4))', '--expect', 'Y=X * 2', '--atol', '0.1'),
                      ('--set', 'X= np.ones((8, 4))', '--expect', 'Y= \tX * 2'),  # eval drops leading blanks
+                     ('--expect', 'Y=X * 2 + n'),  # filled with --fill
+                     ('--fill', 'nan', '--expect', 'Y=Y * n'),
                      ('--show', 'Y[0]'),
                      ('--show', 'Y[Y > 0][0]'),  # fails only for some outputs
                      ('--show', 'float(Y.sum()) / float(Y.sum())'),

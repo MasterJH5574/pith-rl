@@ -7,7 +7,7 @@ and answers with response.json: the output, the exit code and the files to save.
 sandbox side: it writes the request, waits for the answer (with time limits, so a command never hangs
 on a controller or worker that is gone), saves the files and returns the output and exit code.
 
-While it waits it prints that the wait does not count toward the sandbox's per-command time limit
+While it waits it prints, ahead of the run's output (_show_wait), that the wait does not count toward the sandbox's per-command time limit
 (the worker pauses that limit while a request is out) and, when the controller reports it, the
 request's place in the queue for a GPU slot. A tool stopped by SIGTERM, SIGINT or SIGHUP while it
 waits (a `timeout` around it) writes `cancel` in its request directory: a request not yet sent to the
@@ -21,6 +21,7 @@ from pathlib import Path
 import posixpath
 import shutil
 import signal
+import stat
 import sys
 import time
 import uuid
@@ -66,6 +67,23 @@ def _show(line):
     print(line, file=sys.stderr, flush=True)
 
 
+def _show_wait(line):
+    """Print a line about the wait on the stdout of the command's shell (PID 1 of the sandbox), else on stderr. A
+    command's stderr is shown after all of its stdout, where the line would follow the run's result and read as its
+    cause; the tool's own stdout may be a pipe or a file that is to hold the run's output only."""
+    try:
+        fd = os.open(f'/proc/{os.environ.get("TIRX_GPU_COMMAND_PID", 1)}/fd/1', os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY)
+        try:
+            if stat.S_ISFIFO(os.fstat(fd).st_mode):
+                os.write(fd, (line + '\n').encode())
+                return
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+    _show(line)
+
+
 def _response(directory):
     try:
         return json.loads((directory / 'response.json').read_text())
@@ -82,7 +100,7 @@ def _status(directory, tool, shown):
     if not isinstance(status, dict) or status.get('state') != 'queued' or status == shown:
         return shown
     position = status.get('position')
-    _show(QUEUED.format(tool=tool, position=position) if isinstance(position, int) and position > 0
+    _show_wait(QUEUED.format(tool=tool, position=position) if isinstance(position, int) and position > 0
           else QUEUED_UNORDERED.format(tool=tool))
     return status
 
@@ -147,7 +165,7 @@ def call(request, inputs=b'', *, root=None, accept_seconds=ACCEPT_SECONDS, answe
                     raise Unavailable()
                 time.sleep(POLL_SECONDS)
             if not (directory / 'response.json').exists():
-                _show(WAITING.format(tool=tool))
+                _show_wait(WAITING.format(tool=tool))
             shown = None
             deadline = time.monotonic() + answer_seconds
             while not (directory / 'response.json').exists():

@@ -229,7 +229,7 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual((launches, names), ([], None))
         self.assertIsNone(commands[0].pop('artifacts'))
         self.assertEqual(commands, [{'gpu': True, 'program': (sys.executable, '/opt/trusted/tool_launcher.py', 'a.py'),
-                                     'env_extra': {'X': '1', 'KCORAL_DIR': '/work'}}])
+                                     'env_extra': {'X': '1', 'KCORAL_DIR': '/work', 'PYTHONUNBUFFERED': '1'}}])
         self.assertNotIn('precompile', marks)
 
     def test_only_named_regular_files_are_taken_from_the_prepare_sandbox(self):

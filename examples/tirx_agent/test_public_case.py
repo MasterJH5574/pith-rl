@@ -283,6 +283,17 @@ class CompareStageTests(unittest.TestCase):
                                       f'    axis 0: at 1 of {rows} indices: 1\n    axis 1: at 1 of {columns} indices: 2\n'
                                       '    [1, 2]: actual ', text)
                     self.assertLess(len(text), 4000)
+            # --expect reads the parameters as the launch got them, also one that the kernel changed.
+            name = next(n for n, _, dtype, role in case.buffers if role == 'input' and dtype == 'bfloat16')
+            changed = -kernel.from_storage(case.before[name].shape, 'bfloat16', case.before[name])
+            kernel.keep_outputs(directory / 'case', {**values, name: changed}, [name])
+            code, text, stderr = self.run_stage(directory, '--expect', f'{name}=-{name}', '--expect', f'{name}={name}',
+                                                '--show', f'({name} != 0).any()', '--save-only', f'head={name}[:2, :3]')
+            self.assertEqual(code, 0, text + stderr)
+            self.assertIn(f'expect {name}: MATCH: 0 of {changed.size}', text)
+            self.assertIn(f'expect {name}: MISMATCH: ', text)
+            with np.load(directory / 'o.npz') as saved:  # what is saved is the array after the launch
+                self.assertEqual(saved['head'].tolist(), changed[:2, :3].astype('float32').tolist())
             # The whole output is over the limit of a saved file; a wrong expression is the request's error.
             code, text, _ = self.run_stage(directory, '--save-only', output)
             self.assertIn('not saved: the arrays take', text)
