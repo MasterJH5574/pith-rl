@@ -301,12 +301,12 @@ ORDERS = {
         "mbarrier that a thread's cp.async copies have finished."
         + DOCS + 'mbarrier.md.',
     'one copy, two lanes':
-        'Two threads write the same bytes with the same statement.',
+        'Two threads write overlapping bytes with the same statement, and nothing orders the writes.',
     'global store, load':
-        'No synchronization orders the write by st and the read by ld. A barrier or mbarrier of one CTA orders '
-        'accesses of its own threads only, not those of different CTAs.',
+        'No synchronization orders the write by st and the read by ld. A barrier of one CTA orders only '
+        "accesses of that CTA's threads; no barrier or mbarrier orders accesses of CTAs in different clusters.",
     'one store, two lanes':
-        'Two threads write the same bytes with the same statement.',
+        'Two threads write overlapping bytes with the same statement, and nothing orders the writes.',
     'copy, then mma read of another warp':
         'The checker found no order between the write by cp.async (generic memory proxy) and the read by '
         'tcgen05.mma (async proxy); a barrier or wait alone does not count. The write by cp.async may have been '

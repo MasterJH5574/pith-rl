@@ -760,12 +760,13 @@ RACE_UNSYNCED = ('No synchronization between threads, such as a barrier or an mb
                  '{b}.')
 RACE_COMPLETION = (' {X} is asynchronous: if it comes first, the missing order is from its completion{done}, not only from '
                    'its issue.')
-RACE_GLOBAL = ('No synchronization orders {a} and {b}. A barrier or mbarrier of one CTA orders accesses of its own threads '
-               'only, not those of different CTAs.')
-RACE_SAME = 'Two threads write the same bytes with the same statement.'
+RACE_GLOBAL = ('No synchronization orders {a} and {b}. A barrier of one CTA orders only accesses of that CTA\'s threads; no '
+               'barrier or mbarrier orders accesses of CTAs in different clusters.')
+RACE_SAME = 'Two threads write overlapping bytes with the same statement, and nothing orders the writes.'
 RACE_LANES = 'Different threads of one warp execute {a} and {b}, and nothing orders them.'
-RACE_ACQUIRE = ('No release/acquire pair orders the two accesses. A signal through memory orders them only when it is '
-                'written with release semantics and read with acquire semantics.')
+RACE_ACQUIRE = ('No synchronization orders the two accesses, at least one of which is atomic. A signal through memory orders '
+                'them only with release semantics or a fence on the writing side and acquire semantics or a fence on the '
+                'reading side; within one CTA, a barrier between them also does.')
 RACE_FIRST = 'About the first finding: '
 # What is missing in a few words, to stand before the two accesses in a line that may be cut.
 RACE_MISSING = {'missing_proxy_bridge': 'no generic/async proxy bridge orders the two accesses (see memory_proxies.md)',

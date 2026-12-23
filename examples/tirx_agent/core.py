@@ -371,11 +371,13 @@ UNGRADED = {
     # began the launch, or failed its check after it.
     'kernel_deadline': 'The GPU did not start the kernel, or failed a health check after the run.',
     'gpu_execution_unconfirmed': 'The GPU run raised an error that a second run did not reproduce.',
-    'gpu_evaluator_error': "The GPU evaluator's own code raised an error while running the kernel.",
 }
 # A hang in the kernel and a stall of the service look the same, so this message names both.
 GPU_TIMEOUT = ('The GPU run did not finish within its time limit, so no verdict was reached. The cause may be '
                'the kernel or the evaluation service. The kernel was not graded.')
+# Recorded cases are the kernel's own refused tensor-map setup, but an error of the evaluator looks the same.
+GPU_OTHER_ERROR = ("The GPU run stopped with an error that is not a CUDA error; it can come from the kernel's host code or "
+                   'from the evaluator. The kernel was not graded.')
 # The CPU checks load the candidate as /workspace/kernel.py, the GPU build as kernel.py.
 KERNEL_FRAME = re.compile(r'^  File "[^"]*kernel\.py", line (\d+), in [^\n]*\n(?:    ([^\n]*))?', re.MULTILINE)
 KERNEL_FAILURES = ('source_contract', 'trace_error', 'compile_error')
@@ -452,6 +454,12 @@ def _cuda_error(text):
     named = [line for line in lines if re.search(r'cuda', line, re.IGNORECASE)
              and re.search(r'error|failure|illegal|misaligned', line, re.IGNORECASE)]
     return _clip(named[-1] if named else '\n'.join(lines[-3:]))
+
+
+def _other_error(text):
+    """An error that names no CUDA error, without traceback frames and directories: they are the evaluator's."""
+    text = re.sub(r'^[ \t]*(?:Traceback \(most recent.*|File ".*(?:\n    .*)?)(?:\n|$)', '', str(text), flags=re.MULTILINE)
+    return _clip(re.sub(r'(?<![\w.])/(?:[\w.+-]+/)+', '', text))
 
 
 def verified_incumbent(result):
@@ -575,6 +583,8 @@ def next_step(shown, kind=None, version=True, evaluated_by=None):
     kind and evaluated_by are the report's."""
     if shown.get('status') == 'passed':
         return NEXT_STEP_PASSED
+    if kind == 'gpu_evaluator_error':
+        return None  # nothing says whether the kernel is at fault
     if shown.get('status') == 'not_graded':
         if version == 'v2' and kind in DETERMINISTIC_UNGRADED:
             return NEXT_STEP_NOT_GRADED_SAME
@@ -654,6 +664,10 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
         if shown['status'] == 'not_graded':
             if kind == 'gpu_timeout':
                 shown['message'] = GPU_TIMEOUT
+            elif kind == 'gpu_evaluator_error':
+                shown['message'] = GPU_OTHER_ERROR
+                if error:
+                    details['error'] = _other_error(error)
             else:
                 budget = f"{report['budget_seconds']} s" if report.get('budget_seconds') else 'time'
                 shown['message'] = UNGRADED.get(kind, 'The evaluation reached no verdict.').format(budget=budget) + (

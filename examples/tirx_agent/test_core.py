@@ -714,6 +714,19 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             shown = tool_result({'correct': False, 'failure_kind': kind, 'error': 'x', 'evaluated_by': 'gpu'}, 8, None)
             self.assertEqual((shown['status'], shown['stage']), ('not_graded', 'gpu_run'))
             self.assertIn('The kernel was not graded.', shown['message'])
+        # The recorded case: the kernel's own tensor-map setup was refused, which no CUDA error names.
+        refused = ('Traceback (most recent call last):\n  File "/trusted/task_worker.py", line 380, in run\n'
+                   '    executable(*args)\nRuntimeError: Check failed: box_dim[0] * tensor_dtype_bytes <= 128 (256 vs. 128) '
+                   ': the box is too wide (/opt/evaluator/lib/host.cc)')
+        for next_steps in (True, 'v2'):
+            shown = tool_result({'correct': False, 'failure_kind': 'gpu_evaluator_error', 'error': refused,
+                                 'evaluated_by': 'gpu'}, 8, None, next_steps=next_steps)
+            self.assertEqual(shown, {
+                'candidate': 8, 'status': 'not_graded', 'stage': 'gpu_run', 'best': None,
+                'message': "The GPU run stopped with an error that is not a CUDA error; it can come from the kernel's host "
+                           'code or from the evaluator. The kernel was not graded.',
+                'details': {'error': 'RuntimeError: Check failed: box_dim[0] * tensor_dtype_bytes <= 128 (256 vs. 128) '
+                                     ': the box is too wide (host.cc)'}})
         shown = tool_result({'correct': False, 'failure_kind': 'gpu_timeout', 'evaluated_by': 'gpu'}, 9, None)
         self.assertIn('The cause may be the kernel or the evaluation service', shown['message'])
 
