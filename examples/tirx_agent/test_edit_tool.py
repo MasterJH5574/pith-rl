@@ -326,7 +326,7 @@ class EditEpisodeTests(unittest.IsolatedAsyncioTestCase):
         described = ast.literal_eval(tools)[0]['function']
         self.assertEqual(described['name'], 'run_command')
         self.assertEqual(described['description'].count('Background processes (also nohup) end when the command ends; '
-                                                        'files stay.'), 1)
+                                                        'files in /workspace stay.'), 1)
         # Every command runs in a PID namespace of its own, whose processes die with it.
         worker = (here / 'enroot_worker.py').read_text()
         self.assertIn("base = ['unshare', '--mount', '--pid', '--mount-proc', '--fork', '--kill-child',", worker)
