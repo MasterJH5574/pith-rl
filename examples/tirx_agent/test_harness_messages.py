@@ -1293,8 +1293,8 @@ def ir_modules(**table):
 
 
 class UncompilableCallTests(HarnessTool):
-    """A call that tracing accepts and code generation cannot compile, grouped GEMM's txl.ptx.cp_async_cg(...), is refused
-    with its line in the model's own check only."""
+    """Calls that tracing accepts and code generation cannot compile: grouped GEMM's txl.ptx.cp_async_cg(...) and the KDA
+    kernels' txl.fma are refused with their line in the model's own check only."""
 
     SOURCE = 'import txl\n\ntxl.ptx.cp_async_cg(dst, src, 16)  # out of memory\nz = txl.fma(a, b, c)\n'
     POINTER = types.SimpleNamespace(name='v')
@@ -1335,6 +1335,24 @@ class UncompilableCallTests(HarnessTool):
                      node('tirx.ptx.addr', self.POINTER, 16, line=3),  # not of the table
                      node('tirx.ptx.cp_async_cg', self.POINTER, 16)):  # no line of the kernel
             self.assertEqual(self.refuse([fine]), (None, 0))
+
+    def test_an_operation_without_cuda_code(self):
+        nodes = [node('prim.exp', line=3), node('prim.fma')]
+        reason = ('line 4: `z = txl.fma(a, b, c)`: the kernel contains the operation prim.fma{}, for which the installed TIRx '
+                  'compiler has no CUDA code: no kernel that contains it can be compiled.')
+        several, reason = reason.format(' (also called at line 6-7)'), reason.format('')
+        self.assertEqual(self.refuse(nodes, self.UNRESOLVED), (reason, 1))
+        self.assertEqual(self.refuse(nodes), (None, 1))                       # a compiler that has it
+        self.assertEqual(self.refuse(nodes, 'NVRTC compilation failed'), (None, 1))  # another failure: the checks go on
+        self.assertEqual(self.refuse(nodes, self.UNRESOLVED, own=False), (None, 0))
+        self.assertEqual(self.refuse(nodes[:1], self.UNRESOLVED), (None, 0))
+        with self.tool() as tool, ir_modules():
+            error = tool.TVMCompileError(self.UNRESOLVED)
+            for source, said in ((self.SOURCE, reason + '\n'), (self.SOURCE + '\n' + 'w = txl.ptx.fma.rn.f32(txl.fma(a, b, c))\n'
+                                                         + 'v = T.fma(a, b, c)\n', several + '\n'),
+                                 ('helper()\n', '')):  # made in a library
+                self.assertEqual(tool.explain(source, 'k', (), 'compile_error', error, path='/w/kernel.py'),
+                                 said + self.UNRESOLVED)
 
 
 class ModuleRulesTests(HarnessTool):

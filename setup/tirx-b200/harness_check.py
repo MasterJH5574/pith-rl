@@ -689,15 +689,18 @@ def note_warnings(func, path):
         return
 
 
-# A call that tracing accepts and code generation cannot turn into CUDA code. The model's own checks refuse it as a trace
-# error with the line, before a checker runs; the CPU gate and the GPU evaluation judge such a kernel as before.
+# Two calls that tracing accepts and code generation cannot turn into CUDA code. The model's own checks refuse them as a
+# trace error with the line, before a checker runs; the CPU gate and the GPU evaluation judge such a kernel as before.
 RAW_PTX = ('line {line}: `{code}`: {name} is the name of an entry of the PTX instruction table, not an instruction with its '
            'modifiers. Tracing accepts this form without a check, and it cannot be compiled. An instruction is written '
            'txl.ptx["<PTX instruction>"](operands...), or with a dot for each modifier.')
+NO_CUDA_CODE = ('line {line}: `{code}`: the kernel contains the operation {op}{others}, for which the installed TIRx compiler '
+                'has no CUDA code: no kernel that contains it can be compiled.')
+UNRESOLVED_CALL = re.compile(r'Unresolved call ir\.Op\([^\n]*?name="([\w.]+)"')
 
 
 class NotCompilable(ValueError):
-    """A call of the kernel that code generation cannot compile (RAW_PTX)."""
+    """A call of the kernel that code generation cannot compile (RAW_PTX, NO_CUDA_CODE)."""
 
 
 def raw_ptx(node):
@@ -727,10 +730,31 @@ def refuse_uncompilable(func, path, source):
             line = location_lines(node.loc, target)[0]
             refused = RAW_PTX.format(line=line, code=lines[line - 1].split('#')[0].strip()[:160],
                                      name=str(node.op.name).removeprefix('tirx.ptx.'))
+        elif any(str(getattr(getattr(node, 'op', None), 'name', '')) == 'prim.fma' for node in nodes):
+            try:  # a compiler that has CUDA code for it lets the kernel through
+                compile_kernel(func)
+            except TVMCompileError as error:
+                refused = unresolved_cause(source, str(error), only='prim.fma')
     except Exception:
         return
     if refused:
         raise NotCompilable(refused)
+
+
+def unresolved_cause(source, message, only=None):
+    """NO_CUDA_CODE for the operation that code generation could not resolve, at the kernel's calls of its name (an
+    expression has no location of its own), else None."""
+    found = UNRESOLVED_CALL.search(message)
+    if not found or only not in (None, found[1]):
+        return None
+    name, lines = found[1].rsplit('.', 1)[-1], source.splitlines()
+    calls = sorted({n.lineno for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call)
+                    and isinstance(n.func, ast.Attribute) and n.func.attr == name and isinstance(n.func.value, ast.Name)})
+    if not calls:
+        return None
+    # Quoted without comments: cpu_gate searches the words of a compile error.
+    return NO_CUDA_CODE.format(line=calls[0], code=lines[calls[0] - 1].split('#')[0].strip()[:160], op=found[1],
+                               others=f' (also called at line {ranges(calls[1:])})' if calls[1:] else '')
 
 
 def registry_task():
@@ -799,7 +823,8 @@ def explain(source, entry, parameters, stage, exc, path=None):
     offending line and this task's entry (every violation, when the contract found several); for a
     trace failure raised from the kernel file, its line and, for the DSL errors below, the rule;
     for a compile failure, the kernel's mistake behind it when it is one of the two below, before the
-    compiler's text; otherwise (or when unrecognized) the original message."""
+    compiler's text, or else the line of the operation it has no CUDA code for; otherwise (or when
+    unrecognized) the original message."""
     message = str(exc)
     try:
         if stage == 'source_contract':
@@ -815,7 +840,8 @@ def explain(source, entry, parameters, stage, exc, path=None):
             found = name_hint(source, exc) if isinstance(exc, (AttributeError, NameError)) else ''
             return f'{found}\n{text}' if found else text
         if stage == 'compile_error':
-            cause = host_call_cause(source, message) or scope_cause(source, exc, path)
+            cause = (host_call_cause(source, message) or scope_cause(source, exc, path)
+                     or unresolved_cause(source, message))
             return f'{cause}\n{message}' if cause else message
     except Exception:
         pass
@@ -835,7 +861,7 @@ OUT_OF_SCOPE = ('line {declared}: `{declaration}`: the variable declared here is
 
 def host_call_cause(source, message):
     """HOST_CALL when code generation met a host call in the GPU code, else None."""
-    found = re.search(r'Unresolved call ir\.Op\([^\n]*?name="([\w.]+)"', message)
+    found = UNRESOLVED_CALL.search(message)
     call = HOST_CALLS.get(found[1]) if found else None
     if call is None:
         return None
