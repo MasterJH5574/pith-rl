@@ -678,9 +678,9 @@ def tool_result(report, candidate_id, best, messages='v9', next_steps=False, cpu
                 details['where'] = frames
             # A GPU failure of a candidate the CPU checks did not finish on (checked_evaluator
             # _evaluate_unfinished): where the engine stopped them, and what the checker reported or, at a
-            # barrier, saw.
+            # barrier or an access past the shared memory's end, saw.
             unfinished = (report.get('cpu_gate_unfinished') or {}).get('cpu_checks')
-            stop = feedback.engine_stop(unfinished, source) or feedback.barrier_stop(unfinished, source)
+            stop = feedback.engine_stop(unfinished, source) or feedback.no_verdict_stop(unfinished, source)
             if stop:
                 details['cpu_check'] = stop
         if details:

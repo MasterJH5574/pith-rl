@@ -561,6 +561,20 @@ MBARRIER_HAS = ' for phase value {2} on ' + BARRIER_NAME.format('{0}', '{1}') + 
 NAMED_HAS = ' at named barrier {0} of CTA {1} (recorded: {2} of {3} threads arrived)'
 BLOCKED_WAITS_SHOWN = 2
 BARRIER_MESSAGE_KEPT = 400
+# The same for an access past the end of the CTA's shared memory (harness_check.UNSETTLED_OOB in the form that
+# says so): the checker names the address, the memory's size and the nearest view, and leaves open what the GPU
+# does with it.
+ACCESS_STOP = '{tool} gives no verdict because of a shared-memory access in the simulated kernel. {seen} {undecided}'
+ACCESS_UNDECIDED = ('The tool did not crash. It does not know whether this access faults on the GPU, so this is neither a '
+                    'proven defect nor a clean result.')
+ACCESS_MESSAGE = re.compile(
+    r'raw shared address (?P<address>\d+) \(lane (?P<lane>\d+)\) exceeds allocation or does not name a declared '
+    r"shared-memory view: the CTA's shared memory is bytes \[0, (?P<size>\d+)\) and the address is (?P<past>the first "
+    r'byte past its end|\d+ bytes past its end)(?:; the nearest declared view is (?P<view>[^\n]*?\d+ bytes long), and '
+    r'the address is (?P<beside>[^\n]*))?')
+ACCESS_SEEN = ("Lane {lane} of {op} accessed shared-memory address {address}. The CTA's shared memory is bytes [0, {size}), "
+               'so the address is {past}.')
+ACCESS_VIEW = ' The nearest declared view is {view}{beside}.'
 
 
 def barrier_operation(kernel, warp, op, site):
@@ -623,7 +637,26 @@ def barrier_seen(finding, site, where):
     return f'{BARRIER_REPORTED.format(message=text)}. Where: {where}.'
 
 
-# As harness_check.barrier_stop: the umbrella kinds, which never keep a check from its verdict, are passed over
+
+def access_seen(finding, site, where):
+    """Which access past the end of the CTA's shared memory a finding names, in plain words, or None when its
+    message is not in that form; site and where as in barrier_seen."""
+    found = ACCESS_MESSAGE.search(finding['message'])
+    if finding.get('kind') != 'oob' or found is None:
+        return None
+    details = finding.get('details')
+    own = details.get('operation') if isinstance(details, dict) else None
+    ids = [own.get(k) for k in ('kernel_index', 'global_warp_id', 'source_op_id')] if isinstance(own, dict) else [None]
+    warp = re.match(r'warp (\d+) ', finding['message'])
+    operation = (barrier_operation(*ids, site) if None not in ids else f'warp {warp[1]}' if warp else 'a warp')
+    seen = ACCESS_SEEN.format(op=operation, **found.groupdict())
+    if found['view']:
+        beside = '' if found['beside'] == found['past'] else f'; the address is {found["beside"]}'
+        seen += ACCESS_VIEW.format(view=found['view'], beside=beside)
+    return seen if 'kernel.py:' in operation else f'{seen} Where: {where}.'
+
+
+# As harness_check.no_verdict_stop: the umbrella kinds, which never keep a check from its verdict, are passed over
 # (harness_check.UMBRELLA_KIND), and the barrier kinds that are the checker's own capacity or lost state are not
 # about the kernel (harness_check.ENGINE_LIMIT_KINDS). A report with a proven finding is not checker_execution.
 BARRIER_UMBRELLA = re.compile(r'completion_source_\w*|synchronization_collective_publication')
@@ -633,9 +666,10 @@ BARRIER_OTHER = frozenset({
     'mbarrier_future_completion_not_bufferable', 'mbarrier_unknown_completion_token'})
 
 
-def barrier_stop(checks, source=None):
-    """BARRIER_STOP of the first CPU check ({tool: item}) without a verdict (checker_execution) whose first
-    error-level finding is a barrier finding; None without one. harness_check.barrier_stop is the same for the
+def no_verdict_stop(checks, source=None):
+    """BARRIER_STOP or ACCESS_STOP of the first CPU check ({tool: item}) without a verdict (checker_execution) whose
+    first error-level finding is a barrier finding or an access past the end of the CTA's shared memory; None
+    without one. harness_check.no_verdict_stop is the same for the
     model's own check."""
     for tool, item in (checks or {}).items():
         if not isinstance(item, dict) or item.get('failure_kind') != 'checker_execution':
@@ -644,15 +678,20 @@ def barrier_stop(checks, source=None):
         first = next((f for f in findings if f.get('status', 'error') == 'error'
                       and not BARRIER_UMBRELLA.fullmatch(str(f.get('kind')))), {})
         kind = str(first.get('kind') or '')
-        if not BARRIER_KIND.fullmatch(kind) or kind in BARRIER_OTHER or not isinstance(first.get('message'), str):
+        if not isinstance(first.get('message'), str) or not (
+                kind == 'oob' or (BARRIER_KIND.fullmatch(kind) and kind not in BARRIER_OTHER)):
             continue
         operations = operation_lines(findings)
 
         def site(kernel, op):
             chain = operations.get((kernel, op))
             return _site(None, chain[-1], chain[:-1], source) if chain else None
-        return BARRIER_STOP.format(tool=tool, seen=barrier_seen(first, site, location(first, source, operations)),
-                                   undecided=UNDECIDED)
+        place = location(first, source, operations)
+        access = access_seen(first, site, place)
+        if access:
+            return ACCESS_STOP.format(tool=tool, seen=access, undecided=ACCESS_UNDECIDED)
+        if kind != 'oob':
+            return BARRIER_STOP.format(tool=tool, seen=barrier_seen(first, site, place), undecided=UNDECIDED)
     return None
 
 

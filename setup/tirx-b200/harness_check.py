@@ -283,8 +283,9 @@ def diagnostic(result):
 # A fact the checker's own text does not state, added to the result the model's command prints
 # (main); the CPU gate's results are unchanged.
 INCOMPLETE = 'The CPU check did not reach a verdict on this kernel.'
-# In its place for a check that ended at a barrier: what the checker saw there is the next_step (barrier_stop).
+# In its place for a check that ended at a barrier: what the checker saw there is the next_step (no_verdict_stop).
 BARRIER_NOTE = 'What the checker saw at a barrier of the kernel kept it from a verdict (see next_step).'
+ACCESS_NOTE = "An access past the end of the CTA's shared memory kept the checker from a verdict (see next_step)."
 # A check that did not finish because the engine stopped at an operation of the kernel (an engine_error the
 # check does not take as proof: finding_class 'unfinished') says where it stopped and what the checker
 # reported, verbatim, before INCOMPLETE. It neither says the kernel is wrong nor that the checker is.
@@ -332,15 +333,15 @@ NO_TEST_NUMSIM = ("numsim runs the task's own numerical case on the task's buffe
 
 
 def with_next_steps(result, entry=None, source=''):
-    """The result with next_step on it and on each probe step (from its failure_kind, or barrier_stop for a check
-    that ended at a barrier); entry: main's --entry."""
+    """The result with next_step on it and on each probe step (from its failure_kind, or no_verdict_stop's text where it
+    has one); entry: main's --entry."""
     report = result.get('report')
     if isinstance(report, dict) and isinstance(report.get('steps'), dict):
         report['steps'] = {name: with_next_steps(step, entry, source) for name, step in report['steps'].items()}
     if 'failure_kind' in result:
         found = (result['failure_kind'] is None and isinstance(report, dict)
                  and report.get('verdict') in ('review', 'error') and bool(report.get('findings')))
-        result['next_step'] = barrier_stop(result, source) or NEXT_STEPS.get(
+        result['next_step'] = no_verdict_stop(result, source) or NEXT_STEPS.get(
             result['failure_kind'], PASSED_WITH_FINDINGS_STEP if found else PASSED_STEP)
         if not entry and result['failure_kind'] == 'source_contract' and any(
                 text in str(result.get('error')) for text in ENTRY_REFUSALS):
@@ -361,15 +362,15 @@ def engine_stop(report, source=''):
 
 
 def with_facts(result, source=''):
-    """The result with INCOMPLETE (after engine_stop, when there is one; BARRIER_NOTE in its place for a check
-    that ended at a barrier) appended to the error (or the report summary) of every failed or unsupported step
+    """The result with INCOMPLETE (after engine_stop, when there is one; stop_note in its place for a check
+    that no_verdict_stop explains) appended to the error (or the report summary) of every failed or unsupported step
     whose analysis did not finish."""
     report = result.get('report')
     if isinstance(report, dict) and isinstance(report.get('steps'), dict):
         report['steps'] = {name: with_facts(step, source) for name, step in report['steps'].items()}
     if result.get('failure_kind') in ('checker_unsupported', 'checker_execution'):
         stop = engine_stop(report, source) if isinstance(report, dict) else None
-        fact = f'{stop}\n{INCOMPLETE}' if stop else BARRIER_NOTE if barrier_stop(result, source) else INCOMPLETE
+        fact = f'{stop}\n{INCOMPLETE}' if stop else stop_note(no_verdict_stop(result, source)) or INCOMPLETE
         if isinstance(result.get('error'), str):
             result['error'] = result['error'].rstrip() + '\n' + fact
         elif isinstance(report, dict) and isinstance(report.get('summary'), str):
@@ -1984,6 +1985,20 @@ MBARRIER_HAS = ' for phase value {2} on ' + BARRIER_NAME.format('{0}', '{1}') + 
 NAMED_HAS = ' at named barrier {0} of CTA {1} (recorded: {2} of {3} threads arrived)'
 BLOCKED_WAITS_SHOWN = 2
 BARRIER_MESSAGE_KEPT = 400
+# The same for an access past the end of the CTA's shared memory (harness_check.UNSETTLED_OOB in the form that
+# says so): the checker names the address, the memory's size and the nearest view, and leaves open what the GPU
+# does with it.
+ACCESS_STOP = '{tool} gives no verdict because of a shared-memory access in the simulated kernel. {seen} {undecided}'
+ACCESS_UNDECIDED = ('The tool did not crash. It does not know whether this access faults on the GPU, so this is neither a '
+                    'proven defect nor a clean result.')
+ACCESS_MESSAGE = re.compile(
+    r'raw shared address (?P<address>\d+) \(lane (?P<lane>\d+)\) exceeds allocation or does not name a declared '
+    r"shared-memory view: the CTA's shared memory is bytes \[0, (?P<size>\d+)\) and the address is (?P<past>the first "
+    r'byte past its end|\d+ bytes past its end)(?:; the nearest declared view is (?P<view>[^\n]*?\d+ bytes long), and '
+    r'the address is (?P<beside>[^\n]*))?')
+ACCESS_SEEN = ("Lane {lane} of {op} accessed shared-memory address {address}. The CTA's shared memory is bytes [0, {size}), "
+               'so the address is {past}.')
+ACCESS_VIEW = ' The nearest declared view is {view}{beside}.'
 
 
 def barrier_operation(kernel, warp, op, site):
@@ -2046,37 +2061,68 @@ def barrier_seen(finding, site, where):
     return f'{BARRIER_REPORTED.format(message=text)}. Where: {where}.'
 
 
-def barrier_stop(result, source=''):
-    """BARRIER_STOP of a check without a verdict (checker_execution), or of a probe's first such step, whose
-    first unfinished finding is a barrier finding; None otherwise."""
+
+def access_seen(finding, site, where):
+    """Which access past the end of the CTA's shared memory a finding names, in plain words, or None when its
+    message is not in that form; site and where as in barrier_seen."""
+    found = ACCESS_MESSAGE.search(finding['message'])
+    if finding.get('kind') != 'oob' or found is None:
+        return None
+    details = finding.get('details')
+    own = details.get('operation') if isinstance(details, dict) else None
+    ids = [own.get(k) for k in ('kernel_index', 'global_warp_id', 'source_op_id')] if isinstance(own, dict) else [None]
+    warp = re.match(r'warp (\d+) ', finding['message'])
+    operation = (barrier_operation(*ids, site) if None not in ids else f'warp {warp[1]}' if warp else 'a warp')
+    seen = ACCESS_SEEN.format(op=operation, **found.groupdict())
+    if found['view']:
+        beside = '' if found['beside'] == found['past'] else f'; the address is {found["beside"]}'
+        seen += ACCESS_VIEW.format(view=found['view'], beside=beside)
+    return seen if 'kernel.py:' in operation else f'{seen} Where: {where}.'
+
+
+def no_verdict_stop(result, source=''):
+    """What the checker saw, for a check without a verdict (checker_execution), or a probe's first such step, whose
+    first unfinished finding is a barrier finding (BARRIER_STOP) or an access past the end of the CTA's shared
+    memory (ACCESS_STOP); None otherwise."""
     report = result.get('report')
     if result.get('failure_kind') != 'checker_execution' or not isinstance(report, dict):
         return None
     if isinstance(report.get('steps'), dict):
-        stops = (barrier_stop(step, source) for step in report['steps'].values() if isinstance(step, dict))
+        stops = (no_verdict_stop(step, source) for step in report['steps'].values() if isinstance(step, dict))
         return next((stop for stop in stops if stop), None)
     findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
     first = next((f for f in findings if finding_class(f) in ('unfinished', 'unclassified')), None)
-    if (first is None or first.get('kind') not in ENGINE_INTERNAL_KINDS or not BARRIER_KIND.fullmatch(first['kind'])
-            or not isinstance(first.get('message'), str)):
+    if first is None or not isinstance(first.get('message'), str):
         return None
     lines, operations = source.splitlines(), operation_lines(findings)
 
     def site(kernel, op):
         chain = operations.get((kernel, op))
         return _statement(lines, chain[-1], chain[:-1]) if chain else None
-    seen = barrier_seen(first, site, finding_where(first, lines, operations))
-    return BARRIER_STOP.format(tool=result.get('tool') or 'check', seen=seen, undecided=UNDECIDED)
+    tool, where = result.get('tool') or 'check', finding_where(first, lines, operations)
+    access = access_seen(first, site, where)
+    if access:
+        return ACCESS_STOP.format(tool=tool, seen=access, undecided=ACCESS_UNDECIDED)
+    if first.get('kind') not in ENGINE_INTERNAL_KINDS or not BARRIER_KIND.fullmatch(first['kind']):
+        return None
+    return BARRIER_STOP.format(tool=tool, seen=barrier_seen(first, site, where), undecided=UNDECIDED)
 
 
-def barrier_text_growth(result):
-    """How many bytes longer a result is by barrier_stop's text than by the generic texts it replaces: added to the
+def stop_note(stop):
+    """The summary's sentence for a no_verdict_stop text; None for any other text."""
+    return (BARRIER_NOTE if str(stop).endswith(UNDECIDED) else ACCESS_NOTE if str(stop).endswith(ACCESS_UNDECIDED)
+            else None)
+
+
+def stop_text_growth(result):
+    """How many bytes longer a result is by no_verdict_stop's text than by the generic texts it replaces: added to the
     printed budget, so that the text displaces no finding."""
     steps = (result.get('report') or {}).get('steps') if isinstance(result.get('report'), dict) else None
-    grown = sum(barrier_text_growth(step) for step in steps.values()) if isinstance(steps, dict) else 0
-    if str(result.get('next_step')).endswith(UNDECIDED):
+    grown = sum(stop_text_growth(step) for step in steps.values()) if isinstance(steps, dict) else 0
+    note = stop_note(result.get('next_step'))
+    if note:
         grown += _size(result['next_step']) - _size(NEXT_STEPS['checker_execution'])
-        grown += len(BARRIER_NOTE) - len(INCOMPLETE) if result.get('tool') != 'probe' else 0
+        grown += len(note) - len(INCOMPLETE) if result.get('tool') != 'probe' else 0
     return grown
 
 
@@ -2145,7 +2191,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
             name: {**step, 'report': printed_report(step['report'])}
             if name in ('synccheck', 'racecheck') and isinstance(step, dict) and isinstance(step.get('report'), dict)
             else step for name, step in steps.items()}}
-    budget = PRINTED_BUDGET - 400 - (_size(label) if label else 0) + barrier_text_growth(result)
+    budget = PRINTED_BUDGET - 400 - (_size(label) if label else 0) + stop_text_growth(result)
     printed = {**label, **bound_result(result, budget, compact=True)}
     printed['full_report'] = artifact
     printed['archived_report'] = str(archived)
