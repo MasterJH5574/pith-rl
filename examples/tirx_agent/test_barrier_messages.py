@@ -39,6 +39,11 @@ SEEN = {
                             'kernel.py:168 `line_168 = 168` uses the mbarrier at shared-memory byte 8 of CTA 4 (issue of '
                             'an asynchronous operation that signals it, phase 0). The checker found no synchronization '
                             'that orders the initialization of the barrier before this use. ',
+    'too many arrivals': 'synccheck gives no verdict because of a barrier in the simulated kernel. Warp 15 at '
+                         'kernel.py:91 `line_91 = 91` (called from kernel.py:101) signaled the mbarrier at shared-memory '
+                         'byte 43016 of CTA 3, which then had at least 160 arrivals in phase 0; '
+                         'the checker expected 129. The check stopped at the first arrive past that count, so more may '
+                         'follow. An arrive executed by several threads of a warp counts for each of them. ',
 }
 
 

@@ -532,7 +532,10 @@ BARRIER_SEEN = [(re.compile(pattern.replace('BARRIER', BARRIER_ID).replace('OPER
     (r'mbarrier wait phase for BARRIER must be 0 or 1, got (?P<g>-?\d+)',
      '{op1} waits on {barrier} with phase value {g}. The checker accepts only 0 or 1.'),
     (r'mbarrier BARRIER generation (?P<g>\d+) received (?P<n>\d+) arrivals, expected (?P<m>\d+)',
-     '{op1} signaled {barrier}, which then had {n} arrivals in phase {g}. The checker expected {m}.'),
+     # The count is taken after the arrive that passed {m}, whose active lanes count one by one.
+     '{op1} signaled {barrier}, which then had at least {n} arrivals in phase {g}; the checker expected {m}. The check '
+     'stopped at the first arrive past that count, so more may follow. An arrive executed by several threads of a warp '
+     'counts for each of them.'),
     (r'mbarrier\.init does not happen before (?P<what>.+?) on BARRIER epoch \d+ generation (?P<g>\d+)',
      '{op1} uses {barrier} ({what}, phase {g}). The checker found no synchronization that orders the '
      'initialization of the barrier before this use.'),

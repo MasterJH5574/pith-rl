@@ -390,5 +390,75 @@
    "findings_truncated": false,
    "summary": "synccheck ERROR (1 findings, native execution)."
   }
+ },
+ "too many arrivals": {
+  "from": "trial read episode 6 command 40, its kernel_v2.py named kernel.py",
+  "tool": "synccheck",
+  "report": {
+   "verdict": "error",
+   "findings": [
+    {
+     "status": "error",
+     "kind": "mbarrier_arrival_overflow",
+     "id": "synccheck:mbarrier_arrival_overflow:7064e70ae7df23dd",
+     "message": "mbarrier PhysicalBarrierId { allocation_id: 3, byte_offset: 43016, target_global_cta_id: 3 } generation 0 received 160 arrivals, expected 129 at kernel:0/warp:15/seq:293/source:op:1527/loops:[op:1694@18]",
+     "details": {
+      "kind": "mbarrier_arrival_overflow",
+      "effect": "mbarrier.arrive",
+      "operation": {
+       "kernel_index": 0,
+       "global_warp_id": 15,
+       "per_warp_sequence": 293,
+       "source_op_id": 1527,
+       "loop_frames": [
+        {
+         "loop_site_id": 1694,
+         "iteration_ordinal": 18
+        }
+       ],
+       "source": {
+        "source_op_id": 1527,
+        "kind": "Call",
+        "op_name": "tirx.ptx.mbarrier_arrive",
+        "source_text": "T.ptx.mbarrier(T.cuda.cvta_generic_to_shared(T.address_of(v_1[v % 6])), T.uint32(1), \"arrive\", \"\", \"\", \"shared\", \"b64\", \"\")",
+        "source_span": {
+         "kind": "sequential",
+         "spans": [
+          {
+           "kind": "span",
+           "source_name": "/workspace/kernel.py",
+           "line": 101,
+           "column": 1,
+           "end_line": 101,
+           "end_column": 47
+          },
+          {
+           "kind": "span",
+           "source_name": "/workspace/kernel.py",
+           "line": 91,
+           "column": 1,
+           "end_line": 91,
+           "end_column": 31
+          },
+          {
+           "kind": "span",
+           "source_name": "/opt/venv/lib/python3.12/site-packages/tvm_tirx/backend/cuda/lang/pipeline.py",
+           "line": 282,
+           "column": 13,
+           "end_line": 282,
+           "end_column": 63
+          }
+         ]
+        }
+       }
+      },
+      "message": "mbarrier PhysicalBarrierId { allocation_id: 3, byte_offset: 43016, target_global_cta_id: 3 } generation 0 received 160 arrivals, expected 129 at kernel:0/warp:15/seq:293/source:op:1527/loops:[op:1694@18]"
+     }
+    }
+   ],
+   "findings_total": 1,
+   "findings_truncated": false,
+   "summary": "synccheck ERROR (1 findings, native execution)"
+  }
  }
 }
