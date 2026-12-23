@@ -152,6 +152,22 @@ def gemm(A: txl.gptr(txl.bf16), B: txl.gptr(txl.bf16), C: txl.gptr(txl.bf16)):
   self.assertEqual(parse_action('<tool_call><function=evaluate></function></tool_call>'),('evaluate',{}))
   with self.assertRaises(ValueError): parse_action(text+text)
 class CheckerFeedbackTests(unittest.IsolatedAsyncioTestCase):
+ def test_a_shape_without_a_calibration_times_the_baseline_its_legacy_score_needs(self):
+  import ast, inspect, tempfile
+  from . import explore_b200
+  from .core import compute_reward
+  from .performance_reward import CALIBRATION
+  from .task_registry import get_task
+  self.assertNotIn(get_task('gemm').shape(1024).task_id,CALIBRATION)
+  with self.assertRaises(KeyError): compute_reward({'correct':True,'latency_ms':1.})
+  self.assertEqual(compute_reward({'correct':True,'latency_ms':1.,'baseline_ms':2.}),2.)
+  calls=[n for n in ast.walk(ast.parse(inspect.getsource(explore_b200))) if isinstance(n,ast.Call)
+         and getattr(n.func,'id',None)=='CheckedEvaluator']
+  self.assertEqual([{k.arg:getattr(k.value,'value',None) for k in c.keywords}['time_baseline'] for c in calls],[True])
+  with tempfile.TemporaryDirectory() as root:
+   for options,expected in (({'time_baseline':True},True),({},False)):
+    self.assertEqual(explore_b200.CheckedEvaluator(Path(root)/str(expected),'test-image','http://unused',size=1024,
+                                                   **options).gpu.time_baseline,expected)
  async def test_blocked_cpu_check_preserves_cause_without_claiming_numerical_failure(self):
   import hashlib, json, subprocess, tempfile
   from unittest.mock import AsyncMock
