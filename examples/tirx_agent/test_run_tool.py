@@ -1284,20 +1284,26 @@ class LimitTest(unittest.TestCase):
         scan = _module('remote_runner')._device_errors
         launch = ''.join(block.format(lane=lane) for lane in range(32))
         found = scan((launch + api * 900).encode())
-        self.assertEqual(found['device_errors'], {'kind': 'Unknown Error', 'at': 'micro_kernel+0x530', 'more': [], 'total': 32,
+        self.assertEqual(found['device_errors'], {'kind': 'Unknown Error', 'at': 'micro_kernel+0x530', 'more': [], 'total': 32, 'unprinted': 0,
                                                   'by': 'thread (0,0,0) in block (0,0,0)', 'same': 32, 'threads': 32})
         shown = self.tool({'stdout': (launch + api * 900)[-65536:], 'returncode': 1, 'timed_out': False, **found},
                           'kcoral_compute_sanitizer')[1]
         text = ('kcoral_compute_sanitizer: the first device error in its output: Unknown Error at micro_kernel+0x530, by thread '
-                '(0,0,0) in block (0,0,0). It reported this error at this place 32 times, by 32 threads; device errors in all: '
+                '(0,0,0) in block (0,0,0). It printed this error at this place 32 times, for 32 threads; device errors printed: '
                 '32. The kernel is compiled without line information, so the place is a byte of the machine code, not a line of '
                 'the file.')
         self.assertLess(shown.index(text), shown.index('========= Program hit'))
         shown = self.tool({'stdout': shared, 'returncode': 1, 'timed_out': False, **scan((shared + launch).encode())},
                           'kcoral_compute_sanitizer')[1]
         self.assertIn('Invalid __shared__ read of size 4 bytes at k_kernel+0x1ff0, by thread (0,0,0) in block (27,0,0); Access to '
-                      '0x99fff7c0 is out of bounds. It reported this error at this place 1 time, by 1 thread; device errors in '
-                      'all: 33.', shown)
+                      '0x99fff7c0 is out of bounds. It printed this error at this place 1 time, for 1 thread; device errors '
+                      'printed: 33. The kernel', shown)
+        # A run of 251 errors: the sanitizer prints the first 100.
+        limited = launch + ('========= ERROR SUMMARY: 251 errors\n========= ERROR SUMMARY: 151 errors were not printed. Use '
+                            '--print-limit option to adjust the number of printed errors\n')
+        shown = self.tool({'stdout': limited, 'returncode': 1, 'timed_out': False, **scan(limited.encode())},
+                          'kcoral_compute_sanitizer')[1]
+        self.assertIn('device errors printed: 32. It reached its print limit: 151 more errors were not printed. The kernel', shown)
         self.assertEqual(scan(api.encode()), {})
         self.assertEqual(scan(b'========= ERROR SUMMARY: 0 errors\n'), {})
 

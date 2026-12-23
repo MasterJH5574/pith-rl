@@ -614,18 +614,23 @@ def _tool_text(data):
 
 def _device_errors(output):
     """{'device_errors': ...} of Compute Sanitizer's whole output: the first error it printed that names a device
-    instruction, how many it printed of that kind at that place and by how many threads, and how many in all. The
+    instruction, how many it printed of that kind at that place and by how many threads, how many in all, and how many errors its
+    print limit left out. The
     returned text keeps only the end of the output, where a failed launch leaves host frames and follow-up API errors."""
     import re
+    output = output.decode(errors='replace')
     found = re.findall(r'^========= (\S.*)\n=========     at (.+)\n=========     by (thread .+)\n'
-                       r'((?:=========     (?!Saved |    ).+\n)*)', output.decode(errors='replace'), re.MULTILINE)
+                       r'((?:=========     (?!Saved |    ).+\n)*)', output, re.MULTILINE)
     if not found:
         return {}
     kind, place, thread, rest = (text[:500] for text in found[0])
     same = [one[2] for one in found if one[:2] == found[0][:2]]
     return {'device_errors': {'kind': kind, 'at': place, 'by': thread, 'same': len(same), 'threads': len(set(same)),
                               'more': [line.removeprefix('=========').strip() for line in rest.splitlines()],
-                              'total': len(found)}}
+                              'total': len(found),
+                              # Of any kind: the summary does not say which errors its print limit left out.
+                              'unprinted': sum(int(n) for n in re.findall(
+                                  r'^========= ERROR SUMMARY: (\d+) errors? (?:was|were) not printed', output, re.MULTILINE))}}
 
 
 def _executable(name, *fallbacks):
