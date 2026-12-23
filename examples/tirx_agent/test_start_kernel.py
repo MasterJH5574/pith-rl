@@ -249,9 +249,9 @@ class SeedingTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             path, copy = str(Path(directory) / 'kernel.py'), str(Path(directory) / 'start_kernel.py')
             sandbox = Sandbox()
+            Path(copy).write_text(variant.source)
+            Path(copy).chmod(0o444)  # stands in for the read-only mount
             await start_kernel.seed(sandbox, variant, path, copy)
-            self.assertEqual(Path(copy).read_bytes(), Path(path).read_bytes())
-            self.assertEqual(Path(copy).stat().st_mode & 0o777, 0o444)
             self.assertTrue(Path(path).stat().st_mode & 0o200)
             # The copy can replace a changed or a missing kernel.py, which stays writable.
             restore = f'cat {copy} > {path}'
@@ -264,6 +264,35 @@ class SeedingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(sandbox.commands), 1)
             with self.assertRaisesRegex(RuntimeError, 'already exists'):
                 await start_kernel.seed(sandbox, variant, path, copy)
+
+    async def test_seed_refuses_a_copy_that_is_missing_writable_or_another_kernel(self):
+        variant = start_kernel.get_variant('grouped_fp8_gemm__start_slow_68d5007b')
+        for source, mode in ((None, None), (variant.source, 0o644), ('another', 0o444)):
+            with self.subTest(source=source and source[:9], mode=mode), tempfile.TemporaryDirectory() as directory:
+                path, copy = Path(directory) / 'kernel.py', Path(directory) / 'start_kernel.py'
+                if source is not None:
+                    copy.write_text(source)
+                    copy.chmod(mode)
+                with self.assertRaisesRegex(RuntimeError, 'write failed'):
+                    await start_kernel.seed(Sandbox(), variant, str(path), str(copy))
+
+    async def test_a_plain_cp_of_the_mounted_copy_can_be_written(self):
+        # Rollout episodes copied the former 0444 file and got "Permission denied" on their own copy.
+        variant = start_kernel.get_variant('grouped_fp8_gemm__start_slow_68d5007b')
+        with tempfile.TemporaryDirectory() as directory:
+            workspace, specs = Path(directory) / 'workspace', Path(directory) / 'specs'
+            workspace.mkdir()
+            specs.mkdir()
+            line = enroot_worker.start_copy(variant.sha256, workspace, specs)
+            source, target, _, options = line.split()[:4]
+            self.assertEqual((source, target), (str(specs / 'start_kernel.py'), kernel_stub.START_COPY))
+            self.assertIn('ro', options.split(','))
+            self.assertEqual((workspace / 'start_kernel.py').read_text(), variant.source)
+            run = await Sandbox().run(f'cp {source} {workspace}/varA.py && echo "# mine" >> {workspace}/varA.py')
+            self.assertEqual(run['exit_code'], 0, run)
+            for sha256 in ('../' + variant.sha256[3:], 'x', variant.sha256.upper()):
+                with self.assertRaisesRegex(RuntimeError, 'Invalid start kernel'):
+                    enroot_worker.start_copy(sha256, workspace, specs)
 
     def test_record_names_the_start(self):
         variant = start_kernel.get_variant('gqa_causal_prefill__start_best_91449370')

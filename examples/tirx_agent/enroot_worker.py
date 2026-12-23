@@ -299,6 +299,26 @@ NO_PRELOADED = re.compile(r'No\s+designated\s+starter\s+is\s+preloaded\s+in\s+th
 START_GUIDE = 'The workspace starts with a correct kernel in\n`/workspace/kernel.py`.'
 
 
+# The start kernel's copy in that workspace: the model must not lose it, yet a plain `cp` of it must give a file
+# the model can write. A 0444 file gives its mode to every copy, so the file is 0644 and mounted read-only.
+START_COPY = '/workspace/start_kernel.py'
+
+
+def start_copy(sha256, workspace, specs, root=SPEC_ROOT):
+    """Put the start kernel with this sha256 into the workspace and, for the mount over it, into the private
+    `specs`; the mount's fstab line."""
+    if not re.fullmatch('[0-9a-f]{64}', sha256):
+        raise RuntimeError(f'Invalid start kernel: {sha256!r}')
+    data = _read_spec_file(root, f'start-kernels/kernels/{sha256}.py')
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise RuntimeError(f'Start kernel {sha256}.py does not have the bytes of its name')
+    name = START_COPY.rsplit('/', 1)[1]
+    for path in (Path(workspace) / name, Path(specs) / name):
+        path.write_bytes(data)
+        path.chmod(0o644)
+    return f'{Path(specs) / name} {START_COPY} none bind,ro,nosuid,nodev 0 -1\n'
+
+
 def start_guide(files, guide):
     """The verified sandbox files with the task guide worded for a start-kernel episode; raises unless
     the guide has the from-scratch sentence exactly once."""
@@ -1225,7 +1245,8 @@ def main():
     parser.add_argument('--masks', default='[]',
                         help="JSON [sandbox path]: the executor's pinned masks of the task (sandbox_masks)")
     parser.add_argument('--shape', help="a non-default shape of the registry task (select_shape)")
-    parser.add_argument('--start-guide', action='store_true', help='the guide of a start-kernel episode (start_guide)')
+    parser.add_argument('--start-kernel', metavar='SHA256',
+                        help='a start-kernel episode: its guide (start_guide) and its read-only start kernel (start_copy)')
     parser.add_argument('--loader', required=True, help='JSON {library name: path in the rootfs}')
     # Validation only: leave the image's prebuilt NumSim cache unused (a cold build, as before).
     parser.add_argument('--cold-numsim', action='store_true')
@@ -1245,7 +1266,7 @@ def main():
     spec_files, guide = task_specification(args.task, json.loads(args.task_files))
     spec_files, masks = sandbox_masks(args.task, spec_files, json.loads(args.masks))
     spec_files = select_shape(args.task, spec_files, args.shape)
-    if args.start_guide:
+    if args.start_kernel:
         spec_files = start_guide(spec_files, guide)
     spec_files = {**spec_files, **gate_files(json.loads(args.gate_files))}
     loader = check_loader(json.loads(args.loader), rootfs, TOOL_LOADER_NAMES)
@@ -1292,7 +1313,7 @@ tmpfs /tmp tmpfs x-create=dir,rw,nosuid,nodev,size={args.workspace_size},mode=17
 tmpfs /run tmpfs x-create=dir,rw,nosuid,nodev,noexec,size=1m 0 -1
 {state / 'loader'} /run/tirx-loader none x-create=dir,bind,ro,nosuid,nodev 0 -1
 {workspace} /workspace none x-create=dir,bind,rw,nosuid,nodev 0 -1
-""".lstrip())
+""".lstrip() + (start_copy(args.start_kernel, workspace, specs) if args.start_kernel else ''))
     rc = state / 'rc'
     rc.write_text('exec "$@"\n')
     entry = Path(__file__).with_name('enroot_entry.py').resolve()

@@ -7,7 +7,7 @@ reward; only the prompt and the workspace differ. The episode starts with the va
 and its prompt is prompts/start-kernel.txt: the base prompt's task statement, then a paragraph saying
 the workspace already holds a correct kernel and asking for a faster one that stays correct, then the
 same budget line. The prompt says nothing of where the kernel came from, its latency or how to speed it up.
-A read-only copy stays at /workspace/start_kernel.py (kernel_stub.START_COPY), so an episode that overwrote
+A copy mounted read-only stays at /workspace/start_kernel.py (kernel_stub.START_COPY, enroot_worker.start_copy), so an episode that overwrote
 kernel.py still has it; the prompt and the low-budget warning (core.forecast_warning) say where it is
 and leave its use to the model.
 
@@ -214,11 +214,11 @@ def instructions(text):
 
 async def seed(environment, variant, path=kernel_stub.KERNEL, copy=kernel_stub.START_COPY):
     """Write the variant's kernel into the episode's empty workspace as /workspace/kernel.py, with the
-    stub's write (kernel_stub.write_command), and its read-only copy, in one command; raises when the
-    sandbox did not write them. The sandbox drops capabilities, so mode 0444 stops a plain write."""
-    result = await environment.run(' && '.join((
-        kernel_stub.write_command(variant.source, path), kernel_stub.write_command(variant.source, copy),
-        f'chmod 0444 {shlex.quote(copy)}')))
+    stub's write (kernel_stub.write_command); raises when the sandbox did not, or when the copy it mounts
+    read-only (enroot_worker.start_copy) is not this kernel or can be written."""
+    copy_, path_ = shlex.quote(copy), shlex.quote(path)
+    result = await environment.run(f'{kernel_stub.write_command(variant.source, path)} && cmp {path_} {copy_} '
+                                   f'&& test ! -w {copy_}')
     if result.get('exit_code') or result.get('timed_out'):
         raise RuntimeError('Start kernel write failed: ' + str(result))
     return result
