@@ -394,13 +394,18 @@ class SeedingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((shown['status'], shown['best']), ('not_graded', None))
         self.assertIn('passed the GPU tests, but the CPU checks reached no verdict on it, so this candidate is not scored',
                       shown['message'])
-        self.assertIn(f'No evaluated candidate is scored as correct yet ({said}): {FORECAST_EVALUATE}', warning)
-        self.assertEqual(best, f'- Best passing candidate so far: none is scored as correct yet ({said}).')
+        self.assertIn(f'No evaluated candidate is scored as correct yet; {said}: {FORECAST_EVALUATE}', warning)
+        self.assertEqual(best, f'- Best passing candidate so far: none is scored as correct yet; {said}.')
         # Two of them, and a failure between.
         shown, warning, best = await story(unscored, failed, unscored)
         said = 'candidates 1 and 3 passed the GPU tests, but the CPU checks reached no verdict on them'
         self.assertIn(said, warning)
         self.assertIn(said, best)
+        # The same bytes that also failed, as evaluate's `unchanged` says.
+        from .finding_feedback import unscored_passes
+        self.assertEqual(unscored_passes([{'id': 1, 'sha256': 'a', 'report': failed}, {'id': 2, 'sha256': 'a', 'report': unscored}]),
+                         'candidate 2 (the same bytes failed as candidate 1) passed the GPU tests, but the CPU checks reached '
+                         'no verdict on it')
         # A failure alone keeps its words; a scored pass is the best, with no warning, whatever came before.
         shown, warning, best = await story(failed)
         self.assertEqual(shown['status'], 'failed')

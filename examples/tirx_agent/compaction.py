@@ -1158,7 +1158,7 @@ def verified_record(metadata, kernel, *, tools, turns_used, turns_total, generat
                          + (f' ({timing}).' if timing else '.'))
         elif evaluation is not None:
             unscored = unscored_passes(candidates)
-            lines.append('- Best passing candidate so far: ' + (f'none is scored as correct yet ({unscored}).' if unscored
+            lines.append('- Best passing candidate so far: ' + (f'none is scored as correct yet; {unscored}.' if unscored
                                                                 else 'none has passed yet.'))
         lines.append(f'- Candidates evaluated: {len(candidates)}.')
         for label, found, count in (('Documents', documents, document_count), ('Source files', sources, source_count)):

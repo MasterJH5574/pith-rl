@@ -34,11 +34,15 @@ def unscored_pass(report):
 
 
 UNSCORED_PASSES = '{which} passed the GPU tests, but the CPU checks reached no verdict on {it}'
+SAME_BYTES_FAILED = ' (the same bytes failed as candidate {candidate})'
 
 
 def unscored_passes(candidates):
     """UNSCORED_PASSES for the candidates of an episode (tirx_candidates) that are an unscored_pass, or None."""
-    ids = [str(c.get('id', n)) for n, c in enumerate(candidates or [], 1) if unscored_pass(c.get('report') or {})]
+    from .performance_reward import failure_credit
+    failed = {c.get('sha256'): c.get('id') for c in candidates or [] if failure_credit(c.get('report') or {}) == -1}
+    ids = [str(c.get('id')) + (SAME_BYTES_FAILED.format(candidate=failed[c.get('sha256')]) if c.get('sha256') in failed else '')
+           for c in candidates or [] if unscored_pass(c.get('report') or {})]
     if not ids:
         return None
     which = f'candidate {ids[0]}' if len(ids) == 1 else f'candidates {", ".join(ids[:-1])} and {ids[-1]}'

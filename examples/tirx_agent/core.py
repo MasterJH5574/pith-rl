@@ -101,7 +101,7 @@ FORECAST_NONE_EVALUATED = 'No candidate has been evaluated yet:'
 FORECAST_NONE_CORRECT = 'No evaluated candidate is correct yet:'
 # In its place when a candidate passed the GPU tests but is not scored (finding_feedback.unscored_passes): a SwiGLU
 # episode read that none was correct after evaluate had shown its candidate's GPU pass.
-FORECAST_NONE_SCORED = 'No evaluated candidate is scored as correct yet ({unscored}):'
+FORECAST_NONE_SCORED = 'No evaluated candidate is scored as correct yet; {unscored}:'
 FORECAST_START_COPY = ' The starting kernel is saved in /workspace/start_kernel.py.'
 # "cut_turn_note" (generate.py; off by default) drops all of a turn cut at the per-turn cap from the
 # live context (drop_cut_turns keeping no tokens) and says so in the cut-turn error.
