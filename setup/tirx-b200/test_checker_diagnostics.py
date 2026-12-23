@@ -62,6 +62,38 @@ class DiagnosticsTests(unittest.TestCase):
                 with self.assertRaises(CheckerUnsupportedError):
                     normalize_for_checks(self.load(source))
 
+    def test_the_carveout_hint_changes_neither_the_gpu_ir_nor_a_verdict(self):
+        import tirx_harness
+        def kernel(launch, index='tid'):
+            self.path.write_text(f'''import tirx_kernels.tirx_lite as txl
+
+
+@txl.kernel()
+def k(S: txl.Tensor((128,), "float32"), D: txl.Tensor((128,), "float32")):
+    txl.device_entry(launch=txl.cuda.LaunchConfig(grid=1, block=128{launch}))
+    tid = txl.thread_id()
+    y = txl.local_scalar("float32")
+    txl.ptx.ld.global_.f32(y, S.ptr_to([tid]))
+    txl.ptx.st.global_.f32(D.ptr_to([{index}]), y)
+''')
+            return load_kernel(self.path, entry='k', parameters=('S', 'D'))
+        def verdict(func):
+            return tirx_harness.racecheck(func, {n: np.zeros(128, 'float32') for n in 'SD'}).to_dict()['verdict']
+        hint = ', preferred_shared_memory_carveout=100'
+        original = kernel(hint)
+        text = original.script()
+        normalized, meta = normalize_for_checks(original)
+        self.assertEqual(original.script(), text)
+        self.assertEqual(meta['launch_hints_dropped'], ['preferred_shared_memory_carveout'])
+        self.assertTrue(analyze(original).unsupported)
+        self.assertEqual(analyze(normalized).unsupported, ())
+        plain, meta = normalize_for_checks(kernel(''))
+        self.assertNotIn('launch_hints_dropped', meta)
+        self.assertEqual(normalized.script(), plain.script())
+        self.assertEqual(verdict(normalized), 'clean')
+        self.assertEqual(verdict(normalize_for_checks(kernel(hint, '0'))[0]), 'error')  # a race stays one
+        self.assertTrue(analyze(normalize_for_checks(kernel(', cooperative=1'))[0]).unsupported)
+
     def test_race_stays_visible(self):
         import tirx_harness
         for barrier, expected in ((True, 'clean'), (False, 'error')):

@@ -34,11 +34,39 @@ def share_ptx_table():
     engine.PTXNamespace.__init__=init
 
 
+# Launch settings that only tell CUDA how to schedule: how the driver splits an SM's memory between L1 and shared memory
+# (cuLaunchKernelEx's CU_LAUNCH_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, a preference in percent). NumSim refuses a
+# launch field it does not know, which left candidates that passed every GPU test without a grade.
+LAUNCH_HINTS={'preferred_shared_memory_carveout':range(101)}
+
+
+def without_launch_hints(func):
+    """(func without the LAUNCH_HINTS of its device_entry, their names). A value that is not a constant in the
+    field's range stays, and is refused as before."""
+    import tvm_tirx as tvm
+    dropped,statements=[],[]
+    for stmt in func.body.seq:
+        fields=(stmt.attrs.get('cuda.launch_fields') if isinstance(stmt,tvm.ir.RegionStmt)
+                and stmt.op.name=='tirx.device_entry' else None)
+        pairs=list(zip(map(str,fields or ()),stmt.args,strict=True)) if fields is not None else []
+        hints=[name for name,value in pairs if name in LAUNCH_HINTS and isinstance(value,tvm.ir.IntImm)
+               and int(value) in LAUNCH_HINTS[name]]
+        if hints:
+            kept=[(name,value) for name,value in pairs if name not in hints]
+            stmt=tvm.ir.RegionStmt(stmt.op,[value for _,value in kept],stmt.body_params,
+                                   {**dict(stmt.attrs.items()),'cuda.launch_fields':[name for name,_ in kept]},
+                                   stmt.body,stmt.result_vars,loc=stmt.loc)
+            dropped+=hints
+        statements.append(stmt)
+    return (func.with_body(tvm.ir.SeqStmt(statements,loc=func.body.loc)) if dropped else func),dropped
+
+
 def normalize_for_checks(func):
     import tvm_tirx as tvm
     from tvm_ffi import structural_equal
     from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
     share_ptx_table()
+    func,hints=without_launch_hints(func)
     nodes=list(post_order_nodes(func.body))
     # Parameters are independently allocated by our judge. Only fresh allocations
     # are added; a view/decl_tensor is not evidence of distinct backing storage.
@@ -78,7 +106,8 @@ def normalize_for_checks(func):
         if any(not ordinary(r) or any(structural_equal(r,w) for w in writes) for r in reads):
             raise CheckerUnsupportedError('Vectorized aliases or read/write overlap are unsupported.')
     normalized=tvm.tirx.transform.VectorizeLoop(False)(tvm.IRModule({'main':func}))['main'] if loops else func
-    return normalized, {'native_rc0':True,'vectorized_loops_scalarized':len(loops),'gpu_ir_unchanged':True}
+    return normalized, {'native_rc0':True,'vectorized_loops_scalarized':len(loops),'gpu_ir_unchanged':True,
+                        **({'launch_hints_dropped':hints} if hints else {})}
 
 
 # A literal loop nest is rolled for the checkers only when its unrolled form is this large, and
