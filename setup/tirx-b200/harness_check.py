@@ -294,6 +294,14 @@ def finding_class(finding):
     return 'proven' if kind in PROVEN_KINDS else 'unclassified'
 
 
+def stopped_unproven(result):
+    """Whether a check without a verdict stopped on an error of which no finding is about the check itself: each is a
+    possible issue that proves nothing (diagnostic). A probe runs its next step after such a check."""
+    report = result.get('report') or {}
+    return (result.get('failure_kind') == 'checker_execution' and report.get('verdict') == 'error' and bool(report.get('findings'))
+            and all(finding_class(f) == 'unproven' for f in report['findings'] if isinstance(f, dict)))
+
+
 def proven_defect(finding):
     """Whether a finding proves the kernel defective (finding_class 'proven')."""
     return finding_class(finding) == 'proven'
@@ -335,7 +343,10 @@ def diagnostic(result):
         elif cut or (verdict == 'error' and not findings) or any(c in ('unfinished', 'unclassified') for c in classes):
             kind = 'checker_execution'
         else:
-            kind = None
+            # Only unproven findings. Under a review verdict the check ran to its end. An error verdict means that the
+            # checker stopped on an error, so the model's own check says that it has no verdict (stopped_unproven); the
+            # CPU gate passes the kernel on to the GPU tests, as before.
+            kind = 'checker_execution' if verdict == 'error' and WARNINGS is not None else None
     elif verdict not in (None, 'clean'):
         kind = 'checker_execution'
     elif report.get('ok') is False:
@@ -352,6 +363,7 @@ INCOMPLETE = 'The CPU check did not reach a verdict on this kernel.'
 # In its place for a check that ended at a barrier: what the checker saw there is the next_step (no_verdict_stop).
 BARRIER_NOTE = 'What the checker saw at a barrier of the kernel kept it from a verdict (see next_step).'
 ACCESS_NOTE = "An access past the end of the CTA's shared memory kept the checker from a verdict (see next_step)."
+ERROR_NOTE = 'The checker stopped on an error that does not prove a defect of the kernel, so there is no verdict (see next_step).'
 # A check that did not finish because the engine stopped at an operation of the kernel (an engine_error the
 # check does not take as proof: finding_class 'unfinished') says where it stopped and what the checker
 # reported, verbatim, before INCOMPLETE. It neither says the kernel is wrong nor that the checker is.
@@ -811,6 +823,92 @@ def note_tensor_maps(report, func, path, source):
                 finding['message'] = '\n'.join([finding['message'], *notes])
     except Exception:
         return
+
+
+# The checkers name an mbarrier by its byte in the CTA's shared memory, which stands nowhere in the kernel. The model's own
+# checks add the statement that initializes it.
+MBARRIERS = {}      # {byte: its initializing statements, as text}, of the kernel that main checks
+MBARRIER_SITES = 3
+MBARRIER_AT = re.compile(r'(the mbarrier at shared-memory byte (\d+) of CTA \d+)(?! \(initialized)')
+
+
+def shared_arrays(nodes):
+    """[(variable, first byte, shape, bytes of an element, allocating statement's location)] of the arrays of the kernel's
+    shared-memory pool."""
+    arrays = []
+    for node in nodes:
+        value = getattr(node, 'value', None)
+        if str(getattr(getattr(value, 'op', None), 'name', '')) != 'tirx.decl_tensor' or not hasattr(node, 'var'):
+            continue
+        place, kind = value.args[0], node.var.ty
+        if (str(getattr(getattr(place, 'op', None), 'name', '')) != 'tirx.ptr_byte_offset'
+                or not str(place.ty.scope).startswith('shared')):
+            continue
+        arrays.append((node.var, int(place.args[1].value), [int(extent.value) for extent in kind.shape],
+                       (int(kind.dtype.dtype.bits) + 7) // 8, node.loc))
+    return arrays
+
+
+def mbarrier_sites(nodes, path, source):
+    """{byte: [text]} of the statements among IR `nodes` that initialize an mbarrier of the shared-memory pool: the line
+    and, for a constant index outside its array, the index and the array."""
+    nodes, target, lines, sites = list(nodes), os.path.realpath(str(path)), source.splitlines(), {}
+    arrays = shared_arrays(nodes)
+    for node in nodes:
+        if str(getattr(getattr(node, 'op', None), 'name', '')) != 'tirx.ptx.mbarrier_init':
+            continue
+        element = node.args[0]
+        while getattr(element, 'args', None):  # cvta_generic_to_shared(address_of(array[index]))
+            element = element.args[0]
+        array = next((one for one in arrays if one[0].same_as(getattr(element, 'source', None))), None)
+        line = next(iter(location_lines(node.loc, target)), None)
+        if array is None or line is None:
+            continue
+        _, start, shape, size, declared = array
+        index = [getattr(one, 'value', None) for one in element.indices]
+        text = _statement(lines, line)
+        if len(shape) != 1:
+            continue
+        if not isinstance(index[0], int):  # an index that a loop of the kernel gives: any element of the array
+            for i in range(shape[0]):
+                sites.setdefault(start + i * size, []).append(f'{text} (element {i})')
+            continue
+        if not 0 <= index[0] < shape[0]:
+            where = next(iter(location_lines(declared, target)), None)
+            text += (f' with index {index[0]}, which is outside the array\'s {shape[0]} element{"s" if shape[0] > 1 else ""}'
+                     + (f' ({_statement(lines, where)})' if where else ''))
+        sites.setdefault(start + index[0] * size, []).append(text)
+    return {byte: list(dict.fromkeys(found)) for byte, found in sites.items()}
+
+
+def note_mbarriers(func, path, source):
+    """Fill MBARRIERS in the model's own check. Trouble of the walk leaves it empty."""
+    if WARNINGS is None:
+        return
+    MBARRIERS.clear()
+    try:
+        from tirx_harness.numsim.transpiler.native_frontend import post_order_nodes
+        MBARRIERS.update(mbarrier_sites(post_order_nodes(func.body), path, source))
+    except Exception:
+        return
+
+
+def initialized_at(byte):
+    """'kernel.py:81 `...`' for the statements that initialize the mbarrier at this byte; '' when none is known."""
+    sites = MBARRIERS.get(int(byte), [])
+    more = f' and at {len(sites) - MBARRIER_SITES} more places' if len(sites) > MBARRIER_SITES else ''
+    return ' and at '.join(sites[:MBARRIER_SITES]) + more
+
+
+def with_mbarriers(text):
+    """The text with the initializing statement after each mbarrier it names, the first time."""
+    seen = set()
+
+    def named(found):
+        sites = '' if found[2] in seen else initialized_at(found[2])
+        seen.add(found[2])
+        return found[1] + (f' (initialized at {sites})' if sites else '')
+    return MBARRIER_AT.sub(named, text)
 
 
 def registry_task():
@@ -1815,6 +1913,7 @@ def check_registry_task(path, mode, spec):
         func = bounded_load(path, entry=entry, parameters=parameters)
         check_expression_size(func)
         note_warnings(func, path)
+        note_mbarriers(func, path, source)
         refuse_uncompilable(func, path, source)
         import numpy as np
         import tirx_harness
@@ -2063,7 +2162,7 @@ class Progress:
             pass
 
     def step(self, name, names, steps):
-        done = [f'{n} passed' for n in list(steps)[-1:]]
+        done = [f'{n} passed' if step['status'] == 'passed' else f'{n} gave no verdict' for n, step in list(steps.items())[-1:]]
         where = '' if steps else f'; finished steps are saved in {self.artifact}'
         self.running, self.steps = name, dict(steps)
         self.line(f'probe: {"; ".join([*done, f"running {name}"])} ({names.index(name) + 1} of {len(names)}){where}')
@@ -2084,7 +2183,8 @@ CLOSING_ENDED = '{tool} did not finish: it {how} while {running} was running; re
 def outcome(result):
     """How a finished check ended, for its closing progress line; of a probe, with the step that ended it."""
     steps = (result.get('report') or {}).get('steps') if result.get('tool') == 'probe' else None
-    at = list(steps)[-1] if steps else ''
+    at = [name for name, step in steps.items() if step.get('status') != 'passed'][-1:] if steps else []
+    at = at[0] if at else ''
     if result['status'] == 'passed':
         return 'passed'
     if result.get('failure_kind') in ('checker_unsupported', 'checker_execution'):
@@ -2102,8 +2202,10 @@ def check(path, mode, entry=None):
                 PROGRESS.step(name, names, steps)
             result = check(path, name, entry)
             steps[name] = result
-            if result['status'] != 'passed':
+            if result['status'] != 'passed' and not stopped_unproven(result):
                 break
+        # The last step that did not pass is the probe's result: an earlier one was stopped_unproven.
+        result = next((one for one in reversed(steps.values()) if one['status'] != 'passed'), result)
         return {**{k: result[k] for k in ('status', 'stage', 'failure_kind')},
                 'source_sha256': result['source_sha256'], 'tool': mode,
                 'report': {'ok': all(x['status'] == 'passed' for x in steps.values()),
@@ -2125,6 +2227,7 @@ def check(path, mode, entry=None):
                 else bounded_load(path, entry='gemm', parameters=('A','B','C')))
         check_expression_size(func)
         note_warnings(func, path)
+        note_mbarriers(func, path, source)
         refuse_uncompilable(func, path, source)
         import numpy as np
         import tirx_harness
@@ -2650,7 +2753,40 @@ def access_seen(finding, site, where):
     return seen if 'kernel.py:' in operation else f'{seen} Where: {where}.'
 
 
+# An error verdict without a finding that proves a defect or names a stop above (diagnostic, UMBRELLA_KIND,
+# BOOKKEEPING_OOB): a blockwise FP8 episode read it as "synccheck passed".
+ERROR_START = ' gives no verdict: the checker stopped on an error that does not prove a defect of the kernel. '
+ERROR_REST = ' What the kernel does after that point was not checked. '
+ERROR_STOP = ('{tool}' + ERROR_START + '{seen}' + ERROR_REST + 'The tool did not crash. It does not know whether the '
+              'kernel or the checker is the cause, so this is neither a proven defect nor a clean result.')
+LATE_ARRIVAL = re.compile(
+    r'waiter for completion action PhysicalCompletionAction \{.*?byte_offset: (\d+), target_global_cta_id: (\d+) \}, '
+    r'generation: (\d+), kind: Arrival \{ warp_id: (\d+), arrival_count: \d+ \} \} did not register generation \3: '
+    r'Ready \{ generation: Some\(\3\)')
+LATE_ARRIVAL_SEEN = ('The checker counted an asynchronous arrive of warp {3} on ' + BARRIER_NAME.format('{0}', '{1}') + ' for phase '
+                     '{2}, and that phase was already complete when the arrive took effect.')
+
+
+def error_stop(first, tool, where):
+    """ERROR_STOP for the unproven error `first`."""
+    late, place = LATE_ARRIVAL.search(first['message']), BARRIER_PLACE.search(first['message'])
+    if late:
+        seen = LATE_ARRIVAL_SEEN.format(*late.groups())
+    else:
+        seen = BARRIER_REPORTED.format(message=_line(first['message'].strip(), BARRIER_MESSAGE_KEPT)) + '.'
+        seen += f' It names {BARRIER_NAME.format(*place.groups())}.' if place else ''
+    if not place or not initialized_at(place[1]):
+        seen += f' Where: {where}.'
+    return ERROR_STOP.format(tool=tool, seen=seen)
+
+
 def no_verdict_stop(result, source=''):
+    """stop_text with the statements that initialize the mbarriers it names."""
+    text = stop_text(result, source)
+    return text and with_mbarriers(text)
+
+
+def stop_text(result, source=''):
     """What the checker saw, for a check without a verdict (checker_execution), or a probe's first such step, whose
     first unfinished finding is a barrier finding (BARRIER_STOP) or an access past the end of the CTA's shared
     memory (ACCESS_STOP); None otherwise."""
@@ -2658,10 +2794,13 @@ def no_verdict_stop(result, source=''):
     if result.get('failure_kind') != 'checker_execution' or not isinstance(report, dict):
         return None
     if isinstance(report.get('steps'), dict):
-        stops = (no_verdict_stop(step, source) for step in report['steps'].values() if isinstance(step, dict))
+        stops = (stop_text(step, source) for step in report['steps'].values() if isinstance(step, dict))
         return next((stop for stop in stops if stop), None)
     findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
     first = next((f for f in findings if finding_class(f) in ('unfinished', 'unclassified')), None)
+    unproven = first is None and stopped_unproven(result)
+    if unproven:
+        first = next((f for f in findings if f.get('status', 'error') == 'error'), None)
     if first is None or not isinstance(first.get('message'), str):
         return None
     lines, operations = source.splitlines(), operation_lines(findings)
@@ -2670,6 +2809,8 @@ def no_verdict_stop(result, source=''):
         chain = operations.get((kernel, op))
         return _statement(lines, chain[-1], chain[:-1]) if chain else None
     tool, where = result.get('tool') or 'check', finding_where(first, lines, operations)
+    if unproven:
+        return error_stop(first, tool, where)
     access = access_seen(first, site, where)
     if access:
         return ACCESS_STOP.format(tool=tool, seen=access, undecided=ACCESS_UNDECIDED)
@@ -2927,6 +3068,8 @@ def race_next_step(result):
 
 def stop_note(stop):
     """The summary's sentence for a no_verdict_stop text; None for any other text."""
+    if ERROR_START in str(stop):
+        return ERROR_NOTE
     return (BARRIER_NOTE if str(stop).endswith(UNDECIDED) else ACCESS_NOTE if str(stop).endswith(ACCESS_UNDECIDED)
             else None)
 
@@ -2946,6 +3089,30 @@ def stop_text_growth(result):
 
 
 PRINTED_KEYS = ('verdict', 'findings', 'findings_total', 'findings_truncated', 'summary', 'analysis_normalization')
+
+
+# A check stopped_unproven has the error that stopped it and up to 65,536 notes from before it, the checker's cap: their
+# number says nothing about the kernel, and the saved report has it.
+COUNT_KEYS = ('findings_total', 'findings_truncated', 'findings_not_shown')
+COUNT_NOTE = '; findings_not_shown counts the rest'
+COUNT_SUMMARY = re.compile(r'\(\d+ findings, ')
+
+
+def without_counts(result):
+    """The printed result without the number of findings of each check that stopped on an unproven error."""
+    report = result.get('report')
+    if not isinstance(report, dict):
+        return result
+    if isinstance(report.get('steps'), dict):
+        report = {**report, 'steps': {name: without_counts(step) if isinstance(step, dict) else step
+                                      for name, step in report['steps'].items()}}
+    elif stopped_unproven(result):
+        report = {k: v for k, v in report.items() if k not in COUNT_KEYS}
+        if isinstance(report.get('summary'), str):
+            report['summary'] = COUNT_SUMMARY.sub('(', report['summary'])
+    if isinstance(report.get('bounded'), str) and "'findings_not_shown'" not in repr(report):
+        report = {**report, 'bounded': report['bounded'].replace(COUNT_NOTE, '')}
+    return {**result, 'report': report}
 
 
 def printed_report(report):
@@ -2978,13 +3145,15 @@ def reason_of(result):
         return NOT_FINISHED.format(running=result.get('running') or tool)
     if result.get('failure_kind') is None and 'error' not in result and report.get('ok') is not False:
         return None
-    for name, step in (report.get('steps') or {}).items():
+    for name, step in reversed((report.get('steps') or {}).items()):  # the last that did not pass (check)
         reason = reason_of(step) if isinstance(step, dict) else None
         if reason:
             return _line(f'{name}: {reason}', REASON_CHARS)
     findings = [f for f in report.get('findings') or [] if isinstance(f, dict)]
     if isinstance(result.get('error'), str) and result['error'].strip():
         reason = result['error'].strip()
+    elif ERROR_START in str(result.get('next_step')):
+        reason = 'no verdict: ' + result['next_step'].split(ERROR_START, 1)[1].split(ERROR_REST)[0]
     elif stop_note(result.get('next_step')):
         reason = stop_note(result['next_step'])
     elif findings:
@@ -3123,6 +3292,7 @@ def main(argv=None, workspace=Path('/workspace'), stdout=None):
         result = with_where(with_next_steps(with_facts(result, source), options.entry, source), source)
         return {**label, **bound_result(result, SAVED_BUDGET)}
     WARNINGS = warnings = []
+    MBARRIERS.clear()
     started = time.strftime(CHECKED_AT)
     mark_outdated(options.path, options.mode, workspace)
     removed = remove_dump(workspace) if options.mode in ('dump', 'probe') else []
@@ -3180,7 +3350,7 @@ def emit(result, mode, workspace, label, stdout=None, checked=None):
             if name in ('synccheck', 'racecheck') and isinstance(step, dict) and isinstance(step.get('report'), dict)
             else step for name, step in steps.items()}}
     budget = PRINTED_BUDGET - 400 - (_size(label) if label else 0) + stop_text_growth(result)
-    printed = one_shape({**label, **bound_result(result, budget, compact=True)}, whole)
+    printed = without_counts(one_shape({**label, **bound_result(result, budget, compact=True)}, whole))
     printed['full_report'] = artifact
     printed['archived_report'] = str(archived)
     print(json.dumps(printed, separators=(',', ':'), default=str), file=stdout)

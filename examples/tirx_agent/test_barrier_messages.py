@@ -142,7 +142,11 @@ class BarrierMessageTests(HarnessTool):
             for kind in ('engine_error', 'data_race', 'uninitialized_read', 'register_oversubscription',
                          'mbarrier_unknown_completion_token', 'completion_source_operation_failed', 'invented_kind'):
                 finding['kind'] = kind
-                self.assertIsNone(tool.no_verdict_stop(result, SOURCE), kind)
+                own = tool.no_verdict_stop(result, SOURCE)
+                if kind in ('uninitialized_read', 'completion_source_operation_failed'):  # test_stop_messages
+                    self.assertIn(tool.ERROR_START, own, kind)
+                else:
+                    self.assertIsNone(own, kind)
                 self.assertIsNone(ff.no_verdict_stop({'racecheck': result}, SOURCE), kind)
             finding['kind'] = 'deadlock'
             for failure_kind in ('checker_findings', 'checker_unsupported', None):

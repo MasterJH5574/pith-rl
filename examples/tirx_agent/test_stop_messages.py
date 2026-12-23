@@ -1,5 +1,8 @@
 """What the model's own checks say about a check that stopped, and about compile and trace errors whose own text names
 neither the kernel line nor the fact behind them. Sources: the blockwise FP8 median-start episodes (run 5486805.252)."""
+import copy
+import io
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -8,6 +11,116 @@ import types
 from unittest import mock
 
 from .test_harness_messages import HarnessTool
+
+LINES = [f'line_{n} = {n}' for n in range(1, 200)]
+SOURCE = '\n'.join(LINES) + '\n'
+ARRIVAL = ('completion source mode-aware-completions failed: completion source mode-aware-completions operation failed: '
+           'before completion: synccheck waiter for completion action PhysicalCompletionAction { action_id: '
+           'PhysicalCompletionActionId(111), barrier_id: PhysicalBarrierId { allocation_id: 2, byte_offset: 82088, '
+           'target_global_cta_id: 2 }, generation: 0, kind: Arrival { warp_id: 10, arrival_count: 1 } } did not register '
+           'generation 0: Ready { generation: Some(0), consumed_now: false }')
+INIT = 'kernel.py:81 `txl.ptx.mbarrier.init.shared.b64(b_done.ptr_to([0]), txl.uint32(1))`'
+
+
+def error(kind, message):
+    return {'status': 'error', 'kind': kind, 'message': message, 'details': {}}
+
+
+class Checks(HarnessTool):
+    def run_main(self, mode, reports, argv=(), sites=None):
+        """(exit code, printed result, progress lines) of main with these checker reports, one per check."""
+        with self.tool() as tool, tempfile.TemporaryDirectory() as directory:
+            kernel, out = Path(directory) / 'kernel.py', io.StringIO()
+            kernel.write_text(SOURCE)
+            lines = []
+
+            def registry(path, name, spec):
+                tool.MBARRIERS.update(sites or {})
+                found = copy.deepcopy(reports[name])
+                result = {'source_sha256': tool.hashlib.sha256(SOURCE.encode()).hexdigest(), 'tool': name}
+                if isinstance(found, Exception):
+                    return tool.failure(result, 'checker_execution', found)
+                result['report'] = found
+                return {**tool.diagnostic(result), **result}
+            tool.check_registry_task = registry
+            with mock.patch.object(tool.Progress, 'line', lambda self, text: lines.append(text)):
+                code = tool.main([mode, str(kernel), *argv], workspace=Path(directory), stdout=out)
+            return code, json.loads(out.getvalue()), lines
+
+
+class ErrorStopTests(Checks):
+    """An error verdict of which no finding proves a defect is no verdict in the model's own check."""
+    REPORT = {'verdict': 'error', 'findings': [error('completion_source_operation_failed', ARRIVAL), {
+        'status': 'review', 'kind': 'uninitialized_read', 'message': 'reads TMEM', 'details': {}}], 'summary': 'synccheck ERROR'}
+    SEEN = ('The checker counted an asynchronous arrive of warp 10 on the mbarrier at shared-memory byte 82088 of CTA 2 '
+            f'(initialized at {INIT}) for phase 0, and that phase was already complete when the arrive took effect.')
+
+    def test_the_check_says_that_it_has_no_verdict(self):
+        code, printed, lines = self.run_main('synccheck', {'synccheck': self.REPORT}, sites={82088: [INIT]})
+        self.assertEqual((code, printed['status'], printed['failure_kind']), (1, 'failed', 'checker_execution'))
+        self.assertEqual(printed['reason'], 'no verdict: ' + self.SEEN)
+        self.assertEqual(printed['next_step'], (
+            'synccheck gives no verdict: the checker stopped on an error that does not prove a defect of the kernel. '
+            f'{self.SEEN} What the kernel does after that point was not checked. The tool did not crash. It does not know '
+            'whether the kernel or the checker is the cause, so this is neither a proven defect nor a clean result.'))
+        self.assertIn('there is no verdict (see next_step)', printed['report']['summary'])
+        self.assertRegex(lines[-1], '^synccheck finished: no verdict;')
+
+    def test_another_error_is_quoted(self):
+        for message, said in (('some new text', 'The checker reported: some new text. Where: no kernel.py line'),
+                              ('PhysicalBarrierId { allocation_id: 0, byte_offset: 8, target_global_cta_id: 3 } lost',
+                               'It names the mbarrier at shared-memory byte 8 of CTA 3. Where: ')):
+            report = {'verdict': 'error', 'findings': [error('completion_source_not_quiescent', message)]}
+            self.assertIn(said, self.run_main('racecheck', {'racecheck': report})[1]['next_step'])
+
+    def test_the_probe_goes_on_and_never_says_passed(self):
+        clean = {'verdict': 'clean', 'findings': []}
+        reports = {'dump': {'ok': True}, 'synccheck': self.REPORT, 'racecheck': clean, 'numsim': {'ok': True}}
+        code, printed, lines = self.run_main('probe', reports, sites={82088: [INIT]})
+        self.assertEqual((code, printed['status'], printed['failure_kind'], list(printed['report']['steps']), printed['report']['ok']),
+                         (1, 'failed', 'checker_execution', ['dump', 'synccheck', 'racecheck', 'numsim'], False))
+        self.assertTrue(printed['reason'].startswith('synccheck: no verdict: The checker counted'))
+        self.assertIn('probe: synccheck gave no verdict; running racecheck (3 of 4)', lines)
+        self.assertRegex(lines[-1], '^probe finished: no verdict from synccheck;')
+        self.assertFalse([line for line in lines if 'synccheck passed' in line])
+        # A later step that fails gives the probe's result, as when the earlier one had passed.
+        reports['numsim'] = {'ok': False}
+        code, printed, lines = self.run_main('probe', reports)
+        self.assertEqual((printed['failure_kind'], printed['reason'][:7]), ('numerical_mismatch', 'numsim:'))
+        self.assertRegex(lines[-1], '^probe finished: failed at numsim;')
+
+    def test_the_number_of_findings_is_only_in_the_saved_report(self):
+        notes = [{'status': 'review', 'kind': 'uninitialized_read', 'message': f'reads TMEM {n}' * 40, 'details': {}} for n in range(50)]
+        report = {**self.REPORT, 'findings': [self.REPORT['findings'][0], *notes], 'findings_total': 65537, 'findings_truncated': True}
+        clean = {'verdict': 'review', 'findings': notes, 'findings_total': 65536, 'findings_truncated': True}
+        with mock.patch.object(Path, 'write_text', autospec=True, side_effect=Path.write_text) as write:
+            printed = self.run_main('synccheck', {'synccheck': report}, sites={82088: [INIT]})[1]
+        self.assertTrue(any('"findings_total":65537' in call.args[1] for call in write.call_args_list))
+        self.assertNotRegex(json.dumps(printed), '6553|findings_not_shown')
+        short = {**report, 'findings': report['findings'][:2], 'summary': 'synccheck ERROR (65537 findings, native execution)'}
+        printed = self.run_main('synccheck', {'synccheck': short}, sites={82088: [INIT]})[1]
+        self.assertTrue(printed['report']['summary'].startswith('synccheck ERROR (native execution). The checker stopped'))
+        self.assertNotRegex(json.dumps(printed), '6553')
+        steps = self.run_main('probe', {'dump': {'ok': True}, 'synccheck': report, 'racecheck': clean, 'numsim': {'ok': True}})[1]
+        steps = steps['report']['steps']
+        self.assertNotIn('findings_not_shown', steps['synccheck']['report'])
+        self.assertGreater(steps['racecheck']['report']['findings_not_shown'], 65000)  # a review verdict passes, as before
+        self.assertEqual(steps['racecheck']['status'], 'passed')
+
+    def test_a_proven_defect_or_an_unfinished_finding_still_ends_the_probe(self):
+        for kind, failure in (('data_race', 'checker_findings'), ('deadlock', 'checker_execution')):
+            report = {'verdict': 'error', 'findings': [*self.REPORT['findings'], error(kind, 'x')]}
+            printed = self.run_main('probe', {'dump': {'ok': True}, 'synccheck': report})[1]
+            self.assertEqual((printed['failure_kind'], list(printed['report']['steps'])), (failure, ['dump', 'synccheck']))
+
+    def test_the_gate_treats_it_as_before(self):
+        with self.tool() as tool:
+            for verdict in ('error', 'review'):
+                result = {'tool': 'synccheck', 'report': {**copy.deepcopy(self.REPORT), 'verdict': verdict}}
+                self.assertEqual(tool.diagnostic(result), {'status': 'passed', 'stage': 'synccheck', 'failure_kind': None})
+            tool.WARNINGS = []
+            self.assertEqual(tool.diagnostic(result)['status'], 'passed')  # a review verdict: the check ran to its end
+
 
 class CompileCauseTests(HarnessTool):
     def cause(self, source, message):
