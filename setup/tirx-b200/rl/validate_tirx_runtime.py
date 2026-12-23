@@ -81,7 +81,9 @@ async def main():
                 raise RuntimeError(f'{name}: writing control failed')
             reports = {}
             for mode in modes:
-                result = await env.run(f'python /opt/harness_check.py {mode} /workspace/kernel.py')
+                # stdout alone is the report; stderr says how far the check is.
+                result = await env.run(f'python /opt/harness_check.py {mode} /workspace/kernel.py 2> /workspace/check.stderr; '
+                                       's=$?; [ $s -le 1 ] || cat /workspace/check.stderr; exit $s')
                 (directory / f'{mode}.json').write_text(json.dumps(result, indent=2) + '\n')
                 if result['timed_out'] or result['truncated'] or result['exit_code'] not in (0, 1):
                     raise RuntimeError(f'{name}/{mode}: execution failure: {result}')
