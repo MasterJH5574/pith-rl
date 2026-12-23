@@ -3914,13 +3914,13 @@ class LongContextCompactionTests(unittest.IsolatedAsyncioTestCase):
         report = {'correct': True, 'latency_ms': .5, 'baseline': 'Torch', 'baseline_ms': 1.}
         passed = tool_result(report, 1, {'id': 1, 'report': report}, start_ms=.6)
         self.assertEqual(passed, {'candidate': 1, 'status': 'passed', 'latency_ms': .5, 'speedup_over_start_kernel': 1.2,
-                                  'torch_ms': 1., 'speedup': 2., 'best': {'candidate': 1, 'latency_ms': .5,
-                                                                          'speedup_over_start_kernel': 1.2, 'speedup': 2.}})
+                                  'best': {'candidate': 1, 'latency_ms': .5, 'speedup_over_start_kernel': 1.2}})
         self.assertEqual(verified_incumbent(passed)['speedup_over_start_kernel'], 1.2)
         metadata['tirx_events'][2]['observation']['tool_result'] = passed
         record = self.record(metadata, source)
-        self.assertIn('"latency_ms": 0.5, "speedup_over_start_kernel": 1.2, "torch_ms": 1.0, "speedup": 2.0', record)
-        self.assertIn('candidate 1 (latency_ms 0.5, speedup_over_start_kernel 1.2, speedup 2.0).', record)
+        self.assertIn('"latency_ms": 0.5, "speedup_over_start_kernel": 1.2}', record)
+        self.assertIn('candidate 1 (latency_ms 0.5, speedup_over_start_kernel 1.2).', record)
+        self.assertNotIn('torch', record)
 
     def test_verified_record_states_the_checked_facts(self):
         from .compaction import RECORD_HEADER

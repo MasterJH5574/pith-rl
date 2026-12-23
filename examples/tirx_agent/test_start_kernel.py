@@ -200,6 +200,15 @@ class PromptTests(unittest.TestCase):
         self.assertTrue(budget_prompt(prompt, 180, 131072, 163840).endswith(
             'Budget: 180 turns, 131072 context tokens, 163840 generated tokens.\n'))
 
+    def test_the_system_text_names_only_the_start_kernels_speedup(self):
+        content = json.loads((ROOT / 'setup/tirx-b200/profiles/provider-neutral-coding.json').read_text())['content']
+        text = '\n'.join(item['text'] for item in content)
+        shown = start_kernel.instructions(text)
+        self.assertIn('it reports the latency and the\n  speedup over the starting kernel.', shown)
+        self.assertNotIn('PyTorch', shown)
+        with self.assertRaisesRegex(ValueError, 'do not state once'):
+            start_kernel.instructions(shown)
+
     def test_stub_cannot_apply_to_a_variant(self):
         prompt = start_kernel.prompt('gemm_swiglu__start_best_2948674e', 180, 131072)
         with self.assertRaisesRegex(ValueError, 'workspace starts empty'):

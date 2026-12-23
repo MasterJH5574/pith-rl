@@ -21,7 +21,7 @@ Variants live in setup/tirx-b200/start-kernels/variants.json, keyed by id
 ``<task>__start_<rung>_<sha256[:8]>``; each kernel's source is start-kernels/kernels/<sha256>.py. The
 recorded start latency (``latency_ms``) is the kernel's median rollout latency on the judge it was
 measured on (``latency_source``). The model is shown no latency of it; the result of a passing evaluate
-states that kernel's speedup over it (start_grade.shown_reference, core.START_SPEEDUP).
+states that kernel's speedup over it (start_grade.shown_reference, core.START_SPEEDUP) and none over PyTorch.
 
 The kernels are stored without comments or docstrings (strip_comments) to keep the start neutral: a
 comment written in an earlier episode must not point the model at a reference file or a pattern.
@@ -197,6 +197,19 @@ def row(variant_id, max_turns, max_context):
     return {'prompt': prompt(variant_id, max_turns, max_context),
             'metadata': {'task': variant.task, 'task_id': get_task(variant.task).shape().task_id,
                          FIELD: variant_id}}
+
+
+# The system text's account of a pass (profiles/provider-neutral-coding.json), and what replaces it here: a pass
+# in a start-kernel episode states only the speedup over the start kernel (core._timing).
+TORCH_SPEEDUP = 'speedup over the PyTorch reference.'
+START_SPEEDUP = 'speedup over the starting kernel.'
+
+
+def instructions(text):
+    """The system text of a start-kernel episode. Refuses text without exactly one TORCH_SPEEDUP."""
+    if text.count(TORCH_SPEEDUP) != 1:
+        raise ValueError('The instructions do not state once the speedup that a start-kernel episode restates')
+    return text.replace(TORCH_SPEEDUP, START_SPEEDUP)
 
 
 async def seed(environment, variant, path=kernel_stub.KERNEL, copy=kernel_stub.START_COPY):

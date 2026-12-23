@@ -411,18 +411,21 @@ def _kernel_frames(traceback):
 
 
 # The timing of a pass as the model sees it, in this order. speedup_over_start_kernel: in an episode that starts from
-# a correct kernel (start_kernel.py), the start kernel's latency over this one's.
+# a correct kernel (start_kernel.py), the start kernel's latency over this one's, and the only speedup shown there;
+# torch_ms and speedup (over PyTorch) appear only in an episode from scratch.
 START_SPEEDUP = 'speedup_over_start_kernel'
 TIMING_KEYS = ('latency_ms', START_SPEEDUP, 'torch_ms', 'speedup')
 BEST_KEYS = ('latency_ms', START_SPEEDUP, 'speedup')
 
 
 def _timing(report, start_ms=None):
-    """A passing report's latency, its speedup over the start kernel's start_ms (None: no start kernel) and, where the timed baseline is PyTorch (the registry tasks
-    and attention; GEMM's is a TIRx kernel), the PyTorch time and the speedup over it."""
+    """A passing report's latency and its speedup: over the start kernel's start_ms, or, without a start kernel
+    (None), over PyTorch with the PyTorch time, where that is the timed baseline (the registry tasks and
+    attention; GEMM's is a TIRx kernel)."""
     timing = {'latency_ms': report['latency_ms']}
     if start_ms is not None:
         timing[START_SPEEDUP] = float(f'{start_ms / report["latency_ms"]:.3g}')
+        return timing
     torch_ms = report.get('baseline_ms')
     if str(report.get('baseline', '')).startswith('Torch') and torch_ms:
         timing.update(torch_ms=torch_ms, speedup=float(f'{torch_ms / report["latency_ms"]:.3g}'))

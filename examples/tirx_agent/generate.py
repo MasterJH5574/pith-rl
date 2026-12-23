@@ -462,6 +462,8 @@ async def generate(args, sample, sampling_params, evaluation=False):
     instructions = json.loads((BASE / 'profiles/provider-neutral-coding.json').read_text())['content']
     if not isinstance(instructions, str):
         instructions = '\n'.join(item['text'] for item in instructions)
+    if start is not None:
+        instructions = start_kernel.instructions(instructions)
     # "edit_tool": true adds the edit_file tool (edit_tool.py) and its instructions; an A/B arm.
     # "workflow_note": true (requires edit_tool) adds edit_tool.WORKFLOW_NOTE after those instructions.
     edit_tool, tools, instructions = edit.configure(config, TOOLS, instructions)

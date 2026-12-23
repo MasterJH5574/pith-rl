@@ -631,10 +631,13 @@ class EpisodeTests(unittest.IsolatedAsyncioTestCase):
             result = sample.metadata['tirx_events'][0]['observation']['tool_result']
             if start_latency is None:
                 self.assertNotIn('start_kernel', json.dumps(result))
+                self.assertIn('torch_ms', result)
+                self.assertIn('speedup', result['best'])
                 continue
             self.assertEqual(list(result)[:4], ['candidate', 'status', 'latency_ms', 'speedup_over_start_kernel'])
             self.assertEqual((result['speedup_over_start_kernel'], result['best']['speedup_over_start_kernel']), (2., 2.))
             self.assertIn('"speedup_over_start_kernel": 2.0', requests[-1])
+            self.assertFalse({'torch_ms', 'speedup'} & {*result, *result['best']})
 
     async def test_the_shown_reference_never_waits(self):
         recorded = VARIANT.latency_ms
