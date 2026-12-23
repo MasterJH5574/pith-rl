@@ -2379,17 +2379,21 @@ def no_verdict_stop(result, source=''):
 
 
 # ---- A race says which order is missing ------------------------------------------------------------
-# A data_race finding names one missing order (ordering_failure). The text states what the checker found, an order
-# of steps the checker accepts and the thread that takes them, never what the hardware needs; where the finding leaves open which step is missing, it says
-# so, and a finding without the field gets no text here. This block is the same in setup/tirx-b200/harness_check.py
-# (the model's own check) and examples/tirx_agent/finding_feedback.py (evaluate); test_finding_feedback compares them.
+# A data_race finding names one missing order (ordering_failure). The text states what the checker found and orders of
+# steps that it accepts, never what the hardware needs; where the finding leaves open which access should come first or
+# which step is missing, it says so, and a finding without the field gets no text here. This block is the same in
+# setup/tirx-b200/harness_check.py (the model's own check) and examples/tirx_agent/finding_feedback.py (evaluate);
+# test_finding_feedback compares them.
 #
 # What the checker's fields mean: missing_proxy_bridge is reported whenever the two accesses use different proxies
 # and no complete chain (completion, proxy fence, synchronization) orders them, whatever part of it exists; the other
-# failures are for one proxy. `prior` came first in the simulated run for shared memory only. An asynchronous access
-# counts when it completes but carries the identity of its issue, so a copy that is `current` may have been issued
-# before `prior`. loop_frames are the loops around the operation in the checked program, outermost first, each with
-# how often its body had run before (engine-rs operation.rs LoopFrame; exact per access: test_native_race_loop_instances).
+# failures are for one proxy. `prior` is only the access the checker recorded first (for global memory not even that):
+# an asynchronous access is recorded when it completes but carries the identity of its issue, so a copy that is
+# `current` may have been issued long before `prior`. Which was issued first is known in one warp, from
+# per_warp_sequence, and nowhere else (race_first). async_lifetime_not_drained adds that the thread of `current` had
+# seen the issue of `prior`. loop_frames are the loops around the operation in the checked program, outermost first,
+# each with how often its body had run before (engine-rs operation.rs LoopFrame; exact per access:
+# test_native_race_loop_instances).
 RACE_PAGE = ' See /opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite/docs/{}.md.'
 RACE_CAUSE = (('missing_proxy_bridge', re.compile(r'no (\w+)->(\w+) proxy bridge from (\S+) to (\S+) orders')),
               ('async_lifetime_not_drained', re.compile('an asynchronous access is not completed before')),
@@ -2398,43 +2402,50 @@ RACE_CAUSE = (('missing_proxy_bridge', re.compile(r'no (\w+)->(\w+) proxy bridge
               ('missing_release_acquire', re.compile('no release/acquire edge orders')))
 RACE_KINDS = re.compile(r'unordered (read|write)/(read|write) on ')
 RACE_SPACES = re.compile(r'/lane:\d+ \w+ (\w+) allocation#')
+RACE_PLACES = re.compile(r'/warp:(\d+)/seq:(\d+)/')
 # A PTX operation's name in the report (without tirx.ptx.) -> the instruction the text names, by prefix, in order.
 RACE_OPS = (('cp_async_bulk', 'cp.async.bulk'), ('cp_reduce_async_bulk', 'cp.reduce.async.bulk'),
             ('cp_async', 'cp.async'), ('tcgen05_mma', 'tcgen05.mma'), ('tcgen05_cp', 'tcgen05.cp'),
+            ('tcgen05_ld', 'tcgen05.ld'), ('tcgen05_st', 'tcgen05.st'),
             ('wgmma', 'wgmma.mma_async'), ('ldmatrix', 'ldmatrix'), ('stmatrix', 'stmatrix'), ('st', 'st'), ('ld', 'ld'))
 RACE_BULK = ('cp.async.bulk', 'cp.reduce.async.bulk')
 # How a thread waits until its own asynchronous operation has completed.
 RACE_DONE = {'cp.async': ' (cp.async.wait_group or cp.async.wait_all)',
-             'tcgen05.mma': ' (the mbarrier phase that its tcgen05.commit signals)',
-             'tcgen05.cp': ' (the mbarrier phase that its tcgen05.commit signals)'}
+             'tcgen05.mma': ' (its tcgen05.commit signals an mbarrier)',
+             'tcgen05.cp': ' (its tcgen05.commit signals an mbarrier)',
+             'tcgen05.ld': ' (tcgen05.wait::ld)', 'tcgen05.st': ' (tcgen05.wait::st)',
+             **dict.fromkeys(RACE_BULK, ' (the mbarrier it signals)')}
 RACE_FENCE = '`fence.proxy.async.shared::cta`'
-RACE_TO_ASYNC = ('The checker found no order from {a} (generic memory proxy) to {b} (async proxy); it does not take a barrier or '
-                 'wait alone as one. An order it accepts, in the thread of {ak}: {done}' + RACE_FENCE + ', then the '
-                 'synchronization with the thread that issues {bo}, if that is another one. The finding does not say which '
-                 'step is missing.')
+# Accesses of different proxies to shared memory: one order when one warp issued both, else both possible orders. The
+# model's command keeps a next step of up to 1,024 characters whole, so every text with its additions stays below that.
+RACE_BRIDGE = ('The checker found no order from {a} ({pa} memory proxy) to {b} ({pb} proxy), which the same warp issued '
+               'later; it does not take a barrier or wait alone as one. An order it accepts, in the thread of {gk}: '
+               '{order}. The finding does not say which step is missing.')
+RACE_BRIDGE_EITHER = ('The checker found no order between {w} ({pw} memory proxy) and {r} ({pr} proxy); a barrier or wait '
+                      'alone does not count. {open} Orders it accepts, in the thread of {gk}: if the read needs this write, '
+                      '{order}; if the write replaces data already read, {back}.')
+RACE_OPEN = 'The finding does not say which of them should come first.'
+RACE_OPEN_ASYNC = ('{X} may have been issued before or after the other access; the finding does not say. Its completion, not '
+                   'its issue, has to be ordered.')
 RACE_COPY_FENCE = ' A fence executed before the copies have finished does not cover them.'
 RACE_STORE_SIGNAL = " cp.async.mbarrier.arrive signals that a thread's cp.async copies have finished; it does not cover this store."
-RACE_TO_GENERIC = ('The checker found no order from {a} (async memory proxy) to {b} (generic proxy), which came later; it does '
-                   'not take a barrier or wait alone as one. An order it accepts, in the thread of {bk}: wait until {a} has '
-                   'completed{done}, then ' + RACE_FENCE + ', then {bk}. The finding does not say which step is missing.')
-RACE_COPY_LATE = ('The checker found no order between {a} (async memory proxy) and {b} (generic proxy). The copy counts when it '
-                  'finishes, not when it is issued, so it may have been issued before {a}. If the copy brings the data for that '
-                  '{ak4}, an order the checker accepts is: wait until the copy has finished (cp.async.wait_group or '
-                  'cp.async.wait_all), then ' + RACE_FENCE + ', then the synchronization with the thread of {ak}. If the '
-                  'copy replaces that data, it is: wait until {a} has completed{done}, then ' + RACE_FENCE + ', then issue the '
-                  'copy. The finding does not say which of the two it is.')
-RACE_AFTER_BULK = ('Nothing shows that {a} had completed before {b}. The thread that executes {b} has to be ordered after '
-                   'the completion of the bulk copy; that completion includes the proxy fence.')
 RACE_PROXIES = ('The checker found no order between the two accesses, which use different memory proxies (generic and async). An '
-                'order it accepts has a proxy fence (`fence.proxy.async`) as well as a barrier or wait; the completion of an '
-                'earlier bulk copy includes that fence.')
-RACE_UNFINISHED = ('{A} was issued before {b}, but nothing shows that it had completed by then; a barrier between the '
-                   'threads does not wait for it. The thread that issued it has to wait for its completion{done} before '
-                   'that barrier, or the other thread has to wait on an mbarrier that the completion signals{signal}.')
+                'order it accepts has a proxy fence (`fence.proxy.async`) as well as a synchronization of the threads; the '
+                'completion of an earlier bulk copy includes that fence.')
+RACE_UNFINISHED = ('{A} was issued before {b}, but nothing shows that it had completed by then; a barrier between threads '
+                   'does not wait for that. The thread that issued it has to wait for its completion{done} before it signals '
+                   'or meets the thread of {b}, or that thread has to wait on an mbarrier that the completion signals{signal}.')
 RACE_COPY_SIGNAL = ' (cp.async.mbarrier.arrive)'
+RACE_UNORDERED = 'The checker found no order between {a} and {b}. '
 RACE_UNSYNCED = ('No synchronization orders {a} and {b}. The threads that execute them need a barrier, or an mbarrier '
                  'signal and wait, between the two accesses, or separate memory.')
-RACE_COMPLETION = ' {A} is asynchronous: the synchronization has to come after its completion{done}, not only after its issue.'
+RACE_COMPLETION = (' {X} is asynchronous: if it comes first, the synchronization has to come after its completion{done}, not '
+                   'only after its issue.')
+RACE_GLOBAL = ('No synchronization orders {a} and {b}. If different CTAs execute them, a barrier or mbarrier of one CTA '
+               'cannot order them; let only one of them access the element, or use separate memory. If one CTA executes both, '
+               'a barrier between the two accesses also orders them.')
+RACE_SAME = ('Two threads write the same bytes with the same statement; give them separate addresses, or let only one of '
+             'them write.')
 RACE_LANES = ('Different threads of one warp execute {a} and {b}, and nothing orders them. They need a barrier between the '
               'two accesses, or separate memory.')
 RACE_ACQUIRE = ('No release/acquire pair orders the two accesses. If one thread tells the other through memory that its '
@@ -2442,33 +2453,24 @@ RACE_ACQUIRE = ('No release/acquire pair orders the two accesses. If one thread 
                 'between the two accesses also orders them.')
 RACE_FIRST = 'About the first finding: '
 # What is missing in a few words, to stand before the two accesses in a line that may be cut.
-RACE_MISSING = {'missing_proxy_bridge': 'no {}proxy bridge orders the two accesses (see memory_proxies.md)',
-                'async_lifetime_not_drained': 'nothing shows that the first, asynchronous access had completed before the second',
+RACE_MISSING = {'missing_proxy_bridge': 'no generic/async proxy bridge orders the two accesses (see memory_proxies.md)',
+                'async_lifetime_not_drained': 'the completion of an asynchronous access is not ordered with the other access',
                 'missing_same_warp_lane_order': 'nothing orders two threads of one warp',
                 'missing_inter_actor_sync': 'no synchronization orders the two accesses',
                 'missing_release_acquire': 'no release/acquire pair orders the two accesses'}
-RACE_LOOPS = (' In the first finding, {}. Iterations count from 0, outermost loop first; that of an asynchronous access is '
-              'the one that issued it.')
+RACE_LOOPS = (' First finding: {} (from 0, outermost loop first; an asynchronous access: when issued).')
 
 
 def race_failure(finding):
-    """(ordering_failure, its (from, to) proxies or ()) of a data_race finding, from its details, else its message."""
+    """The ordering_failure of a data_race finding, from its details, else its message; None when it has none."""
     details = finding.get('details') if isinstance(finding.get('details'), dict) else {}
     message = str(finding.get('message') or '')
-    failure, cause = next(((name, found) for name, pattern in RACE_CAUSE for found in [pattern.search(message)] if found),
-                          (None, None))
-    bridge = details.get('proxy_bridge') if isinstance(details.get('proxy_bridge'), dict) else {}
-    proxies = ((bridge.get('prior_proxy'), bridge.get('current_proxy')) if bridge else
-               cause.groups()[:2] if failure == 'missing_proxy_bridge' else ())
-    return details.get('ordering_failure') or failure, proxies
+    return details.get('ordering_failure') or next((name for name, cause in RACE_CAUSE if cause.search(message)), None)
 
 
 def race_missing(finding):
     """RACE_MISSING of a data_race finding; None when it does not say what is missing."""
-    if not isinstance(finding, dict) or finding.get('kind') != 'data_race':
-        return None
-    failure, proxies = race_failure(finding)
-    return RACE_MISSING[failure].format('{}->{} '.format(*proxies) if proxies else '') if failure in RACE_MISSING else None
+    return RACE_MISSING.get(race_failure(finding)) if isinstance(finding, dict) and finding.get('kind') == 'data_race' else None
 
 
 def race_loops(finding, report):
@@ -2485,59 +2487,115 @@ def race_loops(finding, report):
             return ''
         passes = '/'.join(str(frame.get('iteration_ordinal')) for frame in frames)
         looped = looped or bool(frames)
-        other = 'other ' if texts and texts[0].startswith(f'the {side["access_kind"]} ') else ''
-        texts.append(f'the {other}{side["access_kind"]} is ' + (f'in loop iteration {passes}' if frames else 'in no loop'))
-    return RACE_LOOPS.format(' and '.join(texts)) if looped else ''
+        other = 'other ' if texts and texts[0].startswith(side["access_kind"]) else ''
+        texts.append(f'{other}{side["access_kind"]} ' + (f'in loop iteration {passes}' if frames else 'in no loop'))
+    return RACE_LOOPS.format(', '.join(texts)) if looped else ''
+
+
+def race_sides(finding):
+    """The two accesses of a data_race finding, prior first, from its details, else its message: each its kind, op, proxy,
+    space, warp and sequence (one operation of the warp), loop iterations and source, None for what is not said."""
+    details = finding.get('details') if isinstance(finding.get('details'), dict) else {}
+    message = str(finding.get('message') or '')
+    bridge = details.get('proxy_bridge') if isinstance(details.get('proxy_bridge'), dict) else {}
+    kinds, cause = RACE_KINDS.search(message), RACE_CAUSE[0][1].search(message)
+    spaces, places, sides = RACE_SPACES.findall(message), RACE_PLACES.findall(message), []
+    for i, key in enumerate(('prior', 'current')):
+        side = details.get(key) if isinstance(details.get(key), dict) else {}
+        operation = side.get('operation') if isinstance(side.get('operation'), dict) else {}
+        source = operation.get('source') if isinstance(operation.get('source'), dict) else {}
+        name = str(source.get('op_name') or '').removeprefix('tirx.ptx.')
+        place = [int(number) for number in places[i]] if len(places) == 2 else [None, None]
+        frames = operation.get('loop_frames')
+        kind = side.get('access_kind') or (kinds[i + 1] if kinds else None)
+        sides.append({
+            'kind': kind if kind in ('read', 'write') else 'access',
+            'op': next((op for prefix, op in RACE_OPS if name == prefix or name.startswith(prefix + '_')), None),
+            'proxy': bridge.get(f'{key}_proxy') or (cause[i + 1] if cause else None),
+            'space': side.get('space') or (spaces[i] if len(spaces) == 2 else None),
+            'warp': operation.get('global_warp_id', place[0]), 'seq': operation.get('per_warp_sequence', place[1]),
+            'loops': [frame.get('iteration_ordinal') for frame in frames] if isinstance(frames, list) else None,
+            'source': source.get('source_span')})
+    return sides
+
+
+def race_first(prior, current):
+    """The two accesses in the order in which their warp issued them; None when two warps, or one operation, did."""
+    if None in (prior['warp'], prior['seq'], current['seq']) or prior['warp'] != current['warp'] or prior['seq'] == current['seq']:
+        return None
+    return (prior, current) if prior['seq'] < current['seq'] else (current, prior)
+
+
+def race_bridge(first, second, name='name'):
+    """The steps from `first` to `second`, of different proxies, that the checker accepts as an order in shared memory;
+    name: 'short' when their kinds tell them apart."""
+    if first['proxy'] == 'generic':
+        done = (f'wait until its copies have finished{RACE_DONE["cp.async"]}, then ' if first['op'] == 'cp.async' else
+                '' if first['op'] else 'wait until it has completed, if it is asynchronous, then ')
+        return f'{done}{RACE_FENCE}, then synchronize with the thread that issues {second["op"] or second[name]}'
+    done = f'wait until {first[name]} has completed{RACE_DONE.get(first["op"], "")}, '
+    if first['op'] in RACE_BULK:
+        return f'{done}which includes the proxy fence, then {second[name]}'
+    return f'{done}then {RACE_FENCE}, then {second[name]}'
 
 
 def race_order(finding):
     """Which order a data_race finding shows missing and an order that works; None when it does not say."""
     if not isinstance(finding, dict) or finding.get('kind') != 'data_race':
         return None
-    details = finding.get('details') if isinstance(finding.get('details'), dict) else {}
-    message = str(finding.get('message') or '')
-    failure, proxies = race_failure(finding)
-    sides = [details.get(k) if isinstance(details.get(k), dict) else {} for k in ('prior', 'current')]
-    kinds, ops = RACE_KINDS.search(message), []
+    failure, (prior, current) = race_failure(finding), race_sides(finding)
+    sides, page = (prior, current), None
     for side in sides:
-        node = side
-        for key in ('operation', 'source'):
-            node = node.get(key) if isinstance(node.get(key), dict) else {}
-        name = str(node.get('op_name') or '').removeprefix('tirx.ptx.')
-        ops.append(next((op for prefix, op in RACE_OPS if name == prefix or name.startswith(prefix + '_')), None))
-    kinds = [side.get('access_kind') or (kinds[i + 1] if kinds else None) for i, side in enumerate(sides)]
-    kinds = [kind if kind in ('read', 'write') else 'access' for kind in kinds]
-    a, b = (f'the {kind}' + (f' by {op}' if op else '') for kind, op in zip(kinds, ops))
-    if a == b:
-        a, b = f'one {a[4:]}', f'the other {b[4:]}'
-    names = {'a': a, 'A': a[0].upper() + a[1:], 'b': b, 'ak': a.split(' by ')[0], 'bk': b.split(' by ')[0],
-             'bo': ops[1] or b, 'done': RACE_DONE.get(ops[0], '')}
-    shared = {side['space'] for side in sides if 'space' in side} or set(RACE_SPACES.findall(message))
-    shared = shared == {'shared'}
+        side['short'] = f'the {side["kind"]}'
+        side['name'] = side['short'] + (f' by {side["op"]}' if side['op'] else '')
+    if prior['name'] == current['name']:
+        prior['name'], current['name'] = f'one {prior["name"][4:]}', f'the other {current["name"][4:]}'
+    capital = lambda side: side['name'][0].upper() + side['name'][1:]
+    first = race_first(prior, current)
+    shared = prior['space'] == current['space'] == 'shared'
+    pending = [side for side in sides if side['op'] in RACE_DONE]
+    one = prior['seq'] is not None and prior['seq'] == current['seq'] and (
+        prior['warp'] == current['warp'] or prior['source'] and prior['source'] == current['source']
+        and prior['op'] == current['op'] and prior['loops'] is not None and prior['loops'] == current['loops'])
+    if failure in RACE_MISSING and one and prior['kind'] == current['kind'] == 'write':
+        return RACE_SAME
     if failure == 'missing_proxy_bridge':
         text, page = RACE_PROXIES, 'memory_proxies'
-        if shared and proxies == ('generic', 'async'):
-            copy = ops[0] == 'cp.async'
-            names['done'] = (f'wait until its copies have finished{RACE_DONE["cp.async"]}, then ' if copy else
-                             '' if ops[0] else 'wait until it has completed, if it is asynchronous, then ')
-            text = RACE_TO_ASYNC + (RACE_COPY_FENCE if copy else RACE_STORE_SIGNAL if ops[0] == 'st' else '')
-        elif shared and proxies == ('async', 'generic'):
-            names['ak4'] = names['ak'].split(' ')[-1]
-            text = (RACE_AFTER_BULK if ops[0] in RACE_BULK else RACE_COPY_LATE if ops[1] == 'cp.async' else RACE_TO_GENERIC)
-    elif failure == 'async_lifetime_not_drained' and shared:
-        text, page = RACE_UNFINISHED, 'mbarrier'
-        names['signal'] = RACE_COPY_SIGNAL if ops[0] == 'cp.async' else ''
-    elif failure == 'missing_inter_actor_sync':
-        text, page = RACE_UNSYNCED, 'mbarrier'
-        if shared and (ops[0] in RACE_DONE or ops[0] in RACE_BULK):
-            text += RACE_COMPLETION
-    elif failure == 'missing_same_warp_lane_order':
-        text, page = RACE_LANES, None
+        if shared and {prior['proxy'], current['proxy']} == {'generic', 'async'}:
+            generic = prior if prior['proxy'] == 'generic' else current
+            notes = generic['op'] == 'cp.async' and RACE_COPY_FENCE or generic['op'] == 'st' and RACE_STORE_SIGNAL or ''
+            if first:
+                a, b = first
+                text = RACE_BRIDGE.format(a=a['name'], b=b['name'], pa=a['proxy'], pb=b['proxy'], gk=generic['short'],
+                                          order=race_bridge(a, b)) + (notes if a is generic else '')
+            elif {prior['kind'], current['kind']} == {'read', 'write'}:
+                write, read = (prior, current) if prior['kind'] == 'write' else (current, prior)
+                copy = next((side for side in sides if side['op'] == 'cp.async'), None)
+                text = RACE_BRIDGE_EITHER.format(
+                    w=write['name'], r=read['name'], pw=write['proxy'], pr=read['proxy'], gk=generic['short'],
+                    open=RACE_OPEN_ASYNC.format(X=capital(copy)) if copy else RACE_OPEN, order=race_bridge(write, read, 'short'),
+                    back=race_bridge(read, write, 'short')) + (notes if write is generic and not copy else '')
+    elif failure == 'async_lifetime_not_drained':
+        page = 'mbarrier'
+        a, b = first or (prior, current)
+        if a in pending and (first or b not in pending):
+            text = RACE_UNFINISHED.format(A=capital(a), b=b['name'], done=RACE_DONE[a['op']],
+                                          signal=RACE_COPY_SIGNAL if a['op'] == 'cp.async' else '')
+        else:
+            text = RACE_UNORDERED.format(a=prior['name'], b=current['name']) + RACE_OPEN_ASYNC.format(
+                X=capital(pending[0]) if len(pending) == 1 else 'An asynchronous access')
+    elif failure in ('missing_inter_actor_sync', 'missing_same_warp_lane_order'):
+        lanes = failure == 'missing_same_warp_lane_order'
+        text = RACE_LANES if lanes else RACE_GLOBAL if prior['space'] == 'global' else RACE_UNSYNCED
+        text = text.format(a=prior['name'], b=current['name'])
+        page = None if lanes or prior['space'] == 'global' else 'mbarrier'
+        for op in dict.fromkeys(side['op'] for side in pending):
+            text += RACE_COMPLETION.format(X=op, done=RACE_DONE[op])
     elif failure == 'missing_release_acquire':
-        text, page = RACE_ACQUIRE, None
+        text = RACE_ACQUIRE
     else:
         return None
-    return text.format(**names) + (RACE_PAGE.format(page) if page else '')
+    return text + (RACE_PAGE.format(page) if page else '')
 
 
 def race_step(findings, report=None):

@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import shlex
 import tempfile
 import unittest
@@ -237,42 +238,91 @@ class GroupTests(unittest.TestCase):
 # Findings of stored rollout reports, one per kind of missing order.
 RACES = json.loads((Path(__file__).parent / 'testdata/race_findings.json').read_text())
 DOCS = ' See /opt/venv/lib/python3.12/site-packages/tirx_kernels/tirx_lite/docs/'
-REFUSED = 'it does not take a barrier or wait alone as one. An order it accepts, in the thread of the write: '
-UNKNOWN_STEP = ' The finding does not say which step is missing.'
 ORDERS = {
-    'copy, then mma read':
-        'The checker found no order from the write by cp.async (generic memory proxy) to the read by tcgen05.mma (async proxy); '
-        + REFUSED + 'wait until its copies '
-        'have finished (cp.async.wait_group or cp.async.wait_all), then `fence.proxy.async.shared::cta`, then the '
-        'synchronization with the thread that issues tcgen05.mma, if that is another one.' + UNKNOWN_STEP
-        + ' A fence executed before the copies have finished does not cover them.' + DOCS + 'memory_proxies.md.',
-    'store, then tcgen05.cp':
-        'The checker found no order from the write by st (generic memory proxy) to the read by tcgen05.cp (async proxy); '
-        + REFUSED + '`fence.proxy.async.shared::cta`, '
-        'then the synchronization with the thread that issues tcgen05.cp, if that is another one.' + UNKNOWN_STEP
-        + " cp.async.mbarrier.arrive signals that a thread's cp.async copies have finished; it does not cover this store."
-        + DOCS + 'memory_proxies.md.',
     'mma read, then copy':
-        'The checker found no order between the read by tcgen05.mma (async memory proxy) and the write by cp.async (generic '
-        'proxy). The copy counts when it finishes, not when it is issued, so it may have been issued before the read by '
-        'tcgen05.mma. If the copy brings the data for that read, an order the checker accepts is: wait until the copy has '
-        'finished (cp.async.wait_group or cp.async.wait_all), then `fence.proxy.async.shared::cta`, then the synchronization '
-        'with the thread of the read. If the copy replaces that data, it is: wait until the read by tcgen05.mma has completed '
-        '(the mbarrier phase that its tcgen05.commit signals), then `fence.proxy.async.shared::cta`, then issue the copy. The '
-        'finding does not say which of the two it is.' + DOCS + 'memory_proxies.md.',
-    'tcgen05.cp, then store':
-        'The checker found no order from the read by tcgen05.cp (async memory proxy) to the write by st (generic proxy), which '
-        'came later; ' + REFUSED + 'wait until the read by '
-        'tcgen05.cp has completed (the mbarrier phase that its tcgen05.commit signals), then `fence.proxy.async.shared::cta`, '
-        'then the write.' + UNKNOWN_STEP + DOCS + 'memory_proxies.md.',
+        'The checker found no order between the write by cp.async (generic memory proxy) and the read by '
+        'tcgen05.mma (async proxy); a barrier or wait alone does not count. The write by cp.async may have been '
+        'issued before or after the other access; the finding does not say. Its completion, not its issue, has '
+        'to be ordered. Orders it accepts, in the thread of the write: if the read needs this write, wait until '
+        'its copies have finished (cp.async.wait_group or cp.async.wait_all), then '
+        '`fence.proxy.async.shared::cta`, then synchronize with the thread that issues tcgen05.mma; if the write '
+        'replaces data already read, wait until the read has completed (its tcgen05.commit signals an mbarrier), '
+        'then `fence.proxy.async.shared::cta`, then the write.'
+        + DOCS + 'memory_proxies.md.',
+    'copy, then mma read':
+        'The checker found no order between the write by cp.async (generic memory proxy) and the read by '
+        'tcgen05.mma (async proxy); a barrier or wait alone does not count. The write by cp.async may have been '
+        'issued before or after the other access; the finding does not say. Its completion, not its issue, has '
+        'to be ordered. Orders it accepts, in the thread of the write: if the read needs this write, wait until '
+        'its copies have finished (cp.async.wait_group or cp.async.wait_all), then '
+        '`fence.proxy.async.shared::cta`, then synchronize with the thread that issues tcgen05.mma; if the write '
+        'replaces data already read, wait until the read has completed (its tcgen05.commit signals an mbarrier), '
+        'then `fence.proxy.async.shared::cta`, then the write.'
+        + DOCS + 'memory_proxies.md.',
     'copy not finished':
-        'The write by cp.async was issued before the read by ldmatrix, but nothing shows that it had completed by then; a '
-        'barrier between the threads does not wait for it. The thread that issued it has to wait for its completion '
-        '(cp.async.wait_group or cp.async.wait_all) before that barrier, or the other thread has to wait on an mbarrier that '
-        'the completion signals (cp.async.mbarrier.arrive).' + DOCS + 'mbarrier.md.',
+        'The write by cp.async was issued before the read by ldmatrix, but nothing shows that it had completed '
+        'by then; a barrier between threads does not wait for that. The thread that issued it has to wait for '
+        'its completion (cp.async.wait_group or cp.async.wait_all) before it signals or meets the thread of the '
+        'read by ldmatrix, or that thread has to wait on an mbarrier that the completion signals '
+        '(cp.async.mbarrier.arrive).'
+        + DOCS + 'mbarrier.md.',
     'read, then copy':
-        'No synchronization orders the read by ldmatrix and the write by cp.async. The threads that execute them need a '
-        'barrier, or an mbarrier signal and wait, between the two accesses, or separate memory.' + DOCS + 'mbarrier.md.',
+        'No synchronization orders the read by ldmatrix and the write by cp.async. The threads that execute them '
+        'need a barrier, or an mbarrier signal and wait, between the two accesses, or separate memory. cp.async '
+        'is asynchronous: if it comes first, the synchronization has to come after its completion '
+        '(cp.async.wait_group or cp.async.wait_all), not only after its issue.'
+        + DOCS + 'mbarrier.md.',
+    'store, then tcgen05.cp':
+        'The checker found no order from the write by st (generic memory proxy) to the read by tcgen05.cp (async '
+        'proxy), which the same warp issued later; it does not take a barrier or wait alone as one. An order it '
+        'accepts, in the thread of the write: `fence.proxy.async.shared::cta`, then synchronize with the thread '
+        'that issues tcgen05.cp. The finding does not say which step is missing. cp.async.mbarrier.arrive '
+        "signals that a thread's cp.async copies have finished; it does not cover this store."
+        + DOCS + 'memory_proxies.md.',
+    'tcgen05.cp, then store':
+        'The checker found no order between the write by st (generic memory proxy) and the read by tcgen05.cp '
+        '(async proxy); a barrier or wait alone does not count. The finding does not say which of them should '
+        'come first. Orders it accepts, in the thread of the write: if the read needs this write, '
+        '`fence.proxy.async.shared::cta`, then synchronize with the thread that issues tcgen05.cp; if the write '
+        'replaces data already read, wait until the read has completed (its tcgen05.commit signals an mbarrier), '
+        "then `fence.proxy.async.shared::cta`, then the write. cp.async.mbarrier.arrive signals that a thread's "
+        'cp.async copies have finished; it does not cover this store.'
+        + DOCS + 'memory_proxies.md.',
+    'copy issued first, mma read recorded first':
+        'The checker found no order from the write by cp.async (generic memory proxy) to the read by tcgen05.mma '
+        '(async proxy), which the same warp issued later; it does not take a barrier or wait alone as one. An '
+        'order it accepts, in the thread of the write: wait until its copies have finished (cp.async.wait_group '
+        'or cp.async.wait_all), then `fence.proxy.async.shared::cta`, then synchronize with the thread that '
+        'issues tcgen05.mma. The finding does not say which step is missing. A fence executed before the copies '
+        'have finished does not cover them.'
+        + DOCS + 'memory_proxies.md.',
+    'copy issued first, read recorded first':
+        'The write by cp.async was issued before the read by ldmatrix, but nothing shows that it had completed '
+        'by then; a barrier between threads does not wait for that. The thread that issued it has to wait for '
+        'its completion (cp.async.wait_group or cp.async.wait_all) before it signals or meets the thread of the '
+        'read by ldmatrix, or that thread has to wait on an mbarrier that the completion signals '
+        '(cp.async.mbarrier.arrive).'
+        + DOCS + 'mbarrier.md.',
+    'one copy, two lanes':
+        'Two threads write the same bytes with the same statement; give them separate addresses, or let only one '
+        'of them write.',
+    'global store, load':
+        'No synchronization orders the write by st and the read by ld. If different CTAs execute them, a barrier '
+        'or mbarrier of one CTA cannot order them; let only one of them access the element, or use separate '
+        'memory. If one CTA executes both, a barrier between the two accesses also orders them.',
+    'one store, two lanes':
+        'Two threads write the same bytes with the same statement; give them separate addresses, or let only one '
+        'of them write.',
+    'copy, then mma read of another warp':
+        'The checker found no order between the write by cp.async (generic memory proxy) and the read by '
+        'tcgen05.mma (async proxy); a barrier or wait alone does not count. The write by cp.async may have been '
+        'issued before or after the other access; the finding does not say. Its completion, not its issue, has '
+        'to be ordered. Orders it accepts, in the thread of the write: if the read needs this write, wait until '
+        'its copies have finished (cp.async.wait_group or cp.async.wait_all), then '
+        '`fence.proxy.async.shared::cta`, then synchronize with the thread that issues tcgen05.mma; if the write '
+        'replaces data already read, wait until the read has completed (its tcgen05.commit signals an mbarrier), '
+        'then `fence.proxy.async.shared::cta`, then the write.'
+        + DOCS + 'memory_proxies.md.',
 }
 
 
@@ -291,41 +341,42 @@ class RaceOrderTests(HarnessTool):
             self.assertIsNotNone(order, case)
             self.assertNotIn('cp.async.', order)
             self.assertNotIn('tcgen05', order)
-            self.assertEqual(order.split(DOCS)[1], ORDERS[case].split(DOCS)[1])
+            self.assertEqual(order.split(DOCS)[1:], ORDERS[case].split(DOCS)[1:])
+            # The message holds the warps and sequences: it claims an issue order in the same cases.
+            self.assertEqual('which the same warp issued later' in order, 'which the same warp issued later' in ORDERS[case])
 
     def test_the_one_line_reason_names_the_missing_order_before_the_two_places(self):
         # Six blockwise-FP8 episodes saw this line end before "no async->generic proxy bridge".
-        missing = {'copy, then mma read': 'no generic->async proxy bridge orders the two accesses (see memory_proxies.md)',
-                   'store, then tcgen05.cp': 'no generic->async proxy bridge orders the two accesses (see memory_proxies.md)',
-                   'mma read, then copy': 'no async->generic proxy bridge orders the two accesses (see memory_proxies.md)',
-                   'tcgen05.cp, then store': 'no async->generic proxy bridge orders the two accesses (see memory_proxies.md)',
-                   'copy not finished': 'nothing shows that the first, asynchronous access had completed before the second',
-                   'read, then copy': 'no synchronization orders the two accesses'}
+        missing = {'missing_proxy_bridge': 'no generic/async proxy bridge orders the two accesses (see memory_proxies.md)',
+                   'async_lifetime_not_drained': 'the completion of an asynchronous access is not ordered with the other access',
+                   'missing_same_warp_lane_order': 'nothing orders two threads of one warp',
+                   'missing_inter_actor_sync': 'no synchronization orders the two accesses'}
         place = 'read at kernel.py:109 `txl.ptx[_MMA_STR](` / write at kernel.py:71 `txl.ptx.cp.async_.ca.shared.global_(`'
         with self.tool() as tool:
             for case, finding in RACES.items():
+                says = missing[finding['details']['ordering_failure']]
                 for where in (place, place * 4):
                     with self.subTest(case=case, where=len(where)):
-                        self.assertEqual(ff.race_missing(finding), missing[case])
-                        self.assertTrue(ff.message_of(finding).startswith(missing[case] + ': unordered '))
+                        self.assertEqual(ff.race_missing(finding), says)
+                        self.assertTrue(ff.message_of(finding).startswith(says + ': unordered '))
                         check = {'tool': 'racecheck', 'failure_kind': 'checker_findings',
                                  'report': {'findings': [{**finding, 'where': where}]}}
                         probe = {'tool': 'probe', 'failure_kind': 'checker_findings', 'report': {'steps': {'racecheck': check}}}
                         reason = tool.reason_of(probe)
-                        self.assertTrue(reason.startswith(f'racecheck: 1 finding; the first: data_race: {missing[case]} (read at '
+                        self.assertTrue(reason.startswith(f'racecheck: 1 finding; the first: data_race: {says} (read at '
                                                           'kernel.py:109 '), reason)
                         self.assertIn('kernel.py:71', reason)
                         self.assertLessEqual(len(reason), 300)
 
     def test_loop_iterations_are_those_of_the_finding_and_only_when_they_are_the_kernels(self):
         plain = {'analysis_normalization': {'verified_refolded_loops': 0, 'vectorized_loops_scalarized': 0}}
-        expected = {'tcgen05.cp, then store': 'the read is in loop iteration 0 and the write is in loop iteration 6',
-                    'mma read, then copy': 'the read is in loop iteration 0 and the write is in loop iteration 0/0',
-                    'store, then tcgen05.cp': 'the write is in no loop and the read is in loop iteration 0'}
+        expected = {'tcgen05.cp, then store': 'read in loop iteration 0, write in loop iteration 6',
+                    'mma read, then copy': 'read in loop iteration 0, write in loop iteration 0/0',
+                    'store, then tcgen05.cp': 'write in no loop, read in loop iteration 0'}
         for case, text in expected.items():
             step = ff.race_step([RACES[case]], plain)
-            self.assertEqual(step, ORDERS[case] + f' In the first finding, {text}. Iterations count from 0, outermost loop '
-                             'first; that of an asynchronous access is the one that issued it.')
+            self.assertEqual(step, ORDERS[case] + f' First finding: {text} (from 0, outermost loop first; an asynchronous '
+                             'access: when issued).')
             for changed in (None, {}, {'analysis_normalization': {'verified_refolded_loops': 2, 'vectorized_loops_scalarized': 0}},
                             {'analysis_normalization': {'verified_refolded_loops': 0, 'vectorized_loops_scalarized': 1}}):
                 self.assertEqual(ff.race_step([RACES[case]], changed), ORDERS[case])
@@ -334,7 +385,7 @@ class RaceOrderTests(HarnessTool):
         self.assertEqual(ff.race_loops(finding, plain), '')
         finding = copy.deepcopy(RACES['tcgen05.cp, then store'])
         finding['details']['prior']['access_kind'] = 'write'
-        self.assertIn('the write is in loop iteration 0 and the other write is in loop iteration 6', ff.race_loops(finding, plain))
+        self.assertIn('write in loop iteration 0, other write in loop iteration 6', ff.race_loops(finding, plain))
 
     def test_a_finding_that_does_not_say_stays_general(self):
         for finding in (None, {'kind': 'data_race', 'message': 'some new text'},
@@ -349,11 +400,80 @@ class RaceOrderTests(HarnessTool):
             finding['details'][side]['space'] = 'global'
         self.assertEqual(ff.race_order(finding), ff.RACE_PROXIES + DOCS + 'memory_proxies.md.')
 
+    def side(self, op, kind, warp=0, seq=0, loops=(), line=9):
+        return {'operation': {'global_warp_id': warp, 'per_warp_sequence': seq,
+                              'loop_frames': [{'iteration_ordinal': n} for n in loops],
+                              'source': {'op_name': 'tirx.ptx.' + op, 'source_span': {'kind': 'span', 'line': line}}},
+                'access_kind': kind, 'space': 'shared'}
+
+    def order(self, failure, prior, current, space='shared'):
+        proxy = lambda side: 'async' if re.search('bulk|tcgen05', side['operation']['source']['op_name']) else 'generic'
+        for side in (prior, current):
+            side['space'] = space
+        return ff.race_order({'kind': 'data_race', 'message': 'm', 'details': {
+            'ordering_failure': failure, 'prior': prior, 'current': current,
+            'proxy_bridge': {'prior_proxy': proxy(prior), 'current_proxy': proxy(current)}}})
+
+    def test_the_models_command_never_cuts_a_text(self):
+        # harness_check._bound keeps a next_step whole up to 1,024 characters.
+        plain = {'analysis_normalization': {'verified_refolded_loops': 0, 'vectorized_loops_scalarized': 0}}
+        other = {'kind': 'data_race', 'message': 'some new text'}
+        with self.tool() as tool:
+            for case, finding in RACES.items():
+                self.assertLessEqual(len(tool.race_step([finding, other], plain) + tool.RERUN_CHECK), 1024, case)
+
+    def test_an_issue_order_is_claimed_only_within_one_warp(self):
+        later = 'which the same warp issued later'
+        for write, read in (('cp_async_ca_src_size', 'tcgen05_mma_ss'), ('st', 'tcgen05_cp'),
+                            ('cp_async_bulk_tensor_g2s_cta', 'ldmatrix')):
+            w, r = write.replace('_ca_src_size', ''), read
+            for swap in (False, True):
+                pair = lambda *sides: tuple(reversed(sides)) if swap else sides
+                same = self.order('missing_proxy_bridge', *pair(self.side(write, 'write', 0, 20), self.side(read, 'read', 0, 60)))
+                self.assertIn(later, same)
+                self.assertLess(same.index('the write by'), same.index('the read by'), (w, r))
+                back = self.order('missing_proxy_bridge', *pair(self.side(write, 'write', 0, 90), self.side(read, 'read', 0, 60)))
+                self.assertIn(later, back)
+                self.assertLess(back.index('the read by'), back.index('the write by'), (w, r))
+                other = self.order('missing_proxy_bridge', *pair(self.side(write, 'write', 1, 20), self.side(read, 'read', 0, 60)))
+                self.assertNotIn(later, other)
+                self.assertIn('if the write replaces data already read, ', other)
+        # Two writes of different proxies, in two warps: no direction and no data to need.
+        self.assertTrue(self.order('missing_proxy_bridge', self.side('st', 'write', 0), self.side(
+            'cp_async_bulk_tensor_g2s_cta', 'write', 1)).startswith(ff.RACE_PROXIES))
+
+    def test_an_unfinished_access_is_the_one_issued_first(self):
+        copy, read = ('cp_async_cg_src_size', 'write'), ('ldmatrix', 'read')
+        lifetime = lambda *sides: self.order('async_lifetime_not_drained', *sides)
+        first = 'The write by cp.async was issued before the read by ldmatrix'
+        self.assertTrue(lifetime(self.side(*read, 0, 167), self.side(*copy, 0, 0)).startswith(first))
+        self.assertTrue(lifetime(self.side(*copy, 0, 0), self.side(*read, 0, 167)).startswith(first))
+        # Two warps: the checker's failure says that the reader had seen the issue of a copy recorded first, not more.
+        self.assertTrue(lifetime(self.side(*copy, 1, 300), self.side(*read, 0, 167)).startswith(first))
+        for sides in ((self.side(*read, 0, 167), self.side(*copy, 1, 0)), (self.side(*copy, 0, 5), self.side(*copy, 1, 9)),
+                      (self.side(*read, 0, 1), self.side(*copy, 0, 9))):
+            text = lifetime(*sides)
+            self.assertNotIn('was issued before', text)
+            self.assertIn('may have been issued before or after the other access; the finding does not say. Its completion, not '
+                          'its issue, has to be ordered.', text)
+
+    def test_one_statement_that_two_threads_run_at_once(self):
+        for failure, warps in (('missing_same_warp_lane_order', (0, 0)), ('async_lifetime_not_drained', (0, 0)),
+                               ('missing_inter_actor_sync', (0, 1))):
+            for space in ('shared', 'global'):
+                sides = [self.side('cp_async_cg_src_size', 'write', warp, 7, (1,)) for warp in warps]
+                self.assertEqual(self.order(failure, *sides, space=space), ff.RACE_SAME)
+        # Another pass of the loop, another statement or another point of the kernel is no such case.
+        one = self.side('st', 'write', 0, 7, (1,))
+        for other in (self.side('st', 'write', 1, 7, (2,)), self.side('st', 'write', 1, 7, (1,), line=10),
+                      self.side('st', 'write', 1, 8, (1,)), self.side('st', 'write', 0, 8, (1,))):
+            self.assertNotEqual(self.order('missing_inter_actor_sync', one, other), ff.RACE_SAME)
+
     def test_a_bulk_copys_completion_needs_no_fence_and_a_store_needs_no_wait(self):
-        finding = copy.deepcopy(RACES['mma read, then copy'])
-        finding['details']['prior']['operation']['source']['op_name'] = 'tirx.ptx.cp_async_bulk_tensor'
-        self.assertIn('that completion includes the proxy fence', ff.race_order(finding))
-        self.assertNotIn('fence.proxy.async', ff.race_order(finding))
+        text = self.order('missing_proxy_bridge', self.side('cp_async_bulk_tensor_g2s_cta', 'write', 0, 1),
+                          self.side('ldmatrix', 'read', 0, 2))
+        self.assertIn('has completed (the mbarrier it signals), which includes the proxy fence, then the read by ldmatrix', text)
+        self.assertNotIn('fence.proxy.async', text)
         self.assertNotIn('wait until', ORDERS['store, then tcgen05.cp'])
 
     def test_the_first_shown_finding_decides_and_is_named_when_others_differ(self):
