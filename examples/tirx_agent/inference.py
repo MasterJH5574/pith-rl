@@ -15,7 +15,8 @@ from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, set_se
 
 TOOLS = [
     {"type": "function", "function": {"name": "run_command",
-     "description": "Execute a shell command in the persistent isolated /workspace environment; inspect and edit files here.",
+     "description": ("Execute a shell command in the persistent isolated /workspace environment; inspect and edit "
+                     "files here. Background processes (also nohup) end when the command ends; files stay."),
      "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}},
     {"type": "function", "function": {"name": "evaluate",
      "description": "Check /workspace/kernel.py on the CPU safety checkers and the GPU, and time it if it passes. Every evaluation is kept.",

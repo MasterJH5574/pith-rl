@@ -317,6 +317,21 @@ class EditEpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result.rollout_log_probs), len(response))
         self.assertEqual(result.metadata['tirx_termination'], 'submitted')
 
+    def test_run_command_says_background_processes_end_and_the_worker_ends_them(self):
+        import ast
+        from pathlib import Path
+        here = Path(__file__).parent
+        [tools] = [node.value for node in ast.parse((here / 'inference.py').read_text()).body
+                   if isinstance(node, ast.Assign) and node.targets[0].id == 'TOOLS']
+        described = ast.literal_eval(tools)[0]['function']
+        self.assertEqual(described['name'], 'run_command')
+        self.assertEqual(described['description'].count('Background processes (also nohup) end when the command ends; '
+                                                        'files stay.'), 1)
+        # Every command runs in a PID namespace of its own, whose processes die with it.
+        worker = (here / 'enroot_worker.py').read_text()
+        self.assertIn("base = ['unshare', '--mount', '--pid', '--mount-proc', '--fork', '--kill-child',", worker)
+        self.assertIn('result = execute(base[:-1] + [str(cpu_seconds)] + argv', worker)
+
     async def test_refused_edit_never_reaches_the_sandbox(self):
         env = Environment()
         result, _, requests = await self.episode([
