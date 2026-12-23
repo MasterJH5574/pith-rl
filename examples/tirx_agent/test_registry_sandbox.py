@@ -449,7 +449,7 @@ class TaskMountTests(unittest.TestCase):
         # must update these digests deliberately.
         pins = task_registry.gate_file_pins()
         self.assertEqual(pins['/opt/factory_contract.py']['sha256'],
-                         '0da5bafe188fcd19b0f304e6095433ecda6d100c01b71665bcc364c270739caa')
+                         'df88fb640befa855f2c2f50ad3258e5a4bc418f798e3e771f4c865cdc46ce392')
         self.assertEqual(pins['/opt/exploration_contract.py']['sha256'],
                          '9ca3aefd98b5e903451fcff96711e24d53568189a20b4cc85d0a0f5aa0dc7077')
 
